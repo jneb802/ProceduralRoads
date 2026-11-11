@@ -2549,7 +2549,7 @@ public static partial class RoadNetworkGenerator
     internal static WorldGenerator GenerationWorld => m_generationWorld ?? WorldGenerator.instance!;
 
     /// <summary>
-    /// Merge the config-defined custom locations into the registered set.
+    /// Merge the config-defined custom and required locations into the registered sets.
     /// Every generation entry point calls this first, so a location named in
     /// the config counts as road-eligible whichever entry point runs first; and so does the
     /// configuration's apply (ProceduralRoadsPlugin.ApplyConfiguration: at load and on a config reload), so

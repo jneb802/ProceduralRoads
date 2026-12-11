@@ -98,7 +98,10 @@ public class LoadDecisionTests : System.IDisposable
             RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
-            RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2, string)>());
+            // No crossings and no bridges on this straight road: the decision
+            // under test is load-or-generate, not what the network contains.
+            RoadNetworkPersistence.SaveGlobalRoadData(
+                new List<(Vector2, string)>(), new List<RoadCrossing>(), new HashSet<Vector2s>());
 
             // Now start the session over, with that world on "disk" but not
             // yet read: the metadata ZDO is held back until the test says the
@@ -173,7 +176,7 @@ public class LoadDecisionTests : System.IDisposable
         RoadLifecycleManager.OnPlayerSpawn(Vector3.zero);
 
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
-        Assert.False(RoadNetworkGenerator.RoadsGenerated);
+        Assert.False(RoadLifecycleManager.IsGenerating);
     }
 
     [Fact]
@@ -215,8 +218,52 @@ public class LoadDecisionTests : System.IDisposable
         zones.LocationsGenerated = true;
         WorldDataArrives();
 
+        Assert.True(RoadLifecycleManager.InitialGenerationActive);
+        Assert.True(System.Threading.SpinWait.SpinUntil(() =>
+        { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
         Assert.True(RoadNetworkGenerator.RoadsGenerated, "a world with no saved roads did not get any");
         Assert.False(RoadNetworkGenerator.RoadsLoadedFromZDO);
+    }
+
+    [Fact]
+    public void WorldDataArrivingBeforeZoneSystemStartIsNotForgotten()
+    {
+        ZoneSystem zones = SetUp(savedNetworkExists: false);
+        RoadLifecycleManager.OnZoneSystemDestroy(zones);
+        RoadLifecycleManager.OnWorldDataLoaded();
+        RoadLifecycleManager.OnZoneSystemStart(zones);
+        zones.LocationsGenerated = true;
+        Assert.True(RoadLifecycleManager.InitialGenerationActive);
+        Assert.False(RoadNetworkGenerator.RoadsAvailable);
+        Assert.True(System.Threading.SpinWait.SpinUntil(() =>
+        { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
+        Assert.True(RoadNetworkGenerator.RoadsGenerated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadyLocationsAndWorldDataBeforeZoneStartAreReplayedAfterInitialization(bool saved)
+    {
+        ZoneSystem zones = SetUp(savedNetworkExists: saved);
+        RoadLifecycleManager.OnZoneSystemDestroy(zones);
+        zones.LoadLocationsGeneratedFromSave(true);
+        WorldDataArrives();
+        Assert.False(RoadLifecycleManager.IsGenerating);
+        Assert.False(RoadNetworkGenerator.RoadsAvailable);
+        RoadLifecycleManager.OnZoneSystemStart(zones);
+        if (saved)
+        {
+            Assert.True(RoadNetworkGenerator.RoadsLoadedFromZDO);
+            Assert.False(RoadLifecycleManager.IsGenerating);
+        }
+        else
+        {
+            Assert.True(RoadLifecycleManager.InitialGenerationActive);
+            Assert.True(System.Threading.SpinWait.SpinUntil(() =>
+            { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
+            Assert.True(RoadNetworkGenerator.RoadsGenerated);
+        }
     }
 
     [Fact]
@@ -338,12 +385,30 @@ public class LoadDecisionTests : System.IDisposable
     [InlineData("width 0")]
     public void AnUnreadableSavedNetworkIsNeverReplaced(string kind)
     {
+        List<string> log = _world.CaptureLog();
+        try { NeverReplaced(kind); }
+        finally { BepInEx.Logging.ManualLogSource.Captured = null; }
+
+        // The error says why: the envelope and encoding read, and the check that failed.
+        string expected = kind switch
+        {
+            "version 99" => "cannot read (envelope 99, encoding 99: a format this build does not know",
+            "NaN height" => "cannot read (envelope 4, encoding 2: point 0 of cell (0,0) has position (1,2), width 4, height NaN",
+            "width 0" => "cannot read (envelope 4, encoding 2: point 0 of cell (0,0) has position (1,2), width 0, height 40",
+            _ => throw new System.ArgumentException(kind),
+        };
+        Assert.Contains(log, l => l.Contains(expected));
+    }
+
+    private void NeverReplaced(string kind)
+    {
         ZoneSystem zones = SetUp(savedNetworkExists: true);
         int globalData = "ProceduralRoads_GlobalData".GetStableHashCode();
         ZDO metadata = m_heldBack.Single(z => z.GetPrefab() == RoadNetworkPersistence.MetadataPrefabName.GetStableHashCode());
         byte[] bad = Unreadable(kind);
         metadata.Set(globalData, bad);
         byte[] saved = (byte[])metadata.GetByteArray(globalData)!.Clone();
+        Assert.True(RoadNetworkGenerator.GenerateOnLoad, "with generation at load off this test would prove nothing");
 
         zones.LocationsGenerated = true;
         WorldDataArrives();
@@ -351,6 +416,7 @@ public class LoadDecisionTests : System.IDisposable
 
         Assert.True(RoadNetworkPersistence.LastLoadUnreadable);
         Assert.False(RoadNetworkGenerator.RoadsGenerated, "a network was generated over the saved one");
+        Assert.False(RoadLifecycleManager.IsGenerating, "a network is being generated over the saved one");
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
         Assert.Equal(0, RoadSpatialGrid.StoredPointRecords);
         RoadLifecycleManager.OnPrepareSave();

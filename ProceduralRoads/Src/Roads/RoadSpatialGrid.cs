@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -15,6 +16,7 @@ public readonly struct RoadStatistics
     public int Cells { get; }
     public float? CommittedPathLengthMeters { get; }
     public bool LengthKnown=>CommittedPathLengthMeters.HasValue;
+    public double? CommittedKilometres=>CommittedPathLengthMeters/1000d;
     internal RoadStatistics(int records,int cells,float? length) { StoredPointRecords=records; Cells=cells; CommittedPathLengthMeters=length; }
     public string LengthText(string format="F0",float divisor=1f,string unit="m")=>
         CommittedPathLengthMeters.HasValue ? (CommittedPathLengthMeters.Value/divisor).ToString(format,System.Globalization.CultureInfo.InvariantCulture)+unit : "unknown (legacy save)";
@@ -46,8 +48,14 @@ public static partial class RoadSpatialGrid
         /// a location's footprint too, which it leaves alone for every other point, and only
         /// within <see cref="RoadLocationEntry.InsideReach"/> of them there.</summary>
         public bool intoLocation;
+        /// <summary>Unpainted: road, levelled like any other point, but never painted. The road a structure stands on past
+        /// its stairs' foot (under the stairs and under the deck's end): levelled so the stairs stand on level ground and
+        /// no terrain pokes through the deck, while the paint stops at the bottom step. Everything that asks where the
+        /// road is counts these points as road.</summary>
+        public bool unpainted;
 
-        public RoadPoint(Vector2 position, float width, float height, bool paintOnly = false, int addition = 0, bool cutOnly = false, bool intoLocation = false)
+        public RoadPoint(Vector2 position, float width, float height, bool paintOnly = false, int addition = 0, bool cutOnly = false, bool intoLocation = false,
+            bool unpainted = false)
         {
             p = position;
             w = width;
@@ -57,25 +65,51 @@ public static partial class RoadSpatialGrid
             this.addition = addition;
             this.cutOnly = cutOnly;
             this.intoLocation = intoLocation;
+            this.unpainted = unpainted;
         }
 
         /// <summary>A point a road runs through: not a ford's paint-only point, not a stair's cut.</summary>
         public bool IsRoad => !paintOnly && !cutOnly;
-        /// <summary>What the point is, as the network's identity counts it: road 0, paint-only 1, cut-only 2, into a location 3.</summary>
-        public int Kind => paintOnly ? 1 : cutOnly ? 2 : intoLocation ? 3 : 0;
+        /// <summary>What the point is, as the network's identity counts it: road 0, paint-only 1, cut-only 2, into a location 3,
+        /// unpainted 4.</summary>
+        public int Kind => paintOnly ? 1 : cutOnly ? 2 : intoLocation ? 3 : unpainted ? 4 : 0;
     }
 
     public const float GridSize = RoadConstants.SpatialGridSize;
     public const float DefaultRoadWidth = RoadConstants.DefaultRoadWidth;
 
-    private static Dictionary<Vector2i, RoadPoint[]> m_roadPoints = new Dictionary<Vector2i, RoadPoint[]>();
-    private static RoadPoint[]? m_cachedRoadPoints;
-    private static Vector2i m_cachedRoadGrid = new Vector2i(-999999, -999999);
+    // Every step of every road search reads this grid (is there a road here?), on every worker.
+    // Point lookups (TryGetValue) take no lock: in the game's Mono a ReaderWriterLockSlim read
+    // takes a spin lock on entry and exit, one shared word for every thread. Writers, and readers
+    // that walk the whole grid, still take m_roadCacheLock. A lookup may see a road half merged;
+    // islands never share roads and one island's roads are built in turn. Never ask it for Count,
+    // IsEmpty, Keys or Values on a hot path: in Mono those take every one of its locks. Keyed with RoadGridComparer: Vector2i hashes x ^ y, a few hundred
+    // values for a world's 64 m cells.
+    private static ConcurrentDictionary<Vector2i, RoadPoint[]> m_roadPoints = NewCells();
+    private static ConcurrentDictionary<Vector2i, RoadPoint[]> NewCells(IEnumerable<KeyValuePair<Vector2i, RoadPoint[]>>? from = null) =>
+        from == null ? new(RoadGridComparer.Instance) : new(from, RoadGridComparer.Instance);
     private static ReaderWriterLockSlim m_roadCacheLock = new ReaderWriterLockSlim();
     private static bool m_initialized = false;
     
     private static Dictionary<Vector2, RoadPointDebugInfo> m_debugInfo = new Dictionary<Vector2, RoadPointDebugInfo>();
+    private static readonly object m_recordGate = new object();
+    internal static object RecordGate => m_recordGate;
+
+    /// <summary>
+    /// Keep each road point's smoothing record for road_debug_markers and
+    /// road_debug_log (PROCEDURALROADS_ROAD_POINT_DEBUG). Off by default: the
+    /// records live until the world unloads and hold an array of window heights
+    /// per point, roughly one per metre of road, which on a large network is
+    /// hundreds of thousands of objects the garbage collector walks for the
+    /// whole session. Without them the commands show the point's height alone,
+    /// as they already do for a network loaded from the save.
+    /// </summary>
+    internal static bool RecordPointDebugInfo = DebugSwitches.Flag("ROAD_POINT_DEBUG", false);
     
+#if ROADS_TESTS
+    internal static Action? BeforeStatisticsPublication;
+    internal static Action? BeforeVersionCalculation;
+#endif
     private static int m_storedPointRecords;
     private static float? m_committedPathLength=0f;
     public static RoadStatistics Statistics
@@ -95,10 +129,37 @@ public static partial class RoadSpatialGrid
     /// (in the game's Mono its Count takes every one of its locks).</summary>
     public static int GridCellsWithRoads { get; private set; } = 0;
 
+    /// <summary>The narrowest width a point that is not a staircase's cut was filed with by
+    /// <see cref="AddRoadPoint"/>, which files a point in every cell whose box lies within its width
+    /// (<see cref="InsideRoadGrid"/>), not only in its own. 0 once points came from a save, which
+    /// another build may have filed otherwise. Lowered before the points it covers are published.</summary>
+    private static float s_narrowestFiled = float.PositiveInfinity;
 
+    private static void NoteFiled(Dictionary<Vector2i, List<RoadPoint>> cells)
+    {
+        float narrowest = s_narrowestFiled;
+        foreach (var points in cells.Values)
+            foreach (var point in points)
+                if (!point.cutOnly && point.w < narrowest) narrowest = point.w;
+        s_narrowestFiled = narrowest;
+    }
+
+    /// <summary>How many cells round a query's own cell the ring lookups below must read to see every
+    /// road point within <paramref name="reach"/> (none of them reads a staircase's cut). A point lies
+    /// in its home cell, at most ceil(reach / GridSize) cells from the query's, and is also filed in
+    /// every cell within its width: reach under the narrowest width filed needs the query's cell
+    /// alone. A network read from a save reads two more rings, as before.</summary>
+    private static int RingRadius(float reach)
+    {
+        float narrowest = s_narrowestFiled;
+        if (narrowest <= 0f) return Mathf.CeilToInt(reach / GridSize) + 1;
+        // The margin covers rounding at a cell's border.
+        return reach < narrowest - 0.01f ? 0 : Mathf.CeilToInt(reach / GridSize);
+    }
     /// <summary>Compatibility alias. NaN means legacy committed length is unknown.
     /// New consumers should use the nullable Statistics projection.</summary>
     public static float TotalRoadLength=>CommittedPathLengthMeters ?? float.NaN;
+    internal static double? SnapshotTotalKilometres()=>Statistics.CommittedKilometres;
     
     /// <summary>
     /// Version hash for the current road network. Changes when roads are regenerated.
@@ -125,14 +186,15 @@ public static partial class RoadSpatialGrid
         {
             LoadedFromReleasedFormat = false;
             m_roadPoints.Clear();
-            m_cachedRoadPoints = null;
-            m_cachedRoadGrid = new Vector2i(-999999, -999999);
             m_initialized = false;
             m_storedPointRecords = 0;
+            lock (m_recordGate) Junctions.Clear();
             GridCellsWithRoads = 0;
+            s_narrowestFiled = float.PositiveInfinity;
             m_committedPathLength = 0f;
             RoadNetworkVersion = 0;
-            m_debugInfo.Clear();
+            lock (m_recordGate) m_debugInfo.Clear();
+            System.Threading.Interlocked.Exchange(ref locationRefusalSamples, 0);
         }
         finally
         {
@@ -145,47 +207,778 @@ public static partial class RoadSpatialGrid
     /// </summary>
     public static bool TryGetDebugInfo(Vector2 position, out RoadPointDebugInfo debugInfo)
     {
-        return m_debugInfo.TryGetValue(position, out debugInfo);
+        lock (m_recordGate) return m_debugInfo.TryGetValue(position, out debugInfo);
     }
 
-    public static void AddRoadPath(List<Vector2> path, float width, WorldGenerator worldGen)
+    /// <summary>
+    /// A road decided but not yet stored: every dense point and the height it
+    /// will carry, already ramped, already inside the grade cap.
+    ///
+    /// Planning and storing are apart because a road can be refused, and a
+    /// caller that lays one road in several pieces - the land either side of
+    /// a river crossing, say - has to know that every piece is buildable
+    /// before it stores the first. Half a road in the grid is worse than none:
+    /// it is a paved stretch that stops in open ground.
+    /// </summary>
+    public sealed class PlannedPath
     {
-        if (path == null || path.Count < 2 || worldGen == null)
-            return;
+        public readonly List<Vector2> Points;
+        public readonly List<float> Heights;
+        public readonly List<RoadPointDebugInfo> DebugInfos;
+        public readonly float Width;
+        /// <summary>Per-point widths where a tight switchback narrowed the
+        /// road; null when every point is <see cref="Width"/>.</summary>
+        public List<float>? Widths;
+        public readonly float TotalLength;
+        public readonly bool FollowTerrain;
+        /// <summary>Where it took the height of a road already laid (<see cref="HoldToNetwork"/>).</summary>
+        public List<Junction>? Junctions;
+        /// <summary>Per point, whether it is stored unpainted (<see cref="RoadPoint.unpainted"/>); null when every point
+        /// is painted.</summary>
+        public List<bool>? Unpainted;
 
+        internal PlannedPath(List<Vector2> points, List<float> heights,
+            List<RoadPointDebugInfo> debugInfos, float width, float totalLength, bool followTerrain)
+        {
+            Points = points; Heights = heights; DebugInfos = debugInfos;
+            Width = width; TotalLength = totalLength; FollowTerrain = followTerrain;
+        }
+    }
+
+    /// <summary>Why the last PlanRoadPath on this thread returned null. The
+    /// generation summary counts these, so "could not be built" says which
+    /// rule refused.</summary>
+    [System.ThreadStatic] public static string? LastRefusal;
+
+    /// <summary>
+    /// Metres the road's heights are smoothed over. The road follows the
+    /// ground: averaged over a long window every hollow shorter than it was
+    /// filled and every bump cut (11.7 % of a measured network stood over 1 m
+    /// off the ground at 41 m). At 9 m the road keeps the hill's own shape,
+    /// short dips included, and the grade limiter only moves ground where the
+    /// rules require; the pitches put their eases on the flattest natural
+    /// ground. Settable for tests.
+    /// </summary>
+    internal static int SmoothWindow = 9;
+    /// <summary>Off, the heights are smoothed over the long window the road
+    /// always had. Settable for tests.</summary>
+    internal static bool FollowGround = true;
+
+    /// <summary>The smoothing window in points.</summary>
+    internal static int SmoothingWindow(float width) =>
+        FollowGround ? Mathf.Max(1, Mathf.RoundToInt(SmoothWindow / Mathf.Max(0.25f, width / 4f)) | 1) : RoadConstants.HeightSmoothingWindow;
+
+    /// <summary>A joining road aims its end at the height of the road it
+    /// joins. Settable for tests.</summary>
+    internal static bool JunctionMatch = true;
+
+    /// <summary>A shaped road has only its curves and landings tested for
+    /// water and locations (the legs are the route the search already judged).
+    /// Off, every dense point of a road with switchbacks is tested. Settable
+    /// for tests.</summary>
+    internal static bool CurveChecks = true;
+
+    /// <summary>
+    /// Work out what a road would be, without storing any of it.
+    ///
+    /// startGround and endGround are the heights the road has to MEET at its
+    /// two ends - the ground a location stands on - where those are known.
+    /// Without them each end meets the natural terrain under it.
+    ///
+    /// followTerrain: paint only; every point keeps the raw terrain height and
+    /// the terrain is not leveled toward it at all (a WADED ford). Such a road
+    /// is the ground, so there is nothing for the grade cap to hold: it is the
+    /// water's bed, and it is crossed, not climbed.
+    /// minHeight: no stored point below it (a RAISED ford's surface).
+    ///
+    /// Returns null when the profile cannot be built inside the grade cap:
+    /// the two ends are further apart in height than the cap allows over the
+    /// length between them. That is a road too steep to walk, and the
+    /// caller's business is to drop it, not to lay it anyway.
+    /// </summary>
+    public static PlannedPath? PlanRoadPath(List<Vector2> path, float width, WorldGenerator worldGen,
+        float? startGround = null, float? endGround = null,
+        bool followTerrain = false, float minHeight = float.NegativeInfinity,
+        System.Func<Vector2, float>? terrainHeight = null) =>
+        PlanRoadPath(path, width, worldGen, startGround, endGround, followTerrain, minHeight, terrainHeight, checkLocations: true);
+
+    // Approach selection must be able to score an old route that grazes a
+    // location, or it stops before looking for a safe replacement. This profile
+    // is comparison-only; the chosen candidate still uses PlanRoadPath.
+    internal static PlannedPath? PlanComparisonProfile(List<Vector2> path, float width, WorldGenerator worldGen,
+        float? startGround, float? endGround, System.Func<Vector2, float> terrainHeight) =>
+        PlanRoadPath(path, width, worldGen, startGround, endGround, false, float.NegativeInfinity, terrainHeight, checkLocations: false);
+
+    private static PlannedPath? PlanRoadPath(List<Vector2> path, float width, WorldGenerator worldGen,
+        float? startGround, float? endGround, bool followTerrain, float minHeight,
+        System.Func<Vector2, float>? terrainHeight, bool checkLocations)
+    {
+        var plan = PlanRoadPathShaped(path, width, worldGen, startGround, endGround, followTerrain, minHeight, terrainHeight);
+        if (checkLocations) plan = CheckLocationClearance(plan, path);
+        // The sway is cosmetic: the road is planned without it too, and the
+        // swayed plan is kept only if it was built and moves no more earth.
+        if (RoadWiggle.Enabled && !followTerrain && !SuppressWiggle)
+        {
+            string? why = LastRefusal;
+            Vector2? refusedAt = RefusedAt;
+            PlannedPath? plain;
+            SuppressWiggle = true;
+            try
+            {
+                plain = PlanRoadPathShaped(path, width, worldGen, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                if (checkLocations) plain = CheckLocationClearance(plain, path);
+            }
+            finally { SuppressWiggle = false; }
+            float Ground(Vector2 q) => terrainHeight != null ? terrainHeight(q) : BiomeBlendedHeight.GetBlendedHeight(q.x, q.y, worldGen);
+            string? plainWhy = LastRefusal;
+            bool refused = plan == null, moreEarth = !refused && plain != null && !RoadWiggle.NoMoreEarth(plan!.Points, plan.Heights, plain.Points, plain.Heights, Ground);
+            // A swayed plan refused or moving more earth somewhere loses its sway only there: it is planned
+            // again with the sway held round the stretch at fault (where it moved more earth, where it was
+            // refused, or else over one half of it, then the other), up to HoldRounds times.
+            List<Vector2>? held = null, beforeHalves = null;
+            int halves = 0;
+            for (int round = 0; plain != null && (refused || moreEarth) && round < RoadWiggle.HoldRounds; round++)
+            {
+                var next = new List<Vector2>();
+                if (moreEarth)
+                {
+                    if (held != null) next.AddRange(held);
+                    next.AddRange(RoadWiggle.MoreEarthAt(plan!.Points, plan.Heights, plain.Points, plain.Heights, Ground));
+                }
+                else if (halves == 0 && refusedAt is Vector2 at && (held == null || !held.Contains(at)))
+                {
+                    if (held != null) next.AddRange(held);
+                    next.Add(at);
+                }
+                else if (halves < 2)
+                {
+                    if (halves == 0) beforeHalves = held;
+                    if (beforeHalves != null) next.AddRange(beforeHalves);
+                    next.AddRange(RoadWiggle.HalfOf(path, second: halves == 1));
+                    halves++;
+                }
+                else break;
+                // Nothing new to hold (where the swayed plan moves more earth, none of it is deeper than the plain plan's
+                // deepest): planned again it is the same sway.
+                if (next.Count == 0 || (held != null && next.Count == held.Count)) break;
+                held = next;
+                PlannedPath? again;
+                RoadWiggle.HeldAt = held;
+                try
+                {
+                    again = PlanRoadPathShaped(path, width, worldGen, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                    refusedAt = RefusedAt;
+                    if (checkLocations) { again = CheckLocationClearance(again, path); if (again == null) refusedAt = RefusedAt; }
+                }
+                finally { RoadWiggle.HeldAt = null; }
+                plan = again;
+                refused = plan == null;
+                moreEarth = !refused && !RoadWiggle.NoMoreEarth(plan!.Points, plan.Heights, plain.Points, plain.Heights, Ground);
+            }
+            if (refused) { System.Threading.Interlocked.Increment(ref SwayRefused); plan = plain; LastRefusal = plainWhy; }
+            else if (moreEarth) { System.Threading.Interlocked.Increment(ref SwayMoreEarth); plan = plain; LastRefusal = plainWhy; }
+            else
+            {
+                System.Threading.Interlocked.Increment(ref SwayKept);
+                if (held != null) System.Threading.Interlocked.Increment(ref SwayKeptHeld);
+                LastRefusal = why;
+                if (plain != null) CountSlopeSway(plan!.Points, plain.Points, Ground);
+            }
+        }
+        return plan;
+    }
+
+    private static int locationRefusalSamples;
+
+    private static PlannedPath? CheckLocationClearance(PlannedPath? plan, List<Vector2> input)
+    {
+        if (plan == null) return null;
+        // Preserve legitimate trimmed arrivals at their location's clearance
+        // edge. Only the input endpoints can grant that margin allowance:
+        // snapping must not turn a third location into an exempt destination.
+        Vector2 start = input[0], end = input[input.Count - 1];
+        for (int i = 1; i < plan.Points.Count; i++)
+        {
+            float width = plan.Widths != null ? Mathf.Max(plan.Widths[i - 1], plan.Widths[i]) : plan.Width;
+            if (RoadLocationProtection.BlocksFinalSegment(plan.Points[i - 1], plan.Points[i], RoadLocationProtection.Clearance(width), start, end, out var hit))
+            {
+                LastRefusal = "final road crosses a protected location";
+                RefusedAt = (plan.Points[i - 1] + plan.Points[i]) * 0.5f;
+                string location = hit.HasValue
+                    ? System.FormattableString.Invariant($"site=({hit.Value.Centre.x:F2},{hit.Value.Centre.y:F2}) radius={hit.Value.Radius:F2}")
+                    : "site=index unavailable";
+                string detail = System.FormattableString.Invariant(
+                    $"POI clearance refused trial: segment=({plan.Points[i - 1].x:F2},{plan.Points[i - 1].y:F2})->({plan.Points[i].x:F2},{plan.Points[i].y:F2}); {location}; width={width:F2}; input=({start.x:F2},{start.y:F2})->({end.x:F2},{end.y:F2}). Trial refusal, not necessarily a lost road.");
+                // Keep ordinary server logs useful without printing thousands
+                // of rejected sway/approach trials. Debug retains every one.
+                if (System.Threading.Interlocked.Increment(ref locationRefusalSamples) <= 20) Log.LogInfo(detail);
+                else Log.LogDebug(detail);
+                return null;
+            }
+        }
+        return plan;
+    }
+
+    [System.ThreadStatic] internal static bool SuppressWiggle;
+
+    /// <summary>Slope-sway metric per generation: kept swayed plans with some steep stretch
+    /// where the road still leaves its plain line, and the metres of those stretches (ground
+    /// grade over <see cref="RoadWiggle.Flat"/>, more than 1 m from the plain line), by grade
+    /// band: 0.12-0.20, 0.20-0.28, over 0.28.</summary>
+    internal static int SlopeSwayPlans;
+    internal static readonly long[] SlopeSwayMillimetres = new long[3];
+
+    private static void CountSlopeSway(IList<Vector2> swayed, IList<Vector2> plain, System.Func<Vector2, float> ground)
+    {
+        if (plain.Count < 2 || swayed.Count < 3) return;
+        var metres = new float[3];
+        for (int i = 1; i < swayed.Count - 1; i++)
+        {
+            float run = Vector2.Distance(swayed[i - 1], swayed[i + 1]);
+            if (run < 1f) continue;
+            float grade = Mathf.Abs(ground(swayed[i + 1]) - ground(swayed[i - 1])) / run;
+            if (grade <= RoadWiggle.Flat) continue;
+            float best = float.MaxValue;
+            for (int j = 1; j < plain.Count; j++)
+            {
+                Vector2 a = plain[j - 1], ab = plain[j] - a;
+                float l2 = ab.sqrMagnitude;
+                float t = l2 > 0f ? Mathf.Clamp01(Vector2.Dot(swayed[i] - a, ab) / l2) : 0f;
+                best = Mathf.Min(best, Vector2.Distance(swayed[i], a + ab * t));
+            }
+            if (best <= 1f) continue;
+            metres[grade < 0.20f ? 0 : grade < 0.28f ? 1 : 2] += run * 0.5f;
+        }
+        if (metres[0] + metres[1] + metres[2] <= 0f) return;
+        System.Threading.Interlocked.Increment(ref SlopeSwayPlans);
+        for (int b = 0; b < 3; b++) System.Threading.Interlocked.Add(ref SlopeSwayMillimetres[b], (long)(metres[b] * 1000f));
+    }
+    /// <summary>Waypoints the road being planned must keep where they are, on this thread: the foot of a structure's end
+    /// stairs and its apron (RoadNetworkGenerator.PlanPieces, StructureEnds.MeetEnds), which the pull would
+    /// otherwise skip and the sway's resampling cut past, leaving the foot off the road.</summary>
+    [System.ThreadStatic] internal static List<Vector2>? HeldPoints;
+    /// <summary>A road end at a structure's end, on this thread (StructureEnds, the one owner of how a structure meets the
+    /// road): a piece of road ending within half a metre of one is held at its height over its last
+    /// <see cref="StructureEnds.ApronLength"/>, the earthwork levelling the road into the structure.</summary>
+    [System.ThreadStatic] internal static List<(Vector2 at, float height)>? LevelledEnds;
+    /// <summary>The refusal of a piece whose levelled stretch to a structure's end reaches its other end, held at another
+    /// height (<see cref="LevelledEnds"/>).</summary>
+    internal const string LevelledOverHeldEnd = "a structure's levelled end reaches a held end at another height";
+    /// <summary>Sway outcomes per planned road piece this generation (candidates included):
+    /// kept (of them, kept with the sway held round the stretches at fault), dropped because the swayed
+    /// plan was refused, dropped for moving more earth.</summary>
+    internal static int SwayKept, SwayRefused, SwayMoreEarth, SwayKeptHeld;
+    /// <summary>Where the last plan on this thread was refused, where the check that refused it says: a protected
+    /// location's clearance or a switchback's turns. Null otherwise.</summary>
+    [System.ThreadStatic] internal static Vector2? RefusedAt;
+
+    /// <summary>How a planned road's bends were rounded where its full arcs were refused: with the least arcs
+    /// (<see cref="RoadSwitchbacks.LeastBends"/>) or not at all; per refusal of the full arcs. Trial plans included.</summary>
+    internal enum BendStage { Least, Corners }
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(BendStage, string), int> BendFallbacks = new();
+    private static void Shaped(BendStage stage, string? refusedFor) =>
+        BendFallbacks.AddOrUpdate((stage, refusedFor ?? "other"), 1, (_, n) => n + 1);
+
+    private static PlannedPath? PlanRoadPathShaped(List<Vector2> path, float width, WorldGenerator worldGen,
+        float? startGround, float? endGround, bool followTerrain, float minHeight,
+        System.Func<Vector2, float>? terrainHeight)
+    {
+        // A tight staircase switchback that cannot keep its legs off each
+        // other's surface falls back to the ordinary turn, so the road is
+        // not lost to the tighter geometry.
+        bool tight = RoadSwitchbacks.TightSwitchbacks && !followTerrain;
+        RoadSwitchbacks.LastFilleted = 0;
+        var plan = PlanRoadPathCore(path, width, worldGen, tight, startGround, endGround, followTerrain, minHeight, terrainHeight);
+        if (plan == null && tight && LastRefusal == SwitchbackRefusal.LegsTooClose)
+            plan = PlanRoadPathCore(path, width, worldGen, false, startGround, endGround, followTerrain, minHeight, terrainHeight);
+        // A minimum-radius fillet is cosmetic too: a road it fails keeps its ordinary bend arcs before it loses them all.
+        if (plan == null && RoadSwitchbacks.LastFilleted > 0 && !followTerrain)
+        {
+            RoadSwitchbacks.SuppressFillets = true;
+            try
+            {
+                plan = PlanRoadPathCore(path, width, worldGen, tight, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                if (plan == null && tight && LastRefusal == SwitchbackRefusal.LegsTooClose)
+                    plan = PlanRoadPathCore(path, width, worldGen, false, startGround, endGround, followTerrain, minHeight, terrainHeight);
+            }
+            finally { RoadSwitchbacks.SuppressFillets = false; }
+        }
+        // Rounded bends are cosmetic: a road whose arcs fail a water, location or
+        // turn-room check keeps its corners rather than being lost -- after
+        // first trying the least arcs, which leave its corners by centimetres.
+        if (plan == null && RoadSwitchbacks.Fallback && !followTerrain &&
+            (LastRefusal == SwitchbackRefusal.CurveInWater || LastRefusal == SwitchbackRefusal.CurveCrossesLocation))
+        {
+            // No switchback either: an arc rounding the same U fails the same water check.
+            string why = LastRefusal;
+            RoadSwitchbacks.SuppressSwitchbacks = true;
+            try
+            {
+                foreach (bool corners in new[] { false, true })
+                {
+                    if (!corners && !(RoadSwitchbacks.BendRadius > 0f)) continue;
+                    RoadSwitchbacks.SuppressBends = corners;
+                    RoadSwitchbacks.LeastBends = !corners;
+                    plan = PlanRoadPathCore(path, width, worldGen, false, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                    if (plan != null && !RoadSwitchbacks.Separated(plan.Points, plan.Heights, width))
+                    { plan = null; LastRefusal = why; }
+                    else if (plan == null) LastRefusal = why;
+                    if (plan != null) { Shaped(corners ? BendStage.Corners : BendStage.Least, why); break; }
+                }
+            }
+            finally { RoadSwitchbacks.SuppressSwitchbacks = false; RoadSwitchbacks.SuppressBends = false; RoadSwitchbacks.LeastBends = false; }
+        }
+        // Refused with its arcs for any other reason (most often the profile: arcs shorten the road), the road is
+        // planned with the least arcs, then with its corners.
+        if (plan == null && RoadSwitchbacks.BendRadius > 0f && !followTerrain)
+        {
+            string? why = LastRefusal;
+            try
+            {
+                foreach (bool corners in new[] { false, true })
+                {
+                    RoadSwitchbacks.SuppressBends = corners;
+                    RoadSwitchbacks.LeastBends = !corners;
+                    plan = PlanRoadPathCore(path, width, worldGen, tight, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                    if (plan == null && tight && LastRefusal == SwitchbackRefusal.LegsTooClose)
+                        plan = PlanRoadPathCore(path, width, worldGen, false, startGround, endGround, followTerrain, minHeight, terrainHeight);
+                    if (plan != null) { Shaped(corners ? BendStage.Corners : BendStage.Least, why); break; }
+                }
+            }
+            finally { RoadSwitchbacks.SuppressBends = false; RoadSwitchbacks.LeastBends = false; }
+        }
+        return plan;
+    }
+
+    private static PlannedPath? PlanRoadPathCore(List<Vector2> path, float width, WorldGenerator worldGen, bool tightTurns,
+        float? startGround, float? endGround, bool followTerrain, float minHeight,
+        System.Func<Vector2, float>? terrainHeight)
+    {
+        LastRefusal = null; RefusedAt = null;
+        if (path == null || path.Count < 2 || worldGen == null)
+        { LastRefusal = "no path"; return null; }
+
+        // A road joining another aims its end at the height of the road it
+        // joins, not at the natural ground: blending with existing roads only
+        // happens when most of the new road overlaps them, so a road joining
+        // another on fill arrived metres low and the terrain blend built a
+        // step between them.
+        List<Junction>? junctions = null;
+        bool joinedStart = false, joinedEnd = false;
+        if (JunctionMatch && !followTerrain && path.Count >= 2)
+        {
+            float reach = width * 0.75f;
+            if (TryGetRoadHeightWithin(path[0], reach, out float joinStart)) { startGround = joinStart; joinedStart = true; }
+            if (TryGetRoadHeightWithin(path[path.Count - 1], reach, out float joinEnd)) { endGround = joinEnd; joinedEnd = true; }
+        }
+
+        // Trial profiles share procedural samples, never authored location ground.
+        float SampleTerrain(Vector2 point) => terrainHeight != null ? terrainHeight(point)
+            : BiomeBlendedHeight.GetBlendedHeight(point.x, point.y, worldGen);
         float segmentLength = width / 4f;
-        
+
         float totalLength = 0f;
         for (int i = 0; i < path.Count - 1; i++)
             totalLength += Vector2.Distance(path[i], path[i + 1]);
-        
-        List<Vector2> densePoints = SplinePath(path, segmentLength);
+
+        // A held waypoint (a viaduct's end-stair foot, HeldPoints) is never pulled past, as one snapped onto a road.
+        List<Vector2>? held = HeldPoints;
+        bool Held(Vector2 p) => held != null && held.Exists(h => (h - p).sqrMagnitude < 0.25f);
+        bool holds = held != null && path.Exists(Held);
+        if (!followTerrain && RoadPathPull.Enabled)
+            path = RoadPathPull.Pull(path, width, SampleTerrain, p =>
+            {
+                worldGen.GetRiverWeight(p.x, p.y, out float river, out _);
+                return river > RoadConstants.RiverImpassableThreshold || worldGen.GetHeight(p.x, p.y) < RoadConstants.ShallowWaterHeight;
+            }, RoadGrade.Configured + RoadConstants.SearchGradeMargin,
+            anchor: RoadNetworkGenerator.RoadSnap > 0f ? p => TryGetRoadWithin(p, 0.5f, out _) || Held(p)
+                : holds ? Held : (System.Func<Vector2, bool>?)null);
+
+        // Nor swayed: the sway resamples the road every 12 m, which cuts the corner at a held point. (A piece that
+        // holds a viaduct's foot is in the Mistlands, which have no sway anyway: only the resampling is skipped.)
+        if (!followTerrain && RoadWiggle.Enabled && !SuppressWiggle && !holds)
+            path = RoadWiggle.Apply(path, SampleTerrain, p =>
+            {
+                worldGen.GetRiverWeight(p.x, p.y, out float river, out _);
+                return river > RoadConstants.RiverImpassableThreshold || worldGen.GetHeight(p.x, p.y) < RoadConstants.ShallowWaterHeight;
+            }, p => worldGen.GetBiome(p.x, p.y), width, p => TryGetRoadWithin(p, width + 2f, out _));
+
+        // Order: the search's path was snapped onto existing road in
+        // GenerateRoad; the pull above keeps every snapped waypoint; the sway
+        // leaves shared road alone. A last snap catches what the location-approach
+        // smoothing and the sway's resampling moved back off (measured: 126 m
+        // of road beside another without it, 52 m with it).
+        if (!followTerrain)
+            path = RoadNetworkGenerator.SnapToNetwork(path, width)!;
+
+        List<Vector2>? turns = null; List<bool>? landings = null; List<float>? shapeWidths = null;
+        // The fillets never drop a held waypoint, nor one on a road already laid (the junction), though they round it.
+        bool shapedOk = followTerrain || RoadSwitchbacks.Shape(path, width, out turns, out landings, SampleTerrain, tight: tightTurns,
+            held: holds ? Held : null, onRoad: RoadNetworkGenerator.RoadSnap > 0f ? p => TryGetRoadWithin(p, 0.5f, out _) : null);
+        if (!followTerrain) shapeWidths = RoadSwitchbacks.LastWidths;
+        if (!shapedOk)
+        { LastRefusal = RoadSwitchbacks.LastRefusal ?? SwitchbackRefusal.NoTurningRoom; RefusedAt = RoadSwitchbacks.LastRefusalAt; Log.LogDebug($"Road refused: {LastRefusal}"); return null; }
+        List<Vector2> densePoints = turns ?? SplinePath(path, segmentLength);
+        if (turns != null)
+        {
+            totalLength = 0f;
+            // Check new curves and landings early, including their water
+            // clearance. The completed buildable plan gets a separate POI
+            // check on every leg, since snapping can move ordinary legs too.
+            // A road rounded only for its bends checks only arcs here.
+            bool hasSwitchback = landings != null && landings.Contains(true);
+            var curve = RoadSwitchbacks.LastCurve;
+            bool curvesOnly = (CurveChecks || !hasSwitchback) && landings != null;
+            Vector2? ownStart = curvesOnly ? path[0] : (Vector2?)null, ownEnd = curvesOnly ? path[path.Count - 1] : (Vector2?)null;
+            for (int i=1;i<densePoints.Count;i++)
+            {
+                totalLength += Vector2.Distance(densePoints[i-1],densePoints[i]);
+                if (curvesOnly && !landings![i] && !landings[i-1] && !(curve != null && i < curve.Count && (curve[i] || curve[i-1]))) continue;
+                if (RoadLocationProtection.BlocksSegment(densePoints[i-1],densePoints[i],RoadLocationProtection.Clearance(width),ownStart,ownEnd))
+                {
+                    LastRefusal = SwitchbackRefusal.CurveCrossesLocation;
+                    return null;
+                }
+                worldGen.GetRiverWeight(densePoints[i].x,densePoints[i].y,out float river,out _);
+                if (river>RoadConstants.RiverImpassableThreshold ||
+                    worldGen.GetHeight(densePoints[i].x,densePoints[i].y)<RoadConstants.ShallowWaterHeight)
+                {
+                    LastRefusal = SwitchbackRefusal.CurveInWater;
+                    return null;
+                }
+            }
+        }
+        float[]? edgeGrades = null;
+        if (landings != null)
+        {
+            edgeGrades = new float[densePoints.Count];
+            for(int i=0;i<edgeGrades.Length;i++) edgeGrades[i] = landings[i] || (i>0 && landings[i-1])
+                ? Mathf.Min(RoadGrade.Configured,RoadSwitchbacks.EffectiveLandingGrade()) : RoadGrade.Configured;
+        }
         List<float> denseHeights = new List<float>(densePoints.Count);
-        
+
         foreach (var point in densePoints)
-            denseHeights.Add(BiomeBlendedHeight.GetBlendedHeight(point.x, point.y, worldGen));
-        
-        List<float> smoothedHeights = SmoothHeights(denseHeights, RoadConstants.HeightSmoothingWindow, out var debugInfos);
-        
+            denseHeights.Add(SampleTerrain(point));
+
+        List<float> smoothedHeights = SmoothHeights(denseHeights, followTerrain ? RoadConstants.HeightSmoothingWindow : SmoothingWindow(width), out var debugInfos);
+
         int overlapCount = DetectOverlap(densePoints, width);
         if (overlapCount > densePoints.Count * RoadConstants.OverlapThreshold)
         {
             Log.LogDebug($"Road path overlaps with existing roads ({overlapCount}/{densePoints.Count} points), blending heights");
             BlendWithExistingRoads(densePoints, smoothedHeights, width);
         }
-        
+
         Log.LogDebug($"Road path: {path.Count} waypoints -> {densePoints.Count} dense points");
         Log.LogDebug($"  Path length: {totalLength:F0}m, smoothing window: {RoadConstants.HeightSmoothingWindow} points");
         Log.LogDebug($"  Overlap: {overlapCount}/{densePoints.Count} points overlap existing roads");
 
-        Dictionary<Vector2i, List<RoadPoint>> tempPoints = new Dictionary<Vector2i, List<RoadPoint>>();
+        // Endpoint ramps: near each end of the road the final height blends
+        // from the ground the end has to meet toward the smoothed road
+        // height, so roads meet locations and terrain without a smoothed ledge.
+        float[] distanceFromStart = new float[densePoints.Count];
+        for (int i = 1; i < densePoints.Count; i++)
+            distanceFromStart[i] = distanceFromStart[i - 1] + Vector2.Distance(densePoints[i - 1], densePoints[i]);
+        float pathTotal = densePoints.Count > 0 ? distanceFromStart[densePoints.Count - 1] : 0f;
+
+        List<float> finalHeights = new List<float>(densePoints.Count);
         for (int i = 0; i < densePoints.Count; i++)
         {
-            AddRoadPoint(tempPoints, densePoints[i], width, smoothedHeights[i]);
-            m_debugInfo[densePoints[i]] = debugInfos[i];
+            float fromStart = distanceFromStart[i];
+            float fromEnd = pathTotal - fromStart;
+            float distFromNearestEnd = Mathf.Min(fromStart, fromEnd);
+            float? target = fromStart <= fromEnd ? startGround : endGround;
+            float rampBase = RoadEndpointRamp.BaseHeight(denseHeights[i], target, distFromNearestEnd);
+            finalHeights.Add(followTerrain
+                ? denseHeights[i]
+                : Mathf.Max(Mathf.Lerp(rampBase, smoothedHeights[i], RoadEndpointRamp.Blend(distFromNearestEnd)), minHeight));
         }
 
-        MergePoints(tempPoints,totalLength,true);
+        // A structure's end (StructureEnds): the road's last ApronLength to it is level at its height.
+        if (!followTerrain && LevelledEnds is { } levelledEnds && densePoints.Count > 1)
+            foreach (var (at, height) in levelledEnds)
+            {
+                bool atStart = (densePoints[0] - at).sqrMagnitude < 0.25f, atEnd = (densePoints[densePoints.Count - 1] - at).sqrMagnitude < 0.25f;
+                if (!atStart && !atEnd) continue;
+                // The levelled stretch never takes the piece's other end where that end is held at another height (a
+                // staircase's foot, another structure's end): the two cannot both be met, and the piece is refused.
+                float? other = atStart ? endGround : startGround;
+                if (pathTotal <= StructureEnds.ApronLength + StructureEnds.JoinOverlap + 1e-3f && other is float otherHeight
+                    && Mathf.Abs(otherHeight - Mathf.Max(height, minHeight)) > StructureEnds.StepTolerance)
+                {
+                    LastRefusal = LevelledOverHeldEnd;
+                    Log.LogDebug("Road refused: a structure's levelled end reaches a held end at another height");
+                    return null;
+                }
+                for (int i = 0; i < densePoints.Count; i++)
+                {
+                    float from = atStart ? distanceFromStart[i] : pathTotal - distanceFromStart[i];
+                    if (from <= StructureEnds.ApronLength + StructureEnds.JoinOverlap + 1e-3f) finalHeights[i] = Mathf.Max(height, minHeight);
+                }
+            }
+
+        // Smoothing and the ramp both move heights after the search priced the
+        // ground, so a route the search accepted can still be built too steep.
+        // This is where that is caught, and the ends are held: they are the
+        // heights the road has to meet. A waded ford is exempt: it is painted
+        // on the ground rather than built, so its profile is the river bed's
+        // and holding it to a road's grade would mean levelling the river.
+        if (!followTerrain)
+        {
+            float steepestBefore = RoadGrade.SteepestStep(densePoints, finalHeights);
+            if (RoadPitches.JunctionLanding > 0f && (joinedStart || joinedEnd))
+                edgeGrades = RoadPitches.ApplyJunctionLanding(densePoints, edgeGrades, RoadGrade.Configured,
+                    joinedStart, joinedEnd, RoadPitches.JunctionLanding);
+            if (RoadPitches.Enabled)
+            {
+                // Place the pitches on the profile the road will actually have at the cap, not on
+                // the ground-following one: a climb over 50 % ground is spread to the cap by the
+                // limiter, so judging its room on the raw rise dropped eases that fit.
+                var capped = new List<float>(finalHeights);
+                var basis = RoadGrade.Limit(densePoints, capped, RoadGrade.Configured, edgeGrades) ? capped : finalHeights;
+                edgeGrades = RoadPitches.PlacePitches(densePoints, basis, RoadGrade.Configured, edgeGrades,
+                    ground: FollowGround ? denseHeights : null) ?? edgeGrades;
+            }
+            if (!RoadGrade.Limit(densePoints, finalHeights, RoadPitches.LimitCap(RoadGrade.Configured, edgeGrades), edgeGrades))
+            {
+                Log.LogDebug(
+                    $"Road profile refused: ends {finalHeights[0]:F1}m and {finalHeights[finalHeights.Count - 1]:F1}m " +
+                    $"are {Mathf.Abs(finalHeights[finalHeights.Count - 1] - finalHeights[0]):F1}m apart over {pathTotal:F0}m, " +
+                    $"over the {RoadGrade.Configured:P0} cap including turn landings");
+                LastRefusal = landings != null ? "grade: ends too far apart once turn landings are flattened" : "grade: ends too far apart for the cap";
+                return null;
+            }
+            float steepestAfter = RoadGrade.SteepestStep(densePoints, finalHeights);
+            RoadGrade.RecordSteepest(steepestAfter);
+            if (steepestAfter < steepestBefore - 0.001f)
+                Log.LogDebug($"  Grade limited: steepest step {steepestBefore:P0} -> {steepestAfter:P0}");
+
+            // The limiter may cut a point below a raised ford's surface; the
+            // floor is a constant, so putting it back leaves the profile
+            // inside the cap.
+            ApplyFloor(finalHeights, minHeight);
+
+            // Held to the roads it meets after its grade was limited, a road can be pulled steeper than any cap
+            // (at the top of a 59 m staircase at 1937.8,751.4 a 19 m
+            // road from the stair's top was held up to a road 9 m above it within 10 m). Where a held stretch cannot be
+            // reached within the cap its pitches allow, it is let go: the road keeps its own heights there and
+            // passes that road at its own level rather than climbing to it. If it is still too steep, it is refused.
+            var own = new List<float>(finalHeights);
+            var heldAt = new bool[densePoints.Count];
+            var letGo = new bool[densePoints.Count];
+            float cap = RoadPitches.LimitCap(RoadGrade.Configured, edgeGrades);
+            for (int attempt = 0; ; attempt++)
+            {
+                for (int k = 0; k < own.Count; k++) finalHeights[k] = own[k];
+                System.Array.Clear(heldAt, 0, heldAt.Length);
+                junctions = HoldToNetwork(densePoints, finalHeights, width, cap, SampleTerrain, joinedStart, joinedEnd, heldAt,
+                    letGo, edgeGrades, minHeight);
+                // The floor again (a raised ford's surface, dry land's floor): held to a road below it, or eased
+                // down to one, a stretch beside a raised ford dipped under its deck. Before the grade is judged.
+                ApplyFloor(finalHeights, minHeight);
+                if (!RoadGrade.Capped(RoadGrade.Configured)) break;
+                int worst = WorstOverCap(densePoints, finalHeights, cap, edgeGrades, heldAt);
+                if (worst < 0) break;
+                if (attempt >= HeldLetGoRounds || !LetGoAround(worst, heldAt, letGo) || LetGoOntoRoad(densePoints, letGo, width))
+                {
+                    LastRefusal = "held to a road over the grade cap";
+                    Log.LogDebug($"Road refused: held to a road it meets, a step climbs over the {RoadGrade.Configured:P0} cap");
+                    return null;
+                }
+            }
+        }
+
+        // A structure's end holds (StructureEnds): the grade limiter and the hold to the roads it meets can move the
+        // levelled stretch, which left viaduct ends a step or more off the road. It
+        // is put back; where the road cannot then reach it within the grade cap, the piece is refused (a valley viaduct is
+        // then not built with this road).
+        if (!followTerrain && LevelledEnds is { } heldEnds && densePoints.Count > 1)
+        {
+            var moved = new bool[densePoints.Count];
+            bool any = false;
+            foreach (var (at, height) in heldEnds)
+            {
+                bool atStart = (densePoints[0] - at).sqrMagnitude < 0.25f, atEnd = (densePoints[densePoints.Count - 1] - at).sqrMagnitude < 0.25f;
+                if (!atStart && !atEnd) continue;
+                float target = Mathf.Max(height, minHeight);
+                for (int i = 0; i < densePoints.Count; i++)
+                {
+                    float from = atStart ? distanceFromStart[i] : pathTotal - distanceFromStart[i];
+                    if (from > StructureEnds.ApronLength + StructureEnds.JoinOverlap + 1e-3f || Mathf.Abs(finalHeights[i] - target) <= 0.01f) continue;
+                    finalHeights[i] = target;
+                    moved[i] = any = true;
+                }
+            }
+            // Judged only where it was put back: the steps into and along the levelled stretch.
+            if (any && RoadGrade.Capped(RoadGrade.Configured))
+            {
+                float cap = RoadPitches.LimitCap(RoadGrade.Configured, edgeGrades);
+                for (int i = 1; i < densePoints.Count; i++)
+                {
+                    if (!moved[i - 1] && !moved[i]) continue;
+                    float run = Vector2.Distance(densePoints[i - 1], densePoints[i]);
+                    if (run < 0.5f) continue;
+                    float allowed = edgeGrades != null && i < edgeGrades.Length ? Mathf.Max(edgeGrades[i], RoadGrade.Configured) : cap;
+                    if (Mathf.Abs(finalHeights[i] - finalHeights[i - 1]) / run > allowed + HeldCapMargin)
+                    {
+                        LastRefusal = "a structure's end cannot be met within the grade cap";
+                        Log.LogDebug("Road refused: a structure's levelled end cannot be met within the grade cap");
+                        return null;
+                    }
+                }
+            }
+        }
+
+        if (!followTerrain && turns != null && landings != null && landings.Contains(true) && !RoadSwitchbacks.Separated(densePoints, finalHeights, width,
+                RoadSwitchbacks.StairTurns || tightTurns ? landings : null, surfaceOnly: RoadSwitchbacks.StairTurns || tightTurns, widths: shapeWidths))
+        { LastRefusal = SwitchbackRefusal.LegsTooClose; Log.LogDebug("Road refused: switchback legs blend at different heights"); return null; }
+        return new PlannedPath(densePoints, finalHeights, debugInfos, width, totalLength, followTerrain) { Widths = shapeWidths, Junctions = junctions };
+    }
+
+    /// <summary>No point of a road below <paramref name="floor"/> (a raised ford's surface, dry land's floor): the one place
+    /// the floor is put back, after the grade limiter and again after the road is held to the roads it meets.</summary>
+    private static void ApplyFloor(List<float> heights, float floor)
+    {
+        if (floor > float.NegativeInfinity)
+            for (int k = 0; k < heights.Count; k++)
+                heights[k] = Mathf.Max(heights[k], floor);
+    }
+
+    /// <summary>Store a planned road. Nothing here can fail; every decision
+    /// was made in PlanRoadPath.</summary>
+    public static void Commit(PlannedPath plan, int addition = 0)
+    {
+        Dictionary<Vector2i, List<RoadPoint>> tempPoints = new Dictionary<Vector2i, List<RoadPoint>>();
+        for (int i = 0; i < plan.Points.Count; i++)
+        {
+            AddRoadPoint(tempPoints, plan.Points[i], plan.Widths != null && i < plan.Widths.Count ? plan.Widths[i] : plan.Width, plan.Heights[i], plan.FollowTerrain, addition,
+                unpainted: plan.Unpainted != null && i < plan.Unpainted.Count && plan.Unpainted[i]);
+
+            if (!RecordPointDebugInfo) continue;
+            RoadPointDebugInfo debugInfo = plan.DebugInfos[i];
+            debugInfo.SmoothedHeight = plan.Heights[i];
+            lock (m_recordGate) m_debugInfo[plan.Points[i]] = debugInfo;
+        }
+
+        MergePoints(tempPoints,plan.TotalLength,true);
+        if (plan.Junctions != null && SearchStats.Enabled) lock (m_recordGate) Junctions.AddRange(plan.Junctions);
+        RoadNetworkGenerator.IslandActivity?.Committed(plan.TotalLength);
+    }
+
+    /// <summary>Road points levelled to the given heights, stored without planning; painted unless
+    /// <paramref name="unpainted"/> (the ground under a bridge deck's ends, which is never painted).</summary>
+    public static void CommitLevelled(IList<Vector2> points, IList<float> heights, float width, bool unpainted = false)
+    {
+        var temp = new Dictionary<Vector2i, List<RoadPoint>>();
+        for (int i = 0; i < points.Count; i++)
+            AddRoadPoint(temp, points[i], width, heights[i], false, unpainted: unpainted);
+        MergePoints(temp);
+    }
+
+    /// <summary>A staircase's earthwork, stored with the road it climbs: a
+    /// cut-only point per cut (x, z, the height to lower the ground to).</summary>
+    public static void CommitCuts(IReadOnlyList<Vector3> cuts, float width)
+    {
+        var temp = new Dictionary<Vector2i, List<RoadPoint>>();
+        foreach (Vector3 c in cuts)
+            AddRoadPoint(temp, new Vector2(c.x, c.z), width, c.y, paintOnly: false, cutOnly: true);
+        MergePoints(temp);
+    }
+
+    /// <summary>
+    /// A staircase's cuts taken back where its pieces were taken away (RoadStairRuns.LayLanding): every cut-only point within
+    /// <paramref name="reach"/> of one of <paramref name="near"/> that <paramref name="taken"/> picks leaves the network. A
+    /// cut wins over any road's fill (RoadTerrainModifier), so left in, it dug a pit in the ground filled over it. Returns
+    /// how many stored records went.
+    /// </summary>
+    internal static int TakeBackCuts(IReadOnlyList<Vector2> near, float reach, Func<RoadPoint, bool> taken)
+    {
+        var cells = new HashSet<Vector2i>();
+        int rings = Mathf.CeilToInt(reach / GridSize) + 1;
+        foreach (Vector2 q in near)
+        {
+            Vector2i home = GetRoadGrid(q.x, q.y);
+            for (int y = home.y - rings; y <= home.y + rings; y++)
+                for (int x = home.x - rings; x <= home.x + rings; x++)
+                    cells.Add(new Vector2i(x, y));
+        }
+        bool Taken(RoadPoint rp)
+        {
+            if (!rp.cutOnly || !taken(rp)) return false;
+            foreach (Vector2 q in near)
+                if (Vector2.Distance(rp.p, q) <= reach) return true;
+            return false;
+        }
+        int removed = 0;
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            int cellsWithRoads = GridCellsWithRoads;
+            foreach (Vector2i cell in cells)
+            {
+                if (!m_roadPoints.TryGetValue(cell, out var points)) continue;
+                var kept = Array.FindAll(points, rp => !Taken(rp));
+                if (kept.Length == points.Length) continue;
+                removed += points.Length - kept.Length;
+                if (kept.Length > 0) m_roadPoints[cell] = kept;
+                else if (m_roadPoints.TryRemove(cell, out _)) cellsWithRoads--;
+            }
+            m_storedPointRecords -= removed;
+            GridCellsWithRoads = cellsWithRoads;
+        }
+        finally
+        {
+            m_roadCacheLock.ExitWriteLock();
+        }
+        return removed;
+    }
+
+    /// <summary>
+    /// Stored road points moved to new heights (RoadStairRuns.LayLanding: another road raised to a landing): each point in
+    /// <paramref name="changes"/>, as it was read, goes to its height in every cell it is filed in. A point no longer stored
+    /// as it was read is left. Returns how many stored records moved.
+    /// </summary>
+    internal static int SetRoadHeights(IReadOnlyList<(RoadPoint at, float to)> changes)
+    {
+        if (changes.Count == 0) return 0;
+        int moved = 0;
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            foreach (var (at, to) in changes)
+            {
+                Vector2i home = GetRoadGrid(at.p.x, at.p.y);
+                int rings = Mathf.CeilToInt(at.w / GridSize) + 1;
+                for (int y = home.y - rings; y <= home.y + rings; y++)
+                    for (int x = home.x - rings; x <= home.x + rings; x++)
+                    {
+                        if (!m_roadPoints.TryGetValue(new Vector2i(x, y), out var points)) continue;
+                        for (int k = 0; k < points.Length; k++)
+                            if (points[k].IsRoad && points[k].p == at.p && Mathf.Abs(points[k].h - at.h) < 1e-4f)
+                            {
+                                points[k].h = to;
+                                moved++;
+                            }
+                    }
+            }
+        }
+        finally
+        {
+            m_roadCacheLock.ExitWriteLock();
+        }
+        return moved;
+    }
+
+    /// <summary>Plan a road and store it, for the caller that lays one road in
+    /// one piece. False means it was refused and nothing was stored.</summary>
+    public static bool AddRoadPath(List<Vector2> path, float width, WorldGenerator worldGen,
+        float? startGround = null, float? endGround = null,
+        bool followTerrain = false, float minHeight = float.NegativeInfinity)
+    {
+        PlannedPath? plan = PlanRoadPath(path, width, worldGen, startGround, endGround, followTerrain, minHeight);
+        if (plan == null) return false;
+        Commit(plan);
+        return true;
     }
 
     /// <summary>
@@ -213,6 +1006,9 @@ public static partial class RoadSpatialGrid
     // Caller owns the grid write lock; no locking getters or callbacks inside the hash publication.
     private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed)
     {
+#if ROADS_TESTS
+        BeforeVersionCalculation?.Invoke();
+#endif
         uint hash = 2166136261u; // FNV offset basis
         int storedPoints = 0;
         int cells = 0;
@@ -263,7 +1059,9 @@ public static partial class RoadSpatialGrid
         c = a.paintOnly.CompareTo(b.paintOnly);
         if (c != 0) return c;
         c = a.cutOnly.CompareTo(b.cutOnly);
-        return c != 0 ? c : a.intoLocation.CompareTo(b.intoLocation);
+        if (c != 0) return c;
+        c = a.intoLocation.CompareTo(b.intoLocation);
+        return c != 0 ? c : a.unpainted.CompareTo(b.unpainted);
     }
 
     /// <summary>FNV-1a step over the four bytes of value, then an avalanche so neighbouring records do not cancel.</summary>
@@ -348,24 +1146,35 @@ public static partial class RoadSpatialGrid
         
         List<float> smoothed = new List<float>(heights.Count);
         int halfWindow = windowSize / 2;
-        
+        bool keepWindows = RecordPointDebugInfo;
+
         for (int i = 0; i < heights.Count; i++)
         {
             float sum = 0f;
             int count = 0;
             int windowStart = Mathf.Max(0, i - halfWindow);
             int windowEnd = Mathf.Min(heights.Count - 1, i + halfWindow);
-            
-            List<float> windowHeights = new List<float>();
-            
+
             for (int j = windowStart; j <= windowEnd; j++)
             {
                 sum += heights[j];
                 count++;
-                windowHeights.Add(heights[j]);
             }
             
             float smoothedHeight = sum / count;
+            if (windowStart > i - halfWindow || windowEnd < i + halfWindow)
+            {
+                // Within half a window of either end the window is one-sided,
+                // and the mean of a one-sided window on a slope is the height
+                // some way back along the road: the road arrived at its ends
+                // on a ledge (uphill) or a hump (downhill) as high as the
+                // slope times the missing half window. Fit a line through the
+                // window instead and read it at this point, which smooths the
+                // same bumps but is exact on a slope. Mid-road the window is
+                // symmetric and the line's value there is the mean, so the
+                // mean's arithmetic is kept unchanged.
+                smoothedHeight = LineFitAt(heights, windowStart, windowEnd, i, smoothedHeight);
+            }
             smoothed.Add(smoothedHeight);
             
             debugInfos.Add(new RoadPointDebugInfo
@@ -377,16 +1186,185 @@ public static partial class RoadSpatialGrid
                 WindowStart = windowStart,
                 WindowEnd = windowEnd,
                 ActualWindowSize = count,
-                WindowHeights = windowHeights.ToArray()
+                WindowHeights = keepWindows ? heights.GetRange(windowStart, count).ToArray() : null!
             });
         }
         
         return smoothed;
     }
 
+    /// <summary>
+    /// Least-squares line through heights[start..end] against the point index,
+    /// evaluated at index at; the mean is returned when the window has fewer
+    /// than two points.
+    /// </summary>
+    private static float LineFitAt(List<float> heights, int start, int end, int at, float mean)
+    {
+        int n = end - start + 1;
+        if (n < 2)
+            return mean;
+
+        double sx = 0, sxx = 0, sh = 0, sxh = 0;
+        for (int j = start; j <= end; j++)
+        {
+            double x = j - at;
+            double h = heights[j];
+            sx += x;
+            sxx += x * x;
+            sh += h;
+            sxh += x * h;
+        }
+
+        double det = n * sxx - sx * sx;
+        if (det <= 0)
+            return mean;
+        return (float)((sxx * sh - sx * sxh) / det);
+    }
+
+    /// <summary>Where a road met one already laid: the point it was pulled furthest from its own
+    /// profile (metres, + up), and how far the held road stands over the natural ground there
+    /// (+ fill, - cut): a large one is an earthwork ridge (seen at 896,4416).</summary>
+    public readonly struct Junction
+    {
+        public readonly Vector2 At;
+        public readonly float Pull, Earth;
+        /// <summary>Where along the new road: "start", "end" (a held stretch touching that end) or "middle".</summary>
+        public readonly string Where;
+        public Junction(Vector2 at, float pull, float earth, string where = "middle") { At = at; Pull = pull; Earth = earth; Where = where; }
+    }
+
+    /// <summary>Every junction of the roads committed this generation (under m_recordGate), for the
+    /// generation summary: recorded only with PROCEDURALROADS_TIMINGS (<see cref="SearchStats.Enabled"/>).</summary>
+    public static readonly List<Junction> Junctions = new();
+
+    /// <summary>How many held stretches a road may let go before it is refused.</summary>
+    internal const int HeldLetGoRounds = 4;
+
+    /// <summary>The index of the steepest step of a held profile over its own cap (the edge's own grade where
+    /// pitches set one, else <paramref name="cap"/>) by more than <see cref="HeldCapMargin"/>, or -1. A step
+    /// between two points both held to other roads is theirs, built within their own limits, and not judged.</summary>
+    internal static int WorstOverCap(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, float cap, IReadOnlyList<float>? edgeGrades, bool[] held)
+    {
+        int worst = -1;
+        float steepest = 0f;
+        for (int i = 1; i < points.Count && i < heights.Count; i++)
+        {
+            if (held[i - 1] && held[i]) continue;
+            float run = Vector2.Distance(points[i - 1], points[i]);
+            if (run < 0.5f) continue;
+            float grade = Mathf.Abs(heights[i] - heights[i - 1]) / run;
+            float allowed = edgeGrades != null && i < edgeGrades.Count ? Mathf.Max(edgeGrades[i], RoadGrade.Configured) : cap;
+            if (grade > allowed + HeldCapMargin && grade > steepest) { steepest = grade; worst = i; }
+        }
+        return worst;
+    }
+
+    /// <summary>Whether a let-go point would lie on another road's surface (within the two half widths): a road kept at its
+    /// own height there would cross that one at a different level, two surfaces mixing, and is refused instead (seen
+    /// beside the mountain cave entry at 1950,705).</summary>
+    internal static bool LetGoOntoRoad(List<Vector2> points, bool[] letGo, float width)
+    {
+        for (int i = 0; i < points.Count; i++)
+            if (letGo[i] && TryGetRoadHeightWithin(points[i], width, out _, out float near, out float other) && near < (width + other) / 2f)
+                return true;
+        return false;
+    }
+
+    /// <summary>Let go of the held stretch nearest step <paramref name="i"/> (its whole run of held points): the one
+    /// the road's own profile was eased toward and could not reach. False when nothing is held.</summary>
+    private static bool LetGoAround(int i, bool[] held, bool[] letGo)
+    {
+        int at = -1;
+        for (int d = 0; d < held.Length && at < 0; d++)
+        {
+            if (i - 1 - d >= 0 && held[i - 1 - d]) at = i - 1 - d;
+            else if (i + d < held.Length && held[i + d]) at = i + d;
+        }
+        if (at < 0) return false;
+        for (int k = at; k >= 0 && held[k]; k--) letGo[k] = true;
+        for (int k = at; k < held.Length && held[k]; k++) letGo[k] = true;
+        return true;
+    }
+    /// <summary>Allowance over the cap for a step of a held road: the heights it is held to are other roads'
+    /// own, read from their nearest points, and jitter by a few centimetres a metre.</summary>
+    internal const float HeldCapMargin = 0.1f;
+
+    /// <summary>
+    /// Where a road comes within reach of a road already laid -- running along it, crossing it,
+    /// or the mouth where it joins -- it takes that road's height there: the nearest point's
+    /// within its width and the terrain blend on both sides, as far as the terrain writer mixes
+    /// the two. Elsewhere it keeps its own profile, eased to and from those held stretches within
+    /// each edge's own grade limit, as the grade limiter gave them (<paramref name="edgeGrades"/>:
+    /// a pitch steeper than the cap, a rest or a turn landing gentler; <see cref="RoadGrade.Limit"/>),
+    /// else at <paramref name="cap"/>; held no lower than <paramref name="floor"/>. The road already laid is never
+    /// changed, so the same ground never carries two road surfaces.
+    /// </summary>
+    internal static List<Junction>? HoldToNetwork(List<Vector2> points, List<float> heights, float width, float cap,
+        System.Func<Vector2, float>? ground = null, bool joinedStart = false, bool joinedEnd = false, bool[]? heldOut = null,
+        bool[]? letGo = null, IReadOnlyList<float>? edgeGrades = null, float floor = float.NegativeInfinity)
+    {
+        if (!m_initialized || points.Count == 0) return null;
+        float band = width + 2f * RoadConstants.TerrainBlendMargin;
+        int n = points.Count;
+        var held = new bool[n];
+        bool any = false;
+        List<Junction>? junctions = null;
+        Junction? stretch = null;
+        int stretchFrom = 0;
+        string Where(int to) => stretchFrom == 0 ? (joinedStart ? "start on a road" : "start at a location")
+            : to == n - 1 ? (joinedEnd ? "end on a road" : "end at a location") : "middle";
+        for (int i = 0; i < n; i++)
+        {
+            if ((letGo == null || !letGo[i]) && TryGetRoadHeightWithin(points[i], band, out float h, out float near, out float nearWidth))
+            {
+                // Never below this road's own floor (a raised ford's surface, dry land's floor): held to a road below it,
+                // it stands on the floor, and its junction record says so.
+                h = Mathf.Max(h, floor);
+                if (stretch == null) stretchFrom = i;
+                // Per held stretch, the point the road was pulled furthest from its own profile.
+                float pull = h - heights[i];
+                // Its fill over the ground the road it meets already left there: that road's own surface
+                // within its width, blended out to the natural ground over the terrain margin. Against
+                // the natural ground, a road running along one laid on a fill counted that road's own
+                // embankment as a new junction ridge, and was refused for a ridge it did not make.
+                float under = ground == null ? float.NaN
+                    : Mathf.Lerp(ground(points[i]), h, RoadProfile.LevelBlend(near, nearWidth));
+                float earth = h - under;
+                if (stretch == null || Mathf.Abs(pull) > Mathf.Abs(stretch.Value.Pull))
+                    stretch = new Junction(points[i], pull, earth, Where(i));
+                heights[i] = h; held[i] = true; any = true;
+            }
+            else if (stretch != null)
+            {
+                var j = stretch.Value;
+                (junctions ??= new List<Junction>()).Add(new Junction(j.At, j.Pull, j.Earth, Where(i - 1)));
+                stretch = null;
+            }
+        }
+        if (stretch != null) { var j = stretch.Value; (junctions ??= new List<Junction>()).Add(new Junction(j.At, j.Pull, j.Earth, Where(n - 1))); }
+        if (heldOut != null) System.Array.Copy(held, heldOut, System.Math.Min(n, heldOut.Length));
+        if (!any || !RoadGrade.Capped(cap)) return junctions;
+        // Ease the road's own stretches to the held ones, both ways, each edge within its own limit;
+        // its two ends keep the heights they have to meet.
+        held[0] = held[n - 1] = true;
+        for (int i = 1; i < n; i++)
+        {
+            if (held[i]) continue;
+            float rise = RoadGrade.EdgeLimit(edgeGrades, i, cap) * Vector2.Distance(points[i - 1], points[i]);
+            heights[i] = Mathf.Clamp(heights[i], heights[i - 1] - rise, heights[i - 1] + rise);
+        }
+        for (int i = n - 2; i >= 0; i--)
+        {
+            if (held[i]) continue;
+            float rise = RoadGrade.EdgeLimit(edgeGrades, i + 1, cap) * Vector2.Distance(points[i + 1], points[i]);
+            heights[i] = Mathf.Clamp(heights[i], heights[i + 1] - rise, heights[i + 1] + rise);
+        }
+        return junctions;
+    }
+
     private static int DetectOverlap(List<Vector2> points, float width)
     {
-        if (!m_initialized || m_roadPoints.Count == 0)
+        if (!m_initialized || GridCellsWithRoads == 0)
             return 0;
 
         int overlapCount = 0;
@@ -396,13 +1374,12 @@ public static partial class RoadSpatialGrid
         {
             Vector2i grid = GetRoadGrid(point.x, point.y);
             
-            m_roadCacheLock.EnterReadLock();
-            try
             {
                 if (m_roadPoints.TryGetValue(grid, out var existingPoints))
                 {
                     foreach (var rp in existingPoints)
                     {
+                        if (rp.cutOnly) continue; // a staircase's cut is not a road to meet
                         if (Vector2.Distance(rp.p, point) < searchRadius)
                         {
                             overlapCount++;
@@ -411,10 +1388,6 @@ public static partial class RoadSpatialGrid
                     }
                 }
             }
-            finally
-            {
-                m_roadCacheLock.ExitReadLock();
-            }
         }
 
         return overlapCount;
@@ -422,7 +1395,7 @@ public static partial class RoadSpatialGrid
 
     private static void BlendWithExistingRoads(List<Vector2> points, List<float> heights, float width)
     {
-        if (!m_initialized || m_roadPoints.Count == 0)
+        if (!m_initialized || GridCellsWithRoads == 0)
             return;
 
         float blendRadius = width * RoadConstants.OverlapBlendRadiusMultiplier;
@@ -431,8 +1404,6 @@ public static partial class RoadSpatialGrid
         {
             Vector2i grid = GetRoadGrid(points[i].x, points[i].y);
             
-            m_roadCacheLock.EnterReadLock();
-            try
             {
                 if (m_roadPoints.TryGetValue(grid, out var existingPoints))
                 {
@@ -441,6 +1412,7 @@ public static partial class RoadSpatialGrid
                     
                     foreach (var rp in existingPoints)
                     {
+                        if (rp.cutOnly) continue; // nor a height to blend toward
                         float dist = Vector2.Distance(rp.p, points[i]);
                         if (dist < blendRadius)
                         {
@@ -454,14 +1426,11 @@ public static partial class RoadSpatialGrid
                         heights[i] = weightedSum / totalWeight;
                 }
             }
-            finally
-            {
-                m_roadCacheLock.ExitReadLock();
-            }
         }
     }
 
-    private static void AddRoadPoint(Dictionary<Vector2i, List<RoadPoint>> roadPoints, Vector2 p, float width, float height)
+    private static void AddRoadPoint(Dictionary<Vector2i, List<RoadPoint>> roadPoints, Vector2 p, float width, float height, bool paintOnly, int addition = 0, bool cutOnly = false,
+        bool unpainted = false)
     {
         Vector2i grid = GetRoadGrid(p.x, p.y);
         int radius = Mathf.CeilToInt(width / GridSize);
@@ -478,7 +1447,7 @@ public static partial class RoadSpatialGrid
                         list = new List<RoadPoint>();
                         roadPoints.Add(cellGrid, list);
                     }
-                    list.Add(new RoadPoint(p, width, height));
+                    list.Add(new RoadPoint(p, width, height, paintOnly, addition, cutOnly, unpainted: unpainted));
                 }
             }
         }
@@ -501,6 +1470,7 @@ public static partial class RoadSpatialGrid
             foreach(var points in tempPoints.Values) added=checked(added+points.Count);
             int total=checked(m_storedPointRecords+added);
             float? length=AddCommittedLength(m_committedPathLength,committedLength);
+            NoteFiled(tempPoints);
             int cells=GridCellsWithRoads;
             foreach (var kvp in tempPoints)
             {
@@ -513,16 +1483,18 @@ public static partial class RoadSpatialGrid
                 }
                 else
                 {
-                    m_roadPoints.Add(kvp.Key, kvp.Value.ToArray());
+                    m_roadPoints[kvp.Key] = kvp.Value.ToArray();
+                    cells++;
                 }
             }
             
+#if ROADS_TESTS
+            BeforeStatisticsPublication?.Invoke();
+#endif
             m_storedPointRecords=total;
             m_committedPathLength=length;
             if(initialize) m_initialized=true;
-            GridCellsWithRoads = m_roadPoints.Count;
-            m_cachedRoadGrid = new Vector2i(-999999, -999999);
-            m_cachedRoadPoints = null;
+            GridCellsWithRoads = cells;
         }
         finally
         {
@@ -551,61 +1523,44 @@ public static partial class RoadSpatialGrid
         return new Vector2i(x, y);
     }
 
+    /// <summary>The road weight at a point: how much of a road covers it and how wide that road is.
+    /// Lock-free: a commit replaces a cell's array, never edits it.</summary>
     public static void GetRoadWeight(float wx, float wy, out float weight, out float width)
     {
         Vector2i grid = GetRoadGrid(wx, wy);
 
-        m_roadCacheLock.EnterReadLock();
-        try
-        {
-            if (grid == m_cachedRoadGrid)
-            {
-                if (m_cachedRoadPoints != null)
-                {
-                    GetWeight(m_cachedRoadPoints, wx, wy, out weight, out width);
-                    return;
-                }
-                weight = 0f;
-                width = 0f;
-                return;
-            }
-        }
-        finally
-        {
-            m_roadCacheLock.ExitReadLock();
-        }
+        RoadPoint[]? points;
+        m_roadPoints.TryGetValue(grid, out points);
 
-        if (m_roadPoints.TryGetValue(grid, out var points))
+        if (points == null)
         {
-            GetWeight(points, wx, wy, out weight, out width);
-            
-            m_roadCacheLock.EnterWriteLock();
-            try
-            {
-                m_cachedRoadGrid = grid;
-                m_cachedRoadPoints = points;
-            }
-            finally
-            {
-                m_roadCacheLock.ExitWriteLock();
-            }
-        }
-        else
-        {
-            m_roadCacheLock.EnterWriteLock();
-            try
-            {
-                m_cachedRoadGrid = grid;
-                m_cachedRoadPoints = null;
-            }
-            finally
-            {
-                m_roadCacheLock.ExitWriteLock();
-            }
-            
             weight = 0f;
             width = 0f;
+            return;
         }
+        GetWeight(points, wx, wy, out weight, out width);
+    }
+
+    /// <summary>Whether <see cref="GetRoadWeight"/> gives this point a weight above zero: the first point of the cell that
+    /// weighs anything answers, without the widest weight being sought.</summary>
+    public static bool AnyRoadAt(float wx, float wy)
+    {
+        if (!m_roadPoints.TryGetValue(GetRoadGrid(wx, wy), out RoadPoint[]? points)) return false;
+        Vector2 pos = new Vector2(wx, wy);
+        for (int i = 0; i < points.Length; i++)
+        {
+            RoadPoint rp = points[i];
+            if (rp.cutOnly) continue;
+            float sqrDist = Vector2.SqrMagnitude(rp.p - pos);
+            float halfWidth = rp.w * 0.5f;
+            if (!(sqrDist < halfWidth * halfWidth)) continue;
+            float normalizedDist = Mathf.Sqrt(sqrDist) / halfWidth;
+            if (normalizedDist < RoadConstants.EdgeFalloffStart) return true;
+            // The same arithmetic as GetWeight: at the very edge the falloff can round to nothing.
+            float edgeT = (normalizedDist - RoadConstants.EdgeFalloffStart) / (1f - RoadConstants.EdgeFalloffStart);
+            if (1f - Smoothstep(edgeT) > 0f) return true;
+        }
+        return false;
     }
 
     private static void GetWeight(RoadPoint[] points, float wx, float wy, out float weight, out float width)
@@ -617,6 +1572,7 @@ public static partial class RoadSpatialGrid
         for (int i = 0; i < points.Length; i++)
         {
             RoadPoint rp = points[i];
+            if (rp.cutOnly) continue; // a staircase's cut is not painted road
             float sqrDist = Vector2.SqrMagnitude(rp.p - pos);
             float halfWidth = rp.w * 0.5f;
             float halfWidthSqr = halfWidth * halfWidth;
@@ -666,7 +1622,7 @@ public static partial class RoadSpatialGrid
     /// 4 m (a 2 m road reaches 3 m). From 4 m up the two agree and nothing changes.
     /// </summary>
     public static float ZoneReach(float width) =>
-        Mathf.Max(width, width * 0.5f + RoadConstants.TerrainBlendMargin);
+        Mathf.Max(width, RoadTerrainModifier.GatherRadius(width));
 
     public static List<RoadPoint> GetRoadPointsInZone(Vector2s zoneID)
     {
@@ -678,8 +1634,6 @@ public static partial class RoadSpatialGrid
         Vector3 zonePos = ZoneSystem.GetZonePos(zoneID);
         Vector2i grid = GetRoadGrid(zonePos.x, zonePos.z);
 
-        m_roadCacheLock.EnterReadLock();
-        try
         {
             for (int dy = -1; dy <= 1; dy++)
             {
@@ -690,7 +1644,9 @@ public static partial class RoadSpatialGrid
                     {
                         foreach (var rp in points)
                         {
-                            float reach = RoadConstants.HalfZoneSize + ZoneReach(rp.w);
+                            // A staircase's cut reaches only w/2 (plus a vertex spacing): gathered
+                            // wider, a zone it never touches waits for it forever, unstamped.
+                            float reach = RoadConstants.HalfZoneSize + (rp.cutOnly ? rp.w * 0.5f + RoadTerrainModifier.CutBatterReach + 1f : ZoneReach(rp.w));
                             if (rp.p.x >= zonePos.x - reach &&
                                 rp.p.x <= zonePos.x + reach &&
                                 rp.p.y >= zonePos.z - reach &&
@@ -702,10 +1658,6 @@ public static partial class RoadSpatialGrid
                     }
                 }
             }
-        }
-        finally
-        {
-            m_roadCacheLock.ExitReadLock();
         }
 
         return result;
@@ -772,6 +1724,105 @@ public static partial class RoadSpatialGrid
         return count;
     }
 
+    /// <summary>
+    /// The surface of the road nearest (<paramref name="x"/>, <paramref name="z"/>) within <paramref name="reach"/>, or NaN
+    /// where there is none: the finished ground a player stands on there, known before its zone loads (for aiming a
+    /// teleport through cli_call; the generator's ground lies far over a road's cut).
+    /// </summary>
+    public static float RoadHeightAt(float x, float z, float reach) =>
+        TryGetRoadHeightWithin(new Vector2(x, z), reach, out float height) ? height : float.NaN;
+
+    /// <summary>The stored height of the nearest road point within <paramref name="reach"/>, without allocating a
+    /// census; false when there is none.</summary>
+    public static bool TryGetRoadHeightWithin(Vector2 position, float reach, out float height) =>
+        TryGetRoadHeightWithin(position, reach, out height, out _, out _);
+
+    /// <param name="distance">How far the nearest road point is.</param>
+    /// <param name="width">That point's road width.</param>
+    public static bool TryGetRoadHeightWithin(Vector2 position, float reach, out float height, out float distance, out float width)
+    {
+        height = 0f;
+        distance = float.PositiveInfinity;
+        width = 0f;
+        if (!m_initialized || reach < 0) return false;
+        float best = reach * reach;
+        bool found = false;
+        int radius = RingRadius(reach);
+        Vector2i center = GetRoadGrid(position.x, position.y);
+        {
+            for (int x = -radius; x <= radius; x++)
+                for (int y = -radius; y <= radius; y++)
+                    if (m_roadPoints.TryGetValue(new Vector2i(center.x+x,center.y+y), out var points))
+                        foreach (var point in points)
+                        {
+                            float d = (point.p-position).sqrMagnitude;
+                            if (d <= best && point.IsRoad) { best=d; height=point.h; width=point.w; found=true; }
+                        }
+        }
+        if (found) distance = Mathf.Sqrt(best);
+        return found;
+    }
+
+    /// <param name="minHeight">Only road whose surface stands this high or higher ...</param>
+    /// <param name="maxHeight">... and this high or lower.</param>
+    public static bool TryGetRoadWithin(Vector2 position, float reach, out Vector2 nearest, System.Func<Vector2, bool>? allowed = null,
+        float minHeight = float.NegativeInfinity, float maxHeight = float.PositiveInfinity)
+    {
+        nearest = position;
+        if (!m_initialized || reach < 0) return false;
+        float best = reach * reach;
+        bool found = false;
+        int radius = RingRadius(reach);
+        Vector2i center = GetRoadGrid(position.x, position.y);
+        {
+            for (int x = -radius; x <= radius; x++)
+                for (int y = -radius; y <= radius; y++)
+                    if (m_roadPoints.TryGetValue(new Vector2i(center.x+x,center.y+y), out var points))
+                        foreach (var point in points)
+                        {
+                            float distance = (point.p-position).sqrMagnitude;
+                            if (distance <= best && !point.cutOnly && point.h >= minHeight && point.h <= maxHeight && (allowed == null || allowed(point.p))) { best=distance; nearest=point.p; found=true; }
+                        }
+        }
+        return found;
+    }
+
+    /// <summary>The ground a road meeting the network is judged on (at grade, arriving level, branching off a trunk): the
+    /// ground the game renders (<see cref="BiomeBlendedHeight"/>), which the roads are planned and their junctions measured
+    /// over. One owner for the join search (RoadPathfinder) and the trunk branch (RoadNetworkGenerator.TrunkBranch): the
+    /// search read the world generator's raw height, which differs near biome borders.</summary>
+    internal static float JunctionGround(Vector2 p, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world);
+
+    /// <summary>
+    /// The nearest road point within <paramref name="reach"/> whose surface is within
+    /// <paramref name="maxStep"/> of <paramref name="groundHere"/>, the ground a road arriving here
+    /// stands on: a junction a road can join at grade. One on a fill or in a cut beside it is not
+    /// (a junction at 896,4416 created a large earthwork ridge that
+    /// looked bad: junctions are planned where the terrain can support them).
+    /// </summary>
+    public static bool TryGetRoadAtGradeWithin(Vector2 position, float reach, float groundHere, float maxStep, out Vector2 nearest,
+        System.Func<Vector2, bool>? allowed = null)
+    {
+        nearest = position;
+        if (!m_initialized || reach < 0) return false;
+        float best = reach * reach;
+        bool found = false;
+        int radius = RingRadius(reach);
+        Vector2i center = GetRoadGrid(position.x, position.y);
+        {
+            for (int x = -radius; x <= radius; x++)
+                for (int y = -radius; y <= radius; y++)
+                    if (m_roadPoints.TryGetValue(new Vector2i(center.x+x,center.y+y), out var points))
+                        foreach (var point in points)
+                        {
+                            float distance = (point.p-position).sqrMagnitude;
+                            if (distance <= best && point.IsRoad && Mathf.Abs(point.h - groundHere) <= maxStep
+                                && (allowed == null || allowed(point.p))) { best=distance; nearest=point.p; found=true; }
+                        }
+        }
+        return found;
+    }
+
     public static List<RoadPoint> GetRoadPointsNearPosition(Vector3 worldPos, float radius)
     {
         List<RoadPoint> result = new List<RoadPoint>();
@@ -785,8 +1836,6 @@ public static partial class RoadSpatialGrid
         int cellRadius = Mathf.CeilToInt(radius / GridSize) + 1;
         Vector2i centerGrid = GetRoadGrid(worldPos.x, worldPos.z);
 
-        m_roadCacheLock.EnterReadLock();
-        try
         {
             for (int dy = -cellRadius; dy <= cellRadius; dy++)
             {
@@ -803,10 +1852,6 @@ public static partial class RoadSpatialGrid
                     }
                 }
             }
-        }
-        finally
-        {
-            m_roadCacheLock.ExitReadLock();
         }
 
         result.Sort((a, b) => (a.p - pos2D).sqrMagnitude.CompareTo((b.p - pos2D).sqrMagnitude));
@@ -902,6 +1947,7 @@ public static partial class RoadSpatialGrid
             foreach(var cell in pointsByGrid)
                 if(!m_roadPoints.ContainsKey(cell.Key)) added=checked(added+cell.Value.Count);
             int total=checked(m_storedPointRecords+added);
+            s_narrowestFiled = 0f;
             foreach (var kvp in pointsByGrid)
             {
                 Vector2i grid = kvp.Key;
@@ -918,8 +1964,6 @@ public static partial class RoadSpatialGrid
             if(added>0) m_committedPathLength=null;
             m_initialized = true;
             
-            m_cachedRoadGrid = new Vector2i(-999999, -999999);
-            m_cachedRoadPoints = null;
         }
         finally
         {
@@ -928,12 +1972,32 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
+    /// Every stored road point, copied out under the read lock. Unordered and
+    /// without the road each belongs to: the grid keeps a set per cell.
+    /// </summary>
+    public static List<RoadPoint> SnapshotAllRoadPoints()
+    {
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            var all = new List<RoadPoint>();
+            foreach (var cell in m_roadPoints.Values) all.AddRange(cell);
+            return all;
+        }
+        finally
+        {
+            m_roadCacheLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
     /// Serialize the entire road network to a byte array for global persistence.
-    /// Version 4: [4][geometry encoding 2-5][the old geometry payload after its version]
+    /// Version 4: [4][geometry encoding 2-6][the old geometry payload after its version]
     /// [known-length byte 0 or 1][committed planned-path length:float]. Geometry/hash inputs are unchanged.
     /// Older Roads readers reject v4; this reader also accepts legacy v1-v3 with unknown nonempty length.
-    /// Geometry encodings 4 (the cut-only flag) and 5 (the into-location flag) occur only inside the v4 envelope. Encodings 3
-    /// and up carry the append block ([count][parent ids]); under encodings 4 and 5 it is written even when empty (count 0).
+    /// Geometry encodings 4 (the cut-only flag), 5 (the into-location flag) and 6 (the unpainted flag) occur only inside the v4
+    /// envelope. Encodings 3 and up carry the append block ([count][parent ids]); under encodings 4 to 6 it is written even
+    /// when empty (count 0).
     /// </summary>
     public static byte[]? SerializeAllRoadPoints()
     {
@@ -947,18 +2011,20 @@ public static partial class RoadSpatialGrid
             
             // Version 2 adds the paint-only flag per point (waded fords), 3 the
             // append id, 4 the cut-only flag (staircase earthwork), 5 the
-            // into-location flag (a road onto a location's landing). Each is
+            // into-location flag (a road onto a location's landing), 6 the unpainted
+            // flag (the road a structure stands on past its stairs). Each is
             // written only when the network needs it, so a road-only network
             // saves exactly as before.
             bool appended = s_appendParents.Count > 0;
-            bool cuts = false, intoLocation = false;
+            bool cuts = false, intoLocation = false, unpainted = false;
             foreach (var cell in m_roadPoints.Values)
                 foreach (var rp in cell)
                 {
                     cuts |= rp.cutOnly;
                     intoLocation |= rp.intoLocation;
+                    unpainted |= rp.unpainted;
                 }
-            int format = intoLocation ? 5 : cuts ? 4 : appended ? 3 : 2;
+            int format = unpainted ? 6 : intoLocation ? 5 : cuts ? 4 : appended ? 3 : 2;
             writer.Write(4);
             writer.Write(format);
             
@@ -983,6 +2049,7 @@ public static partial class RoadSpatialGrid
                     writer.Write(rp.paintOnly);
                     if (format >= 4) writer.Write(rp.cutOnly);
                     if (format >= 5) writer.Write(rp.intoLocation);
+                    if (format >= 6) writer.Write(rp.unpainted);
                     if (format >= 3) writer.Write(rp.addition);
                 }
             }
@@ -1035,8 +2102,8 @@ public static partial class RoadSpatialGrid
             
             envelope=reader.ReadInt32();
             version=envelope==4 ? reader.ReadInt32() : envelope;
-            if ((envelope==4 && (version < 2 || version > 5)) || (envelope!=4 && (version < 1 || version > 3)))
-                return Refuse("a format this build does not know (it reads envelope 4 with encodings 2-5, and formats 1-3 bare)");
+            if ((envelope==4 && (version < 2 || version > 6)) || (envelope!=4 && (version < 1 || version > 3)))
+                return Refuse("a format this build does not know (it reads envelope 4 with encodings 2-6, and formats 1-3 bare)");
             
             int cellCount = reader.ReadInt32();
             if (cellCount < 0 || cellCount > 1000000)
@@ -1069,6 +2136,7 @@ public static partial class RoadSpatialGrid
                     bool paintOnly = version >= 2 && reader.ReadBoolean();
                     bool cutOnly = version >= 4 && reader.ReadBoolean();
                     bool intoLocation = version >= 5 && reader.ReadBoolean();
+                    bool unpainted = version >= 6 && reader.ReadBoolean();
                     int addition = version >= 3 ? reader.ReadInt32() : 0;
                     if (!ManualRoadDraft.IsFinite(px) || !ManualRoadDraft.IsFinite(py) ||
                         !ManualRoadDraft.IsFinite(w) || w <= 0 || !ManualRoadDraft.IsFinite(h) || addition < 0)
@@ -1079,7 +2147,7 @@ public static partial class RoadSpatialGrid
                         dropped++;
                         continue;
                     }
-                    points.Add(new RoadPoint(new Vector2(px, py), w, h, paintOnly, addition, cutOnly, intoLocation));
+                    points.Add(new RoadPoint(new Vector2(px, py), w, h, paintOnly, addition, cutOnly, intoLocation, unpainted));
                 }
                 
                 var key=new Vector2i(gridX,gridY);
@@ -1128,14 +2196,14 @@ public static partial class RoadSpatialGrid
             }
             if (ms.Position != ms.Length) return Refuse($"{ms.Length - ms.Position} byte(s) left over after the network");
             int worldSeed=WorldGenerator.instance?.GetSeed() ?? 0;
+            var cells = NewCells(loadedPoints);
             m_roadCacheLock.EnterWriteLock();
             try
             {
-                int networkVersion=ComputeRoadNetworkVersion(loadedPoints,worldSeed);
+                int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed);
                 s_appendParents=parents;
-                m_roadPoints = loadedPoints;
-                m_cachedRoadGrid = new Vector2i(-999999, -999999);
-                m_cachedRoadPoints = null;
+                s_narrowestFiled = 0f;
+                m_roadPoints = cells;
                 m_initialized = true;
                 GridCellsWithRoads = loadedPoints.Count;
                 m_storedPointRecords=totalPoints;

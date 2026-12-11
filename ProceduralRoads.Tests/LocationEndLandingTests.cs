@@ -95,7 +95,7 @@ public class LocationEndLandingTests : IDisposable
     /// <summary>The live numbers: the end held at 38.83 at x = 0, the ground 39.8 there, then rising at 44 % (over the
     /// 35 % cap) to 50.4 at 30 m and level past it; 11.5 m up over the first 36 m. Without the landing the profile is one
     /// climb at the cap from the end; with it the last 6 m into the location are at or under 5 %, and the road is still built
-    /// within the cap (its pitches beside the landing at most PitchGrade).</summary>
+    /// within the cap on every edge.</summary>
     [Fact]
     public void ALocationEndHeldAtItsGroundEndsOnALevelLandingWithinTheCap()
     {
@@ -105,6 +105,7 @@ public class LocationEndLandingTests : IDisposable
         RoadPitches.Enabled = true;
         RoadSpatialGrid.FollowGround = true;
         const float held = 38.83f;
+        float landing = (float)PlainRoads.ModDefaults["junction landing"];
 
         // As it was: no landing anywhere, the end clamped onto the cap.
         RoadPitches.JunctionLanding = 0f;
@@ -112,26 +113,26 @@ public class LocationEndLandingTests : IDisposable
         Assert.NotNull(before);
         var b = before![0];
         Assert.Equal(held, b.Heights[0], 2);
-        Assert.True(GradeOver(b, 0f, 6f) > 0.15f, $"the end already level: {GradeOver(b, 0f, 6f):P1}");
+        Assert.True(GradeOver(b, 0f, landing) > 0.15f, $"the end already level: {GradeOver(b, 0f, landing):P1}");
         Assert.InRange(GradeOver(b, 0f, 36f), 0.25f, RoadGrade.Configured + 0.005f);
 
         // With the landing (the mod's own length).
-        RoadPitches.JunctionLanding = 6f;
+        RoadPitches.JunctionLanding = landing;
         var after = RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(64f), new List<RoadCrossing>(), 4f, held, null);
         Assert.NotNull(after);
         var a = after![0];
         Assert.Equal(held, a.Heights[0], 2);
         Assert.True(a.LocationLandingStart, "the location end was not marked as landed");
         Assert.False(a.LocationLandingEnd, "the free end got a landing");
-        Assert.True(Steepest(a, 0f, 6f) <= RoadPitches.JunctionLandingGrade + 1e-3f, $"landing at {Steepest(a, 0f, 6f):P1}");
-        // The pitch beside it and the rest of the climb within the cap's allowance; the crest still met.
-        Assert.True(Steepest(a, 0f, 64f) <= RoadPitches.PitchGrade + 1e-3f, $"steepest {Steepest(a, 0f, 64f):P1}");
+        Assert.True(Steepest(a, 0f, landing) <= RoadPitches.JunctionLandingGrade + 1e-3f, $"landing at {Steepest(a, 0f, landing):P1}");
+        // The climb beside it and the rest of the road within the cap; the crest still met.
+        Assert.True(Steepest(a, 0f, 64f) <= RoadGrade.Configured + 1e-3f, $"steepest {Steepest(a, 0f, 64f):P1}");
         Assert.True(Steepest(a, 14f, 64f) <= RoadGrade.Configured + 1e-3f, $"past the pitch {Steepest(a, 14f, 64f):P1}");
         Assert.InRange(a.Heights[a.Heights.Count - 1], 50.0f, 50.8f);
     }
 
     /// <summary>A location end whose landing leaves the climb too little room: 6.8 m up over 20 m between two held ends fits
-    /// at the 35 % cap (7.0 m), but not after a 6 m landing at 5 % and an 8 m pitch at 50 % (6.4 m). The road is refused
+    /// at the 35 % cap (7.0 m), but not after a 6 m landing at 5 % (5.2 m). The road is refused
     /// (RoadGrade.Limit, "ends too far apart"), never kept with its end over spec.</summary>
     [Fact]
     public void ALocationEndWhoseLandingLeavesTooLittleRoomIsRefused()
@@ -143,7 +144,7 @@ public class LocationEndLandingTests : IDisposable
         RoadPitches.JunctionLanding = 0f;
         Assert.NotNull(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, 40f, 46.8f));
 
-        RoadPitches.JunctionLanding = 6f;
+        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
         Assert.Null(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, 40f, 46.8f));
         Assert.StartsWith("grade:", RoadSpatialGrid.LastRefusal);
     }

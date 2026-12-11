@@ -77,11 +77,18 @@ public static class DvergrWoodBridge
     public const float StringerDrop = 0.5f;
     /// <summary>Plank to plank along the deck.</summary>
     public const float PlankPitch = 1f;
-    /// <summary>The beam's length (along its local x), width and depth.</summary>
-    public const float BeamLength = 6f, BeamWidth = 0.8f, BeamDepth = 0.8f;
+    /// <summary>The beam's length (along its local x), width (its local z) and depth, as measured
+    /// (<see cref="BuriedPieces.DataOf"/>).</summary>
+    public static float BeamLength => BridgeLayout.Measured(Plank).Max.x - BridgeLayout.Measured(Plank).Min.x;
+    /// <inheritdoc cref="BeamLength"/>
+    public static float BeamWidth => BridgeLayout.Measured(Plank).Max.z - BridgeLayout.Measured(Plank).Min.z;
+    /// <inheritdoc cref="BeamLength"/>
+    public static float BeamDepth => BridgeLayout.Measured(Plank).Max.y - BridgeLayout.Measured(Plank).Min.y;
     /// <summary>One pile's length and its square side. Its collar and LOD children's RandomSpawn runs only while a
     /// location spawns, so a pole spawned on its own shows both.</summary>
-    public const float PileLength = 4f, PileWidth = 0.8f;
+    public static float PileLength => BridgeLayout.Measured(Pile).Max.y - BridgeLayout.Measured(Pile).Min.y;
+    /// <inheritdoc cref="PileLength"/>
+    public static float PileWidth => BridgeLayout.Measured(Pile).Max.x - BridgeLayout.Measured(Pile).Min.x;
     /// <summary>How far a pile's top stands over the walking surface (the pier stands its top piles 2.6 m over the
     /// planks' top; this is an open choice).</summary>
     public const float PileAboveDeck = 0.75f;
@@ -93,10 +100,10 @@ public static class DvergrWoodBridge
     /// <summary>A mist light's origin over the top of the pile it stands on, as on the pier: its box sits 0.15 m into the
     /// pile's top.</summary>
     public const float LightOverPile = 0.5f;
-    /// <summary>A mist light's box top over its origin.</summary>
-    public const float LightBoxTop = 0.09f;
+    /// <summary>A mist light's box top over its origin, as measured (<see cref="BuriedPieces.DataOf"/>).</summary>
+    public static float LightBoxTop => BridgeLayout.Measured(Light).Max.y;
     /// <summary>The kit's highest point over the walking surface: a mist light's box on a pile's top.</summary>
-    public const float TopOverDeck = PileAboveDeck + LightOverPile + LightBoxTop;
+    public static float TopOverDeck => PileAboveDeck + LightOverPile + LightBoxTop;
     /// <summary>The share of Dvergr wood bridges that have mist lights at all (only some do, as in the harbour).</summary>
     public const float LitBridgeChance = 1f / 3f;
     /// <summary>On a bridge that has them, the chance each top pile carries one (the pier's demisters' RandomSpawn); one
@@ -117,11 +124,6 @@ public static class DvergrWoodBridge
     /// <summary>Whether the crossing is laid in this kit's shape at all: a bridge, or a ford's spanned footbridge.</summary>
     private static bool IsSpanFord(RoadCrossing crossing) => crossing.Kind == CrossingKind.Ford && crossing.Style == FordStyle.Span;
 
-    /// <summary>The planks' walking surface: the wooden kits' deck for the same crossing (a bridge's
-    /// <see cref="BridgeLayout.DeckHeight"/>, a ford span's <see cref="BridgeLayout.SpanDeckHeight"/>), so the ends do not move.</summary>
-    public static float DeckHeight(RoadCrossing crossing, WorldGenerator world) =>
-        IsSpanFord(crossing) ? BridgeLayout.SpanDeckHeight(crossing, world) : BridgeLayout.DeckHeight(crossing, world);
-
     /// <summary>The bents along the deck, from the near deck end (0) to the far one (<see cref="BridgeLayout.BuiltLength"/>):
     /// as many equal bays as keep each at most <see cref="BentSpacing"/>. The same over a river: the navigation gap opens
     /// whole bays of it (<see cref="NavigationBays"/>), so the complete bridge is one regular structure.</summary>
@@ -134,7 +136,7 @@ public static class DvergrWoodBridge
     }
 
     /// <summary>The deck from the planks' top (the walking surface) to the stringers' bottom.</summary>
-    public const float DeckDepth = BeamDepth + StringerDrop;
+    public static float DeckDepth => BeamDepth + StringerDrop;
 
     /// <summary>
     /// The bays left open over a river: the first, how many, and whether their deck is open too (<paramref name="deck"/>
@@ -149,7 +151,7 @@ public static class DvergrWoodBridge
     {
         if (crossing == null || world == null || crossing.Kind != CrossingKind.Bridge || BridgeLayout.IsFreeSpan(crossing, world))
             return null;
-        float deckH = DeckHeight(crossing, world);
+        float deckH = BridgeLayout.WoodDeckHeight(crossing, world);
         if (BridgeLayout.NavigationChannel(crossing, world, deckH - DeckDepth, deckH, BridgeStructures.Kit.DvergrWood) is not BridgeLayout.ShipWay way)
             return null;
         float[] bents = BentAlongs(BridgeLayout.BuiltLength(crossing.Width));
@@ -176,7 +178,7 @@ public static class DvergrWoodBridge
     public static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
         Solve(crossing, world, worldSeed, ruin: true, openGap: true);
 
-    /// <summary>The bridge whole (<see cref="StructureWear"/>: bridges not weathered): nothing missing, its gap over a river
+    /// <summary>The bridge whole (<see cref="StructureWear"/>: bridges not weathered): nothing missing, its gap over a ship's way
     /// still open for boats.</summary>
     internal static List<StructurePiece> SolveWhole(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
         Solve(crossing, world, worldSeed, ruin: false, openGap: true);
@@ -192,7 +194,7 @@ public static class DvergrWoodBridge
         Vector2 from = crossing.FromBank, dir = crossing.Direction, side = new(-dir.y, dir.x);
         float yaw = BridgeLayout.YawDegrees(dir);              // a beam's length (local x) across the deck
         float alongYaw = yaw + 90f;                            // ... and along it
-        float deckH = DeckHeight(crossing, world);            // the wooden kit's, so the ends are its own
+        float deckH = BridgeLayout.WoodDeckHeight(crossing, world);            // the wooden kit's, so the ends are its own
         float length = BridgeLayout.BuiltLength(crossing.Width);
         bool freeSpan = crossing.Kind == CrossingKind.Bridge && BridgeLayout.IsFreeSpan(crossing, world);
         (int first, int count, bool deck)? gap = IsSpanFord(crossing) ? null : NavigationBays(crossing, world);
@@ -202,7 +204,7 @@ public static class DvergrWoodBridge
         BridgeLayout.RuinProfile profile = Profile;
         // The finished ground (StructureGround): the piles stand on it, and the end stairs' columns are carried down to it.
         var (nearEnd, farEnd) = StructureEnds.Of(crossing, world);
-        System.Func<Vector2, float> groundAt = StructureGround.Of(world, nearEnd, farEnd, BeamLength * 0.5f + BuriedPieces.Growth);
+        System.Func<Vector2, float> groundAt = StructureGround.At(world);
 
         float[] bents = BentAlongs(length);
         int n = bents.Length;
@@ -291,7 +293,7 @@ public static class DvergrWoodBridge
             int bay = BayOf(along);
             if (!Carried(bay)) continue;
             bool endBay = bay == 0 || bay == n - 2;
-            float closeness = length > 0f ? 1f - Mathf.Abs(along - length * 0.5f) / (length * 0.5f) : 0f;
+            float closeness = length > 0f ? 1f - FloatBits.Abs(along - length * 0.5f) / (length * 0.5f) : 0f;
             bool lost = ruin && !endBay
                 && r.Roll(j, BridgeLayout.Ruin.Centre, RolePlank) >= BridgeLayout.RuinProfile.Survives(profile.Span(closeness), profile.DeckShare);
             bool lastLost = j > 0 && !plankAt[j - 1] && Carried(BayOf((j - 0.5f) * PlankPitch));
@@ -313,6 +315,8 @@ public static class DvergrWoodBridge
         BridgeLayout.LayEndStairs(pieces, groundAt, farEnd, side, r, BridgeLayout.Bays(crossing.Width) + 1, StairPrefab, Pile, PileLength);
 
         EmitLights(pieces, r, tops, yaw);
+        // Its end stairs wholly in the ground left out where the bridge stands without them (the one owner), before it is ruined.
+        BridgeLayout.LeaveOutBuried(pieces, groundAt, crossing, world, p => p.Kind == StructurePieceKind.Stair);
 
         // Every piece worn as the vanilla harbour's (Location.m_applyRandomDamage), in the one ruin owner.
         if (ruin) r.ApplyLocationDamage(pieces);
@@ -380,5 +384,5 @@ public static class DvergrWoodBridge
     /// <summary>One line for road_bridge_repairs and road_crossings.</summary>
     public static string Describe(RoadCrossing crossing, WorldGenerator world) =>
         System.FormattableString.Invariant(
-            $"{(IsSpanFord(crossing) ? "ford span, " : "")}deck {DeckHeight(crossing, world):F1} m, {BentAlongs(BridgeLayout.BuiltLength(crossing.Width)).Length} bents over {BridgeLayout.BuiltLength(crossing.Width):F0} m{(BridgeLayout.IsFreeSpan(crossing, world) ? ", free span" : "")}");
+            $"{(IsSpanFord(crossing) ? "ford span, " : "")}deck {BridgeLayout.WoodDeckHeight(crossing, world):F1} m, {BentAlongs(BridgeLayout.BuiltLength(crossing.Width)).Length} bents over {BridgeLayout.BuiltLength(crossing.Width):F0} m{(BridgeLayout.IsFreeSpan(crossing, world) ? ", free span" : "")}");
 }

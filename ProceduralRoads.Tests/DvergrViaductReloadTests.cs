@@ -28,74 +28,114 @@ public sealed class DvergrViaductReloadTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadNetworkPersistence.Reset();
         RoadSpatialGrid.Clear();
+        PlacedLocations.Reset();
         _scope.Dispose();
     }
 
-    /// <summary>One bridge in a record before format 5: version, its banks and bed, and (format 3 and on) the kit stored
-    /// as its number and one; format 4 adds its ends, none here.</summary>
-    private static byte[] OldRecord(int version, float bank, int kit)
+    /// <summary>A world generated with a valley viaduct, saved and loaded the way a world load does: the crossing comes
+    /// back as a viaduct (the same banks, still a valley jump), its pieces are planned again, the same ones, its keep-out
+    /// stands again, and the record of the crossing is the same bytes.</summary>
+    [Fact]
+    public void ASavedAndReloadedNetworkStillYieldsItsViaducts()
     {
-        using var ms = new System.IO.MemoryStream();
-        using (var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+        var world = new DvergrViaductTests.MistValley();
+        _scope.WithWorld(world).WithZoneSystem();
+        foreach ((string name, float x) in new[] { ("StartTemple", -100f), ("Eikthyrnir", 100f) })
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 10f },
+                m_position = new Vector3(x, world.GetHeight(x, 0f), 0f),
+            });
+        _scope.WithZdos().WithNetwork(server: true);
+        RoadNetworkGenerator.Reset();
+        // A Mistlands destination is placed before its roads (PlacedLocations.PlacesFirst), here as the load would have placed it
+        // (it levels nothing): one not placed would be given no road.
+        PlacedLocations.Reset();
+        PlacedLocations.Remember(new PlacedLocationRecord
         {
-            w.Write(version); w.Write(1);
-            foreach (float f in new[] { -31f, 0f, 31f, 0f, 26f, -6f, 0f, 20f }) w.Write(f);
-            w.Write((int)CrossingKind.Bridge); w.Write((int)FordStyle.None);
-            if (version >= 2) w.Write(0);
-            if (version >= 3) w.Write(kit);
-            if (version >= 4) for (int end = 0; end < 2; end++) for (int f = 0; f < 7; f++) w.Write(0);
+            Prefab = "Eikthyrnir", Centre = new Vector2(100f, 0f), Root = world.GetHeight(100f, 0f), X0 = 40, Z0 = -60, W = 121, H = 121,
+        });
+        bool viaducts = RoadPathfinder.ConfiguredViaducts;
+        RoadPathfinder.ConfiguredViaducts = true;
+        try
+        {
+            RoadNetworkGenerator.GenerateRoads(force: true);
         }
-        return ms.ToArray();
+        finally
+        {
+            RoadPathfinder.ConfiguredViaducts = viaducts;
+        }
+
+        RoadCrossing before = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
+        Assert.True(DvergrViaduct.Applies(before, world));
+        int seed = world.GetSeed();
+        List<StructurePiece> planned = BridgeStructures.Solve(before, world, seed);
+        Assert.NotEmpty(planned);
+        List<Vector2s> zones = StructurePlans.PlannedZones;
+        int piecesInZones = zones.Sum(z => StructurePlans.PlannedPieceCount(z));
+        byte[] record = RoadNetworkPersistence.SerializeRoadCrossings(RoadNetworkGenerator.GetRoadCrossings());
+        Vector2 under = before.Center;
+        (int, int) Cell(Vector2 p) => (Mathf.RoundToInt(p.x / RoadPathfinder.CellSize), Mathf.RoundToInt(p.y / RoadPathfinder.CellSize));
+        Assert.True(DvergrViaduct.Standing(Cell(under).Item1, Cell(under).Item2));
+
+        RoadNetworkGenerator.SaveGlobalRoadData();
+        RoadNetworkGenerator.Reset();
+        Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
+        Assert.False(DvergrViaduct.Standing(Cell(under).Item1, Cell(under).Item2));
+
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), $"the network did not load back: {RoadSpatialGrid.LastReadRefusal}");
+        RoadCrossing after = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
+        Assert.Equal(before.FromBank, after.FromBank);
+        Assert.Equal(before.ToBank, after.ToBank);
+        Assert.True(DvergrViaduct.Applies(after, world), DvergrViaduct.Refusal(after, world));
+        List<StructurePiece> again = BridgeStructures.Solve(after, world, seed);
+        Assert.Equal(planned.Select(p => (p.Prefab, p.Position, p.YawDegrees)), again.Select(p => (p.Prefab, p.Position, p.YawDegrees)));
+        Assert.Equal(zones, StructurePlans.PlannedZones);
+        Assert.Equal(piecesInZones, zones.Sum(z => StructurePlans.PlannedPieceCount(z)));
+        Assert.True(DvergrViaduct.Standing(Cell(under).Item1, Cell(under).Item2), "the viaduct's keep-out did not come back");
+        Assert.Equal(record, RoadNetworkPersistence.SerializeRoadCrossings(RoadNetworkGenerator.GetRoadCrossings()));
     }
 
-    /// <summary>A record of format 3 or 4 that stored the retired plain wooden kit still reads: the bridge's kit is chosen
-    /// when it is first built, its other crossings kept.</summary>
+    /// <summary>The crossings record reads only its current format: any other version number is refused.</summary>
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
-    public void ARecordWithTheRetiredWoodenKitReadsAsUndecided(int version)
+    [InlineData(5)]
+    [InlineData(7)]
+    public void ACrossingsRecordOfAnotherVersionIsRefused(int version)
     {
-        var loaded = new List<RoadCrossing>();
-        Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(OldRecord(version, 45f, RoadNetworkPersistence.RetiredWoodKit), loaded));
-        Assert.Equal(BridgeStructures.Kit.Undecided, Assert.Single(loaded).Kit);
-        // Format 5 never stored it: still refused there.
-        byte[] five = RoadNetworkPersistence.SerializeRoadCrossings(loaded);
-        BitConverter.GetBytes(RoadNetworkPersistence.RetiredWoodKit).CopyTo(five, 8 + 11 * 4);
-        Assert.False(RoadNetworkPersistence.DeserializeRoadCrossings(five, new List<RoadCrossing>()));
+        var c = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 30f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        byte[] bytes = RoadNetworkPersistence.SerializeRoadCrossings(new[] { c });
+        BitConverter.GetBytes(version).CopyTo(bytes, 0);
+        Assert.False(RoadNetworkPersistence.DeserializeRoadCrossings(bytes, new List<RoadCrossing>()));
     }
 
-    /// <summary>A Mistlands bridge a record before format 5 laid as no viaduct, whose tallest pier stands between the
-    /// former 20 m ceiling and today's, stays no viaduct: a record that stored its kind (formats 3 and 4, no kit) is read by
-    /// what it stored, one that did not (formats 1 and 2) by the ceiling it was laid under.</summary>
+    /// <summary>A crossing keeps the kit it was stored with: saved with it, and read back, it is not decided again when the
+    /// rules that chose it change (a saved bridge respawned in another kit).</summary>
     [Fact]
-    public void AnOldRecordKeepsTheViaductsItLaid()
+    public void ACrossingKeepsTheKitItWasStoredWith()
     {
-        var world = new DvergrViaductTests.MistRiver();
-        RoadCrossing probe = DvergrViaductTests.River();
-        float? between = null, under = null;
-        for (float bank = 30f; bank <= 70f && (between == null || under == null); bank += 0.5f)
+        var c = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 30f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        c.Kit = BridgeStructures.Kit.DvergrViaduct;
+        var loaded = new List<RoadCrossing>();
+        Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded));
+        RoadCrossing back = Assert.Single(loaded);
+        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, back.Kit);
+        float was = DvergrViaduct.MinViaductPier;
+        try
         {
-            world.Bank = bank;
-            if (!DvergrViaduct.Applies(probe, world)) continue;
-            if (DvergrViaduct.Applies(probe, world, DvergrViaduct.FormerPierCeiling)) under ??= bank;
-            else between ??= bank;
+            DvergrViaduct.MinViaductPier = 1000f;   // no viaduct could be chosen now
+            Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(back, new FlatWorldForKit()));
         }
-        Assert.True(between.HasValue && under.HasValue, "no river whose viaduct the ceiling's raise decides");
-        world.Bank = between!.Value;
-        foreach (int version in new[] { 1, 2, 3, 4 })
-        {
-            var loaded = new List<RoadCrossing>();
-            Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(OldRecord(version, world.Bank, 0), loaded, world));
-            Assert.False(BridgeStructures.IsViaduct(Assert.Single(loaded), world), $"format {version}");
-            Assert.Equal(BridgeStructures.Kit.Undecided, loaded[0].Kit);
-        }
-        world.Bank = under!.Value;
-        foreach (int version in new[] { 1, 2 })
-        {
-            var loaded = new List<RoadCrossing>();
-            Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(OldRecord(version, world.Bank, 0), loaded, world));
-            Assert.Equal(BridgeStructures.Kit.DvergrViaduct, Assert.Single(loaded).Kit);
-        }
+        finally { DvergrViaduct.MinViaductPier = was; }
+    }
+
+    private sealed class FlatWorldForKit : WorldGenerator
+    {
+        public override float GetHeight(float wx, float wy) => 40f;
     }
 
     /// <summary>A viaduct saved with the ends an earlier layout recorded (at grade, its deck stopping within a metre of each
@@ -126,13 +166,13 @@ public sealed class DvergrViaductReloadTests : IDisposable
             c.FromEnd = StructureEnds.Decide(nearEdge, c.Direction, atGrade, Ground);
             c.ToEnd = StructureEnds.Decide(farEdge, -c.Direction, atGrade, Ground);
             var loaded = new List<RoadCrossing>();
-            Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded, world));
+            Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded));
             RoadCrossing saved = Assert.Single(loaded);
 
             Assert.Equal(atGrade, DvergrViaduct.DeckHeight(saved, world), 3);
             Assert.Equal((nearEdge, farEdge), DvergrViaduct.EdgesOf(saved, world));
             List<StructurePiece> pieces = DvergrViaduct.SolveComplete(saved, world, world.GetSeed());
-            Assert.All(pieces.FindAll(p => p.Prefab == DvergrViaduct.Floor), p => Assert.Equal(atGrade - DvergrViaduct.FloorDrop, p.Position.y, 3));
+            Assert.All(pieces.FindAll(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor), p => Assert.Equal(atGrade - DvergrViaduct.FloorDrop, p.Position.y, 3));
             // Its deck between the recorded edges, every piece of it; nothing stands past them, a pier no more than a floor.
             List<float> deck = pieces.FindAll(p => p.Kind == StructurePieceKind.ViaductDeck).ConvertAll(p => DvergrViaductTests.Along(saved, p));
             Assert.Equal(first, deck.Min(), 2);

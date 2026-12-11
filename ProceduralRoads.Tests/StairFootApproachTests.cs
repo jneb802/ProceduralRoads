@@ -63,7 +63,7 @@ public sealed class StairFootApproachTests : IDisposable
         RoadNetworkGenerator.Reset();
         _scope.WithWorld(world);
         // The mod's earthwork cap (the suite runs with it off, PlainRoads).
-        RoadNetworkGenerator.EarthworkCap = 8f;
+        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
         var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
         var path = new List<Vector2>();
@@ -106,6 +106,24 @@ public sealed class StairFootApproachTests : IDisposable
     /// held to the foot, the road stood on the line climbing to it at the cap, up to 6 m over the floor at the bottom of the
     /// climb and over the ground on both sides for 25 m. The staircase starts at the bottom of the climb instead, and the road
     /// runs on the gully's floor to it: on no ridge.</summary>
+    /// <summary>The road's ground falling 0.25 m per metre back from a staircase's foot (at -4376,1368 the road to a foot read
+    /// 0 m under the cap line stood on 1.1 m of fill): under the line climbing at the cap, it is never under the road; but the
+    /// road ends at the foot on its level landing (6 m at 5 %, RoadPitches.ClimbToFoot), and 6 m back that stands 1.2 m over
+    /// the ground, past ApproachFill. On plain roads (no landing) the cap line is the road's.</summary>
+    [Fact]
+    public void TheApproachToAFootIsReadOnItsRoadsLanding()
+    {
+        var path = new List<Vector2>();
+        for (int x = 0; x <= 40; x += 2) path.Add(new Vector2(x, 0f));
+        float Falling(Vector2 p) => 100f - 0.25f * p.x;
+        Assert.Equal(0f, RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f), 3);
+        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
+        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+        float under = RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f);
+        Assert.Equal(1.2f, under, 2);
+        Assert.True(under > RoadStairRuns.ApproachFill);
+    }
+
     [Fact]
     public void AStaircaseStartsLowerThanARoadOnAnEmbankmentToItsFoot()
     {
@@ -135,5 +153,57 @@ public sealed class StairFootApproachTests : IDisposable
         Assert.Equal(0, RoadStairRuns.FeetStartedLower);
         Assert.True(stairs.FromPoint.y > -RoadPathfinder.CellSize, $"the staircase starts at {stairs.FromPoint}");
         Assert.True(LongestRidge(planned.Plans!, world).length < 2f);
+    }
+
+    /// <summary>
+    /// The ground along a road climbing south (to -z) from a bank at x = 3672 to a staircase up a face, as read in game around a
+    /// black marble staircase in the Mistlands: <paramref name="p"/>'s metres along the road from (3672,6800) are 6800 - z. The
+    /// bank falls 0.1 per metre back to the road's start; from the foot the staircase was started at (z 6784, 40 m) the ground
+    /// climbs 4.5 m over 44 m to the search's foot (z 6740, 44.5 m), crossed every 4 m by a runnel 2.5 m deep and narrower
+    /// than the road's points are apart (Mistlands ground), so the approach to every point of it but the bank's dips into one;
+    /// past it the face climbs 0.51 per metre.
+    /// </summary>
+    private static float RunnelledClimb(Vector2 p)
+    {
+        float s = 6800f - p.y;
+        if (s <= 16f) return 40f - 0.1f * (16f - s);
+        if (s >= 60f) return 44.5f + 0.51f * (s - 60f);
+        float runnel = Mathf.Abs(((s - 15f) % 4f + 4f) % 4f - 2f) < 0.25f ? 2.5f : 0f;
+        return 40f + 4.5f * (s - 16f) / 44f - runnel;
+    }
+
+    /// <summary>The road a point every 2 m from (3672,6800) to (3672,6700); the search's foot at z 6740 and top at z 6700.</summary>
+    private static (List<Vector2> path, int foot, int top) UpTheRunnels()
+    {
+        var path = new List<Vector2>();
+        for (int i = 0; i <= 50; i++) path.Add(new Vector2(3672f, 6800f - 2f * i));
+        return (path, 30, 50);
+    }
+
+    /// <summary>The road arriving at a staircase's foot cannot climb to it on its ground (a runnel under the line to the foot,
+    /// ApproachUnder past ApproachFill), nor to any point of the 44 m of ground climbing 4.5 m behind it; it can to the bank
+    /// there. Started lower on the bank (as in game: a foot moved 43 m down its road), the staircase took no height a road
+    /// could not over those 44 m: it was laid as 18 level floors over 28 m and three short rests, a road's ground. A foot
+    /// moves back along its road only to ground lower than its road could climb to the foot from (RoadPitches.ClimbToFoot at
+    /// the cap): here none, and the staircase starts where the search put it.</summary>
+    [Fact]
+    public void AStaircaseDoesNotStartLowerOverGroundItsRoadCouldClimb()
+    {
+        var (path, foot, top) = UpTheRunnels();
+        Assert.True(RoadStairRuns.ApproachUnder(path, foot, -1, 0, RunnelledClimb, RoadGrade.Configured) > RoadStairRuns.ApproachFill);
+        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), RunnelledClimb);
+        Assert.True(stretch == (foot, top), FormattableString.Invariant(
+            $"the foot at ({path[foot].x:F1}, {path[foot].y:F1}) ground {RunnelledClimb(path[foot]):F1} started lower at ({path[stretch.from].x:F1}, {path[stretch.from].y:F1}) ground {RunnelledClimb(path[stretch.from]):F1}, {RoadStairRuns.Along(path, stretch.from, foot):F0} m back"));
+    }
+
+    /// <summary>The same road with the ground under the search's foot's approach 15 m lower than the bank's (a face's foot
+    /// over a gorge): the staircase still starts lower, at the first point its road climbs to.</summary>
+    [Fact]
+    public void AStaircaseStillStartsLowerOverGroundItsRoadCouldNotClimb()
+    {
+        var (path, foot, top) = UpTheRunnels();
+        float Deep(Vector2 p) => RunnelledClimb(p) + (6800f - p.y >= 18f ? 15f : 0f);
+        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Deep);
+        Assert.Equal((8, top), stretch);
     }
 }

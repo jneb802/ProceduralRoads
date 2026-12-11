@@ -72,6 +72,9 @@ public partial class NoFlatLandingTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         PlacedLocations.Reset();
+        // Placed first with no landing to go onto (PlacedLocations.FlatlessPlaced): on the preload list, so its road may be
+        // carried on into it (RoadLocationProtection.Enterable).
+        PlacedLocations.Preload(new Vector2(0f, 0f));
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 20f, Radius) });
         LocationLevelling.Source = c => c.magnitude < 0.5f ? ops : null;
         SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
@@ -166,7 +169,7 @@ public partial class NoFlatLandingTests : IDisposable
         Assert.Null(RoadNetworkGenerator.ApproachGround(off, Origin, Radius));
     }
 
-    /// <summary>A location with a flat is unchanged: its end held at its ground only within ArrivalLevel of its flat, as before.</summary>
+    /// <summary>A location with a flat is unchanged: its end held at its ground only within StairLayout.StairFitsFrom of its flat, as before.</summary>
     [Fact]
     public void ALocationWithAFlatIsUnchanged()
     {
@@ -178,8 +181,8 @@ public partial class NoFlatLandingTests : IDisposable
         {
             Vector2 at = new(0f, y);
             float natural = _world.GetHeight(at.x, at.y);
-            float? before = LocationLevelling.GroundAt(at, Origin, 50f, Flat)
-                ?? (Mathf.Abs(natural - platform!.Value) <= RoadNetworkGenerator.ArrivalLevel ? natural : null);
+            float? before = (at.magnitude <= Flat[0].Radius ? 50f + Flat[0].Height : (float?)null)
+                ?? (Mathf.Abs(natural - platform!.Value) <= StairLayout.StairFitsFrom ? natural : null);
             Assert.Equal(before, RoadNetworkGenerator.ApproachGround(at, Origin, Radius));
         }
     }

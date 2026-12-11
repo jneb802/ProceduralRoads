@@ -38,6 +38,8 @@ public static class RoadProfile
     /// margin a seven-metre cut is an eight-metre slot with near-vertical
     /// walls: the depth is legal, the SHAPE is what reads as a trench.
     /// </summary>
+    // Inlined (the game's runtime calls it otherwise): asked for every road point reaching every vertex the writer fits.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static float LevelBlend(float distFromCenter, float roadWidth, float blendMargin)
     {
         float halfWidth = roadWidth * 0.5f;
@@ -58,6 +60,13 @@ public static class RoadProfile
     public static float FaceWidth(float roadWidth, float blendMargin) =>
         roadWidth * 0.5f * (1f - FlatCoreRatio) + Mathf.Max(0f, blendMargin);
 
+    /// <summary>The width two roads' levelled ground meets at: a road's width and the blend past each edge. The one owner of the painted edge and footprint of a road (docs/OWNERS.md).</summary>
+    public static float Footprint(float width) => width + 2f * RoadConstants.TerrainBlendMargin;
+
+    /// <summary>How far from the centre line a road of <paramref name="roadWidth"/> is painted: <see cref="RoadConstants.RoadPaintOuterRatio"/>
+    /// of its half width. The one owner of the painted edge and footprint of a road (docs/OWNERS.md).</summary>
+    public static float PaintEdge(float roadWidth) => roadWidth * 0.5f * RoadConstants.RoadPaintOuterRatio;
+
     /// <summary>
     /// Paint intensity at a lateral distance: solid inside the flat core,
     /// fading to zero at RoadPaintOuterRatio of the half-width — strictly
@@ -67,7 +76,7 @@ public static class RoadProfile
     {
         float halfWidth = roadWidth * 0.5f;
         float solidEdge = halfWidth * RoadConstants.RoadFlatCoreRatio;
-        float paintEdge = halfWidth * RoadConstants.RoadPaintOuterRatio;
+        float paintEdge = PaintEdge(roadWidth);
 
         if (distFromCenter <= solidEdge)
             return 1f;
@@ -78,6 +87,7 @@ public static class RoadProfile
     }
 
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static float Smooth(float t)
     {
         t = Mathf.Clamp01(t);

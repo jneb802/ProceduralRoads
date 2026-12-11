@@ -28,12 +28,12 @@ public sealed class BridgeLayoutTests
             RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2 position, string label)>(), new List<RoadCrossing>(),
                 new HashSet<Vector2s>());
 
-            // The record an older build wrote: format 1, the narrow single-lane layout, one zone with its pieces.
+            // The record an older bridge layout wrote: layout 1, the narrow single-lane bridges, one zone with its pieces.
             var zone = new Vector2s(3, 4);
             using (var ms = new MemoryStream())
             using (var w = new BinaryWriter(ms))
             {
-                w.Write(1); w.Write(1); w.Write((int)zone.x); w.Write((int)zone.y);
+                w.Write(2); w.Write(1); w.Write(1); w.Write((int)zone.x); w.Write((int)zone.y);
                 LegacyWorldTests.Metadata().Set("ProceduralRoads_BridgeZones".GetStableHashCode(), ms.ToArray());
             }
             ZDO piece = ZDOMan.instance.CreateNewZDO(ZoneSystem.GetZonePos(zone), "wood_beam".GetStableHashCode());
@@ -54,6 +54,22 @@ public sealed class BridgeLayoutTests
         }
     }
 
+    /// <summary>The bridge-zones record reads only its current format: an older version number is refused, so its zones
+    /// are recorded afresh.</summary>
+    [Fact]
+    public void ABridgeZonesRecordOfAnotherVersionIsRefused()
+    {
+        var zone = new Vector2s(3, 4);
+        using var ms = new MemoryStream();
+        using (var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+        { w.Write(1); w.Write(1); w.Write((int)zone.x); w.Write((int)zone.y); }
+        var read = typeof(RoadNetworkPersistence).GetMethod("ReadBridgeZones", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var zones = new HashSet<Vector2s>();
+        var thrown = Assert.Throws<TargetInvocationException>(() => read.Invoke(null, new object?[] { ms.ToArray(), zones }));
+        Assert.IsType<InvalidDataException>(thrown.InnerException);
+        Assert.Empty(zones);
+    }
+
     private static void SetPathfinder(RoadPathfinder? pathfinder) =>
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
             .SetValue(null, pathfinder);
@@ -65,11 +81,11 @@ public sealed class BridgeLayoutTests
     [Fact]
     public void ABridgeReachingAnExcludedZoneIsNotBuiltAnywhere()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = BridgeTests.HeldRiverWorld();
         using var scope = new ValheimWorldScope().WithWorld(world).WithZoneSystem();
         NetworkCutoff.Forget();
         RoadNetworkGenerator.Reset();
-        SetPathfinder(new RoadPathfinder(world) { Fords = true, Bridges = true, MaxGrade = 0f });
+        SetPathfinder(new RoadPathfinder(world) { Fords = true, Bridges = true });
         try
         {
             Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
@@ -80,13 +96,13 @@ public sealed class BridgeLayoutTests
 
             // A fresh world: every zone's plan, untouched.
             NetworkCutoff.SnapshotWorld(new Vector2s[0]);
-            NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
             foreach (Vector2s zone in zones)
                 Assert.Same(StructurePlans.PlanFor(zone), StructurePlans.BuildablePlanFor(zone));
 
             // Explored land elsewhere: still untouched.
             NetworkCutoff.SnapshotWorld(new[] { new Vector2s(40, 40) });
-            NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
             foreach (Vector2s zone in zones)
                 Assert.Same(StructurePlans.PlanFor(zone), StructurePlans.BuildablePlanFor(zone));
 
@@ -94,7 +110,7 @@ public sealed class BridgeLayoutTests
             foreach (Vector2s explored in zones)
             {
                 NetworkCutoff.SnapshotWorld(new[] { explored });
-                NetworkCutoff.UseNewNetwork();
+                NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
                 foreach (Vector2s zone in zones)
                 {
                     Assert.NotNull(StructurePlans.PlanFor(zone));

@@ -53,8 +53,8 @@ public readonly struct LevelOp
 
     /// <summary>Whether this operation sits on the location's own centre, so
     /// its footprint is the same whichever way the location is turned.</summary>
-    public bool Concentric => Mathf.Abs(OffsetX) <= ConcentricTolerance
-                           && Mathf.Abs(OffsetZ) <= ConcentricTolerance;
+    public bool Concentric => FloatBits.Abs(OffsetX) <= ConcentricTolerance
+                           && FloatBits.Abs(OffsetZ) <= ConcentricTolerance;
 
     public const float ConcentricTolerance = 0.5f;
 }
@@ -159,7 +159,7 @@ public static class LocationLevelling
     {
         float? saved = PlacementHeightSource?.Invoke(centre);
         return saved.HasValue && !float.IsNaN(saved.Value) && !float.IsInfinity(saved.Value)
-            ? saved.Value : BiomeBlendedHeight.GetBlendedHeight(centre.x, centre.y, world);
+            ? saved.Value : NaturalGround.ForLevelling(centre.x, centre.y, world);
     }
 
     /// <summary>Whether any of a location's terrain modifiers levels (the others only smooth).</summary>
@@ -185,7 +185,7 @@ public static class LocationLevelling
             if (op.Radius <= 0f) continue;
             float candidate = centreGround + op.Height;
             if (float.IsNaN(candidate) || float.IsInfinity(candidate)) return null;
-            if (height.HasValue && Mathf.Abs(candidate - height.Value) > 0.25f) return null;
+            if (height.HasValue && FloatBits.Abs(candidate - height.Value) > 0.25f) return null;
             height = candidate;
         }
         return height;
@@ -200,33 +200,24 @@ public static class LocationLevelling
         return level.HasValue ? Mathf.Max(rootHeight, level.Value) : null;
     }
 
-    /// <summary>
-    /// The height a location will level the ground to at <paramref name="point"/>,
-    /// or null when the point is outside every footprint this can place.
-    ///
-    /// Operations are applied in order and each sets the height outright, so
-    /// where several cover a point the last one wins - the same order the game
-    /// applies them in.
-    /// </summary>
-    public static float? GroundAt(Vector2 point, Vector2 centre, float centreGround, IReadOnlyList<LevelOp>? ops)
-    {
-        if (ops == null || ops.Count == 0)
-            return null;
+    /// <summary>How far from the location's centre one of its terrain modifiers reaches: its offset, and its
+    /// <paramref name="reach"/> (a square one's to its corner). The one formula for the footprint index's whole reach
+    /// (LocationPrefabLevelling, paint included) and the ground the level operations shape (<see cref="GroundReach"/>).</summary>
+    public static float ModifierReach(float offsetX, float offsetZ, float reach, bool square) =>
+        new Vector2(offsetX, offsetZ).magnitude + (square ? reach * Mathf.Sqrt(2f) : reach);
 
-        float? height = null;
-        Vector2 offset = point - centre;
-        for (int i = 0; i < ops.Count; i++)
-        {
-            LevelOp op = ops[i];
-            if (op.Radius <= 0f || !op.Concentric)
-                continue;
-            bool covered = op.Square
-                ? Mathf.Abs(offset.x) <= op.Radius && Mathf.Abs(offset.y) <= op.Radius
-                : offset.sqrMagnitude <= op.Radius * op.Radius;
-            if (covered)
-                height = centreGround + op.Height;
-        }
-        return height;
+    /// <summary>
+    /// How far from a location's centre its level operations shape the ground: each operation's reach
+    /// (<see cref="ModifierReach"/> of the larger of its level and smooth radius), as the footprint index reads a prefab's
+    /// terrain modifiers but without their paint, which does not move the ground. For a location placed before its roads it
+    /// is read from its saved record, so no prefab is loaded (RoadNetworkGenerator.ArrivalReach). 0 for none.
+    /// </summary>
+    public static float GroundReach(IReadOnlyList<LevelOp> ops)
+    {
+        float reach = 0f;
+        foreach (LevelOp op in ops)
+            reach = Mathf.Max(reach, ModifierReach(op.OffsetX, op.OffsetZ, Mathf.Max(op.Radius, op.SmoothRadius), op.Square));
+        return reach;
     }
 
     /// <summary>
@@ -262,34 +253,5 @@ public static class LocationLevelling
     {
         float r = yaw * Mathf.Deg2Rad, c = Mathf.Cos(r), s = Mathf.Sin(r);
         return new Vector2(op.OffsetX * c + op.OffsetZ * s, -op.OffsetX * s + op.OffsetZ * c);
-    }
-
-    /// <summary>
-    /// The ground a placed location leaves at <paramref name="point"/>, from the
-    /// <paramref name="natural"/> ground there: each concentric operation in turn
-    /// levels inside its radius and blends towards its height out to its
-    /// smoothing radius, as Heightmap.ApplyModifier does. Offset operations are
-    /// left out (their place depends on the location's rotation), as in
-    /// <see cref="GroundAt"/>. Smoothing is always round: the game ignores
-    /// m_square there.
-    /// </summary>
-    public static float PlacedGroundAt(Vector2 point, Vector2 centre, float centreGround, IReadOnlyList<LevelOp>? ops, float natural)
-    {
-        if (ops == null) return natural;
-        float h = natural;
-        Vector2 offset = point - centre;
-        float d = offset.magnitude;
-        foreach (LevelOp op in ops)
-        {
-            if (!op.Concentric) continue;
-            float level = centreGround + op.Height;
-            if (op.Radius > 0f && (op.Square
-                    ? Mathf.Abs(offset.x) <= op.Radius && Mathf.Abs(offset.y) <= op.Radius
-                    : d <= op.Radius))
-                h = level;
-            if (op.SmoothRadius > 0f && d <= op.SmoothRadius)
-                h = Mathf.Lerp(h, level, 1f - Mathf.Pow(d / op.SmoothRadius, op.SmoothPower));
-        }
-        return h;
     }
 }

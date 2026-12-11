@@ -34,6 +34,7 @@ public class StairClearanceTests : IDisposable
         StairStructures.Reset();
         StructurePlans.Reset();
         RoadSpatialGrid.Clear();
+        RoadClearAreaManager.ClearCache();
     }
 
     public void Dispose()
@@ -41,6 +42,9 @@ public class StairClearanceTests : IDisposable
         StairStructures.Reset();
         StructurePlans.Reset();
         RoadSpatialGrid.Clear();
+        RoadClearAreaManager.ClearCache();
+        // The ground a settled staircase held goes with it.
+        StructureGround.Rebuild();
         _scope.Dispose();
     }
 
@@ -129,7 +133,7 @@ public class StairClearanceTests : IDisposable
         var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), RoadStairRuns.Width, plan);
         StairStructures.Add(run);
 
-        List<RockClearance> boxes = RockClearances.Near(new Vector3(0f, 0f, 20f), 40f, generating: false, NoGround, out _, out _, out _);
+        List<RockClearance> boxes = RockClearances.Near(new Vector3(0f, 0f, 20f), 40f, NoGround, out _);
         int rising = run.Clearances.Count(Rises);
         Assert.True(rising > 0);
         Assert.True(rising < run.Clearances.Count);
@@ -142,7 +146,6 @@ public class StairClearanceTests : IDisposable
                 && Mathf.Abs(b.Turn.eulerAngles.y - Quaternion.Euler(0f, stored.YawDegrees, 0f).eulerAngles.y) < 1e-3f).ToList();
             foreach (RockClearance box in mine)
             {
-                Assert.False(box.HasPoint);
                 Assert.False(box.WholeOnly);
                 Assert.Equal(stored.Half.z, box.Half.z, 4);
             }
@@ -153,7 +156,7 @@ public class StairClearanceTests : IDisposable
                 RockClearance box = Assert.Single(mine);
                 Assert.Equal(stored.Half, box.Half);
                 Assert.Equal(RoadStairRuns.Width, 2f * box.Half.x, 3);
-                Assert.Equal(StairLayout.ClearanceHeight, box.Top - box.Surface, 3);
+                Assert.Equal(RoadRockPolicy.ClearanceLift + RoadRockPolicy.ClearanceHeight, box.Top - box.Surface, 3);
                 continue;
             }
             // A stair's: its corridor, the box's full height, and its tread layer, the walk's width to StepUp over its
@@ -162,21 +165,57 @@ public class StairClearanceTests : IDisposable
             RockClearance inner = Assert.Single(mine, b => Mathf.Abs(2f * b.Half.x - corridor) < 1e-3f);
             RockClearance tread = Assert.Single(mine, b => Mathf.Abs(2f * b.Half.x - RoadStairRuns.Width) < 1e-3f);
             Assert.Equal(storedTop, inner.Top, 3);
-            Assert.Equal(storedTop - StairLayout.ClearanceHeight + StairLayout.StepUp, tread.Top, 3);
+            Assert.Equal(StairLayout.HighestWalk(stored.Centre, stored.Half, stored.Surface) + StairLayout.StepUp, tread.Top, 3);
         }
 
         // A road's clearance is a player's height over the road, its own roof too.
-        var point = new RoadSpatialGrid.RoadPoint(new Vector2(0f, -10f), RoadSpatialGrid.DefaultRoadWidth, Flat);
+        var point = new RoadSpatialGrid.RoadPoint(new Vector2(0f, -10f), RoadConstants.DefaultRoadWidth, Flat);
         RockClearance road = RockClearances.Road(point, Flat, new List<RoadSpatialGrid.RoadPoint> { point }, RoadRockPolicy.ClearanceHeight,
             wholeOnly: false, keepsLocationRocks: false);
-        Assert.True(road.HasPoint);
         Assert.Equal(RockClearances.Top(Flat), road.Top, 3);
         Assert.Equal(Flat + RoadRockPolicy.ClearanceLift + RoadRockPolicy.ClearanceHeight, road.Top, 3);
     }
 
+    /// <summary>A stair's walking box is a road's (RockClearances.Bottom to Top, a lift over the walk and a player's headroom
+    /// over that: 2.1 m over it, not 2.0), pinned over walks at zero, under
+    /// and over the sea, large and NaN.</summary>
+    [Theory]
+    [InlineData(0f, 0.1f, 2.1f)]
+    [InlineData(1.9f, 2f, 4f)]
+    [InlineData(30f, 30.1f, 32.1f)]
+    [InlineData(-30.5f, -30.4f, -28.4f)]
+    [InlineData(1234.567f, 1234.667f, 1236.667f)]
+    [InlineData(float.NaN, float.NaN, float.NaN)]
+    public void AStairBoxIsARoadBox(float walk, float bottom, float boxTop)
+    {
+        Assert.Equal(bottom, RockClearances.Bottom(walk), 3);
+        Assert.Equal(boxTop, StairLayout.BoxTop(walk), 3);
+        // Exact floats, as the game stores them: the lift added once (one rounding), the headroom added to that (a second).
+        float exactBottom = walk + 0.1f;
+        float exactTop = exactBottom + 2f;
+        Assert.Equal(exactBottom, RockClearances.Bottom(walk));
+        Assert.Equal(exactTop, StairLayout.BoxTop(walk));
+        Assert.Equal(RockClearances.Top(walk), StairLayout.BoxTop(walk));
+    }
+
+    /// <summary>A stair stretch's walking box saved by a build before the headroom became the road's (its top 2.0 m over the
+    /// highest walk, not 2.1) reads back the same highest walk as one laid now: read from the bottom and surface, which every
+    /// build stored the same way, never from the top.</summary>
+    [Fact]
+    public void AStairBoxSavedBeforeTheRoadsHeadroomReadsAsLaid()
+    {
+        float lowest = 10f, highest = 10.25f, surface = 10.125f;
+        float bottom = lowest + RoadRockPolicy.ClearanceLift;
+        foreach (float top in new[] { highest + 2.0f, StairLayout.BoxTop(highest) })
+        {
+            var box = new StairClearance(new Vector3(0f, (bottom + top) / 2f, 0f), new Vector3(1f, (top - bottom) / 2f, 0.25f), 0f, surface);
+            Assert.Equal(highest, StairLayout.HighestWalk(box.Centre, box.Half, box.Surface), 3);
+        }
+    }
+
     /// <summary>Whether a stored walking box is a stair's stretch: its top stands a player's headroom over a walk higher than
     /// its middle one.</summary>
-    private static bool Rises(StairClearance box) => box.Centre.y + box.Half.y - StairLayout.ClearanceHeight > box.Surface + 0.01f;
+    private static bool Rises(StairClearance box) => StairLayout.HighestWalk(box.Centre, box.Half, box.Surface) > box.Surface + 0.01f;
 
     /// <summary>Whether a box centred at <paramref name="centre"/>, turned to <paramref name="yaw"/>, is one of a walked piece's
     /// own: standing over its footprint, turned to its heading.</summary>
@@ -199,7 +238,7 @@ public class StairClearanceTests : IDisposable
     /// Nothing the rock clearing leaves obstructs a stair's walk, and what only clips its edge stays (assistant-written,
     /// 6 Nov 2026): over every stair's tread the walker's corridor (the way, RoadRockPolicy.MinOpening, clipped to the walk,
     /// so the whole capsule and its margin fit) is in a box from just over the walk to a player's headroom
-    /// (StairLayout.ClearanceHeight) over it, so no chunk is left there; a point at the walk's edge, outside the corridor,
+    /// (RoadRockPolicy.ClearanceHeight) over it, so no chunk is left there; a point at the walk's edge, outside the corridor,
     /// is in the tread layer up to StairLayout.StepUp over it, and over that in none of the stair's own boxes, so a chunk
     /// only there stays. And the boxes hug the treads: none reaches more than a stretch's rise under the walk, nor more than a
     /// stretch's rise over its headroom.
@@ -212,7 +251,7 @@ public class StairClearanceTests : IDisposable
         Assert.True(plan.Reached, plan.Reason);
         var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), RoadStairRuns.Width, plan);
         StairStructures.Add(run);
-        List<RockClearance> boxes = RockClearances.Near(new Vector3(0f, 0f, 20f), 40f, generating: false, NoGround, out _, out _, out _);
+        List<RockClearance> boxes = RockClearances.Near(new Vector3(0f, 0f, 20f), 40f, NoGround, out _);
 
         float rise = StairLayout.PieceRise / StairLayout.ClearanceStretches;
         float corridor = RockClearances.Corridor(RoadStairRuns.Width / 2f);
@@ -240,7 +279,7 @@ public class StairClearanceTests : IDisposable
             {
                 Vector3 walk = WalkAt(walked, along);
                 foreach (float side in new[] { -corridor + 0.01f, 0f, corridor - 0.01f })
-                    for (float over = 2f * RoadRockPolicy.ClearanceLift; over <= StairLayout.ClearanceHeight + 1e-4f; over += 0.1f)
+                    for (float over = 2f * RoadRockPolicy.ClearanceLift; over <= RoadRockPolicy.ClearanceHeight + 1e-4f; over += 0.1f)
                         Assert.True(boxes.Any(b => Inside(b, walk + right * side + up * over)),
                             $"stair at {walked.Position}: {over:F2} m over its walk {along:F2} m along, {side:F2} m aside, in no box");
                 // Outside the corridor, at the walk's edge, up to StepUp: the tread layer.
@@ -255,7 +294,7 @@ public class StairClearanceTests : IDisposable
                             $"stair at {walked.Position}: its edge {side:F2} m aside, {over:F2} m over its walk, in a box");
                 // Hugging the treads: nothing more than a stretch's rise under the walk, nor over its headroom.
                 Assert.False(own.Any(b => Inside(b, walk - up * (rise + 0.01f))), $"stair at {walked.Position}: under its walk {along:F2} m along");
-                Assert.False(own.Any(b => Inside(b, walk + up * (StairLayout.ClearanceHeight + rise + 0.01f))),
+                Assert.False(own.Any(b => Inside(b, walk + up * (RoadRockPolicy.ClearanceLift + RoadRockPolicy.ClearanceHeight + rise + 0.01f))),
                     $"stair at {walked.Position}: over its headroom {along:F2} m along");
             }
         }
@@ -265,36 +304,27 @@ public class StairClearanceTests : IDisposable
     [Fact]
     public void AStaircasesClearAreaLeavesARockTheClearingTakesToItsWalkingBox()
     {
-        Func<Vector3, Heightmap.Biome> meadows = _ => Heightmap.Biome.Meadows;
         var at = new Vector3(5f, 0f, 5f);
-        // The game's none, a road's far away, the staircase's over the point, then a bridge's far away.
+        // The game's none, a road's far away, then the staircase's over the point.
         var areas = new List<ZoneSystem.ClearArea>
         {
             new(new Vector3(100f, 0f, 100f), 2f),
             new(at, StairLayout.PieceRun * 0.75f),
-            new(new Vector3(-100f, 0f, -100f), 2f),
         };
-        Assert.True(RoadRockPolicy.ClearingTakes("rock4_coast", Heightmap.Biome.Meadows, RockClearingMode.Carve));
-        Assert.False(RoadClearAreaManager.InsideClearArea(areas, 0, 1, at, "rock4_coast", RockClearingMode.Carve, meadows, firstRockKeepingArea: 2));
-        // Vegetation stays out of it; with rock clearing off, so does the rock; a bridge's area keeps it out.
-        Assert.True(RoadClearAreaManager.InsideClearArea(areas, 0, 1, at, "Beech1", RockClearingMode.Carve, meadows, firstRockKeepingArea: 2));
-        Assert.True(RoadClearAreaManager.InsideClearArea(areas, 0, 1, at, "rock4_coast", RockClearingMode.Off, meadows, firstRockKeepingArea: 2));
-        Assert.True(RoadClearAreaManager.InsideClearArea(areas, 0, 1, at, "rock4_coast", RockClearingMode.Carve, meadows, firstRockKeepingArea: 1));
-        Assert.True(RoadClearAreaManager.InsideClearArea(areas, 0, 1, at, "rock4_coast", RockClearingMode.Carve, meadows));
+        Assert.True(RoadRockPolicy.ClearingTakes("rock4_coast"));
+        int rock = "rock4_coast".GetStableHashCode(), tree = "Beech1".GetStableHashCode();
+        Assert.False(VegetationClearing.InsideClearArea(new VegetationClearing.ZoneAreas(areas, 0, 1), at, rock));
+        // Vegetation stays out of it.
+        Assert.True(VegetationClearing.InsideClearArea(new VegetationClearing.ZoneAreas(areas, 0, 1), at, tree));
 
         // The server's clearing of a zone generated before the staircase: the same.
-        var rock = "rock4_coast".GetStableHashCode();
-        var tree = "Beech1".GetStableHashCode();
         var vegetation = new HashSet<int> { rock, tree };
-        var none = new List<VegetationClearing.Area>();
         var p = new Vector2(at.x, at.z);
-        List<VegetationClearing.Area> Structure(bool stair) => new() { new(p, StairLayout.PieceRun * 0.75f, leavesRocks: stair) };
-        bool Removed(int prefab, bool stair) => VegetationClearing.ShouldRemove(prefab, p, false, vegetation, none,
-            new List<VegetationClearing.Footprint>(), new List<VegetationClearing.Footprint>(), structureAreas: Structure(stair),
-            rockClearing: RockClearingMode.Carve, biomeAt: _ => Heightmap.Biome.Meadows);
-        Assert.False(Removed(rock, stair: true));
-        Assert.True(Removed(tree, stair: true));
-        Assert.True(Removed(rock, stair: false));
+        var stair = new VegetationClearing.ZoneAreas(new List<ZoneSystem.ClearArea> { new(at, StairLayout.PieceRun * 0.75f) }, 0, 0);
+        bool Removed(int prefab) => VegetationClearing.ShouldRemove(prefab, p, false, vegetation, stair,
+            new List<VegetationClearing.Footprint>(), new List<VegetationClearing.Footprint>());
+        Assert.False(Removed(rock));
+        Assert.True(Removed(tree));
     }
 
     // ---- The ground: a cut lowers it only down to just under a walk (StairStructures.CutFloor). ----
@@ -304,7 +334,7 @@ public class StairClearanceTests : IDisposable
     private void FlatNetwork()
     {
         _scope.WithWorld(new FlatWorld());
-        // A road far from the staircases: the cuts are stored into a network.
+        // A road far from the staircases: an append needs a network to append to.
         RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, 4f, WorldGenerator.instance);
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
@@ -355,7 +385,7 @@ public class StairClearanceTests : IDisposable
         var high = new Vector2(StairLayout.PieceRun + 1f, 0f);
         OnePiece(low, lowWalk, stair: false);
         OnePiece(high, highWalk, stair: false);
-        RoadSpatialGrid.CommitCuts(CutsUnder(low, lowWalk, stair: false), StairLayout.CutRadius * 2f);
+        RoadSpatialGrid.CommitAppendCuts(CutsUnder(low, lowWalk, stair: false), StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
         // The batter does reach under the higher floor: without the floor the ground there went lower than the natural.
         float batterAtHigh = lowWalk - StairLayout.CutBelowSurface + (high.x - StairLayout.PieceRun / 2f - (StairLayout.PieceRun / 2f - StairLayout.CutSpacing / 2f) - StairLayout.CutRadius) * RoadTerrainModifier.CutBatterSlope;
         Assert.True(batterAtHigh < Flat, $"the batter reaches {batterAtHigh:F2} under the higher floor");
@@ -378,7 +408,7 @@ public class StairClearanceTests : IDisposable
         var back = new Vector2(0f, 0f);
         float walk = Flat - 1f;
         OnePiece(back, walk, stair: true);
-        RoadSpatialGrid.CommitCuts(CutsUnder(back, walk, stair: true), StairLayout.CutRadius * 2f);
+        RoadSpatialGrid.CommitAppendCuts(CutsUnder(back, walk, stair: true), StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
 
         Func<int, int, float> ground = Written();
         for (int x = -1; x <= 1; x++)
@@ -389,5 +419,126 @@ public class StairClearanceTests : IDisposable
                 Assert.True(g >= line - StairLayout.CutBelowSurface - 1e-3f, $"({x}, {z}): the ground {g:F2} is dug under the walk {line:F2}");
                 Assert.True(g <= line + StairLayout.CoverTolerance, $"({x}, {z}): the ground {g:F2} covers the walk {line:F2}");
             }
+    }
+
+    // ---- vegetation in a staircase's walk (its stored walking boxes, laid or buried) ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARunThatLaysNothingClearsNeitherVegetationNorRock(bool withheld)
+    {
+        _scope.WithWorld(new FlightWorld()).WithZoneSystem();
+        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
+        Assert.True(plan.Reached, plan.Reason);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), RoadStairRuns.Width, plan);
+        var dresser = StairStructures.Dresser;
+        try
+        {
+            // An empty dressing is the support refusal / unknown-ground response. A nonempty one can still be withheld.
+            StairStructures.Dresser = (r, _) => ReferenceEquals(r, run) && !withheld ? new List<StructurePiece>() : new(r.Pieces);
+            if (withheld)
+            {
+                NetworkCutoff.SnapshotWorld(new[] { ZoneSystem.GetZone(run.Pieces[0].Position) });
+                NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            }
+            StairStructures.Add(run);
+            // A different, built staircase in the same zone must not make the refused run clear its boxes.
+            OnePiece(new Vector2(20f, 0f), 0f, stair: false);
+            StairClearance box = run.Clearances[0];
+            Vector2s zone = ZoneSystem.GetZone(box.Centre);
+            Assert.DoesNotContain(StructurePlans.BuildablePlanFor(zone) ?? new(), p => p.Position.Equals(run.Pieces[0].Position));
+            Assert.Empty(StructurePlans.WalksNear(zone));
+            Assert.Empty(StructurePlans.ClearancesNear(box.Centre, 0f));
+            var at = new Vector2(box.Centre.x, box.Centre.z);
+            Assert.NotEqual(VegetationClearing.Lying.Remove,
+                Judged("Beech1", at, new VegetationClearing.Body(box.Centre.y, box.Centre.y + 10f)));
+        }
+        finally { StairStructures.Dresser = dresser; NetworkCutoff.Forget(); }
+    }
+
+    /// <summary>What generation (RoadClearAreaManager.OnRoad) and the server bake (VegetationClearing.Decide) make of one piece of
+    /// vegetation at <paramref name="at"/>, from the clear areas and road centres both build for the zone
+    /// (RoadClearAreaManager.AddRoadAreas, GetOrCreateRoadCentres): the same verdict, asserted, returned.</summary>
+    private static VegetationClearing.Lying Judged(string prefab, Vector2 at, VegetationClearing.Body? body, float yaw = 0f)
+    {
+        Vector2s zone = ZoneSystem.GetZone(new Vector3(at.x, 0f, at.y));
+        var areas = RoadClearAreaManager.AddRoadAreas(zone, new List<ZoneSystem.ClearArea>());
+        var road = RoadClearAreaManager.GetOrCreateRoadCentres(zone);
+        float turned = yaw;
+        bool generation = RoadClearAreaManager.OnRoad(areas, road, new Vector3(at.x, 0f, at.y), prefab, 1f, ref turned, body: body);
+        int hash = prefab.GetStableHashCode();
+        VegetationClearing.Lying bake = VegetationClearing.Decide(hash, at, false, new HashSet<int> { hash }, areas,
+            new List<VegetationClearing.Footprint>(), new List<VegetationClearing.Footprint>(), road, 1f, yaw, out _, body: body);
+        Assert.Equal(generation, bake == VegetationClearing.Lying.Remove);
+        return bake;
+    }
+
+    /// <summary>
+    /// A flight left out as buried in the ground over it (StairStructures.Settle, BuriedPieces.Drop) is still walked: its
+    /// stored walking boxes are its walk (StairStructures.AddWalksNear), read as road centres by the grown-tree and lying
+    /// rules (VegetationClearing.CentresOf) from its walking surface up to the headroom over it. A grown tree standing on its
+    /// walk and a fallen log lying across it are taken, by generation and the bake alike. Before, its pieces were its only
+    /// walk: buried, it had none, and both stayed on the way.
+    /// </summary>
+    [Fact]
+    public void ABuriedFlightsWalkClearsTheTreesAndLogsInItsWay()
+    {
+        _scope.WithWorld(new FlightWorld());
+        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
+        Assert.True(plan.Reached, plan.Reason);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), RoadStairRuns.Width, plan);
+        // The finished ground a metre and a half over the slope: walked pieces wholly in it, left out.
+        Func<int, int, float> buried = (x, z) => Ground(x, z) + 1.5f;
+        int walked = run.Pieces.Count(p => p.Kind != StructurePieceKind.StairSupport);
+        StairStructures.Settle(run, buried);
+        List<StructurePiece> left = run.Pieces.Where(p => p.Kind != StructurePieceKind.StairSupport).ToList();
+        Assert.True(left.Count < walked, "no walked piece left out as buried");
+        StairStructures.Add(run);
+
+        // A stretch of the walk with no walked piece left within its clear area's reach: its piece was left out.
+        StairClearance box = run.Clearances.First(b => left.All(p =>
+            Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(b.Centre.x, b.Centre.z)) > 2f * StairLayout.PieceRun));
+        var at = new Vector2(box.Centre.x, box.Centre.z);
+        Assert.NotEmpty(StructurePlans.BuildablePlanFor(ZoneSystem.GetZone(left[0].Position))!);
+        Assert.Contains(StructurePlans.ClearancesNear(box.Centre, 0f), c => c.Centre.Equals(box.Centre));
+        float ground = BuriedPieces.MeshHeight(at.x, at.y, buried);
+        Assert.True(ground > StairLayout.HighestWalk(box.Centre, box.Half, box.Surface), "the walk is under the ground");
+        // A tree rooted in the ground over the walk, reaching up through the walker's headroom.
+        Assert.Equal(VegetationClearing.Lying.Remove, Judged("Beech1", at, new VegetationClearing.Body(ground - 0.5f, ground + 10f)));
+        // A fallen fir lying across the flight (its length across the walk), its origin off it.
+        var side = at + StairLayout.Right(box.YawDegrees) * 2.5f;
+        Assert.NotEqual(VegetationClearing.Lying.Clear, Judged("FirTree_oldLog", side, null, box.YawDegrees + 90f));
+    }
+
+    /// <summary>
+    /// A laid flight's walk is read so too: a grown tree whose origin stands past the flight's clear-area square (a step's
+    /// 1.5 m each way round its middle, StairStructures.AddClearAreas) but whose trunk reaches over its walk is taken, as it is
+    /// beside a road. Before, a staircase's walk was its clear areas only, and the trunk stood on the treads.
+    /// </summary>
+    [Fact]
+    public void ATreeWhoseTrunkReachesALaidFlightsWalkIsTaken()
+    {
+        _scope.WithWorld(new FlightWorld());
+        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
+        Assert.True(plan.Reached, plan.Reason);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), RoadStairRuns.Width, plan);
+        StairStructures.Add(run);
+        VegetationClearing.IsGrownTree("Beech1", out float trunk);
+        bool any = false;
+        foreach (StructurePiece step in StairStructures.PiecesOf(run, WorldGenerator.instance!).Where(p => p.Kind == StructurePieceKind.StairStep))
+        {
+            var (back, heading, across, depth, height) = StairLayout.Footprint(StairRun.PieceOf(step));
+            Vector2 middle = back + StairLayout.Forward(heading) * (depth / 2f);
+            // Beside the step, the trunk's reach short of its edge: over the walk.
+            Vector2 at = middle + StairLayout.Right(heading) * (across / 2f + trunk - 0.1f);
+            Vector2s zone = ZoneSystem.GetZone(new Vector3(at.x, 0f, at.y));
+            var areas = RoadClearAreaManager.AddRoadAreas(zone, new List<ZoneSystem.ClearArea>());
+            if (VegetationClearing.InsideClearArea(areas, new Vector3(at.x, 0f, at.y), "Beech1".GetStableHashCode())) continue;
+            any = true;
+            float g = Ground(at.x, at.y);
+            Assert.Equal(VegetationClearing.Lying.Remove, Judged("Beech1", at, new VegetationClearing.Body(g - 0.5f, g + 10f)));
+        }
+        Assert.True(any, "no step with its side past its clear area");
     }
 }

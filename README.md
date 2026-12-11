@@ -17,7 +17,7 @@ A Valheim mod that generates procedural roads connecting locations across your w
 2. Install [Jotunn](https://valheim.thunderstore.io/package/ValheimModding/Jotunn/)
 3. Drop `ProceduralRoads.dll` into `BepInEx/plugins/`
 
-On a dedicated server, install it on the server only. Players do not need it, and players who have it are let in whatever version they run. With More World Locations (MWL), MWL must still be installed on the clients too.
+On a dedicated server, install it on the server only. Players do not need it, and players who have it are let in whatever version they run.
 
 ## Generation
 
@@ -25,7 +25,7 @@ A world's road network is generated once, the first time the world loads, behind
 
 Roads are best on a fresh world. A world explored before it had roads asks once, on its first load with the mod, what to do with the land explored so far:
 
-- **Build roads through explored land too** (recommended): the world is backed up first (`<world>_backup_<date>`, restored from Manage saves). Zones with your buildings or terrain edits are left exactly as they are, and the roads go round them.
+- **Build roads through explored land too** (recommended): the world is backed up first (`<world>_backup_<date>`, restored from Manage saves). Zones with your buildings or terrain edits are left exactly as they are, and the roads go round them; use `road_connect` to join your builds to the network.
 - **Build roads in new land only**: everything explored so far stays as it is.
 - **Skip road building**: no roads, and the world stays as it is. Not asked again; `road_generate` can still build them.
 - **Back to the menu**: nothing is decided; the next load asks again.
@@ -41,8 +41,8 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`:
 | RoadWidth | 4 | Road width in meters (2-10) |
 | IslandRoadPercentage | 33 | Percentage of islands selected for roads (0 disables generation) |
 | MaxLocationsPerIsland | 48 | Destinations selected per island (2-128) |
+| ReplaceUnreachableLocations | true | Not every location can be reached by road (water, cliffs, protected zones). On, a chosen location no road reaches is replaced by another on its island, so islands keep their density and stay better connected; on our test worlds a quarter to a third more locations got a road, for about 15-30% longer generation (up to about twice as long on the busiest island). Off, each island keeps its first picks |
 | PathfindingMaxIterations | 30000 | Search budget per road; higher finds more roads, slower |
-| RockClearing | Carve | Rocks in the road: Off, Remove or Carve |
 | CustomLocations | (empty) | Comma-separated list of location names to include in road generation |
 | ExcludedRoadBiomes | AshLands, DeepNorth | Biomes with no destinations (roads may still pass through) |
 | ExistingWorldFirstLoadRoads | Ask | First load of a world explored before it had roads: Ask, IncludeExplored, NewZonesOnly or Skip |
@@ -53,7 +53,7 @@ Settings apply when a network is generated, not to a saved one, except Weathered
 
 ### Custom Locations via Config
 
-Use the `CustomLocations` setting to add locations from other mods (e.g., Expand World Data). They are not found on their own: list each by its location name.
+Use the `CustomLocations` setting to add locations from other mods (e.g., Expand World Data):
 
 ```
 CustomLocations = Runestone_Boars,Runestone_Greydwarfs,MerchantCamp
@@ -66,8 +66,9 @@ Host or admin only:
 | Command | Description |
 |---------|-------------|
 | `road_progress` | Generation phase and island count |
-| `road_generate` | Regenerate the whole network (back up first) |
-| `road_regen_island` | Clear all roads and regenerate only the island you are on (back up first) |
+| `road_connect`, `road_path`, `road_mark` | Add your own roads, round zones players changed unless asked; see [manual roads](docs/manual-roads.md) |
+| `road_generate [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Regenerate the whole network; it can take many minutes. Over a network it replaces, the land explored so far is treated as you choose: `NewZonesOnly` (the default over a network) builds only in land explored from now on, the old roads there staying as they are; `IncludeExplored` (the default on a world with no network) saves and backs up the world, then builds through the explored land too, round your buildings and terrain edits, and the old roads it does not follow stay as levelled, painted ground (the backup is the undo); `Skip` runs nothing. Over a generated network it first lists these and what it would replace; run it again within 2 minutes, or add `force` |
+| `road_regen_island [x z] [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Clear all roads and regenerate only the island you are on, with the same choices as `road_generate`; land off the island is left as it is. Asks first like `road_generate`; the repeat may be anywhere on the same island |
 
 ## API for Mod Authors
 

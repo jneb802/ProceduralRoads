@@ -20,13 +20,13 @@ public sealed class DvergrViaductRoadTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
-    /// <summary>One way up: flat at 40 west of x = 0, 40 + 15 east of x = 12.5, a face of 1.2 between.</summary>
+    /// <summary>One way up: flat at 40 west of x = 0, 40 + 19.2 east of x = 16 (its rim on a search cell line), a face of 1.2 between.</summary>
     private sealed class MistScarp : WorldGenerator
     {
         public override float GetHeight(float wx, float wy)
         {
             if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
-            return 40f + Mathf.Clamp(wx * 1.2f, 0f, 15f);
+            return 40f + Mathf.Clamp(wx * 1.2f, 0f, 19.2f);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
         public override int GetSeed() => 76;
@@ -53,7 +53,7 @@ public sealed class DvergrViaductRoadTests : IDisposable
         new(world) { Stairs = true, Viaducts = viaducts, TerrainVarianceThreshold = 1000f, Meander = 0f };
 
     /// <summary>Over the ceiling the road goes down (on stairs, or road where it can) to where a viaduct's piers fit, and
-    /// crosses there: the rim-level viaduct is never bought.</summary>
+    /// crosses there: the rim-level viaduct is never bought. A pier the ceiling still leaves over it fits on its mound.</summary>
     [Fact]
     public void OverTheCeilingTheRoadGoesDownToAViaductWhosePiersFit()
     {
@@ -67,7 +67,9 @@ public sealed class DvergrViaductRoadTests : IDisposable
         {
             RoadCrossing? lower = DvergrViaduct.ValleyCrossing(from, to, deep, out string refused);
             Assert.True(lower != null, refused);
-            Assert.True(DvergrViaduct.TallestPier(lower!, deep) <= DvergrViaduct.PierCeiling);
+            // Its piers fit: under the ceiling, or a pier over it on its mound (DvergrViaduct.Mounds), as the support line reads it.
+            Assert.True(DvergrViaduct.TallestPier(lower!, deep) <= DvergrViaduct.PierCeiling || DvergrViaduct.Mounds(lower!, deep).Count > 0,
+                $"piers of {DvergrViaduct.TallestPier(lower!, deep):F1} m over the ceiling with no mound");
             Assert.True(DvergrViaduct.DeckHeight(lower!, deep) < deep.Top - 2f, "the deck is below the rim");
         }
     }
@@ -96,6 +98,28 @@ public sealed class DvergrViaductRoadTests : IDisposable
         Assert.True(finder.LastPathCost < stairsOnly.LastPathCost, $"viaduct route {finder.LastPathCost:F0} against stairs {stairsOnly.LastPathCost:F0}");
     }
 
+    [Fact]
+    public void AGeneratedRoadLaysTheViaductAndNoStaircases()
+    {
+        var world = new MistValley();
+        _scope.WithWorld(world);
+        SetPathfinder(Finder(world, viaducts: true));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, "valley"));
+        RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
+        Assert.True(viaduct.ValleyJump);
+        Assert.Empty(StairStructures.Runs);
+        Assert.True(DvergrViaduct.Applies(viaduct, world));
+        List<StructurePiece> pieces = BridgeStructures.Solve(viaduct, world, world.GetSeed());
+        Assert.All(pieces, p => Assert.True(IsDvergr(p), p.Prefab));
+        // Nothing of the road is built between the banks: the deck carries it.
+        for (float x = -16f; x <= 16f; x += 2f)
+            Assert.False(RoadSpatialGrid.TryGetRoadWithin(new Vector2(x, 0f), 1f, out _), $"road under the deck at x = {x}");
+        // And it survives a save: a crossing of the saved format, the same viaduct planned again.
+        var loaded = new List<RoadCrossing>();
+        Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { viaduct }), loaded));
+        Assert.True(DvergrViaduct.Applies(loaded[0], world));
+        Assert.Equal(pieces.Count, BridgeStructures.Solve(loaded[0], world, world.GetSeed()).Count);
+    }
 
     [Fact]
     public void AClimbOneWayStillGetsStairs()
@@ -188,7 +212,7 @@ public sealed class DvergrViaductRoadTests : IDisposable
                     if (ZNetScene.instance!.GetPrefab(p.Prefab) == null) ZNetScene.instance.AddPrefab(p.Prefab);
             Vector2s kept = zones[0], other = zones[1];
             NetworkCutoff.SnapshotWorld(new[] { kept });
-            NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
             Assert.Equal(0, StructurePlacement.OnZoneSpawned(kept, ZoneSystem.SpawnMode.Full));
             Assert.Equal(0, StructurePlacement.SpawnGhostInZone(kept));
             Assert.False(StructurePlans.IsSpawned(kept));

@@ -25,8 +25,8 @@ public class ApproachCorridorTests : IDisposable
     {
         StairStructures.Reset();
         LocationWaysIn.Reset();
-        RoadNetworkGenerator.RoadSnap = 6f;
-        RoadNetworkGenerator.CorridorSnap = 14f;
+        RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"];
+        RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
     }
 
     public void Dispose()
@@ -209,7 +209,7 @@ public class ApproachCorridorTests : IDisposable
         Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(SecondFurther), Cave));
     }
 
-    /// <summary>A road up that face onto the landing is too: its road ends on the first's road instead, at the first's foot.</summary>
+    /// <summary>A road up that face onto the landing is too: a duplicate of the first, whose foot it would join (dropped by generation).</summary>
     [Fact]
     public void ARoadUpTheSameFaceJoinsTheApproachAtItsFoot()
     {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace ProceduralRoads;
@@ -21,27 +22,28 @@ public static partial class StairLayout
     /// it is laid as, so it is emitted as any staircase. Over a ridge two staircases met top to top this way share their
     /// crest exactly (at 3377,6425 and -8030,-660: just one stair up and another down). No cantilevers.
     /// </summary>
-    public static StairPlan BuildDown(StairContinuation top, Vector2 foot, Func<float, float, float> ground, float width = 2f, StairKit? kit = null,
+    public static StairPlan BuildDown(StairContinuation top, Vector2 foot, Func<float, float, float> ground, float width = PieceRun, StairKit? kit = null,
         int maxExpansions = MaxExpansions, int totalExpansions = int.MaxValue, int stallExpansions = int.MaxValue,
         float maxBuried = StairCover.RoadStaircase, bool sunkFoot = true, IReadOnlyList<Vector2>? corridor = null)
+    {
+        // The search's pieces go back to this thread's pool as the layout ends (NodePool), as a climb's do (BuildOnce).
+        int pooled = NodePool.Mark();
+        try { return BuildDownBody(top, foot, ground, width, kit, maxExpansions, totalExpansions, stallExpansions, maxBuried, sunkFoot, corridor); }
+        finally { NodePool.Release(pooled); }
+    }
+
+    private static StairPlan BuildDownBody(StairContinuation top, Vector2 foot, Func<float, float, float> ground, float width, StairKit? kit,
+        int maxExpansions, int totalExpansions, int stallExpansions, float maxBuried, bool sunkFoot, IReadOnlyList<Vector2>? corridor)
     {
         kit ??= StairKit.Stone;
         var plan = new StairPlan { Kit = kit.Name, Reversed = true, BuiltDown = true };
         // Down the road's own cells where it has them, as a road's staircase climbs them: left to find its own way down, it
         // came down beside the road's continuation and lay over it.
-        var goals = new List<Vector2>();
-        if (corridor != null)
-        {
-            Vector2 lastGoal = top.Edge;
-            foreach (Vector2 p in corridor)
-            {
-                if (Vector2.Distance(p, lastGoal) < FollowSpacing || Vector2.Distance(p, foot) < FollowSpacing) continue;
-                goals.Add(p);
-                lastGoal = p;
-            }
-        }
-        goals.Add(foot);
-        var route = new Route(goals, ground(foot.x, foot.y)) { MaxBuried = maxBuried, Kit = kit, Down = true, Corridor = corridor };
+        // Straight on where the climb does not need them, as a climb's route (FollowedRoute).
+        var goals = new List<Vector2> { foot };
+        List<(Vector2 from, Vector2 to)>? chords = null;
+        if (corridor != null) (goals, chords) = FollowedRoute(top.Edge, foot, corridor, ground);
+        var route = new Route(goals, ground(foot.x, foot.y)) { MaxBuried = maxBuried, Kit = kit, Down = true, Corridor = corridor, Chords = chords };
         var root = new Node
         {
             Kind = top.Kind,
@@ -53,17 +55,19 @@ public static partial class StairLayout
             Placed = true,
             Parent = new Node { Edge = top.Edge, Start = top.Edge, Heading = top.Heading, Height = top.Height, Placed = true },
         };
+        // The top's laid level run walked on down from it, as a climb carried on from a row walks it on (PastARest).
+        CarryLaidRun(root, top, ground);
         Node current = root;
         Node? reached = null;
         for (int g = 0; g < route.Goals.Count; g++)
         {
             bool final = g == route.Goals.Count - 1;
-            var leg = new Route(route.Goals.GetRange(g, route.Goals.Count - g), route.GoalHeight) { MaxBuried = maxBuried, Kit = kit, Down = true, Corridor = corridor };
+            var leg = new Route(route.Goals.GetRange(g, route.Goals.Count - g), route.GoalHeight) { MaxBuried = maxBuried, Kit = kit, Down = true, Corridor = corridor, Chords = chords };
             current.Goal = 0;
-            Node? at = Search(current, leg, final, ground, width, Math.Min(maxExpansions, totalExpansions), stallExpansions, out Node closest, out string reason, out int used);
+            Node? at = Search(current, leg, final, ground, width, Math.Min(maxExpansions, totalExpansions), stallExpansions, out Node closest, out string reason, out int used, out bool spent);
             plan.Expansions += used;
             totalExpansions -= used;
-            if (at == null) { plan.Reason = route.Goals.Count > 1 ? $"{reason} (waypoint {g + 1} of {route.Goals.Count})" : reason; return plan; }
+            if (at == null) { plan.Reason = route.Goals.Count > 1 ? $"{reason} (waypoint {g + 1} of {route.Goals.Count})" : reason; plan.OutOfBudget = spent; return plan; }
             current = at;
             if (final) reached = at;
         }
@@ -215,7 +219,7 @@ public static partial class StairLayout
             if (i > row)
             {
                 float surface = Surface(p);
-                level &= p.Kind == StairPieceKind.Landing && Mathf.Abs(surface - height) < 0.01f;
+                level &= p.Kind == StairPieceKind.Landing && FloatBits.Abs(surface - height) < 0.01f;
                 dropping = !level && surface > height - 0.01f;
             }
             // Each walked piece's clearance stretches follow it in order (AddClearance).
@@ -255,13 +259,13 @@ public static partial class StairLayout
     /// </summary>
     public static bool CarryTopTo(StairPlan plan, Vector2 to, float height, Func<float, float, float> ground, float width, StairKit? kit = null)
     {
-        kit ??= StairKit.Named(plan.Kit) ?? StairKit.Stone;
-        if (!plan.Reached || Mathf.Abs(height - plan.End.y) > 0.05f) return false;
+        kit ??= StairKit.Of(plan.Kit);
+        if (!plan.Reached || FloatBits.Abs(height - plan.End.y) > 0.05f) return false;
         Vector2 end = new Vector2(plan.End.x, plan.End.z);
         Vector2 dir = Forward(plan.EndHeading);
         Vector2 gap = to - end;
         float along = Vector2.Dot(gap, dir);
-        if (along < 0.05f || along > TopJoinReach || Mathf.Abs(Vector2.Dot(gap, Right(plan.EndHeading))) > 0.05f) return false;
+        if (along < 0.05f || along > TopJoinReach || FloatBits.Abs(Vector2.Dot(gap, Right(plan.EndHeading))) > 0.05f) return false;
         int lanes = Lanes(width);
         int floors = Mathf.CeilToInt(along / PieceRun - 0.001f);
         for (int i = 0; i < floors; i++)
@@ -294,7 +298,7 @@ public static partial class StairLayout
     /// lay it unheld over a drop.</summary>
     public static bool AddFloorRow(StairPlan plan, Vector2 start, float heading, float height, Func<float, float, float> ground, float width)
     {
-        StairKit kit = StairKit.Named(plan.Kit) ?? StairKit.Stone;
+        StairKit kit = StairKit.Of(plan.Kit);
         int lanes = Lanes(width);
         if (!RowHeld(kit, kit.Floor, start, heading, height, lanes, ground)) return false;
         AddRow(plan, kit, StairPieceKind.Landing, kit.Floor, start, heading, height, lanes, ground, mark: true);
@@ -333,7 +337,7 @@ public static partial class StairLayout
         float apart = Vector2.Distance(from.Edge, to.Edge);
         // Level, or a whole number of rises up to the other.
         int k = Mathf.RoundToInt((to.Height - from.Height) / PieceRise);
-        if (!plan.Reached || k < 0 || Mathf.Abs(to.Height - from.Height - k * PieceRise) > within)
+        if (!plan.Reached || k < 0 || FloatBits.Abs(to.Height - from.Height - k * PieceRise) > within)
             return new TopJoin(false, apart, float.NaN, k < 0 ? OtherTopLower : "tops apart in height off the rise");
         if (k > TopJoinStairs) return new TopJoin(false, apart, float.NaN, FormattableString.Invariant($"tops {k} rises apart in height"));
         if (apart < 0.05f && k == 0) return new TopJoin(true, 0f, 0f, "");
@@ -355,7 +359,7 @@ public static partial class StairLayout
             if (t2 == 0)
             {
                 // In line: one stretch, straight on to the edge.
-                if (Mathf.Abs(Vector2.Dot(r, Right(m))) > 0.02f) continue;
+                if (FloatBits.Abs(Vector2.Dot(r, Right(m))) > 0.02f) continue;
                 d = 0f;
                 l = Vector2.Dot(r, mf);
             }
@@ -382,7 +386,7 @@ public static partial class StairLayout
             // A whole floor at least on to the edge, or to the stairs up to it: a shorter one would reach into the other's top
             // (or under the stairs); else, in line, the stairs straight on from the row, turned off it as a stair off a stair.
             float floors = l - climb;
-            bool stairsOff = k > 0 && t2 == 0 && Mathf.Abs(floors) < 0.02f && (t1 == 0 || (!offFloor && Math.Abs(t1) <= MaxStairTurnSteps));
+            bool stairsOff = k > 0 && t2 == 0 && FloatBits.Abs(floors) < 0.02f && (t1 == 0 || (!offFloor && Math.Abs(t1) <= MaxStairTurnSteps));
             // Off a top floor straight on, less than a floor short of the other's edge: one floor set back over it.
             bool setBack = k == 0 && offFloor && t1 == 0 && t2 == 0 && floors > 0.04f;
             if (floors < PieceRun - 0.01f && !stairsOff && !setBack) continue;
@@ -420,70 +424,79 @@ public static partial class StairLayout
     /// <summary>Why <see cref="JoinTops"/> refuses from the higher top (the caller lays it from the lower).</summary>
     public const string OtherTopLower = "the other top lower";
 
-    /// <summary>Most a clipped join's end floor stands over the top it meets (<see cref="ClipTops"/>): half a rise, a step no
-    /// taller than a stair's.</summary>
-    public const float ClipStep = PieceRise / 2f;
-
     /// <summary>
     /// Two tops no snapped run joins (<see cref="JoinTops"/>: tops off the rise from each other, out of line by less than a
     /// turn makes up, or closer than a floor) joined by snapping to one top and clipping the other: "snap one side and clip
-    /// the other good enough". The run's end floor at the other end overlaps that top's floor, reaching a quarter to a whole
-    /// floor into it (half where it fits), never past its far end; floors may overlap, but a stair is never overlapped (its
-    /// treads would be covered), so at a top stair the end floor, in line with it, stops on its edge. Either way up to half the
-    /// run's width aside, and level with that top or over it by up to <see cref="ClipStep"/>, never under it, so the walk across
-    /// steps no more than that. Two ways, each up to <see cref="TopJoinStairs"/> straight stairs: snapped on from
-    /// <paramref name="from"/> as a snapped run sets off (its turns), stairs then a floor clipping <paramref name="to"/>; or in
-    /// line with <paramref name="to"/>, finishing head-on on its edge, from a floor clipping <paramref name="from"/>. Only up,
-    /// as <see cref="JoinTops"/> (the caller asks from either top, so a top lower than the other is reached from it); of those
-    /// that fit, the one turning least, then the shortest, within <paramref name="reach"/>, the walkway cap and dry ground. Two
-    /// top floors that already overlap, within that step, are joined as they stand.
+    /// the other good enough". The run's floor at the clipped top stands level with it or over it, never under it, and the
+    /// walk between them is a walker's step at most, as a foot onto a road ("0.2, if above an extra stair clipping into the
+    /// one below it"). Within a step (<see cref="Walkable"/>) the end floor overlaps that top's floor, reaching a quarter to a
+    /// whole floor into it (half where it fits), never past its far end; floors may overlap, but a stair is never overlapped
+    /// (its treads would be covered), so at a top stair the end floor, in line with it, stops on its edge; either way up to
+    /// half the run's width aside. More than a step over a top floor (by less than a rise, <see cref="SunkStairSpans"/>), the
+    /// run ends on that top's far edge, in line and centred on its row (aimed at its 2 m row, not a road's width), and one
+    /// stair is sunk into the top's floor (<see cref="SunkStair"/>, as a foot's into a road): its top on the edge at the run's
+    /// floor, a rise down, its footprint the top's row, its slope coming up out of the floor. A top stair takes no such stair
+    /// (laid over it, it would cover its treads): refused there. Two ways, each up to <see cref="TopJoinStairs"/> straight
+    /// stairs: snapped on from <paramref name="from"/> as a snapped run sets off (its turns), stairs then a floor clipping
+    /// <paramref name="to"/>; or in line with <paramref name="to"/>, finishing head-on on its edge, from a floor clipping
+    /// <paramref name="from"/>. Only up, as <see cref="JoinTops"/> (the caller asks from either top, so a top lower than the
+    /// other is reached from it); of those that fit within <paramref name="reach"/>, ranked turning least, then shortest (a tie
+    /// in the order found), the first whose floors stand within the walkway cap and on dry ground (<see cref="LayJoin"/>): one
+    /// refused there gives way to the next (a tie refused over the cap lost the pair). Two top floors that already overlap within a step are joined as they stand; more than
+    /// a step apart they are not (a stair sunk into the lower would lie under the higher).
     /// </summary>
     private static TopJoin ClipTops(StairPlan plan, StairContinuation from, StairContinuation to, Func<float, float, float> ground, float width, StairKit kit, float reach)
     {
         float apart = Vector2.Distance(from.Edge, to.Edge), half = width / 2f, onto = Wrap(to.Heading + 180f), rise = to.Height - from.Height;
         if (!plan.Reached) return new TopJoin(false, apart, float.NaN, "no clipped run fits");
-        // Two top floors that already overlap (centres closer than a floor is long), `to` level with `from` or over it by up
-        // to ClipStep: joined as they stand, nothing laid (two level top floors 1.3 m apart, turned 45 degrees, were refused
-        // as closer than a floor and lost the pair).
-        if (from.Kind == StairPieceKind.Landing && to.Kind == StairPieceKind.Landing && rise > -0.01f && rise <= ClipStep + 0.01f
+        // Two top floors that already overlap (centres closer than a floor is long), `to` level with `from` or over it within
+        // a step: joined as they stand, nothing laid (two level top floors 1.3 m apart, turned 45 degrees, were refused as
+        // closer than a floor and lost the pair).
+        if (from.Kind == StairPieceKind.Landing && to.Kind == StairPieceKind.Landing && rise > -0.01f && Walkable(to.Height, from.Height)
             && Vector2.Distance(from.Edge - Forward(from.Heading) * (PieceRun / 2f), to.Edge - Forward(to.Heading) * (PieceRun / 2f)) < PieceRun)
             return new TopJoin(true, 0f, 0f, "");
         // How far into a top's row (from its far edge, `inward`) a floor clipping it reaches: a floor's a quarter to a whole
-        // floor, half where it fits; a stair's not at all.
-        static (float lo, float aim, float hi) Clip(StairContinuation top) =>
-            top.Kind == StairPieceKind.Landing ? (PieceRun / 4f, PieceRun / 2f, PieceRun) : (0f, 0f, 0f);
+        // floor, half where it fits; a stair's not at all, nor a floor's a stair is sunk into (`sunk`: the run stops on its edge).
+        static (float lo, float aim, float hi) Clip(StairContinuation top, bool sunk) =>
+            top.Kind == StairPieceKind.Landing && !sunk ? (PieceRun / 4f, PieceRun / 2f, PieceRun) : (0f, 0f, 0f);
         // Whether a floor laid along `dir`, its edge's middle at `at`, clips a top: that middle and both its corners within the
-        // reach into its row, up to half the width aside.
-        bool Clips(StairContinuation top, Vector2 inward, Vector2 at, float dir)
+        // reach into its row, up to half the width aside; centred on the row where a stair is sunk into it (its sides the row's).
+        bool Clips(StairContinuation top, Vector2 inward, Vector2 at, float dir, bool sunk)
         {
-            var (lo, _, hi) = Clip(top);
+            var (lo, _, hi) = Clip(top, sunk);
             Vector2 side = Right(dir) * half;
             float a = Vector2.Dot(at - top.Edge, inward);
-            return a >= lo - 0.01f && Mathf.Abs(Vector2.Dot(at - top.Edge, Right(top.Heading))) <= half + 0.01f
+            return a >= lo - 0.01f && FloatBits.Abs(Vector2.Dot(at - top.Edge, Right(top.Heading))) <= (sunk ? 0f : half) + 0.01f
                 && Vector2.Dot(at + side - top.Edge, inward) <= hi + 0.01f && Vector2.Dot(at - side - top.Edge, inward) <= hi + 0.01f;
         }
         // The length of a straight run between lo and hi whose end lies a0 + length * cos into the top's row, as near its aim as fits.
-        float? Length(StairContinuation top, float lo, float hi, float a0, float cos)
+        float? Length(StairContinuation top, float lo, float hi, float a0, float cos, bool sunk)
         {
-            var (reachLo, aim, reachHi) = Clip(top);
+            var (reachLo, aim, reachHi) = Clip(top, sunk);
             float min = Mathf.Max(lo, (reachLo - a0) / cos), max = Mathf.Min(hi, (reachHi - a0) / cos);
             return min > max + 0.001f ? null : Mathf.Clamp((aim - a0) / cos, min, max);
         }
         int Turn(float a, float b) => Mathf.RoundToInt((Wrap(b - a + 180f) - 180f) / HeadingStep);
-        Node? best = null;
-        float bestScore = float.MaxValue, laidLength = 0f;
+        // Every run that fits, with its score (turning least, then shortest), its length and the stair sunk into the clipped
+        // top's floor under it (its top edge, heading and height), where one is: laid in that order (a tie in the order
+        // found), the first the walkway cap and dry ground pass (LayJoin, which leaves the plan as it was for one refused).
+        var runs = new List<(float score, Node node, float length, (Vector2 edge, float heading, float height)? sink)>();
         var why = new List<string>();
 
-        // Snapped on from `from`: a whole number of rises up, the end floor over `to` (or on its stair's edge) by up to ClipStep.
+        // Snapped on from `from`: a whole number of rises up, the end floor over `to` (or on its stair's edge) within a step,
+        // or on the far edge of `to`'s floor with a stair sunk into it.
         int up = Mathf.CeilToInt(rise / PieceRise - 0.01f);
-        if (up < 0 || up * PieceRise - rise > ClipStep + 0.01f) why.Add("on from it, the other top lower");
+        float high = from.Height + up * PieceRise;
+        bool sinkTo = !Walkable(high, to.Height);
+        if (up < 0 || sinkTo && !SunkStairSpans(high, to.Height)) why.Add("on from it, the other top lower");
+        else if (sinkTo && to.Kind != StairPieceKind.Landing) why.Add("on from it, more than a step over the other's top stair");
         else if (up > TopJoinStairs) why.Add(FormattableString.Invariant($"tops {up} rises apart"));
         else
         {
             bool offFloor = from.Kind == StairPieceKind.Landing;
             int most = offFloor ? MaxFloorTurnSteps : MaxJoinTurnSteps;
-            // Onto a floor turned up to a floor over a floor; onto a stair in line.
-            int onFloor = to.Kind == StairPieceKind.Landing ? MaxFloorTurnSteps : 0;
+            // Onto a floor turned up to a floor over a floor; onto a stair, or a floor a stair is sunk into, in line.
+            int onFloor = to.Kind == StairPieceKind.Landing && !sinkTo ? MaxFloorTurnSteps : 0;
             Vector2 inward = Forward(onto);
             for (int t1 = -most; t1 <= most; t1++)
             {
@@ -496,17 +509,16 @@ public static partial class StairLayout
                 // Level: a whole floor on at least, or one set back over a top floor straight on. Up: the stairs straight on
                 // from the row (turned off it as a stair off a stair), or a whole floor on first; then the end floor.
                 float? length;
-                if (up == 0) length = Length(to, offFloor && t1 == 0 ? 0.05f : PieceRun - 0.01f, reach, a0, cos);
+                if (up == 0) length = Length(to, offFloor && t1 == 0 ? 0.05f : PieceRun - 0.01f, reach, a0, cos, sinkTo);
                 else
                 {
                     float stairs = (up + 1) * PieceRun;
-                    length = Length(to, stairs + PieceRun, reach, a0, cos);
-                    if ((t1 == 0 || (!offFloor && Math.Abs(t1) <= MaxStairTurnSteps)) && Length(to, stairs, stairs, a0, cos) is { } off)
+                    length = Length(to, stairs + PieceRun, reach, a0, cos, sinkTo);
+                    if ((t1 == 0 || (!offFloor && Math.Abs(t1) <= MaxStairTurnSteps)) && Length(to, stairs, stairs, a0, cos, sinkTo) is { } off)
                         length = off;
                 }
-                if (length is not { } L || !Clips(to, inward, s1 + mf * L, m)) continue;
+                if (length is not { } L || !Clips(to, inward, s1 + mf * L, m, sinkTo)) continue;
                 float score = L + (Math.Abs(t1) + Math.Abs(t2)) * 1000f;
-                if (score >= bestScore) continue;
                 Node node = Root(from.Kind, from.Edge, from.Heading, from.Height);
                 if (up == 0) node = JoinStretch(node, m, t1, s1, p1, L, offFloor, setBack: offFloor && t1 == 0 && L < PieceRun);
                 else
@@ -516,38 +528,46 @@ public static partial class StairLayout
                         : JoinStairs(JoinStretch(node, m, t1, s1, p1, flat, offFloor), up, m, 0, s1 + mf * flat, s1 + mf * flat);
                     node = JoinStretch(node, m, 0, node.Edge, node.Edge, PieceRun, false);
                 }
-                bestScore = score;
-                best = node;
-                laidLength = L;
+                runs.Add((score, node, L, sinkTo ? (to.Edge, to.Heading, high) : null));
             }
-            if (best == null) why.Add(FormattableString.Invariant($"no run on from it clips the other ({up} rise(s) up)"));
+            if (runs.Count == 0) why.Add(FormattableString.Invariant($"no run on from it clips the other ({up} rise(s) up)"));
         }
 
-        // In line with `to`, finishing head-on on its edge, from a floor clipping `from` by up to ClipStep, whole rises below `to`.
+        // In line with `to`, finishing head-on on its edge, from a floor clipping `from` within a step, or on the far edge of
+        // `from`'s floor with a stair sunk into it, whole rises below `to`.
         int below = Mathf.FloorToInt(rise / PieceRise + 0.01f);
         float lift = rise - below * PieceRise;
+        bool sinkFrom = !Walkable(from.Height + lift, from.Height);
         int turned = Turn(from.Heading, onto);
-        if (below < 0 || lift > ClipStep + 0.01f) why.Add("in line with the other, its own top lower");
+        if (below < 0 || sinkFrom && !SunkStairSpans(from.Height + lift, from.Height)) why.Add("in line with the other, its own top lower");
+        else if (sinkFrom && from.Kind != StairPieceKind.Landing) why.Add("in line with the other, more than a step over its own top stair");
         else if (below > TopJoinStairs) why.Add(FormattableString.Invariant($"tops {below} rises apart"));
-        else if (Math.Abs(turned) > (from.Kind == StairPieceKind.Landing ? MaxFloorTurnSteps : 0)) why.Add("in line with the other, turned off its own top");
+        else if (Math.Abs(turned) > (from.Kind == StairPieceKind.Landing && !sinkFrom ? MaxFloorTurnSteps : 0)) why.Add("in line with the other, turned off its own top");
         else
         {
             Vector2 of = Forward(onto), inward = -Forward(from.Heading);
             // The run's start, its length back from `to`'s edge, lies a0 + length * cos into `from`'s row.
             float a0 = Vector2.Dot(to.Edge - from.Edge, inward), cos = Vector2.Dot(-of, inward);
-            if (Length(from, (below + 1) * PieceRun - 0.01f, reach, a0, cos) is { } L && Clips(from, inward, to.Edge - of * L, onto)
-                && L + Math.Abs(turned) * 1000f < bestScore)
+            if (Length(from, (below + 1) * PieceRun - 0.01f, reach, a0, cos, sinkFrom) is { } L && Clips(from, inward, to.Edge - of * L, onto, sinkFrom))
             {
                 Vector2 start = to.Edge - of * L;
                 Node node = JoinStretch(Root(StairPieceKind.Landing, start, onto, from.Height + lift), onto, 0, start, start, L - below * PieceRun, false);
                 if (below > 0) node = JoinStairs(node, below, onto, 0, node.Edge, node.Edge);
-                best = node;
-                laidLength = L;
+                runs.Add((L + Math.Abs(turned) * 1000f, node, L, sinkFrom ? (from.Edge, from.Heading, from.Height + lift) : null));
             }
-            else if (best == null) why.Add("no run in line with the other clips its own");
+            else if (runs.Count == 0) why.Add("no run in line with the other clips its own");
         }
-        if (best == null) return new TopJoin(false, apart, float.NaN, string.Join(", ", why));
-        return LayJoin(plan, best, laidLength, ground, width, kit);
+        if (runs.Count == 0) return new TopJoin(false, apart, float.NaN, string.Join(", ", why));
+        // A stable sort: of runs scoring the same, the one found first is tried first. All refused: the first one's refusal.
+        var ranked = runs.OrderBy(r => r.score).ToList();
+        TopJoin refused = default;
+        for (int i = 0; i < ranked.Count; i++)
+        {
+            TopJoin join = LayJoin(plan, ranked[i].node, ranked[i].length, ground, width, kit, ranked[i].sink);
+            if (join.Laid) return join;
+            if (i == 0) refused = join;
+        }
+        return refused;
     }
 
     /// <summary>A join's root: the row it carries on from (never emitted), its far edge at <paramref name="edge"/>.</summary>
@@ -595,12 +615,15 @@ public static partial class StairLayout
         return parent;
     }
 
-    /// <summary>A join's run emitted as any staircase is and laid into <paramref name="plan"/> (pieces only): refused where any
-    /// floor of it would stand higher over the ground than <see cref="StairKit.WalkwayCap"/>, or over water.</summary>
-    private static TopJoin LayJoin(StairPlan plan, Node node, float length, Func<float, float, float> ground, float width, StairKit kit)
+    /// <summary>A join's run emitted as any staircase is and laid into <paramref name="plan"/> (pieces only), with the stair a
+    /// clip sinks into the top under it (<paramref name="sink"/>, <see cref="SunkStair"/>): refused where any floor of it would
+    /// stand higher over the ground than <see cref="StairKit.WalkwayCap"/>, or over water.</summary>
+    private static TopJoin LayJoin(StairPlan plan, Node node, float length, Func<float, float, float> ground, float width, StairKit kit,
+        (Vector2 edge, float heading, float height)? sink = null)
     {
         var laid = new StairPlan { Kit = kit.Name, Reached = true };
         Emit(laid, node, ground, width, kit);
+        if (sink is { } s) SunkStair(laid, kit, s.edge, s.heading, s.height, Lanes(width), ground);
         // How high over the ground its floors stand, at their corners and centres, and whether any stands over water.
         float highest = 0f;
         bool wet = false;
@@ -627,7 +650,7 @@ public static partial class StairLayout
         plan.TurnSteps += laid.TurnSteps;
         plan.OverlapTurnSteps += laid.OverlapTurnSteps;
         plan.WalkedLength += length;
-        return new TopJoin(true, length, highest, "");
+        return new TopJoin(true, length, highest, "", sink != null);
     }
     /// <summary>Most of a ridge join's foot stair that stands over the floor its foot rests on, along it (<see cref="JoinDown"/>:
     /// a Mistlands ridge joined by hand stood 1.16 m of it on the pad below).</summary>
@@ -649,7 +672,7 @@ public static partial class StairLayout
             foreach (StairPiece f in floors)
             {
                 Vector2 d = at - new Vector2(f.Position.x, f.Position.z);
-                if (Mathf.Abs(Vector2.Dot(d, Forward(f.YawDegrees))) <= PieceRun / 2f + past && Mathf.Abs(Vector2.Dot(d, Right(f.YawDegrees))) <= PieceRun / 2f + past)
+                if (FloatBits.Abs(Vector2.Dot(d, Forward(f.YawDegrees))) <= PieceRun / 2f + past && FloatBits.Abs(Vector2.Dot(d, Right(f.YawDegrees))) <= PieceRun / 2f + past)
                     return true;
             }
             return false;
@@ -718,15 +741,16 @@ public static partial class StairLayout
 }
 
 /// <summary>What <see cref="StairLayout.JoinTops"/> did: whether it laid the run, how long the run is (or the gap, where no run
-/// fits), how high over the ground its floors stand at most (NaN where none was laid out), and why it was refused.</summary>
+/// fits), how high over the ground its floors stand at most (NaN where none was laid out), why it was refused, and whether a
+/// clip meets the top under it on a stair sunk into that top's floor.</summary>
 public readonly struct TopJoin
 {
-    public readonly bool Laid;
+    public readonly bool Laid, Sunk;
     public readonly float Length, Highest;
     public readonly string Why;
 
-    public TopJoin(bool laid, float length, float highest, string why)
+    public TopJoin(bool laid, float length, float highest, string why, bool sunk = false)
     {
-        Laid = laid; Length = length; Highest = highest; Why = why;
+        Laid = laid; Length = length; Highest = highest; Why = why; Sunk = sunk;
     }
 }

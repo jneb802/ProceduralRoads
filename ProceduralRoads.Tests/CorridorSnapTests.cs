@@ -33,8 +33,8 @@ public class CorridorSnapTests
         try
         {
             Assert.True(RoadSpatialGrid.AddRoadPath(Line(0f, -200f, 200f), 4f, world));
-            RoadNetworkGenerator.RoadSnap = 6f;
-            RoadNetworkGenerator.CorridorSnap = 14f;
+            RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"];
+            RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
             body();
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -102,6 +102,78 @@ public class CorridorSnapTests
         });
     }
 
+    /// <summary>A staircase's flight is a line of the network a road may be snapped onto only where its search may take it
+    /// (RoadPathfinder.ClosedByAStaircase): a road's own staircase, which a later road walks, but never a flight standing
+    /// there that no road climbed (a location's approach), whose cells the search keeps every road out of. Snapped onto
+    /// one, the road ran up the approach's flight and was refused under it, where its search had come in beside it.</summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void ARoadIsSnappedOntoAStaircaseOnlyWhereItsSearchMayWalkIt(bool standing, bool climbed, bool snapped)
+    {
+        With(new Terrace(), () =>
+        {
+            // A flight at ground level along z 40, well away from the road along z 0; the road's waypoints 2 m beside it
+            // (within the road snap) and every 8 m along it.
+            var run = new StairRun { From = new Vector2(-79f, 40f), To = new Vector2(79f, 40f), Width = 2f };
+            for (float x = -79f; x <= 79f; x += 2f)
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 31f - StairLayout.StepMiddle, 40f) });
+            StairStructures.Reset();
+            try
+            {
+                StairStructures.Add(run);
+                if (standing) StairStructures.MarkStanding(run);
+                if (climbed) StairStructures.MarkLaid(run.Pieces.Select(p => new Vector2(p.Position.x, p.Position.z)));
+                var line = Line(42f, -60f, 60f);
+                var result = RoadNetworkGenerator.SnapToNetwork(line)!;
+                int onFlight = result.Skip(1).Take(result.Count - 2).Count(p => Mathf.Abs(p.y - 40f) < 0.5f);
+                if (snapped) Assert.True(onFlight >= result.Count - 4, $"{onFlight} of {result.Count - 2} interior waypoints on the flight");
+                else Assert.All(result, p => Assert.Equal(42f, p.y, 3));
+            }
+            finally { StairStructures.Reset(); }
+        });
+    }
+
+    /// <summary>A viaduct's deck is a line of the network a road may be snapped onto only where its search may take it
+    /// (RoadPathfinder.ClosedToARoad): the cells under a standing viaduct's deck (DvergrViaduct.Standing) are closed to every
+    /// road, which uses a viaduct only by its own jump, bank to bank. A deck whose cells are not closed (a bridge's line, say)
+    /// still takes the waypoints beside it.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ARoadIsSnappedOntoAViaductsDeckOnlyWhereItsSearchMayGo(bool standing, bool snapped)
+    {
+        With(new Terrace(), () =>
+        {
+            // A deck at the ground's height along z 40, well away from the road along z 0; the road's waypoints 2 m beside it
+            // (within the road snap) and every 8 m along it.
+            var deck = new RoadCrossing
+            {
+                FromBank = new Vector2(-79f, 40f), ToBank = new Vector2(79f, 40f), Center = new Vector2(0f, 40f),
+                Direction = new Vector2(1f, 0f), Width = 158f, Kind = CrossingKind.Bridge, ValleyJump = true, WaterLevel = 31f,
+            };
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var gate = typeof(RoadNetworkGenerator).GetField("m_recordGate", flags)!.GetValue(null)!;
+            var crossings = (List<RoadCrossing>)typeof(RoadNetworkGenerator).GetField("m_roadCrossings", flags)!.GetValue(null)!;
+            lock (gate) crossings.Add(deck);
+            DvergrViaduct.ResetStanding();
+            try
+            {
+                if (standing) DvergrViaduct.MarkStanding(deck);
+                var result = RoadNetworkGenerator.SnapToNetwork(Line(42f, -60f, 60f))!;
+                int onDeck = result.Skip(1).Take(result.Count - 2).Count(p => Mathf.Abs(p.y - 40f) < 0.5f);
+                if (snapped) Assert.True(onDeck >= result.Count - 4, $"{onDeck} of {result.Count - 2} interior waypoints on the deck");
+                else Assert.All(result, p => Assert.Equal(42f, p.y, 3));
+            }
+            finally
+            {
+                lock (gate) crossings.Remove(deck);
+                DvergrViaduct.ResetStanding();
+            }
+        });
+    }
+
     [Fact]
     public void APlannedRoadKeepsAHeldMeetWithinTheSnapOfAnotherRoad()
     {
@@ -127,7 +199,7 @@ public class CorridorSnapTests
         // Measured: two roads left one place through a pool, each with its own ford 6.5 m apart.
         using var overrides = StaticOverride.Keep(() => RoadNetworkGenerator.CorridorSnap).AndKeep(() => RoadNetworkGenerator.RoadSnap);
         using var scope = new ValheimWorldScope().WithWorld(new Terrace());
-        RoadNetworkGenerator.RoadSnap = 6f; RoadNetworkGenerator.CorridorSnap = 14f;
+        RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"]; RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
         var a = RoadCrossing.Between(new Vector2(0f, 0f), new Vector2(0f, 20f), 29f, new Vector2(0f, 10f), 0f);
         var beside = RoadCrossing.Between(new Vector2(6.5f, 20f), new Vector2(6.5f, 0f), 29f, new Vector2(6.5f, 10f), 0f);
         Assert.True(RoadNetworkGenerator.SameCorridorCrossing(a, beside, out float d), "6.5 m apart, opposite order");
@@ -147,7 +219,7 @@ public class CorridorSnapTests
         using var scope = new ValheimWorldScope().WithWorld(new Terrace());
         try
         {
-            RoadNetworkGenerator.RoadSnap = 6f; RoadNetworkGenerator.CorridorSnap = 14f;
+            RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"]; RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
             var bridge = RoadCrossing.Between(new Vector2(0f, 0f), new Vector2(0f, 50f), 28f, new Vector2(0f, 25f), 20f, CrossingKind.Bridge);
             registry.Add(bridge);
             var chain = new List<RoadCrossing>

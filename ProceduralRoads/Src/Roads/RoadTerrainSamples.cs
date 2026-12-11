@@ -78,11 +78,14 @@ internal sealed class RoadTerrainSamples
         Hits = Misses = Replacements = TerrainCalls = TerrainTicks = 0;
     }
 
+    // Inlined into each read below (the game's runtime calls it otherwise): asked for nearly every step a search prices.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private ref Sample At(Vector2i position)
     {
         int slot = unchecked((position.x * 73856093) ^ (position.y * 83492791)) & (Capacity - 1);
         ref Sample sample = ref samples[slot];
-        if (sample.Position != position)
+        // Compared field by field: the game's Vector2i operators are calls its runtime does not inline (!= calls ==).
+        if (sample.Position.x != position.x || sample.Position.y != position.y)
         {
             if (sample.Flags != 0) Replacements++;
             sample = default;
@@ -90,7 +93,23 @@ internal sealed class RoadTerrainSamples
         }
         return ref sample;
     }
-    private static Vector2 World(Vector2i p) => new(p.x * RoadPathfinder.CellSize, p.y * RoadPathfinder.CellSize);
+
+    /// <summary>Whether the pathfinder's squeeze of a cell (RoadPathfinder.SqueezedCell: the locations and the ground beside it,
+    /// neither of which changes in a generation) is held here, and what it was (<paramref name="squeezed"/>). The pathfinder
+    /// keeps every cell's in its own dictionary as well, which answers when this memo has let the cell go.</summary>
+    public bool KnowsSqueeze(Vector2i position, out bool squeezed)
+    {
+        ref Sample sample = ref samples[unchecked((position.x * 73856093) ^ (position.y * 83492791)) & (Capacity - 1)];
+        squeezed = (sample.Flags & 64) != 0;
+        return sample.Position.x == position.x && sample.Position.y == position.y && (sample.Flags & 32) != 0;
+    }
+
+    /// <summary>Holds a cell's squeeze (<see cref="KnowsSqueeze"/>).</summary>
+    public void NoteSqueeze(Vector2i position, bool squeezed)
+    {
+        ref Sample sample = ref At(position);
+        sample.Flags |= (byte)(squeezed ? 32 | 64 : 32);
+    }
 
     /// <summary>The natural ground the search prices its grades on: the terrain the game renders
     /// (<see cref="BiomeBlendedHeight"/>), not WorldGenerator.GetHeight, whose point biome reads a cliff wherever it changes
@@ -104,9 +123,9 @@ internal sealed class RoadTerrainSamples
             if (!SharedTerrain.TryHeight(world, position, out sample.Height))
             {
                 TerrainCalls++;
-                var p = World(position);
+                var p = RoadPathfinder.CellCentre(position);
                 long began = Now;
-                sample.Height = BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world, corners);
+                sample.Height = NaturalGround.ForSearch(p.x, p.y, world, corners);
                 TerrainTicks += Now - began;
                 SharedTerrain.PutHeight(world, position, sample.Height);
             }
@@ -114,6 +133,16 @@ internal sealed class RoadTerrainSamples
         }
         else Hits++;
         return sample.Height;
+    }
+    /// <summary>The natural ground at a point that is not a cell centre (<see cref="BiomeBlendedHeight"/>, not held): its
+    /// heightmap corners' biomes read through this memo's <see cref="corners"/>, the same heights to the bit.</summary>
+    public float NaturalAt(Vector2 point)
+    {
+        TerrainCalls++;
+        long began = Now;
+        float height = NaturalGround.ForSearch(point.x, point.y, world, corners);
+        TerrainTicks += Now - began;
+        return height;
     }
     public float River(Vector2i position)
     {
@@ -124,7 +153,7 @@ internal sealed class RoadTerrainSamples
             if (!SharedTerrain.TryRiver(world, position, out sample.River))
             {
                 TerrainCalls++;
-                var p = World(position);
+                var p = RoadPathfinder.CellCentre(position);
                 long began = Now;
                 world.GetRiverWeight(p.x, p.y, out sample.River, out _);
                 TerrainTicks += Now - began;
@@ -147,7 +176,7 @@ internal sealed class RoadTerrainSamples
             sample = ref At(position);
             Misses++;
             long began = Now;
-            sample.Ground = RoadWater.Ground(World(position), natural);
+            sample.Ground = RoadWater.Ground(RoadPathfinder.CellCentre(position), natural);
             TerrainTicks += Now - began;
             sample.Flags |= 16;
         }
@@ -163,9 +192,9 @@ internal sealed class RoadTerrainSamples
             if (!SharedTerrain.TryBiome(world, position, out sample.Biome))
             {
                 TerrainCalls++;
-                var p = World(position);
+                var p = RoadPathfinder.CellCentre(position);
                 long began = Now;
-                sample.Biome = world.GetBiome(p.x, p.y);
+                sample.Biome = RoadBiome.At(world, p);
                 TerrainTicks += Now - began;
                 SharedTerrain.PutBiome(world, position, sample.Biome);
             }
@@ -327,7 +356,7 @@ internal sealed class RoadTerrainSamples
         else if ((sample.Flags & 8) == 0)
         {
             Misses++; TerrainCalls += RoadConstants.TerrainVarianceSampleCount;
-            var p = World(position);
+            var p = RoadPathfinder.CellCentre(position);
             int n = RoadConstants.TerrainVarianceSampleCount;
             float radius = RoadConstants.TerrainVarianceSampleRadius;
             float min = centerHeight, max = centerHeight;
@@ -337,7 +366,7 @@ internal sealed class RoadTerrainSamples
             long began = Now;
             for (int i = 0; i < n; i++)
             {
-                float h = BiomeBlendedHeight.GetBlendedHeight(p.x + cos[i] * radius, p.y + sin[i] * radius, world, corners);
+                float h = NaturalGround.ForSearch(p.x + cos[i] * radius, p.y + sin[i] * radius, world, corners);
                 ring[i] = h;
                 min = Mathf.Min(min, h);
                 max = Mathf.Max(max, h);
@@ -366,6 +395,10 @@ internal sealed class RoadTerrainSamples
 internal static class SharedTerrain
 {
     private const int TileCells = 64;
+
+    /// <summary>The tile a cell index falls in: <paramref name="i"/> over <paramref name="size"/>, rounded down. The one owner of Zone, grid and cell arithmetic (docs/OWNERS.md).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static int FloorDiv(int i, int size) => i >= 0 ? i / size : (i + 1) / size - 1;
     private sealed class Tile
     {
         public readonly float[] Height = new float[TileCells * TileCells];
@@ -391,9 +424,11 @@ internal static class SharedTerrain
 
     private static Tile? Find(WorldGenerator world, Vector2i cell, bool create, out int index)
     {
-        int tx = cell.x >= 0 ? cell.x / TileCells : (cell.x + 1) / TileCells - 1;
-        int tz = cell.y >= 0 ? cell.y / TileCells : (cell.y + 1) / TileCells - 1;
+        int tx = FloorDiv(cell.x, TileCells);
+        int tz = FloorDiv(cell.y, TileCells);
         index = (cell.y - tz * TileCells) * TileCells + (cell.x - tx * TileCells);
+        // Not kept where the generation keeps less (GenerationMemory.SharesTerrain): each pathfinder's own memo, then the world.
+        if (!GenerationMemory.SharesTerrain) return null;
         if (!ReferenceEquals(s_world, world))
         {
             lock (s_gate)
@@ -433,7 +468,7 @@ internal static class SharedTerrain
     }
     internal static void PutHeight(WorldGenerator world, Vector2i cell, float value)
     {
-        Tile tile = Find(world, cell, true, out int i)!;
+        if (Find(world, cell, true, out int i) is not Tile tile) return;
         System.Threading.Volatile.Write(ref tile.Height[i], value);
         Mark(tile, i, 1);
     }
@@ -446,7 +481,7 @@ internal static class SharedTerrain
     }
     internal static void PutRiver(WorldGenerator world, Vector2i cell, float value)
     {
-        Tile tile = Find(world, cell, true, out int i)!;
+        if (Find(world, cell, true, out int i) is not Tile tile) return;
         System.Threading.Volatile.Write(ref tile.River[i], value);
         Mark(tile, i, 2);
     }
@@ -459,7 +494,7 @@ internal static class SharedTerrain
     }
     internal static void PutBiome(WorldGenerator world, Vector2i cell, Heightmap.Biome value)
     {
-        Tile tile = Find(world, cell, true, out int i)!;
+        if (Find(world, cell, true, out int i) is not Tile tile) return;
         System.Threading.Volatile.Write(ref tile.Biome[i], (int)value);
         Mark(tile, i, 4);
     }
@@ -472,7 +507,7 @@ internal static class SharedTerrain
     }
     internal static void PutVariance(WorldGenerator world, Vector2i cell, float value)
     {
-        Tile tile = Find(world, cell, true, out int i)!;
+        if (Find(world, cell, true, out int i) is not Tile tile) return;
         System.Threading.Volatile.Write(ref tile.Variance[i], value);
         Mark(tile, i, 8);
     }

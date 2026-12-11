@@ -34,9 +34,9 @@ public sealed class ApproachGroundFile
 
     private static float F(string v) => float.Parse(v, CultureInfo.InvariantCulture);
 
-    /// <param name="prefabOps">The location's prefab levelling (road_sites_dump), for a file that names only
+    /// <param name="prefabOps">The location's prefab levelling (road_locations_dump), for a file that names only
     /// its kept parts' offsets: each part is matched to the prefab's operation at that offset.</param>
-    /// <param name="footprintRadius">The location's terrain reach (road_sites_dump terrainRadius), for a file without it.</param>
+    /// <param name="footprintRadius">The location's terrain reach (road_locations_dump terrainRadius), for a file without it.</param>
     public static ApproachGroundFile Parse(string text, IReadOnlyList<LevelOp>? prefabOps = null, float? root = null,
         float? rockRadius = null, bool? keepSmallRocks = null, float? footprintRadius = null)
     {
@@ -120,7 +120,7 @@ public sealed class ApproachGroundFile
         };
         Vector2 c = Request.Centre;
         float reach = FootprintRadius;
-        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, Yaw, Ops, Ground, (x, z) => Heightmap.Biome.Mountain, 0, out why, RockRadius,
+        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, Yaw, Ops, TestLattice.Of(Ground), (x, z) => Heightmap.Biome.Mountain, 0, out why, RockRadius,
             p => reach > 0f && Vector2.Distance(p, c) <= reach, Rocks, KeepSmallRocks, Root, useTop ? top ?? Top : null, joinedAims);
         Steps = RoadStairRuns.LastApproachSteps;
         return span;
@@ -145,17 +145,16 @@ public sealed class ApproachGroundFile
         return (plan, goal, RoadStairRuns.Turn(Request.RoadEnd, target, Ground));
     }
 
-    /// <summary>Where the approach aims, best first (<see cref="PlacedLocationShape.Aims"/>).</summary>
-    public List<(string name, Vector2 at)> Aims()
+    /// <summary>The location's shape on this ground, as the approach reads it.</summary>
+    public PlacedLocationShape Shape()
     {
         LevelOp flat = RoadStairRuns.FlatOf(Ops) ?? throw new InvalidOperationException("no flat");
-        return PlacedLocationShape.Of(Request.Centre, Yaw, flat, RockRadius, Rocks, Ground, KeepSmallRocks, Root).Aims(Ground, Request.RoadEnd, 1f, RoadStairRuns.AimTries);
+        return PlacedLocationShape.Of(Request.Centre, Yaw, flat, RockRadius, Rocks, Ground, KeepSmallRocks, Root);
     }
 
+    /// <summary>Where the approach aims, best first (<see cref="PlacedLocationShape.Aims"/>).</summary>
+    public List<(string name, Vector2 at)> Aims() => Shape().Aims(Ground, Request.RoadEnd, 1f, RoadStairRuns.AimTries);
+
     /// <summary>The landings the approach aims at (<see cref="PlacedLocationShape.Landings"/>), as the game picks them.</summary>
-    public List<(Vector2 at, float height)> Landings()
-    {
-        LevelOp flat = RoadStairRuns.FlatOf(Ops) ?? throw new InvalidOperationException("no flat");
-        return PlacedLocationShape.Of(Request.Centre, Yaw, flat, RockRadius, Rocks, Ground, KeepSmallRocks, Root).Landings(Ground, 1f);
-    }
+    public List<(Vector2 at, float height)> Landings() => Shape().Landings(Ground, 1f);
 }

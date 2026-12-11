@@ -10,7 +10,7 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadEndReport
 {
-    public const float SearchMargin = 8f;
+    public const float SearchMargin = 24f;
     public const int RingSamples = 12;
 
     public struct Entry
@@ -38,14 +38,14 @@ public static class RoadEndReport
         {
             // Approaches can finish outside the footprint plus road width,
             // smoothing clearance and the local arrival band (up to 22 m).
-            var near = RoadSpatialGrid.GetRoadPointsNearPosition(loc.position, RoadLocationProtection.RadiusAt(new Vector2(loc.position.x, loc.position.z), loc.radius) + Mathf.Max(SearchMargin, 24f));
+            var near = RoadSpatialGrid.GetRoadPointsNearPosition(loc.position, RoadLocationProtection.RadiusAt(new Vector2(loc.position.x, loc.position.z), loc.radius) + SearchMargin);
             if (near.Count == 0)
                 continue;
 
             Vector2 centre = new Vector2(loc.position.x, loc.position.z);
             RoadSpatialGrid.RoadPoint best = near[0];
             float bestDistance = float.MaxValue;
-            near.RemoveAll(rp => rp.cutOnly);
+            near.RemoveAll(rp => !rp.Walked);
             if (near.Count == 0)
                 continue;
             foreach (var rp in near)
@@ -54,12 +54,12 @@ public static class RoadEndReport
                 if (d < bestDistance) { bestDistance = d; best = rp; }
             }
 
-            float terrain = BiomeBlendedHeight.GetBlendedHeight(best.p.x, best.p.y, world);
+            float terrain = NaturalGround.ForDiagnostics(best.p.x, best.p.y, world);
             float sum = 0f, min = float.MaxValue, max = float.MinValue;
             for (int i = 0; i < RingSamples; i++)
             {
                 float a = i * Mathf.PI * 2f / RingSamples;
-                float h = BiomeBlendedHeight.GetBlendedHeight(best.p.x + Mathf.Cos(a) * ring, best.p.y + Mathf.Sin(a) * ring, world);
+                float h = NaturalGround.ForDiagnostics(best.p.x + Mathf.Cos(a) * ring, best.p.y + Mathf.Sin(a) * ring, world);
                 sum += h;
                 if (h < min) min = h;
                 if (h > max) max = h;
@@ -73,7 +73,7 @@ public static class RoadEndReport
             });
         }
 
-        rows.Sort((a, b) => Mathf.Abs(b.DeltaRing).CompareTo(Mathf.Abs(a.DeltaRing)));
+        rows.Sort((a, b) => FloatBits.Abs(b.DeltaRing).CompareTo(FloatBits.Abs(a.DeltaRing)));
         return rows;
     }
 }

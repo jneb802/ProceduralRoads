@@ -8,7 +8,7 @@ namespace ProceduralRoads;
 /// Which objects clip the road surface around a point, and - when asked to -
 /// clear the natural boulders among them. The overlap test is the road's
 /// clearance standing on the loaded road surface (a box of solid-paint width
-/// and player height, <see cref="RoadClearance"/>) against real collider
+/// and player height, <see cref="RockClearances"/>) against real collider
 /// geometry, never a centre radius or a bounding box. Driven by
 /// <see cref="RoadRockClearing"/>.
 /// </summary>
@@ -159,50 +159,21 @@ public static class RoadRockProbe
         var otherZone = new HashSet<GameObject>();
         var touched = new Dictionary<GameObject, List<(RoadSpatialGrid.RoadPoint point, float surface)>>();
         long lookup = RoadRockStats.Now;
-        var points = RoadSpatialGrid.GetRoadPointsNearPosition(centre, radius);
-        // A staircase's cuts are not road: left in the line, one half a metre off a road point turned that point's
-        // heading, and so its clearance box, toward it.
-        points.RemoveAll(p => p.cutOnly);
-        // Structures (bridge decks) are not road points: each source says where
-        // a walker on it needs rock cleared (StructurePlans).
-        var structures = StructurePlans.ClearancesNear(centre, radius);
+        // The boxes a walker needs clear here, roads', decks' and staircases' alike: the one owner, which the carve reads too.
+        var boxes = RockClearances.Near(centre, radius, RoadRockCarve.GhostSpawned != null, ZoneSystem.instance.GetGroundHeight, out var points, out LastGroundMisses, out LastRoadHeightPoints);
         RoadRockStats.LookupTicks += RoadRockStats.Now - lookup;
         var onDeck = new HashSet<GameObject>();
-        var all = new List<(RoadSpatialGrid.RoadPoint point, float surface, float height, List<RoadSpatialGrid.RoadPoint> line, bool deck)>();
-        long t = RoadRockStats.Now;
-        foreach (var point in points)
+        RoadRockStats.Points += boxes.Count;
+        int probed = boxes.Count;
+        foreach (var box in boxes)
         {
-            if (!point.IsRoad) continue;
-            bool ground = ZoneSystem.instance.GetGroundHeight(new Vector3(point.p.x, 0f, point.p.y), out float surface);
-            if (!RoadRockPolicy.ClearanceSurface(ground, surface, point.h, RoadRockCarve.GhostSpawned != null, out surface)) { LastGroundMisses++; continue; }
-            if (!ground) LastRoadHeightPoints++;
-            all.Add((point, surface, ClearanceHeight, points, false));
-        }
-        foreach (var s in structures)
-            if (!s.IsBox) all.Add((s.Point, s.Surface, s.Height, s.Line!, s.WholeOnly));
-        RoadRockStats.GroundTicks += RoadRockStats.Now - t;
-        RoadRockStats.Points += all.Count;
-        int probed = all.Count;  // boxes are added as they are judged
-        // Boxes come ready-made (a staircase's stretches): judged as they are, no road point to note.
-        foreach (var s in structures)
-        {
-            if (!s.IsBox) continue;
-            probed++;
-            foreach (var root in Judge(new RockClearance(s.Centre, s.Half, Quaternion.Euler(0f, s.YawDegrees, 0f), s.Surface), locations, mist, cliffs, carve, natural, hits, otherZone))
-                if (s.WholeOnly) onDeck.Add(root);
-        }
-        foreach (var (point, surface, height, line, deck) in all)
-        {
-            long clearance = RoadRockStats.Now;
-            RoadClearance(point, surface, line, out var boxCentre, out var boxHalf, out var boxTurn, height);
-            RoadRockStats.ClearanceTicks += RoadRockStats.Now - clearance;
-            foreach (var root in Judge(new RockClearance(boxCentre, boxHalf, boxTurn, surface), locations, mist, cliffs, carve, natural, hits, otherZone))
+            foreach (var root in Judge(box, locations, mist, cliffs, carve, natural, hits, otherZone, box.KeepsLocationRocks))
             {
-                if (deck) onDeck.Add(root);
-                if (partial)
+                if (box.WholeOnly) onDeck.Add(root);
+                if (partial && box.HasPoint)
                 {
                     if (!touched.TryGetValue(root, out var list)) touched[root] = list = new List<(RoadSpatialGrid.RoadPoint, float)>();
-                    list.Add((point, surface));
+                    list.Add((box.Point, box.Surface));
                 }
             }
         }
@@ -236,6 +207,45 @@ public static class RoadRockProbe
         return lines;
     }
 
+    private static string KeptForApproach(string why) => $"keep: the location's own rock ({why}), on its approach";
+
+    /// <summary>A rock's whole box across, corner to corner: a fractured one's largest chunk is small.</summary>
+    private static float Across(GameObject root)
+    {
+        Bounds? whole = null;
+        foreach (var part in root.GetComponentsInChildren<Collider>())
+            if (whole == null) whole = part.bounds; else { Bounds u = whole.Value; u.Encapsulate(part.bounds); whole = u; }
+        return whole?.size.magnitude ?? 0f;
+    }
+
+    /// <summary>Whether a rock in a location area is kept on an approach to the location: a large one
+    /// (<see cref="LocationRock.LargeRock"/> or more across), any round its mouth (inside its exterior
+    /// radius), or any at a
+    /// location that keeps every rock (<see cref="LocationRock.KeepsEveryRock"/>: Hildir's cave). Small
+    /// ones further out are cleared out of the way, and a boulder that is not one of the location's
+    /// parts (<see cref="LocationPrefabLevelling.IsPart"/>) is any road's. <paramref name="why"/>:
+    /// what made it the location's own, for the verdict.</summary>
+    private static bool KeptOnApproach(GameObject root, float size, out string why)
+    {
+        Vector3 at = root.transform.position;
+        Location? location = Location.GetLocation(at, checkDungeons: false);
+        why = "";
+        // No location round it: not one of a location's parts, though it stands in a protected area that
+        // reaches further than the location itself. Kept for being large, a 55 m rock1_mountain beside
+        // a frost cave's approach was left whole over its steps (MountainCave02 -2560,1536:
+        // rocks not part of the prefab are fair game to clear).
+        if (location == null) return false;
+        // A boulder of the world's in the location's footprint, not one of its parts: as on any road.
+        bool? part = LocationPrefabLevelling.IsPart(Utils.GetPrefabName(location.gameObject), location.transform.position, location.transform.rotation, at);
+        if (part == false) return false;
+        string kind = part == true ? "one of its parts" : "its parts not known";
+        if (size >= LocationRock.LargeRock) { why = kind + ", large"; return true; }
+        Vector3 d = at - location.transform.position;
+        if (LocationRock.KeepsEveryRock(location.name)) { why = kind + ", a location keeping every rock"; return true; }
+        if (new Vector2(d.x, d.z).magnitude <= location.m_exteriorRadius) { why = kind + ", round its mouth"; return true; }
+        return false;
+    }
+
     /// <summary>What a judged object is to the road: cleared (and whether it stands in a location area), or kept, and kept
     /// because another peer owns it. Decisions read this; <see cref="Hit.Verdict"/> is the log's wording.</summary>
     private enum HitKind { Keep, KeepNotOwner, Clear, ClearInLocationArea }
@@ -262,9 +272,12 @@ public static class RoadRockProbe
     /// Which objects stand in one clearance box, each judged once (into
     /// <paramref name="hits"/>) by the clearing policy. Returns the objects the
     /// box touched, judged now or before, so a caller can note where.
+    /// <paramref name="keepLocationRocks"/>: the box is an approach to a location (a staircase to its
+    /// landing, a road onto it), and a rock in a location area is the location's own: kept, whatever
+    /// another box decided.
     /// </summary>
     private static List<GameObject> Judge(RockClearance box, bool locations, bool mist, bool cliffs, bool carve,
-        HashSet<string> natural, Dictionary<GameObject, Hit> hits, HashSet<GameObject> otherZone)
+        HashSet<string> natural, Dictionary<GameObject, Hit> hits, HashSet<GameObject> otherZone, bool keepLocationRocks = false)
     {
         var touchedHere = new List<GameObject>();
         long t = RoadRockStats.Now;
@@ -293,7 +306,12 @@ public static class RoadRockProbe
             // they are still here, and were found and cleared twice.
             if (RoadRockCarve.GhostSpawned != null && !RoadRockCarve.GhostSpawned.Contains(root)) { otherZone.Add(root); continue; }
             touchedHere.Add(root);
-            if (hits.ContainsKey(root)) continue;
+            if (hits.TryGetValue(root, out Hit before))
+            {
+                if (keepLocationRocks && before.Kind == HitKind.ClearInLocationArea && KeptOnApproach(root, Across(root), out string keptBefore))
+                    hits[root] = new Hit(before.Name, KeptForApproach(keptBefore), before.Size, before.Listed);
+                continue;
+            }
             // A rock in a zone explored before the road network is left
             // whole, even when a neighbouring zone's pass reaches it.
             if (!RoadRockPolicy.MayTouch(root.transform.position))
@@ -325,7 +343,9 @@ public static class RoadRockProbe
             // was kept whole for one edge in an area, and chunks were left in
             // a road's last metres at a location. Parts of a location are still
             // never touched.
-            bool protectedLocation = locationChild || (inLocationArea && !locations && !carve);
+            string keptWhy = "";
+            bool keptOnApproach = inLocationArea && keepLocationRocks && KeptOnApproach(root, Across(root), out keptWhy);
+            bool protectedLocation = locationChild || keptOnApproach || (inLocationArea && !locations && !carve);
             var biome = Heightmap.FindBiome(root.transform.position);
             bool listed = false, ok = false;
             string judgedAs = name;
@@ -345,10 +365,11 @@ public static class RoadRockProbe
                 !listed ? (RoadRockPolicy.IsMistlandsBoulder(name) ? "keep: Mistlands rock (add 'mist' to include)" :
                     RoadRockPolicy.IsMistlandsCliff(name) ? "keep: Mistlands cliff (add 'cliffs' to include)" : "keep: not a listed natural boulder") :
                 locationChild ? "keep: part of a location" :
+                keptOnApproach ? KeptForApproach(keptWhy) :
                 protectedLocation ? "keep: protected location area (add 'locations' to include)" : piece ? "keep: player piece" :
                 view != null && !view.IsOwner() ? "keep: not owner" : "keep: biome or vegetation rule";
             HitKind kind = ok ? (inLocationArea ? HitKind.ClearInLocationArea : HitKind.Clear)
-                : listed && !depositKept && !locationChild && !protectedLocation && !piece && view != null && !view.IsOwner() ? HitKind.KeepNotOwner
+                : listed && !depositKept && !locationChild && !keptOnApproach && !protectedLocation && !piece && view != null && !view.IsOwner() ? HitKind.KeepNotOwner
                 : HitKind.Keep;
             hits[root] = new Hit(name, verdict, size, listed, kind, judgedAs);
             RoadRockStats.JudgeTicks += RoadRockStats.Now - judging;
@@ -434,7 +455,7 @@ public static class RoadRockProbe
         if (r.outcome != RoadRockCarve.Outcome.NotCarvable)
         {
             line += System.FormattableString.Invariant(
-                $"; carve: {r.outcome}, {r.onRoad} of {r.chunks} chunks in the road (mean {r.chunkSize:F1} m) + {r.hanging} hanging + {r.unsupported} cut off{(r.swapped ? ", swapped for the fractured copy" : "")}{(r.note.Length > 0 ? " (" + r.note + ")" : "")}");
+                $"; carve: {r.outcome}, {r.onRoad} of {r.chunks} chunks in the road (mean {r.chunkSize:F1} m) + {r.unsupported} cut off{(r.swapped ? ", swapped for the fractured copy" : "")}{(r.note.Length > 0 ? " (" + r.note + ")" : "")}");
             lines?.Add(line);
             // A rock the pass looked at and left alone is logged once: the
             // automatic pass revisits every loaded zone, and logging it
@@ -476,32 +497,7 @@ public static class RoadRockProbe
     // clearing has no console.
     private static void Log(string line) => ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line);
 
-    public const int Slots = 5;
-
-    /// <summary>Height of the clearance over the road: a player's. It is the
-    /// painted width (or a little less) wide.</summary>
-    public const float ClearanceHeight = RoadRockPolicy.ClearanceHeight;
-    /// <summary>Half the clearance's length along the road: road points are
-    /// stored about 1 m apart, so neighbouring boxes overlap.</summary>
-    public const float ClearanceHalfLength = 0.6f;
-    /// <summary>The clearance starts this far above the ground, so a chunk whose
-    /// top only reaches the levelled surface stays.</summary>
-    public const float ClearanceLift = 0.1f;
-
-    /// <summary>
-    /// The road's clearance at a point: a box turned to the road's heading, as
-    /// wide as the solid paint and <see cref="ClearanceHeight"/> tall. It was a
-    /// capsule as wide as the road; a capsule is never shorter than its width,
-    /// so on a 4 m road it was a 4 m ball, reaching 4 m up and leaving arches.
-    /// </summary>
-    internal static void RoadClearance(RoadSpatialGrid.RoadPoint point, float surface, List<RoadSpatialGrid.RoadPoint> all,
-        out Vector3 centre, out Vector3 half, out Quaternion turn, float height = ClearanceHeight)
-    {
-        var dir = Heading(point, all);
-        turn = Quaternion.LookRotation(new Vector3(dir.x, 0f, dir.y));
-        half = new Vector3(point.w * 0.5f * RoadConstants.RoadPaintOuterRatio, height * 0.5f, ClearanceHalfLength);
-        centre = new Vector3(point.p.x, surface + ClearanceLift + half.y, point.p.y);
-    }
+    public const int Slots = RoadRockPolicy.Slots;
 
     internal static Vector2 Heading(RoadSpatialGrid.RoadPoint point, List<RoadSpatialGrid.RoadPoint> all) =>
         RoadRockPolicy.Heading(point, all);
@@ -512,11 +508,10 @@ public static class RoadRockProbe
     {
         var dir = Heading(point, all);
         var across = new Vector2(-dir.y, dir.x);
-        float half = point.w * 0.5f, r = half / Slots;
         int blocked = 0;
         for (int k = 0; k < Slots; k++)
         {
-            float off = (-1f + (2f * k + 1f) / Slots) * half;
+            var (off, r) = RoadRockPolicy.Slot(k, Slots, point.w);
             var c = point.p + across * off;
             var bottom = new Vector3(c.x, surface + r, c.y);
             var top = bottom + Vector3.up * Mathf.Max(0f, 2.5f - 2f * r);

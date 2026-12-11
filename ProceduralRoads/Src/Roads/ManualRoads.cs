@@ -145,7 +145,7 @@ public static class ManualRoads
             || (new Vector2(instance.m_position.x, instance.m_position.z) - site.Centre).sqrMagnitude > 0.25f)
             throw new ArgumentException(outside);
         var location = instance.m_location;
-        var place = new Place(location.m_prefab.Name, site.Centre, location.m_exteriorRadius);
+        var place = new Place(location.m_prefab.name, site.Centre, location.m_exteriorRadius);
         if (PlacedSites.PlayerDecides(place.Name, location.m_unique, location.m_iconPlaced, location.m_iconAlways))
             throw new ArgumentException($"{place} is a place the game leaves for players to find: no road leads to it. Mark a point outside its edge.");
         if (PlacedSites.NotPlacedWhy(place.Centre) is string why)

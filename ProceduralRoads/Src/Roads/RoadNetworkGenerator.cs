@@ -116,6 +116,10 @@ public static partial class RoadNetworkGenerator
 
     private static readonly HashSet<string> ConfiguredLocationNames = new();
 
+    /// <summary>Location names the RequiredLocations setting lists: always destinations, and their islands always get
+    /// roads (<see cref="IsConfiguredRequired"/>).</summary>
+    private static readonly HashSet<string> RequiredLocationNames = new();
+
     #region Location Registration API
 
     /// <summary>
@@ -1901,6 +1905,8 @@ public static partial class RoadNetworkGenerator
     /// <summary>River crossings of the generated roads (fords and bridges
     /// prototypes): empty unless the network was generated with either on.</summary>
     public static IReadOnlyList<RoadCrossing> GetRoadCrossings() => m_roadCrossings;
+    /// <summary>The crossings copied under the lock islands add them under.</summary>
+    internal static RoadCrossing[] CopyRoadCrossings() { lock (m_recordGate) return m_roadCrossings.ToArray(); }
     /// <summary>The shore landings of the islands the network was built for (name <see cref="RoadCoastalLandings.Name"/>), by
     /// island then position, each with whether its island's destinations took it and whether the network reaches it.
     /// Saved with the network.</summary>
@@ -2135,7 +2141,8 @@ public static partial class RoadNetworkGenerator
         }
         else
         {
-            selectedIslands = RoadNetworkSelection.Islands(islands, i => eligible[i].Count, percentage);
+            selectedIslands = RoadNetworkSelection.Islands(islands, i => eligible[i].Count, percentage,
+                i => eligible[i].Exists(l => IsConfiguredRequired(l.name)));
             Log.LogDebug($"Islands: {islands.Count} total, {selectedIslands.Count} selected (target {IslandRoadPercentage}%; boss islands are not automatically included)");
         }
 
@@ -2542,7 +2549,7 @@ public static partial class RoadNetworkGenerator
     internal static WorldGenerator GenerationWorld => m_generationWorld ?? WorldGenerator.instance!;
 
     /// <summary>
-    /// Merge the config-defined custom locations into the registered set.
+    /// Merge the config-defined custom and required locations into the registered sets.
     /// Every generation entry point calls this first, so a location named in
     /// the config counts as road-eligible whichever entry point runs first; and so does the
     /// configuration's apply (ProceduralRoadsPlugin.ApplyConfiguration: at load and on a config reload), so
@@ -2553,6 +2560,9 @@ public static partial class RoadNetworkGenerator
         ConfiguredLocationNames.Clear();
         foreach (string name in ProceduralRoadsPlugin.GetConfigLocationNames())
             if (!string.IsNullOrWhiteSpace(name)) ConfiguredLocationNames.Add(name.Trim());
+        RequiredLocationNames.Clear();
+        foreach (string name in ProceduralRoadsPlugin.GetConfigRequiredNames())
+            if (!string.IsNullOrWhiteSpace(name)) RequiredLocationNames.Add(name.Trim());
     }
 
     #region Core Road Generation Primitive
@@ -8522,12 +8532,18 @@ public static partial class RoadNetworkGenerator
                IsCustomLocation(locationName);
     }
 
-    private static bool IsCustomLocation(string name) => RegisteredLocationNames.Contains(name)
-        || ConfiguredLocationNames.Contains(name);
+    internal static bool IsCustomLocation(string name) => RegisteredLocationNames.Contains(name)
+        || ConfiguredLocationNames.Contains(name) || RequiredLocationNames.Contains(name);
+
+    /// <summary>Named by the RequiredLocations setting: a destination whatever the island's budget, and a reason to give its
+    /// island roads (<see cref="RoadNetworkSelection.Islands"/>). Bosses and Hildir's sites are required inside a selected
+    /// island only; some boss islands stay roadless.</summary>
+    internal static bool IsConfiguredRequired(string name) => RequiredLocationNames.Contains(name);
 
     private static bool IsRequiredLocation(string name) => IsBossLocation(name)
         || HildirRoads(name)
-        || name == RoadCoastalLandings.Name;
+        || name == RoadCoastalLandings.Name
+        || IsConfiguredRequired(name);
 
     private static List<(string name, Vector3 position, float radius)> SelectIslandDestinations(
         Island island, List<(string name, Vector3 position, float radius)> locations, int quota)

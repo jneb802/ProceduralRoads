@@ -495,9 +495,12 @@ public static class PlacedLocations
     /// names (ManualRoads.LocationAt).
     /// </summary>
     /// <remarks>Not Hildir's quest locations while roads go to them (<see cref="RoadNetworkOptions.HildirQuestLocations"/>): placed
-    /// first like the other caves, their map icons held back until a player comes near (<see cref="HiddenLocationIcons"/>).</remarks>
+    /// first like the other caves, their map icons held back until a player comes near (<see cref="HiddenLocationIcons"/>).
+    /// Not the map icon of a location another mod registers or the config lists (a village, a port): asking for roads to
+    /// it is the choice, and its icon is held back the same way. A unique location stays the player's, registered or not.</remarks>
     public static bool PlayerDecides(string prefab, bool unique, bool iconPlaced, bool iconAlways) =>
-        !RoadNetworkGenerator.HildirRoads(prefab) && (unique || iconPlaced || iconAlways);
+        !RoadNetworkGenerator.HildirRoads(prefab)
+        && (unique || ((iconPlaced || iconAlways) && !RoadNetworkGenerator.IsCustomLocation(prefab)));
 
     /// <summary>
     /// Whether a location is placed before its roads (the one owner): where the ground it leaves is only known once it is

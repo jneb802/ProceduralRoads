@@ -34,11 +34,11 @@ public class RequiredLocationsTests : System.IDisposable
     [Fact]
     public void ARequiredIconedPortIsARequiredDestination()
     {
-        Assert.True(PlacedSites.PlayerDecides("MWL_Port1", false, true, false));
+        Assert.True(PlacedLocations.PlayerDecides("MWL_Port1", false, true, false));
         Require("MWL_Port1");
         Assert.True(RoadNetworkGenerator.IsCustomLocation("MWL_Port1"));
         Assert.True(RoadNetworkGenerator.IsConfiguredRequired("MWL_Port1"));
-        Assert.False(PlacedSites.PlayerDecides("MWL_Port1", false, true, false));
+        Assert.False(PlacedLocations.PlayerDecides("MWL_Port1", false, true, false));
         Assert.True((bool)Call("IsRequiredLocation", "MWL_Port1")!);
         Assert.False(RoadNetworkGenerator.IsConfiguredRequired("MWL_Port2"));
     }
@@ -47,7 +47,7 @@ public class RequiredLocationsTests : System.IDisposable
     public void AUniquePlaceStaysThePlayersWhenRequired()
     {
         Require("Vendor_Test");
-        Assert.True(PlacedSites.PlayerDecides("Vendor_Test", true, false, false));
+        Assert.True(PlacedLocations.PlayerDecides("Vendor_Test", true, false, false));
     }
 
     [Fact]

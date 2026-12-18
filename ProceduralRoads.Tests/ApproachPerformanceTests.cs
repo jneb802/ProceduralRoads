@@ -33,7 +33,7 @@ public class ApproachPerformanceTests
             if (!p.Equals(path[path.Count-1]) && Mathf.Abs(GroundAt(p)-60f)>1.5f) unusableTargets++;
             return Mathf.Abs(GroundAt(p)-60f)<=1.5f ? 60f : null;
         }
-        var better=RoadLocationApproach.Improve(path,new Vector2(),16,4,world,false,Target,GroundAt,60f);
+        var better=RoadLocationApproach.Improve(path,new Vector2(),16,4,world, RoadRules.Plain,false,Target,GroundAt,60f);
         Assert.NotSame(path,better);
         Assert.InRange(GroundAt(better[better.Count-1]),58.5f,61.5f);
         Assert.Equal(0,unusableTargets);
@@ -45,12 +45,12 @@ public class ApproachPerformanceTests
         RoadSpatialGrid.Clear(); RoadLocationProtection.Reset();
         using var grade=GradeCap.At(0.35f);
         var world=new Ground(); var path=Route();
-        var expected=RoadSpatialGrid.PlanRoadPath(path,4,world);
+        var expected=RoadSpatialGrid.PlanRoadPath(path,4,world, RoadRules.Plain);
         Assert.NotNull(expected);
         var samples=new ApproachTerrainSamples(p=>BiomeBlendedHeight.GetBlendedHeight(p.x,p.y,world));
-        var first=RoadSpatialGrid.PlanRoadPath(path,4,world,terrainHeight:samples.Get);
+        var first=RoadSpatialGrid.PlanRoadPath(path,4,world, RoadRules.Plain,terrainHeight:samples.Get);
         int calls=world.Calls;
-        var second=RoadSpatialGrid.PlanRoadPath(path,4,world,terrainHeight:samples.Get);
+        var second=RoadSpatialGrid.PlanRoadPath(path,4,world, RoadRules.Plain,terrainHeight:samples.Get);
         Assert.Equal(calls,world.Calls);
         Assert.Equal(expected!.Points,first!.Points);
         Assert.Equal(expected.Heights,first.Heights);
@@ -70,6 +70,12 @@ public class ApproachPerformanceTests
         }
     }
 
+    /// <summary>Approach trials read the natural ground as generation and a manual road's planning do, inside the heights window
+    /// (BiomeBlendedHeight.BeginHeights; ManualRoads.Prepare opens it too): a sample reads the rendered ground, its triangle's
+    /// vertices, each kept in the thread's memo, so a vertex neighbouring samples share is read from the world about once
+    /// (the memo is direct-mapped: a slot taken by another point reads it again). Pinned per vertex: every world read is a
+    /// vertex, and the mean reads a vertex are no more than measured (1.28: 3536 reads, 2758 vertices; without
+    /// the window 6.4, one vertex 146 times). Authored ground is never read from the world.</summary>
     [Fact]
     public void ApproachTrialsReuseProceduralSamplesButKeepAuthoredGroundSeparate()
     {
@@ -79,9 +85,14 @@ public class ApproachPerformanceTests
         // Different authored ground forces trial profiles. Using that ground
         // for raw heights would never read the world; bypassing the shared
         // sampler would read the same procedural point for multiple trials.
-        RoadLocationApproach.Improve(path,new Vector2(),16,4,world,false,_=>70f,_=>70f,70f);
+        var heights=BiomeBlendedHeight.BeginHeights(world);
+        try { RoadLocationApproach.Improve(path,new Vector2(),16,4,world, RoadRules.Plain,false,_=>70f,_=>70f,70f); }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
         Assert.NotEmpty(world.Reads);
-        Assert.All(world.Reads.Values,count=>Assert.Equal(1,count));
+        Assert.All(world.Reads.Keys,p=>Assert.True(p.x==Mathf.Floor(p.x)&&p.y==Mathf.Floor(p.y),$"read off a vertex at {p}"));
+        int reads=0; foreach(int count in world.Reads.Values) reads+=count;
+        double mean=(double)reads/world.Reads.Count;
+        Assert.True(Math.Round(mean,2)<=1.28,$"{reads} reads of {world.Reads.Count} vertices: {mean:F3} a vertex");
     }
 
     [Fact]

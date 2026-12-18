@@ -56,6 +56,10 @@ public class NaturalGroundTests
     /// <summary>The water-line constants banned outside their homes (BannedSymbols.txt F: entries).</summary>
     private static readonly string[] WaterLines = { "SeaLevel", "DryRoadFloor", "ShallowWaterHeight", "DeepWaterHeight" };
 
+    /// <summary>The world's river weight, banned outside RoadWater (BannedSymbols.txt): its one read in RoadWater (RoadWater.RiverAt)
+    /// sits in a switch-off of its own beside the water lines'.</summary>
+    private static readonly Regex RiverRead = new(@"^world\.GetRiverWeight\(p\.x, p\.y, out float weight, out _\);$");
+
     private sealed record Caller(string File, string Member, int Calls, string Reason);
 
     /// <summary>Every call of a NaturalGround member outside it (docs/OWNERS.md "Raw ground readers", a count in Calls).</summary>
@@ -120,7 +124,7 @@ public class NaturalGroundTests
             string rest = region.Replace(code, m =>
             {
                 foreach (string l in m.Groups[1].Value.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0))
-                    if (!declaration.IsMatch(l)) wrong.Add($"{rel}: inside its RS0030 switch-off, not a water line's declaration: {l}");
+                    if (!declaration.IsMatch(l) && !(rel == "Roads/RoadWater.cs" && RiverRead.IsMatch(l))) wrong.Add($"{rel}: inside its RS0030 switch-off, not a water line's declaration: {l}");
                 return "";
             });
             if (Unban.IsMatch(rest)) wrong.Add($"{rel}: switches RS0030 off outside a disable/restore pair");

@@ -18,10 +18,10 @@ public static class RoadIslandDetector
 
     /// <summary>The one owner of island detection (docs/OWNERS.md).</summary>
     public static List<Island> Detect(WorldGenerator wg, float minArea = MinIslandArea, float worldRadius = RoadConstants.WorldRadius,
-        RoadNetworkOptions? options = null)
+        RoadRules? rules = null)
     {
         List<Island>? result=null;
-        using var preparation=new RoadPreparation(p=>DetectSteps(wg,p,value=>result=value,minArea,worldRadius,options));
+        using var preparation=new RoadPreparation(p=>DetectSteps(wg,p,value=>result=value,minArea,worldRadius,rules));
         preparation.Drain(); return result!;
     }
 
@@ -29,9 +29,9 @@ public static class RoadIslandDetector
     /// world for land: every fourth cell.</summary>
     internal const float LandProbeSpacing = 4 * SampleSpacing;
 
-    /// <summary>The farthest from land the grouping reads the scan's cells (a bridge's span across water, the coast's raster,
-    /// <see cref="RoadCoastalLandings.RasterReach"/>), and a cell either side.</summary>
-    internal static float GroupingReach => Mathf.Max(RoadConstants.MaxBridgeSpan, RoadCoastalLandings.RasterReach) + 2f * SampleSpacing;
+    /// <summary>The farthest from land the grouping reads the scan's cells (a bridge's span across water,
+    /// <see cref="RoadConstants.MaxBridgeSpan"/>), and a cell either side.</summary>
+    internal static float GroupingReach => RoadConstants.MaxBridgeSpan + 2f * SampleSpacing;
 
     /// <summary>The islands of the disc of <paramref name="worldRadius"/> round the world's centre. With
     /// <paramref name="toLand"/> (the unit suite's small worlds, <see cref="IslandDetector.BoundedScan"/>) the scan first reads
@@ -40,7 +40,7 @@ public static class RoadIslandDetector
     /// finds the same islands; where land it did not read stands nearer the bound's edge than <see cref="GroupingReach"/>, it
     /// scans the whole disc after all.</summary>
     internal static IEnumerable<bool> DetectSteps(WorldGenerator wg, RoadPreparation preparation, System.Action<List<Island>> complete,
-        float minArea=MinIslandArea,float worldRadius=RoadConstants.WorldRadius,RoadNetworkOptions? options=null,bool toLand=false)
+        float minArea=MinIslandArea,float worldRadius=RoadConstants.WorldRadius,RoadRules? rules=null,bool toLand=false)
     {
         if (wg == null)
         {
@@ -126,7 +126,7 @@ public static class RoadIslandDetector
                     // The mod's own answer to "can a road stand here": the
                     // shallow-water line plus the bank clearance, except in a swamp,
                     // which a road wades down to the deep-water line. Using a
-                    // threshold of my own here would have quietly excluded every
+                    // threshold of its own here would quietly exclude every
                     // swamp in the world - and the generator builds roads through
                     // swamps. The height is the natural ground the game renders
                     // (BiomeBlendedHeight), which the road search walks too: the
@@ -206,7 +206,7 @@ public static class RoadIslandDetector
         {
             // Land the probes did not read, near the bound's edge: the whole disc, as without the bound.
             Log.LogDebug($"IslandDetector: land at ({beyondX:F0},{beyondY:F0}), near the {worldRadius:F0} m bound: the whole disc is scanned");
-            foreach (var step in DetectSteps(wg, preparation, complete, minArea, wholeRadius, options)) yield return step;
+            foreach (var step in DetectSteps(wg, preparation, complete, minArea, wholeRadius, rules)) yield return step;
             yield break;
         }
         foreach (int count in land) landCells += count;
@@ -298,7 +298,7 @@ public static class RoadIslandDetector
                 {
                     float wx = (nb / gridSize) * cellSize - worldOffset;
                     float wy = (nb % gridSize) * cellSize - worldOffset;
-                    wg.GetRiverWeight(wx, wy, out float weight, out _);
+                    float weight = RoadWater.RiverAt(wg, new Vector2(wx, wy));
                     bridge = RoadWater.AnyRiver(weight);
                 }
                 if (!ford && !bridge) return;
@@ -329,12 +329,6 @@ public static class RoadIslandDetector
         preparation.BeginStage("Ordering islands"); yield return true;
         islands.Sort(BySizeThenPosition);
         for (int i = 0; i < islands.Count; i++) islands[i].Id = i;
-        // Landings filter by the options' biomes; without options (a bare grouping) there are none.
-        if (options != null)
-            foreach (var island in islands)
-                foreach(var step in RoadCoastalLandings.FindSteps(island,height,gridSize,(x,z)=>RoadBiome.At(wg,x,z),options,
-                    preparation,landings=>island.CoastalLandings=landings)) yield return step;
-
         Log.LogDebug($"IslandDetector: {landCells} walkable cells, {pieces.Count} pieces, " +
                      $"{joinedFord} ford join(s), {joinedBridge} bridge join(s), " +
                      $"{islands.Count} islands at or above {minArea / 1_000_000f:F2} km²");

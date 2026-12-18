@@ -33,18 +33,17 @@ public class PreparationParityTests
         public override Heightmap.Biome GetBiome(float x,float z,float oceanLevel=.02f,bool waterAlwaysOcean=false) => Kind==1?Heightmap.Biome.Swamp:Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x,float z,out float weight,out float width) { weight=Kind==3 && Math.Abs(x)<24?1:0; width=48; }
     }
-    // Captured from the original00ea detector BEFORE the incremental refactor. Includes exact float bits and ordered cells.
+    // Captured from the original00ea detector BEFORE the incremental refactor (pinned again without the shore landings, whose
+    // search is deleted). Includes exact float bits and ordered cells.
     [Theory]
-    [InlineData(0,"a891f6beacb7bc662b7617a0c8bcaf48702cefce1c69b6fa500d4a7e38f66065")]
-    [InlineData(1,"9ed25d2d1428b138885183e18029cd4967f2a043d32eba6b09588afd7b4debbf")]
-    [InlineData(2,"305c349274c4b8441ac690f12f8e5b9efe141a7d40293540eb723a5d40843c20")]
-    [InlineData(3,"6b0ac593dd35da49f0f820ccaf3f12e1f191db861aa4eba49e924f3a93221d52")]
+    [InlineData(0,"582998540e60d82159d7af6a60f7f9ef0e131d3ecd8554a3493ec6ad8ff54d07")]
+    [InlineData(1,"d5c4fa6c7fb1ed774b09fbc7ed3e7f1a3f5fc8880dea2c4e13aa4bf020f31105")]
+    [InlineData(2,"664f02cb9d46b4074755108e3e9e70d339916db0f6de4ffe955ff87905c6072b")]
+    [InlineData(3,"5827ca41e528d27045dfb8ac396a5b02e03b887c3cb9ca3b86f1c2f934fa2053")]
     public void OriginalDetectorOrderedGeometryIsPreserved(int kind,string expected)
     {
         var world=new Landscape {Kind=kind}; using var scope=new ValheimWorldScope(); scope.WithWorld(world);
-        // The pinned hashes include the shore landings, which are off as shipped: the search is on for this pin.
-        var given=RoadCoastalLandings.GivenIn; RoadCoastalLandings.GivenIn=_=>true;
-        List<Island> islands; try { islands=RoadIslandDetector.Detect(world,worldRadius:256,minArea:1,options:new()); } finally { RoadCoastalLandings.GivenIn=given; }
+        List<Island> islands=RoadIslandDetector.Detect(world,worldRadius:256,minArea:1,rules:RoadRules.Default);
         Assert.Equal(expected,Fingerprint(islands));
     }
     /// <summary>
@@ -58,11 +57,11 @@ public class PreparationParityTests
     public void TinySlicesRetainOriginalOrderedOutputAndDoNotPublishPartialIslands(int kind)
     {
         var world=new Landscape {Kind=kind}; using var scope=new ValheimWorldScope(); scope.WithWorld(world);
-        var expected=RoadIslandDetector.Detect(world,worldRadius:256,minArea:1,options:new());
+        var expected=RoadIslandDetector.Detect(world,worldRadius:256,minArea:1,rules:RoadRules.Default);
         int me=Thread.CurrentThread.ManagedThreadId;
         world.Preparer=me;
         List<Island>? result=null;
-        using var preparation=new RoadPreparation(p=>RoadIslandDetector.DetectSteps(world,p,value=>result=value,minArea:1,worldRadius:256,options:new()));
+        using var preparation=new RoadPreparation(p=>RoadIslandDetector.DetectSteps(world,p,value=>result=value,minArea:1,worldRadius:256,rules:RoadRules.Default));
         int oldLimit=RoadPreparation.CheckpointsPerTickForTests;
         RoadPreparation.CheckpointsPerTickForTests=1;
         var slices=new Dictionary<string,int>();
@@ -106,7 +105,7 @@ public class PreparationParityTests
     {
         var world=new Landscape {Kind=3}; using var scope=new ValheimWorldScope(); scope.WithWorld(world);
         world.Preparer=Thread.CurrentThread.ManagedThreadId;
-        var preparation=new RoadPreparation(p=>RoadIslandDetector.DetectSteps(world,p,_=>Assert.Fail("published"),minArea:1,worldRadius:256,options:new()));
+        var preparation=new RoadPreparation(p=>RoadIslandDetector.DetectSteps(world,p,_=>Assert.Fail("published"),minArea:1,worldRadius:256,rules:RoadRules.Default));
         int oldLimit=RoadPreparation.CheckpointsPerTickForTests;
         RoadPreparation.CheckpointsPerTickForTests=1;
         try
@@ -182,7 +181,6 @@ public class PreparationParityTests
                 writer.Write(i.Id);writer.Write(i.Center.x);writer.Write(i.Center.y);writer.Write(i.Min.x);writer.Write(i.Min.y);
                 writer.Write(i.Max.x);writer.Write(i.Max.y);writer.Write(i.CellCount);writer.Write(i.ApproxArea);writer.Write(i.CellSize);writer.Write(i.WorldOffset);
                 writer.Write(i.Cells.Count);foreach(var c in i.Cells){writer.Write(c.x);writer.Write(c.y);}
-                writer.Write(i.CoastalLandings.Count);foreach(var c in i.CoastalLandings){writer.Write(c.x);writer.Write(c.y);writer.Write(c.z);}
             }
         }
         using var sha=SHA256.Create();return BitConverter.ToString(sha.ComputeHash(stream.ToArray())).Replace("-","").ToLowerInvariant();

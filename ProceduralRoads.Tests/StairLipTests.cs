@@ -28,7 +28,7 @@ public class StairLipTests
     private static PlacedLocationShape Shape(List<LocationRock>? rocks = null) =>
         PlacedLocationShape.Of(Centre, 0f, Flat, 0f, rocks, Ground, false, Level, Tower, entrance: 0, bodyKnown: true);
 
-    private static float RoadClearance => RoadLocationEntry.InsideReach(RoadNetworkGenerator.RoadWidth) + RoadLocationEntry.EndSlack;
+    private static float RoadClearance => RoadLocationEntry.InsideReach(RoadConstants.RoadWidth) + RoadLocationEntry.EndSlack;
 
     /// <summary>A road's end out in front of its door, 30 m off.</summary>
     private static Vector2 From(PlacedLocationShape shape) => shape.Door!.Value + shape.Front * 30f;
@@ -53,8 +53,9 @@ public class StairLipTests
         Assert.True(StairLayout.Walkable(ends[0].height, Ground(door.x, door.y)), "the end is not level with the landing");
     }
 
-    /// <summary>Rule (b), the parity: a staircase's top onto the same entrance aims where a road's end stops (Aims is Ends), on the one
-    /// lip, for the clearance asked; none aims at the door past the lip.</summary>
+    /// <summary>Rule (b), the parity: without forecourt setback, a staircase's entrance aims
+    /// match a road's ends (EntranceAims(..., forecourt: false) is Ends); with forecourt setback (Aims), staircases stop on
+    /// the outer lip outside PlacedLocationShape.StairDoorSetback while never aiming at the door.</summary>
     [Fact]
     public void ARoadsEndAndAStaircasesTopOnOneEntranceStopAtTheSameLip()
     {
@@ -66,12 +67,17 @@ public class StairLipTests
             {
                 PlacedLocationShape.LandingRegion region = shape.RegionFor(Ground, clearance);
                 var ends = shape.Ends(Ground, from, clearance, RoadStairRuns.AimTries);
+                var closeAims = shape.EntranceAims(Ground, from, clearance, RoadStairRuns.AimTries, forecourt: false, out _);
+                Assert.Equal(ends.Select(e => e.at), closeAims.Select(a => a.at));
                 var aims = shape.Aims(Ground, from, clearance, RoadStairRuns.AimTries, region);
                 Assert.NotEmpty(aims);
-                Assert.Equal(ends.Select(e => e.at), aims.Select(a => a.at));
                 foreach (var (name, at) in aims)
                 {
                     Assert.True(PlacedLocationShape.OnItsLip(region, at), FormattableString.Invariant($"a staircase's {name} ({at.x:F1}, {at.y:F1}) past the lip"));
+                    Assert.True(Vector2.Distance(at, door) >= PlacedLocationShape.StairDoorSetback - 0.01f,
+                        FormattableString.Invariant($"a staircase's {name} ({at.x:F1}, {at.y:F1}) inside door forecourt setback"));
+                    Assert.True(Vector2.Distance(at, door) <= RoadNetworkGenerator.LandingReach + 0.01f,
+                        FormattableString.Invariant($"a staircase's {name} ({at.x:F1}, {at.y:F1}) past LandingReach"));
                     Assert.True((at - door).sqrMagnitude > 1e-4f, "a staircase aimed at the door");
                 }
             }

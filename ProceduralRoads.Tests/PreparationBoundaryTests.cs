@@ -123,9 +123,9 @@ public class PreparationBoundaryTests : System.IDisposable
     [Fact]
     public void AfterTheBoundaryAMissBuildsNothingAndIsCounted()
     {
-        // Preparation never ran -- the gap this exists to catch. Before the
-        // boundary this silently invoked the source on whichever worker asked
-        // first and filled a shared dictionary from it.
+        // Preparation never ran -- the gap this exists to catch. Without the
+        // boundary this would silently invoke the source on whichever worker asked
+        // first and fill a shared dictionary from it.
         LocationLevelling.Unseal();
         RoadLocationProtection.Reset();
         int built = 0;

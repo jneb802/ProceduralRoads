@@ -40,18 +40,42 @@ public sealed class RoadTopology
         { Position = position; Height = height; Width = width; Walked = walked; }
     }
 
-    /// <summary>A location (a <see cref="ZoneSystem.LocationInstance"/>): its centre and how far from it a road still arrives
-    /// at it. Every location joins the roads that arrive at it (a player walks through it from one to the other); one
-    /// <see cref="Offered"/> also records its road end for other mods (<see cref="TryGetLocationAccess"/>).</summary>
+    /// <summary>A location (a <see cref="ZoneSystem.LocationInstance"/>): its centre, how far from it a road still arrives
+    /// at it, and the level it is arrived at. Every location joins the roads that arrive at it at that level (a player walks
+    /// through it from one to the other); one <see cref="Offered"/> also records its road end for other mods
+    /// (<see cref="TryGetLocationAccess"/>).</summary>
     public readonly struct SourceLocation
     {
         public readonly Vector2 Centre;
         public readonly float Reach;
         public readonly bool Offered;
-        public SourceLocation(Vector2 centre, float reach, bool offered = true) { Centre = centre; Reach = reach; Offered = offered; }
+        /// <summary>The location's arrival level where network stands at a point in its reach (RoadNetworkGenerator.ArrivalHeight
+        /// on that side, the reached test's own level); null where it is not known, and network there joins at any height.</summary>
+        public readonly Func<Vector2, float>? Level;
+        public SourceLocation(Vector2 centre, float reach, bool offered = true, Func<Vector2, float>? level = null)
+        { Centre = centre; Reach = reach; Offered = offered; Level = level; }
+
+        /// <summary>Whether network at <paramref name="at"/>, walked at <paramref name="height"/>, arrives at the location's
+        /// level: within <see cref="RoadNetworkGenerator.ReachRise"/> of <see cref="Level"/> there, the one height for
+        /// "reached" (RoadNetworkGenerator.Reached) and for refusing a road's end (RoadNetworkGenerator.EndNotLevel); any
+        /// height where the level is not known.</summary>
+        internal bool AtLevel(Vector2 at, float height) =>
+            Level == null || FloatBits.Abs(height - Level(at)) <= RoadNetworkGenerator.ReachRise;
     }
 
-    private readonly struct Point : IComparable<Point>
+    /// <summary>A bridge's or a staircase's two ends given to <see cref="Build"/>: each end joins the road within reach of
+    /// it, and its walked height there (NaN where not known) lets it meet a location's yard at its level (a staircase's
+    /// top on a location's landing, with no road laid on past it).</summary>
+    public readonly struct SourceLink
+    {
+        public readonly Vector2 A, B;
+        public readonly float AHeight, BHeight;
+        public SourceLink(Vector2 a, Vector2 b, float aHeight = float.NaN, float bHeight = float.NaN)
+        { A = a; B = b; AHeight = aHeight; BHeight = bHeight; }
+        public static implicit operator SourceLink((Vector2 a, Vector2 b) ends) => new(ends.a, ends.b);
+    }
+
+    internal readonly struct Point : IComparable<Point>
     {
         internal readonly int X, Z, H, W;
         internal readonly bool Walked;
@@ -112,19 +136,83 @@ public sealed class RoadTopology
         for (int i = 0; i < points.Length; i++)
         {
             long key = CellKey(points[i].Flat);
-            if (!m_cells.TryGetValue(key, out List<int> list)) m_cells[key] = list = new List<int>();
+            if (!m_cells.TryGetValue(key, out List<int>? list)) m_cells[key] = list = new List<int>();
             list.Add(i);
         }
         for (int i = 0; i < access.Length; i++) m_accessByZone[ZoneKey(access[i].ZoneX, access[i].ZoneZ)] = i;
     }
 
     /// <summary>
-    /// Build from the stored points, the links across structures, and the locations to find the road ends of. The same input in
-    /// any order gives the same bytes: points are rounded to centimetres, sorted and de-duplicated (the grid stores a point
-    /// in every cell its width reaches) before anything is joined.
+    /// The connected components of a road network (<see cref="BuildComponents"/>): the one shared Union-Find over canonical
+    /// road points, structure links and location arrival yards, used by both <see cref="Build"/> and island component stitching
+    /// (<see cref="RoadNetworkGenerator.StitchComponents"/>).
     /// </summary>
-    public static RoadTopology Build(int networkVersion, float reach, IEnumerable<SourcePoint> points,
-        IEnumerable<(Vector2 a, Vector2 b)> links, IEnumerable<SourceLocation> locations)
+    internal sealed class ComponentMap
+    {
+        internal readonly float Reach;
+        internal readonly int Components;
+        internal readonly int LinksGiven;
+        internal readonly int LinksJoined;
+        internal readonly IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> UnjoinedLinks;
+        private readonly Point[] m_points;
+        private readonly int[] m_component;
+        private readonly Dictionary<long, List<int>> m_cells;
+        private readonly (Vector2 at, float height)[] m_endAt;
+        private readonly int[] m_endComponent;
+        private readonly Dictionary<long, List<int>> m_endCells;
+
+        internal ComponentMap(float reach, Point[] points, int[] component, int components, Dictionary<long, List<int>> cells,
+            int linksGiven, int linksJoined, IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> unjoinedLinks,
+            (Vector2 at, float height)[] endAt, int[] endComponent, Dictionary<long, List<int>> endCells)
+        {
+            Reach = reach; m_points = points; m_component = component; Components = components; m_cells = cells;
+            LinksGiven = linksGiven; LinksJoined = linksJoined; UnjoinedLinks = unjoinedLinks;
+            m_endAt = endAt; m_endComponent = endComponent; m_endCells = endCells;
+        }
+
+        /// <summary>The components that meet in <paramref name="yard"/> at its level (<see cref="InYard"/>, the yard rule the
+        /// components were built by): the network a player walks onto the location from.</summary>
+        internal HashSet<int> ComponentsAtLevel(SourceLocation yard)
+        {
+            var at = new HashSet<int>();
+            foreach (int node in InYard(yard, m_points, m_cells, m_endAt, m_endCells, Reach))
+            {
+                int c = node < m_points.Length ? m_component[node] : m_endComponent[node - m_points.Length];
+                if (c >= 0) at.Add(c);
+            }
+            return at;
+        }
+
+        /// <summary>The nearest walked road point within <paramref name="radius"/> of <paramref name="at"/>, or -1 if none.</summary>
+        internal int IndexNear(Vector2 at, float radius) => Nearest(m_points, m_cells, Reach, at, radius, walkedOnly: true);
+
+        internal Point[] RawPoints => m_points;
+        internal int[] RawComponent => m_component;
+        internal Dictionary<long, List<int>> RawCells => m_cells;
+
+        internal int PointCount => m_points.Length;
+        internal Vector2 Position(int index) => m_points[index].Flat;
+        internal float Height(int index) => m_points[index].Height;
+        internal float Width(int index) => m_points[index].Width;
+        internal bool Walked(int index) => m_points[index].Walked;
+        internal int ComponentAt(int index) => m_component[index];
+
+        /// <summary>The component of the nearest road point within <paramref name="radius"/> of <paramref name="at"/>, or -1 if none.</summary>
+        internal int ComponentOf(Vector2 at, float radius, bool walkedOnly = true)
+        {
+            int index = Nearest(m_points, m_cells, Reach, at, radius, walkedOnly);
+            return index >= 0 ? m_component[index] : -1;
+        }
+    }
+
+    /// <summary>
+    /// Computes canonical road points and connected components using the one connectivity rule: road points within
+    /// <paramref name="reach"/> at <see cref="RoadBeside.AtItsHeight"/>, structure end links, and walked points and structure
+    /// ends within each location's arrival reach (<see cref="SourceLocation.Reach"/>) at its arrival level
+    /// (<see cref="SourceLocation.AtLevel"/>). Component IDs are assigned in canonical point order.
+    /// </summary>
+    internal static ComponentMap BuildComponents(float reach, IEnumerable<SourcePoint> points,
+        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations)
     {
         if (!(reach > 0f)) throw new ArgumentOutOfRangeException(nameof(reach), "The join reach must be positive.");
         List<Point> sorted = new();
@@ -140,7 +228,7 @@ public sealed class RoadTopology
         for (int i = 0; i < all.Length; i++)
         {
             long key = CellKey(all[i].Flat, reach);
-            if (!cells.TryGetValue(key, out List<int> list)) cells[key] = list = new List<int>();
+            if (!cells.TryGetValue(key, out List<int>? list)) cells[key] = list = new List<int>();
             list.Add(i);
         }
 
@@ -154,7 +242,7 @@ public sealed class RoadTopology
             for (int dx = -1; dx <= 1; dx++)
                 for (int dz = -1; dz <= 1; dz++)
                 {
-                    if (!cells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> near)) continue;
+                    if (!cells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? near)) continue;
                     foreach (int j in near)
                         if (j > i && (all[j].Flat - p).sqrMagnitude <= reachSquared && RoadBeside.AtItsHeight(all[j].Height, all[i].Height))
                             Union(parent, i, j);
@@ -163,12 +251,13 @@ public sealed class RoadTopology
 
         // A structure's two ends are one node each, past the points: an end joins the road within reach of it, its own other
         // end, and every other structure end within reach (a staircase that runs straight onto a bridge has no road between).
-        List<(Vector2 a, Vector2 b)> linkList = new(links);
+        List<SourceLink> linkList = new(links);
         int given = linkList.Count, joined = 0;
         int ends = linkList.Count * 2;
         Array.Resize(ref parent, all.Length + ends);
         for (int k = all.Length; k < parent.Length; k++) parent[k] = k;
-        Vector2 End(int k) => k % 2 == 0 ? linkList[k / 2].a : linkList[k / 2].b;
+        Vector2 End(int k) => k % 2 == 0 ? linkList[k / 2].A : linkList[k / 2].B;
+        float EndHeight(int k) => k % 2 == 0 ? linkList[k / 2].AHeight : linkList[k / 2].BHeight;
         bool[] onRoad = new bool[ends];
         for (int k = 0; k < ends; k++)
         {
@@ -180,7 +269,7 @@ public sealed class RoadTopology
         for (int k = 0; k < ends; k++)
         {
             long key = CellKey(End(k), reach);
-            if (!endCells.TryGetValue(key, out List<int> list)) endCells[key] = list = new List<int>();
+            if (!endCells.TryGetValue(key, out List<int>? list)) endCells[key] = list = new List<int>();
             list.Add(k);
         }
         bool[] touches = new bool[ends];
@@ -190,7 +279,7 @@ public sealed class RoadTopology
             for (int dx = -1; dx <= 1; dx++)
                 for (int dz = -1; dz <= 1; dz++)
                 {
-                    if (!endCells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> near)) continue;
+                    if (!endCells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? near)) continue;
                     foreach (int other in near)
                         if (other / 2 != k / 2 && (End(other) - End(k)).sqrMagnitude <= reachSquared)
                         { Union(parent, all.Length + k, all.Length + other); touches[k] = true; }
@@ -201,27 +290,19 @@ public sealed class RoadTopology
         {
             bool a = onRoad[2 * l] || touches[2 * l], b = onRoad[2 * l + 1] || touches[2 * l + 1];
             if (a && b) joined++;
-            else unjoined.Add((linkList[l].a, linkList[l].b, onRoad[2 * l], onRoad[2 * l + 1]));
+            else unjoined.Add((linkList[l].A, linkList[l].B, onRoad[2 * l], onRoad[2 * l + 1]));
         }
 
-        List<SourceLocation> locationList = new(locations);
-        foreach (SourceLocation location in locationList)
+        var endAt = new (Vector2 at, float height)[ends];
+        for (int k = 0; k < ends; k++) endAt[k] = (End(k), EndHeight(k));
+        foreach (SourceLocation location in locations)
         {
-            // The roads arriving at a location meet there: each walked point within its reach joins the location's first one.
+            // The roads arriving at a location meet there, where a player walks through it from one to the other (InYard): a road
+            // that stops at the location's ring well over or under its level is no way through it. It stays its own network, and
+            // the island's stitch (RoadNetworkGenerator.StitchComponents) searches the way up or down to the other road.
             int first = -1;
-            (int cx, int cz) = Cell(location.Centre, reach);
-            int span = Mathf.CeilToInt(location.Reach / reach);
-            float locationSquared = location.Reach * location.Reach;
-            for (int dx = -span; dx <= span; dx++)
-                for (int dz = -span; dz <= span; dz++)
-                {
-                    if (!cells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> near)) continue;
-                    foreach (int i in near)
-                    {
-                        if (!all[i].Walked || (all[i].Flat - location.Centre).sqrMagnitude > locationSquared) continue;
-                        if (first < 0) first = i; else Union(parent, first, i);
-                    }
-                }
+            foreach (int node in InYard(location, all, cells, endAt, endCells, reach))
+                if (first < 0) first = node; else Union(parent, first, node);
         }
 
         // Component numbers in the canonical point order: the same network numbers its roads alike every time.
@@ -233,6 +314,56 @@ public sealed class RoadTopology
             if (!label.TryGetValue(root, out int id)) label[root] = id = label.Count;
             component[i] = id;
         }
+        // A structure end's component, -1 for one joined to no road point.
+        int[] endComponent = new int[ends];
+        for (int k = 0; k < ends; k++) endComponent[k] = label.TryGetValue(Find(parent, all.Length + k), out int id) ? id : -1;
+
+        return new ComponentMap(reach, all, component, label.Count, cells, given, joined, unjoined, endAt, endComponent, endCells);
+    }
+
+    /// <summary>
+    /// The nodes of <see cref="BuildComponents"/>'s union (a point's index, or a structure end's past the points) that meet in a
+    /// location's yard: each walked point within its reach (<see cref="SourceLocation.Reach"/>) at its arrival level
+    /// (<see cref="SourceLocation.AtLevel"/>), and each structure end of known height standing there at that level (a staircase's
+    /// top on its landing, no road laid on past it). The one yard rule: the components (<see cref="BuildComponents"/>) and the
+    /// network at a location's level (<see cref="ComponentMap.ComponentsAtLevel"/>) both read it.
+    /// </summary>
+    private static IEnumerable<int> InYard(SourceLocation location, Point[] all, Dictionary<long, List<int>> cells,
+        (Vector2 at, float height)[] endAt, Dictionary<long, List<int>> endCells, float reach)
+    {
+        (int cx, int cz) = Cell(location.Centre, reach);
+        int span = Mathf.CeilToInt(location.Reach / reach);
+        float locationSquared = location.Reach * location.Reach;
+        for (int dx = -span; dx <= span; dx++)
+            for (int dz = -span; dz <= span; dz++)
+            {
+                long key = Geometry2D.CellKey(cx + dx, cz + dz);
+                if (cells.TryGetValue(key, out List<int>? near))
+                    foreach (int i in near)
+                        if (all[i].Walked && (all[i].Flat - location.Centre).sqrMagnitude <= locationSquared
+                            && location.AtLevel(all[i].Flat, all[i].Height))
+                            yield return i;
+                if (endCells.TryGetValue(key, out List<int>? nearEnds))
+                    foreach (int k in nearEnds)
+                        if (!float.IsNaN(endAt[k].height) && (endAt[k].at - location.Centre).sqrMagnitude <= locationSquared
+                            && location.AtLevel(endAt[k].at, endAt[k].height))
+                            yield return all.Length + k;
+            }
+    }
+
+    /// <summary>
+    /// Build from the stored points, the links across structures, and the locations to find the road ends of. The same input in
+    /// any order gives the same bytes: points are rounded to centimetres, sorted and de-duplicated (the grid stores a point
+    /// in every cell its width reaches) before anything is joined.
+    /// </summary>
+    public static RoadTopology Build(int networkVersion, float reach, IEnumerable<SourcePoint> points,
+        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations)
+    {
+        List<SourceLocation> locationList = new(locations);
+        ComponentMap map = BuildComponents(reach, points, links, locationList);
+        Point[] all = map.RawPoints;
+        int[] component = map.RawComponent;
+        Dictionary<long, List<int>> cells = map.RawCells;
 
         List<(int zx, int zz, Vector2 centre, int point)> found = new();
         foreach (SourceLocation location in locationList)
@@ -256,7 +387,7 @@ public sealed class RoadTopology
 
         byte[] raw = Encode(networkVersion, reach, all, component, access);
         RoadTopology built = new(networkVersion, reach, all, component, access.ToArray(), Compress(raw), HashOf(raw))
-        { LinksGiven = given, LinksJoined = joined, UnjoinedLinks = unjoined };
+        { LinksGiven = map.LinksGiven, LinksJoined = map.LinksJoined, UnjoinedLinks = map.UnjoinedLinks };
         return built;
     }
 
@@ -388,7 +519,7 @@ public sealed class RoadTopology
             for (int dx = -span; dx <= span; dx++)
                 for (int dz = -span; dz <= span; dz++)
                 {
-                    if (!m_cells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> cell)) continue;
+                    if (!m_cells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? cell)) continue;
                     foreach (int j in cell)
                     {
                         if (m_component[j] == m_component[i]) continue;
@@ -430,7 +561,7 @@ public sealed class RoadTopology
         for (int dx = -1; dx <= 1; dx++)
             for (int dz = -1; dz <= 1; dz++)
             {
-                if (!m_cells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> cell)) continue;
+                if (!m_cells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? cell)) continue;
                 foreach (int j in cell)
                     if (m_points[j].Walked && m_component[j] == component && (m_points[j].Flat - centre).sqrMagnitude <= reachSquared)
                         near.Add(m_points[j].Flat);
@@ -472,7 +603,7 @@ public sealed class RoadTopology
         for (int dx = -span; dx <= span; dx++)
             for (int dz = -span; dz <= span; dz++)
             {
-                if (!cells.TryGetValue(CellKey(cx + dx, cz + dz), out List<int> cell)) continue;
+                if (!cells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? cell)) continue;
                 foreach (int i in cell)
                 {
                     if (walkedOnly && !points[i].Walked) continue;
@@ -485,10 +616,9 @@ public sealed class RoadTopology
     }
 
     private long CellKey(Vector2 p) => CellKey(p, Reach);
-    private static long CellKey(Vector2 p, float size) { (int x, int z) = Cell(p, size); return CellKey(x, z); }
+    private static long CellKey(Vector2 p, float size) { (int x, int z) = Cell(p, size); return Geometry2D.CellKey(x, z); }
     private static (int, int) Cell(Vector2 p, float size) => (Mathf.FloorToInt(p.x / size), Mathf.FloorToInt(p.y / size));
-    private static long CellKey(int x, int z) => ((long)x << 32) | (uint)z;
-    private static long ZoneKey(int x, int z) => CellKey(x, z);
+    private static long ZoneKey(int x, int z) => Geometry2D.CellKey(x, z);
     private static int Cm(float metres) => Mathf.RoundToInt(metres / Centimetre);
 
     private static int Find(int[] parent, int i)

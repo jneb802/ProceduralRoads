@@ -38,9 +38,9 @@ public class RoadOwnersTests
             RoadNetworkGenerator.Reset();
             var world = new FlatWorld();
             scope.WithWorld(world);
-            SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 10f), 0f, new Vector2(0f, 10f), 0f, 4f, "tee"));
+            SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 10f), 0f, new Vector2(0f, 10f), 0f, 4f, TestRecord.Current, "tee"));
             var onTrunk = RoadOwners.Near(0f, -40f, 3f);
             Assert.Contains(onTrunk, line => line.StartsWith("trunk (road)"));
             Assert.DoesNotContain(onTrunk, line => line.StartsWith("tee"));
@@ -72,13 +72,13 @@ public class RoadOwnersTests
             var road = new List<Vector2>();
             for (float x = -60f; x <= 0f + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
             var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 40f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 60f, false);
-            RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), road[0], before);
+            RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), road[0], before, TestRecord.Current);
             Assert.Contains(RoadOwners.Near(-30f, 0f, 3f), line => line.StartsWith("Manual road") && line.Contains("(manual road)"));
         }
         finally { RoadOwners.Enabled = enabled; RoadNetworkGenerator.Reset(); }
     }
 
-    /// <summary>road_regen_island replaces the whole network (RoadNetworkGenerator.ResetData before its island's roads): no
+    /// <summary>road_regen_islands replaces the whole network (RoadNetworkGenerator.ResetData before its island's roads): no
     /// record of a road from the network it replaced is left for road_owner to name, and the island's new roads are listed.</summary>
     [Fact]
     public void ARegeneratedIslandLeavesNoRecordOfTheRoadsItReplaced()
@@ -98,12 +98,12 @@ public class RoadOwnersTests
                 });
             scope.WithZdos().WithNetwork(server: true);
             RoadNetworkGenerator.Reset();
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             Assert.True(RoadOwners.Count > 0);
             // A road of the network about to be replaced, far from any of the island's roads.
             RoadOwners.Record("replaced road", "road", new[] { new Vector2(-900f, -900f), new Vector2(-890f, -900f) });
             Assert.NotEmpty(RoadOwners.Near(-895f, -900f, 5f));
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary), summary);
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
             Assert.Empty(RoadOwners.Near(-895f, -900f, 5f));
             Assert.True(RoadOwners.Count > 0, "the island's new roads are listed");
         }

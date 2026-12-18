@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using UnityEngine;
+using Valheim.Testing;
 using Xunit;
 using Valheim.Testing.Doubles;
 
@@ -11,20 +12,23 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road laid in a trench (the ground higher on both sides) or along a ridge (lower on both sides) over 10 m or more is
 /// a defect (RoadRidges, the one test); a shelf on a hillside, up on one side and down on the other, is not. The generator
-/// searches a road off its trenches and ridges (RoadNetworkGenerator.OffRidges) and leaves its shelves as they are.
+/// searches a road off its trenches and ridges (RoadNetworkGenerator.OffRidges) and leaves its shelves as they are. Only
+/// what the road builds counts (RoadRidges.Built): the ground under the road stands
+/// as the ground beside it, so each trench is the road's own cut and each ridge its own fill.
 /// </summary>
-public sealed class RoadRidgesTests : IDisposable
+public sealed partial class RoadRidgesTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    private readonly float _cap = RoadNetworkGenerator.EarthworkCap;
     private readonly int _retries = RoadNetworkGenerator.RidgeRetries;
 
     public RoadRidgesTests() => RoadNetworkGenerator.Reset();
 
+    private IDisposable? _earthwork;
+
     public void Dispose()
     {
-        RoadNetworkGenerator.EarthworkCap = _cap;
-        RoadNetworkGenerator.RidgeRetries = _retries;
+        _earthwork?.Dispose();
+        RoadRules.AmbientForTests = RoadRules.Ambient with { RidgeRetries = _retries };
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
         _scope.Dispose();
@@ -56,7 +60,7 @@ public sealed class RoadRidgesTests : IDisposable
     public void GroundLowerOnBothSidesIsARidge()
     {
         var (points, heights) = Straight(30f);
-        var ridge = Assert.Single(RoadRidges.Find(points, heights, p => Mathf.Abs(p.x) < 1f ? 40f : 34f));
+        var ridge = Assert.Single(RoadRidges.Find(points, heights, _ => 34f));
         Assert.Equal(RoadRidges.Kind.Ridge, ridge.Kind);
         Assert.InRange(ridge.Length, 29f, 30f);
     }
@@ -85,10 +89,10 @@ public sealed class RoadRidgesTests : IDisposable
             for (float z = from; z <= to + 1e-3f; z += 1f) points.Add(new Vector2(x, z));
             return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
         }
-        var ridge = Assert.Single(RoadRidges.Find(new[] { Piece(0f, 10f), Piece(11f, 20f) }, Ground));
+        var ridge = Assert.Single(RoadRidges.Find(new[] { Piece(0f, 10f), Piece(11f, 20f) }, Ground, TestRecord.Current));
         Assert.Equal(RoadRidges.Kind.Ridge, ridge.Kind);
         Assert.InRange(ridge.Length, RoadRidges.MinLength, 15f);
-        Assert.Empty(RoadRidges.Find(new[] { Piece(0f, 10f), Piece(0f, 10f, x: 30f) }, Ground));
+        Assert.Empty(RoadRidges.Find(new[] { Piece(0f, 10f), Piece(0f, 10f, x: 30f) }, Ground, TestRecord.Current));
     }
 
     /// <summary>A road's trench is one only where it is RoadRidges.TrenchMinLength long or RoadRidges.TrenchMinDepth deep: a
@@ -104,16 +108,15 @@ public sealed class RoadRidgesTests : IDisposable
         for (float z = 0f; z <= 40f + 1e-3f; z += 1f) points.Add(new Vector2(0f, z));
         var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
         bool On(Vector2 p) => p.y >= 5f && p.y <= 5f + length;
-        var found = RoadRidges.Find(new[] { piece }, p => On(p) && Mathf.Abs(p.x) > 1f ? 40f + depth : 40f);
+        var found = RoadRidges.Find(new[] { piece }, p => On(p) ? 40f + depth : 40f, TestRecord.Current);
         Assert.Equal(trench, found.Exists(st => st.Kind == RoadRidges.Kind.Trench));
-        var ridges = RoadRidges.Find(new[] { piece }, p => On(p) && Mathf.Abs(p.x) > 1f ? 40f - 2.5f : 40f);
+        var ridges = RoadRidges.Find(new[] { piece }, p => On(p) ? 40f - 2.5f : 40f, TestRecord.Current);
         Assert.Single(ridges, st => st.Kind == RoadRidges.Kind.Ridge);
     }
 
-    /// <summary>The three crests whose refusal lost Mistlands viaduct roads, as the roads logs measured them on two generated
-    /// worlds after 12 Nov's half-reading measure: 2.2 m over the ground on both sides for 11 m on the road past a 68 m valley
+    /// <summary>Three crests on Mistlands viaduct roads, as the roads logs measure them on two generated worlds: 2.2 m over the ground on both sides for 11 m on the road past a 68 m valley
     /// viaduct, 2.3 m for 12 m between a 40 m valley viaduct and an 85.5 m river viaduct on a town entrance's road, and 3.1 m
-    /// for 12 m on an island's start road to a town entrance. In the Mistlands (the owner's decision of 13 Nov 2026) each is
+    /// for 12 m on an island's start road to a town entrance. In the Mistlands each is
     /// shorter than RoadRules.Mistlands.Ridge.Long and no deeper than its Depth, and is no ridge; outside
     /// them each is still one.</summary>
     [Theory]
@@ -127,12 +130,12 @@ public sealed class RoadRidgesTests : IDisposable
         var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
         // Readings a metre apart, each standing for the road half way to the next: length - 1 m of crest reads as length.
         bool On(Vector2 p) => p.y >= 5f && p.y <= 5f + length - 1f;
-        float Ground(Vector2 p) => On(p) && Mathf.Abs(p.x) > 1f ? 40f - height : 40f;
-        var outside = Assert.Single(RoadRidges.Find(new[] { piece }, Ground));
+        float Ground(Vector2 p) => On(p) ? 40f - height : 40f;
+        var outside = Assert.Single(RoadRidges.Find(new[] { piece }, Ground, TestRecord.Current));
         Assert.Equal(RoadRidges.Kind.Ridge, outside.Kind);
         Assert.Equal(length, outside.Length, 2);
         Assert.Equal(height, outside.Worst, 2);
-        Assert.Empty(RoadRidges.Find(new[] { piece }, Ground, biomeAt: _ => Heightmap.Biome.Mistlands));
+        Assert.Empty(RoadRidges.Find(new[] { piece }, Ground, TestRecord.Current, biomeAt: _ => Heightmap.Biome.Mistlands));
     }
 
     /// <summary>Two runs of one road that do not meet (either side of a viaduct): the first, at x 0, rides a 12 m crest
@@ -145,12 +148,12 @@ public sealed class RoadRidgesTests : IDisposable
         static float Ground(Vector2 p)
         {
             float road = p.x > 50f ? 100f : 0f;
-            if (p.y < 5f || p.y > 16f || Mathf.Abs(p.x - road) <= 1f) return 40f;
+            if (p.y < 5f || p.y > 16f) return 40f;
             return road > 0f ? 40f - 5f : 40f - 2.5f;
         }
         var shallow = Line(new Vector2(0f, 0f), new Vector2(0f, 40f));
         var deep = Line(new Vector2(100f, 0f), new Vector2(100f, 40f));
-        var found = RoadRidges.Find(new[] { shallow, deep }, Ground, biomeAt: _ => Heightmap.Biome.Mistlands);
+        var found = RoadRidges.Find(new[] { shallow, deep }, Ground, TestRecord.Current, biomeAt: _ => Heightmap.Biome.Mistlands);
         var ridge = Assert.Single(found);
         Assert.Equal(5f, ridge.Worst, 2);
         Assert.All(ridge.Points, p => Assert.Equal(100f, p.x, 3));
@@ -163,8 +166,8 @@ public sealed class RoadRidgesTests : IDisposable
         float reach = RoadRules.MistlandsRidgeViaductReach;
         float length = (float.IsPositiveInfinity(reach) ? 300f : reach) + 100f;
         bool On(Vector2 p) => p.y >= from && p.y <= from + 11f;
-        float Ground(Vector2 p) => On(p) && Mathf.Abs(p.x) > 1f ? 40f - 2.5f : 40f;
-        return RoadRidges.Find(new[] { Line(new Vector2(0f, 0f), new Vector2(0f, length)) }, Ground, _ => Heightmap.Biome.Mistlands, viaducts);
+        float Ground(Vector2 p) => On(p) ? 40f - 2.5f : 40f;
+        return RoadRidges.Find(new[] { Line(new Vector2(0f, 0f), new Vector2(0f, length)) }, Ground, _ => Heightmap.Biome.Mistlands, viaducts, TestRecord.Current);
     }
 
     private static readonly Vector2[] AtTheStart = { new(0f, 0f) };
@@ -176,7 +179,7 @@ public sealed class RoadRidgesTests : IDisposable
     public void TheMistlandsOverrideHoldsOnlyWithinItsReachOfAViaduct()
     {
         float reach = RoadRules.MistlandsRidgeViaductReach;
-        Assert.Equal(reach, RoadRules.Mistlands.Ridge!.ViaductReach);
+        Assert.Equal(reach, RoadRules.Mistlands.Ridge!.Of(RoadRidges.Kind.Ridge).ViaductReach);
         var own = new RoadRidges.Viaducts(AtTheStart, Array.Empty<Vector2>());
         var laid = new RoadRidges.Viaducts(Array.Empty<Vector2>(), AtTheStart);
         var none = new RoadRidges.Viaducts(Array.Empty<Vector2>(), Array.Empty<Vector2>());
@@ -216,7 +219,7 @@ public sealed class RoadRidgesTests : IDisposable
     [Fact]
     public void ARidgeOverTwoPiecesIsTheRoadItCovers()
     {
-        var found = RoadRidges.Find(new[] { Line(new Vector2(0f, 0f), new Vector2(0f, 5f)), Line(new Vector2(0f, 5f), new Vector2(0f, 9f)) }, _ => 34f);
+        var found = RoadRidges.Find(new[] { Line(new Vector2(0f, 0f), new Vector2(0f, 5f)), Line(new Vector2(0f, 5f), new Vector2(0f, 9f)) }, _ => 34f, TestRecord.Current);
         Assert.Empty(found);
     }
 
@@ -230,7 +233,7 @@ public sealed class RoadRidgesTests : IDisposable
         var legOut = Line(new Vector2(0f, 0f), new Vector2(0f, 8f));
         var away = Line(new Vector2(0f, 8f), new Vector2(0f, 30f), new Vector2(2.5f, 30f), new Vector2(2.5f, 8f));
         var legBack = Line(new Vector2(2.5f, 8f), new Vector2(2.5f, 0f));
-        Assert.Empty(RoadRidges.Find(new[] { legOut, away, legBack }, Ground));
+        Assert.Empty(RoadRidges.Find(new[] { legOut, away, legBack }, Ground, TestRecord.Current));
     }
 
     /// <summary>A planned piece along <paramref name="corners"/>, a point a metre, 40 m high.</summary>
@@ -280,46 +283,52 @@ public sealed class RoadRidgesTests : IDisposable
     {
         RoadNetworkGenerator.Reset();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = stairs });
-        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-        RoadNetworkGenerator.RidgeRetries = retries;
+        _earthwork?.Dispose();
+        RoadRules rules = RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap, RidgeRetries = retries };
+        _earthwork = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        SetPathfinder(new RoadPathfinder(world, rules) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = stairs });
         var pieces = new List<RoadSpatialGrid.PlannedPath>();
         var hook = RoadNetworkGenerator.PieceCommitted;
         RoadNetworkGenerator.PieceCommitted = (plan, _) => pieces.Add(plan);
         try
         {
-            if (!RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "over"))
+            if (!RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, rules, "over"))
                 return null;
         }
         finally { RoadNetworkGenerator.PieceCommitted = hook; }
         Assert.NotEmpty(pieces);
-        return RoadRidges.Find(pieces, q => BiomeBlendedHeight.GetBlendedHeight(q.x, q.y, world));
+        return RoadRidges.Find(pieces, q => BiomeBlendedHeight.GetBlendedHeight(q.x, q.y, world), rules);
     }
 
     /// <summary>Flat ground at 60 m with a block <paramref name="high"/> m higher within <paramref name="reach"/> of x = 0 and
-    /// 30 m of z = 0, its edges ramped over 20 m, cut by a gully 4 m wide along x = 0 down to the flat ground.</summary>
+    /// 30 m of z = 0, its edges ramped over 20 m, cut by a gully 4 m wide along x = 0 down to the flat ground; within 10 m of
+    /// z = 0 a bar <paramref name="bar"/> m high across the gully's floor, but at the search's cells (RoadPathfinder.CellSize
+    /// apart from z = 0, within half a metre), where the search reads the gully's floor.</summary>
     private sealed class Gully : WorldGenerator
     {
-        private readonly float m_reach, m_high;
-        public Gully(float reach, float high = 6f) { m_reach = reach; m_high = high; }
+        private readonly float m_reach, m_high, m_bar;
+        public Gully(float reach, float high = 6f, float bar = 0f) { m_reach = reach; m_high = high; m_bar = bar; }
         public override float GetHeight(float wx, float wy)
         {
             if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
             float block = Mathf.Clamp01((30f - Mathf.Abs(wy)) / 20f + 1f) * Mathf.Clamp01((m_reach - Mathf.Abs(wx)) / 20f + 1f);
             float wall = Mathf.Clamp01((Mathf.Abs(wx) - 2f) / 2f);
-            return 60f + m_high * block * wall;
+            float m = Mathf.Abs(wy) % RoadPathfinder.CellSize;
+            float bar = Mathf.Abs(wy) <= 10f && m >= 0.5f && m <= RoadPathfinder.CellSize - 0.5f ? m_bar : 0f;
+            return 60f + Mathf.Max(m_high * block * wall, bar);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0f; width = 0f; }
         public override int GetSeed() => 77;
     }
 
-    /// <summary>A road along the floor of a gully 6 m deep, 70 m long, is in a trench: not searched off it, it is refused for
-    /// it; searched off it, it climbs onto the ground beside the gully and is in none.</summary>
+    /// <summary>A gully's floor is natural ground: a road along it is in no trench (RoadRidges.Built). A road cut 2.5 m or so through a bar 5 m high across it, for 20 m, under the gully's walls, is in a
+    /// trench of its own: not searched off it, it is refused for it; searched off it, it climbs onto the ground beside the
+    /// gully and is in none.</summary>
     [Fact]
     public void ARoadInATrenchIsSearchedOffIt()
     {
-        var gully = new Gully(reach: 20f);
+        var gully = new Gully(reach: 20f, bar: 5f);
         Assert.Null(Build(gully, retries: 0));
         Assert.StartsWith(RoadNetworkGenerator.TrenchRoadRefusal, RoadSpatialGrid.LastRefusal ?? "");
         Assert.Equal(0, RoadNetworkGenerator.RidgeReroutes);

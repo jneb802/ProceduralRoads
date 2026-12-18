@@ -11,7 +11,7 @@ namespace ProceduralRoads.Tests;
 /// its landing (1149.5, 1917.7) at 56.36) recorded its end at the landing while its pieces and the road stopped 30 m short at x 1121,
 /// 2.1 m under it: the cave was counted reached, "[ENTRANCE] reached, its way onto the landing laid" beside "[ARRIVAL] fallback".
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstEntranceEndsTests
 {
     /// <summary>A way onto a landing laid but stopping 30 m short of it and 2.12 m under it (as the game's staircase: its last piece at
     /// 54.24, the landing at 56.36) does not land the Location nor record an arrival; a way that ends on the landing, level with it, does,
@@ -28,7 +28,7 @@ public partial class LocationsFirstTests
         Vector2 back = new Vector2(1f, 0f);
         // The way as built: up to 30 m short of the landing, 2.12 m under it.
         var shortPoints = Enumerable.Range(0, 22).Select(k => landing + back * (51f - k)).ToList();
-        RoadSpatialGrid.CommitLevelled(shortPoints, shortPoints.ConvertAll(_ => level - 2.12f), RoadNetworkGenerator.RoadWidth);
+        RoadSpatialGrid.CommitLevelled(shortPoints, shortPoints.ConvertAll(_ => level - 2.12f), RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
 
         RoadNetworkGenerator.LandedAsBuilt(cave, null, landing, null);
@@ -39,7 +39,7 @@ public partial class LocationsFirstTests
         // A way that ends on the landing, level with it, lands it: here a wade's painted bed, the ground's own surface.
         var onto = Enumerable.Range(0, 6).Select(k => landing + back * (5f - k)).ToList();
         var painted = new RoadSpatialGrid.PlannedPath(onto, onto.ConvertAll(p => cave.Ground(p.x, p.y)), onto.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, onto.Count - 1, true);
+            RoadConstants.RoadWidth, onto.Count - 1, true);
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { painted }, intoLocation: true);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkGenerator.LandedAsBuilt(cave, null, landing, null);

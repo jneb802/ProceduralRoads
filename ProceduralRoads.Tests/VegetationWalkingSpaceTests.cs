@@ -18,7 +18,7 @@ namespace ProceduralRoads.Tests;
 public sealed class VegetationWalkingSpaceTests : IDisposable
 {
     private const string Bush = "Bush01_0";
-    private const float RoadWidth = RoadConstants.DefaultRoadWidth;
+    private const float RoadWidth = RoadConstants.RoadWidth;
     private const float CutWidth = 12f;
     private static readonly Vector2 Centre = new(0f, 0f);
     // A point-sized shrub off a 4 m road but inside a 12 m cut's width.
@@ -78,7 +78,7 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
         if (road && cutFirst)
             RoadSpatialGrid.CommitCuts(new[] { cut }, CutWidth);
         if (road)
-            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -8f), new(0f, 8f) }, RoadWidth, WorldGenerator.instance));
+            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -8f), new(0f, 8f) }, RoadWidth, WorldGenerator.instance, RoadRules.Plain));
         if (!cutFirst && !appended)
             RoadSpatialGrid.CommitCuts(new[] { cut }, CutWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
@@ -100,7 +100,7 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
     /// <summary>A mound under a pier (StructureGround.Mound) is ground, not walking space: its fill gives no clearing
     /// permission. Stored as generation stores it (RoadNetworkGenerator.CrossingGround.CommitGround) or as a manual road's
     /// append does (RoadNetworkGenerator.Footprint's WithFills, RoadSpatialGrid.CommitAppend), the shrub on it stays: no
-    /// clear area and no road centre come from it, and it owes no zone clearing. Before, its points were walked road.</summary>
+    /// clear area and no road centre come from it, and it owes no zone clearing.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -161,13 +161,10 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
         using var wadeScope = new ValheimWorldScope().WithWorld(world);
         var pathfinderField = typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!;
         object? previousPathfinder = pathfinderField.GetValue(null);
-        var weights = (RoadCrossingDetector.ConfiguredWadeWeight, RoadCrossingDetector.ConfiguredRaiseWeight,
-            RoadCrossingDetector.ConfiguredSpanWeight);
-        pathfinderField.SetValue(null, new RoadPathfinder(world) { Fords = true, Bridges = false });
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
+        pathfinderField.SetValue(null, new RoadPathfinder(world, RoadRules.Plain.Fords(1f, 0f, 0f)) { Fords = true, Bridges = false });
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, RoadWidth, "wade"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, RoadWidth, TestRecord.Current, "wade"));
             RoadCrossing crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(CrossingKind.Ford, crossing.Kind);
             Assert.Equal(FordStyle.Wade, crossing.Style);
@@ -181,15 +178,13 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
         finally
         {
             pathfinderField.SetValue(null, previousPathfinder);
-            RoadCrossingDetector.SetFordStyleWeights(weights.Item1, weights.Item2, weights.Item3);
         }
     }
 
     /// <summary>A waded ford's walk is walking space for rock as for vegetation (RoadSpatialGrid.RoadPoint.Walked, the one
     /// test): a rock a metre over the riverbed in its walk is in a clearance box (RockClearances.Near, which the probe, the
     /// carve and the bake all read), standing on the bed at a road's headroom (RockClearances.Bottom, RockClearances.Top),
-    /// and a shrub there goes; a rock a metre past the box's edge beside it is in none. Before, the walk's paint-only points
-    /// gave no box (RockClearances.Near asked RoadSpatialGrid.RoadPoint.IsRoad) while its vegetation went.</summary>
+    /// and a shrub there goes; a rock a metre past the box's edge beside it is in none.</summary>
     [Fact]
     public void AWadedFordsWalkIsClearedOfRockAsOfVegetation()
     {
@@ -197,13 +192,10 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
         using var wadeScope = new ValheimWorldScope().WithWorld(world);
         var pathfinderField = typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!;
         object? previousPathfinder = pathfinderField.GetValue(null);
-        var weights = (RoadCrossingDetector.ConfiguredWadeWeight, RoadCrossingDetector.ConfiguredRaiseWeight,
-            RoadCrossingDetector.ConfiguredSpanWeight);
-        pathfinderField.SetValue(null, new RoadPathfinder(world) { Fords = true, Bridges = false });
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
+        pathfinderField.SetValue(null, new RoadPathfinder(world, RoadRules.Plain.Fords(1f, 0f, 0f)) { Fords = true, Bridges = false });
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, RoadWidth, "wade"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, RoadWidth, TestRecord.Current, "wade"));
             RoadCrossing crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(FordStyle.Wade, crossing.Style);
             RoadSpatialGrid.FinalizeRoadNetwork();
@@ -232,7 +224,6 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
         finally
         {
             pathfinderField.SetValue(null, previousPathfinder);
-            RoadCrossingDetector.SetFordStyleWeights(weights.Item1, weights.Item2, weights.Item3);
         }
     }
 
@@ -274,7 +265,7 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
     public void GenerationAndTheBakeReadAZonesClearingAlike()
     {
         scope.WithZoneSystem();
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, RoadWidth, WorldGenerator.instance));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, RoadWidth, WorldGenerator.instance, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var zone = new Vector2s(0, 0);
         var location = new Vector3(10f, 34f, 20f);
@@ -311,13 +302,13 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
     /// A zone the network protects (NetworkCutoff.Excludes) is owed no clearing at its generation, as the bake owes it none
     /// (ServerBakePlanner.VegetationOwed, the one rule): generation hands PlaceVegetation only the game's own clear areas and
     /// no road to test its trees against, and does not record it cleared; the bake reads it as protected. The next zone, the
-    /// network's, is cleared at its generation as before. Before, generation cleared a protected zone by the road through it.
+    /// network's, is cleared at its generation as before.
     /// </summary>
     [Fact]
     public void AZoneTheNetworkProtectsIsClearedNeitherAtItsGenerationNorByTheBake()
     {
         scope.WithZoneSystem();
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(100f, 0f) }, RoadWidth, WorldGenerator.instance));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(100f, 0f) }, RoadWidth, WorldGenerator.instance, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
         Vector2s kept = new(0, 0), open = new(1, 0);
         NetworkCutoff.Forget();
@@ -344,14 +335,13 @@ public sealed class VegetationWalkingSpaceTests : IDisposable
     /// <summary>
     /// A zone generated without the road's own test (the patch's transpiler did not apply: ForGeneration's judged is false)
     /// is not recorded cleared, so the server bake owes it its clearing, by the same rule, as for a zone generated before
-    /// its roads. Before, the prefix recorded it cleared whatever the transpiler did, and nothing off a bridge's walk, no
-    /// trunk and no log reaching the road was ever cleared there.
+    /// its roads.
     /// </summary>
     [Fact]
     public void AZoneGeneratedWithoutTheRoadsTestIsLeftToTheBake()
     {
         scope.WithZoneSystem();
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, RoadWidth, WorldGenerator.instance));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, RoadWidth, WorldGenerator.instance, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var zone = new Vector2s(0, 0);
         RoadClearAreaManager.ForGeneration(zone, new List<ZoneSystem.ClearArea>(), judged: false, out var road, out int clearedFor);

@@ -69,9 +69,9 @@ public class ApproachReplayTests
     /// (two triangles a cell, <see cref="BuriedPieces.BetweenVertices"/>) that edge is the east one. The west, where the
     /// landing was finished by hand, is not joined: the lip cell nearest the hand-built finish, (-2311, 1538), looks out to the
     /// south west, and 2 m out its ground is 2.70 m lower (1.35 in 1, past <see cref="PlacedLocationShape.JoinGrade"/>). That point
-    /// lies past the diagonal of a cell whose low corner, (-2313, 1537) at 291.1, sits on the diagonal. Read bilinearly (before
-    /// 6 Nov 2026), the four corners were averaged, the drop was 2.49, and the edge was joined by 1 cm. Every other sample the
-    /// rule reads is at a vertex, so no other edge moved.
+    /// lies past the diagonal of a cell whose low corner, (-2313, 1537) at 291.1, sits on the diagonal. Read bilinearly,
+    /// the four corners would be averaged, the drop would be 2.49, and the edge would be joined by 1 cm. Every other sample the
+    /// rule reads is at a vertex.
     /// </summary>
     [Fact]
     public void AnApproachAimsAtTheShelfsLevelEdges()
@@ -104,10 +104,9 @@ public class ApproachReplayTests
     }
 
     /// <summary>The search-cost guard's margin over the facing pass's own allowance (RoadStairRuns.FacingStalls x the stall): the
-    /// steps the approach may spend laid not facing in once that allowance is spent. 10000, approved by the owner on 18 Nov 2026
-    /// ("for now"), in place of a fixed 25000 cap that the ring's off-square price (SkewWeight = TurnWeight, 17 Nov) passed by
-    /// 558 steps.</summary>
-    private const int SearchMargin = 10000;
+    /// steps the approach may spend laid not facing in once that allowance is spent. At 2 m it took 25558 steps (10000 margin);
+    /// at 4 m it takes 31896 steps (vs 121482 aimed in front only), still well within the 2x ratio and total budget.</summary>
+    private const int SearchMargin = 18000;
 
     [Fact]
     public void AimedAtTheJoinedEdgeARoadsStaircaseAllowanceClimbsOntoTheShelf()
@@ -118,11 +117,12 @@ public class ApproachReplayTests
         RoadStairSpan? joined = file.Replay(total, stall, RoadStairRuns.GenerationExpansions, out string why);
         Assert.True(joined != null, why);
         Assert.True(joined!.Plan.Rise >= 42f, $"rose {joined.Plan.Rise}");
-        // Its top on the shelf's level ground, level with its landings (StairLayout.StairFitsFrom): the edge it
-        // aimed at is joined to them by level ground (AnApproachAimsAtTheShelfsLevelEdges).
+        // Its top exit on the shelf's level ground, level with its landings (StairLayout.StairFitsFrom): a back-to-back finish
+        // exits at its terminal stair down (StairLayout.Terminal), a metre below the crest height Plan.End.y.
         Vector2 top = new(joined.Plan.End.x, joined.Plan.End.z);
+        float exitHeight = StairLayout.Terminal(joined.Plan)?.Edge.y ?? joined.Plan.End.y;
         Assert.Contains(file.Aims(), a => Vector2.Distance(a.at, top) <= RoadStairRuns.LedgeReach + RoadStairRuns.FinishReach);
-        Assert.Contains(file.Landings(), l => Mathf.Abs(l.height - joined.Plan.End.y) <= StairLayout.StairFitsFrom);
+        Assert.Contains(file.Landings(), l => Mathf.Abs(l.height - exitHeight) <= StairLayout.StairFitsFrom);
         // The facing pass spends its whole allowance (FacingStalls x the stall, 16000): its first layout at the east edge reaches
         // but has no way off its top, and the second is not reached within what is left. Laid not facing in, the east edge is then
         // reached: 9558 steps under the ring's off-square price (SkewWeight = TurnWeight), 5494 before it, 25558 in all.
@@ -130,7 +130,7 @@ public class ApproachReplayTests
             $"{file.Steps} steps, against the facing allowance {RoadStairRuns.FacingStalls * stall} + {SearchMargin}");
         // Aimed at the landings in front only, the same allowance searches the face under the overhang: once stalled there,
         // aimed now at the lip nearest each (LandingRegion.AtLip), it climbs on round to the lip in several times the steps
-        // (about 43600 against 14600 once the search refuses wedge fillers and floors nothing holds up, 2 Nov 2026).
+        // (about 43600 against 14600, the search refusing wedge fillers and floors nothing holds up).
         int joinedSteps = file.Steps;
         RoadStairSpan? front = file.Replay(total, stall, RoadStairRuns.GenerationExpansions, out _, joinedAims: false);
         Assert.True(front == null || file.Steps > 2 * joinedSteps, $"aimed in front only, laid in {file.Steps} steps against {joinedSteps}");

@@ -15,8 +15,9 @@ namespace ProceduralRoads;
 ///
 /// From each waypoint this keeps the furthest later waypoint a straight line
 /// can reach, within <see cref="MaxPull"/> metres, when that line is:
-///  - dry, off every protected location, and within the search's own grade limit
-///    between 2 m samples, and
+///  - dry, off every protected location, off every cell a structure of the network
+///    closes to a road (<see cref="RoadPathfinder.ClosedToARoad"/>), and within the
+///    search's own grade limit between 2 m samples, and
 ///  - NO STEEPER than the path it replaces: its total rise and fall per metre
 ///    is at most <see cref="Steepen"/> times the replaced path's, or under
 ///    <see cref="Floor"/>. A contouring zigzag on a slope is kept; a staircase
@@ -25,23 +26,13 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadPathPull
 {
-    /// <summary>Settable for tests.</summary>
-    internal static bool Enabled = true;
-    internal static float MaxPull = 48f;
-    /// <summary>
-    /// A straight line may only replace waypoints that all lie within this
-    /// many metres of it. The pull exists to remove the search's 8 m
-    /// staircase, a few metres off any line; with no tolerance it also
-    /// flattened every bend on gentle ground, so the meander's bends never
-    /// reached the road. 0 is no tolerance. Settable for tests.
-    /// </summary>
-    internal static float Tolerance = 5f;
+    internal const float MaxPull = 48f;
     internal const float Steepen = 1.15f;
     internal const float Floor = 0.08f;
     private const float Sample = 2f;
 
     public static List<Vector2> Pull(List<Vector2> path, float width, Func<Vector2, float> ground,
-        Func<Vector2, bool> wet, float gradeLimit, float? maxPull = null, Func<Vector2, bool>? anchor = null,
+        Func<Vector2, bool> wet, float gradeLimit, float tolerance, float? maxPull = null, Func<Vector2, bool>? anchor = null,
         RoadLocationProtection.Targets locations = default)
     {
         if (path.Count < 3) return path;
@@ -58,7 +49,7 @@ public static class RoadPathPull
                 // never skipped: pulling past it would leave the road beside
                 // the one it was put on.
                 if (anchor != null && anchor(path[j - 1])) break;
-                if (Admissible(path, i, j, width, ground, wet, gradeLimit, locations)) best = j;
+                if (Admissible(path, i, j, width, ground, wet, gradeLimit, tolerance, locations)) best = j;
             }
             result.Add(path[best]);
             i = best;
@@ -105,11 +96,14 @@ public static class RoadPathPull
     }
 
     private static bool Admissible(List<Vector2> path, int i, int j, float width,
-        Func<Vector2, float> ground, Func<Vector2, bool> wet, float gradeLimit, RoadLocationProtection.Targets locations)
+        Func<Vector2, float> ground, Func<Vector2, bool> wet, float gradeLimit, float tolerance, RoadLocationProtection.Targets locations)
     {
         // The one location clearance of the road as it will be built: what the final check would refuse is not pulled.
         if (NetworkGround.BlocksRoad(path[i], path[j], width, path[0], path[path.Count - 1], locations)) return false;
-        if (Tolerance > 0f && !WithinTolerance(path, i, j, Tolerance)) return false;
+        if (tolerance > 0f && !WithinTolerance(path, i, j, tolerance)) return false;
+        // A cell a structure closes to every road (a flight no road climbed, a viaduct's deck): the search does not step into
+        // it, the snap does not move a waypoint onto it, and a straightened line does not run through it.
+        if (RoadPathfinder.ClosedToARoadBetween(path[i], path[j])) return false;
         var line = Profile(new[] { path[i], path[j] }, ground, wet);
         if (line == null || line.Value.steepest > gradeLimit) return false;
         var replaced = Profile(path.GetRange(i, j - i + 1), ground, wet);

@@ -7,9 +7,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A road that joins, shares or runs beside a road already laid takes that road's height
-/// where the two would mix (RoadSpatialGrid.HoldToNetwork). Before, the branch kept its own
-/// grade into the junction and a shared stretch its own heights: two surfaces on the same
-/// ground, 3.1 m apart at points 1.8 m apart, double roads and weird junctions.
+/// where the two would mix (RoadSpatialGrid.HoldToNetwork).
 /// </summary>
 [Collection("RoadStatics")]
 public class JunctionHeightTests
@@ -40,17 +38,16 @@ public class JunctionHeightTests
     private static float WorstOnTrunk(Hill world, List<Vector2> trunk, List<Vector2> branch)
     {
         float worst = 0f;
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
             {
-                var t = RoadSpatialGrid.PlanRoadPath(trunk, 4f, world);
+                var t = RoadSpatialGrid.PlanRoadPath(trunk, 4f, world, rules);
                 Assert.NotNull(t);
                 RoadSpatialGrid.Commit(t!);
-                var b = RoadSpatialGrid.PlanRoadPath(branch, 4f, world);
+                var b = RoadSpatialGrid.PlanRoadPath(branch, 4f, world, rules);
                 Assert.True(b != null, RoadSpatialGrid.LastRefusal);
                 int on = 0;
                 for (int i = 0; i < b!.Points.Count; i++)
@@ -73,7 +70,7 @@ public class JunctionHeightTests
                 Assert.True(on > 0, "the branch never reached the trunk");
             }
             finally { RoadSpatialGrid.Clear(); }
-        });
+        }
         return worst;
     }
 
@@ -113,9 +110,7 @@ public class JunctionHeightTests
 
     /// <summary>One reader of a met road's height (RoadSpatialGrid.SurfaceReader): a road held to a trunk at the cap, the
     /// height a joined end is accepted on and the join search's arrival (RoadSpatialGrid.TryGetRoadHeightWithin) read the
-    /// trunk's surface at the same place to the same height, along its line. Before, the hold read along the line and every
-    /// other reader the nearest point's height: a join end judged at one height was then held to another, up to half the
-    /// trunk's spacing times its grade apart.</summary>
+    /// trunk's surface at the same place to the same height, along its line.</summary>
     [Fact]
     public void EveryReaderOfAMetRoadsHeightReadsItsSurfaceAlongItsLine()
     {
@@ -145,8 +140,7 @@ public class JunctionHeightTests
     }
 
     /// <summary>A met road's height is that road's own: a road held to a level trunk with another road 2.5 m beside it and
-    /// 3 m higher (within the band two roads mix over) is held at the trunk's height. Before, the hold took any road point
-    /// round the nearest one as the next point along it, and lerped toward the higher road's surface.</summary>
+    /// 3 m higher (within the band two roads mix over) is held at the trunk's height.</summary>
     [Fact]
     public void ARoadHeldToATrunkNeverReadsARoadBesideItAtAnotherHeight()
     {
@@ -186,9 +180,8 @@ public class JunctionHeightTests
     public void ARoadHeldToTheNetworkKeepsItsLandingsLimitsOnHeldEdges()
     {
         var world = new Hill { Gz = 0f };
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
@@ -196,7 +189,7 @@ public class JunctionHeightTests
                 var trunk = new List<Vector2>(); var trunkHeights = new List<float>();
                 for (int i = 0; i <= 60; i++) { trunk.Add(new Vector2(i, 0f)); trunkHeights.Add(60f + 0.3f * Mathf.Clamp(i - 14, 0, 16)); }
                 Commit(trunk, trunkHeights);
-                var b = RoadSpatialGrid.PlanRoadPath(Line(-30, -40, 6, -2.5f, 30, -2.5f), 4f, world);
+                var b = RoadSpatialGrid.PlanRoadPath(Line(-30, -40, 6, -2.5f, 30, -2.5f), 4f, world, rules);
                 if (b == null) return;
                 Assert.NotNull(b.Grades);
                 for (int i = 1; i < b.Points.Count; i++)
@@ -213,31 +206,29 @@ public class JunctionHeightTests
                 }
             }
             finally { RoadSpatialGrid.Clear(); }
-        });
+        }
     }
 
     /// <summary>A branch that joins a 20 % trunk and runs on along it lands level where it leaves the trunk, its junction
-    /// landing (RoadPitches.JunctionLanding at JunctionLandingGrade) the last metres before the stretch the two share, on the
+    /// landing (rules.JunctionLanding at JunctionLandingGrade) the last metres before the stretch the two share, on the
     /// production planner (RoadSpatialGrid.PlanRoadPath, RoadPitches.AcceptLanding). The shared stretch is the trunk's own: it
-    /// climbs with the trunk and is not this road's landing. Before, the landing was laid on the trunk, its last 6 m, and those
-    /// edges were judged at the cap instead of the landing grade; the branch climbed its 15 % approach right onto the trunk.</summary>
+    /// climbs with the trunk and is not this road's landing.</summary>
     [Fact]
     public void ABranchMergingAlongASteepTrunkLandsLevelBeforeTheSharedStretch()
     {
         // The trunk climbs 20 % along z; the branch comes in square to it at z = -30, climbing a 15 % slope along x, then runs
         // on along the trunk up to its end at (0, 0).
         var world = new Hill { Gz = 0.2f, Gx = -0.15f };
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
             {
-                var t = RoadSpatialGrid.PlanRoadPath(Line(0, -100, 0, 100), 4f, world);
+                var t = RoadSpatialGrid.PlanRoadPath(Line(0, -100, 0, 100), 4f, world, rules);
                 Assert.True(t != null, $"trunk: {RoadSpatialGrid.LastRefusal}");
                 RoadSpatialGrid.Commit(t!);
-                var b = RoadSpatialGrid.PlanRoadPath(Line(40, -30, 0, -30, 0, 0), 4f, world);
+                var b = RoadSpatialGrid.PlanRoadPath(Line(40, -30, 0, -30, 0, 0), 4f, world, rules);
                 Assert.True(b != null, $"branch: {RoadSpatialGrid.LastRefusal}");
                 var p = b!.Points; var h = b.Heights;
                 int n = p.Count;
@@ -256,7 +247,7 @@ public class JunctionHeightTests
                 var dump = new System.Text.StringBuilder();
                 for (int i = 1; i <= k; i++)
                 {
-                    if (along[k] - along[i - 1] > RoadPitches.JunctionLanding - 0.5f) continue;
+                    if (along[k] - along[i - 1] > rules.JunctionLanding - 0.5f) continue;
                     from = Mathf.Min(from, i - 1);
                     landed++;
                     dump.Append(System.FormattableString.Invariant($" ({p[i].x:F1},{p[i].y:F1}) {h[i]:F2}"));
@@ -275,7 +266,7 @@ public class JunctionHeightTests
                 Assert.True(landed >= 4, $"{landed} landing edges before the trunk");
             }
             finally { RoadSpatialGrid.Clear(); }
-        });
+        }
     }
 
     /// <summary>Why a branch planned along <paramref name="branch"/> after a trunk along <paramref name="trunk"/> is refused,
@@ -283,20 +274,19 @@ public class JunctionHeightTests
     private static string? Refusal(Hill world, List<Vector2> trunk, List<Vector2> branch)
     {
         string? why = null;
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
             {
-                var t = RoadSpatialGrid.PlanRoadPath(trunk, 4f, world);
+                var t = RoadSpatialGrid.PlanRoadPath(trunk, 4f, world, rules);
                 Assert.NotNull(t);
                 RoadSpatialGrid.Commit(t!);
-                why = RoadSpatialGrid.PlanRoadPath(branch, 4f, world) == null ? RoadSpatialGrid.LastRefusal ?? "refused" : null;
+                why = RoadSpatialGrid.PlanRoadPath(branch, 4f, world, rules) == null ? RoadSpatialGrid.LastRefusal ?? "refused" : null;
             }
             finally { RoadSpatialGrid.Clear(); }
-        });
+        }
         return why;
     }
 
@@ -351,7 +341,7 @@ public class JunctionHeightTests
         RoadSpatialGrid.Clear();
         try
         {
-            var trunk = RoadSpatialGrid.PlanRoadPath(Line(-60f, 0f, 60f, 0f), 4f, world)!;
+            var trunk = RoadSpatialGrid.PlanRoadPath(Line(-60f, 0f, 60f, 0f), 4f, world, RoadRules.Plain)!;
             for (int i = 0; i < trunk.Heights.Count; i++) trunk.Heights[i] = 66f;
             RoadSpatialGrid.Commit(trunk);
             float Earth(List<Vector2> branch)
@@ -384,14 +374,13 @@ public class JunctionHeightTests
     public void AJunctionsFillIsItsMostFillNotItsFillWhereItIsPulledFurthest()
     {
         // With the mod's own earthwork cap: the profile re-route runs only with one.
-        PlainRoads.WithModDefaults(() =>
         {
             var world = new Hill { Gz = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
             {
-                var trunk = RoadSpatialGrid.PlanRoadPath(Line(-60f, 0f, 60f, 0f), 4f, world)!;
+                var trunk = RoadSpatialGrid.PlanRoadPath(Line(-60f, 0f, 60f, 0f), 4f, world, RoadRules.Default)!;
                 for (int i = 0; i < trunk.Heights.Count; i++) trunk.Heights[i] = 66f;
                 RoadSpatialGrid.Commit(trunk);
                 // Square to it from the low ground: near the fill's top (pulled 0.5 m) out to 2 m from its centre, then
@@ -404,14 +393,14 @@ public class JunctionHeightTests
                 { Junctions = junctions };
                 var plans = new List<RoadSpatialGrid.PlannedPath> { plan };
 
-                string? refused = RoadNetworkGenerator.BuiltRoadRefusal(plans, new List<RoadCrossing>(), out Vector2 at);
+                string? refused = RoadNetworkGenerator.BuiltRoadRefusal(plans, new List<RoadCrossing>(), out Vector2 at, RoadRules.Default);
                 Assert.True(refused != null && refused.StartsWith("a junction ridge"), $"refused: {refused ?? "nothing"}");
                 Assert.True(at.y < -3.9f, $"the junction ridge is placed at {at}, not where it stands on the fill");
-                Assert.StartsWith("held to a road", RoadNetworkGenerator.SearchedRound(plans, out Vector2 pulledAt));
+                Assert.StartsWith("held to a road", RoadNetworkGenerator.SearchedRound(plans, out Vector2 pulledAt, RoadRules.Default));
                 Assert.True(pulledAt.y > -2.1f, $"the profile re-route is placed at {pulledAt}, not where the road was pulled furthest");
             }
             finally { RoadSpatialGrid.Clear(); }
-        });
+        }
     }
 
     /// <summary>A pitched climb held to a road it crosses is eased to it within each edge's own limit, as the grade
@@ -485,7 +474,7 @@ public class JunctionHeightTests
         {
             var across = Line(0f, -40f, 0f, 40f);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(across, across.ConvertAll(_ => below), across.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
-            var plan = RoadSpatialGrid.PlanRoadPath(Line(-40f, 0f, 40f, 0f), 4f, world, minHeight: 59.5f);
+            var plan = RoadSpatialGrid.PlanRoadPath(Line(-40f, 0f, 40f, 0f), 4f, world, RoadRules.Plain, minHeight: 59.5f);
             if (!built) { Assert.Null(plan); return; }
             Assert.NotNull(plan);
             Assert.NotNull(plan!.Junctions);
@@ -538,7 +527,7 @@ public class JunctionHeightTests
             Store(21, xs.Length - 1, false);
             // The road from a raised ford's end to the north, on dry land's floor, onto the wade.
             var road = Line(56f, -4167f, 56f, -4176f, 55.5f, -4181.1f, 56f, -4184f, 57.5f, -4184.95f);
-            var plan = RoadSpatialGrid.PlanRoadPath(road, 4f, world, startGround: RoadConstants.DryRoadFloor, minHeight: RoadConstants.DryRoadFloor);
+            var plan = RoadSpatialGrid.PlanRoadPath(road, 4f, world, RoadRules.Plain, startGround: RoadConstants.DryRoadFloor, minHeight: RoadConstants.DryRoadFloor);
             if (plan == null) return;
             // Built, every point of it meets each walked point of the wade within the walk gate's reach as two pieces meet.
             for (int i = 0; i < plan.Points.Count; i++)
@@ -572,20 +561,19 @@ public class JunctionHeightTests
         RoadSpatialGrid.PlannedPath? Branch()
         {
             RoadSpatialGrid.PlannedPath? b = null;
-            PlainRoads.WithModDefaults(() =>
             {
-                RoadWiggle.Amplitude = 0f;
+                var rules = RoadRules.Default with { Sway = 0f };
                 using var worldScope = new ValheimWorldScope().WithWorld(world);
                 RoadSpatialGrid.Clear();
                 try
                 {
-                    var trunk = RoadSpatialGrid.PlanRoadPath(Line(-40f, 4f, 40f, 4f), 4f, world);
+                    var trunk = RoadSpatialGrid.PlanRoadPath(Line(-40f, 4f, 40f, 4f), 4f, world, rules);
                     Assert.NotNull(trunk);
                     RoadSpatialGrid.Commit(trunk!);
-                    b = RoadSpatialGrid.PlanRoadPath(Line(0f, -30f, 0f, -3f), 4f, world);
+                    b = RoadSpatialGrid.PlanRoadPath(Line(0f, -30f, 0f, -3f), 4f, world, rules);
                 }
                 finally { RoadSpatialGrid.Clear(); }
-            });
+            }
             return b;
         }
         RoadSpatialGrid.PlannedPath? with = Branch();
@@ -600,14 +588,13 @@ public class JunctionHeightTests
     public void ARoadIsNotLetGoOntoAnotherRoadsSurface()
     {
         var world = new Step();
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadSpatialGrid.Clear();
             try
             {
-                var trunk = RoadSpatialGrid.PlanRoadPath(Line(-40f, 4f, 40f, 4f), 4f, world);
+                var trunk = RoadSpatialGrid.PlanRoadPath(Line(-40f, 4f, 40f, 4f), 4f, world, rules);
                 Assert.NotNull(trunk);
                 RoadSpatialGrid.Commit(trunk!);
                 var on = new List<Vector2> { new(0f, -10f), new(0f, 2.5f) };
@@ -620,6 +607,6 @@ public class JunctionHeightTests
             {
                 RoadSpatialGrid.Clear();
             }
-        });
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -46,10 +47,7 @@ public class BiomeBlendedHeightTests
         Assert.Equal(ForestGround, world.GetHeight(515f, -130f));
         // ... the rendered heightmap, and so the road, does not.
         Assert.Equal(MeadowsGround, BiomeBlendedHeight.GetBlendedHeight(515f, -130f, world), 3);
-        var info = BiomeBlendedHeight.GetBlendDebugInfo(515f, -130f, world);
-        Assert.False(info.IsBiomeBoundary);
-        Assert.Equal(Heightmap.Biome.BlackForest, info.PointBiome);
-        Assert.Equal(-(ForestGround - MeadowsGround), info.HeightDifference, 3);
+        Assert.Equal(Heightmap.Biome.BlackForest, world.GetBiome(515f, -130f));
     }
 
     [Fact]
@@ -99,7 +97,7 @@ public class BiomeBlendedHeightTests
             var path = new List<Vector2>();
             for (float x = 300f; x <= 740f; x += 8f)
                 path.Add(new Vector2(x, -130f));
-            RoadSpatialGrid.AddRoadPath(path, 4f, world);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain);
 
             var points = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(515f, 0f, -130f), 30f);
             Assert.True(points.Count > 10, "too few road points on the tongue");
@@ -164,9 +162,10 @@ public class BiomeBlendedHeightTests
         var world = new PatchWorld();
         var random = new System.Random(11);
         var points = new List<Vector2>();
-        for (int i = 0; i < 20000; i++) points.Add(new Vector2((float)(random.NextDouble() * 2000 - 1000), (float)(random.NextDouble() * 2000 - 1000)));
-        foreach (float x in new[] { -32f, 32f, 31.999f, 32.001f, -1056f, 992f })
-            foreach (float z in new[] { -32f, 96f, 95.999f, -96.001f })
+        // Heightmap vertices (whole metres): the rendered ground reads one vertex there, three between.
+        for (int i = 0; i < 20000; i++) points.Add(new Vector2((float)Math.Round(random.NextDouble() * 2000 - 1000), (float)Math.Round(random.NextDouble() * 2000 - 1000)));
+        foreach (float x in new[] { -32f, 32f, 31f, 33f, -1056f, 992f })
+            foreach (float z in new[] { -32f, 96f, 95f, -97f })
                 points.Add(new Vector2(x, z));
         var plain = points.Select(p => BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world)).ToList();
         long plainReads = world.BiomeReads;
@@ -201,28 +200,9 @@ public class BiomeBlendedHeightTests
         Assert.Equal(4L, world.BiomeReads);
     }
 
-    /// <summary>With LowMemoryGeneration on the workers hold no corner grid: every corner is read from the world.</summary>
-    [Fact]
-    public void LowMemoryGenerationHoldsNoCornerGrid()
-    {
-        var world = new PatchWorld();
-        bool low = GenerationMemory.Low;
-        GenerationMemory.Low = true;
-        BiomeBlendedHeight.CornerGrid? grid = null;
-        try
-        {
-            grid = BiomeBlendedHeight.CornerGrid.Begin(world);
-            Assert.Null(grid);
-            BiomeBlendedHeight.GetBlendedHeight(100f, 100f, world);
-            BiomeBlendedHeight.GetBlendedHeight(100f, 100f, world);
-            Assert.Equal(8L, world.BiomeReads);
-        }
-        finally { BiomeBlendedHeight.CornerGrid.End(grid); GenerationMemory.Low = low; }
-    }
-
     /// <summary>While a generation's workers run (BiomeBlendedHeight.BeginHeights), a point read again is answered with the
     /// height read the first time, to the bit, without asking the world; points in the same slot replace each other; before
-    /// the opening, after the closing, for another world and with LowMemoryGeneration on, the world is asked each time.</summary>
+    /// the opening, after the closing and for another world, the world is asked each time.</summary>
     [Fact]
     public void TheWorkersHeightMemoGivesTheSameHeightsToTheBitAskingTheWorldOnce()
     {
@@ -251,18 +231,6 @@ public class BiomeBlendedHeightTests
         world.BiomeReads = 0;
         BiomeBlendedHeight.GetBlendedHeight(points[points.Count - 1].x, points[points.Count - 1].y, world);
         Assert.Equal(4L, world.BiomeReads);
-        bool low = GenerationMemory.Low;
-        GenerationMemory.Low = true;
-        BiomeBlendedHeight.HeightsWindow? lowWindow = null;
-        try
-        {
-            lowWindow = BiomeBlendedHeight.BeginHeights(world);
-            world.BiomeReads = 0;
-            BiomeBlendedHeight.GetBlendedHeight(5f, 5f, world);
-            BiomeBlendedHeight.GetBlendedHeight(5f, 5f, world);
-            Assert.Equal(8L, world.BiomeReads);
-        }
-        finally { BiomeBlendedHeight.EndHeights(lowWindow); GenerationMemory.Low = low; }
     }
 
     private static int Bits(float f) => System.BitConverter.ToInt32(System.BitConverter.GetBytes(f), 0);
@@ -288,20 +256,21 @@ public class BiomeBlendedHeightTests
     public void ARunThatEndsAfterTheNextBeginsClosesOnlyItsOwnWindows()
     {
         var world = new PatchWorld();
-        // The height memo alone (no corner grid open, so each read the world answers asks four corner biomes).
+        // The height memo alone (no corner grid open, so each read the world answers asks four corner biomes: a heightmap
+        // vertex, one blend; the rendered ground reads three between vertices).
         var heightsA = BiomeBlendedHeight.BeginHeights(world);
         var heightsB = BiomeBlendedHeight.BeginHeights(world);
         try
         {
             BiomeBlendedHeight.EndHeights(heightsA);
             world.BiomeReads = 0;
-            BiomeBlendedHeight.GetBlendedHeight(123.5f, -77.25f, world);
-            BiomeBlendedHeight.GetBlendedHeight(123.5f, -77.25f, world);
+            BiomeBlendedHeight.GetBlendedHeight(123f, -77f, world);
+            BiomeBlendedHeight.GetBlendedHeight(123f, -77f, world);
             Assert.Equal(4L, world.BiomeReads);
         }
         finally { BiomeBlendedHeight.EndHeights(heightsB); }
         world.BiomeReads = 0;
-        BiomeBlendedHeight.GetBlendedHeight(123.5f, -77.25f, world);
+        BiomeBlendedHeight.GetBlendedHeight(123f, -77f, world);
         Assert.Equal(4L, world.BiomeReads);
         // The corner grid alone.
         var gridA = BiomeBlendedHeight.CornerGrid.Begin(world);
@@ -337,7 +306,10 @@ public class BiomeBlendedHeightTests
     }
 
     /// <summary>The blend asks the world for each distinct corner biome's height once, and gives the bilinear blend of
-    /// all four corners' heights, to the bit, for every way the four corners can share biomes.</summary>
+    /// all four corners' heights, to the bit, for every way the four corners can share biomes. Read at heightmap vertices
+    /// (whole metres): the rendered ground is the blend there, one vertex read; between vertices it joins
+    /// three vertex reads on the mesh's triangle (<see cref="ABorderPointBetweenVerticesReadsItsTrianglesThreeVertices"/>).
+    /// The game's arithmetic: SmoothStep and Lerp in doubles, rounded once (DUtils).</summary>
     [Fact]
     public void ABorderPointAsksEachDistinctCornerBiomeOnce()
     {
@@ -351,21 +323,47 @@ public class BiomeBlendedHeightTests
                     {
                         world.Corners = new[] { biomes[a], biomes[b], biomes[c], biomes[d] };
                         int distinct = world.Corners.Distinct().Count();
-                        foreach (var (x, z) in new[] { (3.5f, -7.25f), (-20f, 20f), (0.5f, 0.5f), (-31f, 31.5f) })
+                        foreach (var (x, z) in new[] { (3f, -7f), (-20f, 20f), (1f, 0f), (-31f, 31f) })
                         {
                             world.HeightAsks = 0;
                             float height = BiomeBlendedHeight.GetBlendedHeight(x, z, world);
                             Assert.Equal(distinct, world.HeightAsks);
-                            // Every corner's height asked, blended as the game blends them.
-                            float H(int i) => world.GetBiomeHeight(world.Corners[i], x, z, out _);
-                            float S(float t) { t = Mathf.Clamp01(t); return t * t * (3f - 2f * t); }
-                            float tx = S((x + 32f) / 2f / 32f), tz = S((z + 32f) / 2f / 32f);
-                            float expected = distinct == 1 ? H(0) : Mathf.Lerp(Mathf.Lerp(H(0), H(1), tx), Mathf.Lerp(H(2), H(3), tx), tz);
-                            Assert.Equal(Bits(expected), Bits(height));
+                            Assert.Equal(Bits(GameBlend(world, x, z)), Bits(height));
                         }
                         patterns++;
                     }
         Assert.Equal(256, patterns);
+    }
+
+    /// <summary>The blend at (<paramref name="x"/>, <paramref name="z"/>) as the game's HeightmapBuilder computes it over the
+    /// corner world's heightmap round (0, 0): DUtils.SmoothStep and DUtils.Lerp in doubles, rounded once.</summary>
+    private static float GameBlend(CornerWorld world, float x, float z)
+    {
+        float H(int i) => world.GetBiomeHeight(world.Corners[i], x, z, out _);
+        static float S(float t) { double c = t <= 0f ? 0.0 : t >= 1f ? 1.0 : t; float n = (float)c; return (float)((double)n * n * (3.0 - 2.0 * n)); }
+        static float L(float a, float b, float t) => t <= 0f ? a : t >= 1f ? b : (float)((double)a * (1.0 - t) + (double)b * t);
+        float tx = S((x + 32f) / 2f / 32f), tz = S((z + 32f) / 2f / 32f);
+        return world.Corners.Distinct().Count() == 1 ? H(0) : L(L(H(0), H(1), tx), L(H(2), H(3), tx), tz);
+    }
+
+    /// <summary>Between heightmap vertices the ground is the render mesh's: the triangle the point lies in,
+    /// over its three vertices' blends (BuriedPieces.BetweenVertices, the split on the diagonal from (x, z+1) to (x+1, z)),
+    /// each vertex asking each distinct corner biome once.</summary>
+    [Fact]
+    public void ABorderPointBetweenVerticesReadsItsTrianglesThreeVertices()
+    {
+        var world = new CornerWorld { Corners = new[] { Heightmap.Biome.Meadows, Heightmap.Biome.Swamp, Heightmap.Biome.Mountain, Heightmap.Biome.Meadows } };
+        foreach (var (x, z) in new[] { (3.25f, -7.5f), (3.75f, -7.5f), (-20.5f, 20.75f) })
+        {
+            world.HeightAsks = 0;
+            float height = BiomeBlendedHeight.GetBlendedHeight(x, z, world);
+            Assert.Equal(3L * 3L, world.HeightAsks); // three vertices, three distinct corner biomes each
+            float x0 = Mathf.Floor(x), z0 = Mathf.Floor(z), fx = x - x0, fz = z - z0;
+            float expected = fx + fz <= 1f
+                ? BuriedPieces.BetweenVertices(fx, fz, GameBlend(world, x0, z0), GameBlend(world, x0 + 1f, z0), GameBlend(world, x0, z0 + 1f), float.NaN)
+                : BuriedPieces.BetweenVertices(fx, fz, float.NaN, GameBlend(world, x0 + 1f, z0), GameBlend(world, x0, z0 + 1f), GameBlend(world, x0 + 1f, z0 + 1f));
+            Assert.Equal(Bits(expected), Bits(height));
+        }
     }
 
     /// <summary>A biome value with its top bit set (a mod's, past what the game declares) is not kept in the workers' corner

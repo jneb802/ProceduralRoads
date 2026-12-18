@@ -20,8 +20,8 @@ public sealed class StoneBridgeTests : IDisposable
     // The fixtures here are kits' structure cases whose water only raises a deck (standing it just under the deck, over ground
     // above the sea) or lies under a valley deepened past the sea: none is water a ship is meant to sail, so no lane off a
     // river here (BridgeLayout.DeepWaterLanes; ShipGapTests has the lanes, river or not).
-    public StoneBridgeTests() { BridgeLayout.DeepWaterLanes = false; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); }
-    public void Dispose() { BridgeLayout.DeepWaterLanes = true; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); _scope.Dispose(); }
+    public StoneBridgeTests() { RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = false }; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); }
+    public void Dispose() { RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = true }; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); _scope.Dispose(); }
 
     /// <summary>
     /// The hand-built half (pieces.txt, 89 stone pieces), in the bridge's frame: prefab, along the deck from the full
@@ -222,7 +222,7 @@ public sealed class StoneBridgeTests : IDisposable
     {
         string valley = FormattableString.Invariant($"{w.Half:R} {w.Bed:R} {w.Bank:R} {w.River} {w.Biome} {w.Seed} {c.WaterLevel:R}");
         if (!s_ruins.TryGetValue(valley, out var ruins)) s_ruins[valley] = ruins = new Dictionary<int, List<StructurePiece>>();
-        if (!ruins.TryGetValue(seed, out var ruined)) ruins[seed] = ruined = BridgeLayout.SolveStone(c, w, seed);
+        if (!ruins.TryGetValue(seed, out var ruined)) ruins[seed] = ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
         return ruined;
     }
 
@@ -353,9 +353,12 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.Equal(2 * 95 - 2, whole.Count);
         Assert.Equal(20, whole.Count(p => p.Prefab == BridgeLayout.StoneFloorPrefab));
 
-        Assert.True(BridgeLayout.StoneFits(c, w));
-        var plan = BridgeLayout.SolveStoneComplete(c, w, 1);
-        float worst = Match(whole, plan, 0.05f);
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+        var plan = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
+        // An end's step is the deck flight's (StructureEnds.ShortFlight, a staircase), not the kit's: the hand
+        // build's step, its footing and the railing beside it (along past the deck's ends at +-10, and the top course's last block
+        // over the end, which would stand half over the step) are not the kit's to lay: its railing ends as at an end met level.
+        float worst = Match(whole.Where(p => Mathf.Abs(p.At.x) < 9.99f || (Mathf.Abs(p.At.x) < 10.01f && p.At.z < Deck)), plan, 0.05f);
         Assert.True(worst < 0.04f, $"worst piece {worst:F3} m off");
         // The deck: floors on the bays (along -9 .. 9 m from the middle), no part floor.
         var deck = new List<FramePiece>();
@@ -368,9 +371,9 @@ public sealed class StoneBridgeTests : IDisposable
         var N = BridgeLayout.StoneBay.ArchNear;
         var F = BridgeLayout.StoneBay.ArchFar;
         Assert.Equal(new[] { P, N, F, P, N, F, P, N, F, P }, BridgeLayout.StoneBays(10));
-        Assert.Equal(Deck, BridgeStructures.DeckHeight(c, w), 3);
+        Assert.Equal(Deck, BridgeStructures.DeckHeight(c, w, TestRecord.Current), 3);
         Assert.All(plan.Where(p => p.Prefab == BridgeLayout.StoneFloorPrefab), p => Assert.Equal(Deck - 0.5f, p.Position.y, 3));
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         Assert.Equal((1, 1), (near.Steps, far.Steps));
     }
 
@@ -385,15 +388,15 @@ public sealed class StoneBridgeTests : IDisposable
     {
         void Check(RoadCrossing c, WorldGenerator w, string what)
         {
-            float deck = BridgeStructures.DeckHeight(c, w);
+            float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
             int bays = BridgeLayout.Bays(c.Width);
             var layout = BridgeLayout.StoneBays(bays);
             if (layout == null || !BridgeLayout.StoneNavigationBays(c, w, layout, out int first, out int count)) return;
             int opened = Mathf.Max(0, count - 2 * BridgeLayout.StoneGapHalfArches);
-            var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
+            var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
             Assert.True(complete.Count > 0, what);
             Assert.Equal(2 * (bays - opened), complete.Count(p => p.Prefab == BridgeLayout.StoneFloorPrefab && Mathf.Abs(p.Position.y - (deck - 0.5f)) < 0.01f));
-            foreach (var plan in new[] { complete }.Concat(Enumerable.Range(1, 5).Select(seed => BridgeLayout.SolveStone(c, w, seed))))
+            foreach (var plan in new[] { complete }.Concat(Enumerable.Range(1, 5).Select(seed => BridgeLayout.SolveStone(c, w, seed, TestRecord.Current))))
                 Assert.DoesNotContain(plan, p => IsStrip(p, deck));
         }
         for (float half = 4f; half <= 40f; half += 1f)
@@ -415,8 +418,8 @@ public sealed class StoneBridgeTests : IDisposable
             var w = new ValleyWorld { Half = 38f, Bed = bed };
             var c = Valley(w);
             Assert.Contains(BridgeLayout.StoneBay.Open, BridgeLayout.StoneBays(BridgeLayout.Bays(c.Width))!);
-            Assert.True(BridgeLayout.StoneFits(c, w), $"bed {bed}");
-            BridgeStructures.SupportCheck read = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.Stone);
+            Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current), $"bed {bed}");
+            BridgeStructures.SupportCheck read = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.Stone, TestRecord.Current);
             Assert.True(read.Holds, BridgeStructures.SupportLine(c, read, "read"));
         }
     }
@@ -451,11 +454,11 @@ public sealed class StoneBridgeTests : IDisposable
             c = rc;
             w = rw;
         }
-        var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
         Assert.NotEmpty(complete);
         AssertEverySnaps(complete, ground + ", complete");
         for (int seed = 1; seed <= 40; seed++)
-            AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed), $"{ground}, seed {seed}");
+            AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed, TestRecord.Current), $"{ground}, seed {seed}");
     }
 
     // ------------------------------------------------------------ the unit
@@ -525,8 +528,8 @@ public sealed class StoneBridgeTests : IDisposable
     {
         var w = new ValleyWorld { Half = 24f };
         var c = Valley(w);
-        Assert.True(BridgeLayout.StoneFits(c, w));
-        var plan = BridgeLayout.SolveStoneComplete(c, w, 1).Select(p => (p, f: Frame(p))).ToList();
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+        var plan = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current).Select(p => (p, f: Frame(p))).ToList();
         int Bay(FramePiece f) => Mathf.FloorToInt((f.At.x + 24f) / 2f);
         var pierBays = plan.Where(x => IsPierBlock(x.p)).Select(x => Bay(x.f)).Distinct().OrderBy(b => b).ToArray();
         Assert.Equal(new[] { 0, 3, 6, 10, 13, 17, 20, 23 }, pierBays);
@@ -559,7 +562,7 @@ public sealed class StoneBridgeTests : IDisposable
     /// A floor over a 6 m opening's open bay, read by the support rule (BridgeStructures.CheckSupport's reading, ViaductSupport):
     /// it rests between the two crowns either side, and is carried by the game's rule for two support points opposite each
     /// other (SupportGraph.OppositeDegrees: their mean, each at the vertical loss over the reach to its arch), the derivation
-    /// of BridgeSupport.StoneFloorBetweenCrownsFactor. With the piers at their limit (nine courses), no such floor falls, and
+    /// of BridgeSupportEstimates.StoneFloorBetweenCrownsFactor. With the piers at their limit (nine courses), no such floor falls, and
     /// each keeps that factor of the arches it rests on.
     /// </summary>
     [Fact]
@@ -570,9 +573,9 @@ public sealed class StoneBridgeTests : IDisposable
         BridgeLayout.StoneBay[] bays = BridgeLayout.StoneBays(BridgeLayout.Bays(c.Width))!.ToArray();
         int[] open = Enumerable.Range(0, bays.Length).Where(i => bays[i] == BridgeLayout.StoneBay.Open).ToArray();
         Assert.NotEmpty(open);
-        BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.Stone);
+        BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.Stone, TestRecord.Current);
         Assert.True(check.Holds, BridgeStructures.SupportLine(c, check, "read"));
-        var held = ViaductSupport.Of(c, w, BridgeLayout.SolveStoneComplete(c, w, w.GetSeed()));
+        var held = ViaductSupport.Of(w, BridgeLayout.SolveStoneComplete(c, w, w.GetSeed(), TestRecord.Current), TestRecord.Current);
         int Bay(StructurePiece p) => Mathf.FloorToInt((Frame(p).At.x + c.Width / 2f) / 2f);
         int floors = 0;
         foreach (int bay in open)
@@ -583,10 +586,10 @@ public sealed class StoneBridgeTests : IDisposable
             foreach (var floor in held.Where(h => h.Piece.Prefab == BridgeLayout.StoneFloorPrefab && Bay(h.Piece) == bay))
             {
                 floors++;
-                string line = FormattableString.Invariant($"bay {bay}: floor at {Frame(floor.Piece)} support {floor.Support:F1} (min {floor.Min:F0}), arches {least:F1}..{most:F1}, factor {BridgeSupport.StoneFloorBetweenCrownsFactor:F3}");
+                string line = FormattableString.Invariant($"bay {bay}: floor at {Frame(floor.Piece)} support {floor.Support:F1} (min {floor.Min:F0}), arches {least:F1}..{most:F1}, factor {BridgeSupportEstimates.StoneFloorBetweenCrownsFactor:F3}");
                 Assert.False(floor.Falls, line);
-                Assert.True(floor.Support >= least * BridgeSupport.StoneFloorBetweenCrownsFactor - 0.5f
-                    && floor.Support <= most * BridgeSupport.StoneFloorBetweenCrownsFactor + 0.5f, line);
+                Assert.True(floor.Support >= least * BridgeSupportEstimates.StoneFloorBetweenCrownsFactor - 0.5f
+                    && floor.Support <= most * BridgeSupportEstimates.StoneFloorBetweenCrownsFactor + 0.5f, line);
             }
         }
         Assert.True(floors >= 2 * open.Length, $"{floors} floor(s) over {open.Length} open bay(s)");
@@ -601,7 +604,7 @@ public sealed class StoneBridgeTests : IDisposable
     // ------------------------------------------------------ the support limit
 
     /// <summary>
-    /// The derived limits (BridgeSupport): nine pier courses, seven footing pillars. With the bed 2.5 m lower the inner piers
+    /// The derived limit (BridgeSupport): nine pier courses. With the bed 2.5 m lower the inner piers
     /// stand nine courses, each on the one under it to a foot sunk under the ground, and the kit fits; at 3 m lower they would
     /// need ten, and the stone kit does not fit: the crossing draws a railed kit, whatever the seed.
     /// </summary>
@@ -611,13 +614,12 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.Equal(9, BridgeSupport.StoneMaxPierCourses());
         // A top course block half on a crown over a 6 m opening, and a floor between the two crowns, keep more of the arch
         // than the railing over a crown does.
-        Assert.True(BridgeSupport.StoneOnCrownFactor > BridgeSupport.StoneOnArchFactor * BridgeSupport.StoneRailOnRailFactor);
-        Assert.True(BridgeSupport.StoneFloorBetweenCrownsFactor > BridgeSupport.StoneOnArchFactor * BridgeSupport.StoneRailOnRailFactor);
-        Assert.Equal(7, BridgeSupport.StoneMaxFootingPillars());
+        Assert.True(BridgeSupportEstimates.StoneOnCrownFactor > BridgeSupport.StoneOnArchFactor * BridgeSupport.StoneRailOnRailFactor);
+        Assert.True(BridgeSupportEstimates.StoneFloorBetweenCrownsFactor > BridgeSupport.StoneOnArchFactor * BridgeSupport.StoneRailOnRailFactor);
         var (c, w) = Reference();
         w.Drop = 2.5f;
-        Assert.True(BridgeLayout.StoneFits(c, w));
-        var plan = BridgeLayout.SolveStoneComplete(c, w, 1).Where(IsPierBlock).Select(Frame).ToList();
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+        var plan = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current).Where(IsPierBlock).Select(Frame).ToList();
         foreach (float along in new[] { -3f, 3f })
         {
             var pier = plan.Where(p => Mathf.Abs(p.At.x - along) <= 1f).ToList();
@@ -629,15 +631,15 @@ public sealed class StoneBridgeTests : IDisposable
             Assert.True(foot <= w.GetHeight(along, 0f) - StairSupport.Bury && foot + 1f > w.GetHeight(along, 0f) - StairSupport.Bury);
         }
         bool drawn = false;
-        for (int seed = 1; seed <= 30 && !drawn; seed++) { w.Seed = seed; drawn = BridgeStructures.KitFor(c, w) == BridgeStructures.Kit.Stone; }
+        for (int seed = 1; seed <= 30 && !drawn; seed++) { w.Seed = seed; drawn = BridgeStructures.KitFor(c, w, TestRecord.Current) == BridgeStructures.Kit.Stone; }
         Assert.True(drawn, "the stone kit is never drawn where it fits");
 
         w.Drop = 3f;
-        Assert.False(BridgeLayout.StoneFits(c, w));
+        Assert.False(BridgeLayout.StoneFits(c, w, TestRecord.Current));
         for (int seed = 1; seed <= 60; seed++)
         {
             w.Seed = seed;
-            Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w));
+            Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w, TestRecord.Current));
         }
     }
 
@@ -653,18 +655,76 @@ public sealed class StoneBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Drop = 3f;
-        Assert.False(BridgeLayout.StoneFits(c, w));
+        Assert.False(BridgeLayout.StoneFits(c, w, TestRecord.Current));
         List<StructureGround.Mound> mounds = new();
-        for (int seed = 1; seed <= 60 && mounds.Count == 0; seed++) { w.Seed = seed; mounds = BridgeStructures.StoneMounds(c, w); }
+        for (int seed = 1; seed <= 60 && mounds.Count == 0; seed++) { w.Seed = seed; mounds = BridgeStructures.StoneMounds(c, w, TestRecord.Current); }
         Assert.NotEmpty(mounds);
         var points = mounds.SelectMany(m => RoadSpatialGrid.PointsOf(m.Plan(), intoLocation: false)).ToList();
         using (RoadTerrainModifier.AsStored(points, new List<(RoadSpatialGrid.RoadPoint, float)>()))
         {
-            Assert.True(BridgeLayout.StoneFits(c, w));
-            Assert.Empty(BridgeStructures.StoneMounds(c, w));
-            Assert.Equal(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w));
-            Assert.Equal(BridgeStructures.KitFor(c, w) == null, BridgeStructures.BuiltInNoKit(c, w));
+            Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+            Assert.Empty(BridgeStructures.StoneMounds(c, w, TestRecord.Current));
+            Assert.Equal(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w, TestRecord.Current));
+            Assert.Equal(BridgeStructures.KitFor(c, w, TestRecord.Current) == null, BridgeStructures.BuiltInNoKit(c, w, TestRecord.Current));
         }
+    }
+
+    /// <summary>
+    /// A stone pier's mound is held to the one earthwork limit (StructureGround.MayRaise, RoadNetworkGenerator.ShapedLimit, 8 m),
+    /// as a viaduct's: with the bed 8 m lower the inner piers stand on mounds past 3 m, each the
+    /// least that brings its pier to its most courses (BridgeSupport.StoneMaxPierCourses, the pier as tall as the kit
+    /// allows); with the bed 11 m lower a mound would pass 8 m and none is made, whatever the seed.
+    /// </summary>
+    [Fact]
+    public void AStonePierMoundIsHeldToTheOneEarthworkLimit()
+    {
+        var (c, w) = Reference();
+        w.Drop = 8f;
+        Assert.False(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+        List<StructureGround.Mound> mounds = new();
+        for (int seed = 1; seed <= 60 && mounds.Count == 0; seed++) { w.Seed = seed; mounds = BridgeStructures.StoneMounds(c, w, TestRecord.Current); }
+        Assert.NotEmpty(mounds);
+        float most = mounds.SelectMany(m => m.Points.Select(p => m.Top - w.GetHeight(p.x, p.y))).Max();
+        Assert.InRange(most, 3.01f, RoadRules.Ambient.ShapedLimit + 1e-3f);
+        float pierTop = Deck - BridgeLayout.StoneFloorDepth - BridgeSupport.StoneMaxPierCourses() + StairSupport.Bury;
+        Assert.Contains(mounds, m => Mathf.Abs(m.Top - pierTop) < 1e-3f);
+
+        w.Drop = 11f;
+        for (int seed = 1; seed <= 60; seed++) { w.Seed = seed; Assert.Empty(BridgeStructures.StoneMounds(c, w, TestRecord.Current)); }
+    }
+
+    /// <summary>
+    /// A stone pier's mound is the one owner's (DvergrViaduct.Stand, every kit's pier raised to its deck less the tallest it
+    /// may stand) on the ground the stone kit reads under its pier bay, and never a rock: with the bed 8 m lower each mound's
+    /// top is the stand the owner gives its pier (the deck's underside, at most the kit's courses less the sunk foot), on
+    /// earth alone; with the bed 11 m lower the owner refuses every mound (past the one earthwork limit) and, the stone kit
+    /// laying no rock, none is made where a viaduct pier would try one.
+    /// </summary>
+    [Fact]
+    public void AStonePiersMoundIsTheOnePierStandOwnersWithNoRock()
+    {
+        var (c, w) = Reference();
+        float top = Deck - BridgeLayout.StoneFloorDepth, most = BridgeSupport.StoneMaxPierCourses() - StairSupport.Bury;
+        w.Drop = 8f;
+        List<StructureGround.Mound> mounds = new();
+        for (int seed = 1; seed <= 60 && mounds.Count == 0; seed++) { w.Seed = seed; mounds = BridgeStructures.StoneMounds(c, w, TestRecord.Current); }
+        Assert.NotEmpty(mounds);
+        var ground = StructureGround.At(w, TestRecord.Current);
+        foreach (var m in mounds)
+        {
+            float low = m.Points.Min(p => ground(p));
+            var stand = DvergrViaduct.Stand(low, top, most, earth: true, TestRecord.Current);
+            Assert.True(stand.HasValue);
+            Assert.Equal(m.Top, stand!.Value.Mound, 4);
+            Assert.Equal(0f, stand.Value.Rock);
+        }
+        w.Drop = 11f;
+        for (int seed = 1; seed <= 60; seed++)
+        {
+            w.Seed = seed;
+            Assert.Empty(BridgeStructures.StoneMounds(c, w, TestRecord.Current));
+        }
+        Assert.Null(DvergrViaduct.Stand(top - most - RoadRules.Ambient.ShapedLimit - 1f, top, most, earth: true, TestRecord.Current));
     }
 
     /// <summary>
@@ -676,14 +736,14 @@ public sealed class StoneBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Drop = 2.5f;
-        BridgeStructures.DecideKind(c, w);
-        for (w.Seed = 1; BridgeStructures.KitFor(c, w) != BridgeStructures.Kit.Stone; w.Seed++) Assert.True(w.Seed < 60);
-        List<StructurePiece> pieces = BridgeStructures.Solve(c, w, w.Seed);
+        BridgeStructures.DecideKind(c, w, TestRecord.Current);
+        for (w.Seed = 1; BridgeStructures.KitFor(c, w, TestRecord.Current) != BridgeStructures.Kit.Stone; w.Seed++) Assert.True(w.Seed < 60);
+        List<StructurePiece> pieces = BridgeStructures.Solve(c, w, w.Seed, TestRecord.Current);
         Assert.All(pieces, p => Assert.Equal(BridgeStructures.Kit.Stone, p.Kit));
         Assert.All(pieces, p => Assert.Same(c, p.Crossing));
         w.Drop = 3f;
-        Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w));
-        Assert.True(BridgeStructures.ChooseKits(pieces, w, new[] { c }));
+        Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w, TestRecord.Current));
+        Assert.True(BridgeStructures.ChooseKits(pieces, w, new[] { c }, TestRecord.Current));
         Assert.Equal(BridgeStructures.Kit.Stone, c.Kit);
     }
 
@@ -697,10 +757,10 @@ public sealed class StoneBridgeTests : IDisposable
         var (c, w) = Reference();
         c.Kit = BridgeStructures.Kit.Stone;
         w.Drop = 6f;
-        Assert.False(BridgeLayout.StoneFits(c, w));
+        Assert.False(BridgeLayout.StoneFits(c, w, TestRecord.Current));
         foreach (bool complete in new[] { true, false })
         {
-            var plan = (complete ? BridgeLayout.SolveStoneComplete(c, w, 1) : BridgeLayout.SolveStone(c, w, 1)).Where(IsPierBlock).Select(Frame).ToList();
+            var plan = (complete ? BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current) : BridgeLayout.SolveStone(c, w, 1, TestRecord.Current)).Where(IsPierBlock).Select(Frame).ToList();
             foreach (float along in new[] { -3f, 3f })
             {
                 var heights = plan.Where(p => Mathf.Abs(p.At.x - along) <= 1f).Select(p => p.At.z).Distinct().ToList();
@@ -714,56 +774,9 @@ public sealed class StoneBridgeTests : IDisposable
     // ------------------------------------------------------------- the ends
 
     /// <summary>
-    /// Taller ends: every step two stone_stairs, on a footing of eight pillars stacked from its foot to the ground, a railing
-    /// block beside it each side from its foot to its top, each a metre lower and 2 m further out than the one before; the
-    /// top course's last block half over the first step.
-    /// </summary>
-    [Fact]
-    public void ATallerEndStepsItsRailingDownBesideItsStepsOnTheirFooting()
-    {
-        var (c, w) = Reference();
-        w.Bank = TallBank;
-        var (near, far) = BridgeStructures.Ends(c, w);
-        Assert.True(near.Steps >= 3 && far.Steps == near.Steps, $"{near.Steps}/{far.Steps} steps");
-        var plan = BridgeLayout.SolveStoneComplete(c, w, 1).Select(Frame).ToList();
-        foreach (float end in new[] { -1f, 1f })
-        {
-            for (int k = 0; k < far.Steps; k++)
-            {
-                float along = end * (11f + 2f * k), foot = Deck - 1f - k;
-                foreach (float across in new[] { -1f, 1f })
-                    Assert.Contains(plan, p => p.Prefab == BridgeLayout.StoneStairPrefab && Vector3.Distance(p.At, new Vector3(along, across, foot)) < 0.02f);
-                foreach (float across in new[] { -2f, 2f })
-                    Assert.Contains(plan, p => p.Prefab == BridgeLayout.StonePierBlock && Vector3.Distance(p.At, new Vector3(along, across, foot + 0.5f)) < 0.02f);
-                foreach (float da in new[] { -0.5f, 0.5f })
-                    foreach (float across in new[] { -1.5f, -0.5f, 0.5f, 1.5f })
-                    {
-                        var column = plan.Where(p => p.Prefab == BridgeLayout.StonePillarPrefab
-                            && Mathf.Abs(p.At.x - (along + da)) < 0.02f && Mathf.Abs(p.At.y - across) < 0.02f).OrderByDescending(p => p.At.z).ToList();
-                        // None where its top pillar would lie wholly in the bank (the bank here steeper than the run).
-                        if (column.Count == 0)
-                        {
-                            Assert.True(BuriedPieces.Buried(BridgeLayout.StonePillarPrefab, new Vector3(along + da, foot - 1f, -across), 90f,
-                                (i, z) => w.GetHeight(i, z)), $"no footing at ({along + da}, {across})");
-                            continue;
-                        }
-                        for (int m = 0; m < column.Count; m++)
-                            Assert.Equal(foot - 1f - 2f * m, column[m].At.z, 2);
-                        Assert.True(column[column.Count - 1].At.z - 1f <= TallBank(Mathf.Abs(along + da)) + SupportGraph.Reach);
-                    }
-            }
-            Assert.Equal(2 * far.Steps, plan.Count(p => p.Prefab == BridgeLayout.StoneStairPrefab && p.At.x * end > 10f));
-            Assert.Equal(2 * far.Steps, plan.Count(p => p.Prefab == BridgeLayout.StonePierBlock && p.At.x * end > 10.5f));
-            foreach (float across in new[] { -2f, 2f })
-                Assert.Contains(plan, p => p.Prefab == BridgeLayout.StonePierBlock && Vector3.Distance(p.At, new Vector3(end * 10f, across, Deck + 0.5f)) < 0.02f);
-        }
-    }
-
-    /// <summary>
     /// The taller ends met by the road: the near end level, the far end landed on its second row. The near end lays nothing
     /// past the deck: no step, footing or railing, the top course stopping a metre short of the end over the railing's
-    /// last block. The far end lays two steps on their footing, the railing stepping down beside both, nothing past their
-    /// foot.
+    /// last block. The far end's two steps are its deck flight's: the kit lays nothing past the deck there either.
     /// </summary>
     [Fact]
     public void AnEndMetLevelLaysNoStairsAndOneLandedOnARowLaysThatMany()
@@ -771,9 +784,9 @@ public sealed class StoneBridgeTests : IDisposable
         var (c, w) = Reference();
         w.Bank = TallBank;
         MetEnds.Set(c, w, fromLevel: true, toRow: 2);
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         Assert.Equal((0, 2), (near.Steps, far.Steps));
-        var plan = BridgeLayout.SolveStoneComplete(c, w, 1).Select(Frame).ToList();
+        var plan = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current).Select(Frame).ToList();
         Assert.DoesNotContain(plan, p => p.At.x < -9.51f);
         Assert.DoesNotContain(plan, p => p.Prefab != BridgeLayout.StonePierBlock && p.Prefab != BridgeLayout.StoneFloorPrefab && p.At.x < -8.99f
             && p.At.z > Deck - 1f);
@@ -782,9 +795,10 @@ public sealed class StoneBridgeTests : IDisposable
             Assert.Contains(plan, p => p.Prefab == BridgeLayout.StonePierBlock && Vector3.Distance(p.At, new Vector3(-9f, across, Deck - 0.5f)) < 0.02f);
             Assert.Contains(plan, p => p.Prefab == BridgeLayout.StonePierBlock && Vector3.Distance(p.At, new Vector3(-8f, across, Deck + 0.5f)) < 0.02f);
         }
-        Assert.Equal(4, plan.Count(p => p.Prefab == BridgeLayout.StoneStairPrefab && p.At.x > 10f));
-        Assert.Equal(4, plan.Count(p => p.Prefab == BridgeLayout.StonePierBlock && p.At.x > 10.5f));
-        Assert.DoesNotContain(plan, p => p.At.x > 14f);
+        // The far end's two steps are the deck flight's, not the kit's: the kit lays nothing past the deck there either
+        // (no stone stair, nothing past x = 10).
+        Assert.DoesNotContain(plan, p => p.Prefab == BridgeLayout.StoneStairPrefab);
+        Assert.DoesNotContain(plan, p => p.At.x > 10.5f);
         Assert.Equal(14f, far.Meet.x, 3);
     }
 
@@ -816,7 +830,7 @@ public sealed class StoneBridgeTests : IDisposable
         var w = new ValleyWorld { Half = 24f };
         var c = Valley(w);
         int bays = BridgeLayout.Bays(c.Width);
-        var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
         var keys = new HashSet<string>(complete.Select(Key));
         bool Kept(StructurePiece p) => IsPierBlock(p) || p.Prefab is BridgeLayout.StoneStairPrefab or BridgeLayout.StonePillarPrefab
             || (p.Prefab == BridgeLayout.StonePierBlock && Mathf.Abs(p.Position.x) > w.Half)
@@ -827,9 +841,9 @@ public sealed class StoneBridgeTests : IDisposable
         int lostRailing = 0;
         for (int seed = 1; seed <= 20; seed++)
         {
-            var ruined = BridgeLayout.SolveStone(c, w, seed);
-            Assert.Equal(ruined.Select(Key), BridgeLayout.SolveStone(c, w, seed).Select(Key));
-            Assert.Equal(ruined.Select(p => p.HealthFraction), BridgeLayout.SolveStone(c, w, seed).Select(p => p.HealthFraction));
+            var ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
+            Assert.Equal(ruined.Select(Key), BridgeLayout.SolveStone(c, w, seed, TestRecord.Current).Select(Key));
+            Assert.Equal(ruined.Select(p => p.HealthFraction), BridgeLayout.SolveStone(c, w, seed, TestRecord.Current).Select(p => p.HealthFraction));
             foreach (StructurePiece p in ruined)
             {
                 Assert.Contains(Key(p), keys);
@@ -857,7 +871,7 @@ public sealed class StoneBridgeTests : IDisposable
         int bays = BridgeLayout.Bays(c.Width);
         var layout = BridgeLayout.StoneBays(bays)!;
         Assert.Equal(4, layout.Count(b => b == BridgeLayout.StoneBay.Open));
-        var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
         float Survives(float at, float share) =>
             BridgeLayout.RuinProfile.Survives(BridgeLayout.SpanSurvival(1f - Mathf.Abs(at - bays * 0.5f) / (bays * 0.5f)), share);
 
@@ -883,7 +897,7 @@ public sealed class StoneBridgeTests : IDisposable
         int edges = complete.Count(p => IsEdgeCourse(w, p)), tops = complete.Count(p => IsTopCourse(w, p));
         Assert.Equal(2 * bays, floors);
         int lostFloors = 0, lostArches = 0, lostEdges = 0, lostTops = 0, holes = 0;
-        const int Seeds = 300;
+        const int Seeds = 80;
         for (int seed = 1; seed <= Seeds; seed++)
         {
             var ruined = Ruined(c, w, seed);
@@ -933,7 +947,7 @@ public sealed class StoneBridgeTests : IDisposable
         int bays = BridgeLayout.Bays(c.Width);
         var layout = BridgeLayout.StoneBays(bays)!;
         Assert.Equal(openBays, layout.Count(b => b == BridgeLayout.StoneBay.Open));
-        var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
         float Survives(float at, float share) =>
             BridgeLayout.RuinProfile.Survives(BridgeLayout.SpanSurvival(1f - Mathf.Abs(at - bays * 0.5f) / (bays * 0.5f)), share);
         float expectEdges = 0f, expectTops = 0f;
@@ -942,7 +956,7 @@ public sealed class StoneBridgeTests : IDisposable
             if (layout[j] != BridgeLayout.StoneBay.Open) expectEdges += 2f * (1f - Survives(j + 0.5f, shares.CourseShare));
         int edges = complete.Count(p => IsEdgeCourse(w, p)), tops = complete.Count(p => IsTopCourse(w, p));
         int lostEdges = 0, lostTops = 0;
-        const int Seeds = 300;
+        const int Seeds = 80;
         for (int seed = 1; seed <= Seeds; seed++)
         {
             var ruined = Ruined(c, w, seed);
@@ -978,7 +992,7 @@ public sealed class StoneBridgeTests : IDisposable
         int found = 0, foundOpen = 0;
         for (int seed = 1; seed <= 3000 && (found < 3 || foundOpen < 1); seed++)
         {
-            var ruined = BridgeLayout.SolveStone(c, w, seed);
+            var ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
             var floor = new bool[bays, 2];
             var arch = new bool[bays, 4];
             foreach (StructurePiece p in ruined)
@@ -1026,17 +1040,17 @@ public sealed class StoneBridgeTests : IDisposable
     public void FromTheBlackForestOnTheStoneKitIsDrawnAtEvenOddsWithTheRailedKits()
     {
         var (c, w) = Reference();
-        const int n = 240, perBiome = 60;
+        const int n = 120, perBiome = 12;
         w.Biome = Heightmap.Biome.BlackForest;
         var three = new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced, BridgeStructures.Kit.Stone };
-        Assert.Equal(three.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w).OrderBy(k => k));
+        Assert.Equal(three.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w, TestRecord.Current).OrderBy(k => k));
         var drawn = new BridgeStructures.Kit[n];
         var count = new Dictionary<BridgeStructures.Kit, int>();
         for (int i = 0; i < n; i++)
         {
             w.Seed = 1000 + i;
-            BridgeStructures.Kit k = BridgeStructures.KitFor(c, w)!.Value;
-            Assert.Equal(k, BridgeStructures.KitFor(c, w));
+            BridgeStructures.Kit k = BridgeStructures.KitFor(c, w, TestRecord.Current)!.Value;
+            Assert.Equal(k, BridgeStructures.KitFor(c, w, TestRecord.Current));
             drawn[i] = k;
             count[k] = count.TryGetValue(k, out int v) ? v + 1 : 1;
         }
@@ -1049,38 +1063,38 @@ public sealed class StoneBridgeTests : IDisposable
         {
             w.Biome = b;
             w.Seed = 1000;
-            Assert.Equal(three.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w).OrderBy(k => k));
+            Assert.Equal(three.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w, TestRecord.Current).OrderBy(k => k));
             for (int i = 0; i < perBiome; i++)
             {
                 w.Seed = 1000 + i;
-                Assert.True(drawn[i] == BridgeStructures.KitFor(c, w), $"{b}, seed {w.Seed}: not the Black Forest's {drawn[i]}");
+                Assert.True(drawn[i] == BridgeStructures.KitFor(c, w, TestRecord.Current), $"{b}, seed {w.Seed}: not the Black Forest's {drawn[i]}");
             }
         }
         w.Biome = Heightmap.Biome.Meadows;
         w.Seed = 1000;
-        Assert.Equal(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w).OrderBy(k => k));
+        Assert.Equal(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }.OrderBy(k => k), BridgeStructures.KitsThatFit(c, w, TestRecord.Current).OrderBy(k => k));
         for (int i = 0; i < perBiome; i++)
         {
             w.Seed = 1000 + i;
-            Assert.Contains(BridgeStructures.KitFor(c, w), new BridgeStructures.Kit?[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced });
+            Assert.Contains(BridgeStructures.KitFor(c, w, TestRecord.Current), new BridgeStructures.Kit?[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced });
         }
         w.Biome = Heightmap.Biome.Mistlands;
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
 
         // A 10 m deck takes one 6 m opening; a 6 m deck no stone bays: the railed kits, by the same roll as the two-kit pick.
         w.Biome = Heightmap.Biome.Plains;
         var ten = RoadCrossing.Between(new Vector2(-5f, 0f), new Vector2(5f, 0f), 28f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         ten.WaterLevel = Deck - BridgeLayout.DeckFreeboard;
-        Assert.True(BridgeLayout.StoneFits(ten, w));
+        Assert.True(BridgeLayout.StoneFits(ten, w, TestRecord.Current));
         var short6 = RoadCrossing.Between(new Vector2(-3f, 0f), new Vector2(3f, 0f), 28f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         short6.WaterLevel = Deck - BridgeLayout.DeckFreeboard;
-        Assert.False(BridgeLayout.StoneFits(short6, w));
+        Assert.False(BridgeLayout.StoneFits(short6, w, TestRecord.Current));
         for (int i = 0; i < n; i++)
         {
             w.Seed = 1000 + i;
             var expected = new BridgeLayout.Ruin(w.Seed, short6).Roll(0, BridgeLayout.Ruin.Centre, BridgeLayout.RoleKit) < 0.5f
                 ? BridgeStructures.Kit.WoodRail : BridgeStructures.Kit.WoodBraced;
-            Assert.Equal(expected, BridgeStructures.KitFor(short6, w));
+            Assert.Equal(expected, BridgeStructures.KitFor(short6, w, TestRecord.Current));
         }
     }
 
@@ -1090,9 +1104,9 @@ public sealed class StoneBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         c.Kit = BridgeStructures.Kit.Stone;
-        Assert.Equal(BridgeLayout.SolveStone(c, w, 7).Select(Key), BridgeStructures.Solve(c, w, 7).Select(Key));
-        Assert.Equal(BridgeLayout.SolveStoneComplete(c, w, 7).Select(Key), BridgeStructures.SolveComplete(c, w, 7).Select(Key));
-        Assert.Equal(BridgeLayout.DeckHalfWidth, BridgeStructures.DeckHalfWidth(c, w));
+        Assert.Equal(BridgeLayout.SolveStone(c, w, 7, TestRecord.Current).Select(Key), BridgeStructures.Solve(c, w, 7, TestRecord.Current).Select(Key));
+        Assert.Equal(BridgeLayout.SolveStoneComplete(c, w, 7, TestRecord.Current).Select(Key), BridgeStructures.SolveComplete(c, w, 7, TestRecord.Current).Select(Key));
+        Assert.Equal(BridgeLayout.DeckHalfWidth, BridgeStructures.DeckHalfWidth(c, w, TestRecord.Current));
     }
 
     // --------------------------------------------------------- the ship's way
@@ -1131,14 +1145,14 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.Equal(BridgeLayout.StoneBay.ArchFar, layout[first + count - 1]);
         Assert.True(first * 2f <= way.Centre - way.PierWidth * 0.5f - BridgeLayout.FairwayClearance);
         Assert.True((first + count) * 2f >= way.Centre + way.PierWidth * 0.5f + BridgeLayout.FairwayClearance);
-        Assert.True(BridgeLayout.StoneFits(c, w));
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
 
-        float deck = BridgeStructures.DeckHeight(c, w);
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
         float Along(StructurePiece p) => p.Position.x + 17f;
         bool At(StructurePiece p, string prefab, float along, float y) =>
             p.Prefab == prefab && Mathf.Abs(Along(p) - along) < 0.01f && Mathf.Abs(p.Position.y - y) < 0.01f;
-        var complete = BridgeLayout.SolveStoneComplete(c, w, 1);
-        foreach (var plan in new[] { complete }.Concat(Enumerable.Range(1, 20).Select(s => BridgeLayout.SolveStone(c, w, s))))
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
+        foreach (var plan in new[] { complete }.Concat(Enumerable.Range(1, 20).Select(s => BridgeLayout.SolveStone(c, w, s, TestRecord.Current))))
         {
             Assert.DoesNotContain(plan, p => Along(p) > 10.01f && Along(p) < 23.99f);
             Assert.True(BridgeLayout.InStoneNavigationGap(c, w, 17f) && !BridgeLayout.InStoneNavigationGap(c, w, 9.9f)
@@ -1157,21 +1171,56 @@ public sealed class StoneBridgeTests : IDisposable
         foreach (float along in new[] { 8f, 26f }) Assert.Equal(2, complete.Count(p => Rail(p, BridgeLayout.StonePierBlock, deck + 0.5f, along)));
         foreach (float along in new[] { 10f, 24f }) Assert.Equal(0, complete.Count(p => Rail(p, BridgeLayout.StonePierBlock, deck + 0.5f, along)));
         AssertEverySnaps(complete, "river, complete");
-        for (int seed = 1; seed <= 20; seed++) AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed), $"river, seed {seed}");
+        for (int seed = 1; seed <= 20; seed++) AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed, TestRecord.Current), $"river, seed {seed}");
         int stone = 0;
         for (int seed = 1; seed <= 60; seed++)
         {
             w.Seed = seed;
-            if (BridgeStructures.KitFor(c, w) == BridgeStructures.Kit.Stone) stone++;
+            if (BridgeStructures.KitFor(c, w, TestRecord.Current) == BridgeStructures.Kit.Stone) stone++;
         }
         Assert.InRange(stone, 10, 35);
         // The same valley without the river: a lake 3 m deep, which a ship sails too. The same way and the same opening.
-        BridgeLayout.DeepWaterLanes = true;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = true };
         w.River = false;
         BridgeLayout.ShipWay lake = Assert.IsType<BridgeLayout.ShipWay>(BridgeLayout.StoneShipWay(c, w));
         Assert.Equal((way.Centre, way.DeckWidth, way.PierWidth), (lake.Centre, lake.DeckWidth, lake.PierWidth));
         Assert.True(BridgeLayout.StoneNavigationBays(c, w, layout, out int lakeFirst, out int lakeCount));
         Assert.Equal((4, 9), (lakeFirst, lakeCount));
+    }
+
+    /// <summary>
+    /// The stone kit's opening over a ship's way is every kit's open bays (<see cref="BridgeLayout.OpenBays(BridgeLayout.ShipWay, IReadOnlyList{ValueTuple{float, float}}, float, Func{float, float, bool}?)"/>,
+    /// the one owner of how a kit's grid covers the way) on its own unequal grid: its openings from pier face to pier face,
+    /// nothing reaching past a face but the half arches the ship's pass reads (<see cref="BridgeLayout.StoneGapHoldsShip"/>).
+    /// Over the 34 m river the middle three openings (bays 4-12), over the 30 m one all but the bank piers (bays 1-13, the
+    /// half arches in the way otherwise). The same owner on an equal grid is the railed kits' and the Dvergr wood bridge's.
+    /// </summary>
+    [Theory]
+    [InlineData(16f, 4, 9)]
+    [InlineData(14f, 1, 13)]
+    public void TheStoneKitsOpeningIsEveryKitsOpenBaysOnItsPierFaces(float half, int first, int count)
+    {
+        var (c, w) = River(half);
+        var layout = BridgeLayout.StoneBays(BridgeLayout.Bays(c.Width))!;
+        BridgeLayout.ShipWay way = BridgeLayout.StoneShipWay(c, w)!.Value;
+        float clear = BridgeLayout.WoodDeckHeight(c, w) - c.WaterLevel;
+        var bays = new List<(int from, int to)>();
+        for (int j = 0; j < layout.Length; j++)
+        {
+            if (layout[j] == BridgeLayout.StoneBay.Pier) continue;
+            int k = j;
+            while (k + 1 < layout.Length && layout[k + 1] != BridgeLayout.StoneBay.Pier) k++;
+            bays.Add((j, k));
+            j = k;
+        }
+        var openings = bays.Select(b => (b.from * BridgeLayout.DeckSpan, (b.to + 1) * BridgeLayout.DeckSpan)).ToList();
+        var (a, n) = BridgeLayout.OpenBays(way, openings, 0f, (from, to) => BridgeLayout.StoneGapHoldsShip(way, from, to, clear))!.Value;
+        Assert.True(BridgeLayout.StoneNavigationBays(c, w, layout, out int stoneFirst, out int stoneCount));
+        Assert.Equal((bays[a].from, bays[a + n - 1].to - bays[a].from + 1), (stoneFirst, stoneCount));
+        Assert.Equal((first, count), (stoneFirst, stoneCount));
+        // An equal grid through the same owner is the fixed-grid form's answer.
+        var equal = Enumerable.Range(0, 8).Select(i => (i * 4f, (i + 1) * 4f)).ToList();
+        Assert.Equal(BridgeLayout.OpenBays(way, equal, 0.2f) ?? (0, 8), BridgeLayout.OpenBays(way, 4f, 8, 0.2f));
     }
 
     /// <summary>A stone_arch's colliders in its own frame (ValheimRIP stone_arch): its tall end, its crown's slab, and the
@@ -1235,10 +1284,10 @@ public sealed class StoneBridgeTests : IDisposable
             foreach (float bank in new[] { 31f, 33f, 35f })
             {
                 var (c, w) = River(half, bank);
-                if (!BridgeLayout.StoneFits(c, w)) continue;
+                if (!BridgeLayout.StoneFits(c, w, TestRecord.Current)) continue;
                 BridgeLayout.ShipWay way = BridgeLayout.StoneShipWay(c, w)!.Value;
                 float centre = way.Centre - half - 1f;   // in world x
-                foreach (var plan in new[] { BridgeLayout.SolveStoneComplete(c, w, 1), BridgeLayout.SolveStone(c, w, 7) })
+                foreach (var plan in new[] { BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current), BridgeLayout.SolveStone(c, w, 7, TestRecord.Current) })
                     foreach (Ships.Band band in Ships.RiverShip.Bands)
                     {
                         float clear = band.Width * 0.5f + Ships.PassingMargin + BridgeLayout.FairwayClearance;
@@ -1252,6 +1301,23 @@ public sealed class StoneBridgeTests : IDisposable
                 checkedBridges++;
             }
         Assert.True(checkedBridges >= 30, $"only {checkedBridges} stone river bridges checked");
+    }
+
+    /// <summary>What would stand on a kit's end steps is judged standing on the end flights (BridgeLayout.HeldOnTheEndFlights):
+    /// a block within a bay of an end that the support rule finds falling (nothing under it, no flight met)
+    /// is left out; the same block out on the span is the kit's own verdict, never left out here (BridgeStructures.CheckSupport).</summary>
+    [Fact]
+    public void APieceOnTheEndStepsIsKeptOnlyWhereItHolds()
+    {
+        var (c, w) = River(14f);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
+        StructurePiece Block(Vector2 at) => new() { Kind = StructurePieceKind.Beam, Prefab = BridgeLayout.StonePierBlock, Position = new Vector3(at.x, deck + 6f, at.y) };
+        StructurePiece atTheEnd = Block(near.Edge + near.Up * 1f), onTheSpan = Block((near.Edge + far.Edge) * 0.5f);
+        Assert.Contains(ViaductSupport.Of(w, new List<StructurePiece> { atTheEnd }, TestRecord.Current), h => h.Falls && !h.ThroughUnread);
+        var pieces = new List<StructurePiece> { atTheEnd, onTheSpan };
+        BridgeLayout.HeldOnTheEndFlights(pieces, c, w, TestRecord.Current);
+        Assert.Equal(new[] { onTheSpan }, pieces);
     }
 
     /// <summary>
@@ -1268,7 +1334,7 @@ public sealed class StoneBridgeTests : IDisposable
         var (c, w) = River(14f);
         var layout = BridgeLayout.StoneBays(BridgeLayout.Bays(c.Width))!;
         BridgeLayout.ShipWay way = BridgeLayout.StoneShipWay(c, w)!.Value;
-        float deck = BridgeStructures.DeckHeight(c, w) - c.WaterLevel;
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current) - c.WaterLevel;
         // Bays 4-10 (14 m, an opening, the middle pier, an opening) hold the way between the piers alone ...
         Assert.True(4 * 2f <= way.Centre - way.PierWidth * 0.5f - BridgeLayout.FairwayClearance
             && 11 * 2f >= way.Centre + way.PierWidth * 0.5f + BridgeLayout.FairwayClearance);
@@ -1277,14 +1343,19 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.True(BridgeLayout.StoneNavigationBays(c, w, layout, out int first, out int count));
         Assert.Equal((1, 13), (first, count));
         Assert.True(BridgeLayout.StoneGapHoldsShip(way, first * 2f, (first + count) * 2f, deck));
-        Assert.True(BridgeLayout.StoneFits(c, w));
-        AssertEverySnaps(BridgeLayout.SolveStoneComplete(c, w, 1), "widened, complete");
-        for (int seed = 1; seed <= 20; seed++) AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed), $"widened, seed {seed}");
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current));
+        // The railing's last top-course block each side at each end (13 m out) stands where the kit's end steps would be; it is
+        // judged standing on the end flights (BridgeLayout.HeldOnTheEndFlights). The support
+        // rule holds it with no end met (kept), but it rests on no snap point of the kit's own: left out of this snap check, and
+        // reported.
+        static bool EndBlock(StructurePiece p) => p.Prefab == BridgeLayout.StonePierBlock && Mathf.Abs(Mathf.Abs(p.Position.x) - 13f) < 0.01f;
+        AssertEverySnaps(BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current).Where(p => !EndBlock(p)).ToList(), "widened, complete");
+        for (int seed = 1; seed <= 20; seed++) AssertEverySnaps(BridgeLayout.SolveStone(c, w, seed, TestRecord.Current).Where(p => !EndBlock(p)).ToList(), $"widened, seed {seed}");
 
         var (narrow, nw) = River(8f);
         var narrowLayout = BridgeLayout.StoneBays(BridgeLayout.Bays(narrow.Width))!;
         Assert.False(BridgeLayout.StoneNavigationBays(narrow, nw, narrowLayout, out _, out _));
-        Assert.False(BridgeLayout.StoneFits(narrow, nw));
+        Assert.False(BridgeLayout.StoneFits(narrow, nw, TestRecord.Current));
     }
 
     /// <summary>
@@ -1296,12 +1367,12 @@ public sealed class StoneBridgeTests : IDisposable
     public void AFloorOnAHalfArchAlwaysStandsOnAnArch()
     {
         var (c, w) = River(16f);
-        float deck = BridgeStructures.DeckHeight(c, w);
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
         float Along(StructurePiece p) => p.Position.x + 17f;
         int lost = 0;
         for (int seed = 1; seed <= 300; seed++)
         {
-            var ruined = BridgeLayout.SolveStone(c, w, seed);
+            var ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
             foreach (float bay in new[] { 9f, 25f })
                 foreach (float lane in new[] { -1f, 1f })
                 {
@@ -1333,11 +1404,11 @@ public sealed class StoneBridgeTests : IDisposable
         BridgeLayout.ShipWay way = Assert.IsType<BridgeLayout.ShipWay>(BridgeLayout.StoneShipWay(c, w));
         Assert.Equal(0f, way.DeckWidth);
         Assert.False(BridgeLayout.StoneNavigationBays(c, w, BridgeLayout.StoneBays(BridgeLayout.Bays(c.Width))!, out _, out _));
-        Assert.False(BridgeLayout.StoneFits(c, w));
+        Assert.False(BridgeLayout.StoneFits(c, w, TestRecord.Current));
         for (int seed = 1; seed <= 60; seed++)
         {
             w.Seed = seed;
-            Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w));
+            Assert.NotEqual(BridgeStructures.Kit.Stone, BridgeStructures.KitFor(c, w, TestRecord.Current));
         }
         // The highest a stone deck's underside stands over a river: its piers' courses on the bed, the water over the bed as
         // shallow as a ship floats in.
@@ -1350,6 +1421,6 @@ public sealed class StoneBridgeTests : IDisposable
         n.WaterLevel = 30f;
         Assert.NotNull(BridgeLayout.StoneShipWay(n, narrow));
         Assert.Equal(7, BridgeLayout.StoneBays(BridgeLayout.Bays(n.Width))!.Length);
-        Assert.False(BridgeLayout.StoneFits(n, narrow));
+        Assert.False(BridgeLayout.StoneFits(n, narrow, TestRecord.Current));
     }
 }

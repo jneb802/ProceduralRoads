@@ -259,8 +259,7 @@ public static class RoadClearAreaManager
             if (!roadPoint.Walked || sinceAppend >= 0 && roadPoint.addition <= sinceAppend)
                 continue;
             float reach = Beyond + roadPoint.w * 0.5f;
-            int x0 = Mathf.FloorToInt((roadPoint.p.x - reach) / RoadConstants.ZoneSize), x1 = Mathf.CeilToInt((roadPoint.p.x + reach) / RoadConstants.ZoneSize);
-            int y0 = Mathf.FloorToInt((roadPoint.p.y - reach) / RoadConstants.ZoneSize), y1 = Mathf.CeilToInt((roadPoint.p.y + reach) / RoadConstants.ZoneSize);
+            var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(roadPoint.p, reach);
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++)
                 {

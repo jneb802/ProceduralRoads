@@ -19,7 +19,7 @@ public sealed class StructureUnknownGroundTests : IDisposable
 {
     // The river with its land held low enough that its railed bridge stands (BridgeTests.HeldRiver): the support rule
     // refuses the plateau's bridge, and this test is about a bridge on ground not known.
-    private readonly SyntheticWorld _land = BridgeTests.HeldRiverWorld();
+    private readonly SyntheticWorld _land = BridgeTests.HeldRiverIsland();
     private readonly ValheimWorldScope _world;
 
     public StructureUnknownGroundTests()
@@ -47,9 +47,9 @@ public sealed class StructureUnknownGroundTests : IDisposable
     [Fact]
     public void AStructureOnGroundNotKnownLaysNothingAndSaysSoOnceAsAnError()
     {
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         RoadCrossing bridge = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
-        List<StructurePiece> pieces = BridgeStructures.Solve(bridge, _land, _land.GetSeed());
+        List<StructurePiece> pieces = BridgeStructures.Solve(bridge, _land, _land.GetSeed(), TestRecord.Current);
         StructurePiece piece = pieces.FirstOrDefault(p => p.Kind == StructurePieceKind.Post) ?? pieces[0];
         var centre = new Vector2(piece.Position.x, piece.Position.z);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, 2f) });
@@ -60,8 +60,8 @@ public sealed class StructureUnknownGroundTests : IDisposable
         try
         {
             Console.SetOut(written);
-            Assert.Empty(BridgeStructures.Solve(bridge, _land, _land.GetSeed()));
-            Assert.Empty(BridgeStructures.Solve(bridge, _land, _land.GetSeed()));
+            Assert.Empty(BridgeStructures.Solve(bridge, _land, _land.GetSeed(), TestRecord.Current));
+            Assert.Empty(BridgeStructures.Solve(bridge, _land, _land.GetSeed(), TestRecord.Current));
         }
         finally { Console.SetOut(console); }
         string at = FormattableString.Invariant($"({bridge.FromBank.x:F1}, {bridge.FromBank.y:F1})");

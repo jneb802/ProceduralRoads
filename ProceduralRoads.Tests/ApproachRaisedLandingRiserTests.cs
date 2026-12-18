@@ -10,13 +10,13 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// An approach climbing to a raised landing does not end on a stair that steps off onto the landing more than a step under
 /// it (StairLayout's Route.StepsOffUnderTheLanding, read with the raised landing's surface rule,
-/// RoadStairRuns.RaisedLandingSurfaceAllowed). Its rises are whole metres from its road's end, and the search took the one
-/// within half a rise of the ground at its top's edge: with the landing about half a rise off them, that was the stair under
-/// the landing or the stair over it by centimetres of ground. In game the Dvergr boss entrance at -3328,-5760 (its road's end
-/// on a pad at 39.99, its door landing at about 49.44 where the approach met it): one network's approach ended at 48.99,
-/// 0.45 m under the landing, every finish refused (the stair climbed on from under it does not meet its lip, the floor and
-/// stair down off it in the location's rock), and the entrance was left unconnected; others' ended at 49.99, 0.49 m over a
-/// landing read at 49.50, and finished onto it with a stair down (LandingThenDown).
+/// RoadStairRuns.RaisedLandingSurfaceAllowed). Its rises are whole metres from its road's end, and the search takes the one
+/// within half a rise of the ground at its top's edge: with the landing about half a rise off them, that is the stair under
+/// the landing or the stair over it by centimetres of ground. As at the Dvergr boss entrance at -3328,-5760 (its road's end
+/// on a pad at 39.99, its door landing at about 49.44 where the approach meets it): an approach ending at 48.99, 0.45 m
+/// under the landing, would have every finish refused (the stair climbed on from under it does not meet its lip, the floor
+/// and stair down off it in the location's rock) and leave the entrance unconnected; one ending at 49.99, 0.49 m over a
+/// landing read at 49.50, finishes onto it with a stair down (LandingThenDown).
 /// </summary>
 public sealed class ApproachRaisedLandingRiserTests : IDisposable
 {
@@ -49,31 +49,40 @@ public sealed class ApproachRaisedLandingRiserTests : IDisposable
             RoadTail = new List<Vector2> { new Vector2(0f, 60f), end },
         };
         var tops = new List<(Vector3, StairLayout.TopFinish)>();
-        RoadStairRuns.BeforeTopFinish = (plan, fits, g) => tops.Add((plan.End, RoadStairRuns.FinishOverLedge(plan, g, RoadStairRuns.Width, fits)));
+        RoadStairRuns.BeforeTopFinish = (plan, fits, g) => tops.Add((plan.End, RoadStairRuns.FinishOverLedge(plan, g, RoadStairRuns.Width, fits, TestRecord.Current)));
         try
         {
             RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, 0f, Ops, TestLattice.Of(ground), (_, _) => Heightmap.Biome.Mistlands,
-                77, out string why, root: landing);
+                77, out string why, TestRecord.Current, root: landing);
             return (span, why, tops);
         }
         finally { RoadStairRuns.BeforeTopFinish = null; }
     }
 
     /// <summary>The walk's highest surface and whether it meets the raised landing (RoadStairRuns.RaisedLandingWalk, the
-    /// approach's own arrival test).</summary>
+    /// approach's own arrival test), on the ground the approach read: the planning lattice (TestLattice), as the game's
+    /// heightmap is, not the fixture's function between its vertices (at the landing's corner, a slope break, the two differ by
+    /// about a tenth of a metre, and a 4 m top stair's corner can stand there).</summary>
+    /// Where the approach's top was stopped at the landing's lip on its floor's own cuts (RoadStairRuns.StopAtTheLip, its
+    /// LipCuts), the landing is read over the ground those cuts leave (RoadStairRuns.AfterCuts, LandingRegion.Over), as the
+    /// approach finished and judged it.
     private static (float highest, (bool clear, bool arrival) walk) Walked(StairPlan plan, float landing)
     {
-        var ground = Ground(landing);
+        var ground = TestLattice.Of(Ground(landing)).Read;
         var region = PlacedLocationShape.Of(new Vector2(), 0f, Ops[0], 0f, null, ground, root: landing)
             .ConnectedLanding(ground, PlacedLocationShape.LevelGroundClearance);
+        if (plan.LipCuts is { Count: > 0 } lipCuts) region = region.Over(RoadStairRuns.AfterCuts(lipCuts, ground));
         float highest = plan.Pieces.Where(p => p.Kind != StairPieceKind.Support).Max(p => StairLayout.WalkingSurface(p).Max(s => s.y));
         return (highest, RoadStairRuns.RaisedLandingWalk(plan, region));
     }
 
-    /// <summary>The landing as the network that lost the boss entrance read it, 49.44: the stair under it (48.99) 0.45 m short,
-    /// the one over it (49.99) 0.55 m proud of the landing. Before, every layout ended on the stair under the landing, stepping
-    /// off onto it, each finish refused ("does not meet the raised landing's lip"), and none was laid; now the walk climbs to
-    /// the stair over the landing and comes down onto it.</summary>
+    /// <summary>A boss entrance's landing at 49.44: the stair under it (48.99) 0.45 m short, the one over it (49.99) 0.55 m
+    /// proud of the landing. Ending on the stair under the landing, stepping off onto it, every finish would be refused ("does
+    /// not meet the raised landing's lip"). At 4 m the top is
+    /// stopped at the lip on its floor's own cuts (the stair excavation owner's cut of the floor's rows, within half a
+    /// rise of the landing's level: StairLayout.StairFitsFrom): its floor at 48.99 lands on the landing as those cuts leave it,
+    /// and the walk meets the landing on that ground (RoadStairRuns.RaisedLandingWalk, the approach's own arrival test), as it
+    /// is finished and judged, with no climb to the stair over it and back down.</summary>
     [Fact]
     public void AnApproachHalfARiseUnderARaisedLandingClimbsTheStairOverItAndFinishesOntoIt()
     {
@@ -81,8 +90,11 @@ public sealed class ApproachRaisedLandingRiserTests : IDisposable
         var (span, why, tops) = Lay(landing);
         Assert.True(span != null, why);
         Assert.NotEmpty(tops);
-        var (highest, walk) = Walked(span!.Plan, landing);
-        Assert.Equal(Pad + 10f, highest, 2);
+        Assert.True(span!.Plan.LipCuts is { Count: > 0 }, "stopped at the lip on its floor's cuts");
+        Assert.InRange(span.Plan.MaxCut, 0f, RoadConstants.TerrainDeltaMax);
+        Assert.InRange(landing - span.Plan.End.y, 0f, StairLayout.StairFitsFrom);
+        var (highest, walk) = Walked(span.Plan, landing);
+        Assert.Equal(Pad + 9f, highest, 2);
         Assert.Equal((true, true), walk);
     }
 
@@ -95,7 +107,8 @@ public sealed class ApproachRaisedLandingRiserTests : IDisposable
         const float landing = 49.50f;
         var (span, why, tops) = Lay(landing);
         Assert.True(span != null, why);
-        var (top, finish) = Assert.Single(tops);
+        // One top finished, read once with no cut and once as lip work tries it (no cut first).
+        var (top, finish) = Assert.Single(tops.Where(t => t.finish != StairLayout.TopFinish.None).Distinct());
         Assert.Equal(Pad + 10f, top.y, 2);
         Assert.Contains(finish, new[] { StairLayout.TopFinish.LandingThenDown, StairLayout.TopFinish.FloorThenDown });
         Assert.Equal((true, true), Walked(span!.Plan, landing).walk);

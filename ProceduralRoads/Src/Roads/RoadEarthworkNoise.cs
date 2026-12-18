@@ -33,19 +33,36 @@ namespace ProceduralRoads;
 /// </summary>
 internal static class RoadEarthworkNoise
 {
-    /// <summary>Face detail as a multiple of vanilla's.</summary>
-    internal static float Amplitude = 1f;
-    internal static float WidthVariation = 0.3f;
-    /// <summary>Extra side-slope metres per metre of fill above 1 m, on flat ground.</summary>
-    internal static float FillSpread = 1f;
-    internal static float FillSpreadMax = 4f;
+    /// <summary>Face detail as a multiple of vanilla's, as set (RoadRules.FaceNoise, the network's record: RoadRules.OfNetwork).</summary>
+    internal static float Amplitude => RoadRules.OfNetwork.FaceNoise;
+    /// <summary>The side slope's width variation, as set (RoadRules.FaceWidthVariation, the network's record: RoadRules.OfNetwork).</summary>
+    internal static float WidthVariation => RoadRules.OfNetwork.FaceWidthVariation;
+    /// <summary>Extra side-slope metres per metre of fill above 1 m, on flat ground, as set (RoadRules.FillSpread, the network's record: RoadRules.OfNetwork).</summary>
+    internal static float FillSpread => RoadRules.OfNetwork.FillSpread;
+    internal const float FillSpreadMax = 4f;
+    /// <summary>Most extra flat-top half-width added on each side of a road riding a raised ridge or embankment
+    /// (<see cref="RidgeShoulderExtra"/>), metres: keeps painted road vertices (and their +0.5 m grass cells) strictly inside
+    /// the flat crest so cobblestone never drapes down the sloping embankment face.</summary>
+    internal const float RidgeShoulderMax = 1f;
+    /// <summary>Minimum drop below the road on both sides of a cross-road axis before the flat top begins widening, metres.</summary>
+    internal const float RidgeShoulderThreshold = 0.5f;
+    /// <summary>Drop below the road on both sides at which the full <see cref="RidgeShoulderMax"/> widening is reached, metres.</summary>
+    internal const float RidgeShoulderFull = 1.5f;
+    /// <summary>Lateral distance from the road point at which opposite sides are sampled to detect a raised ridge/embankment
+    /// (one road width out from centreline, 2 m past the road edge).</summary>
+    internal const float RidgeSampleReach = RoadConstants.RoadWidth;
     /// <summary>Steepest natural ground (rise over run across 12 m) that still counts as flat for the fill spread.</summary>
-    internal static float FlatGround = 0.15f;
+    internal const float FlatGround = 0.15f;
     internal static bool Enabled => Amplitude > 0f;
 
     /// <summary>How much wider or narrower the side slope is at this road point.</summary>
     internal static float MarginFactor(Vector2 roadPoint) =>
-        Enabled ? 1f + WidthVariation * (2f * Perlin01((roadPoint.x + 1013f) / 32f, (roadPoint.y - 2027f) / 32f) - 1f) : 1f;
+        MarginFactor(roadPoint, Amplitude, WidthVariation);
+
+    /// <summary><see cref="MarginFactor(Vector2)"/> with <paramref name="amplitude"/> and <paramref name="widthVariation"/> already read from the active rules.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static float MarginFactor(Vector2 roadPoint, float amplitude, float widthVariation) =>
+        amplitude > 0f ? 1f + widthVariation * (2f * Perlin01((roadPoint.x + 1013f) / 32f, (roadPoint.y - 2027f) / 32f) - 1f) : 1f;
 
     /// <summary>Extra side-slope width for one road point on fill over flat
     /// ground; <paramref name="ground"/> samples the ground the writer levels from (RoadTerrainModifier.FillExtras). A
@@ -60,6 +77,37 @@ internal static class RoadEarthworkNoise
         float sz = FloatBits.Abs(ground(p.x, p.y + 6f) - ground(p.x, p.y - 6f)) / 12f;
         if (!(sx <= FlatGround && sz <= FlatGround)) return 0f;
         return Mathf.Min(FillSpreadMax, FillSpread * (fill - 1f));
+    }
+
+    /// <summary>
+    /// Extra flat-top half-width for one road point standing on a raised ridge or crest (natural ground drops below BOTH
+    /// centreline height and <paramref name="roadHeight"/> on BOTH sides of at least one cross-road axis — cardinal X,
+    /// cardinal Z, or either diagonal at <see cref="RidgeSampleReach"/>). Widens the flat crest up to
+    /// <see cref="RidgeShoulderMax"/> per side so the paved road and its +0.5 m grass-cell paint stay strictly on flat
+    /// ground with a grassy verge instead of spilling over the breaking shoulder. Zero on flat ground (even on fill),
+    /// cuts/trenches, and uniform one-sided sidehills (even on fill, where natural ground rises on one side of every
+    /// non-contour axis and stays flat along the contour); zero when <see cref="FillSpread"/> is off or any sample is
+    /// unknown (NaN).
+    /// </summary>
+    internal static float RidgeShoulderExtra(Vector2 p, float roadHeight, System.Func<float, float, float> ground)
+    {
+        if (FillSpread <= 0f) return 0f;
+        float here = ground(p.x, p.y);
+        if (float.IsNaN(here)) return 0f;
+        const float r = RidgeSampleReach;
+        const float d = RidgeSampleReach * 0.70710678f;
+        float PairDrop(float dx, float dz)
+        {
+            float a = ground(p.x + dx, p.y + dz), b = ground(p.x - dx, p.y - dz);
+            if (float.IsNaN(a) || float.IsNaN(b)) return float.NaN;
+            return Mathf.Min(Mathf.Min(here - a, here - b), Mathf.Min(roadHeight - a, roadHeight - b));
+        }
+        float d1 = PairDrop(r, 0f), d2 = PairDrop(0f, r), d3 = PairDrop(d, d), d4 = PairDrop(d, -d);
+        if (float.IsNaN(d1) || float.IsNaN(d2) || float.IsNaN(d3) || float.IsNaN(d4)) return 0f;
+        float drop = Mathf.Max(Mathf.Max(d1, d2), Mathf.Max(d3, d4));
+        if (!(drop > RidgeShoulderThreshold)) return 0f;
+        float t = Mathf.Clamp01((drop - RidgeShoulderThreshold) / (RidgeShoulderFull - RidgeShoulderThreshold));
+        return RidgeShoulderMax * t;
     }
 
     /// <summary>The coarse octave's frequency, per metre (vanilla's 0.1: a 10 m wave).</summary>
@@ -100,13 +148,18 @@ internal static class RoadEarthworkNoise
     /// road stands from the ground there, and <paramref name="faceWidth"/> how wide the side slope is
     /// (<see cref="RoadProfile.FaceWidth"/>). The writer then keeps the face between the natural ground and the road
     /// (RoadTerrainModifier.RoadTarget): a fill face is never dug below the ground, a cut face never raised above it.</summary>
-    internal static float FaceBump(Vector2 vertex, float blend, float earthwork, float faceWidth)
+    internal static float FaceBump(Vector2 vertex, float blend, float earthwork, float faceWidth) =>
+        FaceBump(vertex, blend, earthwork, faceWidth, Amplitude);
+
+    /// <summary><see cref="FaceBump(Vector2, float, float, float)"/> with <paramref name="amplitude"/> already read from the active rules.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static float FaceBump(Vector2 vertex, float blend, float earthwork, float faceWidth, float amplitude)
     {
-        if (!Enabled || blend <= 0f || blend >= 1f) return 0f;
+        if (blend <= 0f || blend >= 1f || !(amplitude > 0f)) return 0f;
         var (coarse, fine) = DetailHere(vertex);
         float shape = 4f * blend * (1f - blend);
         float scale = Mathf.Min(1f, FloatBits.Abs(earthwork) / 2f);
-        return Amplitude * Detail(vertex.x, vertex.y, coarse, fine, faceWidth) * shape * scale;
+        return amplitude * Detail(vertex.x, vertex.y, coarse, fine, faceWidth) * shape * scale;
     }
 
     /// <summary>

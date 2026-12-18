@@ -127,8 +127,8 @@ internal sealed class RoadPreparation : IDisposable
             total.Active+=stage.Active; total.Wall+=stage.Wall; total.Units+=stage.Units;
         }
         foreach(var stage in grouped.Values)
-            log.LogInfo($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
-        log.LogInfo($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
+            log.LogDebug($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
+        log.LogDebug($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
     }
     // A custom priming iterator can fail both in MoveNext and Dispose. Keep the primary failure.
     internal static IEnumerable<bool> Own(IEnumerable<bool> work)

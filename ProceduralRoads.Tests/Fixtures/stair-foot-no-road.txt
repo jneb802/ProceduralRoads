@@ -1,7 +1,7 @@
-# A road staircase whose foot has no road (assistant-written, 6 Nov 2026): RoadSeedD, the road from the island's start
+# A road staircase whose foot has no road: RoadSeedD, the road from the island's start
 # (its edge point, a shore) to a stone tower ruin set off with a staircase at the start point (5704,-3576), on a shore
 # falling faster than a flight; its foot left about 2 m over the ground, nothing laid past it, no road there. Laid offline
-# by roads-maps on the dumped world (build f9c401f1): run from,to,width,keeps rocks; walked pieces kind,prefab,x,y,z,yaw;
+# by the maps tool on the dumped world: run from,to,width,keeps rocks; walked pieces kind,prefab,x,y,z,yaw;
 # the ground it was laid out on (RoadStairRuns.PlanningGround) at whole-metre vertices (x,z,h).
 run,5704,-3576,5712,-3584,2,False
 piece,StairStep,blackmarble_stair,5703.293,30.5,-3575.2927,315

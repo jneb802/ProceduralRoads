@@ -84,15 +84,15 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>The road's end on its blocked back, 9 m over its level and 41.7 m from its centre (at its ring), does not
-    /// reach it on the fallback: the location is left unserved, not counted reached off level. Before, it was.</summary>
+    /// reach it on the fallback: the location is left unserved, not counted reached off level.</summary>
     [Fact]
     public void ARoadOnADvergrTownEntrancesBackDoesNotReachItOffLevel()
     {
         PlacedLocation location = TownEntranceWithRoad(new Vector2(5789.5f, 3293.5f) - TownEntranceAt, 59f);
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior), "reached at height");
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("Mistlands_DvergrTownEntrance2", Vector3.zero, TownEntranceExterior, () => false));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior, TestRecord.Current), "reached at height");
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("Mistlands_DvergrTownEntrance2", Vector3.zero, TownEntranceExterior, () => false, TestRecord.Current));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
             Assert.Equal(0, RoadNetworkGenerator.BehindRidgeCount);
         }
@@ -111,9 +111,9 @@ public partial class LocationsFirstTests
         try
         {
             Assert.True(Vector2.Distance(front, location.Shape.Landing) > RoadNetworkGenerator.LandingReach, "the road is on the landing");
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior));
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("Mistlands_DvergrTownEntrance2", Vector3.zero, TownEntranceExterior, () => false));
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior, TestRecord.Current));
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("Mistlands_DvergrTownEntrance2", Vector3.zero, TownEntranceExterior, () => false, TestRecord.Current));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior, TestRecord.Current));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -126,8 +126,8 @@ public partial class LocationsFirstTests
         PlacedLocation location = TownEntranceWithRoad(new Vector2(5789.5f, 3293.5f) - TownEntranceAt, 50f);
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior));
-            var doors = RoadNetworkGenerator.DoorsOf(new Vector2(0f, 0f), TownEntranceExterior, 4f);
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, TownEntranceExterior, TestRecord.Current));
+            var doors = RoadNetworkGenerator.DoorsOf(new Vector2(0f, 0f), TownEntranceExterior, 4f, TestRecord.Current);
             Assert.NotEmpty(doors);
             Assert.All(doors, d => Assert.True(location.Shape.InFront(d.At), $"a door behind it at {d.At}"));
         }

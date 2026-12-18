@@ -88,7 +88,7 @@ public class BridgeFreeSpanTests
             new(-24f, 0f), new(-16f, 0f), new(-8f, 0f),
             new(8f, 0f), new(16f, 0f), new(24f, 0f)
         };
-        var c = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
+        var c = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: false));
         return (c, world);
     }
 
@@ -105,7 +105,7 @@ public class BridgeFreeSpanTests
             $"fixture drifted: pier {BridgeLayout.PierHeight(crossing, world):F1} m would stand, "
             + "so this is not the can't-build-a-pier case the rule is for");
 
-        var pieces = BridgeStructures.Solve(crossing, world, 1);
+        var pieces = BridgeStructures.Solve(crossing, world, 1, TestRecord.Current);
         var postsInWater = pieces
             .Where(p => p.Kind == StructurePieceKind.Post && p.Prefab == BridgeLayout.PostPrefab)
             .Where(p => Mathf.Abs(p.Position.x) < 7f)
@@ -120,7 +120,7 @@ public class BridgeFreeSpanTests
     public void TheSpanStillCarriesADeckRightAcross()
     {
         var (crossing, world) = Narrow();
-        var deck = BridgeStructures.Solve(crossing, world, 1)
+        var deck = BridgeStructures.Solve(crossing, world, 1, TestRecord.Current)
             .Where(p => p.Kind == StructurePieceKind.Deck)
             .Select(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), crossing.FromBank))
             .ToList();

@@ -11,7 +11,7 @@ namespace ProceduralRoads.Tests;
 /// A staircase onto a Location from its road's own end climbing less than a player's height (RoadRockPolicy.PlayerHeight) is not
 /// built (RoadStairRuns.ClimbsUnderAPlayer): the road ends where it would have met it, and the Location is reached there.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstMoundTests : LocationsFirstTestBase
 {
     /// <summary>The ring a mound's Location is kept to here: inside it its body, outside it the road.</summary>
     private const float MoundFootprint = 14f;
@@ -33,10 +33,13 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>A Crypt3 on the mound's top, turned to face +z (its entrance's landing toward the road), placed first: its entrance
-    /// and its door fallback, as the game's Crypt3 has them (PlacedLocationShape.DoorLandings: reached only at its door).</summary>
-    private PlacedLocation CryptOnAMound(MoundWorld world, float top)
+    /// and its door fallback, as the game's Crypt3 has them (PlacedLocationShape.DoorLandings: reached only at its door). A crypt's
+    /// rule says no staircase serves it (LocationRules); these tests pin the climb rules any Location with a door landing is held
+    /// to, so the fixture takes the globals (<paramref name="staircase"/>) unless a test asks for the crypt's own rule.</summary>
+    private PlacedLocation CryptOnAMound(MoundWorld world, float top, bool staircase = true)
     {
         const string crypt = "Crypt3";
+        LocationRules.TestExceptions = staircase ? new Dictionary<string, LocationRules.Rules> { [crypt] = LocationRules.Global } : null;
         var flat = new List<LevelOp> { PlacedLocationShape.DoorFlat };
         var record = new PlacedLocationRecord
         {
@@ -50,20 +53,21 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = entrance, Fallback = fallback, Entrances = new[] { entrance } };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
     /// <summary>A road on the mound's ground from 50 m further out along +z to its end <paramref name="end"/> m from the origin,
     /// its waypoints a cell apart, its planned points a metre apart.</summary>
-    private static (List<Vector2> path, List<RoadSpatialGrid.PlannedPath> plans) DownTheMound(MoundWorld world, float end)
+    private static (List<Vector2> path, List<RoadSpatialGrid.PlannedPath> plans) DownTheMound(MoundWorld world, float end, float length = 48f)
     {
-        Vector2 to = new(0f, end), from = new(0f, end + 48f);
-        int cells = Mathf.RoundToInt(48f / RoadPathfinder.CellSize);
+        Vector2 to = new(0f, end), from = new(0f, end + length);
+        int cells = Mathf.RoundToInt(length / RoadPathfinder.CellSize);
         var path = Enumerable.Range(0, cells + 1).Select(k => Vector2.Lerp(from, to, k / (float)cells)).ToList();
-        var points = Enumerable.Range(0, 49).Select(k => Vector2.Lerp(from, to, k / 48f)).ToList();
+        int metres = Mathf.RoundToInt(length);
+        var points = Enumerable.Range(0, metres + 1).Select(k => Vector2.Lerp(from, to, k / (float)metres)).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.Ground(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, 48f, false);
+            RoadConstants.RoadWidth, length, false);
         return (path, new List<RoadSpatialGrid.PlannedPath> { piece });
     }
 
@@ -73,15 +77,16 @@ public partial class LocationsFirstTests
     /// <summary>The way onto the crypt's landing from the road's end at <see cref="CryptRoadEnd"/>, a staircase only (the road's own
     /// way in refused, as at the Crypt3 in game: "switchback: legs too close").</summary>
     private (bool entered, RoadSpatialGrid.PlannedPath? road, RoadStairSpan? span, string why, EntranceArrivals.Arrival? arrival, Vector2 end, float height)
-        StairsOntoTheCrypt(MoundWorld world, PlacedLocation crypt, float roadEnd = CryptRoadEnd)
+        StairsOntoTheCrypt(MoundWorld world, PlacedLocation crypt, float roadEnd = CryptRoadEnd, RoadNetworkGenerator.EntryLayout? layout = null,
+            bool fallback = true, float roadLength = 48f)
     {
-        var (path, plans) = DownTheMound(world, roadEnd);
+        var (path, plans) = DownTheMound(world, roadEnd, roadLength);
         // Its end's height as planned, before a staircase's foot is levelled into it (RoadPitches.LandEnd).
         RoadSpatialGrid.PlannedPath last = plans[plans.Count - 1];
         float height = last.Heights[last.Heights.Count - 1];
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
             out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, out EntranceArrivals.Arrival? arrival,
-            only: RoadNetworkGenerator.EntryWays.Stairs);
+            TestRecord.Current, only: RoadNetworkGenerator.EntryWays.Stairs, fallback: fallback, layout: layout);
         return (entered, road, span, why, arrival, path[path.Count - 1], height);
     }
 
@@ -123,28 +128,71 @@ public partial class LocationsFirstTests
         Assert.Equal(end, span.FromPoint);
     }
 
+    /// <summary>The same crypt on the same mound under its own rule (LocationRules: no staircase serves a crypt):
+    /// the staircase the test above builds is not laid, on its entrance or its fallback, and the refusal names the
+    /// rule.</summary>
+    [Fact]
+    public void ACryptGetsNoStaircaseOntoItsLandingByItsRule()
+    {
+        MoundWorld world = Mound(Heightmap.Biome.BlackForest, 1f, 4f);
+        PlacedLocation crypt = CryptOnAMound(world, 4f, staircase: false);
+        var (entered, _, span, why, _, _, _) = StairsOntoTheCrypt(world, crypt);
+
+        Assert.False(entered, "entered");
+        Assert.Null(span);
+        Assert.Contains("no staircase to Crypt3 (rule)", why);
+    }
+
     /// <summary>A Dvergr guard tower on the mound, its entrance toward the road, its staircase onto its landing the only way the arrival
     /// ladder tries (<see cref="RoadNetworkGenerator.ArrivalOrder"/>): laid by generation, a road whose staircase onto the landing would
-    /// climb one stair is built with none, ending where it would have met it, the tower landed as built and reached; one whose staircase
-    /// climbs two is built with it.</summary>
-    [Theory]
-    [InlineData(0.3f, false)]
-    [InlineData(0.6f, true)]
-    public void GenerationEndsAtATowerWhoseStaircaseWouldClimbLessThanAPlayer(float slope, bool built)
+    /// climb one stair is built with none, ending where it would have met it, the tower landed as built and reached. One whose
+    /// staircase climbs two: <see cref="ATowerWhoseStaircaseClimbsTwoStairsEndsLowOnItsLandingWithNoPadStep"/>.</summary>
+    [Fact]
+    public void GenerationEndsAtATowerWhoseStaircaseWouldClimbLessThanAPlayer()
     {
-        PlacedLocation location = TowerOnAMound(slope, out _);
+        PlacedLocation location = TowerOnAMound(0.3f, out _);
         RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
-        RoadNetworkGenerator.ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } };
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower"),
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower"),
                 "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         }
-        finally { RoadNetworkGenerator.ArrivalOrder = order; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = order }; }
 
         Assert.True(PlacedLocations.Landed(location.Centre));
-        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
-        Assert.Equal(built ? 1 : 0, StairStructures.Runs.Count);
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
+        Assert.Empty(StairStructures.Runs);
+    }
+
+    /// <summary>The same tower on a side twice as steep: with approach tops ending low at their Location
+    /// (<see cref="RoadStairRuns.EndsLowAt"/>), the staircase climbing two stairs onto the 53 m landing meets it flush
+    /// (~53.04 m onto 53.00 m) with a flat foot and zero pad step (pad-step refusal remains directly pinned by
+    /// <see cref="WalkStepPadTests"/> and <see cref="RoadStairTests"/>).</summary>
+    [Fact]
+    public void ATowerWhoseStaircaseClimbsTwoStairsEndsLowOnItsLandingWithNoPadStep()
+    {
+        PlacedLocation location = TowerOnAMound(0.6f, out _);
+        RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } };
+        bool built = false;
+        List<PadStepWatch.PadStep> steps;
+        try
+        {
+            steps = PadStepWatch.During(() => built = RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } }, "to the tower"));
+        }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = order }; }
+
+        Assert.True(built, "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
+        Assert.True(PlacedLocations.Landed(location.Centre));
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
+        StairRun run = Assert.Single(StairStructures.Runs);
+        float topSurface = run.Pieces
+            .Where(p => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor)
+            .Max(RoadStairRuns.Surface);
+        Assert.True(RoadStairRuns.EndsLowAt(topSurface, location.Record.Root),
+            $"top surface {topSurface:F2} m vs landing {location.Record.Root:F2} m");
+        Assert.Empty(steps);
     }
 
     /// <summary>A Dvergr guard tower placed first on the mound's top (3 m over its foot, its side falling <paramref name="slope"/>), its
@@ -161,7 +209,7 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = entrance, Fallback = fallback, Entrances = new[] { entrance } };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
@@ -178,15 +226,15 @@ public partial class LocationsFirstTests
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             Path = path, Plans = plans, EndCenter = tower.Centre,
-            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadNetworkGenerator.RoadWidth, 0f, 0f),
+            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadConstants.RoadWidth, 0f, 0f),
         };
         MethodInfo planArrival = typeof(RoadNetworkGenerator).GetMethod("PlanArrival", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null };
         RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
-        RoadNetworkGenerator.ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } };
+        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null, TestRecord.Current with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } } };
         bool entered;
         try { entered = (bool)planArrival.Invoke(null, args)!; }
-        finally { RoadNetworkGenerator.ArrivalOrder = order; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = order }; }
 
         float climb = tower.Entrances[0].Ground!(tower.Entrances[0].Landing.x, tower.Entrances[0].Landing.y) - height;
         Assert.InRange(climb, StairLayout.StairFitsFrom, RoadRockPolicy.PlayerHeight);
@@ -207,16 +255,28 @@ public partial class LocationsFirstTests
     /// dip (StairLayout.PastARest). With the top level only out to 16 m and the fall to 18 m, the one staircase onto the landing
     /// walked further than a rest on the level and the layout search laid none (its landings "do not meet the raised landing's
     /// lip"), so the climb rule was never asked. The top carried a metre further out, its staircase walks a rest at most and is
-    /// laid, and the climb rule refuses it.</para></summary>
+    /// laid, and the climb rule refuses it.</para>
+    /// <para>The selection is tested here, not the layouts: each start's layout onto each target (PlanEntry's one layout step) is handed
+    /// the staircase the real layout lays there, one climbing what the mound's step climbs, under a player's height (as the real
+    /// one does: <see cref="AnUnderAPlayerRefusalIsKeptForItsStartAndNotLaidOutAgain"/>, which also pins the refusal kept per
+    /// start). Laid out for real, the six layouts (three starts, two targets) took about 110 s.</para></summary>
     [Fact]
     public void AStaircaseUnderAPlayerOntoACryptFromBeyondItsLandingsReachIsRefusedAndTheCryptNotEntered()
     {
         MoundWorld world = Mound(Heightmap.Biome.BlackForest, 0.5f, 3f);
         world.Ground = (x, z) => 50f + Mathf.Clamp(3f - 0.5f * (new Vector2(x, z).magnitude - 17f), 2f, 3f);
         PlacedLocation crypt = CryptOnAMound(world, 3f);
-        var (entered, road, span, why, _, end, height) = StairsOntoTheCrypt(world, crypt, 21f);
+        float landingGround = crypt.Entrances[0].Ground!(crypt.Entrances[0].Landing.x, crypt.Entrances[0].Landing.y);
+        int laid = 0;
+        RoadStairSpan? UnderAPlayer(LocationApproachRequest request, PlacedLocationShape target, out string why)
+        {
+            laid++;
+            why = "";
+            return new RoadStairSpan { Plan = new StairPlan { Reached = true, Kit = StairKit.Stone.Name, Rise = landingGround - request.RoadHeight } };
+        }
+        var (entered, road, span, why, _, end, height) = StairsOntoTheCrypt(world, crypt, 21f, UnderAPlayer);
 
-        float climb = crypt.Entrances[0].Ground!(crypt.Entrances[0].Landing.x, crypt.Entrances[0].Landing.y) - height;
+        float climb = landingGround - height;
         Assert.InRange(climb, StairLayout.StairFitsFrom, RoadRockPolicy.PlayerHeight);
         Assert.False(crypt.Entrances[0].Arrives(end, height));
         Assert.False(entered);
@@ -224,10 +284,31 @@ public partial class LocationsFirstTests
         Assert.Null(road);
         string refusal = FormattableString.Invariant($"{RoadStairRuns.UnderAPlayerRefusal}, its road's end at ({end.x:F1}, {end.y:F1}) not on the landing");
         Assert.Contains(refusal, why);
+        // Every start back along the road, onto the entrance and onto its fallback, was laid out and refused.
+        Assert.Contains("also from up to 48 m back along the road", why);
+        Assert.Contains("fallback: ", why);
+        Assert.Equal(6, laid);
+    }
+
+    /// <summary>The crypt's start beyond its landing's reach (<see cref="AStaircaseUnderAPlayerOntoACryptFromBeyondItsLandingsReachIsRefusedAndTheCryptNotEntered"/>)
+    /// on the real layout, from its road's own end onto its entrance alone: the staircase laid there climbs less than a player's height and is refused, and
+    /// that refusal is kept for the start: the same start again is refused as before with no staircase laid out again.</summary>
+    [Fact]
+    public void AnUnderAPlayerRefusalIsKeptForItsStartAndNotLaidOutAgain()
+    {
+        MoundWorld world = Mound(Heightmap.Biome.BlackForest, 0.5f, 3f);
+        world.Ground = (x, z) => 50f + Mathf.Clamp(3f - 0.5f * (new Vector2(x, z).magnitude - 17f), 2f, 3f);
+        PlacedLocation crypt = CryptOnAMound(world, 3f);
+        // A road one cell long: its own end the one start (no cut-back fits on it).
+        var (entered, _, span, why, _, end, _) = StairsOntoTheCrypt(world, crypt, 21f, fallback: false, roadLength: RoadPathfinder.CellSize);
+        Assert.False(entered);
+        Assert.Null(span);
+        string refusal = FormattableString.Invariant($"{RoadStairRuns.UnderAPlayerRefusal}, its road's end at ({end.x:F1}, {end.y:F1}) not on the landing");
+        Assert.Contains(refusal, why);
 
         // The same start again: refused as before, with no staircase laid out again.
         int layouts = RoadNetworkGenerator.EntryStairLayouts;
-        var again = StairsOntoTheCrypt(world, crypt, 21f);
+        var again = StairsOntoTheCrypt(world, crypt, 21f, fallback: false, roadLength: RoadPathfinder.CellSize);
         Assert.False(again.entered);
         Assert.Contains(refusal, again.why);
         Assert.Equal(layouts, RoadNetworkGenerator.EntryStairLayouts);
@@ -256,12 +337,12 @@ public partial class LocationsFirstTests
 
     /// <summary>Every way a staircase is laid onto a Location gives a staircase climbing one stair the one verdict
     /// (RoadStairRuns.ClimbsUnderAPlayer): onto a placed crypt's landing (RoadNetworkGenerator.PlanEntryFrom) none is laid and the
-    /// road ends there; an approach onto a Location not placed first, up to its levelled top (RoadNetworkGenerator.LocationApproaches),
-    /// none either. Two stairs, both lay theirs.</summary>
+    /// road ends there. Two stairs: it lays its own (the twin approach onto a Location not placed first is removed: such a
+    /// Location is made ready from its predicted ground, PlacedLocations.Predictable, and served by this owner).</summary>
     [Theory]
-    [InlineData(0.5f, 3f, 18f, false)]
-    [InlineData(1f, 4f, 20f, true)]
-    public void EveryWayOntoALocationRefusesAStaircaseClimbingLessThanAPlayer(float cryptSlope, float cryptTop, float approachEnd, bool built)
+    [InlineData(0.5f, 3f, false)]
+    [InlineData(1f, 4f, true)]
+    public void EveryWayOntoALocationRefusesAStaircaseClimbingLessThanAPlayer(float cryptSlope, float cryptTop, bool built)
     {
         // Onto a placed Location's landing.
         MoundWorld world = Mound(Heightmap.Biome.Mountain, cryptSlope, cryptTop);
@@ -269,19 +350,7 @@ public partial class LocationsFirstTests
         var (entered, _, span, why, _, _, _) = StairsOntoTheCrypt(world, crypt);
         Assert.True(entered, why);
         Assert.Equal(built, span != null);
-
-        // An approach onto a Location not placed first, its top levelled 16 m round its centre, in the Mountains, 3 m over the
-        // foot of a side falling 0.5: from a road's end 18 m out the approach climbs one stair, from 20 m out two.
-        world = Mound(Heightmap.Biome.Mountain, 0.5f, 3f);
-        var top16 = new List<LevelOp> { new(0f, 0f, 0f, 16f, false) };
-        LocationLevelling.Source = c => c.magnitude < 0.5f ? top16 : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        var (path, plans) = DownTheMound(world, approachEnd);
-        MethodInfo approaches = typeof(RoadNetworkGenerator).GetMethod("LocationApproaches", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var laid = (List<RoadStairSpan>)approaches.Invoke(null, new object[] { path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(),
-            path[0], 0f, new Vector2(0f, 0f), 10f, false, true, false })!;
-        Assert.Equal(built ? 1 : 0, laid.Count);
-        Assert.All(laid, s => Assert.False(RoadStairRuns.ClimbsUnderAPlayer(s.Plan)));
+        if (span != null) Assert.False(RoadStairRuns.ClimbsUnderAPlayer(span.Plan));
     }
 
     /// <summary>A road ending on the top of its own staircase, two stairs up the crypt's mound from 22 m out to 18 m, a stair under
@@ -306,9 +375,9 @@ public partial class LocationsFirstTests
             ToPoint = top, ToHeight = topHeight, Kit = StairKit.Stone, Plan = plan };
         var stairs = new List<RoadStairSpan> { own };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, stairs, new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, stairs, new List<RoadCrossing>(), RoadConstants.RoadWidth,
             out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, out EntranceArrivals.Arrival? arrival,
-            only: RoadNetworkGenerator.EntryWays.Stairs);
+            TestRecord.Current, only: RoadNetworkGenerator.EntryWays.Stairs);
 
         float climb = crypt.Entrances[0].Ground!(crypt.Entrances[0].Landing.x, crypt.Entrances[0].Landing.y) - topHeight;
         Assert.InRange(climb, StairLayout.StairFitsFrom, RoadRockPolicy.PlayerHeight);
@@ -334,14 +403,14 @@ public partial class LocationsFirstTests
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             Path = path, Plans = plans, EndCenter = tower.Centre,
-            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadNetworkGenerator.RoadWidth, 0f, 0f),
+            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadConstants.RoadWidth, 0f, 0f),
         };
         MethodInfo planArrival = typeof(RoadNetworkGenerator).GetMethod("PlanArrival", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null };
         RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
-        RoadNetworkGenerator.ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } };
+        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null, TestRecord.Current with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } } };
         try { Assert.True((bool)planArrival.Invoke(null, args)!, (string)args[6]!); }
-        finally { RoadNetworkGenerator.ArrivalOrder = order; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = order }; }
         Assert.Equal("nearby", (string)args[8]!);
         Assert.Null(args[4]);
         Assert.Null(args[5]);
@@ -357,7 +426,7 @@ public partial class LocationsFirstTests
         Assert.Equal(generated, manual);
 
         RoadNetworkGenerator.ManualAppend append = RoadNetworkGenerator.AppendOf(new List<RoadSpatialGrid.PlannedPath>(), new List<RoadCrossing>(),
-            new List<RoadStairSpan>(), RoadNetworkGenerator.LocationEnds.Of(road));
+            new List<RoadStairSpan>(), TestRecord.Current, RoadNetworkGenerator.LocationEnds.Of(road));
         Assert.Equal(generated, Assert.Single(append.Arrivals).end);
     }
 }

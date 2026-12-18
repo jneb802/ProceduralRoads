@@ -31,7 +31,6 @@ public static class RoadEndpoint
     {
         if (!RoadWater.OnLand(world, point))
             return false;
-        world.GetRiverWeight(point.x, point.y, out float weight, out _);
-        return !RoadWater.River(weight);
+        return !RoadWater.IsRiver(world, point);
     }
 }

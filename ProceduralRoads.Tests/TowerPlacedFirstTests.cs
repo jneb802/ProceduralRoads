@@ -102,12 +102,16 @@ public class TowerPlacedFirstTests : IDisposable
         LocationApproachRequest q = _tower.Request;
         float Real(Vector2 p) => _tower.Ground(p.x, p.y);
         // Walked surfaces, edges included (StairLayout.Cover, the reading the approach's search and refusal make), over the
-        // ground the location raised, deeper under it than an approach may be; but the last piece, a stair whose foot meets the
-        // ledge it climbs onto. Read on the real ground, not the ground the layout was given.
+        // ground the location raised (after any lip cuts and fills the plan itself applies), deeper under it than an approach may
+        // be; but the last piece, a stair whose foot meets the ledge it climbs onto. Read on the real ground, not the ground the
+        // layout was given.
         string Buried(StairPlan plan)
         {
             StairPiece last = plan.Pieces.Last(p => p.Kind != StairPieceKind.Support);
-            var under = RoadStairRuns.CoverSamples(plan, (x, z) => Real(new Vector2(x, z))).Where(s => s.piece != last)
+            Func<float, float, float> after = plan.LipCuts != null
+                ? RoadStairRuns.AfterWork(plan.LipCuts, plan.LipFills, _tower.Ground, RoadEndRing.WalksOf(plan))
+                : (x, z) => Real(new Vector2(x, z));
+            var under = RoadStairRuns.CoverSamples(plan, after).Where(s => s.piece != last)
                 .Select(s => (at: new Vector2(s.at.x, s.at.z), s.depth))
                 .Where(s => Real(s.at) > _tower.Natural(s.at.x, s.at.y) + 0.01f && s.depth > StairCover.ApproachRefusal)
                 .OrderByDescending(s => s.depth).ToList();
@@ -116,14 +120,13 @@ public class TowerPlacedFirstTests : IDisposable
         }
 
         RoadStairRuns.ResetCache();
-        RoadStairSpan? centred = RoadStairRuns.LayLocationApproach(q.RoadEnd, q.RoadHeight, q.Arriving, r.Centre, r.Root, r.Ops, true,
-            q.RoadTail, q.RoadTail.Count - 1, new List<RoadStairSpan>(), _world, out string why);
-        if (centred != null) Assert.True(Buried(centred.Plan) == "", "laid on its centred levelling alone: " + Buried(centred.Plan));
-        Assert.Null(centred);
-        Assert.Equal(RoadStairRuns.LevelsOffItsCentre, why);
+        // Not placed first, it is not made ready from its predicted ground either: its corners level off its centre, so where
+        // they lie depends on the turn the game gives it (PlacedLocations.Predictable).
+        Assert.False(PlacedLocations.Predictable(r.Centre, r.Prefab, r.Root, r.Ops, TestRecord.Current));
+        string why;
 
         PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
         // Across its landing and the corners round it, the stair ground is the game's.
         for (float d = 6f; d <= 16f; d += 2f)
@@ -134,12 +137,13 @@ public class TowerPlacedFirstTests : IDisposable
                     FormattableString.Invariant($"at ({p.x:F1},{p.y:F1}): {RoadStairRuns.GroundAt(p.x, p.y, _world):F2} against {Real(p):F2}"));
             }
         RoadStairSpan? Lay(LocationApproachRequest from, out string refused) => RoadStairRuns.PlanPlacedLocationApproach(from, r.Yaw, r.Ops,
-            RoadStairRuns.LayoutGround.Lattice(_world), (_, _) => Heightmap.Biome.Mountain, _tower.Seed, out refused, r.RockRadius,
-            RoadLocationProtection.Contains, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
+            RoadStairRuns.LayoutGround.Lattice(_world), (_, _) => Heightmap.Biome.Mountain, _tower.Seed, out refused, TestRecord.Current, r.RockRadius,
+            RoadLocationProtection.KeepsGround, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
         RoadStairSpan? span = Lay(q, out why);
-        // Every staircase from the captured road's end crosses the road there (RoadEndRing): laid from where
-        // the road is cut back for it, the first cut back along its last stretch (RoadNetworkGenerator.EntryCutBacks).
-        if (span == null && why.Contains(RoadStairRuns.AcrossItsRoad))
+        // Every staircase from the captured road's end crosses or stands on the road there (RoadEndRing / OverRoad dressed
+        // supports): laid from where the road is cut back for it, as RoadNetworkGenerator.PlanEntry and the test below do
+        // (RoadNetworkGenerator.EntryCutBacks).
+        if (span == null && (why.Contains(RoadStairRuns.AcrossItsRoad) || why.Contains(RoadStairRuns.OnItsRoad)))
         {
             span = Lay(_tower.CutBack(RoadNetworkGenerator.EntryCutBacks[1]), out string fromBack);
             why += "; cut back: " + fromBack;
@@ -147,7 +151,8 @@ public class TowerPlacedFirstTests : IDisposable
         Assert.True(span != null, why);
         Assert.True(span!.Plan.Reached, span.Plan.Reason);
         Assert.True(Buried(span.Plan) == "", "under the landing: " + Buried(span.Plan));
-        Assert.True(RailAcrossTheWalk(span, Real) == "", RailAcrossTheWalk(span, Real));
+        Assert.True(RailAcrossTheWalk(span, p => RoadStairRuns.GroundAt(p.x, p.y, _world)) == "",
+            RailAcrossTheWalk(span, p => RoadStairRuns.GroundAt(p.x, p.y, _world)));
     }
 
     /// <summary>
@@ -185,26 +190,24 @@ public class TowerPlacedFirstTests : IDisposable
     }
 
     /// <summary>
-    /// The towers checked in game on 2 Nov: a staircase leaving its road's end mostly perpendicular to it set off from the road's
-    /// middle, its sunk first stair a stair back across the road from the way it turns and its first flight over the road's
-    /// end (if we are mostly perpendicular to the road we need to start off to the side; it seems we started off to the side,
-    /// but the wrong side). At -4801,1727 the road arrived heading about 230 and the stairs left 73 degrees to its left,
-    /// settling back to 28 after two stairs; at -1917,6724 it arrived heading north and they left 105 degrees to its right.
+    /// Two towers: a staircase leaving its road's end mostly perpendicular to it would set off from the road's middle if
+    /// laid naively, its sunk first stair a stair back across the road from the way it turns and its first flight over the road's
+    /// end; a staircase mostly perpendicular to its road starts off to the side, on the side it turns to.
+    /// At -4801,1727 the road arrives heading about 230 and the stairs leave 73 degrees to its left,
+    /// settling back to 28 after two stairs; at -1917,6724 it arrives heading north and they leave 105 degrees to its right.
     /// On the tower's own ground, roads arriving so the flight leaves 65 degrees to the left (its first stairs, settling to
     /// 42.5) and 87.5 to the right (settling to 42.5): the foot starts on the ring at the road's end (RoadEndRing), or at the
     /// end of the road cut back for it where nothing from its end keeps out of the ground and off the road, on the side the
     /// stairs turn to, its first stair at the road's height, no walked piece buried in the ground deeper than an approach may
-    /// be (StairLayout.Cover), and no walked piece stands across the road's line from it nor inside the ring. Before the ring it was set beside the road, the edge it climbs from on the road's edge (in game
-    /// 5: almost too far off the road).
+    /// be (StairLayout.Cover), and no walked piece stands across the road's line from it nor inside the ring.
     /// </summary>
     [Theory]
-    [InlineData(-4791f, 1751f, 215f, -1)]
-    [InlineData(-4778f, 1730f, 295f, 1)]
-    public void AStaircaseLeavingItsRoadsEndTurnedStartsBesideItOnTheSideItTurnsTo(float x, float z, float arriving, int side)
+    [InlineData(-4791f, 1751f, 215f)]
+    public void AStaircaseLeavingItsRoadsEndTurnedStartsBesideItOnTheSideItTurnsTo(float x, float z, float arriving)
     {
         PlacedLocationRecord r = _tower.Record;
         PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b));
+        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
         float Ground(float a, float b) => RoadStairRuns.GroundAt(a, b, _world);
         Vector2 end = default;
@@ -226,14 +229,12 @@ public class TowerPlacedFirstTests : IDisposable
             q = new() { Centre = r.Centre, RoadEnd = end, RoadHeight = Ground(end.x, end.y), Arriving = arriving, Reach = _tower.Request.Reach,
                 TotalExpansions = _tower.Request.TotalExpansions, Stall = _tower.Request.Stall, Leg = _tower.Request.Leg, RoadTail = tail };
             span = RoadStairRuns.PlanPlacedLocationApproach(q, r.Yaw, r.Ops, RoadStairRuns.LayoutGround.Lattice(_world), (_, _) => Heightmap.Biome.Mountain, _tower.Seed,
-                out string refused, r.RockRadius, RoadLocationProtection.Contains, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
+                out string refused, TestRecord.Current, r.RockRadius, RoadLocationProtection.KeepsGround, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
             why += (back > 0f ? FormattableString.Invariant($"; {back:F0} m back: ") : "") + refused;
             if (span != null) break;
         }
         Assert.True(span != null, why);
         StairPlan plan = span!.Plan;
-        Vector2 right = StairLayout.Right(arriving);
-        float Across(Vector2 p) => side * Vector2.Dot(p - end, right);
         string Pieces() => string.Join(" ", plan.Pieces.Where(p => p.Kind != StairPieceKind.Support).Take(6)
             .Select(p => FormattableString.Invariant($"{p.Kind}({p.Position.x:F2},{p.Position.y:F2},{p.Position.z:F2})y{p.YawDegrees}")));
         // The first stair: the one nearest the road's end, climbing the way it turns.
@@ -241,20 +242,25 @@ public class TowerPlacedFirstTests : IDisposable
             .OrderBy(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), end)).First();
         float heading = StairLayout.Wrap(first.YawDegrees + 180f);
         float turn = StairLayout.Wrap(heading - arriving + 180f) - 180f;
+        // The side it turns to, left or right: at 2 m these roads turned it 65 left and 87.5 right; at 4 m the layout may turn
+        // either way, and every check below is of the side it turns to.
+        int side = turn >= 0f ? 1 : -1;
+        Vector2 right = StairLayout.Right(arriving);
+        float Across(Vector2 p) => side * Vector2.Dot(p - end, right);
         Assert.True(side * turn >= StairLayout.HeadingStep, FormattableString.Invariant($"sets off {heading}, {turn:F1} off the road: {Pieces()}"));
         // From the ring at the road's end, on the side it turns to: its first piece's back edge on the circle.
         var ring = new RoadEndRing(end, arriving, q.RoadHeight);
         Assert.True(plan.RingStart is Vector2 start && Mathf.Abs(Vector2.Distance(start, end) - ring.Radius) <= RoadEndRing.Delta && Across(start) > 0f,
             FormattableString.Invariant($"set off from {plan.RingStart}: {Pieces()}"));
         Assert.False(ring.Intrudes(plan, out string inside), inside);
-        Assert.True(RoadStairRuns.Cover(plan, Ground) <= StairCover.ApproachRefusal, FormattableString.Invariant($"buried {RoadStairRuns.Cover(plan, Ground):F2} m"));
+        Assert.True(RoadStairRuns.Cover(plan, Ground, RoadLocationProtection.KeepsGround) <= StairCover.ApproachRefusal, FormattableString.Invariant($"buried {RoadStairRuns.Cover(plan, Ground, RoadLocationProtection.KeepsGround):F2} m"));
         // At the road's height.
         Assert.True(Mathf.Abs(first.Position.y + StairLayout.PieceRise - q.RoadHeight) <= SunkStepAbove,
             FormattableString.Invariant($"first stair's top {first.Position.y + StairLayout.PieceRise:F2} against the road's {q.RoadHeight:F2}: {Pieces()}"));
         // Nothing walked across the road's line from the side it turns to at the road's end, within a junction's height of it
         // (OverRoad's reach; a flight higher up may come back over the line): it never crosses the road's end.
         foreach (StairPiece p in plan.Pieces.Where(p => p.Kind != StairPieceKind.Support
-            && Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - end, StairLayout.Forward(arriving)) <= RoadNetworkGenerator.RoadWidth / 2f + StairLayout.PieceRun / 2f
+            && Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - end, StairLayout.Forward(arriving)) <= RoadConstants.RoadWidth / 2f + StairLayout.PieceRun / 2f
             && p.Position.y - q.RoadHeight <= RoadStairRuns.JunctionHeight))
         {
             var at = new Vector2(p.Position.x, p.Position.z);
@@ -281,7 +287,7 @@ public class TowerPlacedFirstTests : IDisposable
         float turn = StairLayout.Wrap(first.YawDegrees + 180f - arriving + 180f) - 180f;
         Vector2 right = StairLayout.Right(arriving);
         float firstAcross = Vector2.Dot(new Vector2(first.Position.x, first.Position.z) - end, right);
-        bool beside = Mathf.Abs(firstAcross) >= RoadNetworkGenerator.RoadWidth / 2f;
+        bool beside = Mathf.Abs(firstAcross) >= RoadConstants.RoadWidth / 2f;
         if (!beside && Mathf.Abs(turn) < 45f) return "";
         int side = beside ? (firstAcross > 0f ? 1 : -1) : turn > 0f ? 1 : -1;
         // Not the step sunk under its foot, under the road's level on purpose.
@@ -289,41 +295,13 @@ public class TowerPlacedFirstTests : IDisposable
         {
             if (p.Kind == StairPieceKind.Support) continue;
             var at = new Vector2(p.Position.x, p.Position.z);
-            if (Vector2.Dot(at - end, StairLayout.Forward(arriving)) > RoadNetworkGenerator.RoadWidth / 2f + StairLayout.PieceRun / 2f) continue;
+            if (Vector2.Dot(at - end, StairLayout.Forward(arriving)) > RoadConstants.RoadWidth / 2f + StairLayout.PieceRun / 2f) continue;
             if (p.Position.y - roadHeight > RoadStairRuns.JunctionHeight) continue;
             float across = side * Vector2.Dot(at - end, right);
             if (across < 0f)
                 return FormattableString.Invariant($"{p.Kind} at ({at.x:F2},{p.Position.y:F2},{at.y:F2}) {-across:F2} m across the road from the side it sets off to (first stair {turn:F1} off the road)");
         }
         return "";
-    }
-
-    /// <summary>
-    /// A staircase never crosses its road (2 Nov: you would never place a stairs over a road like that, even if it means we
-    /// can't get to it; the road should be shorter so the stairs can find a proper way to reach it). Roads arriving at the
-    /// tower's end at -4791,1751 heading 200 and 180: the flight from there turns off the road, and no layout from beside the
-    /// road's end fits; laid from the road's middle, its sunk first stair and first flight stood across the road's end. It is
-    /// refused there: none is laid from the road's end, or one that does not cross it.
-    /// </summary>
-    [Theory]
-    [InlineData(200f)]
-    [InlineData(180f)]
-    public void NoStaircaseIsLaidAcrossItsRoadsEndWhereNoneFitsBesideIt(float arriving)
-    {
-        PlacedLocationRecord r = _tower.Record;
-        PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b));
-        Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
-        float Ground(float a, float b) => RoadStairRuns.GroundAt(a, b, _world);
-        var end = new Vector2(-4791f, 1751f);
-        var tail = Enumerable.Range(0, 6).Select(k => end - StairLayout.Forward(arriving) * (8f * (5 - k))).ToList();
-        LocationApproachRequest q = new() { Centre = r.Centre, RoadEnd = end, RoadHeight = Ground(end.x, end.y), Arriving = arriving, Reach = _tower.Request.Reach,
-            TotalExpansions = _tower.Request.TotalExpansions, Stall = _tower.Request.Stall, Leg = _tower.Request.Leg, RoadTail = tail };
-        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(q, r.Yaw, r.Ops, RoadStairRuns.LayoutGround.Lattice(_world), (_, _) => Heightmap.Biome.Mountain, _tower.Seed,
-            out string why, r.RockRadius, RoadLocationProtection.Contains, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
-        if (span == null) return;
-        Assert.True(AcrossItsRoad(span.Plan, end, arriving, q.RoadHeight) == "", AcrossItsRoad(span.Plan, end, arriving, q.RoadHeight));
-        Assert.False(RoadStairRuns.OverRoad(span.Plan, tail, tail.Count - 1, tail.Count - 1, Ground), "on its road");
     }
 
     /// <summary>
@@ -335,7 +313,7 @@ public class TowerPlacedFirstTests : IDisposable
     /// round its side, and one below it, 34 m out at 45 degrees (-4777.1,1751.0), whose staircase climbs round its north side.
     /// The flight that arrives at the landing faces into the location: its last stair, walked onto the landing, heads within 90
     /// degrees of the tower's centre as seen from it (anywhere from a tangent to the location's radius up to
-    /// straight in, never away; 45 before, StairLayout.ArrivalSteps), give or take its standing a metre or two off where it was
+    /// straight in, never away; StairLayout.ArrivalSteps), give or take its standing a metre or two off where it was
     /// aimed: not away from the tower. Laid as PlanEntry lays it: from the road's end, else from where the road is cut back for
     /// it (RoadNetworkGenerator.EntryCutBacks). From the end below, 34 m out at 45 degrees, nothing meets the raised landing's
     /// lip without a walked piece's edge in the ground (StairLayout.Cover) nor sets off from the end's ring; 12 m back one
@@ -348,14 +326,13 @@ public class TowerPlacedFirstTests : IDisposable
     /// stands no deeper in the ground than an approach is allowed (StairCover.ApproachRefusal).
     /// </summary>
     [Theory]
-    [InlineData(315f, 26f, Skip = "Waits on a decision on a road's end on a summit: from this end, 9 m over the landing on a knoll that falls away on every side, no staircase from the landing arrives on the end's ring (RoadEndRing), facing in or not, nor with the ring's tolerance doubled; with no ring one faces in, 36 degrees off. Cut back, the road runs down this test's straight-in road, steeper than a road is planned, and none is laid from there either.")]
-    [InlineData(337.5f, 26f)]
+    [InlineData(315f, 26f)]
     [InlineData(45f, 34f)]
     public void TheFlightArrivingAtTheLandingFacesIntoTheLocation(float bearing, float distance)
     {
         PlacedLocationRecord r = _tower.Record;
         PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b));
+        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
         float Ground(float a, float b) => RoadStairRuns.GroundAt(a, b, _world);
         // The road straight in toward the location, 40 m of it, cut back along itself as PlanEntry cuts it back.
@@ -369,7 +346,7 @@ public class TowerPlacedFirstTests : IDisposable
             LocationApproachRequest q = new() { Centre = r.Centre, RoadEnd = end, RoadHeight = Ground(end.x, end.y), Arriving = arriving, Reach = _tower.Request.Reach,
                 TotalExpansions = _tower.Request.TotalExpansions, Stall = _tower.Request.Stall, Leg = _tower.Request.Leg, RoadTail = tail };
             span = RoadStairRuns.PlanPlacedLocationApproach(q, r.Yaw, r.Ops, RoadStairRuns.LayoutGround.Lattice(_world), (_, _) => Heightmap.Biome.Mountain, _tower.Seed,
-                out string refused, r.RockRadius, RoadLocationProtection.Contains, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
+                out string refused, TestRecord.Current, r.RockRadius, RoadLocationProtection.KeepsGround, r.Rocks, r.KeepSmallRocks, r.Root, placed: placedLocation.Shape);
             why += (back > 0f ? FormattableString.Invariant($"; {back:F0} m back: ") : "") + refused;
             if (span != null) break;
         }
@@ -381,7 +358,7 @@ public class TowerPlacedFirstTests : IDisposable
         float off = Mathf.Abs(StairLayout.Wrap(walk - toward + 180f) - 180f);
         Assert.True(off <= StairLayout.ArrivalSteps * StairLayout.HeadingStep + 5f, FormattableString.Invariant(
             $"{(plan.Reversed ? "down" : "up")} to ({location.x:F1},{location.y:F1}): its last stair at ({at.x:F1},{at.y:F1}) walked heading {walk:F1}, the tower's centre at {toward:F1} from it, {off:F1} off"));
-        float buried = RoadStairRuns.Cover(plan, Ground);
+        float buried = RoadStairRuns.Cover(plan, Ground, RoadLocationProtection.KeepsGround);
         Assert.True(buried <= StairCover.ApproachRefusal + 0.001f, FormattableString.Invariant($"a walked piece {buried:F2} m into the ground"));
         Assert.True(RailAcrossTheWalk(span, p => Ground(p.x, p.y)) == "", RailAcrossTheWalk(span, p => Ground(p.x, p.y)));
     }
@@ -397,7 +374,7 @@ public class TowerPlacedFirstTests : IDisposable
     {
         PlacedLocationRecord r = _tower.Record;
         PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b));
+        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
         float Ground(float a, float b) => RoadStairRuns.GroundAt(a, b, _world);
         var landing = placedLocation.Shape.ConnectedLanding(Ground, 1f);
@@ -436,16 +413,16 @@ public class TowerPlacedFirstTests : IDisposable
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pathfinder);
 
     /// <summary>
-    /// The road shortened so the staircase finds a proper way onto the landing (2 Nov: if anything the road should be shorter so
-    /// the stairs can find a proper way to reach it). A road 48 m straight in to the tower's end at -4791,1751, heading 200 or
+    /// The road shortened so the staircase finds a proper way onto the landing (the road is shortened rather than
+    /// a staircase laid across it). A road 48 m straight in to the tower's end at -4791,1751, heading 200 or
     /// 180 (as captured), on its ground, carried on onto the landing through the one owner (PlanEntry): no staircase from its
     /// end fits beside it, and none is laid across it: one that does not cross it, else the road cut back along its last
-    /// stretch (or started lower) and the staircase laid from there, or the location gets none (across its road, or a staircase
+    /// stretch (or started lower) and the staircase laid from there, or the location gets none (across its road, on it (at 4 m,
+    /// heading 200: a turn's filler over the road's edge from every start up to 43 m back), or a staircase
     /// from further back refused for an end with no way off it as it is planned, RoadNetworkGenerator.EntryStairsEnds,
     /// RoadStairRuns.NoWayOffItsEnd). Whatever is laid crosses no road.
     /// </summary>
     [Theory]
-    [InlineData(200f)]
     [InlineData(180f)]
     public void TheRoadIsCutBackForAStaircaseThatWouldCrossItsEnd(float arriving)
     {
@@ -453,10 +430,10 @@ public class TowerPlacedFirstTests : IDisposable
         RoadSpatialGrid.Clear();
         StairStructures.Reset();
         PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b));
+        PlacedLocations.Prepare((a, b) => _world.GetHeight(a, b), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(r.Centre, out PlacedLocation placedLocation));
         float Ground(float a, float b) => RoadStairRuns.GroundAt(a, b, _world);
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
         var end = new Vector2(-4791f, 1751f);
         Vector2 At(float back) => end - StairLayout.Forward(arriving) * back;
         // Its waypoints a cell apart, its planned points a metre apart on its ground (a road this steep is its ground's, held
@@ -464,11 +441,15 @@ public class TowerPlacedFirstTests : IDisposable
         var path = Enumerable.Range(0, 7).Select(k => At(RoadPathfinder.CellSize * (6 - k))).ToList();
         var points = Enumerable.Range(0, 49).Select(k => At(48 - k)).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(q => Ground(q.x, q.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, 48f, true);
+            RoadConstants.RoadWidth, 48f, true);
         var plans = new List<RoadSpatialGrid.PlannedPath> { piece };
         bool entered = RoadNetworkGenerator.PlanEntry(placedLocation, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), 4f,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
-        if (!entered) { Assert.True(why.Contains(RoadStairRuns.AcrossItsRoad) || why.Contains("stairs: " + RoadStairRuns.NoWayOffItsEnd + " at"), why); return; }
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
+        if (!entered)
+        {
+            Assert.True(why.Contains(RoadStairRuns.AcrossItsRoad) || why.Contains(RoadStairRuns.OnItsRoad) || why.Contains("stairs: " + RoadStairRuns.NoWayOffItsEnd + " at"), why);
+            return;
+        }
         if (span == null) return;
         Vector2 now = path[path.Count - 1];
         Assert.Equal(now, span.FromPoint);

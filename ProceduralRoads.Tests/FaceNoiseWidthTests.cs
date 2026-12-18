@@ -37,13 +37,13 @@ public class FaceNoiseWidthTests
     [Fact]
     public void AFaceAcrossAMistlandsBorderChangesItsDetailAsSmoothlyAsTheGround()
     {
-        // The detail was read at the vertex's own biome: between x = -1 and x = 0 a face went from the global 2 m and 0.6 m
-        // to the Mistlands' 6 m and 2 m in one vertex step, a seam along the border. It now follows the ground's own blend
+        // Read at the vertex's own biome, a face would go from the global 2 m and 0.6 m to the Mistlands' 6 m and 2 m in
+        // one vertex step between x = -1 and x = 0, a seam along the border. The detail follows the ground's own blend
         // (the heightmap corners, as the game blends their heights), so no step across the border is steeper than one inside
         // the Mistlands, where the detail is at its strongest.
         using var scope = new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.Amplitude);
-        RoadEarthworkNoise.Amplitude = 1f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FaceNoise = 1f };
         scope.WithWorld(new BorderWorld { HasRiver = false, HasMountain = false });
         const float blend = 0.5f, earthwork = 3f, face = 10f;
         float Bump(int x, int z) => RoadEarthworkNoise.FaceBump(new Vector2(x, z), blend, earthwork, face);
@@ -69,8 +69,8 @@ public class FaceNoiseWidthTests
     private static (float[] delta, float natural, float[] ground) Fill(System.Func<float, List<RoadSpatialGrid.RoadPoint>> points, float amplitude)
     {
         using var scope = new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.Amplitude).AndKeep(() => RoadEarthworkNoise.FillSpread);
-        RoadEarthworkNoise.Amplitude = amplitude; RoadEarthworkNoise.FillSpread = 0f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FaceNoise = amplitude, FillSpread = 0f };
         scope.WithWorld(new MistWorld { HasRiver = false, HasMountain = false });
         var zone = new Vector2s(0, 0);
         Heightmap hm = scope.RegisterHeightmap(zone, Width);

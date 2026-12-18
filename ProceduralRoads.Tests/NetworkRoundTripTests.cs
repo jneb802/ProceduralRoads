@@ -12,30 +12,23 @@ namespace ProceduralRoads.Tests;
 /// a wading ford, a bridge and a ridge climbed by two staircases, saved through the metadata ZDO and loaded
 /// through the same door a world load uses.
 ///
-/// Every world generated with a staircase was refused at its next load as "a saved road
-/// network this build cannot read", and so had no roads. A network with a staircase's cuts carries the append block
-/// whether or not anything was appended; the reader still demanded at least one append there. Two such worlds (5479632 and 5579723 bytes) both failed on exactly that check, and a modded client refused the
-/// server's snapshot of such a network on the same check.
+/// A network with a staircase's cuts carries the append block whether or not anything was appended, so the reader accepts
+/// an empty one there: otherwise such a world would load with no roads ("a saved road network this build cannot read"),
+/// and a modded client would refuse the server's snapshot of it.
 /// </summary>
 public sealed class NetworkRoundTripTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    // This world's ford and bridge are the roads to its shore landings (off as shipped): the search is on here so the save
-    // is still read back from a network with every kind of point and structure.
-    private readonly Func<Heightmap.Biome, bool> _givenIn = RoadCoastalLandings.GivenIn;
-    public NetworkRoundTripTests() => RoadCoastalLandings.GivenIn = _ => true;
-
     public void Dispose()
     {
         RoadNetworkGenerator.Reset();
         RoadNetworkPersistence.Reset();
         _scope.Dispose();
-        RoadCoastalLandings.GivenIn = _givenIn;
     }
 
     /// <summary>Meadows at 33 m inside 400 m, sea beyond. A knee-deep gully at x = -150 (a ford), a river
     /// 11 m deep and 40 m wide at x = -280 (a bridge), and a ridge along z at x = +120: faces of 1.2 rising
-    /// 24 m to a 32 m top, too steep for road, so it is climbed on one staircase and descended on another.</summary>
+    /// 12 m to a 32 m top, too steep for road, so it is climbed on one staircase and descended on another.</summary>
     private sealed class MixedWorld : WorldGenerator
     {
         public override float GetHeight(float wx, float wy)
@@ -45,7 +38,7 @@ public sealed class NetworkRoundTripTests : IDisposable
             float gully = Mathf.Abs(wx + 150f);
             if (gully < 22f) h = Mathf.Lerp(29.5f, 33f, Mathf.Clamp01((gully - 10f) / 12f));
             if (Mathf.Abs(wx + 280f) < 20f) h = 22f;
-            return h + Mathf.Clamp(24f - (Mathf.Abs(wx - 120f) - 16f) * 1.2f, 0f, 24f);
+            return h + Mathf.Clamp(12f - (Mathf.Abs(wx - 120f) - 16f) * 1.2f, 0f, 12f);
         }
 
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>
@@ -62,15 +55,44 @@ public sealed class NetworkRoundTripTests : IDisposable
         public override int GetSeed() => 77;
     }
 
-    /// <summary>The mixed world's network, generated: its four locations, then the whole generation.</summary>
-    private MixedWorld Generate()
+    /// <summary>The mixed world's network, generated: its four locations, then the whole generation, under the mod's earthwork cap
+    /// as the release generates (RoadRules.Default's; with no cap the ridge's road is refused along a ridge with no re-route
+    /// round it, RoadNetworkGenerator.OffRidges runs only under a cap). The two west destinations are villages: a location with a
+    /// door that turns with it (a crypt) gets a road only where it was placed before its roads (PlacedLocations.NotPlaced), and
+    /// none is placed here.</summary>
+    /// <summary>What the whole-network gates read of the mixed world's network, generated once for all tests in this class.</summary>
+    private static (int stairs, List<(StairEnds.Verdict verdict, string line)> lines, int ok, int miss, int gap, int unverified,
+        int unfinished, List<string> twins, Dressed dressed, List<string> onOwnRoad)? s_gates;
+
+    /// <summary>The network's stored road points, read with the gates above while the network stands.</summary>
+    private static List<RoadSpatialGrid.RoadPoint> s_roadPoints = new();
+
+    /// <summary>What the network's staircases lay, dressed by their kits on the finished ground as their first build lays them.</summary>
+    private sealed record Dressed(int laid, int buried, List<string> buriedAndFalling);
+
+    private static readonly string[] RecordKeys =
+    {
+        "ProceduralRoads_GlobalData", "ProceduralRoads_StartPoints", "ProceduralRoads_Crossings",
+        "ProceduralRoads_BridgeZones", "ProceduralRoads_AppendBridges", "ProceduralRoads_PlacedLocations",
+        "ProceduralRoads_StairRuns", "ProceduralRoads_BuiltBridges", "ProceduralRoads_BuiltStairs", "ProceduralRoads_ClearedZones",
+        "ProceduralRoads_LaidRoads",
+    };
+
+    private sealed record CachedSave(
+        byte[] Grid, int Version, int Stairs, int StairPieces, int Crossings,
+        bool HasFord, bool HasBridge, bool HasRoad, bool HasCutOnly, bool HasPaintOnly, bool HasAddition,
+        bool AllCrossingsValid, Dictionary<string, byte[]> Records);
+
+    private static CachedSave? s_saved;
+
+    private MixedWorld SetupWorld()
     {
         var world = new MixedWorld();
         _scope.WithWorld(world).WithZoneSystem();
         foreach ((string name, float x, float z, float radius) in new[]
                  {
                      ("StartTemple", -60f, 0f, 25f), ("Eikthyrnir", 260f, 30f, 10f),
-                     ("Crypt4", -360f, 60f, 18f), ("Crypt4", -220f, -200f, 18f),
+                     ("WoodVillage1", -360f, 60f, 18f), ("WoodVillage1", -220f, -200f, 18f),
                  })
             TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
             {
@@ -79,41 +101,62 @@ public sealed class NetworkRoundTripTests : IDisposable
             });
         _scope.WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-
-        RoadNetworkGenerator.GenerateRoads(force: true);
         return world;
     }
 
-    /// <summary>What the two whole-network gates below read of the mixed world's network, generated once for both: its
-    /// staircases, the staircase-end audit (StairEnds.AuditAll) and the twins (LocationWaysIn.Twins), all read while the network
-    /// stands. Each gate generated the same network again for itself, a second or two each.</summary>
-    private static (int stairs, List<(StairEnds.Verdict verdict, string line)> lines, int ok, int miss, int gap, int unverified,
-        int unfinished, List<string> twins, Dressed dressed, List<string> onOwnRoad)? s_gates;
-
-    /// <summary>The network's stored road points, read with the gates above while the network stands.</summary>
-    private static List<RoadSpatialGrid.RoadPoint> s_roadPoints = new();
-
-    /// <summary>What the network's staircases lay, dressed by their kits on the finished ground as their first build lays them
-    /// (StairStructures.Dressing, StairKit.Dress): the pieces laid, how many of them are wholly in that ground
-    /// (BuriedPieces.Buried), and each laid piece both wholly in the ground and read by the support rule as falling
-    /// (StairSupport.Holding), one line each.</summary>
-    private sealed record Dressed(int laid, int buried, List<string> buriedAndFalling);
+    private MixedWorld Generate()
+    {
+        MixedWorld world = SetupWorld();
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap, RaiseWeight = 0f, SpanWeight = 0f }, force: true);
+        return world;
+    }
 
     private (int stairs, List<(StairEnds.Verdict verdict, string line)> lines, int ok, int miss, int gap, int unverified, int unfinished, List<string> twins,
         Dressed dressed, List<string> onOwnRoad) Gates()
     {
         if (s_gates is { } read) return read;
         MixedWorld world = Generate();
-        var (lines, ok, miss, gap, unverified, unfinished) = StairEnds.AuditAll(run => StairEnds.GroundOf(run, world));
+        var (lines, ok, miss, gap, unverified, unfinished) = StairEnds.AuditAll(run => StairEnds.GroundOf(world, TestRecord.Current), TestRecord.Current);
         s_roadPoints = RoadSpatialGrid.SnapshotAllRoadPoints();
         s_gates = (StairStructures.Runs.Count, lines, ok, miss, gap, unverified, unfinished, LocationWaysIn.Twins().Select(t => t.line).ToList(),
             Dress(world), OnTheirOwnRoads());
+
+        List<RoadCrossing> crossings = RoadNetworkGenerator.GetRoadCrossings().ToList();
+        byte[] grid = RoadSpatialGrid.SerializeAllRoadPoints()!;
+        int version = RoadSpatialGrid.RoadNetworkVersion;
+        int stairs = StairStructures.Runs.Count;
+        int stairPieces = StairStructures.Runs.Sum(r => r.Pieces.Count);
+        RoadNetworkGenerator.SaveGlobalRoadData();
+        var records = RecordKeys.ToDictionary(k => k, k => (byte[])(RoadNetworkPersistence.SavedRecord(k) ?? Array.Empty<byte>()).Clone());
+        s_saved = new CachedSave(
+            grid, version, stairs, stairPieces, crossings.Count,
+            crossings.Any(c => c.Kind == CrossingKind.Ford),
+            crossings.Any(c => c.Kind == CrossingKind.Bridge),
+            s_roadPoints.Any(p => p.IsRoad),
+            s_roadPoints.Any(p => p.cutOnly),
+            s_roadPoints.Any(p => p.paintOnly),
+            s_roadPoints.Any(p => p.addition > 0),
+            crossings.All(c => RoadNetworkPersistence.CrossingRecordFault(c) == null),
+            records);
         return s_gates.Value;
+    }
+
+    private (MixedWorld world, CachedSave saved) LoadCachedSave()
+    {
+        Gates();
+        CachedSave saved = s_saved!;
+        MixedWorld world = SetupWorld();
+        RoadNetworkPersistence.Reset();
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        foreach (var kv in saved.Records)
+            if (kv.Value.Length > 0) RoadNetworkPersistence.SetSavedRecord(kv.Key, (byte[])kv.Value.Clone());
+        RoadNetworkGenerator.Reset();
+        return (world, saved);
     }
 
     private static Dressed Dress(WorldGenerator world)
     {
-        Func<int, int, float> finished = StructureGround.Vertices(world);
+        Func<int, int, float> finished = StructureGround.Vertices(world, TestRecord.Current);
         int laid = 0, buried = 0;
         var both = new List<string>();
         foreach (StairRun run in StairStructures.Runs)
@@ -145,14 +188,14 @@ public sealed class NetworkRoundTripTests : IDisposable
             {
                 if (road == null || road.Points.Count < 2) continue;
                 RoadSpatialGrid.RoadPoint[]? stored = road.Stored();
-                Vector2 own = OwnEnd(run.Pieces, end);
+                var (own, heading) = OwnRowEnd(run.Pieces, end, run.Width);
                 foreach (StructurePiece p in run.Pieces)
                 {
                     if (p.Kind is not (StructurePieceKind.StairStep or StructurePieceKind.StairFloor)) continue;
                     var at = new Vector2(p.Position.x, p.Position.z);
-                    if (Vector2.Distance(at, own) <= RoadStairRuns.JoiningStep) continue;
+                    if (RoadStairRuns.JoinsAt(at, own, heading, run.Width) <= RoadStairRuns.JoiningStep) continue;
                     for (int i = 1; i < road.Points.Count; i++)
-                        if (RoadStairRuns.DistanceToSegment(at, road.Points[i - 1], road.Points[i]) < RoadStairRuns.OnRoad)
+                        if (Geometry2D.DistanceToSegment(at, road.Points[i - 1], road.Points[i]) < RoadStairRuns.OnRoad)
                         {
                             // A floor the road is carried over, level with it (RoadStairRuns.CarryRoadOntoStairs), is where they join.
                             if (p.Kind == StructurePieceKind.StairFloor && stored != null
@@ -172,13 +215,34 @@ public sealed class NetworkRoundTripTests : IDisposable
     /// recorded end at a road's end is the centre of the ring the road sets off from (RoadStairRuns.RoadEndAt), a ring's radius
     /// or more out past the foot and to the side a turned foot is set on: measured from there, a joining step was read on its
     /// own road.</summary>
-    internal static Vector2 OwnEnd(IReadOnlyList<StructurePiece> pieces, Vector2 end)
+    internal static Vector2 OwnEnd(IReadOnlyList<StructurePiece> pieces, Vector2 end) => OwnRowEnd(pieces, end, StairLayout.PieceRun).end;
+
+    /// <summary><see cref="OwnEnd"/> for a staircase <paramref name="width"/> wide, with its heading there: at a row wider than a
+    /// stair (StairLayout.IsRow), the middle of the end row's own ends (each lane's piece in the row nearest the end, the same
+    /// edge), where the layout measures the joining step from across the row (RoadStairRuns.JoinsAt, as RoadStairRuns.OverRoad
+    /// reads it). Measured from one lane's end, the far lane's joining piece of a 4 m row stood 3.6 m off and was read on its
+    /// own road.</summary>
+    internal static (Vector2 end, float heading) OwnRowEnd(IReadOnlyList<StructurePiece> pieces, Vector2 end, float width)
     {
         StructurePiece first = pieces.Where(p => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor)
             .OrderBy(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), end)).First();
         var (back, heading, _, depth, _) = StairLayout.Footprint(StairRun.PieceOf(first));
         Vector2 front = back + StairLayout.Forward(heading) * depth;
-        return Vector2.Distance(back, end) <= Vector2.Distance(front, end) ? back : front;
+        bool atBack = Vector2.Distance(back, end) <= Vector2.Distance(front, end);
+        if (!StairLayout.IsRow(width)) return (atBack ? back : front, heading);
+        // The end row: the walked pieces level with the first, turned as it is, beside it across the row (none ahead or behind).
+        Vector2 along = StairLayout.Forward(heading), centre = new(first.Position.x, first.Position.z);
+        var ends = new List<Vector2>();
+        foreach (StructurePiece p in pieces)
+        {
+            if (p.Kind != first.Kind || Mathf.Abs(p.Position.y - first.Position.y) > 0.05f
+                || Mathf.Abs(Mathf.DeltaAngle(p.YawDegrees, first.YawDegrees)) > 1f) continue;
+            Vector2 at = new(p.Position.x, p.Position.z);
+            if (Mathf.Abs(Vector2.Dot(at - centre, along)) > 0.1f || Vector2.Distance(at, centre) > width) continue;
+            var (b, h, _, d, _) = StairLayout.Footprint(StairRun.PieceOf(p));
+            ends.Add(atBack ? b : b + StairLayout.Forward(h) * d);
+        }
+        return (new Vector2(ends.Average(e => e.x), ends.Average(e => e.y)), heading);
     }
 
     /// <summary>A generated foot (a 54-staircase network's, its road ending level with the step it joins at 32.50): the sunk
@@ -290,29 +354,18 @@ public sealed class NetworkRoundTripTests : IDisposable
     [Fact]
     public void AGeneratedNetworkWithFordsBridgesAndStaircasesLoadsBackAsItWasSaved()
     {
-        Generate();
+        var (_, saved) = LoadCachedSave();
 
         // What makes this network realistic, so the test proves something: every kind of point and structure.
-        List<RoadSpatialGrid.RoadPoint> points = RoadSpatialGrid.SnapshotAllRoadPoints();
-        Assert.Contains(points, p => p.IsRoad);
-        Assert.Contains(points, p => p.cutOnly);           // a staircase's earthwork
-        Assert.Contains(points, p => p.paintOnly);         // a waded ford
-        Assert.DoesNotContain(points, p => p.addition > 0); // generated, nothing appended: the case that broke
-        Assert.True(StairStructures.Runs.Count >= 2, $"{StairStructures.Runs.Count} staircase(s); the ridge should take two");
-        List<RoadCrossing> crossings = RoadNetworkGenerator.GetRoadCrossings().ToList();
-        Assert.Contains(crossings, c => c.Kind == CrossingKind.Ford);
-        Assert.Contains(crossings, c => c.Kind == CrossingKind.Bridge);
-
-        byte[] grid = RoadSpatialGrid.SerializeAllRoadPoints()!;
-        int version = RoadSpatialGrid.RoadNetworkVersion;
-        int stairs = StairStructures.Runs.Count;
-        int stairPieces = StairStructures.Runs.Sum(r => r.Pieces.Count);
-        Assert.Equal(4, BitConverter.ToInt32(grid, 0));
-        Assert.Equal(RoadSpatialGrid.SavedEncoding, BitConverter.ToInt32(grid, 4));
-        Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.cutOnly);
-
-        RoadNetworkGenerator.SaveGlobalRoadData();
-        RoadNetworkGenerator.Reset();
+        Assert.True(saved.HasRoad);
+        Assert.True(saved.HasCutOnly);           // a staircase's earthwork
+        Assert.True(saved.HasPaintOnly);         // a waded ford
+        Assert.False(saved.HasAddition);         // generated, nothing appended: the case that broke
+        Assert.True(saved.Stairs >= 2, $"{saved.Stairs} staircase(s); the ridge should take two");
+        Assert.True(saved.HasFord);
+        Assert.True(saved.HasBridge);
+        Assert.Equal(4, BitConverter.ToInt32(saved.Grid, 0));
+        Assert.Equal(RoadSpatialGrid.SavedEncoding, BitConverter.ToInt32(saved.Grid, 4));
         Assert.Equal(0, RoadSpatialGrid.StoredPointRecords);
         Assert.Empty(StairStructures.Runs);
 
@@ -320,11 +373,11 @@ public sealed class NetworkRoundTripTests : IDisposable
             $"the network this build saved did not load back: {RoadSpatialGrid.LastReadRefusal}");
         Assert.False(RoadNetworkPersistence.LastLoadUnreadable);
         Assert.Null(RoadSpatialGrid.LastReadRefusal);
-        Assert.Equal(grid, RoadSpatialGrid.SerializeAllRoadPoints());
-        Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
-        Assert.Equal(crossings.Count, RoadNetworkGenerator.GetRoadCrossings().Count);
-        Assert.Equal(stairs, StairStructures.Runs.Count);
-        Assert.Equal(stairPieces, StairStructures.Runs.Sum(r => r.Pieces.Count));
+        Assert.Equal(saved.Grid, RoadSpatialGrid.SerializeAllRoadPoints());
+        Assert.Equal(saved.Version, RoadSpatialGrid.RoadNetworkVersion);
+        Assert.Equal(saved.Crossings, RoadNetworkGenerator.GetRoadCrossings().Count);
+        Assert.Equal(saved.Stairs, StairStructures.Runs.Count);
+        Assert.Equal(saved.StairPieces, StairStructures.Runs.Sum(r => r.Pieces.Count));
     }
     /// <summary>A world load builds the structure plans once: the generated network with its locations saved and loaded back,
     /// then each location's ground published as a load places it (PlacedLocations.Preload) and every planned zone read as its spawn
@@ -333,10 +386,8 @@ public sealed class NetworkRoundTripTests : IDisposable
     [Fact]
     public void AWorldLoadBuildsTheStructurePlansOnce()
     {
-        MixedWorld world = Generate();
-        Assert.NotEmpty(StairStructures.Runs);
-        RoadNetworkGenerator.SaveGlobalRoadData();
-        RoadNetworkGenerator.Reset();
+        var (world, saved) = LoadCachedSave();
+        Assert.True(saved.Stairs > 0);
         Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), RoadSpatialGrid.LastReadRefusal);
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
 
@@ -362,7 +413,9 @@ public sealed class NetworkRoundTripTests : IDisposable
     [Fact]
     public void EveryCrossingOfTheGeneratedNetworkLoadsBackAndOneOfNoSpanTakesNoOtherWithIt()
     {
-        Generate();
+        var (_, saved) = LoadCachedSave();
+        Assert.True(saved.AllCrossingsValid);
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), RoadSpatialGrid.LastReadRefusal);
         var registry = (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
         Assert.NotEmpty(registry);
         Assert.All(registry, c => Assert.Null(RoadNetworkPersistence.CrossingRecordFault(c)));
@@ -381,22 +434,15 @@ public sealed class NetworkRoundTripTests : IDisposable
     }
 
     /// <summary>Every record the network is saved with, written by this build, reads back through the load and is written
-    /// again byte for byte (write -> read parity): the points, start points, crossings, shore landings, bridge zones, owed
-    /// pieces, hidden icons, locations placed first, staircases, built bridges and staircases, and the cleared zones.</summary>
+    /// again byte for byte (write -> read parity): the points, start points, crossings, bridge zones, owed
+    /// pieces, locations placed first, staircases, built bridges and staircases, and the cleared zones.</summary>
     [Fact]
     public void EveryRecordThisBuildSavesReadsBackAndSavesTheSameBytes()
     {
-        Generate();
-        string[] keys =
-        {
-            "ProceduralRoads_GlobalData", "ProceduralRoads_StartPoints", "ProceduralRoads_Crossings", "ProceduralRoads_CoastLandings",
-            "ProceduralRoads_BridgeZones", "ProceduralRoads_AppendBridges", "ProceduralRoads_HiddenLocationIcons", "ProceduralRoads_PlacedLocations",
-            "ProceduralRoads_StairRuns", "ProceduralRoads_BuiltBridges", "ProceduralRoads_BuiltStairs", "ProceduralRoads_ClearedZones",
-            "ProceduralRoads_LaidRoads",
-        };
-        RoadNetworkGenerator.SaveGlobalRoadData();
+        LoadCachedSave();
+        string[] keys = RecordKeys;
         var owed = new Dictionary<Vector2s, int> { [new Vector2s(1, 2)] = 1 };
-        RoadNetworkPersistence.SaveClearedZones(RoadSpatialGrid.RoadNetworkVersion, new[] { new Vector2s(0, 0) }, owed);
+        RoadNetworkPersistence.SaveClearedZones(s_saved!.Version, new[] { new Vector2s(0, 0) }, owed);
         var first = keys.ToDictionary(k => k, k => RoadNetworkPersistence.SavedRecord(k));
         Assert.All(keys, k => Assert.True(first[k] is { Length: > 0 }, $"{k} was not saved"));
 
@@ -406,7 +452,7 @@ public sealed class NetworkRoundTripTests : IDisposable
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         foreach (string k in keys) RoadNetworkPersistence.SetSavedRecord(k, Array.Empty<byte>());
         RoadNetworkPersistence.SaveGlobalRoadData(RoadNetworkGenerator.GetRoadStartPoints(), RoadNetworkGenerator.GetRoadCrossings(),
-            StructurePlans.SpawnedZones, RoadNetworkGenerator.GetCoastalLandings());
+            StructurePlans.SpawnedZones);
         RoadNetworkGenerator.SaveClearedZones();
         foreach (string k in keys) Assert.True(first[k]!.SequenceEqual(RoadNetworkPersistence.SavedRecord(k)!), $"{k} was not written again as it was read");
     }

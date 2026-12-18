@@ -1,0 +1,37 @@
+# Curated net48 (Mono) parity and runtime smoke suite run on pull requests (1 shard, ~3-4 min on Mono).
+# The full net48 suite runs on push to master, nightly schedule, and workflow_dispatch.
+# Covers: Mono BCL/unsafe/Marshal interop, GC/memory admission, threading/concurrency, ZDO persistence/sync,
+# docs/owner guards, and representative end-to-end network/bridge/staircase/viaduct integration.
+ProceduralRoads.Tests.AnyThreadLogTests
+ProceduralRoads.Tests.ApproachEndsGateTests
+ProceduralRoads.Tests.BiomeBlendedHeightTests
+ProceduralRoads.Tests.BiomeRulesSnapshotTests
+ProceduralRoads.Tests.BridgeLifecycleTests
+ProceduralRoads.Tests.CellMapTests
+ProceduralRoads.Tests.ClientNetworkSyncTests
+ProceduralRoads.Tests.CrossIslandReadsTests
+ProceduralRoads.Tests.DvergrViaductRoadTests
+ProceduralRoads.Tests.EmptySaveTests
+ProceduralRoads.Tests.FloatBitsTests
+ProceduralRoads.Tests.GenerationConfigurationTests
+ProceduralRoads.Tests.GenerationMemoryAdmissionTests
+ProceduralRoads.Tests.GenerationMemoryTests
+ProceduralRoads.Tests.GenerationProgressTests
+ProceduralRoads.Tests.GenerationTableTests
+ProceduralRoads.Tests.IslandRegenerationTests
+ProceduralRoads.Tests.IslandSetRegenerationTests
+ProceduralRoads.Tests.JobSignatureTests
+ProceduralRoads.Tests.LayoutsAheadTests
+ProceduralRoads.Tests.ManualRoadPipelineTests
+ProceduralRoads.Tests.NetworkRoundTripTests
+ProceduralRoads.Tests.OperatorRegenerationTests
+ProceduralRoads.Tests.OwnerLiteralTests
+ProceduralRoads.Tests.OwnersDocTests
+ProceduralRoads.Tests.ReleasedSavePolicyTests
+ProceduralRoads.Tests.RiverWeightReadsTests
+ProceduralRoads.Tests.RoadParallelTests
+ProceduralRoads.Tests.RoadStairTests
+ProceduralRoads.Tests.SavedRecordBytesTests
+ProceduralRoads.Tests.SavedRecordOrderTests
+ProceduralRoads.Tests.UnityRandomTests
+ProceduralRoads.Tests.ValheimVersionCompatibilityTests

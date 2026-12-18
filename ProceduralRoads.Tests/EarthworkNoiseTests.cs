@@ -17,8 +17,8 @@ public class EarthworkNoiseTests
     private static TerrainComp Causeway(float amplitude, float fillSpread = 0f)
     {
         using var scope = new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.Amplitude).AndKeep(() => RoadEarthworkNoise.FillSpread);
-        RoadEarthworkNoise.Amplitude = amplitude; RoadEarthworkNoise.FillSpread = fillSpread;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FaceNoise = amplitude, FillSpread = fillSpread };
         scope.WithWorld(new SyntheticWorld { HasRiver = false, HasMountain = false });
         var zone = new Vector2s(0, 0);
         Heightmap hm = scope.RegisterHeightmap(zone, Width);
@@ -80,8 +80,8 @@ public class EarthworkNoiseTests
     [Fact]
     public void FillSpreadsOnlyOverFlatGround()
     {
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.FillSpread).AndKeep(() => RoadEarthworkNoise.Amplitude);
-        RoadEarthworkNoise.FillSpread = 1f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FillSpread = 1f };
         // 4 m of fill on flat ground: 3 m of extra reach.
         Assert.Equal(3f, RoadEarthworkNoise.FillExtra(new Vector2(0, 0), 14f, (x, z) => 10f), 3);
         // The same fill across a 30% sidehill: nothing, no apron.
@@ -91,7 +91,7 @@ public class EarthworkNoiseTests
         Assert.Equal(0f, RoadEarthworkNoise.FillExtra(new Vector2(0, 0), 10.8f, (x, z) => 10f));
         Assert.True(RoadTerrainModifier.GatherRadius(4f) >= RoadTerrainModifier.MaxInfluenceRadius(4f) + RoadEarthworkNoise.FillSpreadMax - 1e-4f);
         // With no spread the gather uses the fit reach, including its rounding allowance.
-        RoadEarthworkNoise.FillSpread = 0f; RoadEarthworkNoise.Amplitude = 0f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FillSpread = 0f, FaceNoise = 0f };
         Assert.Equal(RoadTerrainModifier.FitReach(4f), RoadTerrainModifier.GatherRadius(4f));
     }
 

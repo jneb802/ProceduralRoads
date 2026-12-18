@@ -64,16 +64,16 @@ public sealed class LateLandingCaptureTests
     {
         Piece c = Piece.Load(fixture);
         using var cap = GradeCap.At(c.Cap);
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         IReadOnlyList<bool>? held = c.Held.Count == c.Points.Count ? c.Held : null;
 
         var heights = new List<float>(c.Accepted);
-        bool ok = RoadPitches.LandEnd(c.Points, heights, c.AtStart, RoadGrade.Configured, out List<float>? grades, out var ends, c.Grades, held, c.Before);
+        bool ok = RoadPitches.LandEnd(rules, c.Points, heights, c.AtStart, RoadGrade.Configured, out List<float>? grades, out var ends, c.Grades, held, c.Before);
         Assert.Equal(c.Ok, ok);
         Assert.Equal(c.After, ends);
         // Landed as generation landed it: the landing, and only what it changes. These captures were accepted with edges
-        // beside a rest allowed past the grade cap; such an edge is a last-resort pitch now (RoadPitches.LimitCap), so the
+        // beside a rest allowed past the grade cap; such an edge is a last-resort pitch (RoadPitches.LimitCap), so the
         // landing keeps the schedule it was accepted on: every edge of the landed road is within the cap, or within its
         // pitch's limit where the schedule gives it one.
         bool pastCap = c.Grades != null && c.Grades.Exists(g => g > RoadGrade.Configured + 1e-6f);
@@ -85,14 +85,14 @@ public sealed class LateLandingCaptureTests
             else
                 Assert.True(Mathf.Abs(heights[i] - c.Landed[i]) < 1e-4f,
                     FormattableString.Invariant($"{fixture}: at ({c.Points[i].x:F1}, {c.Points[i].y:F1}) landed {heights[i]:F3}, generation {c.Landed[i]:F3}"));
-        Assert.False(RoadPitches.LeavesItsLanding(c.Points, heights, c.AtStart, !c.AtStart, RoadGrade.Configured), $"{fixture}: a pitch runs into its landed end");
+        Assert.False(RoadPitches.LeavesItsLanding(rules, c.Points, heights, c.AtStart, !c.AtStart, RoadGrade.Configured), $"{fixture}: a pitch runs into its landed end");
         // The far end of the road is as it was accepted.
         int far = c.AtStart ? heights.Count - 1 : 0;
         Assert.Equal(c.Accepted[far], heights[far]);
 
         // Landed again on what the road now carries (its schedule and its landed ends): nothing moves.
         var again = new List<float>(heights);
-        Assert.True(RoadPitches.LandEnd(c.Points, again, c.AtStart, RoadGrade.Configured, out _, out _, grades, held, ends));
+        Assert.True(RoadPitches.LandEnd(rules, c.Points, again, c.AtStart, RoadGrade.Configured, out _, out _, grades, held, ends));
         for (int i = 0; i < again.Count; i++)
             Assert.True(Mathf.Abs(again[i] - heights[i]) < 1e-4f,
                 FormattableString.Invariant($"{fixture}: landed again, ({c.Points[i].x:F1}, {c.Points[i].y:F1}) moved {heights[i]:F3} -> {again[i]:F3}"));

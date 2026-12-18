@@ -23,9 +23,9 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadRide
 {
-    /// <summary>Centrelines within this of each other are one road: the road's width, the Roads/RoadWidth setting (two roads
-    /// nearer than it overlap). The one owner of road width, and every rule that follows it (docs/OWNERS.md).</summary>
-    public static float Reach => RoadNetworkGenerator.RoadWidth;
+    /// <summary>Centrelines within this of each other are one road: the road's width (<see cref="RoadConstants.RoadWidth"/>; two
+    /// roads nearer than it overlap). Every rule that follows the road's width reads it there (docs/OWNERS.md).</summary>
+    public static float Reach => RoadConstants.RoadWidth;
     /// <summary>Headings within this many degrees (either way along) are the same corridor.</summary>
     public const float Angle = 25f;
     /// <summary>Within this of the other road's surface the two are at one height (RoadBeside's height).</summary>
@@ -173,7 +173,7 @@ public static class RoadRide
         {
             for (int i = 0; i < points.Count; i++)
             {
-                var q = new RoadSpatialGrid.RoadPoint(points[i], RoadConstants.DefaultRoadWidth, heights[i]);
+                var q = new RoadSpatialGrid.RoadPoint(points[i], RoadConstants.RoadWidth, heights[i]);
                 var key = (Mathf.FloorToInt(q.p.x / Cell), Mathf.FloorToInt(q.p.y / Cell));
                 if (!m_cells.TryGetValue(key, out var list)) m_cells[key] = list = new List<int>();
                 list.Add(m_points.Count);
@@ -183,7 +183,6 @@ public static class RoadRide
         }
 
         /// <summary>A structure's line in a road's place (a deck from bank to bank).</summary>
-        internal void AddSegment(Vector2 a, Vector2 b, float ha, float hb) => m_segments.Add(new Segment(a, b, ha, hb));
         internal void AddSegment(Segment s) => m_segments.Add(s);
 
         private static IReadOnlyList<StairRun> StairStructuresRuns() => StairStructures.Runs;

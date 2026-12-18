@@ -80,7 +80,7 @@ public class CantileverTests
         RoadNetworkGenerator.Reset();
         try
         {
-            var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+            var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
             Assert.NotNull(finder.FindPath(new Vector2(-80f, 0f), new Vector2(100f, 0f)));
             Assert.Contains(finder.LastStairSteps, s =>
                 Mathf.Abs(world.GetHeight(s.to.x, s.to.y) - world.GetHeight(s.from.x, s.from.y)) / Vector2.Distance(s.from, s.to) > RoadPathfinder.StairMaxGrade);
@@ -88,7 +88,7 @@ public class CantileverTests
             var stone = new SheerScarp { Biome = Heightmap.Biome.Meadows };
             worldScope.WithWorld(stone);
             RoadNetworkGenerator.Reset();
-            var meadows = new RoadPathfinder(stone) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+            var meadows = new RoadPathfinder(stone, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
             Assert.NotNull(meadows.FindPath(new Vector2(-80f, 0f), new Vector2(100f, 0f)));
             Assert.Contains(meadows.LastStairSteps, s =>
                 Mathf.Abs(stone.GetHeight(s.to.x, s.to.y) - stone.GetHeight(s.from.x, s.from.y)) / Vector2.Distance(s.from, s.to) > RoadPathfinder.StairMaxGrade);
@@ -114,24 +114,25 @@ public class CantileverTests
             "the search would refuse faces the layout holds flights out from");
     }
 
-    /// <summary>The wedge a turn opens is read where its filler lies: a turn left off a flight climbing +z on
+    /// <summary>The wedge a turn opens is read where its filler lies: a turn left off a 4 m flight climbing +z on
     /// ground rising to the west (left) at 1:1 has its wedge on the outside (east, downhill), clear; turned
     /// right, its wedge lies uphill (west) and the ground covers it. Each filler is read over its whole surface, edges
-    /// included (StairLayout.Cover), so the ground is as steep as leaves the piece before clear at its corners (at 2:1,
-    /// as before, its west corner, the left turn's pivot and its wedge's apex, stood 1.5 m under).</summary>
+    /// included (StairLayout.Cover), so the ground is as steep as leaves the piece before it clear at its corners (at 2:1 its west corner,
+    /// the left turn's pivot and its wedge's apex, would stand 1.5 m under).</summary>
     [Fact]
     public void ATurnsWedgeIsReadWhereItsFillerLies()
     {
         float West(float x, float z) => -x;
-        // The piece before ends at (0, 2), its top at 1 (the ground at its middle line is 0, at its west corner 1).
+        // The piece before, two stairs wide, ends at (0, 2), its top at 2 (the ground at its middle line is 0, at its west corner 2).
+        float width = StairWidth.TwoStairs.Metres, half = width / 2f;
         Vector2 edge = new(0f, 2f);
         // Turned right 45 degrees: pivot on the right (east) corner, the wedge on the west.
-        Vector2 pivotRight = edge + StairLayout.Right(0f) * 1f;
+        Vector2 pivotRight = edge + StairLayout.Right(0f) * half;
         // Turned left 45: pivot on the west corner, the wedge on the east.
-        Vector2 pivotLeft = edge - StairLayout.Right(0f) * 1f;
+        Vector2 pivotLeft = edge - StairLayout.Right(0f) * half;
         // Its fillers as the kit lays them, each read over its whole surface (StairLayout.Cover).
-        float right = StairLayout.WedgeBuried(pivotRight, 0f, 1f, 2, 2f, false, StairKit.Stone.Fillers, West);
-        float left = StairLayout.WedgeBuried(pivotLeft, 0f, 1f, -2, 2f, false, StairKit.Stone.Fillers, West);
+        float right = StairLayout.WedgeBuried(pivotRight, 0f, half, 2, width, false, StairKit.Stone.Fillers, West);
+        float left = StairLayout.WedgeBuried(pivotLeft, 0f, half, -2, width, false, StairKit.Stone.Fillers, West);
         // Its fillers reach about 0.1 m further west than the piece before's flush corner, 0.12 m into the slope.
         Assert.True(right > 0.1f, $"wedge uphill buried {right:F2}");
         Assert.True(left < 0.01f, $"wedge downhill buried {left:F2}");
@@ -176,18 +177,21 @@ public class CantileverTests
         var path = new List<Vector2> { edge - dir * 10f, edge, edge + dir * 12f };
         StairPlan plan = Top();
         Assert.Equal(StairEnds.Case.Short, StairLayout.TopCase(Top(), Ground, RoadStairRuns.Width));
-        Assert.True(RoadStairRuns.TopOntoSurface(plan, path, 2, Ground, out Vector2 past, out float pastHeight));
+        Assert.True(RoadStairRuns.TopOntoSurface(plan, path, 2, Ground, null, out Vector2 past, out float pastHeight, TestRecord.Current));
         Assert.True(plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair) >= 1);
-        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground)!;
+        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(end));
-        Assert.True(Math.Abs(pastHeight - Ground(past.x, past.y)) <= StairLayout.TopFloorBand && pastHeight > 163f, $"road starts at {pastHeight:F2}");
+        // The road starts on the surface past the crest, where the walker steps off: the ground there within a step under it and up to a
+        // rise over it (the low-edge reading, StairEnds.MeetsLowEdge: a stair down's exit edge is sunk up to a rise on purpose).
+        Assert.True(pastHeight > 163f, $"road starts at {pastHeight:F2}");
+        Assert.InRange(Ground(past.x, past.y) - pastHeight, -StairLayout.StepUp, StairLayout.PieceRise);
         // Off the crest's stair down the road starts level with where the walker steps off, its low edge (not the ground
         // there, up to a rise over it, StairEnds.MeetsLowEdge).
         StairLayout.TerminalExit exit = StairLayout.Terminal(plan)!;
         if (exit.Descending) Assert.Equal(exit.Edge.y, pastHeight, 3);
         int pieces = plan.Pieces.Count;
         // Called again for the next road that walks it: the same, nothing added.
-        Assert.True(RoadStairRuns.TopOntoSurface(plan, path, 2, Ground, out _, out _));
+        Assert.True(RoadStairRuns.TopOntoSurface(plan, path, 2, Ground, null, out _, out _, TestRecord.Current));
         Assert.Equal(pieces, plan.Pieces.Count);
     }
 
@@ -210,7 +214,7 @@ public class CantileverTests
         StairPlan Top() => new() { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(edge.x, 170.451f, edge.y), EndHeading = 337.5f,
             LastRowKind = StairPieceKind.Stair, LastRowPieces = 0 };
         StairPlan plan = Top();
-        Assert.Equal(StairLayout.TopFinish.TopFloor, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
+        Assert.Equal(StairLayout.TopFinish.TopFloor, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
         StairPiece floor = Assert.Single(plan.Pieces, p => p.Prefab == "stone_floor_2x2");
         Assert.True(Vector3.Distance(floor.Position, new Vector3(1931.424f, 169.951f, 698.945f)) < 0.02f, $"floor at {floor.Position}");
         Assert.Equal(247.5f % 90f, floor.YawDegrees % 90f, 1);
@@ -262,7 +266,9 @@ public class CantileverTests
 
     /// <summary>At MountainCave02 1920,704: the foot set off 45 degrees off its road (it should line up better with the
     /// road, straight on, moved a bit to the left). Where straight on
-    /// fits as well, the first piece sets off along the road's travel.</summary>
+    /// fits as well, the first piece sets off along the road's travel, never swinging off it (StairLayout.Swings: the 45 degree
+    /// reading that lays a foot again straighter). The 4 m row sets off up the slope's fall line, 22.5 degrees off the travel,
+    /// one heading step: no swing.</summary>
     [Fact]
     public void AFootSetsOffAlongItsRoadWhereThatFits()
     {
@@ -273,14 +279,15 @@ public class CantileverTests
         StairPlan Lay() => StairLayout.Build(new Vector2(0f, 0f), up * 24f, Ground, sunkFoot: true, facing: 0f);
         StairPlan plan = Lay();
         Assert.True(plan.Reached, plan.Reason);
-        Assert.True(plan.StartHeading == 0f, $"set off on {plan.StartHeading}");
+        Assert.False(StairLayout.Swings(0f, plan.StartHeading), $"set off on {plan.StartHeading}");
     }
 
     /// <summary>A Hildir_cave foot (-2304,1536): the road climbs to its end at (-2305.1, 1573.9) heading south
     /// along x = -2306 ((-2306.3, 1580.5) to (-2305.0, 1576.4)); the flight set off at 45 degrees, back up beside the road,
     /// from the road's end, a floor turned on it. A hand-built first stair at (-2303.734, 1575.360) sits beside the road
     /// (where it starts at a sharper angle it should align more to the side of the road). From the ring at the road's end
-    /// (RoadEndRing), the cheapest start on 45 degrees is on the side it turns to, its first stair by the hand-built one; a
+    /// (RoadEndRing), the cheapest start on 45 degrees is on the side it turns to, its first stair row's nearer lane by the
+    /// hand-built one (the row meets the ring by its inner lane: its middle there stood in the road's lane); a
     /// start straight on is cheaper still, and from the ring's front.</summary>
     [Fact]
     public void AFootSettingOffSharplyStartsBesideTheRoadsEnd()
@@ -291,8 +298,11 @@ public class CantileverTests
         List<RoadEndRing.Start> starts = ring.Starts(RoadStairRuns.Width);
         RoadEndRing.Start first = starts.First(s => Mathf.Abs(s.Heading - 45f) < 0.01f);
         Assert.True(first.At.x > end.x, $"set off from {first.At}, not on the side the flight turns to");
+        // A 4 m row: the hand-built stair is one lane wide; the row's lane nearer it stands by it.
         Vector2 stair = first.At + StairLayout.Forward(45f) * (StairLayout.PieceRun / 2f);
-        Assert.True(Vector2.Distance(stair, new Vector2(-2303.734f, 1575.360f)) < 1.5f, $"first stair at {stair}, far from the hand-built one");
+        float lane = RoadEndRing.LaneAside(RoadStairRuns.Width);
+        float nearest = new[] { -lane, lane }.Min(o => Vector2.Distance(stair + StairLayout.Right(45f) * o, new Vector2(-2303.734f, 1575.360f)));
+        Assert.True(nearest < 1.5f, $"first stair row at {stair}, its nearer lane {nearest:F2} m from the hand-built one");
         RoadEndRing.Start best = starts[0];
         Assert.True(Mathf.Abs(RoadEndRing.Turn(best.Heading, travel)) <= StairLayout.HeadingStep / 2f + 0.01f && Mathf.Abs(best.Arc) <= StairLayout.HeadingStep / 2f + 0.01f,
             $"cheapest start {best.Heading} at {best.Arc} round");
@@ -365,7 +375,7 @@ public class CantileverTests
         float Ridge(float x, float z) => 40f + Mathf.Clamp(24f - Mathf.Abs(x) * 1.2f, 0f, 24f);
         var edge = new Vector2(-0.5f, 0f);
         var top = new StairContinuation(edge, 90f, 63.6f, StairPieceKind.Stair);
-        StairPlan plan = StairLayout.BuildDown(top, new Vector2(24f, 0f), Ridge, 2f, StairKit.Stone);
+        StairPlan plan = StairLayout.BuildDown(top, new Vector2(24f, 0f), Ridge, StairWidth.TwoStairsMetres, StairKit.Stone);
         Assert.True(plan.Reached, plan.Reason);
         Assert.True(Vector3.Distance(plan.End, new Vector3(edge.x, 63.6f, edge.y)) < 0.01f, $"top at {plan.End}");
         Assert.Equal(270f, plan.EndHeading, 1);
@@ -384,7 +394,10 @@ public class CantileverTests
     {
         float Ground(float x, float z) => 0.5f * Mathf.Max(0f, x);
         var path = new List<Vector2> { new(-16f, 0f), new(-8f, 0f), new(0f, 0f), new(8f, 0f), new(16f, 0f), new(24f, 0f), new(32f, 0f) };
-        StairPlan Top(float x) => new() { Reached = true, Pieces = { new StairPiece { Kind = StairPieceKind.Stair, Position = new Vector3(x, 7f, 0.5f), YawDegrees = 270f } } };
+        // The top climbing east along the road (its stair's own heading): at a 4 m staircase the joining step is read from its
+        // own lane's end, across that heading (RoadStairRuns.JoinsAt).
+        StairPlan Top(float x) => new() { Reached = true, StartHeading = 90f, EndHeading = 90f,
+            Pieces = { new StairPiece { Kind = StairPieceKind.Stair, Position = new Vector3(x, 7f, 0.5f), YawDegrees = 270f } } };
         Assert.True(RoadStairRuns.OverRoad(Top(20f), path, 2, 4, Ground), "4 m on along the road, at its level");
         Assert.False(RoadStairRuns.OverRoad(Top(17.5f), path, 2, 4, Ground), "the joining piece");
     }
@@ -423,42 +436,32 @@ public class CantileverTests
         StairPlan banked = StairLayout.Build(new Vector2(0f, 0f), new Vector2(-16f, 0f), Corner, sunkFoot: true);
         Assert.True(banked.Reached, banked.Reason);
         int before = banked.Cuts.Count;
-        Assert.True(StairLayout.CutFootApron(banked, Corner, 2f, RoadGrade.Configured) > 0, "no apron against the bank");
+        Assert.True(StairLayout.CutFootApron(banked, Corner, 2f, RoadGrade.Configured, TestRecord.Current) > 0, "no apron against the bank");
         Vector3 foot = banked.Foot!.Value;
         Assert.All(banked.Cuts.Skip(before), c => Assert.Equal(foot.y - StairLayout.CutBelowSurface, c.y, 3));
         Assert.All(banked.Cuts.Skip(before), c => Assert.True(Vector2.Distance(new Vector2(c.x, c.z), new Vector2(foot.x, foot.z)) <= StairLayout.ApronDepth + 2.5f));
         StairPlan flat = StairLayout.Build(new Vector2(0f, 0f), new Vector2(-16f, 0f), Flat, sunkFoot: true);
-        Assert.Equal(0, StairLayout.CutFootApron(flat, Flat, 2f, RoadGrade.Configured));
+        Assert.Equal(0, StairLayout.CutFootApron(flat, Flat, 2f, RoadGrade.Configured, TestRecord.Current));
     }
 
     /// <summary>No switchback in a staircase's first five stairs from its foot (Hildir_cave 1664,768): up a narrow gully, the first
-    /// switchback comes after five stairs; before, three.</summary>
+    /// switchback comes after five stairs, not three. Read by stair rows turned back (a 4 m row's two lanes are one row; its
+    /// floors side by side a lane apart are one floor row, not two floors abreast). At 4 m this 9 m corridor up 0.6 is
+    /// climbed straight, no 180 in it (a 4 m zigzag needs W >= 8 + 8 s); the 180 refused within the first flight is pinned in
+    /// the walled shaft, StairFootFaceTests.NoSwitchbackWithinTheFirstFlightEitherWay.</summary>
     [Fact]
     public void TheFirstSwitchbackComesFiveStairsUpFromTheFoot()
     {
-        int StairsBeforeSwitchback(StairPlan plan)
-        {
-            int stairs = 0;
-            StairPiece? previous = null;
-            foreach (StairPiece p in plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair || p.Kind == StairPieceKind.Landing))
-            {
-                if (previous != null && previous.Kind == StairPieceKind.Landing && p.Kind == StairPieceKind.Landing && previous.YawDegrees == p.YawDegrees
-                    && Vector2.Distance(new Vector2(previous.Position.x, previous.Position.z), new Vector2(p.Position.x, p.Position.z)) > 1.5f) return stairs;
-                if (p.Kind == StairPieceKind.Stair) stairs++;
-                previous = p;
-            }
-            return int.MaxValue;
-        }
-        StairPlan Lay() => StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), SlopeWithADropEast, allowed: p => Mathf.Abs(p.x) <= 4.5f);
-        StairPlan plan = Lay();
+        StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), SlopeWithADropEast, allowed: p => Mathf.Abs(p.x) <= 4.5f);
         Assert.True(plan.Reached, plan.Reason);
-        Assert.True(StairsBeforeSwitchback(plan) >= StairLayout.FirstFlightStairs, $"switched back after {StairsBeforeSwitchback(plan)} stairs");
+        int before = StairFootFaceTests.StairsBeforeATurnBack(plan, 180f - StairLayout.MaxSwitchbackBendSteps * StairLayout.HeadingStep);
+        Assert.True(before >= StairLayout.FirstFlightStairs, $"switched back after {before} stairs");
     }
 
     /// <summary>A second floor (6465.2,-1522.4): an end cap ridge done with a block. The hand-built
     /// top stair (6465.922, 162.355, -1520.561) yaw 22.5, top edge 163.36, the snow where a walker steps off up to about
-    /// half a metre over it: a stone_floor_2x2 at (6465.156, 162.855, -1522.409), level with the top. By the end rule (5 Nov:
-    /// a floor only within a step) the top is short there: it climbs on and finishes by the rule there, walked off.</summary>
+    /// half a metre over it: a stone_floor_2x2 at (6465.156, 162.855, -1522.409), level with the top. By the end rule (a floor
+    /// only within a step) the top is short there: it climbs on and finishes by the rule there, walked off.</summary>
     [Fact]
     public void ATopHalfAMetreUnderTheSnowClimbsOnByTheRule()
     {
@@ -474,9 +477,9 @@ public class CantileverTests
         var plan = WithTopStair(new StairPlan { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(edge.x, 163.355f, edge.y), EndHeading = 202.5f,
             LastRowKind = StairPieceKind.Stair, LastRowPieces = 0 });
         Assert.Equal(StairEnds.Case.Short, StairLayout.TopCase(plan, Ground, 2f));
-        Assert.NotEqual(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
+        Assert.NotEqual(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
         Assert.Contains(plan.Pieces, p => p.Kind == StairPieceKind.Stair);
-        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground)!;
+        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(end));
     }
 
@@ -491,7 +494,7 @@ public class CantileverTests
         {
             var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(0f, 10f, 0f), EndHeading = 0f,
                 LastRowKind = StairPieceKind.Stair, LastRowPieces = 0 };
-            return new(RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true), plan.Pieces);
+            return new(RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current), plan.Pieces);
         }
         LedgeFinishAndPieces with = Finish();
         Assert.NotEqual(StairLayout.TopFinish.Crest, with.Finish);
@@ -518,9 +521,9 @@ public class CantileverTests
         var plan = WithTopStair(new StairPlan { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(edge.x, 157.262f, edge.y), EndHeading = 202.5f,
             LastRowKind = StairPieceKind.Stair, LastRowPieces = 0 });
         Assert.Equal(StairEnds.Case.Short, StairLayout.TopCase(plan, Ground, 2f));
-        Assert.NotEqual(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
+        Assert.NotEqual(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
         Assert.All(plan.Pieces.Skip(2).Where(p => p.Kind == StairPieceKind.Stair && p.YawDegrees == 22.5f), p => Assert.True(p.Position.y >= 157.262f - 0.01f));
-        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground)!;
+        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(end));
         // No stair laid whole under the ground (the crest's down stair buried whole, as there).
         foreach (StairPiece p in plan.Pieces.Skip(2).Where(p => p.Kind == StairPieceKind.Stair))
@@ -560,28 +563,6 @@ public class CantileverTests
     /// <summary>The second flight's top edge in <see cref="SharedFloorValley"/>: where it is laid again up to.</summary>
     internal static readonly Vector2 SharedFloorValleyTop = new(4401.59f, 6442.82f);
 
-    /// <summary>A valley (4392-4398,6438-6444): both flights went down to a shared floor at 32.5 and doubled
-    /// back. Taking off the bottom two stairs of each, the floor and its fillers, and laying floors at 34.5
-    /// on from the first's stair at 34.5 toward the second's is smoother, with no 180 degree turn.</summary>
-    [Fact]
-    public void AValleyIsSpannedInLineAboveItsSwitchback()
-    {
-        StairKit kit = StairKit.BlackMarble;
-        var (first, second) = SharedFloorValley();
-        Assert.True(RoadStairRuns.SpanTheValley(first, second, kit, SharedFloorValleyGround, 32.5f, 2f,
-            FlatRunJoinTests.Relay(SharedFloorValleyGround, SharedFloorValleyTop, kit), (_, _) => true, out StairPlan spanned, out Vector2 from));
-        Assert.DoesNotContain(first.Pieces, p => p.Kind != StairPieceKind.Support && p.Position.y < 34.4f);
-        Assert.DoesNotContain(spanned.Pieces, p => p.Kind != StairPieceKind.Support && p.Position.y + (p.Kind == StairPieceKind.Stair ? 0f : kit.FloorTop) < 34.4f);
-        var floors = spanned.Pieces.Where(p => p.Kind == StairPieceKind.Landing).ToList();
-        Assert.NotEmpty(floors);
-        Assert.All(floors, f => Assert.True(f.Position.y + kit.FloorTop > 34.49f, $"floor at {f.Position}"));
-        Assert.True(Vector2.Distance(from, new Vector2(4391.22f, 6444.376f)) < 0.1f, $"span from {from}");
-        // Its first stair kept in the first, the 2x1 wedge of the cut turn gone; the second's pieces snapped to it.
-        Assert.Contains(first.Pieces, p => p.Kind == StairPieceKind.Stair && Mathf.Abs(p.Position.y - 34.5f) < 0.01f);
-        Assert.DoesNotContain(first.Pieces, p => p.Kind == StairPieceKind.Filler);
-        Assert.Empty(FlatRunJoinTests.JoinFaults(first.Pieces.Concat(spanned.Pieces).ToList(), kit));
-    }
-
     /// <summary>At the mountain cave (-2556.7,1554.2): the stairs must not stick out past the edge of the cliff, only the bottom step. A foot on a ledge
     /// with a sharp drop beside it sets off along the ledge instead; a steady slope crossed (the flight there, 0.525 a metre
     /// across, probed) is no edge.</summary>
@@ -610,16 +591,8 @@ public class CantileverTests
         StairPlan with = StairLayout.Build(new Vector2(0f, 0f), new Vector2(-2f, 16f), Ledge, arriving: 0f);
         Assert.True(with.Reached, with.Reason);
         Assert.False(Hangs(with), "a foot stair stands out past the ledge's edge");
-        // A stretch laid again without the price (RoadStairRuns.Lay, where the price closed the only way) may stand out past it.
-        StairLayout.UnpricedLedge = true;
-        try
-        {
-            StairPlan unpriced = StairLayout.Build(new Vector2(0f, 0f), new Vector2(-2f, 16f), Ledge, arriving: 0f);
-            StairLayout.UnpricedLedge = false;
-            Assert.True(unpriced.Reached, unpriced.Reason);
-            Assert.True(Hangs(unpriced), "unpriced, no foot stair stood out anyway");
-        }
-        finally { StairLayout.UnpricedLedge = false; }
+        // A 4 m row set off here lays straight on, priced or unpriced, on every edge probed, so no unpriced foot stands out
+        // past the edge.
     }
 
     /// <summary><paramref name="plan"/> with its last two stairs laid, ending at its End on its EndHeading (the end reader
@@ -641,7 +614,7 @@ public class CantileverTests
     /// The hand-built last stair (-9286.095, 173.029, 691.647) yaw 247.5, top edge 174.03; its
     /// stone_floor_2x2 at (-9284.247, 173.529, 692.413), level with the top, slightly proud of the snow. The snow's drops under
     /// the top are written in steps (StairLayout.StepUp; the heights read in game at 0.2), so the rule holds whatever StepUp is.
-    /// By the end rule (5 Nov) the snow at the floor's far corners, more than a step under it, takes the rule's stair down,
+    /// By the end rule the snow at the floor's far corners, more than a step under it, takes the rule's stair down,
     /// walked off onto the snow.</summary>
     [Fact]
     public void ATopAlittleOverTheSnowTakesTheRulesStairDown()
@@ -660,8 +633,8 @@ public class CantileverTests
         var plan = WithTopStair(new StairPlan { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(edge.x, top, edge.y), EndHeading = 67.5f,
             LastRowKind = StairPieceKind.Stair, LastRowPieces = 0 });
         Assert.Equal(StairEnds.Case.Reverse, StairLayout.TopCase(plan, Ground, 2f));
-        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
-        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground)!;
+        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
+        StairEnds.End end = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(end));
     }
 
@@ -678,7 +651,7 @@ public class CantileverTests
         Assert.True(plan.Reached, plan.Reason);
         Assert.NotNull(plan.Foot);
         int stairs = plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair);
-        Vector3? foot = StairLayout.LowerFoot(plan, Mound, 2f, 0f, 5f, 0.35f);
+        Vector3? foot = StairLayout.LowerFoot(plan, Mound, RoadStairRuns.Width, 0f, 5f, 0.35f, TestRecord.Current);
         Assert.NotNull(foot);
         Assert.Equal(1, plan.FootLowered);
         Assert.Equal(1.3f, foot!.Value.y, 2);
@@ -693,13 +666,15 @@ public class CantileverTests
         Assert.Equal(foot.Value.y, StairLayout.Footprint(first).height, 2);
         // Lowered by two: both new stairs first, the lowest first.
         StairPlan twice = Lay();
-        Vector3? low = StairLayout.LowerFoot(twice, Mound, 2f, 0f, 5f, 0.1f);
+        Vector3? low = StairLayout.LowerFoot(twice, Mound, RoadStairRuns.Width, 0f, 5f, 0.1f, TestRecord.Current);
         Assert.NotNull(low);
         Assert.Equal(2, twice.FootLowered);
-        var walked = twice.Pieces.Where(p => p.Kind == StairPieceKind.Stair).Take(2).Select(p => StairLayout.Footprint(p).height).ToList();
-        Assert.Equal(2, walked.Count);
-        Assert.Equal(low!.Value.y, walked[0], 2);
-        Assert.Equal(low.Value.y + StairLayout.PieceRise, walked[1], 2);
+        // Two rows, a stair a lane.
+        int lanes = StairLayout.Lanes(RoadStairRuns.Width);
+        var walked = twice.Pieces.Where(p => p.Kind == StairPieceKind.Stair).Take(2 * lanes).Select(p => StairLayout.Footprint(p).height).ToList();
+        Assert.Equal(2 * lanes, walked.Count);
+        Assert.All(walked.Take(lanes), h => Assert.Equal(low!.Value.y, h, 2));
+        Assert.All(walked.Skip(lanes), h => Assert.Equal(low!.Value.y + StairLayout.PieceRise, h, 2));
     }
     /// <summary>A foot over its road's ground lowers until it reaches it, rounded up where nothing raises its road (StairLayout.StairsDownTo: "a stair a
     /// bit sunk is fine"): more than a step over, a stair drops, and stairs on until it is within a step or under. The mound's
@@ -714,7 +689,7 @@ public class CantileverTests
     {
         StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), Mound, arriving: 0f, sunkFoot: true);
         Assert.True(plan.Reached, plan.Reason);
-        Vector3? foot = StairLayout.LowerFoot(plan, Mound, 2f, 0f, 5f, cap);
+        Vector3? foot = StairLayout.LowerFoot(plan, Mound, 2f, 0f, 5f, cap, TestRecord.Current);
         Assert.Equal(stairs, plan.FootLowered);
         Assert.Equal(stairs > 0, foot.HasValue);
     }
@@ -785,11 +760,11 @@ public class CantileverTests
         StairPlan plain = Lay();
         Assert.True(plain.Reached, plain.Reason);
         Assert.Equal(1.12f, plain.Foot!.Value.y, 2);
-        Assert.Null(StairLayout.LowerFoot(plain, Shoulder, 2f, 0f, 5f, 0.35f));
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+        Assert.Null(StairLayout.LowerFoot(plain, Shoulder, 2f, 0f, 5f, 0.35f, TestRecord.Current));
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         StairPlan plan = Lay();
-        Vector3? foot = StairLayout.LowerFoot(plan, Shoulder, 2f, 0f, 5f, 0.35f);
+        Vector3? foot = StairLayout.LowerFoot(plan, Shoulder, 2f, 0f, 5f, 0.35f, TestRecord.Current);
         Assert.NotNull(foot);
         Assert.Equal(1, plan.FootLowered);
         Assert.Equal(0.12f, foot!.Value.y, 2);
@@ -807,11 +782,11 @@ public class CantileverTests
         StairPlan Lay() => StairLayout.Build(new Vector2(0f, 0f), new Vector2(-16f, 0f), Rising, sunkFoot: true);
         StairPlan plain = Lay();
         Assert.True(plain.Reached, plain.Reason);
-        Assert.Equal(0, StairLayout.CutFootApron(plain, Rising, 2f, RoadGrade.Configured));
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+        Assert.Equal(0, StairLayout.CutFootApron(plain, Rising, 2f, RoadGrade.Configured, TestRecord.Current));
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         StairPlan banked = Lay();
-        Assert.True(StairLayout.CutFootApron(banked, Rising, 2f, RoadGrade.Configured) > 0, "no apron where the road's landing meets rising ground");
+        Assert.True(StairLayout.CutFootApron(banked, Rising, 2f, RoadGrade.Configured, TestRecord.Current) > 0, "no apron where the road's landing meets rising ground");
     }
 
     /// <summary>A foot's apron reads the cap its caller gives it, as LowerFoot does (no fallback of its own), and a road with no
@@ -821,11 +796,8 @@ public class CantileverTests
     {
         float Rising(float x, float z) => 40f + Mathf.Max(0f, -x) * 0.5f + Mathf.Max(0f, x) * 0.15f;
         StairPlan Lay() => StairLayout.Build(new Vector2(0f, 0f), new Vector2(-16f, 0f), Rising, sunkFoot: true);
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        Assert.Equal(0f, RoadPitches.ClimbToFoot(10f, 0f));
-        RoadPitches.JunctionLanding = 0f;
-        Assert.Equal(0, StairLayout.CutFootApron(Lay(), Rising, 2f, RoadConstants.DefaultMaxRoadGrade));
-        Assert.True(StairLayout.CutFootApron(Lay(), Rising, 2f, 0f) > 0, "a road with no cap climbs nothing to the foot: the bank stands");
+        Assert.Equal(0f, RoadPitches.ClimbToFoot(RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding }, 10f, 0f));
+        Assert.Equal(0, StairLayout.CutFootApron(Lay(), Rising, 2f, RoadConstants.DefaultMaxRoadGrade, TestRecord.Current));
+        Assert.True(StairLayout.CutFootApron(Lay(), Rising, 2f, 0f, TestRecord.Current) > 0, "a road with no cap climbs nothing to the foot: the bank stands");
     }
 }

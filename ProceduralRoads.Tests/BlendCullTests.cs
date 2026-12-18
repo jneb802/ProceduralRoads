@@ -30,14 +30,14 @@ public class BlendCullTests
                 {
                     var vertex = points[random.Next(points.Count)].p + new Vector2(Next(-14f, 14f), Next(-14f, 14f));
                     float ground = Next(10f, 70f);
-                    RoadTerrainModifier.CullFarPoints = true;
+                    RoadRules.AmbientForTests = RoadRules.Ambient with { CullFarPoints = true };
                     float culled = RoadTerrainModifier.ModelledHeight(points, vertex, ground, fill);
-                    RoadTerrainModifier.CullFarPoints = false;
+                    RoadRules.AmbientForTests = RoadRules.Ambient with { CullFarPoints = false };
                     float full = RoadTerrainModifier.ModelledHeight(points, vertex, ground, fill);
                     Assert.Equal(System.BitConverter.ToInt32(System.BitConverter.GetBytes(full), 0), System.BitConverter.ToInt32(System.BitConverter.GetBytes(culled), 0));
                 }
             }
         }
-        finally { RoadTerrainModifier.CullFarPoints = true; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { CullFarPoints = true }; }
     }
 }

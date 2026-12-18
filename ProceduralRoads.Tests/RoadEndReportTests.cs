@@ -49,7 +49,7 @@ public class RoadEndReportTests : System.IDisposable
         var world = SetUp();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             var locations = new List<(string name, Vector3 position, float radius)>();
             foreach (var inst in ZoneSystem.instance!.GetLocationList())
                 locations.Add((inst.m_location.m_prefab.name!, inst.m_position, inst.m_location.m_exteriorRadius));

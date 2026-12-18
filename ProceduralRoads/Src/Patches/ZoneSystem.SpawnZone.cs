@@ -34,7 +34,7 @@ public static partial class ZoneSystem_Patch
             // objects, and a zone that already has them is left alone.
             try
             {
-                StructurePlacement.OnZoneSpawned(zoneID, mode);
+                StructurePlacement.OnZoneSpawned(zoneID, mode, RoadRules.OfNetwork);
             }
             finally
             {
@@ -43,7 +43,7 @@ public static partial class ZoneSystem_Patch
                 if (mode != ZoneSystem.SpawnMode.Ghost)
                 {
                     List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
-                    if (roadPoints.Count > 0)
+                    if (RoadTerrainModifier.OwesWrite(zoneID, roadPoints))
                         RoadTerrainModifier.OnZoneSpawned(zoneID, roadPoints);
                 }
             }

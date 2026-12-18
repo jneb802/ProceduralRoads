@@ -39,7 +39,7 @@ public class RoadTerrainSamplesTests
     public void RealSearchReusesTheStartingCellAcrossOutgoingMoves()
     {
         var world = new CountingWorld { Flow=0 };
-        var finder = new RoadPathfinder(world);
+        var finder = new RoadPathfinder(world, RoadRules.Plain);
         Assert.NotNull(finder.FindPath(new Vector2(0,0), new Vector2(160,0)));
         // Ring samples from neighbouring cells may also hit the origin.
         // The sixteen outgoing moves must not each evaluate it again.
@@ -48,7 +48,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void RepeatedMovesReuseFactsAndVarianceButDoNotReadUnusedFacts()
     {
-        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world); var p = new Vector2i(3, -7);
+        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world, RoadRules.Plain); var p = new Vector2i(3, -7);
         float height = samples.Height(p);
         // The rendered ground (BiomeBlendedHeight): its zone's four heightmap corner biomes, then one biome height.
         Assert.Equal(1, world.Heights); Assert.Equal(4, world.Biomes); Assert.Equal(0, world.Rivers);
@@ -58,7 +58,9 @@ public class RoadTerrainSamplesTests
             Assert.Equal(height, samples.Height(p)); Assert.Equal(variance, samples.Variance(p));
             Assert.Equal(Heightmap.Biome.Meadows, samples.Biome(p)); Assert.Equal(0.1f, samples.River(p));
         }
-        Assert.Equal(1 + RoadConstants.TerrainVarianceSampleCount, world.Heights);
+        // The ring read once, on the rendered ground (BiomeBlendedHeight.Rendered): its four samples on the axes fall on a
+        // vertex (one read each), its four on the diagonals between vertices (their triangle's three each).
+        Assert.Equal(1 + 4 + 4 * 3, world.Heights);
         // The biome fact once, and each heightmap corner the ring's samples fall in once (the memo's last heightmap):
         // more than the centre's four, fewer than four for every sample.
         Assert.InRange(world.Biomes, 1 + 4 + 1, 4 * (1 + RoadConstants.TerrainVarianceSampleCount)); Assert.Equal(1, world.Rivers);
@@ -66,7 +68,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void CollidingCoordinatesEvictRatherThanReuseAnotherHeight()
     {
-        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world);
+        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world, RoadRules.Plain);
         var a = new Vector2i(0,0); var b = new Vector2i(RoadTerrainSamples.Capacity,0);
         float first = samples.Height(a); float other = samples.Height(b);
         // Evicted from this memo, a's height comes back from the generation's shared
@@ -80,7 +82,7 @@ public class RoadTerrainSamplesTests
     public void ASecondPathfinderReadsWhatTheFirstAlreadyRead()
     {
         var world = new CountingWorld(); var p = new Vector2i(3,4);
-        var first = new RoadTerrainSamples(world); var second = new RoadTerrainSamples(world);
+        var first = new RoadTerrainSamples(world, RoadRules.Plain); var second = new RoadTerrainSamples(world, RoadRules.Plain);
         first.Height(p); first.Biome(p); first.River(p); first.Variance(p);
         int heights = world.Heights, biomes = world.Biomes, rivers = world.Rivers;
         Assert.Equal(first.Height(p), second.Height(p)); second.Biome(p); second.River(p); second.Variance(p);
@@ -89,22 +91,20 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void FailedReadIsNotRememberedAsAValidSample()
     {
-        var world = new CountingWorld { ThrowOnce=true }; var samples = new RoadTerrainSamples(world);
+        var world = new CountingWorld { ThrowOnce=true }; var samples = new RoadTerrainSamples(world, RoadRules.Plain);
         Assert.Throws<InvalidOperationException>(()=>samples.Height(new Vector2i(0,0)));
         Assert.Equal(40,samples.Height(new Vector2i(0,0))); Assert.Equal(2,world.Heights);
     }
     [Fact]
     public void GroundDecidesTheSearchAndAFailedOneLeavesNothingBehind()
     {
-        // Was PathfinderResetsItsCacheEvenAfterAFailedSearch, which moved the
-        // ground under a live pathfinder to prove the memo had been blanked.
-        // The memo is kept between searches now, and no generator behaves that
-        // way: a pathfinder is built for one world and discarded with it. Each
+        // The memo is kept between searches, so the ground is never moved
+        // under a live pathfinder: a pathfinder is built for one world and discarded with it. Each
         // world therefore gets its own pathfinder, as in the mod.
         var start = new Vector2(0,0); var end = new Vector2(160,0);
-        Assert.Null(new RoadPathfinder(new CountingWorld { Ground=10, Flow=0 }).FindPath(start,end));
-        Assert.NotNull(new RoadPathfinder(new CountingWorld { Ground=40, Flow=0 }).FindPath(start,end));
-        Assert.Null(new RoadPathfinder(new CountingWorld { Ground=10, Flow=0 }).FindPath(start,end));
+        Assert.Null(new RoadPathfinder(new CountingWorld { Ground=10, Flow=0 }, RoadRules.Plain).FindPath(start,end));
+        Assert.NotNull(new RoadPathfinder(new CountingWorld { Ground=40, Flow=0 }, RoadRules.Plain).FindPath(start,end));
+        Assert.Null(new RoadPathfinder(new CountingWorld { Ground=10, Flow=0 }, RoadRules.Plain).FindPath(start,end));
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class RoadTerrainSamplesTests
         // The original point of the test above, kept: a search that finds
         // nothing must leave the memo holding facts, not wreckage.
         var world = new CountingWorld { Ground=40, Flow=0 };
-        var finder = new RoadPathfinder(world);
+        var finder = new RoadPathfinder(world, RoadRules.Plain);
         // Starved of iterations rather than of ground: the ground here is
         // walkable everywhere, so a budget is what makes a search give up.
         Assert.Null(finder.FindPath(new Vector2(0,0), new Vector2(40000,0), 50));
@@ -124,7 +124,7 @@ public class RoadTerrainSamplesTests
     public void TheMemoIsKeptBetweenSearchesOnTheOneWorld()
     {
         var world = new CountingWorld { Flow=0 };
-        var finder = new RoadPathfinder(world);
+        var finder = new RoadPathfinder(world, RoadRules.Plain);
         var start = new Vector2(0,0); var end = new Vector2(160,0);
         var first = finder.FindPath(start,end);
         Assert.NotNull(first);
@@ -152,10 +152,10 @@ public class RoadTerrainSamplesTests
         // same fact from the same generator; if it ever were not, the memo
         // would be holding something that does not belong in it.
         var start = new Vector2(-200,40); var end = new Vector2(240,-120);
-        var warm = new RoadPathfinder(new CountingWorld { Flow=0 });
+        var warm = new RoadPathfinder(new CountingWorld { Flow=0 }, RoadRules.Plain);
         warm.FindPath(new Vector2(-200,0), new Vector2(200,0));
         var fromWarm = warm.FindPath(start,end);
-        var fromCold = new RoadPathfinder(new CountingWorld { Flow=0 }).FindPath(start,end);
+        var fromCold = new RoadPathfinder(new CountingWorld { Flow=0 }, RoadRules.Plain).FindPath(start,end);
         Assert.Equal(fromCold == null, fromWarm == null);
         if (fromCold == null) return;
         Assert.Equal(fromCold.Count, fromWarm!.Count);
@@ -164,7 +164,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void CacheStorageDoesNotGrowWithExploredArea()
     {
-        var samples = new RoadTerrainSamples(new CountingWorld());
+        var samples = new RoadTerrainSamples(new CountingWorld(), RoadRules.Plain);
         for(int i=0;i<RoadTerrainSamples.Capacity*3;i++) samples.Height(new Vector2i(i,-i));
         var array = (Array)typeof(RoadTerrainSamples).GetField("samples",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(samples)!;
         Assert.Equal(RoadTerrainSamples.Capacity,array.Length);
@@ -173,7 +173,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void CountersSeparateFactsHeldFromFactsReadFromTheWorld()
     {
-        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world);
+        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world, RoadRules.Plain);
         var p = new Vector2i(3, -7);
         samples.Height(p); samples.Biome(p); samples.River(p); samples.Variance(p);
         // Four different facts, none of them held yet. Variance asks Height
@@ -200,7 +200,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void AnEvictionIsCountedOnlyWhenASlotHeldSomethingElse()
     {
-        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world);
+        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world, RoadRules.Plain);
         var a = new Vector2i(0, 0); var b = new Vector2i(RoadTerrainSamples.Capacity, 0);
         // First touch of an empty slot is not an eviction.
         samples.Height(a);
@@ -221,7 +221,7 @@ public class RoadTerrainSamplesTests
     {
         RoadTerrainSamples.ResetTotals();
         var world = new CountingWorld();
-        var first = new RoadTerrainSamples(world); var second = new RoadTerrainSamples(world);
+        var first = new RoadTerrainSamples(world, RoadRules.Plain); var second = new RoadTerrainSamples(world, RoadRules.Plain);
         first.Height(new Vector2i(1, 1)); first.Height(new Vector2i(1, 1));
         second.Height(new Vector2i(2, 2));
         first.FoldIntoTotals(); second.FoldIntoTotals();
@@ -240,7 +240,7 @@ public class RoadTerrainSamplesTests
     public void ARefusedReadIsCountedAsAWorldCallAndStillNotHeld()
     {
         var world = new CountingWorld { ThrowOnce = true };
-        var samples = new RoadTerrainSamples(world);
+        var samples = new RoadTerrainSamples(world, RoadRules.Plain);
         Assert.Throws<InvalidOperationException>(() => samples.Height(new Vector2i(0, 0)));
         // The world was asked, and answered with a throw: a call, not a fact.
         Assert.Equal(1, samples.TerrainCalls);
@@ -256,7 +256,7 @@ public class RoadTerrainSamplesTests
     [Fact]
     public void TheGroundOffAFootprintIsTheHeldNaturalGround()
     {
-        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world); var p = new Vector2i(5, 9);
+        var world = new CountingWorld(); var samples = new RoadTerrainSamples(world, RoadRules.Plain); var p = new Vector2i(5, 9);
         float height = samples.Height(p);
         int heights = world.Heights, biomes = world.Biomes;
         Assert.Equal(height, samples.Ground(p));

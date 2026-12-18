@@ -75,7 +75,7 @@ public class BiomeBorderStairTests : IDisposable
     public void TheSearchClimbsTheBorderAsRoad()
     {
         var world = World();
-        var finder = new RoadPathfinder(world);
+        var finder = new RoadPathfinder(world, RoadRules.Plain);
         List<Vector2>? path = finder.FindPath(new Vector2(4296f, -3512f), new Vector2(4296f, -3536f));
         Assert.NotNull(path);
         foreach (var (from, to) in finder.LastStairSteps)

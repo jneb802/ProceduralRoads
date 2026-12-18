@@ -61,7 +61,7 @@ public class LocationDoorTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, Crypt4Paint,
             LocationLevelling.ArrivalReach(ops, Crypt4Exterior, Crypt4Paint)) });
         LocationLevelling.Source = c => (c - centre).magnitude < 0.5f ? ops : null;
-        SetPathfinder(new RoadPathfinder(WorldGenerator.instance) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
     }
 
     private static float NearestRoad(Vector2 centre, out RoadSpatialGrid.RoadPoint nearest)
@@ -101,8 +101,8 @@ public class LocationDoorTests : IDisposable
             new RoadLocationProtection.Footprint(crypt, Crypt4Paint, LocationLevelling.ArrivalReach(Crypt4, Crypt4Exterior, Crypt4Paint)),
             new RoadLocationProtection.Footprint(cave, caveWhole, LocationLevelling.ArrivalReach(CaveFloor, CaveExterior, caveWhole)),
         });
-        float WithIndex(Vector2 c, float r) => RoadNetworkGenerator.KeepOutEdge(c, r, RoadNetworkGenerator.RoadWidth) + RoadNetworkGenerator.ReachPastEdge;
-        float past = RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth) + RoadNetworkGenerator.ReachPastEdge;
+        float WithIndex(Vector2 c, float r) => RoadNetworkGenerator.KeepOutEdge(c, r, RoadConstants.RoadWidth) + RoadNetworkGenerator.ReachPastEdge;
+        float past = RoadLocationProtection.Clearance(RoadConstants.RoadWidth) + RoadNetworkGenerator.ReachPastEdge;
         float crypts = WithIndex(crypt, Crypt4Exterior), caves = WithIndex(cave, CaveExterior);
         Assert.Equal(Crypt4Exterior + past, crypts, 4);
         Assert.Equal(caveWhole + past, caves, 4);
@@ -127,8 +127,8 @@ public class LocationDoorTests : IDisposable
 
         var crypt = new Vector2(0f, 0f);
         Place(crypt, Crypt4);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(200f, 0f), 0f, crypt, Crypt4Exterior, 4f, "to the crypt"));
-        // Was 34 m out: the paint ring (30) + half the width + 2 m. Now the structure's edge (18) + 4.
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(200f, 0f), 0f, crypt, Crypt4Exterior, 4f, TestRecord.Current, "to the crypt"));
+        // The structure's edge (18) + 4, not the paint ring (30) + half the width + 2 m.
         float end = NearestRoad(crypt, out _);
         Assert.InRange(end, 21f, 23f);
         // Its stretch over the crypt's paint is stored into the location: the terrain writer levels and paints it
@@ -138,7 +138,7 @@ public class LocationDoorTests : IDisposable
         Assert.NotEmpty(inside);
         Assert.All(inside, rp => Assert.True(rp.intoLocation));
         Assert.All(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(150f, 0f, 0f), 20f).Where(rp => rp.IsRoad), rp => Assert.False(rp.intoLocation));
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 40f, 0f), Crypt4Exterior));
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 40f, 0f), Crypt4Exterior, TestRecord.Current));
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public class LocationDoorTests : IDisposable
     {
         var cave = new Vector2(0f, 0f);
         Place(cave, CaveFloor);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(200f, 0f), 0f, cave, Crypt4Exterior, 4f, "to the cave"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(200f, 0f), 0f, cave, Crypt4Exterior, 4f, TestRecord.Current, "to the cave"));
         Assert.True(NearestRoad(cave, out _) >= Crypt4Paint + 4f - 0.5f);
     }
 
@@ -155,10 +155,10 @@ public class LocationDoorTests : IDisposable
     {
         var crypt = new Vector2(0f, 0f);
         Place(crypt, Crypt4);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-200f, 10f), 0f, new Vector2(200f, 10f), 0f, 4f, "past the crypt"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-200f, 10f), 0f, new Vector2(200f, 10f), 0f, 4f, TestRecord.Current, "past the crypt"));
         Assert.True(NearestRoad(crypt, out _) >= Crypt4Paint, "a road past the crypt ran over its paint");
         // And it does not count as reaching it: only a road to the crypt's own edge does.
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 40f, 0f), Crypt4Exterior));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 40f, 0f), Crypt4Exterior, TestRecord.Current));
     }
 
     [Fact]
@@ -169,9 +169,9 @@ public class LocationDoorTests : IDisposable
         // Ends at the carried-in edge (18 + 4) on the far side, having crossed the structure: refused.
         var across = new List<Vector2> { new(60f, 0f), new(-22f, 0f) };
         var toCrypt = new RoadLocationProtection.Targets(null, crypt);
-        Assert.Null(RoadSpatialGrid.PlanRoadPath(across, 4f, WorldGenerator.instance, locations: toCrypt));
+        Assert.Null(RoadSpatialGrid.PlanRoadPath(across, 4f, WorldGenerator.instance, RoadRules.Plain, locations: toCrypt));
         // Straight in to that edge: built.
         var straight = new List<Vector2> { new(60f, 0f), new(22f, 0f) };
-        Assert.NotNull(RoadSpatialGrid.PlanRoadPath(straight, 4f, WorldGenerator.instance, locations: toCrypt));
+        Assert.NotNull(RoadSpatialGrid.PlanRoadPath(straight, 4f, WorldGenerator.instance, RoadRules.Plain, locations: toCrypt));
     }
 }

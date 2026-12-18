@@ -268,6 +268,42 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(Dug));
     }
 
+    /// <summary>
+    /// road_generate and road_regen_islands over a network, new land only: the zones generated under the
+    /// previous network go with the new one, so what is still owed there (terrain, paint, rock and vegetation clearing)
+    /// finishes; a zone a player built in stays left alone, read while that network is in memory. A terrain compiler in a
+    /// zone the network wrote is its own (PlayerChanges.CompilerIsPlayers), so a dug zone there is carried too. The new network's record keeps them through a reload.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACommandOverANetworkCarriesItsZonesButThosePlayersBuiltIn(bool oneIsland)
+    {
+        ZoneSystem zones = World(explored: false);
+        Open(zones);
+        FinishGeneration();
+        Assert.True(RoadNetworkGenerator.RoadsGenerated);
+        // Generated under the first network; a player builds in one, digs in another.
+        zones.Generated.Add(Wild);
+        zones.Generated.Add(Built);
+        zones.Generated.Add(Dug);
+        ZDO piece = ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(Built) + new Vector3(5f, 0f, 3f), "piece_workbench".GetStableHashCode());
+        piece.Set(ZDOVars.s_creator, 1234L);
+        ZDOMan.instance.CreateNewZDO(ZoneSystem.GetZonePos(Dug), "_TerrainCompiler".GetStableHashCode());
+        foreach (Vector2s zone in new[] { Wild, Built, Dug }) Assert.False(NetworkCutoff.Excludes(zone));
+
+        Outcome command = Run(() => RoadLifecycleManager.BeginForOperator(RoadRules.Plain, oneIsland ? Vector3.zero : null, _ => { },
+            command: oneIsland ? "road_regen_islands" : "road_generate", force: true) == null);
+        Assert.Equal("4,0", command.Excluded);
+        Assert.Equal("4,0", command.Avoided);
+
+        Reopen(zones);
+        Assert.True(RoadNetworkGenerator.RoadsLoadedFromZDO);
+        Assert.False(NetworkCutoff.Excludes(Wild));
+        Assert.True(NetworkCutoff.Excludes(Built));
+        Assert.False(NetworkCutoff.Excludes(Dug));
+    }
+
     [Fact]
     public void WithoutABackupNoExploredZoneIsWritten()
     {
@@ -289,11 +325,10 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         // Zone (2,0) spans x 96..160, z -32..32: right across the straight line from (0,0) to (256,0).
         var avoided = new Vector2s(2, 0);
         NetworkCutoff.SnapshotWorld(new[] { avoided });
-        NetworkCutoff.IncludeExplored(new[] { avoided });
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.IncludeExplored(new[] { avoided }));
         Assert.True(NetworkCutoff.AvoidsAny);
 
-        List<Vector2>? path = new RoadPathfinder(WorldGenerator.instance!).FindPath(new Vector2(0f, 0f), new Vector2(256f, 0f));
+        List<Vector2>? path = new RoadPathfinder(WorldGenerator.instance!, RoadRules.Plain).FindPath(new Vector2(0f, 0f), new Vector2(256f, 0f));
         Assert.NotNull(path);
         Assert.DoesNotContain(path!, p => ZoneSystem.GetZone(new Vector3(p.x, 0f, p.y)) == avoided);
 
@@ -312,8 +347,8 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         _world.WithWorld(new FlatWorld()).WithZdos().WithZoneSystem();
         ResetState();
         NetworkCutoff.SnapshotWorld(new[] { new Vector2s(1, 1), new Vector2s(2, 1), new Vector2s(3, 1) });
-        NetworkCutoff.BeginNewNetwork();
-        var finder = new RoadPathfinder(WorldGenerator.instance!);
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
+        var finder = new RoadPathfinder(WorldGenerator.instance!, RoadRules.Plain);
         SetPathfinder(finder);
         bool injected = false;
         RoadNetworkGenerator.AfterEarthworkPenalty = active =>
@@ -326,13 +361,13 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         try
         {
             Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector3(0f, 0f, 24f), 0f,
-                new Vector3(256f, 0f, 24f), 0f, 8f, "wide"));
+                new Vector3(256f, 0f, 24f), 0f, 8f, TestRecord.Current, "wide"));
             Assert.True(injected);
             Assert.Equal(RoadNetworkGenerator.PlanningExceptionRefusal, RoadSpatialGrid.LastRefusal);
             Assert.Equal(0, finder.EarthworkPenaltyCells);
             RoadNetworkGenerator.AfterEarthworkPenalty = null;
             Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(0f, 0f, -64f), 0f,
-                new Vector3(256f, 0f, -64f), 0f, 4f, "next"), RoadSpatialGrid.LastRefusal);
+                new Vector3(256f, 0f, -64f), 0f, 4f, TestRecord.Current, "next"), RoadSpatialGrid.LastRefusal);
             Assert.Equal(0, finder.EarthworkPenaltyCells);
         }
         finally
@@ -349,8 +384,8 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     /// The same protected strip across a road's straight line, in both modes for an explored world: the search, and the
     /// generator's whole road (straightened, swayed and snapped after it), go only through zones the writers may write
     /// (NetworkCutoff.Excludes, captured as the network begins). Built only in new land, every explored zone of the strip
-    /// is protected; over the explored land only the two players built in, so the road may take the wild one. Before, a
-    /// network built only in new land planned straight through the explored zones its writers then left as they were.
+    /// is protected; over the explored land only the two players built in, so the road may take the wild one. A network
+    /// built only in new land never plans straight through the explored zones its writers leave as they are.
     /// </summary>
     [Theory]
     [InlineData(ExistingWorldRoads.NewZonesOnly)]
@@ -363,21 +398,20 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         var built = new[] { new Vector2s(2, 0), new Vector2s(2, 1) };
         var wild = new Vector2s(2, -1);
         NetworkCutoff.SnapshotWorld(built.Append(wild));
-        if (mode == ExistingWorldRoads.IncludeExplored) NetworkCutoff.IncludeExplored(built);
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(mode == ExistingWorldRoads.IncludeExplored ? NetworkCutoff.Next.IncludeExplored(built) : NetworkCutoff.Next.Nothing);
         Assert.Equal(mode == ExistingWorldRoads.NewZonesOnly, NetworkCutoff.Excludes(wild));
         static Vector2s Zone(Vector2 p) => ZoneSystem.GetZone(new Vector3(p.x, 0f, p.y));
         var from = new Vector2(0f, 0f);
         var to = new Vector2(256f, 0f);
 
-        List<Vector2>? path = new RoadPathfinder(WorldGenerator.instance!).FindPath(from, to);
+        List<Vector2>? path = new RoadPathfinder(WorldGenerator.instance!, RoadRules.Plain).FindPath(from, to);
         Assert.NotNull(path);
         Assert.DoesNotContain(path!, p => NetworkCutoff.Excludes(Zone(p)));
 
-        SetPathfinder(new RoadPathfinder(WorldGenerator.instance!));
+        SetPathfinder(new RoadPathfinder(WorldGenerator.instance!, RoadRules.Plain));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(from.x, 0f, from.y), 0f, new Vector3(to.x, 0f, to.y), 0f, 4f, "across"), RoadSpatialGrid.LastRefusal);
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(from.x, 0f, from.y), 0f, new Vector3(to.x, 0f, to.y), 0f, 4f, TestRecord.Current, "across"), RoadSpatialGrid.LastRefusal);
             List<RoadSpatialGrid.RoadPoint> laid = RoadSpatialGrid.SnapshotAllRoadPoints();
             Assert.NotEmpty(laid);
             Assert.DoesNotContain(laid, p => NetworkCutoff.Excludes(Zone(p.p)));
@@ -391,7 +425,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     /// ManualRoads.ZonesReached), whatever stage put it there. Here a road 8 m wide past the protected zones above it: its
     /// levelling reaches further than the search keeps a road of the 4 m setting (the writer's reach at the setting's width).
     /// With the searches again spent (EarthworkRetries 0) it is refused and nothing of it is stored; with them it is laid round,
-    /// out of the zones' reach. Before, it was stored either way, and the writer gathered its points for the protected zones.
+    /// out of the zones' reach. Either way the writer gathers none of its points for the protected zones.
     /// </summary>
     [Fact]
     public void AGeneratedRoadWhoseFootprintReachesAProtectedZoneIsSearchedRoundElseRefusedWhole()
@@ -403,12 +437,13 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
             _world.WithWorld(new FlatWorld()).WithZdos().WithZoneSystem();
             ResetState();
             NetworkCutoff.SnapshotWorld(kept);
-            NetworkCutoff.BeginNewNetwork();
-            SetPathfinder(new RoadPathfinder(WorldGenerator.instance!));
-            RoadNetworkGenerator.EarthworkRetries = spent;
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
+            RoadRules rules = RoadRules.Plain with { EarthworkRetries = spent };
+            SetPathfinder(new RoadPathfinder(WorldGenerator.instance!, rules));
+            RoadRules.AmbientForTests = RoadRules.Ambient with { EarthworkRetries = spent };
             try
             {
-                bool built = RoadNetworkGenerator.GenerateRoad(new Vector3(0f, 0f, 24f), 0f, new Vector3(256f, 0f, 24f), 0f, 8f, "wide");
+                bool built = RoadNetworkGenerator.GenerateRoad(new Vector3(0f, 0f, 24f), 0f, new Vector3(256f, 0f, 24f), 0f, 8f, rules, "wide");
                 if (spent == 0)
                 {
                     Assert.False(built, "a road writing into a protected zone was stored");
@@ -422,15 +457,14 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
                     foreach (Vector2s zone in kept) Assert.True(RoadSpatialGrid.GetRoadPointsInZone(zone).Count == 0, $"the writer gathers road points for {zone}");
                 }
             }
-            finally { SetPathfinder(null); RoadNetworkGenerator.EarthworkRetries = retries; }
+            finally { SetPathfinder(null); RoadRules.AmbientForTests = RoadRules.Ambient with { EarthworkRetries = retries }; }
         }
     }
 
     /// <summary>
     /// A location in a zone the network leaves alone is not chosen at all, in both modes for an explored world: it neither
     /// ranks its island nor takes a location in its quota, and no road is aimed at it; the spawn there does not start the
-    /// island's roads. A location in land the network may write is chosen. Before, it was chosen and connected up to the
-    /// protected zone's border.
+    /// island's roads. A location in land the network may write is chosen.
     /// </summary>
     [Theory]
     [InlineData(ExistingWorldRoads.NewZonesOnly)]
@@ -492,10 +526,9 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     }
 
     /// <summary>
-    /// One answer, one outcome, whichever path carries it out (rule 13): the first load given the answer, road_generate
-    /// given it on the same world once its first load skipped the roads, and road_regen_island at the island. The same zones
-    /// left as they are and gone round, and the same roads (road_regen_island: the zones). Before, the commands took no
-    /// answer: they planned through every explored zone and left out all three.
+    /// One answer, one outcome, whichever path carries it out: the first load given the answer, road_generate
+    /// given it on the same world once its first load skipped the roads, and road_regen_islands at the island. The same zones
+    /// left as they are and gone round, and the same roads (road_regen_islands: the zones).
     /// </summary>
     [Theory]
     [InlineData(ExistingWorldRoads.NewZonesOnly)]
@@ -513,8 +546,8 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
             zones = World(explored: true);
             Open(zones);
             Assert.False(RoadNetworkGenerator.NetworkInMemory);
-            Outcome command = Run(() => RoadLifecycleManager.BeginForOperator(island, _ => { },
-                command: island == null ? "road_generate" : "road_regen_island", force: true, answer: answer) == null);
+            Outcome command = Run(() => RoadLifecycleManager.BeginForOperator(RoadRules.Plain, island, _ => { },
+                command: island == null ? "road_generate" : "road_regen_islands", force: true, answer: answer) == null);
             Assert.Equal(load.Excluded, command.Excluded);
             Assert.Equal(load.Avoided, command.Avoided);
             if (island == null) Assert.Equal(load.Points, command.Points);

@@ -9,11 +9,11 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A placed Location's join tries a road onto an entrance from a road already built near it before a staircase
-/// (RoadNetworkGenerator.JoinTo's first pass, RoadNetworkGenerator.NearAnEntrance), in the arrival ladder's order: a road onto an
-/// entrance, a staircase onto it, then the fallback landing (RoadNetworkGenerator.ArrivalOrder). The Dvergr guard tower of
-/// <see cref="TowerOnAPlateau"/>, a causeway at its entrance landing's height running out to the west.
+/// (RoadNetworkGenerator.JoinTo, the reverse leg from the landing near the entrance, ReverseLegTier.LandingNearEntrance), in the
+/// arrival ladder's order: a road onto an entrance, a staircase onto it, then the fallback landing (RoadNetworkGenerator.ArrivalOrder).
+/// The Dvergr guard tower of <see cref="TowerOnAPlateau"/>, a causeway at its entrance landing's height running out to the west.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstEntranceEndsTests
 {
     /// <summary>Level ground at 50 m with a causeway 12 m over it and 12 m wide (z 7.5 to 19.5, its sides falling 2.4 in 1), running from
     /// 6 m west of the tower's entrance out to x -80: gentle ground at the entrance landing's height.</summary>
@@ -30,15 +30,6 @@ public partial class LocationsFirstTests
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
         public override int GetSeed() => 77;
         public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0f; width = 0f; }
-    }
-
-    private static void CommitRoad(Vector2 a, Vector2 b, float height)
-    {
-        var points = new List<Vector2>();
-        int n = Mathf.CeilToInt(Vector2.Distance(a, b) / 2f);
-        for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 4f, false));
     }
 
     /// <summary>The guard tower of <see cref="TowerOnAPlateau"/> (its entrance 13.5 m out of its front, north, on the Location's
@@ -61,6 +52,7 @@ public partial class LocationsFirstTests
             Prefab = tower, Centre = new Vector2(0f, 0f), Yaw = 0f, Root = 50f + CausewayWorld.Rise, RockRadius = 0f,
             Ops = flat, X0 = -60, Z0 = -60, W = 121, H = 121,
         };
+        record.Rocks.Add(Piece(record.Centre, record.Root, record.Root + 10f)); // the tower itself, seen from a passing road
         Func<float, float, float> ground = (x, z) =>
             world.GetHeight(x, z) + Mathf.Clamp(CausewayWorld.Rise - 2.4f * (new Vector2(x, z).magnitude - 16f), 0f, CausewayWorld.Rise - CausewayWorld.Causeway(x, z));
         PlacedLocationShape fallback = PlacedLocationShape.Of(record.Centre, record.Yaw, PlacedLocationShape.DoorFlat, 0f, null, ground, false, record.Root, tower);
@@ -80,12 +72,12 @@ public partial class LocationsFirstTests
 
     private bool JoinTheTower(WorldGenerator world, PlacedLocation tower, Vector2? from = null)
     {
-        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth));
+        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), RoadRules.Ambient);
         finder.Stairs = true; finder.TerrainVarianceThreshold = 1000f; finder.Meander = 0f;
         SetPathfinder(finder);
         Vector3 position = new(tower.Centre.x, 0f, tower.Centre.y);
         return RoadNetworkGenerator.JoinTo(finder, from ?? tower.Centre, RoadNetworkGenerator.JoinTargets(_ => true), tower.Record.Prefab, position, 10f, null,
-            () => RoadNetworkGenerator.Reached(tower.Centre, 10f, tower.Record.Prefab), RoadNetworkGenerator.JoinTargets(_ => true));
+            () => RoadNetworkGenerator.Reached(tower.Centre, 10f, TestRecord.Current, tower.Record.Prefab), RoadNetworkGenerator.JoinTargets(_ => true), TestRecord.Current);
     }
 
     /// <summary>A road along the causeway's top, at its height, toward the entrance's landing.</summary>
@@ -122,9 +114,8 @@ public partial class LocationsFirstTests
     public void ATowerJoinedByARoadFromANearbyRoadGetsNoSecondWayIn()
     {
         // The ways in are recorded with the mod's corridor (LocationWaysIn.On; the suite runs on plain roads).
-        using var corridor = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
-        RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"];
-        RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
+        var rules = RoadRules.Plain with { RoadSnap = RoadRules.Default.RoadSnap, CorridorSnap = RoadRules.Default.CorridorSnap };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         LocationWaysIn.Reset();
         var world = new CausewayWorld();
         PlacedLocation tower = TowerByACauseway(world);
@@ -136,24 +127,5 @@ public partial class LocationsFirstTests
         Assert.Null(way.Approach);
         Assert.Empty(LocationWaysIn.Twins());
         Assert.True(RoadAlongTheCauseway(), "no road along the causeway");
-    }
-
-    /// <summary>The roads a nearby road may join the tower from are near an entrance (RoadNetworkGenerator.NearAnEntrance): within
-    /// the reach a way onto a landing starts from (RoadNetworkGenerator.PlacedLocationReach) of the entrance's landing, and within the
-    /// grade cap of it (RoadGrade.EaseLength): a lowland road 12 m under the landing 16.5 m off (73 %) is not near it; the causeway's
-    /// road, at the landing's height 58 m off, is; a road past the reach is not; nor is a road within the reach of only the fallback
-    /// landing (the tower's centre), never an entrance.</summary>
-    [Fact]
-    public void ANearbyRoadIsOneWithinReachOfAnEntranceThatCouldClimbToIt()
-    {
-        var world = new CausewayWorld();
-        PlacedLocation tower = TowerByACauseway(world);
-        CommitRoad(new Vector2(14f, 16f), new Vector2(14f, 28f), 50f);
-        CommitRoad(new Vector2(-4f, -60f), new Vector2(4f, -60f), 50f + CausewayWorld.Rise);
-        Assert.False(RoadNetworkGenerator.NearAnEntrance(tower, new Vector2(14f, 22f)));
-        Assert.True(RoadNetworkGenerator.NearAnEntrance(tower, new Vector2(-58f, 13.5f)));
-        Assert.False(RoadNetworkGenerator.NearAnEntrance(tower, new Vector2(0f, 13.5f + RoadNetworkGenerator.PlacedLocationReach + 2f)));
-        Assert.True(Vector2.Distance(new Vector2(0f, -60f), tower.Fallback!.Landing) <= RoadNetworkGenerator.PlacedLocationReach);
-        Assert.False(RoadNetworkGenerator.NearAnEntrance(tower, new Vector2(0f, -60f)));
     }
 }

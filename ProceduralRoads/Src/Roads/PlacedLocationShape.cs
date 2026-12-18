@@ -30,11 +30,15 @@ public readonly struct LocationRock
     /// <summary>Whether it is one of the location's own built pieces (a part with a WearNTear: walls, floors, stairs, railings,
     /// PlacedLocationReader.LocationRocks), not a boulder: kept off by the walker's own body (<see cref="PlacedLocationShape.Refusal"/>).</summary>
     public readonly bool Built;
+    /// <summary>The cosine and sine of <see cref="Yaw"/> (radians), worked once: <see cref="Distance"/> is asked per rock per point walked.</summary>
+    private readonly float _cos, _sin;
     public LocationRock(Vector2 at, float halfX, float halfZ, float yaw, float minY, float maxY, string name = "rock",
         float[]? top = null, int topX0 = 0, int topZ0 = 0, int topW = 0, bool built = false)
     {
         At = at; HalfX = halfX; HalfZ = halfZ; Yaw = yaw; MinY = minY; MaxY = maxY; Name = name;
         Top = top; TopX0 = topX0; TopZ0 = topZ0; TopW = topW; Built = built;
+        float r = yaw * Mathf.Deg2Rad;
+        _cos = Mathf.Cos(r); _sin = Mathf.Sin(r);
     }
 
     /// <summary>
@@ -86,13 +90,25 @@ public readonly struct LocationRock
         }
     }
 
+    /// <summary>Whether it stands in a line passing over <paramref name="p"/> at <paramref name="y"/>: inside its box seen from above
+    /// (<see cref="Distance"/>), at or under its top there (its real top where known, <see cref="TopOver"/>: none where nothing of
+    /// it stands; else its box's) and at or over its bottom.</summary>
+    public bool Blocks(Vector2 p, float y)
+    {
+        if (Distance(p) > 0f || y < MinY) return false;
+        if (Top == null) return y <= MaxY;
+        float top = TopOver(p);
+        return !float.IsNaN(top) && y <= top;
+    }
+
     /// <summary>Whether it stands anywhere between <paramref name="below"/> and <paramref name="above"/>.</summary>
     public bool Spans(float below, float above) => MaxY >= below && MinY <= above;
 
     /// <summary>How far <paramref name="p"/> is outside the box (0 inside it).</summary>
     public float Distance(Vector2 p)
     {
-        Vector2 local = Local(p - At, Yaw);
+        Vector2 w = p - At;
+        Vector2 local = new Vector2(w.x * _cos - w.y * _sin, w.x * _sin + w.y * _cos);
         float ex = Mathf.Max(FloatBits.Abs(local.x) - HalfX, 0f), ez = Mathf.Max(FloatBits.Abs(local.y) - HalfZ, 0f);
         return Mathf.Sqrt(ex * ex + ez * ez);
     }
@@ -196,16 +212,46 @@ public readonly struct LocationRock
     /// Whether a Location's own built piece named <paramref name="name"/> is one a road or staircase clears out of its way: a Dvergr
     /// stake wall's stakes (dvergrprops_wood_stakewall and the like). The one owner of which Location pieces a way may clear
     /// (docs/OWNERS.md). Planning does not keep off them (PlacedLocationShape.Refusal), and the rock pass removes, whole, every one a
-    /// walk's clearance box meets (RoadRockHit.Judged, RoadRockPolicy.HowTaken), the server bake and a client's pass alike, so the
+    /// walk's clearance box meets (RoadRockHit.Judged, RoadRockPolicy.HowTaken; a snapping one by x and z on either ground,
+    /// <see cref="ClearedOnEitherGround"/>), the server bake and a client's pass alike, so the
     /// bake takes exactly the stakes the generated network's walks pass through: where a road or staircase goes through the
     /// spikes, the spikes go. Every other piece is kept off by the walker's own body.
     /// </summary>
     public static bool ClearedForAWay(string? name) => LocationRules.ClearedForAWay(name);
 
+    /// <summary>
+    /// Whether a Location's stakes (<see cref="ClearedForAWay"/>) are found in a way by their x and z on either ground: the stakes
+    /// the game snaps to the ground (<paramref name="snaps"/>: a SnapToGround on the live object, LocationPrefabLevelling.Part.Snap),
+    /// which land on the unlevelled zone in Ghost mode and on the levelled one in Full mode, up to 17 m apart at the same x and
+    /// z. The rock pass (RoadRockProbe) looks for them in each walk's box's footprint between the two grounds, with the walker's
+    /// headroom over them (<see cref="RockClearance.Column"/>, RockClearances.Band), and removes those it finds, wherever they
+    /// landed; nothing over or under that band (a stake under a viaduct's deck stays). Stakes that do not snap are found in the box
+    /// itself. Snapping or not, they are no obstacle to planning.
+    /// </summary>
+    public static bool ClearedOnEitherGround(string? name, bool snaps) => snaps && ClearedForAWay(name);
+
     /// <summary>Whether a Location's own part named <paramref name="name"/> (a saved object's prefab, a static collider's object
     /// or mesh) is one of its rocks: the name says rock (Hildir's cave's ice_rock1, a crypt's stones on their Rock_3 mesh). The
     /// one owner of the rule, for its saved rocks and its prefab's static ones (PlacedLocationReader.LocationRocks).</summary>
     public static bool OwnRockName(string? name) => name != null && name.IndexOf("rock", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>Whether a non-trigger, non-networked static collider outside a Location's interior is part of the Location's solid
+    /// body (<see cref="PlacedLocationReader"/>): any rock-named part (<see cref="OwnRockName"/> on its object or mesh), or any
+    /// solid static/piece architecture collider (not a stake cleared for a way, <see cref="ClearedForAWay"/>) on Valheim's solid
+    /// static layers (<c>Default</c>, <c>static_solid</c>, <c>piece</c>, <c>Default_small</c>). Captures static masonry exteriors
+    /// such as SunkenCrypt4's stone walls and stair pedestals whose mesh/object names do not contain "rock", while ignoring
+    /// terrain, triggers, viewblockers, ghosts and non-solid helper colliders. The one owner of which static colliders enter a
+    /// Location's body (docs/OWNERS.md).</summary>
+    public static bool OwnStaticCollider(string? name, string? mesh, string? layerName)
+    {
+        if (OwnRockName(name) || OwnRockName(mesh)) return true;
+        if (ClearedForAWay(name)) return false;
+        if (string.IsNullOrEmpty(layerName)) return false;
+        return string.Equals(layerName, "Default", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(layerName, "static_solid", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(layerName, "piece", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(layerName, "Default_small", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>The rock's real top over the metre of its grid nearest <paramref name="p"/> (<see cref="Top"/>); NaN where nothing of
     /// it stands there or its top is not known.</summary>
@@ -216,31 +262,10 @@ public readonly struct LocationRock
         return i < 0 || k < 0 || i >= TopW || k >= h ? float.NaN : Top[k * TopW + i];
     }
 
-    /// <summary>Whether the straight line from <paramref name="a"/> to <paramref name="b"/> comes onto the box seen from above.</summary>
-    public bool Crosses(Vector2 a, Vector2 b)
-    {
-        Vector2 p = Local(a - At, Yaw), d = Local(b - At, Yaw) - p;
-        float t0 = 0f, t1 = 1f;
-        float[] from = { p.x, p.y }, along = { d.x, d.y }, half = { HalfX, HalfZ };
-        for (int k = 0; k < 2; k++)
-        {
-            if (FloatBits.Abs(along[k]) < 1e-9f)
-            {
-                if (FloatBits.Abs(from[k]) > half[k]) return false;
-                continue;
-            }
-            float u = (-half[k] - from[k]) / along[k], v = (half[k] - from[k]) / along[k];
-            if (u > v) (u, v) = (v, u);
-            t0 = Mathf.Max(t0, u); t1 = Mathf.Min(t1, v);
-            if (t0 > t1) return false;
-        }
-        return true;
-    }
-
-    /// <summary>A location none of whose rocks an approach may clear, small ones included: Hildir's
-    /// cave, whose boulder blocking the entrance is not disturbed (the landing near by is still
+    /// <summary>A location none of whose rocks an approach may clear, small ones included (LocationRules.KeepsEveryRock: Hildir's
+    /// Locations, whose cave's boulder blocking the entrance is not disturbed; the landing near by is still
     /// reached).</summary>
-    public static bool KeepsEveryRock(string locationName) => locationName.StartsWith("Hildir", StringComparison.Ordinal);
+    public static bool KeepsEveryRock(string locationName) => LocationRules.For(locationName).KeepsEveryRock;
 }
 
 /// <summary>One entrance of a location (<see cref="PlacedLocationShape.DoorLandings"/>), in its prefab's frame: the landing its road
@@ -300,6 +325,9 @@ public sealed class PlacedLocationShape
     /// A rock whose top is not known is never one. Everywhere else, and every other boulder there, keeps its clearance.</summary>
     public readonly IReadOnlyList<LocationRock> DoorStairs;
     private readonly bool[] _doorStair;
+    /// <summary>The pieces of its <see cref="Body"/> filed by the <see cref="BodyCell"/> cells a point within <see cref="BodyReach"/> of
+    /// them stands in, each cell's in the body's order (<see cref="NearBody"/>).</summary>
+    private readonly Dictionary<long, int[]> _bodyCells;
     /// <summary>The way in's level at its door: the ground at its landing (<see cref="Door"/>); NaN without one or its ground.</summary>
     private readonly float _doorLevel = float.NaN;
     private readonly float _cosCone;
@@ -397,6 +425,7 @@ public sealed class PlacedLocationShape
         }
         Rocks = kept;
         Body = body;
+        _bodyCells = BodyCells(body);
         // Its entrance's own stairs of rock (a crypt's stair slabs): each boulder of its body that the walk from its measured landing
         // back in toward its door stands on within the entrance's clearance (DoorClearance), the open ground the landing was
         // measured to have round it, so the stairs it was walked down end within it (StoodOnAtTheDoor).
@@ -693,6 +722,10 @@ public sealed class PlacedLocationShape
     /// nothing. The one keeps-off test for a road onto a landing, a staircase to it and the landings they aim at.</summary>
     public string KeepsOff(Vector2 p, Walker walker) => Refusal(p, walker.Margin, walker.RockMargin, walker.BodyMargin);
 
+    /// <summary>Whether <see cref="KeepsOff"/> allows <paramref name="p"/> (answers ""), without formatting refusal strings
+    /// when a caller only needs the verdict (a staircase search's ApproachBounds.Allowed).</summary>
+    internal bool Allows(Vector2 p, Walker walker) => !IsKeptOff(p, walker.Margin, walker.RockMargin, walker.BodyMargin);
+
     /// <summary>The ring a way in from <see cref="Behind"/> the Location is led round on, about its <see cref="Centre"/>: its
     /// keep-out (<see cref="KeepOut"/>) and the walker's <see cref="Walker.RingReach"/>. The one owner of the lead-round ring,
     /// read by a road onto the landing (RoadLocationEntry.Route) and a staircase to it (RoadStairRuns.Around).</summary>
@@ -750,8 +783,15 @@ public sealed class PlacedLocationShape
         float h = _ground?.Invoke(p.x, p.y) ?? 0f;
         float g = _ground != null ? h : float.NaN;
         bool doorWay = InDoorCorridor(p, rockMargin);
-        for (int i = 0; i < Body.Count; i++)
+        // Only the pieces that can come within the walker's reach of it (NearBody), in the body's order: the rest are not in its way.
+        float reach = Mathf.Max(margin, rockMargin);
+        if (!float.IsNaN(bodyMargin)) reach = Mathf.Max(reach, bodyMargin);
+        if (!float.IsNaN(DoorClearance)) reach = Mathf.Max(reach, DoorClearance);
+        int[]? filed = NearBody(p, reach);
+        int count = filed?.Length ?? Body.Count;
+        for (int n = 0; n < count; n++)
         {
+            int i = filed != null ? filed[n] : n;
             LocationRock rock = Body[i];
             if (rock.Built)
             {
@@ -796,6 +836,118 @@ public sealed class PlacedLocationShape
         if (!OnTheWayIn(p) && Door is Vector2 lane)
             return FormattableString.Invariant($"beside {Name}'s entrance, off its way in ({FloatBits.Abs(Vector2.Dot(p - lane, new Vector2(Front.y, -Front.x))):F1} m across its facing, {Vector2.Distance(p, lane):F1} m from its landing)");
         return "";
+    }
+
+    /// <summary>Boolean counterpart of <see cref="Judge"/> for callers that discard the reason string: identical rules and
+    /// margins without string formatting, recursive radius diagnostics, or unnecessary ground reads.</summary>
+    private bool IsKeptOff(Vector2 p, float margin, float rockMargin, float bodyMargin)
+    {
+        if (!AllRound && Vector2.Distance(p, FlatCentre) < Pit + margin && !OutsideItsDoor(p)) return true;
+        if (!BodyKnown && RockRadius > 0f && Vector2.Distance(p, Centre) < KeepOut + margin && !InFront(p)) return true;
+        float reach = Mathf.Max(margin, rockMargin);
+        if (!float.IsNaN(bodyMargin)) reach = Mathf.Max(reach, bodyMargin);
+        if (!float.IsNaN(DoorClearance)) reach = Mathf.Max(reach, DoorClearance);
+        int[]? filed = NearBody(p, reach);
+        int count = filed?.Length ?? Body.Count;
+        bool hasGround = false;
+        float g = float.NaN;
+        if (count > 0)
+        {
+            bool doorWay = InDoorCorridor(p, rockMargin);
+            for (int n = 0; n < count; n++)
+            {
+                int i = filed != null ? filed[n] : n;
+                LocationRock rock = Body[i];
+                if (rock.Built)
+                {
+                    if (doorWay)
+                    {
+                        if (!float.IsNaN(DoorClearance))
+                        {
+                            if (!hasGround && _ground != null) { g = _ground(p.x, p.y); hasGround = true; }
+                            if (rock.InTheWay(p, DoorClearance, g, out _)) return true;
+                        }
+                        continue;
+                    }
+                    float kept = float.IsNaN(bodyMargin) ? rockMargin : bodyMargin;
+                    if (rock.InTheWay(p, kept, float.NaN, out _)) return true;
+                    continue;
+                }
+                if (!hasGround && _ground != null) { g = _ground(p.x, p.y); hasGround = true; }
+                bool stair = doorWay && _doorStair[i];
+                float keep = stair ? rockMargin
+                    : doorWay && !float.IsNaN(DoorClearance) ? DoorClearance : rock.Top != null && !float.IsNaN(bodyMargin) ? bodyMargin : margin;
+                if (rock.InTheWay(p, keep, g, out _, walkedFrom: stair ? _doorLevel : float.NaN)) return true;
+            }
+        }
+        if (Rocks.Count > 0)
+        {
+            if (!hasGround && _ground != null) { g = _ground(p.x, p.y); hasGround = true; }
+            for (int i = 0; i < Rocks.Count; i++)
+                if (Rocks[i].InTheWay(p, rockMargin, g, out _)) return true;
+        }
+        if (!OnTheWayIn(p) && Door.HasValue) return true;
+        return false;
+    }
+
+    /// <summary>How far round each piece of the body <see cref="NearBody"/> answers for (a walker's reach off it is a few metres), and the
+    /// size of its cells.</summary>
+    private const float BodyReach = 8f, BodyCell = 8f;
+
+    /// <summary>The pieces of the body (indices, in its order) that may come within <paramref name="reach"/> of <paramref name="p"/>; null
+    /// (every piece) past <see cref="BodyReach"/>. A piece filed in no cell of <paramref name="p"/>'s stands further than BodyReach from it
+    /// by its bounds (<see cref="Bounds"/>: its box's circle, or its real top's cells, as LocationRock.InTheWay measures), so it is not in
+    /// the way of anything there keeping <paramref name="reach"/> off it. A Mistlands tower's body is hundreds of built pieces, and an
+    /// approach's search asks this of nearly every row it tries.</summary>
+    private int[]? NearBody(Vector2 p, float reach)
+    {
+#if ROADS_TESTS
+        if (BodyUnfiledForTests) return null;
+#endif
+        if (!(reach < BodyReach)) return null;
+        return _bodyCells.TryGetValue(Geometry2D.CellKey(Mathf.FloorToInt(p.x / BodyCell), Mathf.FloorToInt(p.y / BodyCell)), out int[]? near) ? near : Array.Empty<int>();
+    }
+
+#if ROADS_TESTS
+    /// <summary>Tests: every piece of the body read, as before it was filed (<see cref="NearBody"/>).</summary>
+    [ThreadStatic] internal static bool BodyUnfiledForTests;
+#endif
+
+
+    /// <summary>Where a piece can be measured from (LocationRock.InTheWay): round its box's middle out to its corners, or its real top's
+    /// cells and half a metre round them; a hundredth of a metre more for rounding.</summary>
+    private static (float minX, float maxX, float minZ, float maxZ) Bounds(LocationRock rock)
+    {
+        const float slack = 0.01f;
+        if (rock.Top == null)
+        {
+            float r = Mathf.Sqrt(rock.HalfX * rock.HalfX + rock.HalfZ * rock.HalfZ) + slack;
+            return (rock.At.x - r, rock.At.x + r, rock.At.y - r, rock.At.y + r);
+        }
+        int h = rock.Top.Length / Math.Max(1, rock.TopW);
+        return (rock.TopX0 - 0.5f - slack, rock.TopX0 + rock.TopW - 0.5f + slack, rock.TopZ0 - 0.5f - slack, rock.TopZ0 + h - 0.5f + slack);
+    }
+
+    private static Dictionary<long, int[]> BodyCells(IReadOnlyList<LocationRock> body)
+    {
+        var cells = new Dictionary<long, List<int>>();
+        for (int i = 0; i < body.Count; i++)
+        {
+            var (minX, maxX, minZ, maxZ) = Bounds(body[i]);
+            if (maxX < minX || maxZ < minZ) continue;
+            int x0 = Mathf.FloorToInt((minX - BodyReach) / BodyCell), x1 = Mathf.FloorToInt((maxX + BodyReach) / BodyCell);
+            int z0 = Mathf.FloorToInt((minZ - BodyReach) / BodyCell), z1 = Mathf.FloorToInt((maxZ + BodyReach) / BodyCell);
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    long key = Geometry2D.CellKey(x, z);
+                    if (!cells.TryGetValue(key, out List<int>? list)) cells[key] = list = new List<int>();
+                    list.Add(i);
+                }
+        }
+        var filed = new Dictionary<long, int[]>(cells.Count);
+        foreach (var kv in cells) filed[kv.Key] = kv.Value.ToArray();
+        return filed;
     }
 
     /// <summary>The ground every arrival target reads its landing region on: the Location's own (null where not known).</summary>
@@ -917,6 +1069,50 @@ public sealed class PlacedLocationShape
     /// landing. Read by the reached test (RoadNetworkGenerator.ReachedTarget).</summary>
     public bool Arrives(Vector2 q, float h) => ArrivalOff(q, h) is float off && FloatBits.Abs(off) <= RoadNetworkGenerator.ReachRise;
 
+    /// <summary>
+    /// Whether a staircase's top at <paramref name="q"/>, a walker stepping off it at <paramref name="h"/>, arrives on this target as
+    /// the network reaches it: within <see cref="StairTopLandingReach"/> of the point of the landing it aims at (<paramref name="aim"/>)
+    /// when <paramref name="q"/> sits on <paramref name="landing"/>'s levelled ground (inside <see cref="LandingRegion.Cells"/>, or
+    /// when none were seeded, level with a landing in <see cref="LandingRegion.Landings"/> within <see cref="StairLayout.StairFitsFrom"/>),
+    /// else within <see cref="RoadNetworkGenerator.LandingReach"/>; on its way in (<see cref="OnTheWayIn"/>); level with the ground
+    /// there within <see cref="RoadNetworkGenerator.ReachRise"/> (<see cref="Arrives"/>' reading). Where it climbs onto the landing
+    /// (<paramref name="climbsOnto"/>: the walk onto it, RoadStairRuns.RaisedLandingWalk) it arrives only where a walker steps onto
+    /// the landing's own ground: ReachRise is the ease a road's earthwork gives its end, which a staircase's top has none of. Held to
+    /// face into the location (<paramref name="heldFacingIn"/>), it ends (<paramref name="endHeight"/>) low at one of the landings
+    /// (<see cref="RoadStairRuns.EndsLowAt"/>).
+    /// The one "landing reached" owner for a staircase's top.
+    /// </summary>
+    public bool TopArrives(Vector2 q, float h, float endHeight, Vector2 aim, LandingRegion landing, bool? climbsOnto, bool heldFacingIn) =>
+        TopArrives(q, h, endHeight, aim, landing, climbsOnto, heldFacingIn, out _);
+
+    /// <summary>How far from its aim a staircase's top sitting on the landing's levelled ground may end (<see cref="TopArrives"/>):
+    /// one stair run past <see cref="RoadNetworkGenerator.LandingReach"/>, so a top already on the levelled ground lands flat there
+    /// instead of climbing a crest row to step within <see cref="RoadNetworkGenerator.LandingReach"/>.</summary>
+    public const float StairTopLandingReach = RoadNetworkGenerator.LandingReach + StairLayout.PieceRun;
+
+    /// <summary><see cref="TopArrives(Vector2, float, float, Vector2, LandingRegion, bool?, bool)"/>, and why not (<paramref name="why"/>,
+    /// for the log; null where it arrives). A staircase's top sitting on the landing's levelled ground may end up to
+    /// <see cref="StairTopLandingReach"/> from its aim (else <see cref="RoadNetworkGenerator.LandingReach"/>). A top held facing in ends
+    /// low at a landing's level (RoadStairRuns.EndsLowAt: at it or under it by less than a rise, or over it by no more than half a rise),
+    /// the one window of an approach's top at its Location.</summary>
+    public bool TopArrives(Vector2 q, float h, float endHeight, Vector2 aim, LandingRegion landing, bool? climbsOnto, bool heldFacingIn,
+        out string? why)
+    {
+        why = null;
+        bool onLevelledGround = landing.Cells.Count > 0
+            ? landing.Contains(q)
+            : landing.Landings.Exists(l => FloatBits.Abs(landing.Height(q) - l.height) <= StairLayout.StairFitsFrom);
+        float reach = onLevelledGround ? StairTopLandingReach : RoadNetworkGenerator.LandingReach;
+        if (Vector2.Distance(q, aim) > reach) { why = "beyond the reach of its aim"; return false; }
+        if (!OnTheWayIn(q)) { why = "off the way in"; return false; }
+        if (climbsOnto == false) { why = "no walk onto the raised landing"; return false; }
+        if (climbsOnto == null && _ground != null && FloatBits.Abs(h - _ground(aim.x, aim.y)) > RoadNetworkGenerator.ReachRise)
+        { why = "off the ground at its aim"; return false; }
+        if (heldFacingIn && landing.Landings.Count > 0 && !landing.Landings.Exists(l => RoadStairRuns.EndsLowAt(endHeight, l.height)))
+        { why = "not ending low at a landing's level"; return false; }
+        return true;
+    }
+
     /// <summary>Whether a road's end at <paramref name="q"/>, at height <paramref name="h"/>, arrives on this target nearby: on it
     /// where <see cref="Arrives"/> reads it, but off its ground there by less than a player's height, the climb a staircase onto
     /// it from there would make and is not built for (RoadStairRuns.ClimbsUnderAPlayer, RoadRockPolicy.PlayerHeight), not
@@ -931,7 +1127,7 @@ public sealed class PlacedLocationShape
     {
         if (LevelledArea && _ground != null)
         {
-            LandingRegion region = RegionFor(_ground, RoadLocationEntry.InsideReach(RoadNetworkGenerator.RoadWidth) + RoadLocationEntry.EndSlack);
+            LandingRegion region = RegionFor(_ground, RoadLocationEntry.InsideReach(RoadConstants.RoadWidth) + RoadLocationEntry.EndSlack);
             return region.Near(q, 0.5f) && OnEntranceSide(q) ? h - _ground(q.x, q.y) : null;
         }
         Vector2 at = Door ?? Landing;
@@ -1062,6 +1258,20 @@ public sealed class PlacedLocationShape
             return nearest;
         }
 
+        /// <summary>Whether <see cref="Depth"/> is at most <paramref name="maxDepth"/>, stopping on the first lip cell within reach.</summary>
+        internal bool WithinDepth(Vector2 at, float maxDepth)
+        {
+            if (Lip.Count == 0 || !Contains(at)) return true;
+            float sqrHi = (maxDepth + 1e-4f) * (maxDepth + 1e-4f);
+            for (int i = 0; i < Lip.Count; i++)
+            {
+                Vector2 cell = Lip[i].at;
+                float dx = at.x - cell.x, dz = at.y - cell.y;
+                if (dx * dx + dz * dz <= sqrHi && Vector2.Distance(at, cell) <= maxDepth) return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Where an approach aims for <paramref name="aim"/> on the landing: the aim itself within the lip
         /// (<see cref="RoadStairRuns.WithinLip"/>), else the lip cell nearest it. The layout's search keeps every piece within
@@ -1092,6 +1302,15 @@ public sealed class PlacedLocationShape
             return left && Cells.Contains((x - 1, z)) || down && Cells.Contains((x, z - 1))
                 || left && down && Cells.Contains((x - 1, z - 1));
         }
+        /// <summary>The box outside which <see cref="Contains"/> holds no point: its cells' and half a cell round them, edges included;
+        /// with no cells, none (an empty box).</summary>
+        public (float minX, float maxX, float minZ, float maxZ) CellsBox()
+        {
+            if (Cells.Count == 0) return (float.PositiveInfinity, float.NegativeInfinity, float.PositiveInfinity, float.NegativeInfinity);
+            int x0 = int.MaxValue, x1 = int.MinValue, z0 = int.MaxValue, z1 = int.MinValue;
+            foreach (var (x, z) in Cells) { x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); z0 = Math.Min(z0, z); z1 = Math.Max(z1, z); }
+            return (x0 - 0.5f, x1 + 0.5f, z0 - 0.5f, z1 + 0.5f);
+        }
         public bool Near(Vector2 at, float distance)
         {
             if (Contains(at)) return true;
@@ -1108,6 +1327,10 @@ public sealed class PlacedLocationShape
             return false;
         }
         public float Height(Vector2 at) => _ground(at.x, at.y);
+
+        /// <summary>The same landing (its landings, cells and lip, as found on its natural ground) with its
+        /// heights read on <paramref name="ground"/>, the ground an approach's lip cuts leave it (RoadStairRuns.LipCuts).</summary>
+        internal LandingRegion Over(Func<float, float, float> ground) => new LandingRegion(Landings, Cells, Lip, ground);
     }
 
     private static readonly (int dx, int dz)[] LandingNeighbors = { (1, 0), (-1, 0), (0, 1), (0, -1) };
@@ -1221,11 +1444,61 @@ public sealed class PlacedLocationShape
         return picked;
     }
 
-    /// <summary>A staircase onto an entrance aims where a road onto it ends (<see cref="Ends"/>, the one owner): toward the entrance,
-    /// on its landing's lip nearest the road's end <paramref name="from"/>, out from under the Location's rock; never past the lip up
-    /// to the door. None where no end is clear: the staircase is then refused, never laid on into the entrance.</summary>
+    /// <summary>Clear flat forecourt kept between a staircase's pieces and a location's door landing (<see cref="Door"/>)
+    /// when its flat landing extends past it: one staircase width, leaving an open yard from the stair top to the doorway while
+    /// keeping the rim within <see cref="RoadNetworkGenerator.LandingReach"/>. Roads (<see cref="Ends"/>) are not held back.</summary>
+    public const float StairDoorSetback = StairWidth.TwoStairsMetres;
+
+    /// <summary>A staircase onto an entrance aims at the flat landing's outer rim outside the door forecourt
+    /// (<see cref="StairDoorSetback"/>), stopping at the rim nearest <paramref name="from"/> on the way toward the door rather
+    /// than marching across the flat yard up to the doorway or walls (roads via <see cref="Ends"/> may still walk up to the
+    /// door). When no clear rim point exists outside the forecourt (a narrow cliffside shelf), falls back to <see cref="Ends"/>
+    /// with <paramref name="hasForecourtRim"/> false so cliffside entrances remain reachable.</summary>
+    internal List<(string name, Vector2 at)> EntranceAims(Func<float, float, float> ground, Vector2 from, float clearance, int tries,
+        bool forecourt, out bool hasForecourtRim)
+    {
+        hasForecourtRim = false;
+        if (forecourt && Door is Vector2 door && !LevelledArea)
+        {
+            LandingRegion region = RegionFor(ground, clearance);
+            bool Clear(Vector2 p) => OnEntranceSide(p) && RoadWater.BuiltDry(ground(p.x, p.y)) && Refusal(p, clearance, clearance) == ""
+                && !UnderItsRock(p, clearance, ground);
+            // Prefer rim cells inside LandingReach - PieceRun so a top finishing near the aim stays within LandingReach of Door;
+            // include outer rim cells up to LandingReach as well if needed.
+            var rim = new List<(Vector2 at, float score)>();
+            foreach (var (x, z) in region.Cells)
+            {
+                var p = new Vector2(x, z);
+                float dDoor = Vector2.Distance(p, door);
+                if (dDoor < StairDoorSetback || dDoor > RoadNetworkGenerator.LandingReach || !OnItsLip(region, p) || !Clear(p)) continue;
+                // Along the straight line [from, door], dist(p, from) + dist(p, door) is constant, so 3*dist(from) + 2*dist(door)
+                // strictly prefers the outer rim cell nearest from (furthest from door) while penalising off-axis detours by 2x.
+                float score = 3f * Vector2.Distance(p, from) + 2f * dDoor;
+                if (dDoor > RoadNetworkGenerator.LandingReach - StairLayout.PieceRun) score += StairLayout.PieceRun;
+                rim.Add((p, score));
+            }
+            if (rim.Count > 0)
+            {
+                rim.Sort((a, b) => a.score.CompareTo(b.score));
+                var picked = new List<(string name, Vector2 at)>();
+                foreach (var r in rim)
+                {
+                    if (picked.Exists(q => Vector2.Distance(q.at, r.at) < LandingApart)) continue;
+                    picked.Add(("entrance landing rim", r.at));
+                    if (picked.Count == tries) break;
+                }
+                if (picked.Count > 0)
+                {
+                    hasForecourtRim = true;
+                    return picked;
+                }
+            }
+        }
+        return Ends(ground, from, clearance, tries).ConvertAll(e => ("entrance landing", e.at));
+    }
+
     private List<(string name, Vector2 at)> EntranceAims(Func<float, float, float> ground, Vector2 from, float clearance, int tries) =>
-        Ends(ground, from, clearance, tries).ConvertAll(e => ("entrance landing", e.at));
+        EntranceAims(ground, from, clearance, tries, forecourt: true, out _);
 
     /// <summary>Whether an approach from <paramref name="roadEnd"/> to <paramref name="target"/> is led round the location's rock
     /// first, the road onto its landing (RoadLocationEntry.Route) and a staircase to it (RoadStairRuns.Approach) alike: the
@@ -1235,8 +1508,7 @@ public sealed class PlacedLocationShape
     /// on its lead-round ring (<see cref="LeadRoundRing(Walker)"/>). Where the body is known (<see cref="BodyKnown"/>) the body,
     /// not the radius, keeps a way off (<see cref="Refusal"/>): the ring then only leads round, and only a way whose straight
     /// line in its body refuses for the <paramref name="walker"/> (<see cref="KeepsOffAllTheWay"/>); it never refuses a point.
-    /// Before, a staircase asked the line through the centre and a road the floor's cone: an end between the two was led
-    /// round by one and not the other.</summary>
+    /// A staircase and a road ask the same ring, so an end is led round by both or neither.</summary>
     public bool Behind(Vector2 roadEnd, Vector2 target, Walker walker) =>
         !AllRound && RockRadius > 0f && !InFront(roadEnd) && (!BodyKnown || !KeepsOffAllTheWay(roadEnd, target, walker));
 

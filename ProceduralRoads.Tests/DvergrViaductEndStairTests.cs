@@ -11,14 +11,14 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// End stairs of the Dvergr viaducts: stairs onto or off a viaduct cost much more
 /// than ordinary stairs, so level banks win; a viaduct is cheaper the taller its piers, up to the ceiling; at most
-/// <see cref="DvergrViaduct.MaxEndStairRise"/> of end stairs at either end, else no viaduct there; and an end's stairs
+/// StructureEnds.MostEndRise of end stairs priced at either end, a flight meeting the rest; and an end's stairs
 /// follow the staircases' foot rule, their foot on the road (as at the far bank at -6598, 4551), with no stairs where a
 /// bank is at the deck's height. A reload's viaducts are DvergrViaductReloadTests.
 /// </summary>
 public sealed class DvergrViaductEndStairTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    private readonly float _maxEndStairRise = DvergrViaduct.MaxEndStairRise;
+    private readonly int _mostEndSteps = StructureEnds.MostEndSteps;
 
     /// <summary>A Mistlands valley along z: flats at <see cref="Top"/> (the +x flat <see cref="FarDrop"/> lower, from
     /// its rim on), a floor <see cref="Depth"/> under <see cref="Top"/> within <see cref="FloorHalf"/> of x = 0, faces
@@ -48,8 +48,8 @@ public sealed class DvergrViaductEndStairTests : IDisposable
 
     public void Dispose()
     {
-        DvergrViaduct.MaxEndStairRise = _maxEndStairRise;
-        DvergrViaduct.MinViaductPier = DvergrViaduct.DefaultMinViaductPier;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = _mostEndSteps };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = DvergrViaduct.DefaultMinViaductPier };
         RoadNetworkGenerator.PieceCommitted = null;
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
@@ -61,15 +61,17 @@ public sealed class DvergrViaductEndStairTests : IDisposable
     private static void SetPathfinder(RoadPathfinder? pathfinder) =>
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pathfinder);
 
-    private static RoadPathfinder Finder(WorldGenerator world) =>
-        new(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+    private static RoadPathfinder Finder(WorldGenerator world, RoadRules? rules = null) =>
+        new(world, rules ?? RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
 
+    /// <summary>The search's own price of the viaduct <paramref name="c"/> (RoadPathfinder.ViaductPrice, the one owner, at the
+    /// mod's default prices; over a river or water, the search's bridge price).</summary>
     private static float Price(RoadCrossing c, WorldGenerator world) =>
-        DvergrViaduct.Price(c, world, RoadConstants.DefaultViaductCostFixed, RoadConstants.DefaultViaductCostPerMeter, RoadConstants.DefaultViaductEndStairCostPerMeter);
+        new RoadPathfinder(world, RoadRules.Plain).ViaductPrice(new DvergrViaduct.GradeDeck(c, world, TestRecord.Current));
 
     /// <summary>The valley crossed straight along x at <paramref name="z"/>, rim to rim.</summary>
     private static RoadCrossing? Across(StepValley world, float z, float half = 24f) =>
-        DvergrViaduct.ValleyCrossing(new Vector2(-half, z), new Vector2(half, z), world, out _);
+        DvergrViaduct.ValleyCrossing(new Vector2(-half, z), new Vector2(half, z), world, out _, TestRecord.Current);
 
     // ------------------------------------------------- rule 1: level to level
 
@@ -80,15 +82,15 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         var stepped = new StepValley { FarDrop = _ => 2f };
         _scope.WithWorld(level);
         RoadCrossing a = Across(level, 0f)!;
-        var (an, af) = DvergrViaduct.Ends(a, level);
+        var (an, af) = DvergrViaduct.Ends(a, level, TestRecord.Current);
         Assert.Equal((0, 0), (an.Steps, af.Steps));
         _scope.WithWorld(stepped);
         RoadCrossing b = Across(stepped, 0f)!;
-        var (bn, bf) = DvergrViaduct.Ends(b, stepped);
+        var (bn, bf) = DvergrViaduct.Ends(b, stepped, TestRecord.Current);
         Assert.Equal((0, 2), (bn.Steps, bf.Steps));
         // Same span, same piers: the difference is the end stairs, at ten times an ordinary stair's metre.
         Assert.Equal(a.Width, b.Width, 2);
-        Assert.Equal(DvergrViaduct.TallestPier(a, level), DvergrViaduct.TallestPier(b, stepped), 2);
+        Assert.Equal(DvergrViaduct.TallestPier(a, level, TestRecord.Current), DvergrViaduct.TallestPier(b, stepped, TestRecord.Current), 2);
         Assert.Equal(Price(a, level) + 2f * RoadConstants.DefaultViaductEndStairCostPerMeter, Price(b, stepped), 1);
         Assert.True(RoadConstants.DefaultViaductEndStairCostPerMeter >= 10f * RoadConstants.DefaultStairCostPerMeterClimbed);
     }
@@ -113,9 +115,9 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         RoadPathfinder finder = Finder(world);
         Assert.NotNull(finder.FindPath(new Vector2(-100f, 12f), new Vector2(100f, 12f)));
         var (from, to) = Assert.Single(finder.LastViaductJumps);
-        RoadCrossing chosen = DvergrViaduct.ValleyCrossing(from, to, world, out string why)!;
+        RoadCrossing chosen = DvergrViaduct.ValleyCrossing(from, to, world, out string why, TestRecord.Current)!;
         Assert.True(chosen != null, why);
-        var (near, far) = DvergrViaduct.Ends(chosen!, world);
+        var (near, far) = DvergrViaduct.Ends(chosen!, world, TestRecord.Current);
         Assert.True(near.Steps == 0 && far.Steps == 0, $"the viaduct at z {chosen!.Center.y:F0} has end stairs {near.Steps} and {far.Steps}");
 
         // Control: with end stairs free, the straight crossing is cheaper, and taken.
@@ -123,7 +125,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         free.ViaductEndStairCostPerMeter = 0f;
         Assert.NotNull(free.FindPath(new Vector2(-100f, 12f), new Vector2(100f, 12f)));
         var (f1, f2) = Assert.Single(free.LastViaductJumps);
-        var (fn, ff) = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(f1, f2, world, out _)!, world);
+        var (fn, ff) = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(f1, f2, world, out _, TestRecord.Current)!, world, TestRecord.Current);
         Assert.True(fn.Steps + ff.Steps > 0, "without the end stairs' price the road should cross where it is, stairs and all");
     }
 
@@ -133,7 +135,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
     public void ATallerViaductIsPricedUnderAShorterOne()
     {
         // Priced all the way down to the 6 m least, under the viaduct floor too (that floor is DvergrViaductHeightTests').
-        DvergrViaduct.MinViaductPier = DvergrViaduct.MinClearance;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = DvergrViaduct.MinClearance };
         float last = float.MaxValue, lastBase = 0f;
         foreach (float depth in new[] { 7f, 10f, 14f, 18f })
         {
@@ -146,7 +148,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
             // height brings it under the shallower one's.
             Assert.True(ownBase > lastBase);
             Assert.True(price < last, $"{depth} m: {price:F0}, not under {last:F0}");
-            Assert.Equal(ownBase * DvergrViaduct.HeightFactor(DvergrViaduct.TallestPier(c, world)), price, 1);
+            Assert.Equal(ownBase * DvergrViaduct.HeightFactor(DvergrViaduct.TallestPier(c, world, TestRecord.Current)), price, 1);
             last = price;
             lastBase = ownBase;
         }
@@ -161,47 +163,52 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         RoadPathfinder finder = Finder(world);
         Assert.NotNull(finder.FindPath(new Vector2(-100f, 12f), new Vector2(100f, 12f)));
         var (from, to) = Assert.Single(finder.LastViaductJumps);
-        RoadCrossing chosen = DvergrViaduct.ValleyCrossing(from, to, world, out _)!;
-        Assert.True(DvergrViaduct.TallestPier(chosen, world) > 15f, $"crossed {DvergrViaduct.Describe(chosen, world)}");
+        RoadCrossing chosen = DvergrViaduct.ValleyCrossing(from, to, world, out _, TestRecord.Current)!;
+        Assert.True(DvergrViaduct.TallestPier(chosen, world, TestRecord.Current) > 15f, $"crossed {DvergrViaduct.Describe(chosen, world, TestRecord.Current)}");
         Assert.Empty(finder.LastStairSteps);
     }
 
     // ------------------------------------------------- rule 3: the end-stair cap
 
+    /// <summary>End stairs past the one cap (RoadConstants.EndStepsMost, StructureEnds.MostEndRise) do not refuse the
+    /// viaduct: a flight meets the rest (StructureEnds.PastTheEndStairs; pinned in
+    /// DeckFlightTests), and the search prices such an end as its most.
+    /// The setting is the cap of what the price counts.</summary>
     [Fact]
-    public void MoreEndStairsThanTheMostAllowedIsNoViaduct()
+    public void MoreEndStairsThanTheMostAllowedArePricedAsTheMostAndLeftToAFlight()
     {
-        Assert.Equal(3f, DvergrViaduct.DefaultMaxEndStairRise);
-        // The far flat 4 m under the near one: 4 m of stairs at the far end. A bridge's banks may differ 2.5 m at most,
-        // so the valley search never offers this one; a crossing made by hand is asked the kit's own question.
-        var world = new StepValley { FarDrop = _ => 4f };
-        _scope.WithWorld(world);
-        RoadCrossing c = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 46f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
-        Assert.Equal(4, DvergrViaduct.Ends(c, world).far.Steps);
-        string? refused = DvergrViaduct.Refusal(c, world);
-        Assert.NotNull(refused);
-        Assert.Contains("end stairs 4 m", refused);
-        Assert.False(DvergrViaduct.Applies(c, world));
-        DvergrViaduct.MaxEndStairRise = 5f;
-        Assert.True(DvergrViaduct.Applies(c, world), DvergrViaduct.Refusal(c, world));
-
-        // The setting is the cap: 2 m of stairs is a viaduct at 3 m and at 2 m, not at 1 m.
-        var two = new StepValley { FarDrop = _ => 2f, Depth = _ => 18f };
-        _scope.WithWorld(two);
-        foreach (var (most, built) in new[] { (3f, true), (2f, true), (1f, false) })
+        Assert.Equal(4, RoadConstants.EndStepsMost);
+        // The far flat 5 m under the near one: 5 m of stairs at the far end, one past the cap. Made by hand (a bridge's banks
+        // may differ 2.5 m at most, so the valley search never offers this one), asked the kit's own question.
+        RoadCrossing Hand(StepValley w)
         {
-            DvergrViaduct.MaxEndStairRise = most;
+            _scope.WithWorld(w);
+            return RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 46f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        }
+        var five = new StepValley { FarDrop = _ => 5f };
+        RoadCrossing c = Hand(five);
+        Assert.Equal(5, DvergrViaduct.Ends(c, five, TestRecord.Current).far.Steps);
+        Assert.True(DvergrViaduct.EndStairsPastMost(DvergrViaduct.Ends(c, five, TestRecord.Current).far.Rise));
+        Assert.Null(DvergrViaduct.Refusal(c, five, TestRecord.Current));
+        Assert.True(DvergrViaduct.Applies(c, five, TestRecord.Current));
+        // Priced as its most: the same as the 4 m drop (same span, same piers).
+        var four = new StepValley { FarDrop = _ => 4f };
+        RoadCrossing c4 = Hand(four);
+        Assert.Equal(DvergrViaduct.TallestPier(c4, four, TestRecord.Current), DvergrViaduct.TallestPier(c, five, TestRecord.Current), 2);
+        Assert.Equal(Price(c4, four), Price(c, five), 1);
+
+        // The setting is the cap of the price: 2 m of stairs is a viaduct at 3, 2 and 1 m, priced up to the cap.
+        var level = new StepValley { Depth = _ => 18f };
+        var two = new StepValley { FarDrop = _ => 2f, Depth = _ => 18f };
+        foreach (int most in new[] { 3, 2, 1 })
+        {
+            RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = most };
+            _scope.WithWorld(level);
+            RoadCrossing flat = Across(level, 0f)!;
+            _scope.WithWorld(two);
             RoadCrossing? v = Across(two, 0f);
-            Assert.True((v != null) == built, $"at {most} m: {(v == null ? "refused" : "built")}");
-            // And the search: no viaduct it buys has more end stairs than the cap. (An end's height comes from the
-            // road's arrival, so the search may find a deck a rise lower, its near end levelled into the rim, within it.)
-            RoadPathfinder finder = Finder(two);
-            Assert.NotNull(finder.FindPath(new Vector2(-100f, 0f), new Vector2(100f, 0f)));
-            foreach (var (from, to) in finder.LastViaductJumps)
-            {
-                var (n, f) = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(from, to, two, out _)!, two);
-                Assert.True(n.Rise <= most + 1e-3f && f.Rise <= most + 1e-3f, $"at {most} m: end stairs {n.Rise} and {f.Rise}");
-            }
+            Assert.True(v != null, $"at {most} m: refused");
+            Assert.Equal(Price(flat, level) + Mathf.Min(2f, most) * RoadConstants.DefaultViaductEndStairCostPerMeter, Price(v!, two), 1);
         }
     }
 
@@ -218,21 +225,20 @@ public sealed class DvergrViaductEndStairTests : IDisposable
     [InlineData(true)]
     public void TheEndStairsFootLandsOnTheRoadsArrival(bool modShaping)
     {
-        if (modShaping) PlainRoads.WithModDefaults(FootLandsOnTheRoad);
-        else FootLandsOnTheRoad();
+        FootLandsOnTheRoad(modShaping ? RoadRules.Default : RoadRules.Plain);
     }
 
-    private void FootLandsOnTheRoad()
+    private void FootLandsOnTheRoad(RoadRules rules)
     {
         var world = new StepValley { FarDrop = _ => 1f, Depth = _ => 18f };
         _scope.WithWorld(world);
-        SetPathfinder(Finder(world));
+        SetPathfinder(Finder(world, rules));
         var roads = new List<RoadSpatialGrid.PlannedPath>();
         RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, "side on"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, rules, "side on"));
         RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
-        var (near, far) = DvergrViaduct.Ends(viaduct, world);
-        Assert.Equal((1, 1), (near.Steps, far.Steps));
+        var (near, far) = DvergrViaduct.Ends(viaduct, world, rules);
+        Assert.Equal((1, 1), (near.WaySteps, far.WaySteps));
         foreach (StructureEnds.End stairs in new[] { near, far })
             FootOnTheRoad(stairs, roads);
         Assert.Null(MetEnds.Unmet(roads, new List<RoadCrossing> { viaduct }, world));
@@ -254,9 +260,16 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         }
         var (plan, k) = roads.SelectMany(r => new[] { (r, 0), (r, r.Points.Count - 1) }).OrderBy(x => Vector2.Distance(x.r.Points[x.Item2], stairs.Meet)).First();
         Assert.True(StairLayout.Walkable(plan.Heights[k], stairs.MeetHeight), $"the road at the foot stands {plan.Heights[k]:F2}, the foot {stairs.MeetHeight:F2}");
+        float landingLen = RoadPitches.StructureLanding(RoadRules.Default);
         for (int i = 0; i < plan.Points.Count; i++)
-            if (Vector2.Distance(plan.Points[i], stairs.Meet) <= StructureEnds.ApronLength)
-                Assert.True(Mathf.Abs(plan.Heights[i] - stairs.MeetHeight) <= 0.05f, $"apron at {plan.Points[i]} stands {plan.Heights[i]:F2}, not level at {stairs.MeetHeight:F2}");
+        {
+            float dist = Vector2.Distance(plan.Points[i], stairs.Meet);
+            if (dist <= landingLen)
+            {
+                float allowed = RoadPitches.JunctionLandingGrade * dist + 0.05f;
+                Assert.True(Mathf.Abs(plan.Heights[i] - stairs.MeetHeight) <= allowed, $"landing at {plan.Points[i]} ({dist:F1} m out) stands {plan.Heights[i]:F2}, foot {stairs.MeetHeight:F2} (allowed +-{allowed:F2})");
+            }
+        }
         // No road under the flight past its bottom step (the road runs on under the bottom step, the joining piece,
         // StructureEnds.JoinOverlap, levelled at the foot's height, and stops there).
         Vector2 across = new(-stairs.Up.y, stairs.Up.x);
@@ -284,23 +297,24 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         _scope.WithWorld(world);
         RoadCrossing Fresh() { RoadCrossing c = Across(world, 0f)!; c.FromIndex = 1; c.ToIndex = 2; return c; }
         var probe = Fresh();
-        var (natural, far) = DvergrViaduct.Ends(probe, world);
+        var (natural, far) = DvergrViaduct.Ends(probe, world, TestRecord.Current);
         Assert.Equal(1, far.Steps);
         Assert.Equal(0, natural.Steps);
         // The near end, at grade, is met by a step up for looks, as the far end's (StructureEnds.Pair).
         var near = new StructureEnds.End(natural.Edge, natural.Up, natural.Height, 1);
         Assert.Equal(StructureEnds.ApronLength + 1f * StairLayout.PieceRun, Vector2.Distance(far.Apron, far.Edge), 3);
         Vector2 dir = probe.Direction;
-        Vector2 Mid(StructureEnds.End e) => e.Meet - e.Up * (StructureEnds.ApronLength * 0.5f);
+        Vector2 Mid(StructureEnds.End e) => e.Meet - e.RoadUp * (StructureEnds.ApronLength * 0.5f);
         void Brought(List<Vector2> path, Vector2[] past, string what)
         {
             RoadCrossing c = Fresh();
-            Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, float.PositiveInfinity, null));
-            var (n, f) = BridgeStructures.Ends(c, world);
-            Assert.Equal((near.Meet, far.Meet), (n.Meet, f.Meet));
+            Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, float.PositiveInfinity, RoadRules.Plain, null));
+            var (n, f) = BridgeStructures.Ends(c, world, TestRecord.Current);
+            // A flight's foot is laid on its snapped heading (StructureEnds.ShortFlight): equal to a float's noise.
+            Assert.True(Vector2.Distance(near.Meet, n.Meet) < 1e-4f && Vector2.Distance(far.Meet, f.Meet) < 1e-4f, $"{what}: met at {n.Meet} {f.Meet}");
             Assert.Equal(n.Meet, path[c.FromIndex]);
             Assert.Equal(f.Meet, path[c.ToIndex]);
-            Assert.True(new[] { f.Meet, Mid(f), f.Apron }.Concat(past).SequenceEqual(path.Skip(c.ToIndex)), $"{what}: the far end's road {string.Join(" ", path.Skip(c.ToIndex))}");
+            Assert.True(new[] { f.Meet, Mid(f), f.Apron }.Concat(past).SequenceEqual(path.Skip(c.ToIndex), Near.Instance), $"{what}: the far end's road {string.Join(" ", path.Skip(c.ToIndex))}");
             Assert.Equal(new[] { n.Apron, Mid(n), n.Meet }, path.Skip(c.FromIndex - 2).Take(3));
         }
         // From the side: square to the deck, 10 m off the far bank. The point beside the flight goes; the road turns onto
@@ -315,7 +329,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         // Ending under the flight: the foot is past the road's end.
         RoadCrossing under = Fresh();
         var shortEnd = new List<Vector2> { new(-60f, 0f), probe.FromBank, probe.ToBank, probe.ToBank + dir };
-        Assert.Same(under, StructureEnds.MeetEnds(shortEnd, new List<RoadCrossing> { under }, world, float.PositiveInfinity, null));
+        Assert.Same(under, StructureEnds.MeetEnds(shortEnd, new List<RoadCrossing> { under }, world, float.PositiveInfinity, RoadRules.Plain, null));
     }
 
     // ------------------------------------------------- a structure's two ends as a pair
@@ -327,7 +341,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         RoadCrossing c = Across(world, 0f)!;
         c.FromIndex = 1; c.ToIndex = 2;
         var path = new List<Vector2> { new(-90f, 0f), c.FromBank, c.ToBank, new(90f, 0f) };
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, null));
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
         return c;
     }
 
@@ -340,11 +354,11 @@ public sealed class DvergrViaductEndStairTests : IDisposable
     {
         var world = new StepValley { FarDrop = _ => 1.2f };
         _scope.WithWorld(world);
-        var (near, far) = DvergrViaduct.Ends(Across(world, 0f)!, world);
+        var (near, far) = DvergrViaduct.Ends(Across(world, 0f)!, world, TestRecord.Current);
         Assert.Equal((0, 1), (near.Steps, far.Steps));
         RoadCrossing c = MetAlongTheLine(world);
         StructureEnds.End n = c.FromEnd!.Value, f = c.ToEnd!.Value;
-        Assert.Equal((1, 1), (n.Steps, f.Steps));
+        Assert.Equal((1, 1), (n.WaySteps, f.WaySteps));
         Assert.Equal(world.Top - 1.2f, f.MeetHeight, 0.5f);
         Assert.Equal(near.Height - StairLayout.PieceRise, n.MeetHeight, 3);
         Assert.False(c.FromPad || c.ToPad);
@@ -359,7 +373,7 @@ public sealed class DvergrViaductEndStairTests : IDisposable
     {
         var world = new StepValley { FarDrop = _ => 1f };
         _scope.WithWorld(world);
-        var (near, far) = DvergrViaduct.Ends(Across(world, 0f)!, world);
+        var (near, far) = DvergrViaduct.Ends(Across(world, 0f)!, world, TestRecord.Current);
         Assert.Equal((0, 1), (near.Steps, far.Steps));
         try
         {
@@ -379,19 +393,27 @@ public sealed class DvergrViaductEndStairTests : IDisposable
         SetPathfinder(Finder(world));
         var roads = new List<RoadSpatialGrid.PlannedPath>();
         RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, "level"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, TestRecord.Current, "level"));
         RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
-        var (near, far) = DvergrViaduct.Ends(viaduct, world);
+        var (near, far) = DvergrViaduct.Ends(viaduct, world, TestRecord.Current);
         Assert.Equal((0, 0), (near.Steps, far.Steps));
-        List<StructurePiece> pieces = BridgeStructures.Solve(viaduct, world, world.GetSeed());
+        List<StructurePiece> pieces = BridgeStructures.Solve(viaduct, world, world.GetSeed(), TestRecord.Current);
         Assert.DoesNotContain(pieces, p => p.Kind == StructurePieceKind.Stair);
         // The road comes to each bank at the deck's height, so it runs onto the deck.
-        float deck = DvergrViaduct.DeckHeight(viaduct, world);
+        float deck = DvergrViaduct.DeckHeight(viaduct, world, TestRecord.Current);
         foreach (Vector2 bank in new[] { viaduct.FromBank, viaduct.ToBank })
         {
             var (plan, i) = roads.SelectMany(r => r.Points.Select((p, k) => (r, k))).OrderBy(x => Vector2.Distance(x.r.Points[x.k], bank)).First();
             Assert.True(Vector2.Distance(plan.Points[i], bank) <= 2f, $"the road does not come to the bank at {bank}");
             Assert.True(Mathf.Abs(plan.Heights[i] - deck) <= StairLayout.PieceRise * 0.5f, $"road at {plan.Heights[i]:F2} against the deck at {deck:F2}");
         }
+    }
+
+    /// <summary>Points equal to a float's noise: a flight's foot is laid on its snapped heading (StructureEnds.ShortFlight).</summary>
+    private sealed class Near : IEqualityComparer<Vector2>
+    {
+        public static readonly Near Instance = new();
+        public bool Equals(Vector2 a, Vector2 b) => Vector2.Distance(a, b) < 1e-4f;
+        public int GetHashCode(Vector2 v) => 0;
     }
 }

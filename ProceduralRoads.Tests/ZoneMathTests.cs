@@ -30,7 +30,10 @@ public class ZoneMathTests
         for (float x = -150.3f; x < 150f; x += 7.77f) yield return x;
     }
 
-    /// <summary>Recorded before the zone arithmetic was folded: a hash of every blended height's bits.</summary>
+    /// <summary>A recorded hash of every blended height's bits, on the
+    /// rendered ground: of its 10404 points, the 441 on heightmap vertices read the blend in the game's
+    /// arithmetic; the 9963 between vertices read the mesh's triangle over three vertices (1074 of them
+    /// the same bits as the point blend).</summary>
     [Fact]
     public void BlendedGroundIsBitForBitAsRecorded()
     {
@@ -39,7 +42,7 @@ public class ZoneMathTests
         foreach (float x in Coordinates())
             foreach (float z in Coordinates())
                 hash = (hash ^ (uint)System.BitConverter.ToInt32(System.BitConverter.GetBytes(BiomeBlendedHeight.GetBlendedHeight(x, z, world)), 0)) * 16777619u;
-        Assert.Equal(2273996284u, hash);
+        Assert.Equal(3972636650u, hash);
     }
 
     [Fact]
@@ -90,17 +93,16 @@ public class CrossingSpanTests
 
 public class EarthworkLimitReadingTests
 {
-    /// <summary>At the default cap and with none, shaping is limited to the game's level-delta clamp: what the sway and the
-    /// stair apron used to write as a literal 8.</summary>
+    /// <summary>At the default cap and with none, shaping is limited to the game's level-delta clamp, 8 m, read by the sway and the
+    /// stair apron alike.</summary>
     [Theory]
     [InlineData(0f)]
     [InlineData(8f)]
     [InlineData(20f)]
     public void ShapedLimitIsTheGamesClamp(float cap)
     {
-        using var keep = StaticOverride.Keep(() => RoadNetworkGenerator.EarthworkCap);
-        RoadNetworkGenerator.EarthworkCap = cap;
-        Assert.Equal(8f, RoadNetworkGenerator.ShapedLimit);
+        using var cap1 = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = cap });
+        Assert.Equal(8f, RoadRules.Ambient.ShapedLimit);
     }
 }
 
@@ -125,7 +127,7 @@ public class NamedDefaultsTests
     [Fact]
     public void DefaultsAreAsRecorded()
     {
-        Assert.Equal(4f, RoadConstants.DefaultRoadWidth);
+        Assert.Equal(4f, RoadConstants.RoadWidth);
         Assert.Equal(8f, RoadNetworkGenerator.DefaultEarthworkCap);
         Assert.Equal(1.5f, StairLayout.CutWidth);
     }
@@ -135,7 +137,8 @@ public class ModelledHeightRecordedTests
 {
     /// <summary>Recorded before ModelledHeight read the writer's own delta: a hash of every height's bits. Recorded again when
     /// the fit past a road's end took the road's own last stretch (RoadTerrainModifier.FitHeightAtVertex): the vertices with
-    /// every reaching point on one side of them changed, no other.</summary>
+    /// every reaching point on one side of them changed, no other; and again when paint-only wade points entered the surface
+    /// fit beside levelled road points (never raising maxBlend or influencingPoints) to eliminate the wade-seam lip.</summary>
     [Fact]
     public void ModelledHeightIsBitForBitAsRecorded()
     {
@@ -160,7 +163,7 @@ public class ModelledHeightRecordedTests
                 hash = (hash ^ (uint)System.BitConverter.ToInt32(System.BitConverter.GetBytes(RoadTerrainModifier.ModelledHeight(points, vertex, ground, fill)), 0)) * 16777619u;
             }
         }
-        Assert.Equal(2890224176u, hash);
+        Assert.Equal(388078086u, hash);
     }
 }
 
@@ -188,8 +191,8 @@ public class EaseLengthTests
     {
         // The zero row is the floor of RoadGrade.Floored's divisor, the one zero cap the suite sets: only EaseLength is
         // called under it, and the configured cap is put back at once (no road is planned with it).
-        using var keep = StaticOverride.Keep(() => RoadGrade.Configured);
-        RoadGrade.Configured = grade;
+        using var keep = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = grade };
         Assert.Equal(ease, RoadGrade.EaseLength(rise), 3);
     }
 }

@@ -32,21 +32,18 @@ public class LeastBendTests
         // arc stays dry. Kept as a corner, the spline through the waypoint turns on about 2 m.
         var path = new List<Vector2> { new(0f, 0f), new(14f, 0f), new(14f, 14f) };
         var world = new Pond();
-        float bend = RoadSwitchbacks.BendRadius;
-        bool fallback = RoadSwitchbacks.Fallback;
+        var rules = RoadRules.Plain with { BendRadius = 24f, SwitchbackFallback = true };
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadSpatialGrid.Clear();
         try
         {
-            RoadSwitchbacks.BendRadius = 24f;
-            RoadSwitchbacks.Fallback = true;
             RoadSwitchbacks.SuppressBends = true;
-            var corner = RoadSpatialGrid.PlanRoadPath(path, 4f, world);
+            var corner = RoadSpatialGrid.PlanRoadPath(path, 4f, world, rules);
             RoadSwitchbacks.SuppressBends = false;
             Assert.NotNull(corner);
             Assert.True(CornerFilletTests.TightestRadius(corner!.Points) < 3.5f, $"corner kept: tightest {CornerFilletTests.TightestRadius(corner.Points):F2} m");
 
-            var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world);
+            var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world, rules);
             Assert.NotNull(plan);
             // The least arc, not the full one: about 4 m.
             Assert.InRange(CornerFilletTests.TightestRadius(plan!.Points), 4f * 0.97f, 4f * 1.25f);
@@ -56,8 +53,6 @@ public class LeastBendTests
         finally
         {
             RoadSwitchbacks.SuppressBends = false;
-            RoadSwitchbacks.BendRadius = bend;
-            RoadSwitchbacks.Fallback = fallback;
             RoadSpatialGrid.Clear();
         }
     }
@@ -66,15 +61,13 @@ public class LeastBendTests
     public void TheLeastArcsAreTheMinimumRadius()
     {
         var path = new List<Vector2> { new(0f, 0f), new(40f, 0f), new(40f, 40f) };
-        float bend = RoadSwitchbacks.BendRadius;
-        RoadSwitchbacks.BendRadius = 24f;
         RoadSwitchbacks.LeastBends = true;
         try
         {
-            Assert.True(RoadSwitchbacks.Shape(path, 4f, out var shaped, out _, _ => 40f, stair: false));
+            Assert.True(RoadSwitchbacks.Shape(path, 4f, out var shaped, out _, RoadRules.Plain with { BendRadius = 24f }, _ => 40f, stair: false));
             float tightest = CornerFilletTests.TightestRadius(shaped!);
             Assert.InRange(tightest, 4f * 0.97f, 4f * 1.1f);
         }
-        finally { RoadSwitchbacks.LeastBends = false; RoadSwitchbacks.BendRadius = bend; }
+        finally { RoadSwitchbacks.LeastBends = false; }
     }
 }

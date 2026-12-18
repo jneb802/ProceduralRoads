@@ -18,29 +18,30 @@ namespace ProceduralRoads.Tests;
 public class ApproachCorridorTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    // The suite runs on plain roads (PlainRoads: the corridor snap off); the rule is read with the mod's corridor.
-    private readonly IDisposable _corridor = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
+    // The suite runs on plain roads (RoadRules.Plain: the corridor snap off); the rule is read with the mod's corridor.
+    private static readonly RoadRules Corridor = RoadRules.Plain with { RoadSnap = RoadRules.Default.RoadSnap, CorridorSnap = RoadRules.Default.CorridorSnap };
+    private readonly IDisposable _corridor = StaticOverride.Set(() => RoadRules.AmbientForTests, Corridor);
 
     public ApproachCorridorTests()
     {
         StairStructures.Reset();
         LocationWaysIn.Reset();
-        RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"];
-        RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
+        // The cave's footprint: where an approach's end is found to come into it (RoadStairRuns.LocationOf).
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(Cave, 40f) });
     }
 
     public void Dispose()
     {
         StairStructures.Reset();
         LocationWaysIn.Reset();
+        RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         _corridor.Dispose();
         _scope.Dispose();
     }
 
     private const bool S = true, F = false;
 
-    /// <summary>The location the ways come into (its centre behind the landing); an approach carries it as its location
-    /// (StairRun.ExpectedLocation, RoadStairRuns.LocationOf).</summary>
+    /// <summary>The location the ways come into (its centre behind the landing); RoadStairRuns.LocationOf finds it by the footprint the approach's end stands in.</summary>
     private static readonly Vector2 Cave = new(5698f, 3586f);
     private static readonly Vector2 Foot = new(5724.19f, 3596.05f);
 
@@ -168,7 +169,6 @@ public class ApproachCorridorTests : IDisposable
         var (_, tx, _, tz, _) = pieces[pieces.Count - 1];
         var run = StairRun.FromPlan(new Vector2(fx, fz), new Vector2(tx, tz), RoadStairRuns.Width, Plan(pieces), StairKit.Stone);
         run.KeepsLocationRocks = true;
-        run.ExpectedLocation = (Cave, 143f);
         StairStructures.Add(run);
         return run;
     }
@@ -179,7 +179,6 @@ public class ApproachCorridorTests : IDisposable
         StairPlan plan = Plan(First.Append((F, 5703.66f, 143.42f, 3590.50f, 247.5f)));
         var run = StairRun.FromPlan(Foot, new Vector2(5703.66f, 3590.50f), RoadStairRuns.Width, plan, StairKit.Stone);
         run.KeepsLocationRocks = approach;
-        if (approach) run.ExpectedLocation = (Cave, 143f);
         StairStructures.Add(run);
         return run;
     }
@@ -205,8 +204,8 @@ public class ApproachCorridorTests : IDisposable
     public void ASecondStaircaseUpTheSameFaceIsAWayInTheCaveHas()
     {
         LayFirst();
-        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave));
-        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(SecondFurther), Cave));
+        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave, TestRecord.Current));
+        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(SecondFurther), Cave, TestRecord.Current));
     }
 
     /// <summary>A road up that face onto the landing is too: a duplicate of the first, whose foot it would join (dropped by generation).</summary>
@@ -215,7 +214,7 @@ public class ApproachCorridorTests : IDisposable
     {
         StairRun first = LayFirst();
         var way = LocationWaysIn.Of(ItsRoad.Select(p => new Vector2(p.x, p.z)).ToList(), ItsRoad.Select(p => p.h).ToList(), Cave);
-        Assert.Same(first, LocationWaysIn.Joining(Cave, way, out Vector2 joinAt)?.Approach);
+        Assert.Same(first, LocationWaysIn.Joining(Cave, way, out Vector2 joinAt, TestRecord.Current)?.Approach);
         Assert.True(Vector2.Distance(joinAt, Foot) < 0.01f, $"joined at {joinAt}");
     }
 
@@ -230,10 +229,10 @@ public class ApproachCorridorTests : IDisposable
     {
         LayFirst();
         var other = Turned(comingDown ? ComingDown(SecondFurther) : SecondFurther, turn);
-        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(other), Cave));
+        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(other), Cave, TestRecord.Current));
         var road = Turned(comingDown ? ItsRoad.Select(p => (S, p.x, p.h, p.z, 0f)).ToArray() is var r ? ComingDown(r) : r
             : ItsRoad.Select(p => (S, p.x, p.h, p.z, 0f)).ToArray(), turn);
-        Assert.Null(LocationWaysIn.Joining(Cave, LocationWaysIn.Of(road.Select(p => new Vector2(p.x, p.z)).ToList(), road.Select(p => p.y).ToList(), Cave), out _));
+        Assert.Null(LocationWaysIn.Joining(Cave, LocationWaysIn.Of(road.Select(p => new Vector2(p.x, p.z)).ToList(), road.Select(p => p.y).ToList(), Cave), out _, TestRecord.Current));
     }
 
     /// <summary>A road's own staircase is no way into a location; and the rule is off with the corridor snap.</summary>
@@ -241,11 +240,12 @@ public class ApproachCorridorTests : IDisposable
     public void NotBesideARoadsOwnStaircaseNorWithTheCorridorSnapOff()
     {
         LayFirst(approach: false);
-        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave));
+        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave, TestRecord.Current));
         StairStructures.Reset();
         LayFirst();
-        RoadNetworkGenerator.CorridorSnap = 0f;
-        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave));
+        var rules = Corridor with { CorridorSnap = 0f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave, TestRecord.Current));
     }
 
     /// <summary>The twin as built: the first approach laid as retried (<see cref="Retried"/>, north from its foot then west),
@@ -256,7 +256,7 @@ public class ApproachCorridorTests : IDisposable
     public void ASecondStaircaseBesideARetriedFirstsLastFlightIsAWayInTheCaveHas()
     {
         LayApproach(Retried);
-        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave));
+        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave, TestRecord.Current));
     }
 
     /// <summary>Two staircases climbing onto the landing the same way are one way in whichever way their roads leave their
@@ -274,7 +274,7 @@ public class ApproachCorridorTests : IDisposable
         Assert.True(apart > 2f * RoadNetworkGenerator.CorridorAngle, $"their lines foot to top {apart:F0} degrees apart");
         Assert.True(Vector2.Dot((first.Line[1] - first.Line[0]).normalized, (second.Line[1] - second.Line[0]).normalized) < 0f,
             "their feet set off opposite ways");
-        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(mirrored), Cave));
+        Assert.True(RoadStairRuns.DuplicatesAWayIn(Plan(mirrored), Cave, TestRecord.Current));
     }
 
     /// <summary>The whole-network invariant (LocationWaysIn.Twins, beside the staircase-end audit): the twin as built is named
@@ -298,10 +298,11 @@ public class ApproachCorridorTests : IDisposable
     [Fact]
     public void TheInvariantReadsTheNetworkWithTheRuleOff()
     {
-        RoadNetworkGenerator.CorridorSnap = 0f;
+        var rules = Corridor with { CorridorSnap = 0f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         LayApproach(Retried);
         LayApproach(Second);
-        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave));
+        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(Second), Cave, TestRecord.Current));
         Assert.Single(LocationWaysIn.Twins());
     }
 
@@ -314,10 +315,10 @@ public class ApproachCorridorTests : IDisposable
         var heights = ItsRoad.Select(p => p.h).ToList();
         LocationWaysIn.Record(Cave, LocationWaysIn.Of(points, heights, Cave)!);
         var beside = LocationWaysIn.Of(points.ConvertAll(p => p + new Vector2(0f, -8f)), heights, Cave);
-        Assert.NotNull(LocationWaysIn.Joining(Cave, beside, out Vector2 joinAt));
+        Assert.NotNull(LocationWaysIn.Joining(Cave, beside, out Vector2 joinAt, TestRecord.Current));
         Assert.Contains(points, p => Vector2.Distance(p, joinAt) < 0.01f);
         var farSide = Turned(ItsRoad.Select(p => (S, p.x, p.h, p.z, 0f)), 180f);
-        Assert.Null(LocationWaysIn.Joining(Cave, LocationWaysIn.Of(farSide.Select(p => new Vector2(p.x, p.z)).ToList(), farSide.Select(p => p.y).ToList(), Cave), out _));
+        Assert.Null(LocationWaysIn.Joining(Cave, LocationWaysIn.Of(farSide.Select(p => new Vector2(p.x, p.z)).ToList(), farSide.Select(p => p.y).ToList(), Cave), out _, TestRecord.Current));
     }
 
     /// <summary>A straight way into the Cave heading <paramref name="degrees"/> (from east), 16 m long, climbing (1) or coming down (-1) 3 m.</summary>
@@ -334,7 +335,7 @@ public class ApproachCorridorTests : IDisposable
         return LocationWaysIn.Of(points, heights, Cave)!;
     }
 
-    /// <summary>The same-side angle is the locations' own (<see cref="LocationWaysIn.SameSideAngle"/>, the project owner's, 5 Nov), not the road
+    /// <summary>The same-side angle is the locations' own (<see cref="LocationWaysIn.SameSideAngle"/>), not the road
     /// corridor's: two ways climbing the same way 60 degrees apart are one way in; at the angle or more, two.</summary>
     [Fact]
     public void TwoWaysClimbingTheSameWaySixtyDegreesApartAreOneWayIn()
@@ -355,20 +356,151 @@ public class ApproachCorridorTests : IDisposable
         Assert.False(LocationWaysIn.SameWay(Straight(0f, -1), Straight(-(LocationWaysIn.SameSideAngle + more), -1)));
     }
 
-    /// <summary>One close staircase going up and one going down are two ways in, however close.</summary>
+    /// <summary>The twin rule: a short way up 3 m and one down 3 m beside it, both
+    /// level over the one reach and 6 m apart over it (under <see cref="RoadSwitchbacks.LandingGrade"/> of it), are one way in; one
+    /// up and one down a landing grade or more each over the reach are two, however close.</summary>
     [Theory]
     [InlineData(0f)]
     [InlineData(10f)]
     [InlineData(60f)]
-    public void AWayUpAndAWayDownBesideEachOtherAreBothKept(float apart)
+    public void AWayUpAndAWayDownBesideEachOtherAreTwoOnlyWhereTheirGradesDifferByMoreThanALandingGrade(float apart)
     {
-        Assert.False(LocationWaysIn.SameWay(Straight(0f, 1), Straight(apart, -1)));
-        Assert.False(LocationWaysIn.SameWay(Straight(apart, -1), Straight(0f, 1)));
+        Assert.True(LocationWaysIn.SameWay(Straight(0f, 1), Straight(apart, -1)));
+        Assert.True(LocationWaysIn.SameWay(Straight(apart, -1), Straight(0f, 1)));
+        Assert.False(LocationWaysIn.SameWay(Graded(0f, RoadSwitchbacks.LandingGrade), Graded(apart, -RoadSwitchbacks.LandingGrade)));
+        Assert.False(LocationWaysIn.SameWay(Graded(apart, -RoadSwitchbacks.LandingGrade), Graded(0f, RoadSwitchbacks.LandingGrade)));
+    }
+
+    /// <summary>A straight way into the Cave heading <paramref name="degrees"/> (from east), the one reach long, at <paramref name="grade"/>
+    /// read from the landing outward (positive climbing going away from the location).</summary>
+    private static LocationWaysIn.Way Graded(float degrees, float grade)
+    {
+        var dir = new Vector2(Mathf.Cos(degrees * Mathf.PI / 180f), Mathf.Sin(degrees * Mathf.PI / 180f));
+        var points = new List<Vector2>();
+        var heights = new List<float>();
+        for (int k = 0; k <= 32; k++)
+        {
+            points.Add(Cave - dir * (64f - 2f * k));
+            heights.Add(130f - grade * 2f * k);
+        }
+        return LocationWaysIn.Of(points, heights, Cave)!;
+    }
+
+    /// <summary>The twin rule: grades read from the landing outward over the one
+    /// reach; two ways arriving the same way are two only where they go opposite ways from the landing AND their grades differ by
+    /// more than <see cref="RoadSwitchbacks.LandingGrade"/>. Both up or both down are twins however different; a level way
+    /// (within <see cref="RoadSwitchbacks.LandingGrade"/> of level) counts as opposite to either. One up at 10 % and one down at
+    /// 10 % (20 % apart) are two; a gentle way up and a gentle way down within it are one.</summary>
+    [Theory]
+    [InlineData(0.30f, 0.11f, 30f, true)]
+    [InlineData(-0.30f, -0.11f, 30f, true)]
+    [InlineData(0.15f, -0.15f, 30f, false)]
+    [InlineData(0.02f, 0.17f, 30f, false)]
+    [InlineData(0f, -0.12f, 30f, false)]
+    [InlineData(0f, 0.08f, 30f, true)]
+    [InlineData(0.10f, -0.10f, 30f, false)]
+    [InlineData(0.11f, 0f, 30f, false)]
+    [InlineData(0.09f, 0f, 30f, true)]
+    [InlineData(0.03f, -0.03f, 30f, true)]
+    public void TwoWaysTheSameWayAreTwoOnlyWhereTheyGoOppositeWaysAndTheirGradesDifferByMoreThanALandingGrade(float mine, float theirs, float apart, bool twins)
+    {
+        Assert.Equal(twins, LocationWaysIn.SameWay(Graded(0f, mine), Graded(apart, theirs)));
+        Assert.Equal(twins, LocationWaysIn.SameWay(Graded(apart, theirs), Graded(0f, mine)));
+    }
+
+    /// <summary>Both up from the landing are twins however different (the project owner's example: up 30 % beside up 10 %); the
+    /// level band is within <see cref="RoadSwitchbacks.LandingGrade"/> of level, as a switchback landing (inclusive), so a way at
+    /// exactly 10 % reads level and is opposite to the 30 % one: two. Just over it (10.5 %) it is up: twins.</summary>
+    [Fact]
+    public void BothUpFromTheLandingAreTwinsHoweverDifferent()
+    {
+        Assert.Equal(1, Graded(0f, 0.30f).Direction);
+        Assert.Equal(1, Graded(30f, 0.105f).Direction);
+        Assert.True(LocationWaysIn.SameWay(Graded(0f, 0.30f), Graded(30f, 0.105f)));
+        Assert.True(LocationWaysIn.SameWay(Graded(0f, -0.30f), Graded(30f, -0.105f)));
+        Assert.Equal(0, Graded(30f, 0.0999f).Direction);
+        Assert.False(LocationWaysIn.SameWay(Graded(0f, 0.30f), Graded(30f, 0.0999f)));
+    }
+
+    /// <summary>A level way counts as opposite to either: level 2 % beside up 17 % is
+    /// two ways in; level beside up 8 % is one, by the landing-grade part.</summary>
+    [Fact]
+    public void ALevelWayIsOppositeToEitherAndTwoOnlyByMoreThanALandingGrade()
+    {
+        Assert.Equal(0, Graded(0f, 0.02f).Direction);
+        Assert.False(LocationWaysIn.SameWay(Graded(0f, 0.02f), Graded(30f, 0.17f)));
+        Assert.False(LocationWaysIn.SameWay(Graded(0f, 0f), Graded(30f, -0.12f)));
+        Assert.True(LocationWaysIn.SameWay(Graded(0f, 0f), Graded(30f, 0.08f)));
+    }
+
+    /// <summary>One up from the landing and one down from it, 15 % each, are two ways in.</summary>
+    [Fact]
+    public void OneUpAndOneDownFromTheLandingFifteenPercentEachAreTwo()
+    {
+        Assert.False(LocationWaysIn.SameWay(Graded(0f, 0.15f), Graded(30f, -0.15f)));
+        Assert.False(LocationWaysIn.SameWay(Graded(30f, -0.15f), Graded(0f, 0.15f)));
+    }
+
+    /// <summary>The cave's twin staircases up one face (as built: the retried first and the second) both go down from the landing
+    /// and stay twins under the grade rule read from the landing.</summary>
+    [Fact]
+    public void TheCavesTwinStaircasesBothGoDownFromTheLandingAndStayTwins()
+    {
+        var first = LocationWaysIn.Of(Plan(Retried), Cave)!;
+        var second = LocationWaysIn.Of(Plan(Second), Cave)!;
+        Assert.True(first.Grade < 0f && second.Grade < 0f, $"{first.Grade:P1} {second.Grade:P1}");
+        Assert.True(LocationWaysIn.SameWay(first, second));
+        Assert.True(LocationWaysIn.SameWay(second, first));
+    }
+
+    /// <summary>A crypt's entrance in a swamp, as the generator saw it over the one reach: a second road climbs 1.23 m over its
+    /// 64 m (2.0 %, a metre and a bit, more than a stair's rise) and steps on 63.5 degrees off the road serving the entrance,
+    /// which climbs 0.46 m over its 52 m (0.9 %, a ford deck). A few metres over the reach is not climbing differently: twins.</summary>
+    [Fact]
+    public void AGentleSecondRoadBesideAGentleServingRoadIsATwin()
+    {
+        var entrance = new Vector2(1412.1f, 2895.7f);
+        var inner = new Vector2(1406.0f, 2889.0f);
+        static (List<Vector2>, List<float>) Along(Vector2[] corners, float from, float to)
+        {
+            float total = 0f;
+            for (int i = 1; i < corners.Length; i++) total += Vector2.Distance(corners[i - 1], corners[i]);
+            var points = new List<Vector2> { corners[0] };
+            var heights = new List<float> { from };
+            float along = 0f;
+            for (int i = 1; i < corners.Length; i++)
+            {
+                float d = Vector2.Distance(corners[i - 1], corners[i]);
+                int n = Mathf.Max(1, Mathf.CeilToInt(d / 2f));
+                for (int k = 1; k <= n; k++)
+                {
+                    points.Add(Vector2.Lerp(corners[i - 1], corners[i], k / (float)n));
+                    heights.Add(from + (to - from) * (along + d * k / n) / total);
+                }
+                along += d;
+            }
+            return (points, heights);
+        }
+        // Its last 4 m step on 63.5 degrees off the serving road's line (heading 186.4 degrees, from the east).
+        float onto = (186.4f - 63.5f) * Mathf.PI / 180f;
+        var bend = inner - 4f * new Vector2(Mathf.Cos(onto), Mathf.Sin(onto));
+        var (mp, mh) = Along(new[] { new Vector2(1377.0f, 2833.9f), bend, inner }, 29.73f, 30.96f);
+        var (tp, th) = Along(new[] { new Vector2(1457.7f, 2894.8f), inner }, 30.50f, 30.96f);
+        var mine = LocationWaysIn.Of(mp, mh, entrance)!;
+        var theirs = LocationWaysIn.Of(tp, th, entrance)!;
+        Assert.True(mine.Heights[mine.Heights.Count - 1] - mine.Heights[0] >= StairLayout.PieceRise, "the second road climbs more than a stair's rise");
+        Assert.InRange(mine.Grade, -0.025f, -0.015f);
+        Assert.InRange(theirs.Grade, -0.012f, -0.005f);
+        Assert.Equal(0, mine.Direction);
+        Assert.Equal(0, theirs.Direction);
+        Assert.True(LocationWaysIn.SameWay(mine, theirs));
+        Assert.True(LocationWaysIn.SameWay(theirs, mine));
     }
 
     /// <summary>A turning approach whose top lands farther from the location's centre than its foot: east 20 m along the location's
     /// row, then north, climbing a metre a stair. Its location end is its own (<see cref="StairRun.To"/>, the plan's end), never the
-    /// end nearer the centre, so it reads as climbing (Rise +1), as a staircase and as a plan; coming down it reads -1.</summary>
+    /// end nearer the centre, so it reads as climbing to the location (down from its landing, read outward), as a staircase and as a
+    /// plan; coming down to it, up from its landing.</summary>
     private static (bool stair, float x, float y, float z, float yaw)[] TurningAway(bool up)
     {
         var pieces = new List<(bool, float, float, float, float)>();
@@ -389,10 +521,9 @@ public class ApproachCorridorTests : IDisposable
         Assert.True(Vector2.Distance(top, Cave) > Vector2.Distance(new Vector2(up[0].x, up[0].z), Cave), "its top is farther from the centre than its foot");
         var run = StairRun.FromPlan(new Vector2(up[0].x, up[0].z), top, RoadStairRuns.Width, Plan(up), StairKit.Stone);
         run.KeepsLocationRocks = true;
-        run.ExpectedLocation = (Cave, 143f);
-        Assert.Equal(1, LocationWaysIn.Of(run, Cave)!.Rise);
-        Assert.Equal(1, LocationWaysIn.Of(Plan(up), Cave)!.Rise);
-        Assert.Equal(-1, LocationWaysIn.Of(Plan(TurningAway(false)), Cave)!.Rise);
+        Assert.Equal(-1, LocationWaysIn.Of(run, Cave)!.Direction);
+        Assert.Equal(-1, LocationWaysIn.Of(Plan(up), Cave)!.Direction);
+        Assert.Equal(1, LocationWaysIn.Of(Plan(TurningAway(false)), Cave)!.Direction);
     }
 
     /// <summary>An up staircase and a down staircase side by side (the same lines, 2 m apart) are both kept.</summary>
@@ -403,7 +534,7 @@ public class ApproachCorridorTests : IDisposable
         var down = TurningAway(false).Select(p => (p.stair, p.x, p.y, p.z + 2f, p.yaw)).ToArray();
         LayApproach(up);
         Assert.True(LocationWaysIn.There(Cave).Count == 1);
-        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(down), Cave));
+        Assert.False(RoadStairRuns.DuplicatesAWayIn(Plan(down), Cave, TestRecord.Current));
         LayApproach(down);
         Assert.Empty(LocationWaysIn.Twins());
         Assert.Equal(2, LocationWaysIn.There(Cave).Count);

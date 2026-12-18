@@ -34,10 +34,10 @@ public class PlacementHeightsTests : System.IDisposable
     [Fact]
     public void TheInstalledResetCallbackIsRefusedWhileSealed()
     {
-        // The regression. Install() used to hand LocationLevelling a lambda
-        // that cleared the dictionary directly, so guarding Reset() guarded
-        // nothing: this callback could still empty the store under the island
-        // workers reading it.
+        // Install() hands LocationLevelling the store's own Clear, not a lambda
+        // that clears the dictionary directly (which would leave the guard on Reset()
+        // guarding nothing: this callback could empty the store under the island
+        // workers reading it).
         Fill();
         LocationLevelling.ResetPlacements = LocationPlacementHeights.Clear;
         Assert.Equal(41.5f, LocationPlacementHeights.At(new Vector2(100f, 200f)));
@@ -83,10 +83,9 @@ public class PlacementHeightsTests : System.IDisposable
             "a road that could not read a saved height was not marked, so it would be built anyway");
     }
 
-    /// <summary>A location's saved root is its own placement's, found at its centre exactly (decision 6d: the game stands a
+    /// <summary>A location's saved root is its own placement's, found at its centre exactly (the game stands a
     /// location's proxy at its centre and saves its position losslessly): a location whose own placement is not saved is not
-    /// given the placement of a location beside it, here 0.4 m off across a zone's edge (zones meet at x = 96). Before, any
-    /// saved placement within half a metre was taken for it.</summary>
+    /// given the placement of a location beside it, here 0.4 m off across a zone's edge (zones meet at x = 96).</summary>
     [Fact]
     public void ALocationIsNeverGivenTheSavedRootOfTheLocationBesideIt()
     {

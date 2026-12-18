@@ -92,7 +92,7 @@ public class LocationEntryRoadTests : IDisposable
         var ground = CaveGround(world);
         PlacedLocationShape shape = Shape();
 
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why, TestRecord.Current);
 
         Assert.True(road != null, why);
         Vector2 last = road!.Points[road.Points.Count - 1];
@@ -111,7 +111,7 @@ public class LocationEntryRoadTests : IDisposable
         _scope.WithWorld(world);
         var ground = CaveGround(world);
 
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(24f, 0f), ground), Shape(), Width, ground, out string why));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(24f, 0f), ground), Shape(), Width, ground, out string why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
     }
 
@@ -124,7 +124,7 @@ public class LocationEntryRoadTests : IDisposable
         // A boulder of the cave's beside the straight line in.
         var rocks = new[] { new LocationRock(new Vector2(14f, 2f), 2f) };
 
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, rocks), Width, ground, out string why));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, rocks), Width, ground, out string why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
         Assert.Contains("on its rock at (14.0, 2.0)", why);
     }
@@ -140,7 +140,7 @@ public class LocationEntryRoadTests : IDisposable
         // The road ends behind the cave (it faces +x), off to one side.
         LocationApproachRequest request = Request(new Vector2(-24f, 12f), ground);
 
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, shape, Width, ground, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, shape, Width, ground, out string why, TestRecord.Current);
 
         Assert.True(road != null, why);
         float reach = RoadLocationEntry.InsideReach(Width);
@@ -179,7 +179,7 @@ public class LocationEntryRoadTests : IDisposable
         Assert.Equal(47.3f, landings[0].height, 2);
 
         // The road comes up to the ledge's height, on the ledge.
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(24f, 8f), Ground), shape, Width, Ground, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(24f, 8f), Ground), shape, Width, Ground, out string why, TestRecord.Current);
         Assert.True(road != null, why);
         Vector2 end = road!.Points[road.Points.Count - 1];
         Assert.InRange(end.x, 6f - 0.5f, 12f + 0.5f);
@@ -223,8 +223,8 @@ public class LocationEntryRoadTests : IDisposable
         var known = new LocationRock(at, 1f, 1f, 0f, g - 1f, g + 2f, "Rock_4", top, Mathf.RoundToInt(at.x) - 1, Mathf.RoundToInt(at.y) - 1, 3);
         var boxed = new LocationRock(at, 1f, 1f, 0f, g - 1f, g + 2f, "Rock_4");
 
-        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(rock, new[] { known }, ground), Width, ground, out string why));
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(rock, new[] { boxed }, ground), Width, ground, out why));
+        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(rock, new[] { known }, ground), Width, ground, out string why, TestRecord.Current));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(rock, new[] { boxed }, ground), Width, ground, out why, TestRecord.Current));
         Assert.Contains("at its mouth's Rock_4", why);
     }
 
@@ -273,7 +273,7 @@ public class LocationEntryRoadTests : IDisposable
 
         Assert.Empty(shape.Rocks);
         Assert.Empty(shape.Body);
-        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why));
+        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why, TestRecord.Current));
         Assert.True(why == "", why);
         // One scattered outside its exterior radius is still kept clear.
         Assert.Single(Shape(rock, new[] { body, new LocationRock(new Vector2(12f, 9f), 2f) }).Rocks);
@@ -295,7 +295,7 @@ public class LocationEntryRoadTests : IDisposable
         PlacedLocationShape shape = Shape(rock, new[] { flank }, ground);
 
         Assert.Single(shape.Body);
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
         Assert.Contains("at its mouth's Rock_4", why);
     }
@@ -309,12 +309,12 @@ public class LocationEntryRoadTests : IDisposable
         // A small boulder of the cave's on the straight line in.
         var small = new[] { new LocationRock(new Vector2(14f, 0.5f), 1f) };
 
-        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, small), Width, ground, out string why));
+        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, small), Width, ground, out string why, TestRecord.Current));
         Assert.Empty(Shape(0f, small).Rocks);
         // At a location that keeps every rock it is kept clear.
         PlacedLocationShape hildir = PlacedLocationShape.Of(new Vector2(0f, 0f), 90f, CaveFloor[0], 0f, small, ground, keepSmallRocks: true);
         Assert.Single(hildir.Rocks);
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), hildir, Width, ground, out why));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), hildir, Width, ground, out why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
         Assert.Contains("on its rock", why);
         Assert.True(LocationRock.KeepsEveryRock("Hildir_cave"));
@@ -331,10 +331,10 @@ public class LocationEntryRoadTests : IDisposable
         // 10 m under the ground there.
         var below = new[] { new LocationRock(new Vector2(14f, 0f), 6f, 6f, 0f, 20f, 37f, "rock2_mountain") };
 
-        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, below, ground), Width, ground, out string why));
+        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, below, ground), Width, ground, out string why, TestRecord.Current));
         // Up at the walking level it is in the way.
         var level = new[] { new LocationRock(new Vector2(14f, 0f), 6f, 6f, 0f, 40f, 60f, "rock2_mountain") };
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, level, ground), Width, ground, out why));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(0f, level, ground), Width, ground, out why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
         Assert.Contains("on its rock2_mountain", why);
     }
@@ -353,7 +353,7 @@ public class LocationEntryRoadTests : IDisposable
             RoadTail = new List<Vector2> { new(10f, -1f), new(40f, -1f), end },
         };
 
-        Assert.Null(RoadLocationEntry.Plan(request, Shape(), Width, ground, out string why));
+        Assert.Null(RoadLocationEntry.Plan(request, Shape(), Width, ground, out string why, TestRecord.Current));
         Assert.StartsWith("road: ", why);
         Assert.Contains("back over its own road", why);
     }
@@ -366,7 +366,7 @@ public class LocationEntryRoadTests : IDisposable
         (List<Vector2> line, float landing, out string why) =>
         {
             RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, landing, shape.Centre, Width, out why,
-                out RoadNetworkGenerator.WayInPlan? planned);
+                out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
             if (planned == null) return null;
             RoadSpatialGrid.PlannedPath entry = planned.Entry;
             var points = new List<Vector2>(behind);
@@ -393,7 +393,7 @@ public class LocationEntryRoadTests : IDisposable
         LocationApproachRequest request = Request(new Vector2(26f, 0f), ground);
         PlacedLocationShape shape = Shape();
 
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, shape, Width, ground, out string why, null,
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, shape, Width, ground, out string why, TestRecord.Current, null,
             StartingBack(request, shape, ground, new Vector2(34f, 0.2f), new Vector2(30f, 0.1f)));
 
         Assert.True(road != null, why);
@@ -417,7 +417,7 @@ public class LocationEntryRoadTests : IDisposable
         };
         PlacedLocationShape shape = Shape();
 
-        Assert.Null(RoadLocationEntry.Plan(request, shape, Width, ground, out string why, null,
+        Assert.Null(RoadLocationEntry.Plan(request, shape, Width, ground, out string why, TestRecord.Current, null,
             StartingBack(request, shape, ground, new Vector2(33f, -0.5f), new Vector2(30f, -0.3f))));
         var at = System.Text.RegularExpressions.Regex.Match(why, @"back over its own road at \((-?[\d.]+), ");
         Assert.True(at.Success, why);
@@ -435,7 +435,7 @@ public class LocationEntryRoadTests : IDisposable
         LocationApproachRequest request = Request(new Vector2(24f, 0f), ground);
 
         RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, TestLattice.Of(ground),
-            (x, z) => Heightmap.Biome.Mountain, 77, out string why, rocks: new[] { rock });
+            (x, z) => Heightmap.Biome.Mountain, 77, out string why, TestRecord.Current, inFootprint: RoadLocationProtection.KeepsGround, rocks: new[] { rock });
 
         Assert.True(span != null, why);
         foreach (StairPiece piece in span!.Plan.Pieces.Where(p => p.Kind != StairPieceKind.Support))
@@ -449,7 +449,7 @@ public class LocationEntryRoadTests : IDisposable
         _scope.WithWorld(new FlatWorld());
         RoadSpatialGrid.Clear();
         // An ordinary road, 1 m above the flat ground, straight through the footprint.
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-30f, -10f), new(30f, -10f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-30f, -10f), new(30f, -10f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Vector2s zone = new(0, 0);
         Heightmap hm = Heightmap.CreateForZone(zone);
@@ -461,7 +461,7 @@ public class LocationEntryRoadTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float x = 30f; x >= 0f; x -= 1f) { points.Add(new Vector2(x, 5f)); heights.Add(31f); }
-        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
+        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, RoadRules.Plain, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
         Assert.NotNull(plan);
         RoadSpatialGrid.CommitAppend(new[] { plan! }, RoadSpatialGrid.RoadNetworkVersion, intoLocation: true);
         Assert.Contains(RoadSpatialGrid.GetRoadPointsInZone(zone), p => p.intoLocation);
@@ -490,20 +490,20 @@ public class LocationEntryRoadTests : IDisposable
     /// preload-list rule it is a bug: a road into the cave (on the preload list, its ground not published: the state the rule
     /// rules out), 1 m over the flat ground, is written outside its footprint; inside it is not written, never levelled on the
     /// ground under the compiler in its stead, where the predictor reads ground not known (NaN). It is said as an error
-    /// naming the zone, the location and the road point, and the zone is stamped: nothing waits. On the parent the zone was left
-    /// unstamped, waiting, and written again once the ground was read.
+    /// naming the zone, the location and the road point, and the zone is stamped: nothing waits, and the zone is not
+    /// written again once the ground is read.
     /// </summary>
     [Fact]
     public void AWayIntoALocationWhoseGroundIsNotKnownIsNotWrittenThereAndSaysSoAsAnError()
     {
         _scope.WithWorld(new FlatWorld());
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float x = 30f; x >= 0f; x -= 1f) { points.Add(new Vector2(x, 5f)); heights.Add(31f); }
-        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
+        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, RoadRules.Plain, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
         Assert.NotNull(plan);
         RoadSpatialGrid.CommitAppend(new[] { plan! }, RoadSpatialGrid.RoadNetworkVersion, intoLocation: true);
         Vector2s zone = new(0, 0);
@@ -517,7 +517,7 @@ public class LocationEntryRoadTests : IDisposable
         float spacing = RoadConstants.ZoneSize / tc.m_width;
         int Index(float x, float z) =>
             Mathf.RoundToInt(z / spacing + tc.m_width / 2f) * grid + Mathf.RoundToInt(x / spacing + tc.m_width / 2f);
-        Func<int, int, float> Predicted() => RoadTerrainModifier.FinishedGround((x, z) => WorldGenerator.instance.GetHeight(x, z));
+        Func<int, int, float> Predicted() => RoadTerrainModifier.FinishedGround((x, z) => WorldGenerator.instance.GetHeight(x, z), TestRecord.Current);
 
         Assert.True(tc.m_modifiedHeight[Index(25f, 5f)], "not levelled outside the footprint");
         Assert.True(float.IsNaN(Predicted()(4, 5)));
@@ -552,11 +552,11 @@ public class LocationEntryRoadTests : IDisposable
     {
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint), new RoadLocationProtection.Footprint(Other, OtherRadius) });
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = new List<Vector2>();
         for (float x = 30f; x >= 0f; x -= 1f) points.Add(new Vector2(x, 10f));
-        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
+        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, RoadRules.Plain, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
         Assert.NotNull(plan);
         if (appended) RoadSpatialGrid.CommitAppend(new[] { plan! }, RoadSpatialGrid.RoadNetworkVersion, intoLocation: true);
         else RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan! }, intoLocation: true, ownChecked: true);
@@ -574,16 +574,15 @@ public class LocationEntryRoadTests : IDisposable
         float spacing = RoadConstants.ZoneSize / tc.m_width;
         int at = Mathf.RoundToInt(z / spacing + tc.m_width / 2f) * grid + Mathf.RoundToInt(x / spacing + tc.m_width / 2f);
         float written = 30f + (tc.m_modifiedHeight[at] ? tc.m_levelDelta[at] + tc.m_smoothDelta[at] : 0f);
-        float predicted = RoadTerrainModifier.FinishedGround((_, _) => 30f)(Mathf.RoundToInt(x), Mathf.RoundToInt(z));
+        float predicted = RoadTerrainModifier.FinishedGround((_, _) => 30f, TestRecord.Current)(Mathf.RoundToInt(x), Mathf.RoundToInt(z));
         return (tc.m_modifiedHeight[at], tc.m_modifiedPaint[at], written, predicted);
     }
 
     /// <summary>
-    /// A road planned into one location changes that location's ground alone (decision 6v): on its way into the cave its earthwork
+    /// A road planned into one location changes that location's ground alone: on its way into the cave its earthwork
     /// and paint reach a second location whose footprint overlaps the cave's, and they leave the second location's ground as it is,
     /// while the cave's own ground beside it is levelled and painted. The terrain writer and the finished-ground predictor
-    /// agree at both, for a generated road and a manual road's append alike. Before, every point of a road into a location
-    /// levelled and painted inside any footprint it reached.
+    /// agree at both, for a generated road and a manual road's append alike.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -634,12 +633,11 @@ public class LocationEntryRoadTests : IDisposable
     }
 
     /// <summary>
-    /// A saved road into a location keeps that location by its identity (decision 6d): the saved centre is the identity its plan
+    /// A saved road into a location keeps that location by its identity: the saved centre is the identity its plan
     /// carried, bound again exactly (LocationPrefabLevelling.LocationOf), not resolved again from coordinates. Here a small
     /// location stands 0.4 m from the cave's centre across a zone's edge (zones meet at x = 32), so the coordinate resolver
     /// finds two locations at the cave's centre; read back, the road still levels and paints the cave's own ground. With the
-    /// cave gone from the world it is let into no footprint. Before, the cave was lost on reading and its ground written
-    /// as any road's.
+    /// cave gone from the world it is let into no footprint.
     /// </summary>
     [Fact]
     public void ASavedRoadIntoALocationBesideAnotherAcrossAZoneEdgeKeepsItsLocation()
@@ -649,11 +647,11 @@ public class LocationEntryRoadTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(cave, Footprint), new RoadLocationProtection.Footprint(small, 0.3f) });
         PlacedLocations.Preload(cave);
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = new List<Vector2>();
         for (float x = cave.x - 30f; x <= cave.x; x += 1f) points.Add(new Vector2(x, 10f));
-        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, cave));
+        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, RoadRules.Plain, 31f, 31f, p => 30f, new RoadLocationProtection.Targets(null, cave));
         Assert.NotNull(plan);
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan! }, intoLocation: true, ownChecked: true);
         foreach (var (name, at) in new[] { ("TestCave", cave), ("SmallLocation", small) })
@@ -687,11 +685,11 @@ public class LocationEntryRoadTests : IDisposable
         // earthwork there: measured against the bare ground it added 2 m on top.
         _scope.WithWorld(new FlatWorld());
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = new List<Vector2>();
         for (float x = 30f; x >= 0f; x -= 1f) points.Add(new Vector2(x, 5f));
-        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, 32f, 32f, p => 32f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
+        var plan = RoadSpatialGrid.PlanLocationEntry(points, Width, WorldGenerator.instance, RoadRules.Plain, 32f, 32f, p => 32f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
         RoadSpatialGrid.CommitAppend(new[] { plan! }, RoadSpatialGrid.RoadNetworkVersion, intoLocation: true);
         Vector2s zone = new(0, 0);
         // The cave's ground, published by its preload: 32 m.
@@ -704,7 +702,7 @@ public class LocationEntryRoadTests : IDisposable
         int at = Mathf.RoundToInt(5f / spacing + tc.m_width / 2f) * grid + Mathf.RoundToInt(4f / spacing + tc.m_width / 2f);
         Assert.True(Mathf.Abs(tc.m_levelDelta[at]) < 0.2f, $"delta {tc.m_levelDelta[at]:F2} on the cave's own 32 m");
         // The finished-ground predictor reads the same location ground the writer wrote on: the one published by the preload.
-        Assert.Equal(32f + tc.m_levelDelta[at], RoadTerrainModifier.FinishedGround((x, z) => WorldGenerator.instance.GetHeight(x, z))(4, 5), 3);
+        Assert.Equal(32f + tc.m_levelDelta[at], RoadTerrainModifier.FinishedGround((x, z) => WorldGenerator.instance.GetHeight(x, z), TestRecord.Current)(4, 5), 3);
     }
 
     /// <summary><see cref="GentleWorld"/> with a wall 9 m high beside the way in, its middle 2 m off the line in from
@@ -723,29 +721,28 @@ public class LocationEntryRoadTests : IDisposable
     [Fact]
     public void AnEdgePastTheEarthworkCapRefusesARoadOntoALandingAndAnOrdinaryRoadAlike()
     {
-        PlainRoads.WithModDefaults(() =>
         {
-            RoadWiggle.Amplitude = 0f;
+            var rules = RoadRules.Default with { Sway = 0f };
             var world = new WalledWorld();
             _scope.WithWorld(world);
             var ground = CaveGround(world);
             PlacedLocationShape shape = Shape(0f, null, ground);
             Vector2 landing = shape.LandingFor(RoadLocationEntry.InsideReach(Width) + RoadLocationEntry.EndSlack);
 
-            Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why));
+            Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), shape, Width, ground, out string why, RoadRules.Default));
             Assert.Contains("earthwork", why);
 
             // The same line over the same ground as an ordinary road: with no location there (its protection would keep an
             // ordinary road out), over the natural ground, which beside the wall is the ground the location leaves.
             RoadLocationProtection.Reset();
             var line = new List<Vector2> { new(30f, 0f), new(landing.x, 0f) };
-            RoadSpatialGrid.PlannedPath? road = RoadSpatialGrid.PlanRoadPath(line, Width, world);
+            RoadSpatialGrid.PlannedPath? road = RoadSpatialGrid.PlanRoadPath(line, Width, world, rules);
             Assert.True(road != null, RoadSpatialGrid.LastRefusal);
             Assert.All(road!.Points.Where(p => p.x >= 15f && p.x <= 22f), p => Assert.InRange(p.y, -0.5f, 0.5f));
-            string? refused = RoadNetworkGenerator.BuiltRoadRefusal(new List<RoadSpatialGrid.PlannedPath> { road }, new List<RoadCrossing>(), out Vector2 at);
-            Assert.True(refused == RoadNetworkGenerator.EarthworkRefusal, $"refused: {refused ?? "nothing"} at {at}");
+            string? refused = RoadNetworkGenerator.BuiltRoadRefusal(new List<RoadSpatialGrid.PlannedPath> { road }, new List<RoadCrossing>(), out Vector2 at, RoadRules.Default);
+            Assert.True(refused == RoadNetworkGenerator.EarthworkRefusal(RoadRules.Default), $"refused: {refused ?? "nothing"} at {at}");
             Assert.InRange(at.x, 15f, 22f);
-        });
+        }
     }
 
     [Fact]
@@ -765,7 +762,7 @@ public class LocationEntryRoadTests : IDisposable
             return d <= op.SmoothRadius ? Mathf.Lerp(h, level, 1f - Mathf.Pow(d / op.SmoothRadius, op.SmoothPower)) : h;
         }
 
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(24f, -8f), Ground), Shape(0f, null, Ground), Width, Ground, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(24f, -8f), Ground), Shape(0f, null, Ground), Width, Ground, out string why, TestRecord.Current);
 
         Assert.True(road != null, why);
         Assert.True(road!.Points[road.Points.Count - 1].y < 0f, $"ended at {road.Points[road.Points.Count - 1]}, across the mouth");
@@ -814,8 +811,8 @@ public class LocationEntryRoadTests : IDisposable
             if (p.x > 10f && p.x < 20f && Vector2.Distance(p, other) <= within) yield return (other, ground(p.x, p.y) + 3f);
         }
 
-        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out string why));
-        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out why, Near));
+        Assert.NotNull(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out string why, TestRecord.Current));
+        Assert.Null(RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out why, TestRecord.Current, Near));
         Assert.Contains("beside another road", why);
     }
 
@@ -825,9 +822,9 @@ public class LocationEntryRoadTests : IDisposable
         _scope.WithWorld(new FlatWorld()).WithZoneSystem();
         ACaveAtTheOrigin();
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var plan = RoadSpatialGrid.PlanLocationEntry(new List<Vector2> { new(30f, 0f), new(10f, 0f) }, Width, WorldGenerator.instance, 30f, 30f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
+        var plan = RoadSpatialGrid.PlanLocationEntry(new List<Vector2> { new(30f, 0f), new(10f, 0f) }, Width, WorldGenerator.instance, RoadRules.Plain, 30f, 30f, p => 30f, new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)));
         RoadSpatialGrid.CommitAppend(new[] { plan! }, RoadSpatialGrid.RoadNetworkVersion, intoLocation: true);
         byte[] saved = RoadSpatialGrid.SerializeAllRoadPoints()!;
         RoadSpatialGrid.Clear();
@@ -843,23 +840,22 @@ public class LocationEntryRoadTests : IDisposable
     }
 
 
-    /// <summary>The staircase record is written as format 7, a number no earlier build wrote, with the layout that laid each
-    /// run, where the road meets each end and an approach's location; it is the only version read.</summary>
+    /// <summary>The staircase record is written as format 8, a number no earlier build wrote, with the layout that laid each
+    /// run and where the road meets each end; it is the only version read.</summary>
     [Fact]
-    public void StairRecordSevenIsWrittenAndTheOnlyOneRead()
+    public void StairRecordEightIsWrittenAndTheOnlyOneRead()
     {
         StairStructures.Reset();
         StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = 2f, KeepsLocationRocks = true, ToMeet = new Vector2(5f, 6f) });
-        byte[] v7 = StairStructures.Serialize();
+        byte[] v8 = StairStructures.Serialize();
         StairStructures.Reset();
-        Assert.Equal(7, BitConverter.ToInt32(v7, 0));
-        StairRun seven = Assert.Single(StairStructures.Parse(v7));
-        Assert.Null(seven.ExpectedLocation);
-        Assert.Equal(v7, Reserialized(seven));
+        Assert.Equal(8, BitConverter.ToInt32(v8, 0));
+        StairRun eight = Assert.Single(StairStructures.Parse(v8));
+        Assert.Equal(v8, Reserialized(eight));
         // No other version is read.
-        foreach (int version in new[] { 0, 1, 2, 3, 4, 5, 6, 8 })
+        foreach (int version in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
         {
-            byte[] other = (byte[])v7.Clone();
+            byte[] other = (byte[])v8.Clone();
             BitConverter.GetBytes(version).CopyTo(other, 0);
             Assert.Throws<System.IO.InvalidDataException>(() => StairStructures.Parse(other));
         }
@@ -898,8 +894,8 @@ public class LocationEntryRoadTests : IDisposable
             plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(x, ground(x, z), z) });
             return plan;
         }
-        Assert.Equal("", RoadStairRuns.Blocked(Landing(5f, 10f), world, target, ground));
-        Assert.StartsWith("another location", RoadStairRuns.Blocked(Landing(-23f, 0f), world, target, ground));
+        Assert.Equal("", RoadStairRuns.Blocked(Landing(5f, 10f), world, TestRecord.Current, target, ground));
+        Assert.StartsWith("another location", RoadStairRuns.Blocked(Landing(-23f, 0f), world, TestRecord.Current, target, ground));
 
         // The final road: its trimmed arrival at the target's clearance edge grazes only the target's margin, never another's.
         var end = new Vector2(24f, 0f);
@@ -911,7 +907,7 @@ public class LocationEntryRoadTests : IDisposable
         // The road onto the landing: a location nested in the target's footprint, on the straight line in, is kept out of.
         var nested = new Vector2(14f, 0f);
         RoadLocationProtection.Set(new[] { own, new RoadLocationProtection.Footprint(nested, 2f) });
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(new Vector2(26f, 0f), ground), Shape(), Width, ground, out string why, TestRecord.Current);
         if (road == null) Assert.Contains("crosses a protected location", why);
         else Assert.DoesNotContain(road.Points, p => Vector2.Distance(p, nested) <= 2f);
     }

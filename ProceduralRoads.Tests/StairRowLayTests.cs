@@ -20,20 +20,26 @@ public class StairRowLayTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
+    /// <summary>A narrow valley along z: faces of 1.0 down to a bottom 6 m wide at x = 0, 24 m under the flats either side,
+    /// where two 4 m staircases meet at their feet on a shared floor.</summary>
     private sealed class SharedFloorValleyWorld : WorldGenerator
     {
-        public override float GetHeight(float wx, float wy) => CantileverTests.SharedFloorValleyGround(wx, wy);
-        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
-        public override int GetSeed() => 76;
+        public override float GetHeight(float wx, float wy)
+        {
+            if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
+            return 64f - Mathf.Clamp(24f - Mathf.Max(0f, Mathf.Abs(wx) - 3f) * 1.0f, 0f, 24f);
+        }
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
+        public override int GetSeed() => 77;
     }
 
-    /// <summary>A sharp ridge along z: faces of 1.2 up to a crest line at x = 0, 24 m over the flats either side.</summary>
+    /// <summary>A sharp ridge along z: faces of 1.0 up to a 4 m crest at x = 0 (one 4 m staircase wide), 24 m over the flats either side.</summary>
     private sealed class SharpRidgeWorld : WorldGenerator
     {
         public override float GetHeight(float wx, float wy)
         {
             if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
-            return 40f + Mathf.Clamp(24f - Mathf.Abs(wx) * 1.2f, 0f, 24f);
+            return 40f + Mathf.Clamp(24f - Mathf.Max(0f, Mathf.Abs(wx) - 2f) * 1.0f, 0f, 24f);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override int GetSeed() => 77;
@@ -85,6 +91,14 @@ public class StairRowLayTests : IDisposable
         "ground" => 7,
         "unpricedLedge" => false,
         "endGuardReach" => 8f,
+        "straightOff" => false,
+        "cut" => false,
+        "deck" => false,
+        "keepOut" => null,
+        "restFloors" => (int?)4,
+        "roadClear" => RoadStairRuns.RoadClearance.Of(
+            new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+            0, 1, new Vector2(20f, 0f), 30f, 4f, StairKit.Stone, null, (x, z) => 30f),
         _ => throw new InvalidOperationException($"{p.Name}: not covered by this test"),
     }).ToArray();
 
@@ -128,6 +142,29 @@ public class StairRowLayTests : IDisposable
                 }
                 break;
             case null when name == "leaving": yield return (name, 1f); break;
+            // A flight's bodies, compared as the same set (one a viaduct a generation).
+            case null when name == "keepOut": yield return (name, new StairKeepOut(Array.Empty<StairKeepOut.Box>())); break;
+            case RoadStairRuns.RoadClearance:
+                yield return (name + " none", null);
+                yield return (name + ".roadEnd", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+                    0, 1, new Vector2(20.25f, 0f), 30f, 4f, StairKit.Stone, null, (x, z) => 30f));
+                yield return (name + ".roadEndHeight", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+                    0, 1, new Vector2(20f, 0f), 30.25f, 4f, StairKit.Stone, null, (x, z) => 30f));
+                yield return (name + ".width", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+                    0, 1, new Vector2(20f, 0f), 30f, 2f, StairKit.Stone, null, (x, z) => 30f));
+                yield return (name + ".canHangOver", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+                    0, 1, new Vector2(20f, 0f), 30f, 4f, StairKit.BlackMarble, null, (x, z) => 30f));
+                yield return (name + ".segment", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0.25f), new(40f, 0f) },
+                    0, 1, new Vector2(20f, 0f), 30f, 4f, StairKit.Stone, null, (x, z) => 30f));
+                yield return (name + ".segmentHeight", RoadStairRuns.RoadClearance.Of(
+                    new List<Vector2> { new(10f, 0f), new(20f, 0f), new(30f, 0f), new(40f, 0f) },
+                    0, 1, new Vector2(20f, 0f), 30f, 4f, StairKit.Stone, null, (x, z) => 30.25f));
+                break;
             default: throw new InvalidOperationException($"{name}: {value?.GetType().Name ?? "null"} not covered by this test");
         }
         if (name == "leaving") yield return (name + " none", null);
@@ -171,8 +208,8 @@ public class StairRowLayTests : IDisposable
         var world = new SharedFloorValleyWorld();
         var row = new StairContinuation(new Vector2(4396f, 6440f), 67.5f, 32.5f, StairPieceKind.Landing);
         var corridor = new List<Vector2>(ValleyRoad);
-        RoadStairRuns.RowLay Up() => RoadStairRuns.RowLay.Up(row, ValleyRoad[6], StairKit.Stone, world, 90f, corridor);
-        RoadStairRuns.RowLay Down() => RoadStairRuns.RowLay.DownFrom(row, ValleyRoad[6], StairKit.Stone, world, corridor);
+        RoadStairRuns.RowLay Up() => RoadStairRuns.RowLay.Up(row, ValleyRoad[6], StairKit.Stone, world, 90f, corridor, TestRecord.Current);
+        RoadStairRuns.RowLay Down() => RoadStairRuns.RowLay.DownFrom(row, ValleyRoad[6], StairKit.Stone, world, corridor, TestRecord.Current);
         RoadStairRuns.RowLay up = Up(), down = Down();
         Assert.Equal(up, Up());
         Assert.NotEqual(up, down);
@@ -187,10 +224,10 @@ public class StairRowLayTests : IDisposable
         float reach = StairLayout.EndGuardReach;
         try
         {
-            StairLayout.EndGuardReach = reach + 1f;
+            RoadRules.AmbientForTests = RoadRules.Ambient with { EndGuardReach = reach + 1f };
             Assert.NotEqual(up, Up());
         }
-        finally { StairLayout.EndGuardReach = reach; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { EndGuardReach = reach }; }
         RoadStairRuns.ForgetGround();
         Assert.NotEqual(up, Up());
         Assert.NotEqual(down, Down());
@@ -233,27 +270,29 @@ public class StairRowLayTests : IDisposable
     /// Through a valley the second staircase climbs out off a floor shared at the bottom, laid on from that floor's row
     /// (LayOnce's valley rows, and the span across where it fits): laid through the generation's layouts, kept there, and the
     /// road laid again (as its retry, a replan or an approach trial lays it) is handed copies of them, its staircases field
-    /// for field those it got laid afresh, as it gets after the cache is cleared. Before, these were laid afresh every time,
-    /// none of them kept.
+    /// for field those it got laid afresh, as it gets after the cache is cleared.
     /// </summary>
     [Fact]
     public void AValleysStaircasesLaidFromTheCacheAreThoseLaidAfresh()
     {
         var world = new SharedFloorValleyWorld();
         _scope.WithWorld(world);
-        var steps = new List<(Vector2 from, Vector2 to)> { (ValleyRoad[3], ValleyRoad[4]), (ValleyRoad[4], ValleyRoad[5]), (ValleyRoad[5], ValleyRoad[6]) };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        List<Vector2>? path = finder.FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
+        Assert.True(path != null && finder.LastStairSteps.Count > 0, "no stairs through the valley");
+        var steps = new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps);
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.True(fresh != null && fresh.Count == 2, "the valley was not laid as two staircases");
         Assert.True(RoadStairRuns.ValleysMet >= 1, "the second did not climb out off a shared floor");
         int kept = RoadStairRuns.RowLaysKept;
         Assert.True(kept > 0, "no layout laid on from a row was kept");
-        List<RoadStairSpan>? cached = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? cached = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.Equal(kept, RoadStairRuns.RowLaysKept);
         Assert.True(Differences(fresh, cached).Count == 0, Said(Differences(fresh, cached)));
         // And once more, after the cache is cleared: laid afresh again, the same.
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? again = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? again = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.True(Differences(fresh, again).Count == 0, Said(Differences(fresh, again)));
     }
 
@@ -267,21 +306,21 @@ public class StairRowLayTests : IDisposable
     {
         var world = new SharpRidgeWorld();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         List<Vector2>? path = finder.FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
         Assert.True(path != null && finder.LastStairSteps.Count > 0, "no stairs on the way over the ridge");
         var steps = new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps);
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.True(fresh != null && fresh.Count == 2, $"not laid as two staircases: {fresh?.Count.ToString() ?? "none"}");
         Assert.True(fresh!.Exists(s => s.Plan.BuiltDown), "the second was not searched down from the first's top");
         int kept = RoadStairRuns.RowLaysKept;
         Assert.True(kept > 0, "no layout laid on from a row was kept");
-        List<RoadStairSpan>? cached = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? cached = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.Equal(kept, RoadStairRuns.RowLaysKept);
         Assert.True(Differences(fresh, cached).Count == 0, Said(Differences(fresh, cached)));
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? again = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? again = RoadStairRuns.Lay(path!, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.True(Differences(fresh, again).Count == 0, Said(Differences(fresh, again)));
     }
 }

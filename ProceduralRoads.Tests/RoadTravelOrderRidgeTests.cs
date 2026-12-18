@@ -60,7 +60,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
             points.Add(from + along * k);
             heights.Add(k <= sunk ? Ground - depth : Ground);
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth,
+        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
             points.Count - 1, false);
     }
 
@@ -81,8 +81,8 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
     {
         var (road, wayIn) = TheRoadAndItsWayIn();
 
-        string? inOrder = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>(), out Vector2 at, out string reason);
-        string? asBefore = RoadNetworkGenerator.AlongARidge(road.Concat(new[] { wayIn }).ToList(), new List<RoadCrossing>(), out _, out _);
+        string? inOrder = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>(), out Vector2 at, out string reason, TestRecord.Current);
+        string? asBefore = RoadNetworkGenerator.AlongARidge(road.Concat(new[] { wayIn }).ToList(), new List<RoadCrossing>(), out _, out _, TestRecord.Current);
 
         Assert.True(inOrder != null, "the trench across the road's start is not refused");
         Assert.Equal(RoadNetworkGenerator.TrenchRoadRefusal, reason);
@@ -101,11 +101,11 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
         var heights = new List<float>(back.Heights);
         points.AddRange(road[0].Points.Skip(1));
         heights.AddRange(road[0].Heights.Skip(1));
-        var stored = new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth,
+        var stored = new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
             points.Count - 1, false);
 
-        RoadRidges.Stretch line = Assert.Single(RoadNetworkGenerator.Ridges(new List<RoadSpatialGrid.PlannedPath> { stored }, new List<RoadCrossing>()));
-        RoadRidges.Stretch walked = Assert.Single(RoadNetworkGenerator.Ridges(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>()));
+        RoadRidges.Stretch line = Assert.Single(RoadNetworkGenerator.Ridges(new List<RoadSpatialGrid.PlannedPath> { stored }, new List<RoadCrossing>(), TestRecord.Current));
+        RoadRidges.Stretch walked = Assert.Single(RoadNetworkGenerator.Ridges(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>(), TestRecord.Current));
 
         Assert.Equal(line.Kind, walked.Kind);
         Assert.Equal(line.Length, walked.Length, 3);
@@ -115,8 +115,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
     /// <summary>A way in at a road's start as PlanWayIn makes it: run from its landing to the joint, its last point the road's start.
     /// Read in travel order it is not turned, however short (a house's way in 1.5 m long, its landing as near the start as its joint,
     /// within RoadRidges.Link), so the line runs landing, joint, road, each piece meeting the one before at its end, never folded back
-    /// at the joint. Before, its first point within RoadRidges.Link of the start turned it: joint, landing, then the road from the
-    /// joint.</summary>
+    /// at the joint (joint, landing, then the road from the joint).</summary>
     [Theory]
     [InlineData(1.5f)]
     [InlineData(2.9f)]
@@ -129,7 +128,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
         int n = Mathf.Max(1, Mathf.CeilToInt(length));
         var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(landing, Start, (float)k / n)).ToList();
         var wayIn = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Ground), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, points.Count - 1, false);
+            RoadConstants.RoadWidth, points.Count - 1, false);
 
         List<RoadSpatialGrid.PlannedPath> ordered = RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn });
 
@@ -152,8 +151,8 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
     public void AWayInAtARoadsStartGivesTheSameTrenchVerdictInEitherOrientation()
     {
         var (road, wayIn) = TheRoadAndItsWayIn();
-        string? jointFirst = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>(), out Vector2 a, out _);
-        string? landingFirst = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn.Reversed() }), new List<RoadCrossing>(), out Vector2 b, out _);
+        string? jointFirst = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn }), new List<RoadCrossing>(), out Vector2 a, out _, TestRecord.Current);
+        string? landingFirst = RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn.Reversed() }), new List<RoadCrossing>(), out Vector2 b, out _, TestRecord.Current);
         Assert.NotNull(jointFirst);
         Assert.Equal(jointFirst, landingFirst);
         Assert.True(Vector2.Distance(a, b) < 1e-3f);
@@ -170,9 +169,9 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
         var planned = new RoadNetworkGenerator.PlannedRoad { Plans = road };
         planned.Entries.Add((null!, landingFirst, null, null));
 
-        RoadNetworkGenerator.Refusal? final = RoadNetworkGenerator.RoadRefusal(planned, out _);
+        RoadNetworkGenerator.Refusal? final = RoadNetworkGenerator.RoadRefusal(planned, out _, TestRecord.Current);
         RoadNetworkGenerator.Refusal? asked = RoadNetworkGenerator.ShapeRefusal(road, new[] { landingFirst }, new List<RoadCrossing>(), null,
-            RoadNetworkGenerator.LinesAtEnds(road, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>()));
+            RoadNetworkGenerator.LinesAtEnds(road, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), TestRecord.Current), TestRecord.Current);
 
         Assert.NotNull(asked);
         Assert.NotNull(final);

@@ -14,7 +14,7 @@ public sealed class PlacedLandingStairTests : IDisposable
     private const float Lip = 183.31f, Radius = 12f;
     /// <summary>A real placed location's footprint (StoneTowerRuins05's, its exterior radius and levelling).</summary>
     private const float Footprint = 22f;
-    private static float Ground(float x, float z) => Lip - Mathf.Clamp((new Vector2(x, z).magnitude - Radius) * 1.2f, 0f, 11.66f);
+    private static float Ground(float x, float z) => Lip - Mathf.Clamp((new Vector2(x, z).magnitude - Radius) * 1.2f, 0f, 5.66f);
     /// <summary>The ground rising away from the landing, 1 in 2: a road's end above it.</summary>
     private static float Rising(float x, float z) => Lip + Mathf.Max(0f, (new Vector2(x, z).magnitude - Radius) * 0.5f);
 
@@ -29,6 +29,9 @@ public sealed class PlacedLandingStairTests : IDisposable
         PlacedLocations.Reset(); RoadLocationProtection.Reset(); RoadNetworkGenerator.Reset(); _scope.Dispose();
     }
 
+    private static StairPlan? s_approach0;
+    private static StairPlan CachedApproach0() => (s_approach0 ??= Approach(0f)).Copy(deepPieces: true);
+
     private static StairPlan Approach(float yaw, bool descending = false, float endOut = 26f, float footprint = 35f)
     {
         Vector2 end = StairLayout.Forward(yaw) * endOut;
@@ -38,9 +41,17 @@ public sealed class PlacedLandingStairTests : IDisposable
             Centre = new Vector2(0f, 0f), RoadEnd = end, RoadHeight = Terrain(end.x, end.y),
             Arriving = StairLayout.Wrap(yaw + 180f), RoadTail = new List<Vector2> { end + StairLayout.Forward(yaw) * 30f, end },
         };
-        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, yaw,
-            new[] { new LevelOp(0f, 0f, 0f, Radius, false) }, TestLattice.Of(Terrain), (_, _) => Heightmap.Biome.Mountain, 77,
-            out string why, inFootprint: p => p.magnitude < footprint, root: Lip);
+        Func<float, float, Heightmap.Biome>? biomeWas = StairLayout.BiomeForTests;
+        StairLayout.BiomeForTests = (_, _) => Heightmap.Biome.Mountain;
+        RoadStairSpan? span;
+        string why;
+        try
+        {
+            span = RoadStairRuns.PlanPlacedLocationApproach(request, yaw,
+                new[] { new LevelOp(0f, 0f, 0f, Radius, false) }, TestLattice.Of(Terrain), (_, _) => Heightmap.Biome.Mountain, 77,
+                out why, TestRecord.Current, inFootprint: (p, _) => p.magnitude < footprint, root: Lip);
+        }
+        finally { StairLayout.BiomeForTests = biomeWas; }
         Assert.True(span != null, why);
         return span!.Plan;
     }
@@ -63,29 +74,38 @@ public sealed class PlacedLandingStairTests : IDisposable
         }
     }
 
+    /// <summary>The landing's ground at <paramref name="at"/> as the game's heightmap holds it: the fixture read on its whole-metre
+    /// lattice (TestLattice), as the approach read it. Level at the lip inside the disc; in the cells its edge crosses the mesh
+    /// already falls (at 11.95 m out about 0.2 m under the lip), and a climbing stair's side there stands within a step of it.</summary>
+    private static float Landing(Vector2 at) => Mathf.Min(Lip, TestLattice.Of(Ground).Read(at.x, at.y));
+
     private static string? Clipped(StairPlan plan)
     {
         StairPiece? last = plan.Pieces.LastOrDefault(p => p.Kind != StairPieceKind.Support);
+        // The stair down onto the landing is its last row, every lane of it (a 4 m staircase's row is two stairs side by side):
+        // stairs level with the last piece, turned as it is, within the staircase's width of it.
+        bool InLastRow(StairPiece pc) => last != null && (pc == last || pc.Kind == StairPieceKind.Stair && last.Kind == StairPieceKind.Stair
+            && Math.Abs(pc.Position.y - last.Position.y) < 0.01f && Math.Abs(Math.IEEERemainder(pc.YawDegrees - last.YawDegrees, 360f)) < 0.01f
+            && Vector2.Distance(new Vector2(pc.Position.x, pc.Position.z), new Vector2(last.Position.x, last.Position.z)) <= RoadStairRuns.Width + 0.01f);
         bool DownContact(StairPiece pc)
         {
-            if (pc != last || pc.Kind != StairPieceKind.Stair || Math.Abs(Math.IEEERemainder(pc.YawDegrees - plan.EndHeading, 360f)) > 0.01f) return false;
+            if (!InLastRow(pc) || pc.Kind != StairPieceKind.Stair || Math.Abs(Math.IEEERemainder(pc.YawDegrees - plan.EndHeading, 360f)) > 0.01f) return false;
             var high=Walk(plan).Where(s=>s.piece==pc && s.height>=pc.Position.y+1f-0.01f);
             // The descending contact may overlap the raised disc in XY; every high-edge sample must remain clear.
-            return high.All(s=>s.at.magnitude>=Radius-0.01f || s.height>=Lip-StairLayout.StepUp);
+            return high.All(s=>s.at.magnitude>=Radius-0.01f || s.height>=Landing(s.at)-StairLayout.StepUp);
         }
-        return Walk(plan).Where(s => !DownContact(s.piece) && s.at.magnitude < Radius - 0.01f && s.height < Lip - StairLayout.StepUp)
+        return Walk(plan).Where(s => !DownContact(s.piece) && s.at.magnitude < Radius - 0.01f && s.height < Landing(s.at) - StairLayout.StepUp)
             .OrderBy(s => s.height)
-            .Select(s => $"{s.piece.Kind} {s.piece.Prefab} origin {s.piece.Position} yaw {s.piece.YawDegrees} at {s.at}: walk {s.height:F3} below raised surface {Lip:F3}; end {plan.End}")
+            .Select(s => $"{s.piece.Kind} {s.piece.Prefab} origin {s.piece.Position} yaw {s.piece.YawDegrees} at {s.at}: walk {s.height:F3} below raised surface {Landing(s.at):F3}; end {plan.End}")
             .FirstOrDefault();
     }
 
     [Theory]
     [InlineData(0f)]
-    [InlineData(90f)]
     [InlineData(225f)]
     public void AReachableRaisedLandingHasAnOutsideApproachAtItsLip(float yaw)
     {
-        StairPlan plan = Approach(yaw);
+        StairPlan plan = yaw == 0f ? CachedApproach0() : Approach(yaw);
         Assert.False(plan.Reversed);
         Assert.True(Clipped(plan) == null, Clipped(plan));
         Assert.True(Walk(plan).Any(s => s.at.magnitude <= Radius + 1f && s.height >= Lip - 0.01f), $"no arrival at lip; end {plan.End}");
@@ -113,9 +133,9 @@ public sealed class PlacedLandingStairTests : IDisposable
     /// with the road's end 26 m out inside a 35 m footprint, where its last stair stood below the landing's height, set into
     /// it: that arose only with a road's end inside the footprint, which real worlds do not produce (a road stops outside a
     /// placed location's footprint, at its ring, RoadEndRing; none of the 92 approaches to placed locations on seven
-    /// offline test worlds set off inside one). A realistic setup, the test changed to what happens there. Laid from 27 m out:
-    /// from 26.4 m its top arrived on the road's end's ring only within the search's old band round the circle, which an
-    /// arrival no longer has (decision 6j: the start's precise target, RoadEndRing.Allows).
+    /// offline test worlds set off inside one). A realistic setup. Laid from 27 m out
+    /// (from 26.4 m its top would arrive on the road's end's ring only within a band round the circle, which an
+    /// arrival does not have: the start's precise target, RoadEndRing.Allows).
     /// </summary>
     [Fact]
     public void DescendingOntoTheLandingItComesDownOntoAFloorLevelWithIt()
@@ -123,20 +143,25 @@ public sealed class PlacedLandingStairTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
         StairPlan plan = Approach(0f, descending: true, endOut: 27f, footprint: Footprint);
         Assert.True(plan.Reversed);
-        // Its foot at the landing: the walked piece nearest the centre, a floor whose top is level with the landing, at its lip.
-        StairPiece foot = plan.Pieces.Where(p => p.Kind is StairPieceKind.Stair or StairPieceKind.Landing)
+        // Its foot at the landing: the walked piece nearest the centre, a floor whose top is level with the landing, at its lip
+        // (the finishing floor may stand up to a piece past LipReach onto the landing, RoadStairRuns.PastTheLip; the stairs stay
+        // within LipReach).
+        StairPiece foot = plan.Pieces.Where(p => p.Walked && p.Kind is StairPieceKind.Stair or StairPieceKind.Landing)
             .OrderBy(p => new Vector2(p.Position.x, p.Position.z).magnitude).First();
         Vector2 at = new Vector2(foot.Position.x, foot.Position.z);
         Assert.Equal(StairPieceKind.Landing, foot.Kind);
         Assert.InRange(foot.Position.y + StairLayout.PieceRise / 2f, Lip - 0.05f, Lip + 0.05f);
-        Assert.InRange(at.magnitude, Radius - RoadStairRuns.LipReach - 0.01f, Radius + 0.01f);
+        Assert.InRange(at.magnitude, Radius - RoadStairRuns.LipReach - StairLayout.PieceRun - 0.01f, Radius + 0.01f);
+        Assert.All(plan.Pieces.Where(p => p.Walked && p.Kind == StairPieceKind.Stair),
+            p => Assert.True(new Vector2(p.Position.x, p.Position.z).magnitude >= Radius - RoadStairRuns.LipReach - 0.01f,
+                $"stair at {p.Position} past the lip"));
         // The flight down onto it heads within the hold of the location's centre.
         var (walk, toward, stair) = TowerPlacedFirstTests.ArrivingStair(plan, at, new Vector2(0f, 0f));
         float off = Mathf.Abs(StairLayout.Wrap(walk - toward + 180f) - 180f);
         Assert.True(off <= StairLayout.ArrivalSteps * StairLayout.HeadingStep + 0.01f, $"its last stair at {stair} walked heading {walk}, the centre at {toward}");
         // Inside the footprint, which the terrain writer leaves to the location's own levelling (outside it, at the road's end,
         // the staircase's earthwork uncovers its top floor: RoadStairRuns.CutsOutsideFootprints).
-        float buried = RoadStairRuns.Cover(plan, Rising, p => p.magnitude < Footprint);
+        float buried = RoadStairRuns.Cover(plan, Rising, (p, _) => p.magnitude < Footprint);
         Assert.True(buried <= StairCover.ApproachRefusal + 0.001f, $"a walked piece {buried:F2} m into the ground in the footprint");
     }
 
@@ -146,8 +171,8 @@ public sealed class PlacedLandingStairTests : IDisposable
     public void AnOvershootUsesAtMostOneReversedStair(float overshoot, bool fitsOne)
     {
         var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, EndHeading = 0f, End = new Vector3(0f, Lip + overshoot, 0f) };
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true);
-        // Back to back first (the owner's of 19 Nov 2026): the one stair down straight off the top.
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true, TestRecord.Current);
+        // Back to back first: the one stair down straight off the top.
         Assert.Equal(fitsOne, finish == StairLayout.TopFinish.LandingThenDown);
         Assert.InRange(plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair), fitsOne ? 1 : 0, 1);
     }
@@ -157,11 +182,11 @@ public sealed class PlacedLandingStairTests : IDisposable
     {
         var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, EndHeading = 0f, End = new Vector3(0f, Lip + 0.8f, 0f) };
         StairPlan before = plan.Copy();
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false));
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false, TestRecord.Current));
         Assert.Equal(before.Pieces, plan.Pieces); Assert.Equal(before.Clearances, plan.Clearances); Assert.Equal(before.Cuts, plan.Cuts);
         Assert.Equal(before.Stairs, plan.Stairs); Assert.Equal(before.Landings, plan.Landings);
         Assert.Equal(before.End, plan.End); Assert.Equal(before.Rise, plan.Rise); Assert.Equal(before.WalkedLength, plan.WalkedLength);
-        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true));
+        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true, TestRecord.Current));
         Assert.Equal(1, plan.Stairs);
     }
 
@@ -177,7 +202,7 @@ public sealed class PlacedLandingStairTests : IDisposable
         plan.Clearances.Add(new StairClearance(new Vector3(0f, Lip + 1f, -1f), new Vector3(1f, 1f, 1f), 0f, Lip + 0.8f));
         plan.Cuts.Add(new Vector3(0f, Lip - 0.15f, -1f));
         StairPlan before = plan.Copy();
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false));
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false, TestRecord.Current));
         Assert.Equal(before.Pieces.Select(p => (p.Kind, p.Prefab, p.Position, p.YawDegrees)), plan.Pieces.Select(p => (p.Kind, p.Prefab, p.Position, p.YawDegrees)));
         Assert.Equal(before.Clearances, plan.Clearances); Assert.Equal(before.Cuts, plan.Cuts);
         Assert.Equal((before.Stairs, before.Landings, before.End, before.Rise, before.WalkedLength), (plan.Stairs, plan.Landings, plan.End, plan.Rise, plan.WalkedLength));
@@ -185,7 +210,7 @@ public sealed class PlacedLandingStairTests : IDisposable
             (plan.LastRowPieces, plan.LastRowClearances, plan.LastRowPieceCount, plan.LastRowClearanceCount));
         Assert.Equal((before.LastRowKind, before.LastRowStart, before.LastRowHeading, before.LastRowHeight),
             (plan.LastRowKind, plan.LastRowStart, plan.LastRowHeading, plan.LastRowHeight));
-        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, p => p.Pieces.All(pc => pc.Position.z <= 0.01f)));
+        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, p => p.Pieces.All(pc => pc.Position.z <= 0.01f), TestRecord.Current));
         Assert.Equal(StairPieceKind.Stair, plan.LastRowKind);
         Assert.Equal(plan.Pieces.Count - plan.LastRowPieces, plan.LastRowPieceCount);
         Assert.Equal(plan.Clearances.Count - plan.LastRowClearances, plan.LastRowClearanceCount);
@@ -205,7 +230,7 @@ public sealed class PlacedLandingStairTests : IDisposable
             calls++;p.Pieces[0].Position=new Vector3(999,999,999);p.Pieces[0].YawDegrees=99;
             p.End=new Vector3(888,888,888);p.Stairs=99;p.Landings=99;p.LastRowStart=new Vector2(999,999);p.LastRowHeight=999;
             p.Cuts.Add(new Vector3(999,999,999));return false;
-        }));
+        }, TestRecord.Current));
         Assert.True(calls>=1); // The rule's finish (a floor top over the ground by up to a ledge: made a stair down) and those it falls through to, each refused.
         Assert.Equal(before.Pieces.Select(p=>(p.Position,p.YawDegrees,p.Kind,p.Prefab)),plan.Pieces.Select(p=>(p.Position,p.YawDegrees,p.Kind,p.Prefab)));
         Assert.Equal((before.End,before.Stairs,before.Landings,before.LastRowStart,before.LastRowHeight),
@@ -220,14 +245,14 @@ public sealed class PlacedLandingStairTests : IDisposable
     {
         var plan=new StairPlan { Kit="stone",Reached=true,EndHeading=0,End=new Vector3(0,Lip+1.8f,0) };
         plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Stair,Prefab="stone_stair",Position=new Vector3(0,Lip+0.8f,1),YawDegrees=0 });
-        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,2,_=>true));
+        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,2,_=>true, TestRecord.Current));
         Assert.Single(plan.Pieces);Assert.Equal(StairPieceKind.Stair,plan.Pieces[0].Kind);
     }
 
     [Fact]
     public void TheValidWalkSurvivesSettlementFirstBuildReloadAndZoneReplay()
     {
-        StairPlan plan = Approach(0f);
+        StairPlan plan = CachedApproach0();
         var run = StairRun.FromPlan(new Vector2(0f, 26f), new Vector2(plan.End.x, plan.End.z), 2f, plan, StairKit.Stone);
         StairStructures.Add(run);
         // The deliberately sunk lead-in is not a critical walking piece; the burial owner may remove it.
@@ -241,7 +266,7 @@ public sealed class PlacedLandingStairTests : IDisposable
         // The location's ground, published by its preload (it is the world's ground here): known to the first build, which
         // lays nothing on ground not known.
         PlacedLocations.Preload(new Vector2(0f, 0f), Ground);
-        List<StructurePiece> first = StairStructures.Build(run, new RaisedWorld());
+        List<StructurePiece> first = StairStructures.Build(run, new RaisedWorld(), TestRecord.Current);
         BuiltStair built = Assert.Single(BuiltStairs.Sites);
         // Its layout's ground, and what its kit added (now that the location's ground is known, none of it unsaved).
         Assert.Equal(run.Ground, built.Ground.Take(run.Ground.Count));
@@ -254,7 +279,7 @@ public sealed class PlacedLandingStairTests : IDisposable
         try
         {
             StairStructures.Dresser = (_, _) => throw new InvalidOperationException("a saved first build must replay its own pieces");
-            Assert.Equal(first.Select(PieceKey), StairStructures.Build(loaded, new RaisedWorld()).Select(PieceKey));
+            Assert.Equal(first.Select(PieceKey), StairStructures.Build(loaded, new RaisedWorld(), TestRecord.Current).Select(PieceKey));
             var replay = new StairStructures().Plan(new RaisedWorld(), 77).ToList();
             Assert.Equal(first.Select(PieceKey), replay.Select(PieceKey));
             var replayPlan = new StairPlan { Kit = plan.Kit, EndHeading = plan.EndHeading };

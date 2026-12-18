@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using Valheim.Testing.Doubles;
 using Xunit;
@@ -23,7 +24,7 @@ public class DoorSearchTests
         var world = new Flat();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        var finder = new RoadPathfinder(world) { Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Meander = 0f };
         var start = new[] { (new Vector2(0f, 0f), 0f) };
         Vector2 near = new Vector2(80f, 0f), far = new Vector2(160f, 0f);
 
@@ -41,7 +42,7 @@ public class DoorSearchTests
         var world = new Flat();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        var finder = new RoadPathfinder(world) { Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Meander = 0f };
         Vector2 a = new Vector2(0f, 0f), b = new Vector2(120f, 40f);
         var plain = finder.FindPath(a, b);
         float cost = finder.LastPathCost;
@@ -55,6 +56,43 @@ public class DoorSearchTests
     {
         Assert.Equal(2, RoadNetworkGenerator.DoorTries);
         Assert.Equal(3, RoadNetworkGenerator.DoorWeight);
-        Assert.Empty(RoadNetworkGenerator.DoorsOf(new Vector2(0f, 0f), 0f, 4f));
+        Assert.Empty(RoadNetworkGenerator.DoorsOf(new Vector2(0f, 0f), 0f, 4f, TestRecord.Current));
+    }
+
+    /// <summary>A door on a location's ring (KeepOutEdge + AimOut) whose nearest 8 m grid cell centre falls inside the location's
+    /// clearance is still reached and left directly at the exact door, without stepping into the clearance or needing a straight lead-in.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADoorWhoseGridCellFallsInsideTheLocationsClearanceIsReachedDirectly(bool departing)
+    {
+        var world = new Flat();
+        using var scope = new ValheimWorldScope().WithWorld(world);
+        RoadNetworkGenerator.Reset();
+        RoadLocationProtection.Reset();
+        try
+        {
+            var centre = new Vector2(0f, 0f);
+            float footprint = 20f, clearance = RoadLocationProtection.Clearance(RoadConstants.RoadWidth);
+            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, footprint) });
+            // Ring = 20 + 4 + 0.5 = 24.5; WorldToGrid((24.5, 0)) = (3, 0) -> cell centre (24, 0), on/inside the 24.0 keep-out ring.
+            Vector2 door = new(footprint + clearance + PlacedLocations.AimOut, 0f);
+            Vector2 far = new(120f, 0f);
+            var finder = new RoadPathfinder(world, RoadRules.Plain) { Meander = 0f, LocationClearance = clearance };
+
+            List<Vector2>? path = departing
+                ? finder.FindPathBetween(new[] { (door, 0f) }, new[] { (far, 0f) }, door, far)
+                : finder.FindPathBetween(new[] { (far, 0f) }, new[] { (door, 0f) }, far, door);
+
+            Assert.NotNull(path);
+            Assert.Equal(departing ? door : far, path![0]);
+            Assert.Equal(departing ? far : door, path[path.Count - 1]);
+            Assert.All(path, p => Assert.True((p - centre).magnitude > footprint + clearance,
+                $"waypoint {p} entered the location clearance {footprint + clearance}"));
+        }
+        finally
+        {
+            RoadLocationProtection.Reset();
+        }
     }
 }

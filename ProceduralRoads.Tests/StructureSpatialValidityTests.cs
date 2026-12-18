@@ -107,7 +107,7 @@ public sealed class StructureSpatialValidityTests : IDisposable
             byte[] built = SavedSite(run.From, run.To, StairKit.DressingVersion, run.Pieces[0].Position);
             Assert.Equal(inWorld, Reads(() => StairStructures.Parse(layout)));
             Assert.Equal(inWorld, Reads(() => BuiltStairs.Parse(built)));
-            Assert.Equal(inWorld, BuiltStairs.Keep(run, StairStructures.KitOf(run), run.Pieces, world: null) != null);
+            Assert.Equal(inWorld, BuiltStairs.Keep(run, StairStructures.KitOf(run), run.Pieces, world: null, TestRecord.Current) != null);
             if (inWorld) Assert.Equal(run.From, Assert.Single(StairStructures.Parse(layout)).From);
             else Assert.Empty(BuiltStairs.Sites);
         }
@@ -170,7 +170,7 @@ public sealed class StructureSpatialValidityTests : IDisposable
     /// One verdict for laying and saving (StructureSites.Refuses, the point rule's SpatialFault over a structure's ends,
     /// pieces and the ground its record would hold): a staircase in the world but for the ground under its last stair, whose
     /// vertices reach the edge, is refused at its first build, so its plan lays none of it in any zone (StairStructures.PiecesOf)
-    /// and nothing is saved or held. Before, the build refused to save it and the plan laid it anyway, zone by zone. The same
+    /// and nothing is saved or held (never refused for saving yet laid zone by zone). The same
     /// staircase 2 m in from the edge is laid and saved.
     /// </summary>
     [Fact]
@@ -187,7 +187,7 @@ public sealed class StructureSpatialValidityTests : IDisposable
             StairStructures.Add(run);
             List<StructurePiece> plan = StairStructures.PiecesOf(run, world);
             Assert.Equal(inWorld, plan.Count > 0);
-            Assert.Equal(inWorld, StairStructures.Build(run, world).Count > 0);
+            Assert.Equal(inWorld, StairStructures.Build(run, world, TestRecord.Current).Count > 0);
             Assert.Equal(inWorld, BuiltStairs.Of(run) != null);
             Assert.Equal(inWorld, new StairStructures().Plan(world, world.GetSeed()).Any());
         }
@@ -197,8 +197,7 @@ public sealed class StructureSpatialValidityTests : IDisposable
     /// A bridge whose banks are in the world but whose far end reaches the edge (a piece or the ground it holds) is refused
     /// at its first build by the one verdict (StructureSites.Refuses, asked where its pieces are solved, BridgeStructures.Solve):
     /// its plan lays none of it in any zone (BridgeStructures.PiecesOf, the plan's), nothing is saved and the refusal is said
-    /// once.
-    /// Before, the build refused to save it and the plan laid it from its pieces anyway, zone by zone.
+    /// once, never laid zone by zone from its pieces.
     /// </summary>
     [Fact]
     public void ABridgeRefusedAtItsBuildIsNotLaidEither()
@@ -213,10 +212,10 @@ public sealed class StructureSpatialValidityTests : IDisposable
         BepInEx.Logging.ManualLogSource.Captured = lines;
         try
         {
-            Assert.Empty(BridgeStructures.PiecesOf(c, world, world.GetSeed()));
-            Assert.Empty(BridgeStructures.Build(c, world, world.GetSeed()));
+            Assert.Empty(BridgeStructures.PiecesOf(c, world, world.GetSeed(), TestRecord.Current));
+            Assert.Empty(BridgeStructures.Build(c, world, world.GetSeed(), TestRecord.Current));
             Assert.Null(BuiltBridges.Of(c));
-            Assert.Empty(BridgeStructures.PiecesOf(c, world, world.GetSeed()));
+            Assert.Empty(BridgeStructures.PiecesOf(c, world, world.GetSeed(), TestRecord.Current));
             Assert.Single(lines, l => l.Contains("refused, nothing of it laid or saved: ") && l.Contains("outside the world"));
         }
         finally { BepInEx.Logging.ManualLogSource.Captured = null; BuiltBridges.Reset(); }

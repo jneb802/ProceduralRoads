@@ -85,25 +85,19 @@ public class PitchTests
     [Fact]
     public void FollowingTheGroundSmoothsOverAShortWindow()
     {
-        using var overrides = StaticOverride.Keep(() => RoadSpatialGrid.FollowGround);
-        RoadSpatialGrid.FollowGround = false;
-        Assert.Equal(RoadConstants.HeightSmoothingWindow, RoadSpatialGrid.SmoothingWindow(4f));
-        RoadSpatialGrid.FollowGround = true;
-        Assert.Equal(9, RoadSpatialGrid.SmoothingWindow(4f));
-        Assert.True(RoadSpatialGrid.SmoothingWindow(4f) % 2 == 1);
+        Assert.Equal(RoadConstants.HeightSmoothingWindow, RoadSpatialGrid.SmoothingWindow(4f, RoadRules.Plain with { FollowGround = false }));
+        Assert.Equal(9, RoadSpatialGrid.SmoothingWindow(4f, RoadRules.Plain with { FollowGround = true }));
+        Assert.True(RoadSpatialGrid.SmoothingWindow(4f, RoadRules.Plain with { FollowGround = true }) % 2 == 1);
     }
 
     [Fact]
     public void TheSustainedGradeIsAPriceNotAWall()
     {
-        using var overrides = StaticOverride.Keep(() => RoadPitches.PitchOverWeight).AndKeep(() => RoadPitches.Sustained).AndKeep(() => RoadPitches.Enabled);
-        RoadPitches.Enabled = true;
-        RoadPitches.Sustained = 0.30f;
-        RoadPitches.PitchOverWeight = 0f;
-        Assert.Equal(0f, RoadPitches.OverSustainedPrice(0.40f, 8f));
-        RoadPitches.PitchOverWeight = 50f;
-        Assert.Equal(0f, RoadPitches.OverSustainedPrice(0.25f, 8f));       // under sustained: free
-        Assert.Equal(50f * 0.10f * 8f, RoadPitches.OverSustainedPrice(0.40f, 8f), 3);
+        var rules = RoadRules.Plain with { Pitches = true, PitchSustained = 0.30f, PitchOverWeight = 0f };
+        Assert.Equal(0f, RoadPitches.OverSustainedPrice(rules, 0.40f, 8f));
+        rules = rules with { PitchOverWeight = 50f };
+        Assert.Equal(0f, RoadPitches.OverSustainedPrice(rules, 0.25f, 8f));       // under sustained: free
+        Assert.Equal(50f * 0.10f * 8f, RoadPitches.OverSustainedPrice(rules, 0.40f, 8f), 3);
     }
 
     [Fact]
@@ -150,6 +144,34 @@ public class PitchTests
             float g = (h[i] - h[i - 1]) / Vector2.Distance(p[i - 1], p[i]);
             Assert.True(g <= 0.35f + 1e-3f, $"step {i} at {g:P0}");
             if (grades[i] <= RoadPitches.EaseGrade + 1e-4f) Assert.True(g <= RoadPitches.EaseGrade + 1e-3f, $"ease step {i} at {g:P0}");
+        }
+    }
+
+    [Fact]
+    public void LandEnvelopePinsLandingPrefixAndLeavesUntouchedGround()
+    {
+        // A structure end landing at 33 m over rising ground (50 m for the first 10 m) followed by a distant river bed
+        // (28 m at 25..30 m out, inside 33 - ClimbOutOfLanding(25) = 27.87 m and below DryFloor = 30.5 m): the first 6 m
+        // obey JunctionLandingGrade (5 %), beyond 6 m follows ClimbOutOfLanding, distant untouched ground below floor is
+        // NOT lifted to floor, and PlacePitches never runs.
+        var pts = Enumerable.Range(0, 31).Select(i => new Vector2(i, 0f)).ToList();
+        var ground = Enumerable.Range(0, 31).Select(i => i < 25 ? 50f : 28f).ToList();
+        foreach (var rules in new[] { RoadRules.Default, RoadRules.Plain })
+        {
+            RoadPitches.ResetCounters();
+            var raised = new float[pts.Count];
+            Assert.True(RoadPitches.LandEnvelope(rules, pts, ground, atStart: true, height: 33f, floor: RoadWater.DryFloor, cap: 0.35f, raised));
+            Assert.Equal(0, RoadPitches.ClimbsTooSteepForRests);
+            Assert.Equal(33f, raised[0], 3);
+            for (int i = 1; i <= 6; i++)
+            {
+                Assert.True(raised[i] - raised[i - 1] <= RoadPitches.JunctionLandingGrade + 1e-4f, $"landing step {i}: {raised[i - 1]:F3} -> {raised[i]:F3}");
+                Assert.Equal(33f + i * RoadPitches.JunctionLandingGrade, raised[i], 3);
+            }
+            Assert.Equal(33f + RoadPitches.ClimbOutOfLanding(rules, 10f, 0.35f), raised[10], 3);
+            // Distant river bed at x = 25..30 lies inside [33 - maxClimb, 33 + maxClimb]: left untouched at 28 m (not lifted to DryFloor 30.5 m).
+            for (int i = 25; i <= 30; i++)
+                Assert.Equal(28f, raised[i], 3);
         }
     }
 }

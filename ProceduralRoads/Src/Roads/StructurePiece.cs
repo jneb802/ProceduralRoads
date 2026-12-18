@@ -21,6 +21,7 @@ public enum StructurePieceKind
     ViaductDeck,     // a Dvergr viaduct's iron floor or the black marble course on it
     ViaductParapet,  // an arch along a Dvergr viaduct's edge, a head beside it over a pier, or its end stairs' parapet and what it stands on
     Flair,           // a decoration on a structure, as vanilla's locations dress theirs: a mist light, a vine (no support, no clearance)
+    ViaductRock,     // a Mistlands rock under a Dvergr viaduct's pier, its footings standing on it (DvergrViaduct.PierRock)
 }
 
 /// <summary>One placed piece of a structure the network builds (a bridge today), a
@@ -32,9 +33,28 @@ public sealed class StructurePiece
     public Vector3 Position;
     public float YawDegrees;
     public float PitchDegrees;
+    /// <summary>Whether a player walks on this laid staircase piece: a step, a floor or a turn's filler (a block level with the
+    /// floors), the one answer (docs/OWNERS.md, Jobs), as <see cref="StairPiece.Walked"/> for a planned piece: the end reader's
+    /// walk graph (StairEnds.Read) and the walk's producer (StairStructures.AddWalks). A support, a rail or a vine is not.</summary>
+    internal bool Walked => Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor or StructurePieceKind.StairFiller;
+    /// <summary>A piece of a railing or a parapet along a walk's or a deck's edge, set by the one that
+    /// lays it (StairRailing's posts, rails and parapet pieces, a railed bridge's posts and handrails, a stone bridge's railing
+    /// courses, a viaduct's arches, heads and bank parapet): what may clip a Location its road does not go to or a zone the
+    /// network keeps (NetworkGround.StructureRefusal, StructurePlans.HeldZones), recorded where it does. Never the black
+    /// marble a parapet stands on, a support, a step block or a walking piece. Generation only: not saved.</summary>
+    internal bool Railing;
+    /// <summary>Transient copy of <see cref="StairPiece.Sunk"/> for a sunk foot stair buried under the walk on purpose
+    /// (not walked; skipped when building a staircase's own walking boxes in <see cref="StairSupport"/>).</summary>
+    internal bool Sunk;
     public float RollDegrees;
     /// <summary>WearNTear health fraction (drives the vanilla damage visuals).</summary>
     public float HealthFraction = 1f;
+    /// <summary>The scale it is placed at (its ZDO's, ZNetView.m_syncInitialScale): 1 for every piece but a viaduct pier's
+    /// rock (<see cref="StructurePieceKind.ViaductRock"/>), the one prefab saved with its scale (<see cref="Scaled"/>).</summary>
+    public float Scale = 1f;
+    /// <summary>Whether a piece of <paramref name="prefab"/> is saved with its <see cref="Scale"/>: a viaduct pier's rock
+    /// (<see cref="BuriedPieces.PierRockPrefab"/>) alone, so every other piece's record is as it was, to the byte.</summary>
+    public static bool Scaled(string prefab) => prefab == BuriedPieces.PierRockPrefab;
     /// <summary>Every zone the piece's own structure puts pieces in (one set per structure, shared by its pieces;
     /// debris on the riverbed does not count). Null: the piece never holds a structure back.
     /// See StructurePlans.BuildablePlanFor.</summary>

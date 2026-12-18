@@ -16,25 +16,18 @@ namespace ProceduralRoads;
 ///   road_pins - Place pins at road start points
 ///   road_islands - Detect and display islands with map pins
 ///   road_clearpins - Remove all pins added by this mod
-///   road_debug - Show detailed road info at player position
+///   road_debug, road_debug_markers, road_debug_markers_clear, road_debug_log - the road points near you (developer)
 /// </summary>
 public static class ConsoleCommands
 {
     /// <summary>PROCEDURALROADS_DEV_COMMANDS: register the developer commands (<see cref="RegisterDevCommands"/>,
-    /// <see cref="StairCommands"/>, <see cref="LocationCommands"/>, <see cref="ViaductCommands"/>, <see cref="RailingCatalogueCommands"/>). Off by default.</summary>
+    /// <see cref="StairCommands"/>, <see cref="LocationCommands"/>, <see cref="ViaductCommands"/>). Off by default.</summary>
     internal static readonly bool DevCommands = DebugSwitches.Flag("DEV_COMMANDS", false);
 
     private static bool s_commandsRegistered = false;
     private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
     private static List<Minimap.PinData> s_modPins = new();
     private static List<GameObject> s_debugMarkers = new();
-
-    /// <summary>Lets the game draw <see cref="ManualRoadCommands.FramesBeforeSearch"/> frames, then runs the work on the main thread.</summary>
-    private static System.Collections.IEnumerator AfterFrames(System.Action work)
-    {
-        for (int i = 0; i < ManualRoadCommands.FramesBeforeSearch; i++) yield return null;
-        work();
-    }
 
     private static bool GenerationBusy(Terminal.ConsoleEventArgs args)
     {
@@ -43,13 +36,28 @@ public static class ConsoleCommands
         return true;
     }
 
+    /// <summary>The game's ManualRoads.TellPlayers: one message to every peer and the host's own player (the game's ShowMessage
+    /// RPC, top left; a vanilla client shows it too), sent once per call, and logged.</summary>
+    private static void ShowToPlayers(string text)
+    {
+        Log.LogInfo($"Manual road, told the players: {text}");
+        ZRoutedRpc.instance?.InvokeRoutedRPC(ZRoutedRpc.Everybody, "ShowMessage", (int)MessageHud.MessageType.TopLeft, text);
+    }
+
     /// <summary>road_generate's help, its confirm said by its owner (RoadLifecycleManager.AsksFirstHelp).</summary>
     private static string GenerateHelp =>
-        "road_generate " + ExistingWorldFirstLoad.CommandWords + ": generate the whole road network, also for a world explored before it had roads." + RoadLifecycleManager.AsksFirstHelp;
+        "road_generate " + ExistingWorldFirstLoad.CommandWords + (DevCommands ? " [" + ExistingWorldFirstLoad.ReplaceAllWord + "]" : "")
+        + ": generate the whole road network on a world with none, also one explored before it had roads. On a world with a road "
+        + "network it refuses: road_regen_islands builds the unexplored islands again." + RoadLifecycleManager.AsksFirstHelp
+        + (DevCommands ? $" {ExistingWorldFirstLoad.ReplaceAllWord} (developer): replace the network whole." : "");
 
-    /// <summary>road_regen_island's help, its confirm as road_generate's.</summary>
+    /// <summary>road_regen_islands's help (RoadLifecycleManager.RegenerateIslands).</summary>
     private static string RegenIslandHelp =>
-        "road_regen_island [<x> <z>] " + ExistingWorldFirstLoad.CommandWords + ": clear all roads and regenerate ONLY the island at your position (or at x z), then apply terrain to the loaded zones it may write; land off the island is left as it is. Its locations are placed first, then its roads built, with the world held still; much faster than a whole-world generation when iterating on one location." + RoadLifecycleManager.AsksFirstHelp;
+        "road_regen_islands [<x> <z>] [force]: build the roads of every unexplored island again (or only the island at x z), the "
+        + "rest of the network kept as it is, then apply terrain to the loaded zones it may write. An island with an explored zone "
+        + "or a manual road is never built again. Its locations are placed first, then its roads built, with the world held "
+        + "still; it can take many minutes. It first lists what it would build again and keep:" + ManualRoads.RepeatHint("run it")
+        + (DevCommands ? $" Developer: road_regen_islands [<x> <z>] {ExistingWorldFirstLoad.ReplaceAllWord} {ExistingWorldFirstLoad.CommandWords} clears all roads and builds only the island at your position (or at x z), explored or not." + RoadLifecycleManager.AsksFirstHelp : "");
 
     /// <summary>
     /// Register console commands. Called from Terminal.InitTerminal patch.
@@ -100,32 +108,24 @@ public static class ConsoleCommands
                 $"Road {route}: centre ({point.x:F2}, {point.y:F2}, {point.z:F2}), heading ({direction.x:F3}, {direction.z:F3}), width {width:F2}, {across:F2} m across from the player."));
         });
         ManualRoadCommands.Register();
-        ManualRoadCommands.NextFrame = work => BepInEx.ThreadingHelper.Instance.StartCoroutine(AfterFrames(work));
+        ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
+        ManualRoads.TellPlayers = ShowToPlayers;
         if (DevCommands)
         {
             RegisterDevCommands();
             StairCommands.Register();
             LocationCommands.Register();
             ViaductCommands.Register();
-            RailingCatalogueCommands.Register();
+            StairGalleryCommands.Register();
+            LaidDumpCommands.Register();
         }
         new Terminal.ConsoleCommand(
-            "road_regen_island",
+            "road_regen_islands",
             RegenIslandHelp,
             (args) => { if (!GenerationBusy(args)) RegenerateIslandHere(args); },
             isCheat: true,
             isNetwork: false,
             onlyServer: true,
-            isSecret: false,
-            allowInDevBuild: true);
-
-        new Terminal.ConsoleCommand(
-            "road_debug",
-            "Show detailed road point info near player position (for debugging terrain issues)",
-            (args) => { if (!GenerationBusy(args)) DebugRoadPoints(args); },
-            isCheat: true,
-            isNetwork: false,
-            onlyServer: false,
             isSecret: false,
             allowInDevBuild: true);
 
@@ -173,6 +173,25 @@ public static class ConsoleCommands
             isSecret: false,
             allowInDevBuild: true);
 
+        s_commandsRegistered = true;
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Road console commands registered");
+    }
+    
+    /// <summary>The developer diagnostics (PROCEDURALROADS_DEV_COMMANDS): the road points near you (road_debug, road_debug_markers,
+    /// road_debug_markers_clear, road_debug_log), the server's terrain bake, a zone's
+    /// saved contents, the river crossings and bridges, and how locations meet their roads.</summary>
+    private static void RegisterDevCommands()
+    {
+        new Terminal.ConsoleCommand(
+            "road_debug",
+            "Show detailed road point info near player position (for debugging terrain issues)",
+            (args) => { if (!GenerationBusy(args)) DebugRoadPoints(args); },
+            isCheat: true,
+            isNetwork: false,
+            onlyServer: false,
+            isSecret: false,
+            allowInDevBuild: true);
+
         // road_debug_markers - Spawn interactable debug markers in current zone
         new Terminal.ConsoleCommand(
             "road_debug_markers",
@@ -206,39 +225,9 @@ public static class ConsoleCommands
             isSecret: false,
             allowInDevBuild: true);
 
-        // road_terrain_compare - Compare WorldGenerator vs Heightmap heights
-        new Terminal.ConsoleCommand(
-            "road_terrain_compare",
-            "Compare WorldGenerator height vs actual Heightmap height at road points. Diagnoses height sampling issues.",
-            (args) => { if (!GenerationBusy(args)) CompareTerrainHeights(args); },
-            isCheat: true,
-            isNetwork: false,
-            onlyServer: false,
-            isSecret: false,
-            allowInDevBuild: true);
-
-        // road_biome_check - Show biome info and blending status at player position
-        new Terminal.ConsoleCommand(
-            "road_biome_check",
-            "Show biome info and compare raw vs blended terrain heights. Verifies biome blending fix.",
-            (args) => { if (!GenerationBusy(args)) CheckBiomeBlending(args); },
-            isCheat: true,
-            isNetwork: false,
-            onlyServer: false,
-            isSecret: false,
-            allowInDevBuild: true);
-
-        s_commandsRegistered = true;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Road console commands registered");
-    }
-    
-    /// <summary>The developer diagnostics (PROCEDURALROADS_DEV_COMMANDS): the server's terrain bake, a zone's
-    /// saved contents, the river crossings and bridges, and how locations meet their roads.</summary>
-    private static void RegisterDevCommands()
-    {
         new Terminal.ConsoleCommand(
             "road_owner",
-            "Which road stored the road points near you or x z: road_owner [x z] [radius=10]. Generated and manual roads, their junction fills and start pads; staircases are not listed (structures, not road points). Kept only for a network generated in this process with PROCEDURALROADS_ROADS_LOG on, until the network is replaced (road_generate, road_regen_island) or loaded.",
+            "Which road stored the road points near you or x z: road_owner [x z] [radius=10]. Generated and manual roads, their junction fills and start pads; staircases are not listed (structures, not road points). Kept only for a network generated in this process with PROCEDURALROADS_ROADS_LOG on, until the network is replaced (road_generate, road_regen_islands) or loaded.",
             args => RoadOwnerAt(args),
             isCheat: true,
             isNetwork: false,
@@ -391,7 +380,7 @@ public static class ConsoleCommands
         args.Context.AddString("Detecting islands as road generation does...");
         
         // Run detection
-        var islands = IslandDetector.DetectRoadIslands();
+        var islands = IslandDetector.DetectRoadIslands(RoadRules.FromConfig());
         
         if (islands.Count == 0)
         {
@@ -697,12 +686,12 @@ public static class ConsoleCommands
         if (heightSpread > 3f)
         {
             args.Context.AddString("WARNING: Large height spread - possible intersection of different roads");
-            Log.LogWarning("Large height spread - possible intersection of different roads");
+            Log.LogInfo("Large height spread - possible intersection of different roads");
         }
         if (maxGradient > 0.5f)
         {
             args.Context.AddString("WARNING: Steep gradient detected - may cause terrain cliffs");
-            Log.LogWarning("Steep gradient detected - may cause terrain cliffs");
+            Log.LogInfo("Steep gradient detected - may cause terrain cliffs");
         }
         if (nearbyPoints.Count < 5)
         {
@@ -734,14 +723,20 @@ public static class ConsoleCommands
         // returns at once; the panel and road_progress show how it goes, and the console hears how it ended.
         // The run says how it starts (RoadLifecycleManager.StartText), or why not.
         const string usage = "Usage: road_generate " + ExistingWorldFirstLoad.CommandWords;
-        string? bad = ExistingWorldFirstLoad.ReadCommand(args.Args.Skip(1).ToArray(), out ExistingWorldRoads? answer, out bool force, out List<string> rest);
+        string? bad = ExistingWorldFirstLoad.ReadCommand(args.Args.Skip(1).ToArray(), DevCommands, out ExistingWorldRoads? answer, out bool force,
+            out bool replaceAll, out List<string> rest);
         if (bad == null && rest.Count > 0) bad = $"unknown word '{rest[0]}'";
         if (bad != null)
         {
             args.Context.AddString($"{usage}: {bad}");
             return;
         }
-        if (RoadLifecycleManager.BeginForOperator(null, args.Context.AddString, command: "road_generate", force: force, answer: answer) is string refused)
+        if (RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll) is string overNetwork)
+        {
+            args.Context.AddString(overNetwork);
+            return;
+        }
+        if (RoadLifecycleManager.BeginForOperator(RoadRules.FromConfig(), null, args.Context.AddString, command: "road_generate", force: force, answer: answer) is string refused)
             args.Context.AddString(refused);
     }
 
@@ -774,8 +769,8 @@ public static class ConsoleCommands
                 // support can reach the deck. The two differ a lot: a 2.3 m deep
                 // channel between high banks carries a 12 m structure.
                 $"{(site.Kind == CrossingKind.Bridge && WorldGenerator.instance != null ? $"pier {BridgeLayout.PierHeight(site, WorldGenerator.instance):F1} m, " : "")}" +
-                $"{BridgeStructures.PiecesAt(site)} pieces" +
-                $"{(WorldGenerator.instance != null ? ", kit " + BridgeStructures.KitFor(site, WorldGenerator.instance) : "")}");
+                $"{BridgeStructures.PiecesAt(site, RoadRules.OfNetwork)} pieces" +
+                $"{(WorldGenerator.instance != null ? ", kit " + BridgeStructures.KitFor(site, WorldGenerator.instance, RoadRules.OfNetwork) : "")}");
         }
     }
 
@@ -795,7 +790,7 @@ public static class ConsoleCommands
         {
             bool older = args.Length > 2 && args[2] == "older";
             int stale = older ? BuiltBridges.OlderLayout().Count : 0;
-            (int destroyed, int zones) = StructurePlacement.RespawnFromPlans(older);
+            (int destroyed, int zones) = StructurePlacement.RespawnFromPlans(RoadRules.OfNetwork, older);
             args.Context.AddString((older ? $"{stale} site(s) built by a layout older than {BridgeLayout.LayoutVersion}: " : "") +
                 $"Destroyed {destroyed} bridge pieces; spawned the current plans into {zones} zone(s). Zones the world has not generated yet get theirs when it does.");
             return;
@@ -855,32 +850,32 @@ public static class ConsoleCommands
 
         RoadCrossing site = sites.OrderBy(c => Vector2.Distance(c.Center, at)).First();
         int seed = WorldGenerator.instance.GetSeed();
-        if (site.Kind == CrossingKind.Bridge && BridgeStructures.KitFor(site, WorldGenerator.instance) == BridgeStructures.Kit.DvergrViaduct)
+        if (site.Kind == CrossingKind.Bridge && BridgeStructures.KitFor(site, WorldGenerator.instance, RoadRules.OfNetwork) == BridgeStructures.Kit.DvergrViaduct)
         {
             // The railed kits' repair diagnostic does not describe a viaduct.
-            args.Context.AddString("The nearest crossing is a Dvergr viaduct: " + DvergrViaduct.Describe(site, WorldGenerator.instance) +
-                $"; {DvergrViaduct.Solve(site, WorldGenerator.instance, seed).Count} of {DvergrViaduct.SolveComplete(site, WorldGenerator.instance, seed).Count} pieces stand.");
+            args.Context.AddString("The nearest crossing is a Dvergr viaduct: " + DvergrViaduct.Describe(site, WorldGenerator.instance, RoadRules.OfNetwork) +
+                $"; {DvergrViaduct.Solve(site, WorldGenerator.instance, seed, RoadRules.OfNetwork).Count} of {DvergrViaduct.SolveComplete(site, WorldGenerator.instance, seed, RoadRules.OfNetwork).Count} pieces stand.");
             return;
         }
-        if (BridgeStructures.KitFor(site, WorldGenerator.instance) == BridgeStructures.Kit.DvergrWood)
+        if (BridgeStructures.KitFor(site, WorldGenerator.instance, RoadRules.OfNetwork) == BridgeStructures.Kit.DvergrWood)
         {
             // The railed kits' repair diagnostic describes their own plates and poles, not the Dvergr pier's planks and piles.
             args.Context.AddString("The nearest crossing is a Dvergr wood bridge: " + DvergrWoodBridge.Describe(site, WorldGenerator.instance) +
-                $"; {DvergrWoodBridge.Solve(site, WorldGenerator.instance, seed).Count} of {DvergrWoodBridge.SolveComplete(site, WorldGenerator.instance, seed).Count} pieces stand.");
+                $"; {DvergrWoodBridge.Solve(site, WorldGenerator.instance, seed, RoadRules.OfNetwork).Count} of {DvergrWoodBridge.SolveComplete(site, WorldGenerator.instance, seed, RoadRules.OfNetwork).Count} pieces stand.");
             return;
         }
-        BridgeStructures.Kit? kit = BridgeStructures.KitFor(site, WorldGenerator.instance);
+        BridgeStructures.Kit? kit = BridgeStructures.KitFor(site, WorldGenerator.instance, RoadRules.OfNetwork);
         BridgeLayout.RailedKit? railed = BridgeStructures.RailedKitOf(kit);
         if (railed == null && kit != BridgeStructures.Kit.Stone)
         {
             args.Context.AddString($"The nearest crossing is a {site.Kind}{(site.Style != FordStyle.None ? " " + site.Style : "")} laid as road: no pieces to repair.");
             return;
         }
-        List<StructurePiece> complete = BridgeStructures.SolveComplete(site, WorldGenerator.instance, seed);
-        List<StructurePiece> shipped = BridgeStructures.PiecesOf(site, WorldGenerator.instance, seed);
+        List<StructurePiece> complete = BridgeStructures.SolveComplete(site, WorldGenerator.instance, seed, RoadRules.OfNetwork);
+        List<StructurePiece> shipped = BridgeStructures.PiecesOf(site, WorldGenerator.instance, seed, RoadRules.OfNetwork);
 
         (float dropFrom, float dropTo) = BridgeLayout.BankDrop(site, WorldGenerator.instance);
-        (bool nearLands, bool farLands) = BridgeLayout.StairRunsLand(site, WorldGenerator.instance);
+        (bool nearLands, bool farLands) = BridgeLayout.StairRunsLand(site, WorldGenerator.instance, RoadRules.OfNetwork);
         args.Context.AddString(
             $"Crossing ({site.Center.x:F0},{site.Center.y:F0}) {site.Kind}{(site.Style != FordStyle.None ? " " + site.Style : "")}, " +
             $"{site.Width:F2} m wide, level deck, bank drop {dropFrom:F2}/{dropTo:F2} m, " +
@@ -889,7 +884,7 @@ public static class ConsoleCommands
             $"from ({site.FromBank.x:F2},{site.FromBank.y:F2}) to ({site.ToBank.x:F2},{site.ToBank.y:F2}).");
         if (!nearLands || !farLands)
             args.Context.AddString($"STAIRS UNLANDED: near={(nearLands ? "ok" : "above ground")} far={(farLands ? "ok" : "above ground")} " +
-                $"-- the bank falls faster than {BridgeLayout.MaxStairSteps} steps of 1 in 2 can follow.");
+                $"-- an end no road meets that a walker cannot step off onto the ground (StructureEnds.WalksOntoItsRoad).");
         // A site with no turnable line keeps the bearing the router priced --
         // better an off-grid bridge than a road over open water -- but then
         // NONE of its pieces can be replaced by an ordinary hammer, which is
@@ -922,12 +917,15 @@ public static class ConsoleCommands
         args.Context.AddString($"OK: BRIDGE_REPAIRS {n} piece(s) to replace");
     }
 
+    /// <summary>road_regen_islands [x z] [force] (RoadLifecycleManager.RegenerateIslands); the developer's replaceall form clears all
+    /// roads and builds only the island at x z (or the player's), explored or not.</summary>
     private static void RegenerateIslandHere(Terminal.ConsoleEventArgs args)
     {
-        Vector3 pos;
-        const string usage = "Usage: road_regen_island [<x> <z>] " + ExistingWorldFirstLoad.CommandWords;
-        string? bad = ExistingWorldFirstLoad.ReadCommand(args.Args.Skip(1).ToArray(), out ExistingWorldRoads? answer, out bool force, out List<string> rest);
+        const string usage = "Usage: road_regen_islands [<x> <z>] [force]";
+        string? bad = ExistingWorldFirstLoad.ReadCommand(args.Args.Skip(1).ToArray(), DevCommands, out ExistingWorldRoads? answer, out bool force,
+            out bool replaceAll, out List<string> rest);
         if (bad == null && rest.Count != 0 && rest.Count != 2) bad = "give both x and z, or neither";
+        if (bad == null && answer != null && !replaceAll) bad = $"unknown word '{answer}'";
         if (bad != null)
         {
             args.Context.AddString($"{usage}: {bad}");
@@ -936,25 +934,27 @@ public static class ConsoleCommands
         Vector2? typed = null;
         try { if (rest.Count == 2) typed = ManualRoadDraft.ParsePoint(rest[0], rest[1]); }
         catch (System.ArgumentException e) { args.Context.AddString($"{usage}: {e.Message}"); return; }
-        if (typed is Vector2 point)
+        Vector3? at = typed is Vector2 point ? new Vector3(point.x, 0f, point.y) : null;
+        RoadRules rules = RoadRules.FromConfig();
+        if (!replaceAll)
         {
-            pos = new Vector3(point.x, 0f, point.y);
-        }
-        else if (Player.m_localPlayer != null)
-        {
-            pos = Player.m_localPlayer.transform.position;
-        }
-        else
-        {
-            args.Context.AddString("No local player; use road_regen_island <x> <z>");
+            if (RoadLifecycleManager.RegenerateIslands(rules, args.Context.AddString, "road_regen_islands", force, at: at) is string notRun)
+                args.Context.AddString(notRun);
             return;
         }
 
-        // The same generation road_generate runs, for one island: its locations placed before their roads, over frames.
-        if (RoadLifecycleManager.BeginForOperator(pos, args.Context.AddString, command: "road_regen_island", force: force, answer: answer) is string refused)
+        // The developer's form: the island at x z, or at the player, replaces the whole network.
+        if (at == null && Player.m_localPlayer != null) at = Player.m_localPlayer.transform.position;
+        if (at is not Vector3 pos)
+        {
+            args.Context.AddString("No local player; use road_regen_islands <x> <z> " + ExistingWorldFirstLoad.ReplaceAllWord);
+            return;
+        }
+        if (RoadLifecycleManager.BeginForOperator(rules, pos, args.Context.AddString, command: "road_regen_islands " + ExistingWorldFirstLoad.ReplaceAllWord,
+                force: force, answer: answer, islands: RoadNetworkGenerator.IslandSet.There(pos, keepTheRest: false)) is string refused)
             args.Context.AddString(refused);
         else
-            args.Context.AddString($"Regenerating the island at ({pos.x:F0},{pos.z:F0}).");
+            args.Context.AddString($"Regenerating the island at ({pos.x:F0},{pos.z:F0}), replacing the whole network.");
     }
 
 
@@ -1104,24 +1104,14 @@ public static class ConsoleCommands
         Vector2 playerPos2D = new Vector2(playerPos.x, playerPos.z);
         Vector2s zoneID = ZoneSystem.GetZone(playerPos);
 
-        // Get road points from current and adjacent zones
+        // Every zone the radius reaches (RoadConstants.ZonesWithin), each point once though a wide one is gathered by two zones.
         List<RoadSpatialGrid.RoadPoint> nearbyPoints = new List<RoadSpatialGrid.RoadPoint>();
-        for (int dx = -1; dx <= 1; dx++)
-        {
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                Vector2s checkZone = new Vector2s((int)zoneID.x + dx, (int)zoneID.y + dz);
-                var zonePoints = RoadSpatialGrid.GetRoadPointsInZone(checkZone);
-                foreach (var rp in zonePoints)
-                {
-                    float dist = Vector2.Distance(rp.p, playerPos2D);
-                    if (dist <= radius)
-                    {
-                        nearbyPoints.Add(rp);
-                    }
-                }
-            }
-        }
+        var seen = new HashSet<Vector2>();
+        var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(playerPos2D, radius);
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
+                foreach (var rp in RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(x, y)))
+                    if (Vector2.Distance(rp.p, playerPos2D) <= radius && seen.Add(rp.p)) nearbyPoints.Add(rp);
 
         if (nearbyPoints.Count == 0)
         {
@@ -1184,265 +1174,6 @@ public static class ConsoleCommands
         Log.LogInfo(sb.ToString());
 
         args.Context.AddString($"Logged {logged} points (see BepInEx console for details)");
-    }
-
-    /// <summary>
-    /// Compare WorldGenerator height vs actual Heightmap height at road points.
-    /// This helps diagnose if there's a discrepancy between procedural generation and rendered terrain.
-    /// </summary>
-    private static void CompareTerrainHeights(Terminal.ConsoleEventArgs args)
-    {
-        var player = Player.m_localPlayer;
-        if (player == null)
-        {
-            args.Context.AddString("Error: No local player found");
-            return;
-        }
-
-        Vector3 playerPos = player.transform.position;
-        Vector2 playerPos2D = new Vector2(playerPos.x, playerPos.z);
-        
-        StringBuilder sb = new StringBuilder();
-        sb.AppendLine($"\n=== Terrain Height Comparison at ({playerPos.x:F0}, {playerPos.z:F0}) ===");
-        sb.AppendLine($"Player Y position: {playerPos.y:F2}m");
-        sb.AppendLine();
-
-        // Get WorldGenerator height at player position. Raw on purpose, here and in the grids below: this command
-        // compares the generator's point-biome height with the live heightmap.
-        float wgHeight = WorldGenerator.instance is WorldGenerator wgRaw ? NaturalGround.PointBiomeFormula(playerPos.x, playerPos.z, wgRaw) : 0f;
-        sb.AppendLine($"WorldGenerator.GetHeight at player: {wgHeight:F2}m");
-
-        // Try to get Heightmap height at player position (static method with out parameter)
-        float hmHeight = 0f;
-        bool foundHeightmap = NaturalGround.Loaded(playerPos, out hmHeight);
-        if (foundHeightmap)
-        {
-            sb.AppendLine($"Heightmap.GetHeight at player: {hmHeight:F2}m");
-            sb.AppendLine($"Difference (Heightmap - WorldGen): {hmHeight - wgHeight:F2}m");
-        }
-        else
-        {
-            sb.AppendLine("No heightmap found at player position");
-        }
-
-        // Also try ZoneSystem.GetGroundHeight
-        float groundHeight = ZoneSystem.instance != null ? NaturalGround.Live(playerPos) : 0f;
-        sb.AppendLine($"ZoneSystem.GetGroundHeight: {groundHeight:F2}m");
-        sb.AppendLine();
-
-        // Sample a grid of points around the player
-        sb.AppendLine("Grid sample (5m spacing):");
-        sb.AppendLine("Pos(X,Z) | WorldGen | Heightmap | Diff");
-        sb.AppendLine("---------|----------|-----------|-----");
-        
-        int largeDiscrepancies = 0;
-        for (int dx = -2; dx <= 2; dx++)
-        {
-            for (int dz = -2; dz <= 2; dz++)
-            {
-                float x = playerPos.x + dx * 5f;
-                float z = playerPos.z + dz * 5f;
-                Vector3 samplePos = new Vector3(x, 0, z);
-                
-                float wg = WorldGenerator.instance is WorldGenerator wgAt ? NaturalGround.PointBiomeFormula(x, z, wgAt) : 0f;
-                string hmStr = "N/A";
-                string diffStr = "";
-                
-                if (NaturalGround.Loaded(samplePos, out float hm))
-                {
-                    hmStr = $"{hm:F1}m";
-                    float diff = hm - wg;
-                    diffStr = $"{diff:+0.0;-0.0}m";
-                    if (FloatBits.Abs(diff) > 2f)
-                        largeDiscrepancies++;
-                }
-                
-                // Only log corners and center to reduce spam
-                if ((dx == 0 && dz == 0) || (FloatBits.Abs(dx) == 2 && FloatBits.Abs(dz) == 2))
-                {
-                    sb.AppendLine($"({x:F0},{z:F0}) | {wg:F1}m | {hmStr} | {diffStr}");
-                }
-            }
-        }
-
-        sb.AppendLine();
-        
-        // Now check road points
-        if (RoadSpatialGrid.IsInitialized)
-        {
-            var nearbyPoints = RoadSpatialGrid.GetRoadPointsNearPosition(playerPos, 15f);
-            if (nearbyPoints.Count > 0)
-            {
-                sb.AppendLine($"Road points comparison ({nearbyPoints.Count} points):");
-                sb.AppendLine("Pos | RoadH | WorldGen | Heightmap | WG-HM Diff");
-                sb.AppendLine("----|-------|----------|-----------|----------");
-                
-                int shown = 0;
-                foreach (var rp in nearbyPoints)
-                {
-                    if (shown >= 10) break;
-                    
-                    Vector3 rpPos = new Vector3(rp.p.x, 0, rp.p.y);
-                    float wg = WorldGenerator.instance is WorldGenerator wgPoint ? NaturalGround.PointBiomeFormula(rp.p.x, rp.p.y, wgPoint) : 0f;
-                    string hmStr = "N/A";
-                    string diffStr = "";
-                    
-                    if (NaturalGround.Loaded(rpPos, out float hm))
-                    {
-                        hmStr = $"{hm:F1}m";
-                        float diff = wg - hm;
-                        diffStr = $"{diff:+0.0;-0.0}m";
-                    }
-                    
-                    sb.AppendLine($"({rp.p.x:F0},{rp.p.y:F0}) | {rp.h:F1}m | {wg:F1}m | {hmStr} | {diffStr}");
-                    shown++;
-                }
-            }
-        }
-
-        sb.AppendLine();
-        sb.AppendLine($"Large discrepancies (>2m): {largeDiscrepancies}");
-        
-        Log.LogInfo(sb.ToString());
-        args.Context.AddString("Terrain comparison logged (see BepInEx console)");
-        args.Context.AddString($"WorldGen: {wgHeight:F2}m, Heightmap: {(foundHeightmap ? hmHeight.ToString("F2") + "m" : "N/A")}, Ground: {groundHeight:F2}m");
-    }
-
-    /// <summary>
-    /// Check biome blending at player position.
-    /// Shows the raw WorldGenerator.GetHeight vs the biome-blended height we use for roads.
-    /// This helps verify the biome boundary fix is working.
-    /// </summary>
-    private static void CheckBiomeBlending(Terminal.ConsoleEventArgs args)
-    {
-        var player = Player.m_localPlayer;
-        if (player == null)
-        {
-            args.Context.AddString("Error: No local player found");
-            return;
-        }
-
-        var worldGen = WorldGenerator.instance;
-        if (worldGen == null)
-        {
-            args.Context.AddString("Error: WorldGenerator not available");
-            return;
-        }
-
-        Vector3 playerPos = player.transform.position;
-        float wx = playerPos.x;
-        float wz = playerPos.z;
-        
-        StringBuilder sb = new StringBuilder();
-        sb.AppendLine($"\n=== Biome Blending Check at ({wx:F0}, {wz:F0}) ===");
-        sb.AppendLine();
-
-        // Use the new debug info API for comprehensive data
-        var debugInfo = NaturalGround.BlendDebug(wx, wz, worldGen);
-        
-        // Get biome at center
-        Heightmap.Biome centerBiome = RoadBiome.At(worldGen, wx, wz);
-        sb.AppendLine($"Center biome: {centerBiome}");
-        sb.AppendLine();
-
-        // Show heightmap geometry (64m chunks centered on zones)
-        sb.AppendLine($"Heightmap geometry (64m chunks centered on zones):");
-        sb.AppendLine($"  Zone center: ({debugInfo.ZoneCenter.x:F0}, {debugInfo.ZoneCenter.y:F0})");
-        sb.AppendLine($"  Heightmap corner: ({debugInfo.HeightmapCorner.x:F0}, {debugInfo.HeightmapCorner.y:F0})");
-        sb.AppendLine($"  Local position in heightmap: ({debugInfo.LocalPosition.x:F1}, {debugInfo.LocalPosition.y:F1})");
-        sb.AppendLine($"  Interpolation params: tx={debugInfo.Tx:F3}, tz={debugInfo.Tz:F3}");
-        sb.AppendLine();
-
-        sb.AppendLine($"Corner biomes (64m heightmap at {debugInfo.HeightmapCorner.x:F0},{debugInfo.HeightmapCorner.y:F0}):");
-        sb.AppendLine($"  Bottom-left:  {debugInfo.Biome00}");
-        sb.AppendLine($"  Bottom-right: {debugInfo.Biome10}");
-        sb.AppendLine($"  Top-left:     {debugInfo.Biome01}");
-        sb.AppendLine($"  Top-right:    {debugInfo.Biome11}");
-        sb.AppendLine($"  At biome boundary: {debugInfo.IsBiomeBoundary}");
-        if (!debugInfo.IsBiomeBoundary && debugInfo.PointBiome != debugInfo.Biome00)
-            sb.AppendLine($"  Point biome {debugInfo.PointBiome} is not the corners' {debugInfo.Biome00}: " +
-                          $"the game renders {debugInfo.Biome00} height here, raw GetHeight uses {debugInfo.PointBiome}");
-        sb.AppendLine();
-
-        // Get actual rendered terrain height from Heightmap
-        float heightmapHeight = 0f;
-        bool hasHeightmap = NaturalGround.Loaded(playerPos, out heightmapHeight);
-        
-        sb.AppendLine("Height comparison:");
-        sb.AppendLine($"  Player position Y:            {playerPos.y:F2}m");
-        if (hasHeightmap)
-            sb.AppendLine($"  Heightmap (rendered terrain): {heightmapHeight:F2}m");
-        else
-            sb.AppendLine($"  Heightmap: NOT LOADED");
-        sb.AppendLine($"  Our BiomeBlendedHeight:       {debugInfo.BlendedHeight:F2}m");
-        sb.AppendLine($"  Raw WorldGenerator.GetHeight: {debugInfo.RawHeight:F2}m");
-        sb.AppendLine($"  Height difference (blend-raw): {debugInfo.HeightDifference:+0.00;-0.00}m");
-        sb.AppendLine();
-        
-        if (hasHeightmap)
-        {
-            float ourError = debugInfo.BlendedHeight - heightmapHeight;
-            sb.AppendLine($"  ERROR (our blend vs actual): {ourError:+0.00;-0.00}m");
-            if (FloatBits.Abs(ourError) > 1f)
-                sb.AppendLine($"  ** WARNING: Blending doesn't match rendered terrain! **");
-            else if (FloatBits.Abs(ourError) < 0.5f)
-                sb.AppendLine($"  ✓ Good match with rendered terrain");
-        }
-        sb.AppendLine();
-
-        // If at boundary, show what each biome would return
-        if (debugInfo.IsBiomeBoundary)
-        {
-            sb.AppendLine("Per-biome heights at this location:");
-            sb.AppendLine($"  {debugInfo.Biome00}: {debugInfo.Height00:F2}m");
-            if (debugInfo.Biome10 != debugInfo.Biome00)
-                sb.AppendLine($"  {debugInfo.Biome10}: {debugInfo.Height10:F2}m");
-            if (debugInfo.Biome01 != debugInfo.Biome00 && debugInfo.Biome01 != debugInfo.Biome10)
-                sb.AppendLine($"  {debugInfo.Biome01}: {debugInfo.Height01:F2}m");
-            if (debugInfo.Biome11 != debugInfo.Biome00 && debugInfo.Biome11 != debugInfo.Biome10 && debugInfo.Biome11 != debugInfo.Biome01)
-                sb.AppendLine($"  {debugInfo.Biome11}: {debugInfo.Height11:F2}m");
-            sb.AppendLine();
-            
-            sb.AppendLine("Blend calculation:");
-            float hBottom = Mathf.Lerp(debugInfo.Height00, debugInfo.Height10, debugInfo.Tx);
-            float hTop = Mathf.Lerp(debugInfo.Height01, debugInfo.Height11, debugInfo.Tx);
-            sb.AppendLine($"  Bottom edge (h00->h10 @ tx={debugInfo.Tx:F2}): {hBottom:F2}m");
-            sb.AppendLine($"  Top edge (h01->h11 @ tx={debugInfo.Tx:F2}):    {hTop:F2}m");
-            sb.AppendLine($"  Final (bottom->top @ tz={debugInfo.Tz:F2}):   {debugInfo.BlendedHeight:F2}m");
-            sb.AppendLine();
-        }
-
-        // Sample heights in cardinal directions to show gradient
-        sb.AppendLine("Height gradient (10m spacing):");
-        float[] offsets = { -20, -10, 0, 10, 20 };
-        
-        // Raw on purpose (both directions): road_biome_check shows the point-biome height beside the blended one.
-        sb.AppendLine("  X direction:");
-        foreach (float offset in offsets)
-        {
-            float raw = NaturalGround.PointBiomeFormula(wx + offset, wz, worldGen);
-            float blended = NaturalGround.ForDiagnostics(wx + offset, wz, worldGen);
-            Heightmap.Biome biome = RoadBiome.At(worldGen, wx + offset, wz);
-            sb.AppendLine($"    X+{offset:+00;-00}m: raw={raw:F1}m, blended={blended:F1}m, diff={blended-raw:+0.0;-0.0}m [{biome}]");
-        }
-        
-        sb.AppendLine("  Z direction:");
-        foreach (float offset in offsets)
-        {
-            float raw = NaturalGround.PointBiomeFormula(wx, wz + offset, worldGen);
-            float blended = NaturalGround.ForDiagnostics(wx, wz + offset, worldGen);
-            Heightmap.Biome biome = RoadBiome.At(worldGen, wx, wz + offset);
-            sb.AppendLine($"    Z+{offset:+00;-00}m: raw={raw:F1}m, blended={blended:F1}m, diff={blended-raw:+0.0;-0.0}m [{biome}]");
-        }
-
-        Log.LogInfo(sb.ToString());
-        
-        args.Context.AddString($"Biome: {centerBiome}, At boundary: {debugInfo.IsBiomeBoundary}");
-        if (hasHeightmap)
-            args.Context.AddString($"Heightmap: {heightmapHeight:F2}m, Blended: {debugInfo.BlendedHeight:F2}m, Error: {debugInfo.BlendedHeight - heightmapHeight:+0.0;-0.0}m");
-        else
-            args.Context.AddString($"Raw: {debugInfo.RawHeight:F2}m, Blended: {debugInfo.BlendedHeight:F2}m");
-        args.Context.AddString("Full details logged (see BepInEx console)");
     }
 }
 

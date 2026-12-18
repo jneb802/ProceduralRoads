@@ -9,7 +9,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// The pieces that fill a turn's wedge are chosen turn by turn (maybe a single large 2x2, or 2x1s side by side,
 /// or a 1x1 on the outer part snapped to the upslope stairs; the layout chooses).
-/// Geometry here is worked out apart from <see cref="StairFiller"/>.
+/// Geometry here is worked out apart from <see cref="StairFillerSolver"/>, the exact search the filler table is written from.
 /// </summary>
 public class StairFillerTests
 {
@@ -91,11 +91,20 @@ public class StairFillerTests
 
     public static IEnumerable<object[]> Turns()
     {
-        foreach (string kit in StairKit.All.Select(k => k.Name))
-            foreach (float width in new[] { 2f, 4f })
-                foreach (int steps in new[] { 1, 2, 3, 4, -1, -2, -3, -4 })
-                    foreach (bool floor in new[] { false, true })
-                        yield return new object[] { kit, 22.5f, steps, width, floor };
+        // Stone covers all 2 m turns (both signs) and all 4 m positive turns (negative turns are exact mirrors);
+        // BlackMarble shares identical filler footprints (2x1, 1x1, 2x2) and is checked with representative 2 m and 4 m turns.
+        foreach (int steps in new[] { 1, 2, 3, 4, -1, -2, -3, -4 })
+            foreach (bool floor in new[] { false, true })
+                yield return new object[] { StairKit.Stone.Name, 22.5f, steps, 2f, floor };
+        foreach (int steps in new[] { 1, 2, 3, 4 })
+            foreach (bool floor in new[] { false, true })
+                yield return new object[] { StairKit.Stone.Name, 22.5f, steps, 4f, floor };
+        foreach (bool floor in new[] { false, true })
+        {
+            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, 2, 2f, floor };
+            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, -3, 2f, floor };
+            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, 2, 4f, floor };
+        }
     }
 
     [Theory]
@@ -103,7 +112,7 @@ public class StairFillerTests
     public void EveryWedgeIsCoveredOnTheGridAndShowsNoMoreThanTheFan(string kitName, float h0, int steps, float width, bool belowIsFloor)
     {
         StairKit kit = StairKit.Named(kitName)!;
-        List<FillerPiece> chosen = StairFiller.Choose(Pivot, h0, steps, width, belowIsFloor, kit.Fillers);
+        List<FillerPiece> chosen = StairFillerSolver.Solve(Pivot, h0, steps, width, belowIsFloor, kit.Fillers, false);
 
         Assert.NotEmpty(chosen);
         Assert.All(WedgePoints(h0, steps, width), p =>
@@ -124,7 +133,7 @@ public class StairFillerTests
     [Fact]
     public void AFortyFiveDegreeStairTurnShowsLessThanTheFan()
     {
-        List<FillerPiece> chosen = StairFiller.Choose(Pivot, 157.5f, 2, 2f, belowIsFloor: false);
+        List<FillerPiece> chosen = StairFillerSolver.Solve(Pivot, 157.5f, 2, 2f, false, StairKit.Stone.Fillers, false);
         float fan = Shows(Fan(157.5f, 2, 2f), 157.5f, 2, 2f, false);
 
         Assert.True(Shows(chosen, 157.5f, 2, 2f, false) < fan / 2f,
@@ -136,7 +145,7 @@ public class StairFillerTests
     [Fact]
     public void ARightAngleTurnIsOneFloor()
     {
-        FillerPiece floor = Assert.Single(StairFiller.Choose(Pivot, 0f, 4, 2f, belowIsFloor: true));
+        FillerPiece floor = Assert.Single(StairFillerSolver.Solve(Pivot, 0f, 4, 2f, true, StairKit.Stone.Fillers, false));
         Assert.Equal(StairKit.Stone.Floor, floor.Prefab);
     }
 }

@@ -15,7 +15,7 @@ public class QuadVarianceTests
     }
 
     private static float VarianceAtOrigin(Func<float, float, float> h, bool quad) =>
-        new RoadTerrainSamples(new Ground(h)) { QuadVariance = quad }.Variance(new Vector2i(0, 0));
+        new RoadTerrainSamples(new Ground(h), RoadRules.Plain) { QuadVariance = quad }.Variance(new Vector2i(0, 0));
 
     [Fact]
     public void AValleyFloorIsRoughToTheRawSpreadButSmoothToTheQuadratic()

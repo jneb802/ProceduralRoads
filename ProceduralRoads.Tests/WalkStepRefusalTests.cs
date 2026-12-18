@@ -72,7 +72,7 @@ public sealed class WalkStepRefusalTests : IDisposable
     }
 
     /// <summary>Two stretches side by side 0.5 m apart in height a metre apart: neither within the cap's climb (0.35 m) nor
-    /// within a step (0.2 m). Before, the two allowances were summed (0.35 + 0.2) and it passed. A step apart, they meet.</summary>
+    /// within a step (0.2 m). A step apart, they meet.</summary>
     [Fact]
     public void TwoStretchesHalfAMetreApartAMetreApartAreRefusedAndAStepApartMeet()
     {
@@ -82,8 +82,7 @@ public sealed class WalkStepRefusalTests : IDisposable
     }
 
     /// <summary>A 50% last-resort pitch on its schedule, points <paramref name="spacing"/> apart, is walked at any spacing: two
-    /// points of it within the reach along it are its steps, its grade judge's. Before, each pair was allowed the cap's climb
-    /// and a step: at 0.7 to 0.75 m a point (two points 1.4 to 1.5 m apart) and at 1.4 m it was refused.</summary>
+    /// points of it within the reach along it are its steps, its grade judge's.</summary>
     [Theory]
     [InlineData(1f)]
     [InlineData(0.75f)]
@@ -165,11 +164,13 @@ public sealed class WalkStepRefusalTests : IDisposable
                 road.Entries.Add((new PlacedLocation { Record = new PlacedLocationRecord { Prefab = "Test", Centre = way.Points[way.Points.Count - 1] } }, way, null, null));
         }
         else if (way != null) road.Plans.Add(way);
-        return RoadNetworkGenerator.RoadRefusal(road, out _);
+        return RoadNetworkGenerator.RoadRefusal(road, out _, TestRecord.Current);
     }
 
-    /// <summary>A road's end level at 40 m and a stretch from beside it level at 40.5 m, a metre across the corner: refused
-    /// for the step on generation's path and a marked road's alike; at 40.2 m, a step, built on both.</summary>
+    /// <summary>A road's end level at 40 m and a stretch from beside it level at 42 m, a metre across the corner: refused on
+    /// generation's path and a marked road's alike, by the one list's last judge, the finished ground (RoadNetworkGenerator.FinishedRefusal:
+    /// the ground the writer builds between the two rises past the grade cap; the stored heights are not judged apart,
+    /// so a 0.5 m step there the writer smooths into a slope within the cap is walked); at 40.2 m, a step, built on both.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -177,14 +178,41 @@ public sealed class WalkStepRefusalTests : IDisposable
     {
         Begin();
         RoadSpatialGrid.PlannedPath end = Line(new Vector2(-10f, 0f), new Vector2(0f, 0f), 40f);
-        RoadNetworkGenerator.Refusal? refused = Refused(generated, end, Line(new Vector2(0f, 1f), new Vector2(0f, 10f), 40.5f));
+        RoadNetworkGenerator.Refusal? refused = Refused(generated, end, Line(new Vector2(0f, 1f), new Vector2(0f, 10f), 42f));
         Assert.NotNull(refused);
-        Assert.Equal(RoadNetworkGenerator.WalkStepRefusal, refused!.Reason);
-        Assert.True(Vector2.Distance(refused.At, new Vector2(0f, 0.5f)) < 1.5f, $"at {refused.At}");
+        Assert.Equal(RoadNetworkGenerator.FinishedGradeRefusal, refused!.Reason);
+        Assert.True(Vector2.Distance(refused.At, new Vector2(0f, 0.5f)) < 3f, $"at {refused.At}");
 
         Begin();
         RoadNetworkGenerator.Refusal? met = Refused(generated, end, Line(new Vector2(0f, 1f), new Vector2(0f, 10f), 40.2f));
         Assert.True(met == null, met?.Said);
+    }
+
+    /// <summary>The 0.5 m step between two stretches a metre across their corner that the one list walks (its stored heights
+    /// are not judged apart: the last judge reads the finished ground) is walked on the surface as built: stored, the ground
+    /// the terrain writer builds there (StructureGround.At, the one predictor) has no step over a step (StairLayout.StepUp, 0.2 m:
+    /// the walk judge outside the finished ground's flex) between any two points of the two stretches within a walker's reach
+    /// (RoadNetworkGenerator.WalkStep, PiecesMeet: within the grade cap over the distance or within a step).</summary>
+    [Fact]
+    public void AStepTheOneListWalksIsNoStepOverAStepOnTheFinishedGround()
+    {
+        Begin();
+        RoadSpatialGrid.PlannedPath end = Line(new Vector2(-10f, 0f), new Vector2(0f, 0f), 40f);
+        RoadSpatialGrid.PlannedPath way = Line(new Vector2(0f, 1f), new Vector2(0f, 10f), 40.5f);
+        RoadNetworkGenerator.Refusal? met = Refused(true, end, way);
+        Assert.True(met == null, met?.Said);
+
+        foreach (RoadSpatialGrid.PlannedPath piece in new[] { end, way }) RoadSpatialGrid.CommitLevelled(piece.Points, piece.Heights, piece.Width);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        Func<Vector2, float> built = StructureGround.At(WorldGenerator.instance!, TestRecord.Current);
+        RoadSpatialGrid.PlannedPath Built(RoadSpatialGrid.PlannedPath p) => Piece(p.Points.Select(q => (q.x, q.y, built(q))).ToArray());
+        RoadSpatialGrid.PlannedPath endBuilt = Built(end), wayBuilt = Built(way);
+        Assert.All(endBuilt.Heights.Concat(wayBuilt.Heights), h => Assert.False(float.IsNaN(h)));
+        string? step = RoadNetworkGenerator.WalkStep(new List<RoadSpatialGrid.PlannedPath> { endBuilt, wayBuilt }, out Vector2 at);
+        Assert.True(step == null, $"{step} at {at}: corner {endBuilt.Heights.Last():F2} / {wayBuilt.Heights[0]:F2}");
+        // The corner itself: the two stretches' nearest points as built, a metre apart, within a step or the cap's climb.
+        float rise = Mathf.Abs(endBuilt.Heights.Last() - wayBuilt.Heights[0]);
+        Assert.True(rise <= StairLayout.StepUp + 1e-3f || rise <= RoadGrade.Configured * 1f + RoadSpatialGrid.HeldCapMargin, $"corner rise {rise:F3}");
     }
 
     /// <summary>A last-resort pitch on its schedule at 0.75 m a point (a 3 m road's spacing) passes the one list: two points

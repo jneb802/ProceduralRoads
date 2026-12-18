@@ -14,21 +14,6 @@ namespace ProceduralRoads.Tests;
 /// </summary>
 public partial class LocationsFirstTests
 {
-    /// <summary>A road's clearance onto a landing (RoadLocationEntry.Plan's).</summary>
-    private static float RoadClearance => RoadLocationEntry.InsideReach(RoadNetworkGenerator.RoadWidth) + RoadLocationEntry.EndSlack;
-
-    /// <summary>Whether <paramref name="p"/> is on <paramref name="shape"/>'s lip for a road (its region for a road's clearance, within a
-    /// metre: a road's own points are not its lattice).</summary>
-    private static bool OnTheLip(PlacedLocationShape shape, Vector2 p)
-    {
-        PlacedLocationShape.LandingRegion region = shape.RegionFor(shape.Ground!, RoadClearance);
-        if (PlacedLocationShape.OnItsLip(region, p)) return true;
-        for (int dz = -1; dz <= 1; dz++)
-            for (int dx = -1; dx <= 1; dx++)
-                if (PlacedLocationShape.OnItsLip(region, new Vector2(Mathf.Round(p.x) + dx, Mathf.Round(p.y) + dz))) return true;
-        return false;
-    }
-
     /// <summary>A SunkenCrypt4 as read in game at (1412.1, 2895.7): its entrance turned toward (1406.7, 2890.4), where a player walked
     /// onto its landing from the road at (1432.3, 2882.5), 0.8 m below over 25 m; it levels its root + 0.5 m 9 m round a point 1.61 m
     /// behind its centre (the door's landing, 8.5 m out, on the lip past it); its two ground torches up on the porch masonry 1.45 m over
@@ -70,7 +55,7 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = area, Entrances = new[] { entrance }, Fallback = area };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => Vector2.Distance(c, CryptAt) < 0.5f ? ops : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
@@ -83,7 +68,7 @@ public partial class LocationsFirstTests
         int metres = Mathf.RoundToInt(Vector2.Distance(from, end));
         var points = Enumerable.Range(0, metres + 1).Select(k => Vector2.Lerp(from, end, k / (float)metres)).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => CryptNatural(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, metres, false);
+            RoadConstants.RoadWidth, metres, false);
         return (path, new List<RoadSpatialGrid.PlannedPath> { piece });
     }
 
@@ -98,8 +83,8 @@ public partial class LocationsFirstTests
         PlacedLocationShape door = crypt.Entrances[0];
         var (path, plans) = RoadTo(WalkedFrom, WalkedFrom + (WalkedFrom - WalkedTo).normalized * 40f);
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out _, out string why, out EntranceArrivals.Arrival? arrival);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out _, out string why, out EntranceArrivals.Arrival? arrival, TestRecord.Current);
 
         Assert.True(entered && road != null, why);
         Assert.True(arrival != null && arrival.Target.Entrance == 0, $"arrived at {(arrival == null ? "none" : EntranceArrivals.Name(arrival.Target))}");
@@ -120,9 +105,9 @@ public partial class LocationsFirstTests
             Vector2 ab = last - WalkedFrom;
             float t = Mathf.Clamp01(Vector2.Dot(p - WalkedFrom, ab) / ab.sqrMagnitude);
             float off = Vector2.Distance(p, WalkedFrom + ab * t);
-            Assert.True(off <= RoadNetworkGenerator.RoadWidth, FormattableString.Invariant($"the way in at ({p.x:F1}, {p.y:F1}) is {off:F1} m off the straight way to its end"));
+            Assert.True(off <= RoadConstants.RoadWidth, FormattableString.Invariant($"the way in at ({p.x:F1}, {p.y:F1}) is {off:F1} m off the straight way to its end"));
         }
-        Assert.Null(RoadNetworkGenerator.UnderALocationsPieces(road, out _));
+        Assert.Null(RoadNetworkGenerator.UnderALocationsPieces(road, out _, TestRecord.Current));
     }
 
     /// <summary>The same crypt with its door side blocked by a wall: no end on its entrance's side keeps off it, so the road ends on its
@@ -134,8 +119,8 @@ public partial class LocationsFirstTests
         Vector2 side = CryptAt + LocationRock.World(new Vector2(30f, 3f), CryptYaw);
         var (path, plans) = RoadTo(side, side + LocationRock.World(new Vector2(40f, 0f), CryptYaw));
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out _, out string why, out EntranceArrivals.Arrival? arrival);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out _, out string why, out EntranceArrivals.Arrival? arrival, TestRecord.Current);
 
         Assert.True(entered && road != null, why);
         Assert.True(arrival != null && arrival.Target.LevelledArea, $"arrived at {(arrival == null ? "none" : EntranceArrivals.Name(arrival.Target))}");
@@ -185,7 +170,7 @@ public partial class LocationsFirstTests
         var floor = new LocationRock(new Vector2(4230.6f, -6913.4f), 4f, 4f, 0f, root, root + 0.5f, "blackmarble_floor_large", built: true);
         var pieces = new List<LocationRock> { floor };
         PlacedLocationShape area = PlacedLocationShape.Of(centre, 0f, flat, 0f, pieces, ground, false, root, record.Prefab, bodyKnown: true, levelledArea: true);
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         var ringEnd = new Vector2(4234.6f, -6889.5f);
 
         var ends = area.Ends(null, ringEnd, walker.Margin + RoadLocationEntry.EndSlack, 1, walker.BodyMargin);
@@ -222,7 +207,7 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>An entrance whose landing is within a boulder's box (a Dvergr town entrance's landing 0.5 m off its cliff_mistlands1's
-    /// box, Run61p): its landing region seeds nothing, so its way in ends at the nearest point on its entrance side clear of the
+    /// box): its landing region seeds nothing, so its way in ends at the nearest point on its entrance side clear of the
     /// boulder and level with the landing, within the network's reach of it; never on the landing the boulder refuses.</summary>
     [Fact]
     public void AnEntranceWhoseLandingABoulderCrowdsEndsOnItsEntranceSideClearOfIt()

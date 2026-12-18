@@ -144,7 +144,7 @@ internal static partial class RoadGenerationPanel
         bool stopped=progress.Phase=="ReturningToMenu" || progress.Phase=="MenuFailed";
         string length=progress.TotalKilometres.HasValue ? $"{progress.TotalKilometres:F1} km committed" : "committed length unknown (legacy save)";
         if(summary!=null) summary.text=progress.Phase=="Preparing" ? $"Preparing roads · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed" : stopped ? "Road generation stopped; unpublished roads discarded." :
-            $"{length} · {progress.Completed}/{progress.Total} islands complete · {visibleCount} island{(visibleCount==1?"":"s")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed";
+            $"{length} · {progress.Completed - progress.Failed}/{progress.Total} islands complete{(progress.Failed > 0 ? $" · {progress.Failed} failed" : "")} · {visibleCount} island{(visibleCount==1?"":"s")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed";
         if(status!=null) { status.gameObject.SetActive(visibleCount==0); status.text=progress.Phase=="Generating" ? "Waiting for island work…" : progress.Text; }
         for(int i=0;i<rows.Count;i++)
         {

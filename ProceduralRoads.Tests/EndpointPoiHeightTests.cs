@@ -8,7 +8,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// Where a road arrives when the location it is going to stands at a height of
-/// its own. The ramp used to blend toward the natural terrain under the road's
+/// its own. The ramp does not blend toward the natural terrain under the road's
 /// last point, which on a cliff-mouth cave is the cliff face, not the cave.
 /// </summary>
 public class EndpointPoiHeightTests
@@ -51,7 +51,7 @@ public class EndpointPoiHeightTests
             // Ground is 60 everywhere; the location stands on 64. Four metres
             // over the forty-metre ramp is 10%, well inside the cap.
             using (GradeCap.At(0.25f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, endGround: 64f));
+                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, RoadRules.Plain, endGround: 64f));
 
             Assert.Equal(64f, HeightAt(240f), 2);
         }
@@ -67,7 +67,7 @@ public class EndpointPoiHeightTests
         try
         {
             using (GradeCap.At(0.25f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, endGround: 64f));
+                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, RoadRules.Plain, endGround: 64f));
 
             // Rising all the way in, never in one jump, and level again well
             // before the ramp's length is up.
@@ -89,12 +89,12 @@ public class EndpointPoiHeightTests
         {
             RoadSpatialGrid.Clear();
             using (GradeCap.At(0.25f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, endGround: 64f));
+                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, RoadRules.Plain, endGround: 64f));
             float withTarget = HeightAt(120f);
 
             RoadSpatialGrid.Clear();
             using (GradeCap.At(0.25f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world));
+                Assert.True(RoadSpatialGrid.AddRoadPath(Path(240f), 4f, world, RoadRules.Plain));
             float without = HeightAt(120f);
 
             Assert.Equal(without, withTarget, 3);
@@ -115,7 +115,7 @@ public class EndpointPoiHeightTests
             // start and the cave mouth stands 200 m higher. No profile inside
             // the cap joins those, so there is no road - which is the point.
             using (GradeCap.At(0.25f))
-                Assert.False(RoadSpatialGrid.AddRoadPath(Path(200f), 4f, world, endGround: 260f));
+                Assert.False(RoadSpatialGrid.AddRoadPath(Path(200f), 4f, world, RoadRules.Plain, endGround: 260f));
             Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -130,7 +130,7 @@ public class EndpointPoiHeightTests
         try
         {
             using (GradeCap.At(0.25f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(Path(400f), 4f, world, startGround: 57f, endGround: 64f));
+                Assert.True(RoadSpatialGrid.AddRoadPath(Path(400f), 4f, world, RoadRules.Plain, startGround: 57f, endGround: 64f));
 
             Assert.Equal(57f, HeightAt(0f), 2);
             Assert.Equal(64f, HeightAt(400f), 2);
@@ -173,11 +173,11 @@ public class EndpointPoiHeightTests
     [Fact]
     public void TheRoadEndIsNotLiftedToTheMiddleOfTheLocation()
     {
-        // The regression this pins: a road arriving on a hillside was given the
-        // ground height from the location's CENTRE, ten metres uphill, and the
-        // terrain pass then built the difference as a raised rim around the
-        // entrance. Measured in game at a MountainCave02: the road end sat
-        // 2.8 m above the ground it met, 3.7 m above the ring around it.
+        // The case this pins: a road arriving on a hillside must not be given the
+        // ground height from the location's CENTRE, ten metres uphill, for the
+        // terrain pass to build the difference as a raised rim around the
+        // entrance (at a MountainCave02 that would put the road end 2.8 m above
+        // the ground it meets, 3.7 m above the ring around it).
         var world = new Slope();
         using var scope = new ValheimWorldScope().WithWorld(world);
         using var overrides = StaticOverride.Keep(() => LocationLevelling.Source);

@@ -96,7 +96,7 @@ public class SmoothLandingTests : IDisposable
     public void ATowerThatOnlySmoothsIsLandedOnTheLevelPadBesideIt()
     {
         PlacedLocations.Load(new[] { Tower(TowerOps, Pieces()) });
-        PlacedLocations.Prepare(Natural);
+        PlacedLocations.Prepare(Natural, TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(Centre, out PlacedLocation location), "the tower has no landing: reached at its ring");
         Assert.False(PlacedLocations.FlatlessPlaced(Centre));
         Vector2 landing = location.Shape.Landing;
@@ -114,28 +114,28 @@ public class SmoothLandingTests : IDisposable
     }
 
     /// <summary>A location that only smooths, weakly, on the same steep slope leaves no level ground: still reached at its ring.
-    /// Held on a Location with no measured entrance: one with an entrance (the Mountain cabin this used) is landed at its entrance's
-    /// flat (PlacedLocations.FlatFor; roads aim at measured entrances, the owner's decision of 16 Nov 2026: "I think we should
-    /// explore trying to aim for the entrances. We can fall back if needed if we can't").</summary>
+    /// Held on a Location with no measured entrance: one with an entrance (as the Mountain cabin has) is landed at its entrance's
+    /// flat (PlacedLocations.FlatFor; roads aim at measured entrances, falling back where they
+    /// cannot).</summary>
     [Fact]
     public void ASmoothOnlyLocationWithNoLevelGroundStaysReachedAtItsRing()
     {
         const string NoEntrance = "MountainWell1";
         var weak = new List<LevelOp> { new(0f, 0f, 0f, 0f, false, 4f, 1f) };
         PlacedLocations.Load(new[] { Tower(weak, Pieces(), NoEntrance) });
-        PlacedLocations.Prepare(Natural);
+        PlacedLocations.Prepare(Natural, TestRecord.Current);
         Assert.False(PlacedLocations.TryGetReady(Centre, out _));
         Assert.True(PlacedLocations.FlatlessPlaced(Centre));
         Assert.Null(PlacedLocationShape.OnLevelGround(Centre, Yaw, Exterior, Pieces(), (x, z) => Natural(x, z), false, Root, NoEntrance));
         // The cabin, with its entrance, on the same ground: landed at its entrance, not at its ring.
         PlacedLocations.Reset();
         PlacedLocations.Load(new[] { Tower(weak, Pieces(), "AbandonedLogCabin04") });
-        PlacedLocations.Prepare(Natural);
+        PlacedLocations.Prepare(Natural, TestRecord.Current);
         Assert.False(PlacedLocations.FlatlessPlaced(Centre));
         Assert.True(PlacedLocations.TryGetReady(Centre, out PlacedLocation cabin) && cabin.Entrances.Count > 0);
     }
 
-    /// <summary>A location entered only from its front keeps its front: never landed all round, and its flat's shape as before.</summary>
+    /// <summary>A location entered only from its front keeps its front: never landed all round, and its flat's shape kept.</summary>
     [Fact]
     public void AFrontOnlyLocationIsUnchanged()
     {

@@ -3,16 +3,23 @@ name: Tests
 # Runs the mod's tests on every push and pull request. Builds only the test projects: the plugin project
 # references Valheim, Unity and BepInEx assemblies that a hosted runner does not have, and those must not
 # be committed or uploaded. Uses no game, Steam account or secret. Packages restore from NuGet.org only.
-# Pushes to master and pull requests only: a branch with an open PR would otherwise run twice.
+# Pushes to master, pull requests, nightly schedule, and manual dispatch: a branch with an open PR does not run twice.
 #
 # The tests run one at a time (TestAssemblyInfo.cs), so each leg is split across runners by whole test class: the plan
 # job lists every test and deals the classes out (tools/ci-shards.py, weighed by tools/ci-shard-weights.tsv), each shard
 # runs its classes, and the jobs named test (net10.0) and net48 pass only when every shard passed and every planned
-# class ran in exactly one shard, so a new test is never skipped. The shard counts are set in the plan job only.
+# class ran in exactly one shard, so a new test is never skipped.
+#
+# Two-tier net48 strategy:
+# - pull_request: runs 100% of net10.0 across 2 shards + builds net48 (-warnaserror) + runs 1 curated net48 Mono parity
+#   smoke shard (tools/ci-net48-smoke.txt).
+# - push to master, nightly schedule, workflow_dispatch: runs 100% of net10.0 AND 100% of net48 Mono across 4 shards.
 on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: '0 7 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,9 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      # About 10 minutes a shard on a hosted runner, setup included (Mono's install and the net48 build take about 4).
       NET10_SHARDS: '2'
-      NET48_SHARDS: '4'
+      NET48_FULL_SHARDS: '4'
     outputs:
       net10: ${{ steps.plan.outputs.net10 }}
       net48: ${{ steps.plan.outputs.net48 }}
@@ -38,11 +44,22 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet build "$PROJECT" -c Release -f net10.0 -nologo
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ProceduralRoads.Tests/ProceduralRoads.Tests.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      - run: dotnet build "$PROJECT" -c Release -f net10.0 -warnaserror -nologo
       - run: dotnet test "$PROJECT" -c Release -f net10.0 --no-build --list-tests > list.txt
       - id: plan
         run: |
-          python3 tools/ci-shards.py plan list.txt tools/ci-shard-weights.tsv "$NET10_SHARDS" "$NET48_SHARDS" plan
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            NET48_SHARDS=1
+            python3 tools/ci-shards.py plan list.txt tools/ci-shard-weights.tsv "$NET10_SHARDS" "$NET48_SHARDS" plan tools/ci-net48-smoke.txt
+          else
+            NET48_SHARDS="$NET48_FULL_SHARDS"
+            python3 tools/ci-shards.py plan list.txt tools/ci-shard-weights.tsv "$NET10_SHARDS" "$NET48_SHARDS" plan
+          fi
           echo "net10=$(seq -s, 1 "$NET10_SHARDS" | sed 's/.*/[&]/')" >> "$GITHUB_OUTPUT"
           echo "net48=$(seq -s, 1 "$NET48_SHARDS" | sed 's/.*/[&]/')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
@@ -65,6 +82,11 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ProceduralRoads.Tests/ProceduralRoads.Tests.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
       - uses: actions/download-artifact@v8
         with:
           name: plan
@@ -101,16 +123,21 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ProceduralRoads.Tests/ProceduralRoads.Tests.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
       - name: Install Mono
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mono-complete
+          sudo apt-get install -y -q --no-install-recommends mono-devel
           mono --version
       - uses: actions/download-artifact@v8
         with:
           name: plan
           path: plan
-      - run: dotnet build "$PROJECT" -c Release -f net48 -nologo -v quiet
+      - run: dotnet build "$PROJECT" -c Release -f net48 -warnaserror -nologo -v quiet
       - name: Test this shard's classes
         run: |
           dll=$(dotnet msbuild "$PROJECT" -nologo -getProperty:TargetPath -p:TargetFramework=net48 -p:Configuration=Release | tr -d '\r')
@@ -150,7 +177,7 @@ jobs:
           merge-multiple: true
       - run: python3 tools/ci-shards.py check net10 plan ran
   net48:
-    # The net48 leg's one check, as test is net10.0's.
+    # The net48 leg's one check, as test is net10.0's (full suite on master/nightly/dispatch, curated smoke on PRs).
     needs: [plan, net48-shard]
     if: always()
     runs-on: ubuntu-latest

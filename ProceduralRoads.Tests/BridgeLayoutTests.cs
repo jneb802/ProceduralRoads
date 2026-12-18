@@ -22,7 +22,7 @@ public sealed class BridgeLayoutTests
         RoadSpatialGrid.Clear(); RoadNetworkPersistence.Reset(); RoadNetworkGenerator.Reset();
         try
         {
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
             RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2 position, string label)>(), new List<RoadCrossing>(),
@@ -76,7 +76,7 @@ public sealed class BridgeLayoutTests
 
     /// <summary>
     /// A generated bridge that would put any piece in a zone explored before the network is not built at all, in any
-    /// zone: no half bridge. A bridge wholly in zones the network writes is planned exactly as before.
+    /// zone: no half bridge. A bridge wholly in zones the network writes is planned as usual.
     /// </summary>
     [Fact]
     public void ABridgeReachingAnExcludedZoneIsNotBuiltAnywhere()
@@ -85,24 +85,24 @@ public sealed class BridgeLayoutTests
         using var scope = new ValheimWorldScope().WithWorld(world).WithZoneSystem();
         NetworkCutoff.Forget();
         RoadNetworkGenerator.Reset();
-        SetPathfinder(new RoadPathfinder(world) { Fords = true, Bridges = true });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Fords = true, Bridges = true });
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
-            List<Vector2s> zones = BridgeStructures.Solve(crossing, world, world.GetSeed())
+            List<Vector2s> zones = BridgeStructures.Solve(crossing, world, world.GetSeed(), TestRecord.Current)
                 .Select(p => ZoneSystem.GetZone(p.Position)).Distinct().ToList();
             Assert.True(zones.Count >= 2, $"the bridge spans {zones.Count} zone(s); the test needs one that crosses a zone line");
 
             // A fresh world: every zone's plan, untouched.
             NetworkCutoff.SnapshotWorld(new Vector2s[0]);
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
             foreach (Vector2s zone in zones)
                 Assert.Same(StructurePlans.PlanFor(zone), StructurePlans.BuildablePlanFor(zone));
 
             // Explored land elsewhere: still untouched.
             NetworkCutoff.SnapshotWorld(new[] { new Vector2s(40, 40) });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
             foreach (Vector2s zone in zones)
                 Assert.Same(StructurePlans.PlanFor(zone), StructurePlans.BuildablePlanFor(zone));
 
@@ -110,7 +110,7 @@ public sealed class BridgeLayoutTests
             foreach (Vector2s explored in zones)
             {
                 NetworkCutoff.SnapshotWorld(new[] { explored });
-                NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+                NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
                 foreach (Vector2s zone in zones)
                 {
                     Assert.NotNull(StructurePlans.PlanFor(zone));
@@ -123,7 +123,6 @@ public sealed class BridgeLayoutTests
             SetPathfinder(null);
             NetworkCutoff.Forget();
             RoadNetworkGenerator.Reset();
-            RoadCrossingDetector.SetFordStyleWeights(1f, 1f, 1f);
         }
     }
 }

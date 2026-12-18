@@ -159,15 +159,14 @@ public static class SupportGraph
             + W * ((i & 4) == 0 ? -Half.z : Half.z);
     }
 
-    /// <summary>A piece's boxes on the world's axes: its pitched ones (<see cref="Piece.Parts"/>), or its one box: on the
-    /// world's axes where it is not turned, or where it <paramref name="overlaps"/> with its bounds on them
-    /// (<see cref="Piece.WorldBounds"/>: a neighbour still meets its own box), else turned about the vertical.</summary>
-    private static Part[] PartsOf(in Piece p, bool overlaps)
+    /// <summary>A non-pitched piece's single box on the world's axes: on the world's axes where it is not turned, or where it
+    /// <paramref name="overlaps"/> with its bounds on them (<see cref="Piece.WorldBounds"/>: a neighbour still meets its own box),
+    /// else turned about the vertical. Stack-allocated to avoid heap array churn in support checks.</summary>
+    private static Part SinglePartOf(in Piece p, bool overlaps)
     {
-        if (p.Parts != null) return p.Parts;
         if (!p.Turned || (overlaps && p.WorldBounds))
-            return new[] { new Part((p.Min + p.Max) * 0.5f, (p.Max - p.Min) * 0.5f, new Vector3(1f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f)) };
-        return new[] { new Part(p.Box, new Vector3(p.Half.x, p.Half.y, p.Half.z), new Vector3(p.X.x, 0f, p.X.y), new Vector3(0f, 1f, 0f), new Vector3(p.Z.x, 0f, p.Z.y)) };
+            return new Part((p.Min + p.Max) * 0.5f, (p.Max - p.Min) * 0.5f, new Vector3(1f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f));
+        return new Part(p.Box, new Vector3(p.Half.x, p.Half.y, p.Half.z), new Vector3(p.X.x, 0f, p.X.y), new Vector3(0f, 1f, 0f), new Vector3(p.Z.x, 0f, p.Z.y));
     }
 
     /// <summary>Where a piece's box, grown <see cref="Reach"/> a side, stands against the terrain (<see cref="Against"/>).</summary>
@@ -302,7 +301,7 @@ public static class SupportGraph
     /// <paramref name="skipUnknown"/> (else any read unknown is <see cref="Terrain.Unknown"/>). A piece of pitched boxes
     /// (<see cref="Piece.Parts"/>) meets the terrain where any of them, grown <see cref="Reach"/> on its own axes, does, and
     /// is wholly in the ground where every one is (<see cref="Against(in Part, Func{int, int, float}, bool)"/>, the sloped
-    /// contact test); one level box is read as before.</summary>
+    /// contact test); one level box is read as a single part.</summary>
     internal static Terrain OnTerrain(in Piece piece, Func<int, int, float> vertex, bool skipUnknown)
     {
         if (piece.Parts != null)
@@ -317,18 +316,18 @@ public static class SupportGraph
             }
             return unknown ? Terrain.Unknown : over ? Terrain.Over : Terrain.Under;
         }
-        Vector2[] footprint;
+        Vector2 c0, c1, c2, c3;
         if (!piece.Turned || piece.WorldBounds)
         {
             float x0 = piece.Min.x - Reach, x1 = piece.Max.x + Reach, z0 = piece.Min.z - Reach, z1 = piece.Max.z + Reach;
-            footprint = new[] { new Vector2(x0, z0), new Vector2(x1, z0), new Vector2(x1, z1), new Vector2(x0, z1) };
+            c0 = new Vector2(x0, z0); c1 = new Vector2(x1, z0); c2 = new Vector2(x1, z1); c3 = new Vector2(x0, z1);
         }
         else
         {
             Vector2 at = new(piece.Box.x, piece.Box.z), x = piece.X * (piece.Half.x + Reach), z = piece.Z * (piece.Half.z + Reach);
-            footprint = new[] { at - x - z, at + x - z, at + x + z, at - x + z };
+            c0 = at - x - z; c1 = at + x - z; c2 = at + x + z; c3 = at - x + z;
         }
-        var (lowest, highest) = BuriedPieces.RangeOver(footprint, vertex, skipUnknown);
+        var (lowest, highest) = BuriedPieces.RangeOverQuad(c0, c1, c2, c3, vertex, skipUnknown);
         return Against(lowest, highest, piece.Min.y, piece.Max.y);
     }
 
@@ -341,9 +340,15 @@ public static class SupportGraph
     {
         if (a.Parts != null || b.Parts != null)
         {
-            foreach (Part q in PartsOf(b, overlaps: false))
-                if (Meets(a, q)) return true;
-            return false;
+            if (b.Parts != null)
+            {
+                Part[] parts = b.Parts;
+                for (int i = 0; i < parts.Length; i++)
+                    if (Meets(a, parts[i])) return true;
+                return false;
+            }
+            Part single = SinglePartOf(b, overlaps: false);
+            return Meets(a, single);
         }
         if (!a.Turned && !b.Turned) return TouchUnturned(a, b);
         if (a.Box.y - a.Half.y - Reach > b.Box.y + b.Half.y || b.Box.y - b.Half.y > a.Box.y + a.Half.y + Reach) return false;
@@ -369,9 +374,15 @@ public static class SupportGraph
     /// them.</summary>
     private static bool Meets(in Piece a, in Part b)
     {
-        foreach (Part own in PartsOf(a, overlaps: true))
-            if (Overlap(own.Grown(Reach), b)) return true;
-        return false;
+        if (a.Parts != null)
+        {
+            Part[] parts = a.Parts;
+            for (int i = 0; i < parts.Length; i++)
+                if (Overlap(parts[i].Grown(Reach), b)) return true;
+            return false;
+        }
+        Part single = SinglePartOf(a, overlaps: true);
+        return Overlap(single.Grown(Reach), b);
     }
 
     private static bool Overlap(in Part a, in Part b)
@@ -455,51 +466,83 @@ public static class SupportGraph
     public static float[] Settle(IReadOnlyList<Piece> pieces)
     {
         int n = pieces.Count;
+        if (n == 0) return Array.Empty<float>();
+        Piece[] arr;
+        if (pieces is Piece[] existingArray) arr = existingArray;
+        else
+        {
+            arr = new Piece[n];
+            for (int i = 0; i < n; i++) arr[i] = pieces[i];
+        }
         var offers = new List<Offer>[n];
-        var pairs = new List<(int a, int b)>[n];
+        var pairs = new List<(int a, int b)>?[n];
         var heldBy = new List<int>[n];   // the pieces each one offers support to
-        for (int i = 0; i < n; i++) { offers[i] = new List<Offer>(); pairs[i] = new List<(int a, int b)>(); heldBy[i] = new List<int>(); }
         // What touches what: sorted along x, each piece against those whose x range can still meet its grown one.
         var order = new int[n];
-        for (int i = 0; i < n; i++) order[i] = i;
-        Array.Sort(order, (a, b) => pieces[a].Min.x.CompareTo(pieces[b].Min.x));
+        var minX = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            offers[i] = new List<Offer>(4);
+            heldBy[i] = new List<int>(4);
+            order[i] = i;
+            minX[i] = arr[i].Min.x;
+        }
+        Array.Sort(minX, order);
+        float margin = 2f * Reach;
         for (int oi = 0; oi < n; oi++)
         {
             int i = order[oi];
+            ref readonly Piece pi = ref arr[i];
+            float iMaxX = pi.Max.x + margin;
+            float iMinY = pi.Min.y - margin, iMaxY = pi.Max.y + margin;
+            float iMinZ = pi.Min.z - margin, iMaxZ = pi.Max.z + margin;
             for (int oj = oi + 1; oj < n; oj++)
             {
+                if (minX[oj] > iMaxX) break;
                 int j = order[oj];
-                if (pieces[j].Min.x > pieces[i].Max.x + 2f * Reach) break;
+                ref readonly Piece pj = ref arr[j];
+                if (pj.Max.y < iMinY || pj.Min.y > iMaxY || pj.Max.z < iMinZ || pj.Min.z > iMaxZ) continue;
                 // Each overlaps its own grown box: for two unturned boxes the same either way.
-                Offers(pieces, i, j, offers[i], heldBy[j]);
-                Offers(pieces, j, i, offers[j], heldBy[i]);
+                Offers(arr, i, j, offers[i], heldBy[j]);
+                Offers(arr, j, i, offers[j], heldBy[i]);
             }
         }
         for (int i = 0; i < n; i++)
         {
             List<Offer> list = offers[i];
-            for (int a = 0; a < list.Count; a++)
+            int count = list.Count;
+            if (count < 2) continue;
+            List<(int a, int b)>? pairList = null;
+            for (int a = 0; a < count; a++)
             {
-                if (float.IsNaN(list[a].Point)) continue;
-                for (int b = a + 1; b < list.Count; b++)
+                Offer oa = list[a];
+                if (float.IsNaN(oa.Point)) continue;
+                for (int b = a + 1; b < count; b++)
                 {
-                    if (float.IsNaN(list[b].Point)) continue;
+                    Offer ob = list[b];
+                    if (float.IsNaN(ob.Point)) continue;
                     // Vector3.Angle is 0 for a zero vector: a point straight under the centre pairs with nothing.
-                    if (Angle(list[a].Across, list[b].Across) >= OppositeDegrees) pairs[i].Add((a, b));
+                    if (Angle(oa.Across, ob.Across) >= OppositeDegrees) (pairList ??= new List<(int a, int b)>(2)).Add((a, b));
                 }
             }
+            pairs[i] = pairList;
         }
 
         // Every offer is a fraction of a neighbour's support, so support only grows from the grounded pieces out to its one
         // fixed point: a piece is looked at again whenever one it rests on gains.
         var support = new float[n];
         var queued = new bool[n];
-        var queue = new Queue<int>();
+        var queue = new Queue<int>(n);
         for (int i = 0; i < n; i++)
         {
-            if (!pieces[i].Grounded) continue;
-            support[i] = pieces[i].Material.Max;
-            foreach (int k in heldBy[i]) if (!queued[k] && !pieces[k].Grounded) { queued[k] = true; queue.Enqueue(k); }
+            if (!arr[i].Grounded) continue;
+            support[i] = arr[i].Material.Max;
+            List<int> held = heldBy[i];
+            for (int h = 0; h < held.Count; h++)
+            {
+                int k = held[h];
+                if (!queued[k] && !arr[k].Grounded) { queued[k] = true; queue.Enqueue(k); }
+            }
         }
         while (queue.Count > 0)
         {
@@ -507,16 +550,31 @@ public static class SupportGraph
             queued[i] = false;
             List<Offer> list = offers[i];
             float s = 0f;
-            foreach (Offer o in list) s = Mathf.Max(s, support[o.From] * o.Best);
-            foreach (var (a, b) in pairs[i])
+            for (int oi = 0; oi < list.Count; oi++)
             {
-                float avg = (support[list[a].From] * list[a].Point + support[list[b].From] * list[b].Point) * 0.5f;
-                if (avg > s) s = avg;
+                Offer o = list[oi];
+                float v = support[o.From] * o.Best;
+                if (v > s) s = v;
             }
-            s = Mathf.Min(s, pieces[i].Material.Max);
+            if (pairs[i] is List<(int a, int b)> pairList)
+            {
+                for (int pi = 0; pi < pairList.Count; pi++)
+                {
+                    var (a, b) = pairList[pi];
+                    float avg = (support[list[a].From] * list[a].Point + support[list[b].From] * list[b].Point) * 0.5f;
+                    if (avg > s) s = avg;
+                }
+            }
+            float maxS = arr[i].Material.Max;
+            if (s > maxS) s = maxS;
             if (s <= support[i] + 1e-3f) continue;
             support[i] = s;
-            foreach (int k in heldBy[i]) if (!queued[k] && !pieces[k].Grounded) { queued[k] = true; queue.Enqueue(k); }
+            List<int> held = heldBy[i];
+            for (int h = 0; h < held.Count; h++)
+            {
+                int k = held[h];
+                if (!queued[k] && !arr[k].Grounded) { queued[k] = true; queue.Enqueue(k); }
+            }
         }
         return support;
     }
@@ -525,29 +583,36 @@ public static class SupportGraph
     /// touch it: once, or where either is made of pitched boxes (<see cref="Piece.Parts"/>), once for each of
     /// <paramref name="from"/>'s boxes touched, each with its own support point, as UpdateSupport takes one for each collider
     /// its overlap finds.</summary>
-    private static void Offers(IReadOnlyList<Piece> pieces, int to, int from, List<Offer> offers, List<int> heldBy)
+    private static void Offers(Piece[] pieces, int to, int from, List<Offer> offers, List<int> heldBy)
     {
-        Piece me = pieces[to], other = pieces[from];
+        ref readonly Piece me = ref pieces[to];
+        ref readonly Piece other = ref pieces[from];
         if (me.Parts == null && other.Parts == null)
         {
-            if (Touch(me, other)) AddOffer(pieces, to, from, offers, heldBy, null);
+            if (Touch(me, other)) AddOffer(me, other, to, from, offers, heldBy, hasTouched: false, default);
             return;
         }
-        foreach (Part q in PartsOf(other, overlaps: false))
-            if (Meets(me, q)) AddOffer(pieces, to, from, offers, heldBy, q);
+        if (other.Parts != null)
+        {
+            Part[] parts = other.Parts;
+            for (int i = 0; i < parts.Length; i++)
+                if (Meets(me, parts[i])) AddOffer(me, other, to, from, offers, heldBy, hasTouched: true, parts[i]);
+            return;
+        }
+        Part single = SinglePartOf(other, overlaps: false);
+        if (Meets(me, single)) AddOffer(me, other, to, from, offers, heldBy, hasTouched: true, single);
     }
 
     /// <summary>What piece <paramref name="from"/> offers piece <paramref name="to"/>, which it touches (at its box
-    /// <paramref name="touched"/> where given).</summary>
-    private static void AddOffer(IReadOnlyList<Piece> pieces, int to, int from, List<Offer> offers, List<int> heldBy, Part? touched)
+    /// <paramref name="touched"/> where <paramref name="hasTouched"/> is true).</summary>
+    private static void AddOffer(in Piece me, in Piece other, int to, int from, List<Offer> offers, List<int> heldBy, bool hasTouched, in Part touched)
     {
-        Piece me = pieces[to], other = pieces[from];
         // UpdateSupport measures to the neighbour's centre of mass or its transform, whichever is nearer.
         float d = Mathf.Min(Vector3.Distance(me.Centre, other.Centre), Vector3.Distance(me.Centre, other.Origin)) + DistanceMargin;
         float best = 1f - me.Material.HorizontalLoss * d;
         float point = float.NaN;
         Vector3 across = Vector3.zero;
-        Vector3 at = touched is Part q ? Closest(q, me.Centre) : Closest(other, me.Centre);
+        Vector3 at = hasTouched ? Closest(touched, me.Centre) : Closest(other, me.Centre);
         if (at.y < me.Centre.y + LevelTolerance)
         {
             Vector3 off = at - me.Centre;

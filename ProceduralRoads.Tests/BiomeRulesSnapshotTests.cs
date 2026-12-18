@@ -15,8 +15,8 @@ namespace ProceduralRoads.Tests;
 /// (<see cref="BiomeRulesSnapshot.Expected"/>). The table is data only and changes only with an approved rule: moving where
 /// a value is defined (docs/OWNERS.md, the rule values and their biome overrides) leaves it as it is. The readers below are
 /// the code's own entry points; a move changes a reader's name here, never an expected line.
-/// Each biome is read on a world wholly in that biome: a search over hills (the stair price, the meander, the steep ground),
-/// a river crossed at two depths (fords, wades and a swamp bridge's banks), the water lines, the locations, the kits, the
+/// Each biome is read on a world wholly in that biome: the search's step prices on hills (the stair price, the meander, the
+/// steep ground; no route hashed: the table holds rule values only, routes are pinned by the world runs), a river crossed at three depths (fords, wades and a swamp bridge's banks; the crossing the search takes), the water lines, the locations, the kits, the
 /// rocks, the earthwork faces and the ridges.
 /// </summary>
 [Collection("RoadStatics")]
@@ -84,20 +84,6 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
         return v.ToString("R", CultureInfo.InvariantCulture);
     }
 
-    /// <summary>A stable hash of a list of points, to a centimetre.</summary>
-    private static string Hash(IReadOnlyList<Vector2>? points)
-    {
-        if (points == null) return "none";
-        unchecked
-        {
-            uint h = 2166136261u;
-            foreach (Vector2 p in points)
-                foreach (int v in new[] { Mathf.RoundToInt(p.x * 100f), Mathf.RoundToInt(p.y * 100f) })
-                { h ^= (uint)v; h *= 16777619u; }
-            return $"{points.Count}:{h:x8}";
-        }
-    }
-
     private static string Crossings(List<RoadCrossing> found) => found.Count == 0 ? "none" : string.Join("+", found.Select(c =>
         $"{c.Kind}/{c.Style}/{F(Mathf.Round(c.FromBank.x * 100f) / 100f)}..{F(Mathf.Round(c.ToBank.x * 100f) / 100f)}"));
 
@@ -108,27 +94,23 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
 
     // ---- The readers: the code that answers each value. A move renames a reader here; the expected table stays. ----
 
-    private static readonly System.Reflection.MethodInfo MoveCost = typeof(RoadPathfinder).GetMethod("RoadMoveCost",
-        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-
-    /// <summary>The search as it prices steps here: a gentle hill route, and one step up the ramp (0.42) with its stair
-    /// price and whether it is refused, read through the search's own step price (its private RoadMoveCost: the stair price
-    /// and the steep-ground refusal are read there, on the search's cell biome).</summary>
+    /// <summary>The search as it prices steps here: a meander step on the gentle hills, and one step up the ramp (0.42) with its
+    /// stair price and whether it is refused, read through the search's own step price (RoadPathfinder.RoadStepCost: the stair
+    /// price and the steep-ground refusal are read there, on the search's cell biome). Rule values only: no route is searched
+    /// (routes are pinned by the world runs).</summary>
     private string Search(Heightmap.Biome b)
     {
         var hills = new HillWorld { Biome = b };
         _scope.WithWorld(hills);
         // The meander on (the test defaults switch it off), at the game default.
-        var gentle = new RoadPathfinder(hills) { Meander = 3f };
-        string route = Hash(gentle.FindPath(new Vector2(-150f, -120f), new Vector2(150f, 130f)));
+        var gentle = new RoadPathfinder(hills, RoadRules.Plain) { Meander = 3f };
         float meander = gentle.MeanderCost(new Vector2(4f, 4f), new Vector2(12f, 4f), new Vector2i(1, 0), 0.05f, 8f);
         var ramp = new HillWorld { Biome = b, Ramp = true };
         _scope.WithWorld(ramp);
-        var finder = new RoadPathfinder(ramp) { TerrainVariancePenalty = 0f };
-        object?[] args = { new Vector2i(0, 0), new Vector2i(1, 0), 0, 0, null, null, null };
-        float cost = (float)MoveCost.Invoke(finder, args)!;
-        return $"stair={F(RoadRules.For(b).StairPrice)} meander={F(RoadRules.For(b).Meander)} hills={route}"
-            + $" meanderStep={F(meander)} rampStep={F(cost)} rampStair={F((float)args[4]!)} rampSteep={args[6]}";
+        var finder = new RoadPathfinder(ramp, RoadRules.Plain) { TerrainVariancePenalty = 0f };
+        float cost = finder.RoadStepCost(new Vector2i(0, 0), new Vector2i(1, 0), 0, 0, out float stairCost, out _, out bool tooSteep, null, null);
+        return $"stair={F(RoadRules.For(b).StairPrice)} meander={F(RoadRules.For(b).Meander)}"
+            + $" meanderStep={F(meander)} rampStep={F(cost)} rampStair={F(stairCost)} rampSteep={tooSteep}";
     }
 
     private static string Water(Heightmap.Biome b, FlatWorld flat)
@@ -143,18 +125,18 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
         var river = new RiverWorld { Biome = b, Bed = bed };
         _scope.WithWorld(river);
         var line = new List<Vector2> { new(-40f, 0f), new(40f, 0f) };
-        List<Vector2>? path = new RoadPathfinder(river).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
-        return $"line={Crossings(RoadCrossingDetector.Detect(line, river, bridges: true))} path={Hash(path)}"
-            + $" pathCross={(path == null ? "none" : Crossings(RoadCrossingDetector.Detect(path, river, bridges: true)))}";
+        List<Vector2>? path = new RoadPathfinder(river, RoadRules.Plain).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
+        return $"line={Crossings(RoadCrossingDetector.Detect(line, river, RoadRules.Plain, bridges: true))}"
+            + $" pathCross={(path == null ? "none" : Crossings(RoadCrossingDetector.Detect(path, river, RoadRules.Plain, bridges: true)))}";
     }
 
     private static string Locations(Heightmap.Biome b)
     {
         Vector2 far = new(7777f, -7777f);
-        return $"approachStairs={RoadNetworkGenerator.ApproachStairsAt(far, null)} offLevel={RoadNetworkGenerator.OffLevelAllowed(far, null)}"
+        return $"approachStairs={RoadNetworkGenerator.ApproachStairsAt(far, null, TestRecord.Current)} offLevel={RoadNetworkGenerator.OffLevelAllowed(far, null, TestRecord.Current)}"
             + $" needsPlacing={PlacedLocations.NeedsPlacing("SnapshotLocation", false, false, b, null)}"
             + $" placesFirst={PlacedLocations.PlacesFirst("SnapshotLocation", false, false, b, null)}"
-            + $" allowed={new RoadNetworkOptions().Allows(b)}";
+            + $" allowed={RoadRules.Default.Allows(b)}";
     }
 
     private static string Kits(Heightmap.Biome b, FlatWorld flat)
@@ -163,13 +145,14 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
         var bridge = new RoadCrossing { Kind = CrossingKind.Bridge, FromBank = new Vector2(0f, 0f), ToBank = new Vector2(40f, 0f), Center = new Vector2(20f, 0f) };
         return $"line={StairKit.ForLine(line, (x, z) => flat.GetBiome(x, z)).Name}"
             + $" mistKit={StairKit.MistlandsKitBelongs(b)} stoneOverWood={StairKit.StoneOverWoodBelongs(b)}"
-            + $" dvergr={BridgeStructures.Fits(BridgeStructures.Kit.DvergrWood, bridge, flat)} rail={BridgeStructures.Fits(BridgeStructures.Kit.WoodRail, bridge, flat)}"
+            + $" dvergr={BridgeStructures.Fits(BridgeStructures.Kit.DvergrWood, bridge, flat, TestRecord.Current)} rail={BridgeStructures.Fits(BridgeStructures.Kit.WoodRail, bridge, flat, TestRecord.Current)}"
             + $" stoneBelongs={BridgeStructures.StoneBelongs(bridge, flat)} vines={RoadRules.For(b).Vines}";
     }
 
     private static string Looks(Heightmap.Biome b) =>
         $"face={F(RoadEarthworkNoise.FaceBump(new Vector2(13.7f, 4.2f), 0.5f, 3f, 10f))}"
-        + $" ridge={(RoadRules.For(b).Ridge is { } o ? F(o.Depth) + "/" + F(o.Long) : "none")}";
+        + $" ridge={(RoadRules.For(b).Ridge?.Of(RoadRidges.Kind.Ridge) is { } o ? F(o.Depth(TestRecord.Current)) + "/" + F(o.Long) : "none")}"
+        + $"{(RoadRules.For(b).Ridge?.Of(RoadRidges.Kind.Trench) is { } t ? " trench=" + F(t.Depth(TestRecord.Current)) + "/" + F(t.DeepFor) + "/" + F(t.Long) + (t.ViaductReach == null ? "/any" : "/viaduct") : "")}";
 
     private List<string> Read()
     {

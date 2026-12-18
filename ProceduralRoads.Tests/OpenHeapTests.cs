@@ -3,7 +3,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>The search's open heap, with an improved cell pushed again and its old entry dropped once the cell is
-/// closed, takes cells in the order a sorted set holding one entry per cell (the old open set) does.</summary>
+/// closed, takes cells in the order a sorted set holding one entry per cell does.</summary>
 public class OpenHeapTests
 {
     /// <summary>The heap's order is float.CompareTo's on the priority (NaN below every number, -0 equal to 0, the

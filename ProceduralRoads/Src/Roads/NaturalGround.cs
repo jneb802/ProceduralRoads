@@ -40,8 +40,4 @@ internal static partial class NaturalGround
     /// <summary>Diagnostics only: the point biome's own height formula (WorldGenerator.GetHeight), which the game does not render
     /// where a zone's corners are another biome. Printed beside the blended ground so a gap between them shows.</summary>
     internal static float PointBiomeFormula(float x, float z, WorldGenerator world) => world.GetHeight(x, z);
-
-    /// <summary>Diagnostics only: the blend's corners, weights and heights at a point.</summary>
-    internal static BiomeBlendedHeight.BlendDebugInfo BlendDebug(float x, float z, WorldGenerator world) =>
-        BiomeBlendedHeight.GetBlendDebugInfo(x, z, world);
 }

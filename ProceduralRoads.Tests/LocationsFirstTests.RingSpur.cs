@@ -9,12 +9,11 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A second road at a placed Location the network already serves, kept at its ring (no way onto its landing laid) and meeting the
-/// road already serving it straight away (within its stub's reach, RoadNetworkGenerator.DropStubs). In game a Mistlands guard
-/// tower (5886.3, -6020.8) was served by a road onto its landing from the east; a road from it to a cave set off from its
-/// north-west ring, (5874.8, -5994.6), and met that road again 60 m out, (5816, -5975), past the serving road's last 40 m: a
-/// spur from the tower's ring to its own road. Refused from the junction, the road had been planned once more with that stub
-/// and built so, as the Location's own far-side way in. The project owner's decision (18 Nov 2026): "otherwise drop the
-/// stretch from that Location's ring to a road already serving it"; 19 Nov 2026: "drop only the duplicate part".
+/// road already serving it straight away (within its stub's reach, RoadNetworkGenerator.DropStubs). As at a Mistlands guard
+/// tower (5886.3, -6020.8) served by a road onto its landing from the east: a road from it to a cave sets off from its
+/// north-west ring, (5874.8, -5994.6), and meets that road again 60 m out, (5816, -5975), past the serving road's last 40 m:
+/// a spur from the tower's ring to its own road. The stretch from that Location's ring to the road already serving it is
+/// dropped, and only that duplicate part.
 /// </summary>
 public partial class LocationsFirstTests
 {
@@ -88,20 +87,19 @@ public partial class LocationsFirstTests
     public void ARoadKeptAtTheRingOfALocationAlreadyServedThatMeetsItsRoadIsADuplicate(bool reached)
     {
         _world.Biome = Heightmap.Biome.Mistlands;
-        using var corridor = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
-        RoadNetworkGenerator.RoadSnap = 6f;
-        RoadNetworkGenerator.CorridorSnap = 14f;
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         RoadSpatialGrid.Clear();
         LocationWaysIn.Reset();
         PlacedLocation tower = RingTower();
         PlacedLocations.Ready(tower);
         TowerServedFromTheEast(tower, landed: reached);
-        Assert.Equal(reached, RoadNetworkGenerator.EndReached(tower.Centre, 10f));
+        Assert.Equal(reached, RoadNetworkGenerator.EndReached(tower.Centre, 10f, TestRecord.Current));
         RoadNetworkGenerator.PlannedRoad spur = SpurFromTheRing(tower);
         var mine = LocationWaysIn.Of(spur.Plans[0].Points, spur.Plans[0].Heights, tower.Centre)!;
         Assert.DoesNotContain(LocationWaysIn.There(tower.Centre), way => LocationWaysIn.SameWay(mine, way));
 
-        RoadNetworkGenerator.Refusal? refused = RoadNetworkGenerator.RoadRefusal(spur, out _);
+        RoadNetworkGenerator.Refusal? refused = RoadNetworkGenerator.RoadRefusal(spur, out _, TestRecord.Current);
 
         if (!reached)
         {
@@ -110,5 +108,115 @@ public partial class LocationsFirstTests
         }
         Assert.True(refused?.ReEnd is (Vector2 location, Vector2 junction) && location == tower.Centre && Vector2.Distance(junction, new Vector2(-60f, 30f)) <= RoadBeside.OnRoad,
             $"the spur from the tower's ring onto its own road is not a duplicate: {refused?.Reason ?? "built"} {refused?.ReEnd}");
+        Assert.False(refused!.Farther, "meeting its road straight away, the spur is dropped whole where its other end is reached");
+    }
+
+    /// <summary>The road serving the tower from the east only: from (120, 0) west onto its east ring at (12, 0), recorded as its way
+    /// in, the tower landed.</summary>
+    private List<Vector2> TowerServedFromTheEastOnly(PlacedLocation tower, WorldGenerator world)
+    {
+        List<Vector2> points = Through(new Vector2(120f, 0f), new Vector2(12f, 0f));
+        var road = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.GetHeight(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f,
+            points.Zip(points.Skip(1), Vector2.Distance).Sum(), false);
+        RoadSpatialGrid.Commit(road);
+        LocationWaysIn.Record(tower.Centre, LocationWaysIn.Of(road.Points, road.Heights, tower.Centre, locationEndIsLast: true)!);
+        PlacedLocations.MarkLanded(tower.Centre);
+        return points;
+    }
+
+    /// <summary>Mistlands_DvergrTownEntrance1 (-4608, -4992) on the test world: reached by a road onto its north ring, a second
+    /// road setting off from its south ring (kept there, no way onto its landing) toward a guard tower would never meet the
+    /// first: two ways in, 150 degrees apart, the second a duplicate the 80 m "straight away" reach (DropStubs) does not see. A
+    /// second road kept at the ring of a Location already reached is searched again
+    /// from the serving road however far from it it sets off (RoadNetworkGenerator.KeptAtItsRingBesideItsRoad, Refusal.Farther:
+    /// from the serving road's way in outside the footprint, nearest where it sets off), never dropped whole. Here the tower is
+    /// served from the east, the road kept at its west ring heading west: a duplicate, to be searched again from the serving road
+    /// just outside the tower's footprint.</summary>
+    [Fact]
+    public void ARoadKeptAtTheRingOfALocationAlreadyServedFarFromItsRoadIsSearchedAgainFromIt()
+    {
+        _world.Biome = Heightmap.Biome.Mistlands;
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadSpatialGrid.Clear();
+        LocationWaysIn.Reset();
+        PlacedLocation tower = RingTower();
+        PlacedLocations.Ready(tower);
+        TowerServedFromTheEastOnly(tower, _world);
+        var path = Through(new Vector2(-10f, 0f), new Vector2(-150f, 0f));
+        var west = new RoadNetworkGenerator.PlannedRoad
+        {
+            StartCenter = tower.Centre, EndCenter = path[path.Count - 1], Path = path, Plans = new List<RoadSpatialGrid.PlannedPath> { Laid(path) },
+            Ends = new RoadNetworkGenerator.LocationEndContext(10f, 0f, true, false, tower, null, 4f, 0f, 0f),
+        };
+
+        RoadNetworkGenerator.Refusal? refused = RoadNetworkGenerator.RoadRefusal(west, out _, TestRecord.Current);
+
+        Assert.True(refused?.ReEnd is (Vector2 location, Vector2 junction) && location == tower.Centre
+                && Mathf.Abs(junction.y) < 0.5f && junction.x > Footprint + RoadLocationProtection.Clearance(4f) - 0.5f && junction.x <= Footprint + RoadLocationProtection.Clearance(4f) + 2.5f,
+            $"the road kept at the tower's west ring is not searched again from its serving road outside the footprint: {refused?.Reason ?? "built"} {refused?.ReEnd}");
+        Assert.True(refused!.Farther, "a road meeting its serving road farther than straight away is dropped whole");
+    }
+
+    /// <summary>The level Mistlands ground, or (<see cref="Causeway"/>) deep sea all round but the mainland west of x -24, the tower's
+    /// ground 24 m round its centre, and a causeway 12 m wide east of it, from which the only way west is through the tower.</summary>
+    private sealed class TowerCausewayWorld : WorldGenerator
+    {
+        public bool Causeway;
+        public override float GetHeight(float wx, float wy)
+        {
+            if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
+            if (!Causeway) return 50f;
+            return wx < -16f || new Vector2(wx, wy).magnitude < 24f || Mathf.Abs(wy) < 6f && wx > 0f ? 50f : 0f;
+        }
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
+        public override int GetSeed() => 77;
+    }
+
+    /// <summary>Generated as the planner builds it (GenerateRoad): the same second road, the tower served from the east, from the
+    /// tower west to a junction 150 m out. Searched again from the serving road, round the tower's footprint, it is built from
+    /// there: no second way in at the tower's ring. Where that search is refused (the causeway: from the serving road the only way
+    /// west is through the tower), the road keeps its own way in from the west ring (the duplicate is kept where the roads
+    /// cannot be connected), never left unbuilt.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARoadKeptAtTheRingOfALocationAlreadyServedJoinsItsRoadOrKeepsItsOwnWayIn(bool causeway)
+    {
+        var world = new TowerCausewayWorld { Causeway = causeway };
+        _scope.WithWorld(world);
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadSpatialGrid.Clear();
+        LocationWaysIn.Reset();
+        var flat = new LevelOp(0f, 0f, 0f, 8f, false, 12f, 3f);
+        var record = new PlacedLocationRecord
+        {
+            Prefab = "Mistlands_GuardTower1_ruined_new", Centre = new Vector2(0f, 0f), Yaw = 0f, Root = 56f, RockRadius = 0f,
+            Ops = new List<LevelOp> { flat }, X0 = -60, Z0 = -60, W = 121, H = 121,
+        };
+        Func<float, float, float> ground = PlacedLocationGround.Sampler(record.Ground((x, z) => world.GetHeight(x, z)), record.X0, record.Z0, record.W, record.H);
+        // Its landing all its own floor (a built piece over the whole flat): no way onto it, a road kept at its ring.
+        var floor = new List<LocationRock> { new LocationRock(record.Centre, 4f, 4f, 0f, record.Root, record.Root + 0.5f, "blackmarble_floor_large", built: true) };
+        var tower = new PlacedLocation { Record = record, Ground = ground, Shape = PlacedLocationShape.Of(record.Centre, 0f, flat, 0f, floor, ground, false, record.Root, record.Prefab, bodyKnown: true) };
+        PlacedLocations.Ready(tower);
+        List<Vector2> serving = TowerServedFromTheEastOnly(tower, world);
+        SetPathfinder(new RoadPathfinder(world, rules) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+
+        bool built = RoadNetworkGenerator.GenerateRoad(tower.Centre, 10f, new Vector2(-150f, 0f), 0f, 4f, rules with { EntryStairsPerLocation = 0 }, "from the tower west");
+
+        Assert.True(built, "the second road: " + RoadSpatialGrid.LastRefusal);
+        var second = RoadSpatialGrid.SnapshotAllRoadPoints().Where(q => q.IsRoad && !serving.Exists(a => Vector2.Distance(a, q.p) < 0.5f)).Select(q => q.p).ToList();
+        Vector2 nearest = second.OrderBy(p => p.magnitude).First();
+        if (causeway)
+        {
+            // Its own way in, from the tower's west ring.
+            Assert.True(nearest.x < 0f && nearest.magnitude < Footprint + 8f, $"refused from the serving road it was not built from the tower's ring on its west side: nearest {nearest}");
+            return;
+        }
+        // Set off from the serving road, outside the footprint, never from the ring.
+        Assert.True(nearest.magnitude >= Footprint - 1f, $"it still sets off from the tower's ring: nearest {nearest} ({nearest.magnitude:F1} m)");
+        float off = serving.Min(a => Vector2.Distance(a, second.OrderBy(p => Vector2.Distance(p, new Vector2(Footprint, 0f))).First()));
+        Assert.True(off <= rules.RoadSnap, $"it does not set off on the serving road: {off:F1} m off it");
     }
 }

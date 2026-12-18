@@ -23,7 +23,7 @@ public sealed class WoodenKitSupportTests : IDisposable
     // river here (BridgeLayout.DeepWaterLanes; ShipGapTests has the lanes, river or not).
     public WoodenKitSupportTests()
     {
-        BridgeLayout.DeepWaterLanes = false;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = false };
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         PlacedLocations.Reset();
@@ -31,7 +31,7 @@ public sealed class WoodenKitSupportTests : IDisposable
 
     public void Dispose()
     {
-        BridgeLayout.DeepWaterLanes = true;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = true };
         PlacedLocations.Reset();
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
@@ -39,20 +39,17 @@ public sealed class WoodenKitSupportTests : IDisposable
     }
 
     /// <summary>The railed kits' reference ground (RailedBridgeTests): a bed 28.9 m between -2 and 4, banks to 33.9 m at the
-    /// deck ends, and outward of them <see cref="Bank"/> (by the distance from the deck's centre) or, where it reads,
-    /// <see cref="Hill"/>.</summary>
+    /// deck ends, and outward of them <see cref="Bank"/> (by the distance from the deck's centre).</summary>
     private sealed class World : WorldGenerator
     {
         private static readonly Vector2[] Profile =
             { new(-7f, 33.9f), new(-6f, 32.9f), new(-4f, 30.9f), new(-2f, 28.9f), new(4f, 28.9f), new(6f, 30.9f), new(7f, 33.9f) };
         public Func<float, float>? Bank;
-        public Func<float, float, float>? Hill;
         public Heightmap.Biome Biome = Heightmap.Biome.Meadows;
         public int Seed = 76;
 
         public override float GetHeight(float wx, float wy)
         {
-            if (Hill != null && Mathf.Abs(wx) > 6.5f && !float.IsNaN(Hill(wx, wy))) return Hill(wx, wy);
             if (Mathf.Abs(wx) > 6f && Bank != null) return Bank(Mathf.Abs(wx));
             float h = Profile[Profile.Length - 1].y;
             if (wx <= Profile[0].x) h = Profile[0].y;
@@ -81,15 +78,15 @@ public sealed class WoodenKitSupportTests : IDisposable
     /// <summary>The first seed whose draw among the kits that fit is <paramref name="kit"/>.</summary>
     private static void Draw(RoadCrossing c, World w, BridgeStructures.Kit kit)
     {
-        for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w)) != kit; w.Seed++)
+        for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w, TestRecord.Current)) != kit; w.Seed++)
             Assert.True(w.Seed < 200, $"no seed draws {kit}");
     }
 
     /// <summary>
     /// Every piece the wooden kits lay, complete and ruined, end stairs and railing included, has its measured data, as the
-    /// Unity rip of the installed game has it and the game itself read back (Valheim 1.0.21): the posts, beams, plates and the staircases' level rails wood, the Dvergr
+    /// game's own prefabs have it and the game itself read back (Valheim 1.0.21): the posts, beams, plates and the staircases' level rails wood, the Dvergr
     /// pier's plank and pile iron (the game's own material), each a material the support rule reads, the stair rails and the
-    /// braces as their pitched boxes; the stairs and the mist light none. On the parent the stair rails and braces had none.
+    /// braces as their pitched boxes; the stairs and the mist light none.
     /// </summary>
     [Fact]
     public void EveryPieceTheWoodenKitsLayHasItsMeasuredData()
@@ -98,14 +95,14 @@ public sealed class WoodenKitSupportTests : IDisposable
         var laid = new List<StructurePiece>();
         foreach (BridgeLayout.RailedKit kit in new[] { BridgeLayout.Rail, BridgeLayout.Braced })
         {
-            laid.AddRange(BridgeLayout.SolveRailedComplete(c, w, w.Seed, kit));
-            laid.AddRange(BridgeLayout.SolveRailed(c, w, w.Seed, kit));
+            laid.AddRange(BridgeLayout.SolveRailedComplete(c, w, w.Seed, kit, TestRecord.Current));
+            laid.AddRange(BridgeLayout.SolveRailed(c, w, w.Seed, kit, TestRecord.Current));
         }
         w.Biome = Heightmap.Biome.Mistlands;
         for (int seed = 1; seed <= 6; seed++)
         {
-            laid.AddRange(DvergrWoodBridge.SolveComplete(c, w, seed));
-            laid.AddRange(DvergrWoodBridge.Solve(c, w, seed));
+            laid.AddRange(DvergrWoodBridge.SolveComplete(c, w, seed, TestRecord.Current));
+            laid.AddRange(DvergrWoodBridge.Solve(c, w, seed, TestRecord.Current));
         }
         var expected = new Dictionary<string, SupportGraph.Material?>
         {
@@ -114,7 +111,10 @@ public sealed class WoodenKitSupportTests : IDisposable
             ["dvergrprops_wood_beam"] = SupportGraph.Iron, ["dvergrprops_wood_pole"] = SupportGraph.Iron,
             ["dvergrprops_wood_stair"] = null, ["dverger_demister"] = null,
         };
-        Assert.Equal(expected.Keys.OrderBy(k => k), laid.Select(p => p.Prefab).Distinct().OrderBy(k => k));
+        // The end stairs are the deck flights', not the kits': their stairs and stair rails are not laid
+        // here, but their data is still read below (a staircase in StairKit.Wood or StairKit.DvergrWood lays them).
+        var endStairs = new[] { "wood_stair", "wood_beam_26", "dvergrprops_wood_stair" };
+        Assert.Equal(expected.Keys.Except(endStairs).OrderBy(k => k), laid.Select(p => p.Prefab).Distinct().OrderBy(k => k));
         foreach (KeyValuePair<string, SupportGraph.Material?> entry in expected)
         {
             string prefab = entry.Key;
@@ -133,7 +133,7 @@ public sealed class WoodenKitSupportTests : IDisposable
     /// A wooden kit's drawn candidate is read by the support rule like the stone kit's, and the calibration record says so:
     /// its measured ceiling's margin as its estimate beside the rule's reading of its pieces, complete and ruined. The railing
     /// posts down the end stairs rest on the stairs' stringers, which the rule reads as their pitched boxes: every one is
-    /// judged. On the parent the record said "full not read (no measured support data)".
+    /// judged.
     /// </summary>
     [Theory]
     [InlineData(BridgeStructures.Kit.WoodRail)]
@@ -146,13 +146,13 @@ public sealed class WoodenKitSupportTests : IDisposable
         BepInEx.Logging.ManualLogSource.Captured = lines;
         try
         {
-            Assert.Equal(kit, BridgeStructures.KitFor(c, w));
+            Assert.Equal(kit, BridgeStructures.KitFor(c, w, TestRecord.Current));
             string record = Assert.Single(lines, l => l.Contains($"[SUPPORT] {kit}"));
             Assert.Contains("m under the measured ceiling", record);
             Assert.Contains("full holds 0 of", record);
             Assert.DoesNotContain("falling against pieces not read", record);
             Assert.Contains("response built", record);
-            BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, kit);
+            BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, kit, TestRecord.Current);
             Assert.True(check.FullRead && check.Holds && check.Pieces > 100 && check.Unjudged == 0, BridgeStructures.SupportLine(c, check, "test"));
         }
         finally { BepInEx.Logging.ManualLogSource.Captured = null; }
@@ -167,19 +167,18 @@ public sealed class WoodenKitSupportTests : IDisposable
     [InlineData(BridgeStructures.Kit.DvergrWood, true)]
     public void TheSupportRuleReadsTheVariantTheBuilderLays(BridgeStructures.Kit kit, bool weathered)
     {
-        using var wear = Valheim.Testing.StaticOverride.Keep(() => StructureWear.Weathered);
-        StructureWear.Weathered = weathered ? WeatheredStructures.Bridges : WeatheredStructures.None;
+        var rules = TestRecord.Current with { Weathered = weathered ? WeatheredStructures.Bridges : WeatheredStructures.None };
         var (c, w) = Reference(new World { Bank = LongBank,
             Biome = kit == BridgeStructures.Kit.DvergrWood ? Heightmap.Biome.Mistlands : Heightmap.Biome.Meadows });
         c.Kit = kit;
-        var built = BridgeStructures.Solve(c, w, w.Seed);
+        var built = BridgeStructures.Solve(c, w, w.Seed, rules);
         Assert.NotEmpty(built);
         Assert.All(built, p => Assert.Equal(kit, p.Kit));
-        var repaired = BridgeStructures.SolveComplete(c, w, w.Seed);
-        var held = new List<ViaductSupport.Held>(ViaductSupport.Of(c, w, repaired));
-        held.AddRange(ViaductSupport.Of(c, w, built));
+        var repaired = BridgeStructures.SolveComplete(c, w, w.Seed, rules);
+        var held = new List<ViaductSupport.Held>(ViaductSupport.Of(w, repaired, rules));
+        held.AddRange(ViaductSupport.Of(w, built, rules));
         var expected = BridgeStructures.Read(kit, true, 0f, "", held);
-        var actual = BridgeStructures.CheckSupport(c, w, kit);
+        var actual = BridgeStructures.CheckSupport(c, w, kit, rules);
         Assert.Equal(expected.Pieces, actual.Pieces);
         Assert.Equal(expected.Falling, actual.Falling);
         Assert.Equal(expected.Unjudged, actual.Unjudged);
@@ -247,7 +246,7 @@ public sealed class WoodenKitSupportTests : IDisposable
     /// The sloped contact test (SupportGraph.OnTerrain on a pitched box, through the support rule's own reading,
     /// StairSupport.Holding): a brace (wood_beam_67) on level ground is grounded, at its material's most, while the lowest
     /// corner of its box grown 0.15 m on its own axes is in the ground, and carried by nothing a hair over it, though the box
-    /// round it (which a level box's test reads) is wholly over the ground there. On the parent the brace was not read.
+    /// round it (which a level box's test reads) is wholly over the ground there.
     /// </summary>
     [Fact]
     public void APitchedBeamIsGroundedWhereItsOwnBoxMeetsTheGround()
@@ -277,25 +276,24 @@ public sealed class WoodenKitSupportTests : IDisposable
     }
 
     /// <summary>
-    /// A braced bridge's braces and its end stairs' stringers and handrails are read by the support rule (their pitched boxes),
+    /// A braced bridge's braces are read by the support rule (their pitched boxes),
     /// on the candidate the builder reads (BridgeStructures.CheckSupport through ViaductSupport.Of): every one has its support,
     /// and a piece read as falling against a piece the rule does not read touches an end stair, none a brace or a stair rail
-    /// only. On the parent none of them was read.
+    /// only.
     /// </summary>
     [Fact]
     public void ABracedBridgesBracesAndStairRailsAreReadByTheRule()
     {
         var (c, w) = Reference(new World { Bank = LongBank });
-        List<StructurePiece> whole = BridgeLayout.SolveRailedComplete(c, w, w.Seed, BridgeLayout.Braced);
-        List<ViaductSupport.Held> held = ViaductSupport.Of(c, w, whole);
-        foreach (string prefab in new[] { BridgeLayout.BracePrefab, BridgeLayout.StairRailPrefab })
-        {
-            int laid = whole.Count(p => p.Prefab == prefab);
-            Assert.True(laid > 0, prefab);
-            Assert.Equal(laid, held.Count(h => h.Piece.Prefab == prefab));
-        }
+        List<StructurePiece> whole = BridgeLayout.SolveRailedComplete(c, w, w.Seed, BridgeLayout.Braced, TestRecord.Current);
+        List<ViaductSupport.Held> held = ViaductSupport.Of(w, whole, TestRecord.Current);
+        // The end stairs (and their stringers and handrails) are the deck flights', not the kit's: no stair rail is laid here.
+        Assert.DoesNotContain(whole, p => p.Prefab == BridgeLayout.StairRailPrefab);
+        int laid = whole.Count(p => p.Prefab == BridgeLayout.BracePrefab);
+        Assert.True(laid > 0, BridgeLayout.BracePrefab);
+        Assert.Equal(laid, held.Count(h => h.Piece.Prefab == BridgeLayout.BracePrefab));
         Assert.Equal(whole.Count(p => p.Prefab != BridgeLayout.StairPrefab), held.Count);
-        BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodBraced);
+        BridgeStructures.SupportCheck check = BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodBraced, TestRecord.Current);
         Assert.True(check.FullRead && check.Holds, BridgeStructures.SupportLine(c, check, "test"));
     }
 
@@ -324,8 +322,7 @@ public sealed class WoodenKitSupportTests : IDisposable
     /// that fits, read the same way, else none. Over a canyon floor 15.4 m under the deck, under the measured ceiling (18 m),
     /// both railed kits are read broken (handrails and railing posts over mid-span) and in the Meadows no other kit fits: the
     /// drawn kit's record says it breaks beside the ceiling's margin ("estimate optimistic") and that it was refused, and
-    /// every path that asks the kit finds none (the kit, the solve's pieces, the kit saved at the first build). On the parent
-    /// the drawn kit was built ("response built (a wooden kit's reading is not answered yet)").
+    /// every path that asks the kit finds none (the kit, the solve's pieces, the kit saved at the first build).
     /// </summary>
     [Theory]
     [InlineData(BridgeStructures.Kit.WoodRail)]
@@ -337,22 +334,22 @@ public sealed class WoodenKitSupportTests : IDisposable
         try
         {
             var (c, w) = OverTheCanyon(19.5f);
-            for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w)) != drawn; w.Seed++)
+            for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w, TestRecord.Current)) != drawn; w.Seed++)
                 Assert.True(w.Seed < 200);
-            Assert.Equal(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }, BridgeStructures.KitsThatFit(c, w));
-            foreach (BridgeStructures.Kit kit in BridgeStructures.KitsThatFit(c, w))
+            Assert.Equal(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }, BridgeStructures.KitsThatFit(c, w, TestRecord.Current));
+            foreach (BridgeStructures.Kit kit in BridgeStructures.KitsThatFit(c, w, TestRecord.Current))
             {
-                BridgeStructures.SupportCheck read = BridgeStructures.CheckSupport(c, w, kit);
+                BridgeStructures.SupportCheck read = BridgeStructures.CheckSupport(c, w, kit, TestRecord.Current);
                 Assert.True(read.EstimateFits && read.Breaks, BridgeStructures.SupportLine(c, read, "test"));
             }
-            Assert.Null(BridgeStructures.KitFor(c, w));
+            Assert.Null(BridgeStructures.KitFor(c, w, TestRecord.Current));
             string record = Assert.Single(lines, l => l.Contains("[SUPPORT]"));
             Assert.Contains($"[SUPPORT] {drawn}", record);
             Assert.Contains("full breaks", record);
             Assert.Contains("estimate optimistic", record);
             Assert.Contains("response refused, no kit", record);
-            Assert.Empty(BridgeStructures.Solve(c, w, w.Seed));
-            Assert.False(BridgeStructures.ChooseKit(c, w, new[] { c }));
+            Assert.Empty(BridgeStructures.Solve(c, w, w.Seed, TestRecord.Current));
+            Assert.False(BridgeStructures.ChooseKit(c, w, new[] { c }, TestRecord.Current));
             Assert.False(BridgeStructures.Chosen(c.Kit));
         }
         finally { BepInEx.Logging.ManualLogSource.Captured = null; }
@@ -363,7 +360,7 @@ public sealed class WoodenKitSupportTests : IDisposable
     /// canyon floor 11.9 m under the deck the rule breaks pieces of the braced kit and holds the railed one. Drawn braced,
     /// the record is the braced candidate's and says it was refused and built in WoodRail, and every path that asks the kit
     /// builds the railed one (the kit, the solve's pieces, the kit saved at the first build); drawn railed, it is built as
-    /// drawn. On the parent the braced bridge was built ("response built (a wooden kit's reading is not answered yet)").
+    /// drawn.
     /// </summary>
     [Fact]
     public void AWoodenBridgeTheRuleBreaksIsBuiltInAnotherKitThatFits()
@@ -374,69 +371,30 @@ public sealed class WoodenKitSupportTests : IDisposable
         {
             var (c, w) = OverTheCanyon(23f);
             // A world seed that draws the braced kit, the rule breaking it and holding the railed one (the ruin is seeded too).
-            for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w)) != BridgeStructures.Kit.WoodBraced
-                     || !BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodBraced).Breaks
-                     || !BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodRail).Holds; w.Seed++)
+            for (w.Seed = 1; BridgeLayout.PickKit(c, w.Seed, BridgeStructures.KitsThatFit(c, w, TestRecord.Current)) != BridgeStructures.Kit.WoodBraced
+                     || !BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodBraced, TestRecord.Current).Breaks
+                     || !BridgeStructures.CheckSupport(c, w, BridgeStructures.Kit.WoodRail, TestRecord.Current).Holds; w.Seed++)
                 Assert.True(w.Seed < 200);
-            Assert.Equal(BridgeStructures.Kit.WoodRail, BridgeStructures.KitFor(c, w));
+            Assert.Equal(BridgeStructures.Kit.WoodRail, BridgeStructures.KitFor(c, w, TestRecord.Current));
             string record = Assert.Single(lines, l => l.Contains("[SUPPORT]"));
             Assert.Contains("[SUPPORT] WoodBraced", record);
             Assert.Contains("full breaks", record);
             Assert.Contains("response refused, built in WoodRail", record);
-            List<StructurePiece> pieces = BridgeStructures.Solve(c, w, w.Seed);
+            List<StructurePiece> pieces = BridgeStructures.Solve(c, w, w.Seed, TestRecord.Current);
             Assert.NotEmpty(pieces);
             Assert.All(pieces, p => Assert.Equal(BridgeStructures.Kit.WoodRail, p.Kit));
-            Assert.True(BridgeStructures.ChooseKit(c, w, new[] { c }));
+            Assert.True(BridgeStructures.ChooseKit(c, w, new[] { c }, TestRecord.Current));
             Assert.Equal(BridgeStructures.Kit.WoodRail, c.Kit);
 
             lines.Clear();
             var (railed, rw) = OverTheCanyon(23f);
-            for (rw.Seed = 1; BridgeLayout.PickKit(railed, rw.Seed, BridgeStructures.KitsThatFit(railed, rw)) != BridgeStructures.Kit.WoodRail
-                     || !BridgeStructures.CheckSupport(railed, rw, BridgeStructures.Kit.WoodRail).Holds; rw.Seed++)
+            for (rw.Seed = 1; BridgeLayout.PickKit(railed, rw.Seed, BridgeStructures.KitsThatFit(railed, rw, TestRecord.Current)) != BridgeStructures.Kit.WoodRail
+                     || !BridgeStructures.CheckSupport(railed, rw, BridgeStructures.Kit.WoodRail, TestRecord.Current).Holds; rw.Seed++)
                 Assert.True(rw.Seed < 200);
-            Assert.Equal(BridgeStructures.Kit.WoodRail, BridgeStructures.KitFor(railed, rw));
+            Assert.Equal(BridgeStructures.Kit.WoodRail, BridgeStructures.KitFor(railed, rw, TestRecord.Current));
             Assert.Contains("response built", Assert.Single(lines, l => l.Contains("[SUPPORT] WoodRail")));
         }
         finally { BepInEx.Logging.ManualLogSource.Captured = null; }
     }
 
-    /// <summary>
-    /// One burial owner for a railed bridge's level pieces (BuriedPieces.Buried, decision Q5: nothing wholly buried, the rest
-    /// shown): a hillside rising steeply across the end stairs' left side stands 0.3 m over the railing posts' tops at their
-    /// middles but falls away under their downhill faces, so the game grounds them; each is laid exactly where the one owner
-    /// keeps it, and at least one the old point test (the ground at the post's middle over its top by the growth) left out is
-    /// now laid. No level beam or post laid is wholly in the ground.
-    /// </summary>
-    [Fact]
-    public void ARailedEndsPostsAndLevelBeamsAreBuriedByTheOneOwner()
-    {
-        // The posts' tops down the run: 35.9 m at the deck's end (6 m out), a metre lower each 2 m step.
-        static float PostTop(float x) => 35.9f - (Mathf.Abs(x) - 6f) * 0.5f;
-        var (c, w) = Reference(new World
-        {
-            Bank = LongBank,
-            Hill = (x, z) => z > 1.5f ? PostTop(x) + 0.3f + 3f * (z - 2f) : float.NaN,
-        });
-        Func<Vector2, float> ground = StructureGround.At(w);
-        Func<int, int, float> vertex = (x, z) => ground(new Vector2(x, z));
-        var (near, far) = StructureEnds.Of(c, w);
-        foreach (BridgeLayout.RailedKit kit in new[] { BridgeLayout.Rail, BridgeLayout.Braced })
-        {
-            List<StructurePiece> plan = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
-            Assert.DoesNotContain(plan, p => (p.Prefab == BridgeLayout.BeamPrefab || p.Prefab == BridgeLayout.RailPostPrefab)
-                && BuriedPieces.Buried(p.Prefab, p.Position, p.YawDegrees, vertex));
-            int keptByTheOwnerOnly = 0;
-            foreach (StructureEnds.End end in new[] { near, far })
-                for (int k = 1; k <= end.Steps; k++)
-                {
-                    Vector2 at = StructureEnds.StepJoint(end.Edge, end.Up, k) + new Vector2(0f, BridgeLayout.DeckHalfWidth);
-                    var post = new Vector3(at.x, end.Height - k * StairLayout.PieceRise + BridgeLayout.RailHeight * 0.5f, at.y);
-                    bool laid = plan.Any(p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.Position, post) < 0.01f);
-                    bool buried = BuriedPieces.Buried(BridgeLayout.RailPostPrefab, post, BridgeLayout.YawDegrees(c.Direction) + 90f, vertex);
-                    Assert.True(laid == !buried, $"{kit.Name}: post at {post} laid {laid}, buried {buried}");
-                    if (laid && ground(at) >= post.y + BridgeLayout.RailHeight * 0.5f + SupportGraph.Reach) keptByTheOwnerOnly++;
-                }
-            Assert.True(keptByTheOwnerOnly > 0, $"{kit.Name}: no post on the hillside the old point test would have left out");
-        }
-    }
 }

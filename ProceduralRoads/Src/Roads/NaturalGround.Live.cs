@@ -13,7 +13,4 @@ internal static partial class NaturalGround
 
     /// <summary><see cref="Live(Vector3, out float)"/>'s height alone, as the game gives it.</summary>
     internal static float Live(Vector3 at) => ZoneSystem.instance.GetGroundHeight(at);
-
-    /// <summary>Diagnostics only: the loaded heightmap's height at a point (Heightmap.GetHeight).</summary>
-    internal static bool Loaded(Vector3 at, out float height) => Heightmap.GetHeight(at, out height);
 }

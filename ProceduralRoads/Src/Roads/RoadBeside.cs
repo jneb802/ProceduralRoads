@@ -20,8 +20,8 @@ public static class RoadBeside
     /// corridor distance (docs/OWNERS.md).</summary>
     public static float CorridorDistance(float width) => width + RoadConstants.TerrainBlendMargin;
 
-    /// <summary>The corridor (<see cref="CorridorDistance"/>) at the Roads/RoadWidth setting: what the beside-road rules ask. The one owner of road width, and every rule that follows it (docs/OWNERS.md).</summary>
-    public static float Current => CorridorDistance(RoadNetworkGenerator.RoadWidth);
+    /// <summary>The corridor (<see cref="CorridorDistance"/>) at the road's width (<see cref="RoadConstants.RoadWidth"/>): what the beside-road rules ask.</summary>
+    public static float Current => CorridorDistance(RoadConstants.RoadWidth);
     /// <summary>Nearer than this a road is on the other road: the trunk the two share, not beside it.</summary>
     public const float OnRoad = 1f;
     /// <summary>Within this of the other road's surface it is beside it at its height.</summary>

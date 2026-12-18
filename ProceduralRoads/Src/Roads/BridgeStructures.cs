@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace ProceduralRoads;
@@ -17,7 +18,7 @@ public sealed class BridgeStructures : IStructureSource
     {
         foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()))
         {
-            List<StructurePiece> bridge = PiecesOf(crossing, world, seed);
+            List<StructurePiece> bridge = PiecesOf(crossing, world, seed, RoadRules.OfNetwork);
             // Held back whole by every zone its pieces' bodies reach (StructurePlans.HoldWhole); started by the zones they are
             // laid in, debris on the riverbed not counted.
             StructurePlans.HoldWhole(bridge);
@@ -26,7 +27,7 @@ public sealed class BridgeStructures : IStructureSource
                 if (piece.Kind != StructurePieceKind.Debris)
                     bridgeZones.Add(ZoneSystem.GetZone(piece.Position));
             RoadCrossing site = crossing;
-            var planned = new PlannedSite(bridge, () => BuiltBridges.Of(site) != null, w => Build(site, w, w.GetSeed(), bridge), bridgeZones);
+            var planned = new PlannedSite(bridge, () => BuiltBridges.Of(site) != null, w => Build(site, w, w.GetSeed(), RoadRules.OfNetwork, bridge), bridgeZones);
             foreach (StructurePiece piece in bridge)
                 piece.Site = planned;
             foreach (StructurePiece piece in bridge)
@@ -77,10 +78,10 @@ public sealed class BridgeStructures : IStructureSource
     /// <see cref="Kit.Undecided"/>, its kit chosen when it is first built (<see cref="ChooseKit"/>); a wading or raised ford
     /// has none. A crossing that has a kit already (one it shares with the crossing it snapped to) keeps it.
     /// </summary>
-    public static void DecideKind(RoadCrossing crossing, WorldGenerator world)
+    public static void DecideKind(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (crossing == null || crossing.Kit.HasValue || !HasDeck(crossing)) return;
-        crossing.Kit = IsViaduct(crossing, world) ? Kit.DvergrViaduct : Kit.Undecided;
+        crossing.Kit = IsViaduct(crossing, world, rules) ? Kit.DvergrViaduct : Kit.Undecided;
     }
 
     /// <summary>
@@ -89,13 +90,13 @@ public sealed class BridgeStructures : IStructureSource
     /// (<see cref="BridgeLayout.DistinctSites"/>), so its other zones, later visits, every player and the repair report
     /// read the same. A crossing with its kit keeps it, whatever kits are installed later. Whether a kit was chosen now.
     /// </summary>
-    public static bool ChooseKit(RoadCrossing crossing, WorldGenerator world, IEnumerable<RoadCrossing> network) =>
-        ChooseKit(crossing, world, network, Installed);
+    public static bool ChooseKit(RoadCrossing crossing, WorldGenerator world, IEnumerable<RoadCrossing> network, RoadRules rules) =>
+        ChooseKit(crossing, world, network, Installed, rules);
 
-    internal static bool ChooseKit(RoadCrossing crossing, WorldGenerator world, IEnumerable<RoadCrossing> network, IReadOnlyList<Kit> installed)
+    internal static bool ChooseKit(RoadCrossing crossing, WorldGenerator world, IEnumerable<RoadCrossing> network, IReadOnlyList<Kit> installed, RoadRules rules)
     {
         if (crossing == null || Chosen(crossing.Kit) || world == null) return false;
-        return KitAmong(crossing, world, installed) is Kit kit && KeepKit(crossing, kit, network);
+        return KitAmong(crossing, world, installed, rules) is Kit kit && KeepKit(crossing, kit, network);
     }
 
     /// <summary>A kit saved on a crossing not built yet and every record of its site (<see cref="ChooseKit"/>): the kit its
@@ -143,12 +144,12 @@ public sealed class BridgeStructures : IStructureSource
     /// <summary>The deepest deck a crossing may be built in, the envelope every kit lays its deck within (as
     /// <see cref="DeckHalfWidth"/>), asked without choosing a kit: its saved kit's, a viaduct's, else the deepest of the kits
     /// that fit it (<see cref="KitsThatFit"/>). 0 where none does. The one owner of the ground under a deck (docs/OWNERS.md).</summary>
-    public static float DeckDepth(RoadCrossing crossing, WorldGenerator world)
+    public static float DeckDepth(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (Chosen(crossing.Kit)) return DeckDepth(crossing.Kit!.Value);
-        if (IsViaduct(crossing, world)) return DeckDepth(Kit.DvergrViaduct);
+        if (IsViaduct(crossing, world, rules)) return DeckDepth(Kit.DvergrViaduct);
         float depth = 0f;
-        foreach (Kit kit in KitsThatFit(crossing, world)) depth = Mathf.Max(depth, DeckDepth(kit));
+        foreach (Kit kit in KitsThatFit(crossing, world, rules)) depth = Mathf.Max(depth, DeckDepth(kit));
         return depth;
     }
 
@@ -163,13 +164,13 @@ public sealed class BridgeStructures : IStructureSource
     /// its walking surface (StructureEnds.JoinOverlap), is cut down here too. The one owner of the ground under a deck
     /// (docs/OWNERS.md), every kit's and the viaduct's.
     /// </summary>
-    public static List<Vector3> GroundUnderDeck(RoadCrossing crossing, WorldGenerator world, float reach)
+    public static List<Vector3> GroundUnderDeck(RoadCrossing crossing, WorldGenerator world, float reach, RoadRules rules)
     {
         var cuts = new List<Vector3>();
         if (!HasDeck(crossing)) return cuts;
-        var (near, far) = Ends(crossing, world);
+        var (near, far) = Ends(crossing, world, rules);
         if (!near.IsStructure || !far.IsStructure) return cuts;
-        float depth = DeckDepth(crossing, world);
+        float depth = DeckDepth(crossing, world, rules);
         float half = Vector2.Distance(near.Edge, far.Edge) * 0.5f;
         foreach (StructureEnds.End end in new[] { near, far })
             for (float along = RoadCrossingDetector.DeckLineStep; along <= half + 1e-3f; along += RoadCrossingDetector.DeckLineStep)
@@ -207,7 +208,7 @@ public sealed class BridgeStructures : IStructureSource
     /// height, width, ends, ship's way), so <see cref="DeckHeight"/>, <see cref="DeckHalfWidth"/>, <see cref="Ends"/> and
     /// the generator ask only whether it is a viaduct.</para>
     /// </summary>
-    public static Kit? KitFor(RoadCrossing crossing, WorldGenerator world) => KitAmong(crossing, world, Installed);
+    public static Kit? KitFor(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => KitAmong(crossing, world, Installed, rules);
 
     /// <summary>
     /// The mounds a crossing's road stores for its stone bridge (RoadNetworkGenerator.GroundOf): where the stone kit belongs
@@ -217,15 +218,15 @@ public sealed class BridgeStructures : IStructureSource
     /// viaduct, a crossing whose kit is chosen, or one the stone kit fits without them. The bridge on them is read by the
     /// support rule before its kit is chosen, as any stone bridge (<see cref="CheckSupport"/>).
     /// </summary>
-    internal static List<StructureGround.Mound> StoneMounds(RoadCrossing crossing, WorldGenerator world)
+    internal static List<StructureGround.Mound> StoneMounds(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         var none = new List<StructureGround.Mound>();
-        if (crossing == null || world == null || Chosen(crossing.Kit) || !HasDeck(crossing) || IsViaduct(crossing, world)) return none;
-        if (InMistlands(crossing, world) || !LeansTo(crossing, world, StairKit.StoneOverWoodBelongs) || BridgeLayout.StoneFits(crossing, world)) return none;
-        if (BridgeLayout.StoneMounds(crossing, world) is not { Count: > 0 } mounds) return none;
+        if (crossing == null || world == null || Chosen(crossing.Kit) || !HasDeck(crossing) || IsViaduct(crossing, world, rules)) return none;
+        if (InMistlands(crossing, world) || !LeansTo(crossing, world, StairKit.StoneOverWoodBelongs) || BridgeLayout.StoneFits(crossing, world, rules)) return none;
+        if (BridgeLayout.StoneMounds(crossing, world, rules) is not { Count: > 0 } mounds) return none;
         var fit = new List<Kit>();
         foreach (Kit kit in Installed)
-            if (kit == Kit.Stone || Fits(kit, crossing, world)) fit.Add(kit);
+            if (kit == Kit.Stone || Fits(kit, crossing, world, rules)) fit.Add(kit);
         return BridgeLayout.PickKit(crossing, world.GetSeed(), fit) == Kit.Stone ? mounds : none;
     }
 
@@ -239,22 +240,67 @@ public sealed class BridgeStructures : IStructureSource
     /// responded to the same way (<see cref="Respond"/>): the saved kit where the rule does not break it, else another kit
     /// that fits, else none; the kit it is built in is saved as its pieces go out (<see cref="ChooseKits"/>). Every kit the
     /// rule answers alike, stone and wooden; the viaduct reads its own at every solve (<see cref="DvergrViaduct.Solve"/>).</para></summary>
-    internal static Kit? KitAmong(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<Kit> installed, bool say = true)
+    internal static Kit? KitAmong(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<Kit> installed, RoadRules rules, bool say = true)
     {
         if (crossing == null) return null;
         if (crossing.Kit is Kit stored && stored != Kit.Undecided)
         {
             if (stored == Kit.DvergrViaduct || world == null) return stored;
             if (BuiltBridges.Of(crossing) != null) return stored;
-            return Respond(crossing, world, stored, KitsThatFit(crossing, world, installed), saved: true, say);
+            return Respond(crossing, world, stored, KitsThatFit(crossing, world, installed, rules), rules, saved: true, say);
         }
         if (!HasDeck(crossing)) return null;
-        if (IsViaduct(crossing, world)) return Kit.DvergrViaduct;
+        if (IsViaduct(crossing, world, rules)) return Kit.DvergrViaduct;
         if (world == null) return null;
-        IReadOnlyList<Kit> fit = KitsThatFit(crossing, world, installed);
-        if (fit.Count == 0) return null;
-        return Respond(crossing, world, BridgeLayout.PickKit(crossing, world.GetSeed(), fit), fit, say: say);
+        if (Draw(crossing, world, installed, rules) is not (Kit pick, var fit)) return null;
+        return Respond(crossing, world, pick, fit, rules, say: say);
     }
+
+    /// <summary>The draw among the kits that fit a crossing not built yet (<see cref="KitsThatFit"/>, <see cref="BridgeLayout.PickKit"/>),
+    /// before the support rule reads the bridge drawn: the one draw <see cref="KitAmong"/> responds to and <see cref="Drawn"/> reads.
+    /// A crossing whose ends are met by flights (StructureEnds.EndFlightKit) is drawn and answered among the kits that fit whose stairs
+    /// are that flight's kit (<see cref="StairKitOf"/>, else StructureEnds.BiomeFlightKit): a stone or black marble flight never at a
+    /// wooden kit's end, a wooden kit's own flight never at a stone bridge's, so where none of
+    /// those fits or holds it is built in no kit (reject, never protect). Null where none fits.</summary>
+    private static (Kit pick, IReadOnlyList<Kit> fit)? Draw(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<Kit> installed, RoadRules rules)
+    {
+        IReadOnlyList<Kit> fit = KitsThatFit(crossing, world, installed, rules);
+        if (StructureEnds.EndFlightKit(crossing) is StairKit flown)
+            fit = fit.Where(k => (StairKitOf(k) ?? StructureEnds.BiomeFlightKit(crossing, world, rules)) == flown).ToList();
+        return fit.Count == 0 ? null : (BridgeLayout.PickKit(crossing, world.GetSeed(), fit), fit);
+    }
+
+    /// <summary>
+    /// The kit a crossing is drawn in before its bridge is read by the support rule (<see cref="KitAmong"/> without
+    /// <see cref="Respond"/>, which reads the solved bridge and so its ends): its saved kit, a viaduct's, else the one
+    /// <see cref="Draw"/> gives; null where none fits or it has no deck. What a structure's ends read while they are met
+    /// (StructureEnds.FlightKit: a wooden kit's ends up are flights in its own stair kit), before the ends its
+    /// bridge is solved to exist.
+    /// </summary>
+    internal static Kit? Drawn(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
+    {
+        if (crossing == null) return null;
+        if (Chosen(crossing.Kit)) return crossing.Kit;
+        if (!HasDeck(crossing)) return null;
+        if (IsViaduct(crossing, world, rules)) return Kit.DvergrViaduct;
+        if (world == null) return null;
+        return Draw(crossing, world, Installed, rules)?.pick;
+    }
+
+    /// <summary>The wooden kits (their ends up are flights in their own stair kits, <see cref="StairKitOf"/>,
+    /// never a stone or black marble flight): the railed kits and the Dvergr wood kit.</summary>
+    public static bool IsWood(Kit? kit) => kit is Kit.WoodRail or Kit.WoodBraced or Kit.DvergrWood;
+
+    /// <summary>A bridge or viaduct kit's own stair kit, its ends' flights laid in (StructureEnds.FlightKit): the railed kits'
+    /// <see cref="StairKit.Wood"/>, the Dvergr wood kit's <see cref="StairKit.DvergrWood"/>, and the Dvergr viaduct's
+    /// <see cref="StairKit.BlackMarble"/> (its stepped black marble parapet); null for stone bridges (chosen by biome).</summary>
+    internal static StairKit? StairKitOf(Kit? kit) => kit switch
+    {
+        Kit.WoodRail or Kit.WoodBraced => StairKit.Wood,
+        Kit.DvergrWood => StairKit.DvergrWood,
+        Kit.DvergrViaduct => StairKit.BlackMarble,
+        _ => null,
+    };
 
     /// <summary>
     /// Whether a crossing with a deck is built in no kit (docs/OWNERS.md, a structure's final support): its kit read as at kit
@@ -268,11 +314,18 @@ public sealed class BridgeStructures : IStructureSource
     /// exemption. What the network asks of a crossing before it keeps a road over it (RoadNetworkGenerator.WithNoKit): a road is never
     /// stored over a deck with no structure, nor up to a viaduct that lays nothing.
     /// </summary>
-    internal static bool BuiltInNoKit(RoadCrossing crossing, WorldGenerator world)
+    internal static bool BuiltInNoKit(RoadCrossing crossing, WorldGenerator world, RoadRules rules) =>
+        BuiltInNoKit(crossing, world, rules, out _);
+
+    /// <inheritdoc cref="BuiltInNoKit(RoadCrossing, WorldGenerator, RoadRules)"/>
+    /// <param name="kit">The kit it reads it built in (null for none): the one its final check's record of clips reports
+    /// (RoadNetworkGenerator.WithNoKit, NetworkGround.ClipsLaid).</param>
+    internal static bool BuiltInNoKit(RoadCrossing crossing, WorldGenerator world, RoadRules rules, out Kit? kit)
     {
+        kit = null;
         if (!HasDeck(crossing) || world == null) return false;
-        Kit? kit = KitAmong(crossing, world, Installed, say: false);
-        if (kit == Kit.DvergrViaduct) return DvergrViaduct.Refuses(crossing, world, world.GetSeed());
+        kit = KitAmong(crossing, world, Installed, rules, say: false);
+        if (kit == Kit.DvergrViaduct && DvergrViaduct.Refuses(crossing, world, world.GetSeed(), rules)) { kit = null; return true; }
         return kit == null;
     }
 
@@ -285,9 +338,9 @@ public sealed class BridgeStructures : IStructureSource
     /// says its own, once. The kit drawn at kit choice and a saved kit solved again (<see cref="KitAmong"/>) are answered by
     /// this one response; asked before a road is stored (<see cref="BuiltInNoKit"/>), it says nothing (<paramref name="say"/>).
     /// </summary>
-    private static Kit? Respond(RoadCrossing crossing, WorldGenerator world, Kit pick, IReadOnlyList<Kit> fit, bool saved = false, bool say = true)
+    private static Kit? Respond(RoadCrossing crossing, WorldGenerator world, Kit pick, IReadOnlyList<Kit> fit, RoadRules rules, bool saved = false, bool say = true)
     {
-        SupportCheck check = CheckSupport(crossing, world, pick);
+        SupportCheck check = CheckSupport(crossing, world, pick, rules);
         // Every kit's admission is a cheap estimate: the bridge it would lay is read by the game's support rule before it is
         // chosen, and where the rule breaks a piece of it, in any kit, another kit that fits is drawn and read, until one the
         // rule does not break or none is left. A reading not made (ground not known under a piece) is no verdict: the
@@ -305,7 +358,7 @@ public sealed class BridgeStructures : IStructureSource
             rest.Remove(read.Kit);
             built = rest.Count == 0 ? null : BridgeLayout.PickKit(crossing, world.GetSeed(), rest);
             if (built is not Kit other) break;
-            read = CheckSupport(crossing, world, other);
+            read = CheckSupport(crossing, world, other, rules);
         }
         if (say)
             SaySupport(crossing, check, (!check.Breaks ? "built" : built is Kit k ? $"refused, built in {k}" : "refused, no kit")
@@ -319,7 +372,7 @@ public sealed class BridgeStructures : IStructureSource
     private static readonly object s_saidOnUnknownGround = new();
 
     /// <summary>
-    /// The calibration record of one selected candidate (decision 6p; docs/OWNERS.md, a structure's final support), said once
+    /// The calibration record of one selected candidate (docs/OWNERS.md, a structure's final support), said once
     /// per crossing to the log, where the offline maps tool and a game log can read it: its kit, the cheap estimate's verdict
     /// and margin, the support rule's reading of the same pieces (or that it was not read), and what the builder did. One line,
     /// <c>[SUPPORT]</c> first. It decides nothing.
@@ -411,7 +464,7 @@ public sealed class BridgeStructures : IStructureSource
     /// <paramref name="kit"/>'s candidate over <paramref name="crossing"/> read as <see cref="SupportCheck"/> says. The stone
     /// kit: its estimate <see cref="BridgeLayout.StoneFitMargin"/>; the bridge laid whole and ruined
     /// (<see cref="BridgeLayout.SolveStoneComplete"/>, <see cref="BridgeLayout.SolveStone"/>) read by the support rule on the
-    /// finished ground (<see cref="ViaductSupport.Of(RoadCrossing, WorldGenerator, IReadOnlyList{StructurePiece})"/>, each piece
+    /// finished ground (<see cref="ViaductSupport.Of(WorldGenerator, IReadOnlyList{StructurePiece})"/>, each piece
     /// from its measured data). Where the finished ground under any of those pieces is not known
     /// (<see cref="StructureGround.FirstOnUnknownGround"/>: a location placed after its roads, its ground not read yet) the rule
     /// does not read it: ground not known is never a verdict, so its estimate stands (<see cref="SupportCheck.GroundNotKnown"/>).
@@ -421,7 +474,7 @@ public sealed class BridgeStructures : IStructureSource
     /// pitched boxes (<see cref="BuriedPieces.Measured.Pitched"/>); a piece whose measured data has no material (the end
     /// stairs, the mist lights) is not read.
     /// </summary>
-    internal static SupportCheck CheckSupport(RoadCrossing crossing, WorldGenerator world, Kit kit)
+    internal static SupportCheck CheckSupport(RoadCrossing crossing, WorldGenerator world, Kit kit, RoadRules rules)
     {
         int seed = world.GetSeed();
         bool fits;
@@ -429,7 +482,7 @@ public sealed class BridgeStructures : IStructureSource
         string unit;
         if (kit == Kit.Stone)
         {
-            int? courses = BridgeLayout.StoneFitMargin(crossing, world);
+            int? courses = BridgeLayout.StoneFitMargin(crossing, world, rules);
             fits = courses is int m && m >= 0;
             spare = courses ?? int.MinValue;
             unit = "course(s) or pillar(s) to spare";
@@ -440,16 +493,16 @@ public sealed class BridgeStructures : IStructureSource
             spare = BridgeLayout.RailedMaxColumn - BridgeLayout.PierHeight(crossing, world);
             unit = "m under the measured ceiling";
         }
-        List<StructurePiece> whole = SolveCompleteIn(kit, crossing, world, seed);
-        List<StructurePiece> built = SolveIn(kit, crossing, world, seed, kit == Kit.Stone || StructureWear.Bridges);
+        List<StructurePiece> whole = SolveCompleteIn(kit, crossing, world, seed, rules);
+        List<StructurePiece> built = SolveIn(kit, crossing, world, seed, kit == Kit.Stone || StructureWear.Bridges(rules), rules);
         var laid = new List<StructurePiece>(whole);
         laid.AddRange(built);
-        if (StructureGround.FirstOnUnknownGround(laid, StructureGround.Vertices(world)) is StructurePiece unknown)
+        if (StructureGround.FirstOnUnknownGround(laid, StructureGround.Vertices(world, rules)) is StructurePiece unknown)
             return new SupportCheck(kit, fits, spare, unit, System.FormattableString.Invariant(
                 $"ground not known under its piece at ({unknown.Position.x:F1}, {unknown.Position.z:F1})"), true, 0, 0, float.NaN, "");
         var check = new List<ViaductSupport.Held>();
-        check.AddRange(ViaductSupport.Of(crossing, world, whole));
-        check.AddRange(ViaductSupport.Of(crossing, world, built));
+        check.AddRange(ViaductSupport.Of(world, whole, rules));
+        check.AddRange(ViaductSupport.Of(world, built, rules));
         return Read(kit, fits, spare, unit, check);
     }
 
@@ -474,11 +527,11 @@ public sealed class BridgeStructures : IStructureSource
     /// record saved without its kind or not yet stored, <see cref="DvergrViaduct.Applies"/>. Asked without choosing among
     /// the other kits: the deck height and the ends (<see cref="DeckHeight"/>, <see cref="Ends"/>) are the viaduct's or else
     /// every other kit's alike.</summary>
-    public static bool IsViaduct(RoadCrossing crossing, WorldGenerator world)
+    public static bool IsViaduct(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (crossing == null) return false;
         if (crossing.Kit is Kit stored) return stored == Kit.DvergrViaduct;
-        return HasDeck(crossing) && DvergrViaduct.Applies(crossing, world);
+        return HasDeck(crossing) && DvergrViaduct.Applies(crossing, world, rules);
     }
 
     /// <summary>Whether a crossing is a structure with a deck, whatever its kit: a bridge, or a ford laid as a span (its
@@ -489,27 +542,27 @@ public sealed class BridgeStructures : IStructureSource
 
     /// <summary>The installed kits that fit a crossing that is not a viaduct, in their fixed order (<see cref="Installed"/>,
     /// <see cref="Fits"/>).</summary>
-    public static IReadOnlyList<Kit> KitsThatFit(RoadCrossing crossing, WorldGenerator world) => KitsThatFit(crossing, world, Installed);
+    public static IReadOnlyList<Kit> KitsThatFit(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => KitsThatFit(crossing, world, Installed, rules);
 
-    internal static IReadOnlyList<Kit> KitsThatFit(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<Kit> installed)
+    internal static IReadOnlyList<Kit> KitsThatFit(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<Kit> installed, RoadRules rules)
     {
         var kits = new List<Kit>();
         foreach (Kit kit in installed)
-            if (Fits(kit, crossing, world)) kits.Add(kit);
+            if (Fits(kit, crossing, world, rules)) kits.Add(kit);
         return kits;
     }
 
     /// <summary>Whether a kit can be laid over a crossing that is not a viaduct, as the network saved it: the Dvergr wood
     /// kit in the Mistlands; the railed kits anywhere else; the stone kit from the Black Forest on (every biome but the
     /// Meadows and the Mistlands) where it fits (<see cref="BridgeLayout.StoneFits"/>).</summary>
-    public static bool Fits(Kit kit, RoadCrossing crossing, WorldGenerator world)
+    public static bool Fits(Kit kit, RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         bool mistlands = InMistlands(crossing, world);
         return kit switch
         {
             Kit.DvergrWood => mistlands,
             Kit.WoodRail or Kit.WoodBraced => !mistlands,
-            Kit.Stone => StoneBelongs(crossing, world) && BridgeLayout.StoneFits(crossing, world),
+            Kit.Stone => StoneBelongs(crossing, world) && BridgeLayout.StoneFits(crossing, world, rules),
             _ => false,
         };
     }
@@ -537,7 +590,7 @@ public sealed class BridgeStructures : IStructureSource
 
     /// <summary><see cref="LeansTo(RoadCrossing, WorldGenerator, System.Func{Heightmap.Biome, bool})"/> from bank to bank.</summary>
     private static bool LeansTo(Vector2 fromBank, Vector2 toBank, WorldGenerator world, System.Func<Heightmap.Biome, bool> advanced) =>
-        RoadBiome.Leans(RoadBiome.Samples(new[] { fromBank, toBank }), (x, z) => RoadBiome.At(world, x, z), advanced);
+        RoadBiome.LeansAlong(fromBank, toBank, world, advanced);
 
     /// <summary>
     /// The pieces of one crossing, in its kit (<see cref="KitFor"/>), none without one. The one place the pieces are chosen:
@@ -550,17 +603,17 @@ public sealed class BridgeStructures : IStructureSource
     /// lays nothing: its pieces are no verdict. Said as an error once (<see cref="StructureGround.NotLaid"/>), as a staircase
     /// is; nothing waits for it.</para>
     /// </summary>
-    public static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed) =>
-        Solve(crossing, world, seed, StructureWear.Bridges);
+    public static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
+        Solve(crossing, world, seed, StructureWear.Bridges(rules), rules);
 
     /// <inheritdoc cref="Solve(RoadCrossing, WorldGenerator, int)"/>
-    internal static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered)
+    internal static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules)
     {
         System.Threading.Interlocked.Increment(ref s_solves);
         long started = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-        Kit? kit = KitFor(crossing, world);
-        List<StructurePiece> pieces = SolveIn(kit, crossing, world, seed, weathered);
-        Func<int, int, float> vertex = StructureGround.Vertices(world);
+        Kit? kit = KitFor(crossing, world, rules);
+        List<StructurePiece> pieces = SolveIn(kit, crossing, world, seed, weathered, rules);
+        Func<int, int, float> vertex = StructureGround.Vertices(world, rules);
         // Ground not known under any piece: none is laid, said as an error (a kit lays no column, shaft or screen towards
         // NaN, so the solve itself finishes).
         if (pieces.Count > 0 && StructureGround.FirstOnUnknownGround(pieces, vertex) is StructurePiece on)
@@ -589,16 +642,16 @@ public sealed class BridgeStructures : IStructureSource
     /// <summary>The pieces <paramref name="kit"/> lays over <paramref name="crossing"/>, as they are (<see cref="Solve"/>'s one
     /// switch over the kits), none for no kit. Weathered (StructureWear, the Structures.Weathered setting): pieces missing and
     /// worn, as a ruin; else whole and at full health, the gap over a ship's way still open for boats.</summary>
-    private static List<StructurePiece> SolveIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, bool weathered) =>
+    private static List<StructurePiece> SolveIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules) =>
         kit switch
         {
-            Kit.DvergrViaduct => weathered ? DvergrViaduct.Solve(crossing, world, seed) : DvergrViaduct.SolveComplete(crossing, world, seed),
-            Kit.DvergrWood => weathered ? DvergrWoodBridge.Solve(crossing, world, seed) : DvergrWoodBridge.SolveWhole(crossing, world, seed),
-            Kit.WoodRail => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Rail)
-                : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Rail),
-            Kit.WoodBraced => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Braced)
-                : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Braced),
-            Kit.Stone => weathered ? BridgeLayout.SolveStone(crossing, world, seed) : BridgeLayout.SolveStoneComplete(crossing, world, seed),
+            Kit.DvergrViaduct => weathered ? DvergrViaduct.Solve(crossing, world, seed, rules) : DvergrViaduct.SolveComplete(crossing, world, seed, rules),
+            Kit.DvergrWood => weathered ? DvergrWoodBridge.Solve(crossing, world, seed, rules) : DvergrWoodBridge.SolveWhole(crossing, world, seed, rules),
+            Kit.WoodRail => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Rail, rules)
+                : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Rail, rules),
+            Kit.WoodBraced => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Braced, rules)
+                : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Braced, rules),
+            Kit.Stone => weathered ? BridgeLayout.SolveStone(crossing, world, seed, rules) : BridgeLayout.SolveStoneComplete(crossing, world, seed, rules),
             _ => new List<StructurePiece>(),
         };
 
@@ -608,16 +661,25 @@ public sealed class BridgeStructures : IStructureSource
     /// each kit that fits, <see cref="KitsThatFit"/>), weathered and whole (<see cref="SolveIn"/>). None for a crossing with no
     /// deck. What the network asks of a crossing's structure before it keeps the road (RoadNetworkGenerator.InAnotherLocation).
     /// </summary>
-    internal static IEnumerable<StructurePiece> EveryPieceItMayLay(RoadCrossing crossing, WorldGenerator world)
+    internal static IEnumerable<StructurePiece> EveryPieceItMayLay(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
+    {
+        foreach (var (_, _, pieces) in EveryLayItMay(crossing, world, rules))
+            foreach (StructurePiece piece in pieces)
+                yield return piece;
+    }
+
+    /// <summary><see cref="EveryPieceItMayLay"/> by the lay each piece is of: each kit it may be built in, weathered and whole, in
+    /// that order, each solved as it is asked for. Its final check reads them all for its verdict and keeps the clips of the one
+    /// its kit lays (RoadNetworkGenerator.InAnotherLocation, NetworkGround.ClipsLaid).</summary>
+    internal static IEnumerable<(Kit kit, bool weathered, List<StructurePiece> pieces)> EveryLayItMay(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (!HasDeck(crossing)) yield break;
         IReadOnlyList<Kit> kits = Chosen(crossing.Kit) ? new[] { crossing.Kit!.Value }
-            : IsViaduct(crossing, world) ? new[] { Kit.DvergrViaduct } : KitsThatFit(crossing, world);
+            : IsViaduct(crossing, world, rules) ? new[] { Kit.DvergrViaduct } : KitsThatFit(crossing, world, rules);
         int seed = world.GetSeed();
         foreach (Kit kit in kits)
             foreach (bool weathered in new[] { true, false })
-                foreach (StructurePiece piece in SolveIn(kit, crossing, world, seed, weathered))
-                    yield return piece;
+                yield return (kit, weathered, SolveIn(kit, crossing, world, seed, weathered, rules));
     }
 
     private static int s_solves;
@@ -670,8 +732,8 @@ public sealed class BridgeStructures : IStructureSource
     /// <summary>The pieces of a crossing site as they are laid: those saved when its first zone was built
     /// (<see cref="BuiltBridges"/>, <see cref="StructureSites"/>), else solved now (<see cref="Solve"/>): a site nobody has reached, or one a world built
     /// zones of before sites were saved, which is laid zone by zone as it is solved.</summary>
-    public static List<StructurePiece> PiecesOf(RoadCrossing crossing, WorldGenerator world, int seed) =>
-        BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? Solve(crossing, world, seed);
+    public static List<StructurePiece> PiecesOf(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
+        BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? Solve(crossing, world, seed, rules);
 
     /// <summary>
     /// The pieces of a crossing site whose first zone is built now: <paramref name="planned"/>, the site's pieces as the plan
@@ -679,54 +741,202 @@ public sealed class BridgeStructures : IStructureSource
     /// ground they are laid on (<see cref="BuiltBridges.Keep"/>), so every later zone, on this build or a later one, lays the
     /// same pieces on the same ground. A site saved already keeps its pieces.
     /// </summary>
-    public static List<StructurePiece> Build(RoadCrossing crossing, WorldGenerator world, int seed, List<StructurePiece>? planned = null)
+    public static List<StructurePiece> Build(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules, List<StructurePiece>? planned = null)
     {
         if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
-        List<StructurePiece> pieces = planned ?? Solve(crossing, world, seed);
-        if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world));
+        List<StructurePiece> pieces = planned ?? Solve(crossing, world, seed, rules);
+        if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world, rules));
         return pieces;
     }
 
     /// <summary>The pieces of one crossing in its kit with nothing missing, the navigation gap filled in: what a player can
     /// repair it to (<see cref="Solve"/>'s plan, unruined).</summary>
-    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed) =>
-        SolveCompleteIn(KitFor(crossing, world), crossing, world, seed);
+    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
+        SolveCompleteIn(KitFor(crossing, world, rules), crossing, world, seed, rules);
 
     /// <summary>The repairable complete layout, shared by the support check and the repair plan.</summary>
-    private static List<StructurePiece> SolveCompleteIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed) => kit switch
+    private static List<StructurePiece> SolveCompleteIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) => kit switch
     {
-        Kit.DvergrViaduct => DvergrViaduct.SolveComplete(crossing, world, seed),
-        Kit.DvergrWood => DvergrWoodBridge.SolveComplete(crossing, world, seed),
-        Kit.WoodRail => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Rail),
-        Kit.WoodBraced => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Braced),
-        Kit.Stone => BridgeLayout.SolveStoneComplete(crossing, world, seed),
+        Kit.DvergrViaduct => DvergrViaduct.SolveComplete(crossing, world, seed, rules),
+        Kit.DvergrWood => DvergrWoodBridge.SolveComplete(crossing, world, seed, rules),
+        Kit.WoodRail => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Rail, rules),
+        Kit.WoodBraced => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Braced, rules),
+        Kit.Stone => BridgeLayout.SolveStoneComplete(crossing, world, seed, rules),
         _ => new List<StructurePiece>(),
     };
 
     /// <summary>The deck's walking surface in the crossing's kit and kind (<see cref="Solve"/>'s choice): a viaduct's, else
     /// the wooden kits' (<see cref="BridgeLayout.WoodDeckHeight"/>: a ford span's footbridge, or the bridge's), which every
     /// other kit shares.</summary>
-    public static float DeckHeight(RoadCrossing crossing, WorldGenerator world) =>
-        IsViaduct(crossing, world)
-            ? DvergrViaduct.DeckHeight(crossing, world) : BridgeLayout.WoodDeckHeight(crossing, world);
+    public static float DeckHeight(RoadCrossing crossing, WorldGenerator world, RoadRules rules) =>
+        IsViaduct(crossing, world, rules)
+            ? DvergrViaduct.DeckHeight(crossing, world, rules) : BridgeLayout.WoodDeckHeight(crossing, world);
 
     /// <summary>Half the deck's width, the network's envelope every kit that fits lays its deck within, asked without
     /// choosing a kit: a viaduct's; in the Mistlands the Dvergr wood kit's (its planks are
     /// <see cref="DvergrWoodBridge.BeamLength"/> beams laid across the deck); else the railed and stone kits'.</summary>
-    public static float DeckHalfWidth(RoadCrossing crossing, WorldGenerator world) =>
-        IsViaduct(crossing, world) ? DvergrViaduct.HalfWidth
-        : world != null && Fits(Kit.DvergrWood, crossing, world) ? DvergrWoodBridge.BeamLength * 0.5f
+    public static float DeckHalfWidth(RoadCrossing crossing, WorldGenerator world, RoadRules rules) =>
+        IsViaduct(crossing, world, rules) ? DvergrViaduct.HalfWidth
+        : world != null && Fits(Kit.DvergrWood, crossing, world, rules) ? DvergrWoodBridge.BeamLength * 0.5f
         : BridgeLayout.DeckHalfWidth;
+
+    // ------------------------------------------- a walk under a structure
+
+    /// <summary>A structure's piece a road under its deck keeps out of, as the deck's drawn model reads it before any solve
+    /// (<see cref="UnderDeck"/>, StairKeepOut.ModelOf): its centre on the ground, half its length along the deck and half its
+    /// width across, its underside under the deck surface (negative infinity: down to the ground). Each kit's owner says which
+    /// (DvergrViaduct.PierKeepOut, BridgeLayout.StoneKeepOut).</summary>
+    internal readonly record struct KeptOut(Vector2 Centre, float HalfAlong, float HalfAcross, float Underside);
+
+    /// <summary>Whether a road point is under a deck, and whether it may pass there (<see cref="PassUnder"/>).</summary>
+    internal enum Under { NotUnder, Under, Refused }
+
+    /// <summary>
+    /// A deck as a walk under it reads it (<see cref="UnderDeckOf(RoadCrossing, WorldGenerator?, RoadRules)"/>): its kit; its
+    /// ends, surface and half width as every under-deck check reads them (<see cref="Ends"/>, <see cref="DeckHeight"/>,
+    /// <see cref="DeckHalfWidth"/>); its floor's depth under the surface (<see cref="DeckDepth(Kit)"/>); the supports its kit's
+    /// owner models (DvergrViaduct.PierKeepOut, BridgeLayout.StoneKeepOut); and its <see cref="Bodies"/>, what a walk under it
+    /// keeps its player box out of (<see cref="PassUnder"/>).
+    /// </summary>
+    internal sealed class UnderDeck
+    {
+        public readonly Kit? Kit;
+        public readonly StructureEnds.End Near, Far;
+        public readonly float Deck, Half, Floor;
+        public readonly Vector2 Dir, Side;
+        public readonly KeptOut[] Supports;
+        /// <summary>Whether the cells off its ends stay closed to every road in the search (a valley viaduct's: its end stairs
+        /// and aprons stand on the ground there, DvergrViaduct.MarkStanding).</summary>
+        public readonly bool ClosedOffEnds;
+        /// <summary>Whether its <see cref="Bodies"/> are its solved pieces (a deck laid or being built), else its drawn model.</summary>
+        public readonly bool Solved;
+        private readonly StairKeepOut? m_solved;
+        private StairKeepOut? m_model;
+        public UnderDeck(Kit? kit, StructureEnds.End near, StructureEnds.End far, float deck, float half, Vector2 dir, IEnumerable<KeptOut> supports,
+            bool closedOffEnds, StairKeepOut? solved = null, bool isSolved = false)
+        {
+            Kit = kit; Near = near; Far = far; Deck = deck; Half = half; Dir = dir; Side = new Vector2(-dir.y, dir.x);
+            Floor = kit is Kit k ? DeckDepth(k) : 0f;
+            Supports = supports.ToArray();
+            ClosedOffEnds = closedOffEnds;
+            m_solved = solved;
+            Solved = isSolved;
+        }
+
+        /// <summary>What stands over a walk under the deck, every kit with its supports: a deck laid or being built, its own
+        /// deck's solved pieces (StairKeepOut.OfStructure, not whole: past its deck's edges the end meets its road); a deck the
+        /// search prices before any solve, its drawn model (StairKeepOut.ModelOf: its slab down to its floor, and the supports
+        /// its kit's owner models). Null for none.</summary>
+        public StairKeepOut? Bodies => Solved ? m_solved : m_model ??= StairKeepOut.ModelOf(this);
+    }
+
+    /// <summary>The deck of <paramref name="crossing"/>, laid or being built, as a walk under it reads it: its kit
+    /// (<see cref="KitFor"/>, the one owner) and its own deck's solved pieces (<see cref="UnderDeck.Bodies"/>). Null where the
+    /// crossing has no deck that meets the road.</summary>
+    internal static UnderDeck? UnderDeckOf(RoadCrossing crossing, WorldGenerator? world, RoadRules rules)
+    {
+        if (crossing == null || world == null || !HasDeck(crossing)) return null;
+        return UnderDeckOf(crossing, world, IsViaduct(crossing, world, rules) ? Kit.DvergrViaduct : KitFor(crossing, world, rules), rules,
+            StairKeepOut.OfStructure(crossing, world, whole: false, rules), solved: true);
+    }
+
+    /// <summary><see cref="UnderDeckOf(RoadCrossing, WorldGenerator?, RoadRules)"/> in <paramref name="kit"/> before any solve, its
+    /// bodies its drawn model (a viaduct the road search's line would buy over a stored road, RoadPathfinder.RoadUnderLineClear; a
+    /// short end's flight, StairKeepOut.DeckModel: the kit it is drawn in, <see cref="Drawn"/>).</summary>
+    internal static UnderDeck? UnderDeckOf(RoadCrossing crossing, WorldGenerator? world, Kit? kit, RoadRules rules) =>
+        crossing == null || world == null || !HasDeck(crossing) ? null : UnderDeckOf(crossing, world, kit, rules, null, solved: false);
+
+    private static UnderDeck? UnderDeckOf(RoadCrossing crossing, WorldGenerator world, Kit? kit, RoadRules rules, StairKeepOut? bodies, bool solved)
+    {
+        var (near, far) = Ends(crossing, world, rules);
+        if (!near.IsSet) return null;
+        IEnumerable<KeptOut> supports = kit switch
+        {
+            Kit.DvergrViaduct => DvergrViaduct.PierKeepOut(crossing, world, rules),
+            Kit.Stone => BridgeLayout.StoneKeepOut(crossing, world),
+            _ => System.Array.Empty<KeptOut>(),
+        };
+        return new UnderDeck(kit, near, far, DeckHeight(crossing, world, rules), DeckHalfWidth(crossing, world, rules), crossing.Direction, supports,
+            closedOffEnds: kit == Kit.DvergrViaduct && crossing.ValleyJump, bodies, solved);
+    }
+
+    /// <summary>Flex shaved off the top of the player headroom box when passing
+    /// under a structure (leaving 2.00 m clear above the road or walk, plenty for a 1.85 m player). Rock and vegetation clearing
+    /// keep the full <see cref="RockClearances.Top"/>.</summary>
+    internal const float PassUnderFlex = 0.1f;
+
+    /// <summary>The top of a walk's pass-under headroom box over surface <paramref name="surface"/>:
+    /// <see cref="RockClearances.Top"/> less <see cref="PassUnderFlex"/> (2.00 m clear above the road or walk). The one
+    /// pass-under headroom top, shared by roads under decks (<see cref="PassUnder"/>), staircases over or under roads
+    /// (RoadStairRuns.RoadHeadroomLowest / OverRoad / FlightUnderOf), staircases under structures (StairKeepOut), and a staircase
+    /// over its own walk (StairLayout.OverItsOwnWalk / RowsPass).</summary>
+    internal static float PassUnderTop(float surface) => RockClearances.Top(surface) - PassUnderFlex;
+
+    /// <summary>The pass-under headroom top of a walking box (<see cref="WalkBox"/> or StairLayout.ClearanceOf, whose own
+    /// stored top is <see cref="RockClearances.Top"/>): its top less <see cref="PassUnderFlex"/>.</summary>
+    internal static float PassUnderTop(in StairClearance walk) => walk.Centre.y + walk.Half.y - PassUnderFlex;
+
+    /// <summary>
+    /// The one pass-under rule (with its 0.10 m top flex), for roads and staircases
+    /// alike: may a walk at <paramref name="p"/>, its surface at <paramref name="h"/> and <paramref name="w"/> wide, pass under
+    /// the deck <paramref name="d"/>? Its player box (<see cref="WalkBox"/>: RockClearances.Bottom over its surface up to
+    /// <see cref="PassUnderTop(float)"/>, 2.00 m clear) meets no body of what stands over it (<see cref="UnderDeck.Bodies"/>:
+    /// the deck, its supports, cornices and arches, every kit). Asked by the search (RoadPathfinder's step cost, a road or a
+    /// staircase's step under a laid deck; RoadPathfinder.RoadUnderLineClear, a viaduct over a stored road) and the build
+    /// (RoadNetworkGenerator.BuiltRefusal, a road's own deck over road; RoadNetworkGenerator.UnderALaidDeck, a road under a laid
+    /// deck) alike; a staircase's walking boxes meet the same bodies (StairKeepOut.DeckModel, OfStructure).
+    /// <list type="bullet">
+    /// <item><see cref="Under.NotUnder"/>: not under the deck (StructureEnds.UnderTheDeck, the one test of that);</item>
+    /// <item><see cref="Under.Refused"/>: its player box meets one of the deck's bodies;</item>
+    /// <item><see cref="Under.Under"/>: it passes, at RoadRules.ViaductUnderPriceShare of its price in the search.</item>
+    /// </list>
+    /// </summary>
+    internal static Under PassUnder(Vector2 p, float h, float w, UnderDeck d, out string? why)
+    {
+        why = null;
+        if (!StructureEnds.UnderTheDeck(p, h, w, d.Near, d.Far, d.Deck, d.Half)) return Under.NotUnder;
+        if (d.Bodies?.MetAt(WalkBox(p, h, w, d.Dir), out StructurePieceKind kind) is Vector2 at)
+        {
+            why = FormattableString.Invariant($"{d.Deck - h:F1} m below it, its {Said(kind)} at ({at.x:F1}, {at.y:F1}) in a player's headroom");
+            return Under.Refused;
+        }
+        return Under.Under;
+    }
+
+    /// <summary>A road's walking box at <paramref name="p"/> (<paramref name="w"/> across and along, square to <paramref name="dir"/>):
+    /// from RockClearances.Bottom over its surface <paramref name="h"/> to RockClearances.Top, matching StairLayout.ClearanceOf;
+    /// pass-under checks (StairKeepOut.MetAt) read its top through <see cref="PassUnderTop(in StairClearance)"/>.</summary>
+    internal static StairClearance WalkBox(Vector2 p, float h, float w, Vector2 dir)
+    {
+        float bottom = RockClearances.Bottom(h), top = RockClearances.Top(h);
+        return new StairClearance(new Vector3(p.x, (bottom + top) * 0.5f, p.y), new Vector3(w * 0.5f, (top - bottom) * 0.5f, w * 0.5f),
+            StairLayout.Bearing(new Vector2(0f, 0f), dir), h);
+    }
+
+    /// <summary>A body's kind in a refusal's words: a support (a pier, a column, a post) or the deck.</summary>
+    private static string Said(StructurePieceKind kind) =>
+        kind is StructurePieceKind.ViaductDeck or StructurePieceKind.Deck or StructurePieceKind.Beam ? "deck" : "support";
+
+    /// <summary>Whether <paramref name="p"/> lies off the ends of the deck <paramref name="d"/> along its line (before its near
+    /// edge or past its far edge, as StructureEnds.UnderTheDeck measures them).</summary>
+    internal static bool OffTheEnds(Vector2 p, UnderDeck d)
+    {
+        Vector2 line = d.Far.Edge - d.Near.Edge;
+        float length = line.magnitude;
+        if (length < 1e-3f) return true;
+        float along = Vector2.Dot(p - d.Near.Edge, line * (1f / length));
+        return along <= 0.25f || along >= length - 0.25f;
+    }
 
     /// <summary>Both ends of a crossing structure as they meet the road, near (from-bank) end first: the one owner's
     /// (<see cref="StructureEnds.Of"/>), the same for every kit. Unset (default) for a waded or raised ford, which is road.</summary>
-    public static (StructureEnds.End near, StructureEnds.End far) Ends(RoadCrossing crossing, WorldGenerator world) => StructureEnds.Of(crossing, world);
+    public static (StructureEnds.End near, StructureEnds.End far) Ends(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => StructureEnds.Of(crossing, world, rules);
 
     /// <summary>The kits of the bridges these pieces belong to saved, as they are built: the kit the pieces were solved in
     /// (<see cref="StructurePiece.Kit"/>), so the bridge stands in the kit it is built in even where the kits that fit have
     /// changed since its plan was solved; a piece that carries none has its crossing's kit chosen now
     /// (<see cref="ChooseKit"/>). Whether any was saved now.</summary>
-    public static bool ChooseKits(IEnumerable<StructurePiece> pieces, WorldGenerator world, IEnumerable<RoadCrossing> network)
+    public static bool ChooseKits(IEnumerable<StructurePiece> pieces, WorldGenerator world, IEnumerable<RoadCrossing> network, RoadRules rules)
     {
         bool chosen = false;
         RoadCrossing? last = null;
@@ -734,14 +944,14 @@ public sealed class BridgeStructures : IStructureSource
         {
             if (piece.Crossing == null || piece.Crossing == last) continue;
             last = piece.Crossing;
-            chosen |= piece.Kit is Kit planned ? KeepKit(piece.Crossing, planned, network, built: true) : ChooseKit(piece.Crossing, world, network);
+            chosen |= piece.Kit is Kit planned ? KeepKit(piece.Crossing, planned, network, built: true) : ChooseKit(piece.Crossing, world, network, rules);
         }
         return chosen;
     }
 
     /// <summary>Pieces the plan puts at a crossing (0 for a ford that is not spanned).</summary>
-    public static int PiecesAt(RoadCrossing crossing) =>
-        WorldGenerator.instance == null ? 0 : PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed()).Count;
+    public static int PiecesAt(RoadCrossing crossing, RoadRules rules) =>
+        WorldGenerator.instance == null ? 0 : PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules).Count;
 
     /// <summary>None: a bridge keeps vegetation off its walking surface (<see cref="AddWalks"/>), not off squares round its
     /// pieces.</summary>
@@ -749,7 +959,7 @@ public sealed class BridgeStructures : IStructureSource
 
     /// <summary>The walking surface of these laid pieces (<see cref="WalkOf"/>), each piece's own, so neither their order nor
     /// a piece beside them changes another's.</summary>
-    public void AddWalks(List<StructurePiece> pieces, List<StairSupport.Walk> walks) => Walked(pieces, (_, walk) => walks.Add(walk));
+    public void AddWalks(List<StructurePiece> pieces, List<StairSupport.Walk> walks) => Walked(pieces, (_, walk) => walks.Add(walk), RoadRules.OfNetwork);
 
     /// <summary>The walks of the buildable bridges' pieces in each near zone (<see cref="AddWalks"/>), zone by zone.</summary>
     public void AddWalksNear(IReadOnlyList<Vector2s> near, System.Func<Vector2s, List<StructurePiece>?> buildable, List<StairSupport.Walk> walks)
@@ -760,7 +970,7 @@ public sealed class BridgeStructures : IStructureSource
 
     /// <summary>Each walked piece of <paramref name="pieces"/> with its walk (<see cref="WalkOf"/>), a viaduct's deck read at its
     /// walking surface (DvergrViaduct.DeckHeight).</summary>
-    private static void Walked(List<StructurePiece> pieces, System.Action<StructurePiece, StairSupport.Walk> walked)
+    private static void Walked(List<StructurePiece> pieces, System.Action<StructurePiece, StairSupport.Walk> walked, RoadRules rules)
     {
         WorldGenerator? world = WorldGenerator.instance;
         RoadCrossing? viaduct = null;
@@ -770,7 +980,7 @@ public sealed class BridgeStructures : IStructureSource
             if (piece.Kind == StructurePieceKind.ViaductDeck && piece.Crossing != viaduct)
             {
                 viaduct = piece.Crossing;
-                deck = viaduct != null && world != null ? DvergrViaduct.DeckHeight(viaduct, world) : float.NaN;
+                deck = viaduct != null && world != null ? DvergrViaduct.DeckHeight(viaduct, world, rules) : float.NaN;
             }
             if (WalkOf(piece, deck) is StairSupport.Walk walk) walked(piece, walk);
         }
@@ -780,19 +990,18 @@ public sealed class BridgeStructures : IStructureSource
     /// The walking surface of one laid bridge piece as its footprint (<see cref="StairSupport.Walk"/>), null for a piece nobody
     /// walks on. Walked: every kit's deck (<see cref="StructurePieceKind.Deck"/>: the railed kits' floors, the stone kit's
     /// floors and strips, the Dvergr wood kit's planks), the viaduct's course and its iron walk (<see cref="DvergrViaduct.Walked"/>,
-    /// <paramref name="viaductDeck"/> its walking surface), and every kit's end steps (<see cref="StructurePieceKind.Stair"/>,
-    /// the staircases' stair, <see cref="StairSupport.StairWalk"/>). Never a post, beam, pier, parapet, arch, debris or
-    /// flair, nor the viaduct's floors under its course. A deck piece's footprint is its prefab's measured bounds
-    /// (<see cref="BuriedPieces.BoundsOf"/>, the Dvergr plank's too) turned by its yaw:
-    /// its underside their bottom, its walking surface their top. The one producer of a bridge's walking geometry
-    /// (docs/OWNERS.md): its vegetation (<see cref="AddWalks"/>) and its rock (<see cref="AddClearances"/>) read it.
+    /// <paramref name="viaductDeck"/> its walking surface). Never a post, beam, pier, parapet, arch, debris or
+    /// flair, nor the viaduct's floors under its course, nor a step: an end's steps are its deck flight's, a staircase
+    /// (StructureEnds.ShortFlight), whose walk is the staircase's (docs/OWNERS.md, Jobs: is this piece walked on,
+    /// <see cref="StructurePiece.Walked"/>; StairStructures.AddWalks, StairStructures.AddClearances). A deck piece's footprint is
+    /// its prefab's measured bounds (<see cref="BuriedPieces.BoundsOf"/>, the Dvergr plank's too) turned by its yaw:
+    /// its underside their bottom, its walking surface their top. The one producer of a bridge's deck walk: its vegetation
+    /// (<see cref="AddWalks"/>) and its rock (<see cref="AddClearances"/>) read it.
     /// </summary>
     internal static StairSupport.Walk? WalkOf(StructurePiece piece, float viaductDeck)
     {
         switch (piece.Kind)
         {
-            case StructurePieceKind.Stair:
-                return StairSupport.StairWalk(piece);
             case StructurePieceKind.Deck:
             case StructurePieceKind.ViaductDeck when DvergrViaduct.Walked(piece, viaductDeck):
                 return BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max) ? DeckWalk(piece, min, max) : null;
@@ -814,10 +1023,11 @@ public sealed class BridgeStructures : IStructureSource
     /// <summary>
     /// The rock a walker on a bridge needs cleared, within reach of a point: a box over every walked piece
     /// (<see cref="WalkOf"/>) of the buildable bridges near it (StructurePlans.BuildableNear), its footprint as laid, from the
-    /// bottom of the deck in its kit (its walking surface less <see cref="DeckDepth(Kit)"/>; an end step from its own foot)
+    /// bottom of the deck in its kit (its walking surface less <see cref="DeckDepth(Kit)"/>)
     /// to a walker's headroom over its highest walk (<see cref="RockClearances.Top"/>). A rock there goes whole
     /// (<see cref="StructureClearance.WholeOnly"/>: a deck's clearance takes it, RoadRockPolicy.DeckTakes). Nothing for a
-    /// rail, parapet, arch or support: only the walk. The one owner of which rocks a road clears or carves (docs/OWNERS.md).
+    /// rail, parapet, arch or support: only the deck's walk (an end's steps are its deck flight's, a staircase's, cleared by
+    /// StairStructures.AddClearances). The one owner of which rocks a road clears or carves for a deck (docs/OWNERS.md).
     /// </summary>
     public void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances)
     {
@@ -825,13 +1035,13 @@ public sealed class BridgeStructures : IStructureSource
         Walked(StructurePlans.BuildableNear(this, centre, radius + LongestPiece), (piece, walk) =>
         {
             float highest = walk.Walking(walk.Depth), top = RockClearances.Top(highest);
-            float bottom = walk.Stair ? walk.Underside : highest - DeckDepth(piece.Kit ?? Kit.Undecided);
+            float bottom = highest - DeckDepth(piece.Kit ?? Kit.Undecided);
             Vector2 middle = walk.At(walk.Depth / 2f, 0f);
             var half = new Vector3(walk.Across / 2f, (top - bottom) / 2f, walk.Depth / 2f);
             if (Vector2.Distance(middle, c) > radius + new Vector2(half.x, half.z).magnitude) return;
             clearances.Add(new StructureClearance(new Vector3(middle.x, (bottom + top) / 2f, middle.y), half, walk.Heading, highest,
                 wholeOnly: true, keepsLocationRocks: false));
-        });
+        }, RoadRules.OfNetwork);
     }
 
     /// <summary>The longest walked piece of any kit, the Dvergr plank: how far past a probe's reach a piece's origin may stand

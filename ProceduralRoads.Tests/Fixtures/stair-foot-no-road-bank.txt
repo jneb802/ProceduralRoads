@@ -1,5 +1,5 @@
-# A road staircase whose foot has no road past it (assistant-written, 11 Nov 2026): laid offline by roads-maps on a dumped world
-# (build 7f34a147), the staircase set off at its road's first point on a side slope, a bank on its left; its foot left bare.
+# A road staircase whose foot has no road past it: laid offline on a dumped world
+# the staircase set off at its road's first point on a side slope, a bank on its left; its foot left bare.
 # plan: foot x,y,z, start heading, sunk pieces, sunk clearances, kit, reversed, end x,y,z, end heading, lowered, reached;
 # plpiece: the plan's pieces kind,prefab,x,y,z,yaw,sunk; cut: its own cuts x,y,z; ground: the ground it was laid out on
 # (RoadStairRuns.PlanningGround) at whole-metre vertices x,z,h.

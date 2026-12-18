@@ -46,17 +46,15 @@ public sealed class ZeroSpanCrossingTests : IDisposable
     [Fact]
     public void APathThatTurnsBackInAPoolStoresNoCrossingTheSaveCannotRead()
     {
-        using var weights = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight)
-            .AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
+        var wades = RoadRules.Plain.Fords(1f, 0f, 0f);
         var world = new Pool();
         _scope.WithWorld(world).WithZdos();
         RoadNetworkPersistence.EnsureMetadataInstance();
         // The same pool crossed: one wade, banks apart.
         var through = new List<Vector2> { new(-40f, 0f), new(-24f, 0f), new(-8f, 0f), new(8f, 0f), new(24f, 0f), new(40f, 0f) };
-        var crossed = Assert.Single(RoadCrossingDetector.Detect(through, world, bridges: true));
+        var crossed = Assert.Single(RoadCrossingDetector.Detect(through, world, wades, bridges: true));
         Assert.Equal(FordStyle.Wade, crossed.Style);
-        var crossings = RoadCrossingDetector.Detect(InAndBack(), world, bridges: true);
+        var crossings = RoadCrossingDetector.Detect(InAndBack(), world, wades, bridges: true);
         foreach (var c in crossings)
             _out.WriteLine($"{c.Kind} {c.Style} {c.FromBank} -> {c.ToBank} width {c.Width} {c.ShallowNote}");
         Assert.All(crossings, c => Assert.True(RoadCrossing.HasSpan(c.Width), $"a crossing of {c.Width} m"));

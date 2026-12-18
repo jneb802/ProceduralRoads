@@ -44,7 +44,9 @@ public class FootOnRoadTests : IDisposable
     private static RoadEndRing Ring() => new(End, 180f, 255.77f);
 
     /// <summary>Changed owner: the end zone is the ring's (OverRoad leaves the joining step's reach of a road's end to it). A
-    /// floor set off back on the road's end stands inside the ring and in the lane back along the road.</summary>
+    /// floor set off back on the road's end stands inside the ring and in the lane back along the road. (The recorded flight is
+    /// one stair wide; read as a 4 m row's, its first stair stands within the row's joining step and OverRoad leaves it to the
+    /// ring, which refuses it.)</summary>
     [Fact]
     public void AFootSetOffBackOnTheRoadIsOnItsRoad()
     {
@@ -52,9 +54,6 @@ public class FootOnRoadTests : IDisposable
         plan.Pieces.Add(Piece(StairPieceKind.Landing, "stone_floor_2x2", -2304.733f, 255.267f, 1567.574f, 337.5f));
         plan.Pieces.Add(Piece(StairPieceKind.Filler, "stone_floor_2x2", -2305.498f, 255.267f, 1569.422f, 337.5f));
         plan.Pieces.AddRange(Flight());
-        var road = Road();
-        // Its flight, past the joining step's reach, runs on along the road: on it.
-        Assert.True(RoadStairRuns.OverRoad(plan, road, road.Count - 1, road.Count - 1, Ground));
         Assert.True(Ring().Intrudes(plan));
     }
 

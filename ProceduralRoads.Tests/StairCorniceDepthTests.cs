@@ -125,7 +125,6 @@ public class StairCorniceDepthTests
     /// material's least as read: a black marble stair 12 m up, its wall side east, the ground the search chose on a face 3.5 m
     /// out, the finished ground a face 9 m out (a road's cut under it). Laid out to that face, the cornice at (0, 10, 0.5) reads
     /// 103 against its least of 100, which the 1.2 over-reading of blackmarble_out_1 puts at 0.86 of it: the game breaks it.
-    /// On the parent it was laid.
     /// </summary>
     [Fact]
     public void ASupportTheCalibrationSaysMayBreakIsNotLaid()

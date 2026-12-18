@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using UnityEngine;
+using Valheim.Testing;
 using Xunit;
 using Valheim.Testing.Doubles;
 
@@ -47,10 +48,10 @@ public class RoadMeetingTests : IDisposable
             RoadNetworkGenerator.Reset();
             var world = new FlatWorld();
             _scope.WithWorld(world);
-            SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
-            tee = RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 10f), 0f, new Vector2(0f, 10f), 0f, 4f, "tee");
-            return RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -30f), 0f, new Vector2(80f, -30f), 0f, 4f, "across");
+            SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
+            tee = RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 10f), 0f, new Vector2(0f, 10f), 0f, 4f, TestRecord.Current, "tee");
+            return RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -30f), 0f, new Vector2(80f, -30f), 0f, 4f, TestRecord.Current, "across");
         }
         Assert.False(Cross(out bool tee), "the road across was built");
         Assert.True(tee, "the road ending on the trunk was refused");
@@ -62,7 +63,7 @@ public class RoadMeetingTests : IDisposable
         RoadNetworkGenerator.Reset();
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain));
         RoadSpatialGrid.PlannedPath Line(Vector2 from, Vector2 to)
         {
             var points = new List<Vector2>();
@@ -82,10 +83,10 @@ public class RoadMeetingTests : IDisposable
         var edge = Line(new Vector2(0f, -8f), new Vector2(0f, 24f));
         var ordinary = new RoadNetworkGenerator.PlannedRoad { Plans = new() { approach, edge } };
         var carried = new RoadNetworkGenerator.PlannedRoad { Plans = new() { approach }, Carried = new() { edge } };
-        var expected = RoadNetworkGenerator.RoadRefusal(ordinary, out _);
+        var expected = RoadNetworkGenerator.RoadRefusal(ordinary, out _, TestRecord.Current);
         Assert.NotNull(expected);
         Assert.Equal("crosses another road", expected!.Reason);
-        var actual = RoadNetworkGenerator.RoadRefusal(carried, out _);
+        var actual = RoadNetworkGenerator.RoadRefusal(carried, out _, TestRecord.Current);
         Assert.NotNull(actual);
         Assert.Equal(expected.Reason, actual!.Reason);
         Assert.Equal(expected.At, actual.At);
@@ -110,8 +111,8 @@ public class RoadMeetingTests : IDisposable
         RoadNetworkGenerator.Reset();
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
         // On the trunk, 4.5 m off it (past a road's width, within reach) from z -20 to 20, back on it.
         var lens = new List<RoadSpatialGrid.PlannedPath> { Road(z => Mathf.Abs(z) < 20f ? 4.5f : 0f) };
         // 4.5 m beside it all the way.
@@ -138,8 +139,8 @@ public class RoadMeetingTests : IDisposable
         RoadNetworkGenerator.Reset();
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
         var lens = new List<RoadSpatialGrid.PlannedPath> { Road(z => Mathf.Abs(z) < 12.5f ? 4.95f + 0.35f * Mathf.Sin(z * 1.3f) : 0f) };
         Assert.True(RoadNetworkGenerator.BraidsNetwork(lens, out _), "the wavering lens");
         // Clear of it (a verge of grass between the two roads): not beside it.
@@ -157,8 +158,8 @@ public class RoadMeetingTests : IDisposable
         RoadNetworkGenerator.Reset();
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
         // In at a shallow angle, 4.5 m beside the trunk (past a road's width: RoadRide) from z 47 to 54 (7 m away from its
         // end), onto it over its last 6 m.
         var shortY = new List<RoadSpatialGrid.PlannedPath> { Road(z => z < 50f ? Mathf.Min(20f, 4.5f + (50f - z) * 0.6f) : z < 54f ? 4.5f : 4.5f * (60f - z) / 6f) };
@@ -166,7 +167,7 @@ public class RoadMeetingTests : IDisposable
         // The same Y with 74 m beside the trunk before it joins: past the cap.
         var longY = new List<RoadSpatialGrid.PlannedPath> { Road(z => z < -20f ? Mathf.Min(20f, 4.5f + (-20f - z) * 0.6f) : z < 54f ? 4.5f : 4.5f * (60f - z) / 6f) };
         Assert.True(RoadNetworkGenerator.BraidsNetwork(longY, out _), "a Y past the cap");
-        // Beside it to its end without joining it: a duplicate, as before.
+        // Beside it to its end without joining it: a duplicate.
         var besideToTheEnd = new List<RoadSpatialGrid.PlannedPath> { Road(z => z < -20f ? Mathf.Min(20f, 4.5f + (-20f - z) * 0.6f) : 4.5f) };
         Assert.True(RoadNetworkGenerator.BraidsNetwork(besideToTheEnd, out _), "beside it to its end, not joining");
     }
@@ -192,40 +193,35 @@ public class RoadMeetingTests : IDisposable
     [Fact]
     public void AnEarthworkReRouteThatCrossesAnotherRoadIsNotTaken()
     {
-        float cap = RoadNetworkGenerator.EarthworkCap;
-        try
+        bool Build()
         {
-            bool Build()
+            RoadNetworkGenerator.Reset();
+            var world = new Strip { NorthBank = 44f };
+            _scope.WithWorld(world);
+            using var cap1 = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
+            SetPathfinder(new RoadPathfinder(world, RoadRules.Ambient) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false });
+            RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
             {
-                RoadNetworkGenerator.Reset();
-                var world = new Strip { NorthBank = 44f };
-                _scope.WithWorld(world);
-                SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false });
-                RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-                RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
-                {
-                    var points = new List<Vector2>();
-                    int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
-                    for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-                    return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
-                }
-                RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
-                RoadSpatialGrid.Commit(Laid(-6f, -8f, -6f, -40f, 40f));
-                RoadSpatialGrid.FinalizeRoadNetwork();
-                return RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "along");
+                var points = new List<Vector2>();
+                int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
+                for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
+                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
             }
-            Assert.True(Build(), "refused: " + RoadSpatialGrid.LastRefusal);
-            // The road built is the first plan: it does not cross the road to the south.
-            Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(-6f, 0f, -20f), 3f).Where(p => Mathf.Abs(p.p.x + 6f) > 1f));
+            RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
+            RoadSpatialGrid.Commit(Laid(-6f, -8f, -6f, -40f, 40f));
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            return RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "along");
         }
-        finally { RoadNetworkGenerator.EarthworkCap = cap; }
+        Assert.True(Build(), "refused: " + RoadSpatialGrid.LastRefusal);
+        // The road built is the first plan: it does not cross the road to the south.
+        Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(-6f, 0f, -20f), 3f).Where(p => Mathf.Abs(p.p.x + 6f) > 1f));
     }
 
     /// <summary>The planner's join and its search ask one owner whether a location is already served, the same as the count
     /// of locations reached: a location 19 m from a trunk on a 1 m fill is reached (it is within the location's reach and within a
     /// step of its level, RoadNetworkGenerator.ReachRise), and the
-    /// planner leaves it, where it used to search for a junction at grade from it again (none along the fill) and come
-    /// back with no join, or build a connector beside the trunk. A boss's entrance is not served by a road passing it.</summary>
+    /// planner leaves it: it does not search for a junction at grade from it again (none along the fill) and come back with
+    /// no join, nor build a connector beside the trunk. A boss's entrance is not served by a road passing it.</summary>
     [Fact]
     public void ALocationTheNetworkServesIsServedForThePlannerAsForTheCount()
     {
@@ -233,25 +229,20 @@ public class RoadMeetingTests : IDisposable
         RoadLocationProtection.Reset();
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var rules = RoadRules.Plain with { JunctionStep = RoadPathfinder.DefaultJunctionStep };
+        var finder = new RoadPathfinder(world, rules) { TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
-        float step = RoadPathfinder.JunctionStep;
-        RoadPathfinder.JunctionStep = RoadPathfinder.DefaultJunctionStep;
-        try
-        {
-            var points = new List<Vector2>();
-            for (int x = -60; x <= 60; x += 2) points.Add(new Vector2(x, 19f));
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 41f).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
-            RoadSpatialGrid.FinalizeRoadNetwork();
-            float laid = RoadSpatialGrid.TotalRoadLength;
-            var hints = new List<Vector2>(points);
+        var points = new List<Vector2>();
+        for (int x = -60; x <= 60; x += 2) points.Add(new Vector2(x, 19f));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 41f).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        float laid = RoadSpatialGrid.TotalRoadLength;
+        var hints = new List<Vector2>(points);
 
-            Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
-            Assert.True(RoadNetworkGenerator.JoinLocation(finder, world, hints, new RoadConnectionPlanner.Location("Cave", Vector3.zero, 10f)));
-            Assert.Equal(laid, RoadSpatialGrid.TotalRoadLength);
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, "SomeBossEntrance"));
-        }
-        finally { RoadPathfinder.JunctionStep = step; }
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
+        Assert.True(RoadNetworkGenerator.JoinLocation(finder, world, hints, new RoadConnectionPlanner.Location("Cave", Vector3.zero, 10f), TestRecord.Current));
+        Assert.Equal(laid, RoadSpatialGrid.TotalRoadLength);
+        Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current, "SomeBossEntrance"));
     }
 
     /// <summary>An earthwork re-route passed over for crossing another road prices that crossing up for the next attempt,
@@ -262,31 +253,26 @@ public class RoadMeetingTests : IDisposable
     [Fact]
     public void AnEarthworkReRoutePassedOverForACrossingGoesRoundItNextTime()
     {
-        float cap = RoadNetworkGenerator.EarthworkCap;
-        try
+        RoadNetworkGenerator.Reset();
+        var world = new Strip { South = -60f };
+        _scope.WithWorld(world);
+        using var cap2 = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Ambient) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false });
+        RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
         {
-            RoadNetworkGenerator.Reset();
-            var world = new Strip { South = -60f };
-            _scope.WithWorld(world);
-            SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false });
-            RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-            RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
-            {
-                var points = new List<Vector2>();
-                int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
-                for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
-            }
-            RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
-            // A short road south of the line, ending 40 m short of the sea.
-            RoadSpatialGrid.Commit(Laid(-6f, -8f, -6f, -20f, 40f));
-            RoadSpatialGrid.FinalizeRoadNetwork();
-
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "along"), "refused: " + RoadSpatialGrid.LastRefusal);
-            // Built round the south road's end, clear of the road on the fill: nothing of it within 9 m of that road.
-            Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(0f, 0f, 7f), 9f).Where(p => p.p.y < 5f));
+            var points = new List<Vector2>();
+            int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
+            for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
+            return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
         }
-        finally { RoadNetworkGenerator.EarthworkCap = cap; }
+        RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
+        // A short road south of the line, ending 40 m short of the sea.
+        RoadSpatialGrid.Commit(Laid(-6f, -8f, -6f, -20f, 40f));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "along"), "refused: " + RoadSpatialGrid.LastRefusal);
+        // Built round the south road's end, clear of the road on the fill: nothing of it within 9 m of that road.
+        Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(0f, 0f, 7f), 9f).Where(p => p.p.y < 5f));
     }
 
     /// <summary>A staircase onto a placed location's landing meets the network along its walk: one point a row, at the row's
@@ -316,41 +302,34 @@ public class RoadMeetingTests : IDisposable
 
     /// <summary>A location's join tries the next junction away from one whose road is refused: here the cheapest junction,
     /// straight north on the trunk, can be reached only across a short road on a 5 m fill (not a junction: off grade),
-    /// and that road is refused for crossing it; a junction further east along the trunk is reached clear of it. The join
-    /// took its first junction only, and the location was left cut off (offline: the components the join-arrival rule added).</summary>
+    /// and that road is refused for crossing it; a junction further east along the trunk is reached clear of it, so the
+    /// location is not left cut off by the join taking its first junction only (offline: the components the join-arrival rule adds).</summary>
     [Fact]
     public void AJoinTriesTheNextJunctionWhereTheRoadToTheFirstIsRefused()
     {
-        int retries = RoadNetworkGenerator.JoinRetries;
-        float step = RoadPathfinder.JunctionStep;
-        RoadPathfinder.JunctionStep = RoadPathfinder.DefaultJunctionStep;
-        try
+        var rules = RoadRules.Plain with { JunctionStep = RoadPathfinder.DefaultJunctionStep };
+        bool Join(int tries)
         {
-            bool Join(int tries)
+            RoadNetworkGenerator.Reset();
+            RoadLocationProtection.Reset();
+            var world = new FlatWorld();
+            _scope.WithWorld(world);
+            var finder = new RoadPathfinder(world, rules with { JoinRetries = tries }) { TerrainVarianceThreshold = 1000f, Meander = 0f };
+            SetPathfinder(finder);
+            RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
             {
-                RoadNetworkGenerator.Reset();
-                RoadLocationProtection.Reset();
-                var world = new FlatWorld();
-                _scope.WithWorld(world);
-                var finder = new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f };
-                SetPathfinder(finder);
-                RoadNetworkGenerator.JoinRetries = tries;
-                RoadSpatialGrid.PlannedPath Laid(float x0, float z0, float x1, float z1, float h)
-                {
-                    var points = new List<Vector2>();
-                    int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
-                    for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-                    return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
-                }
-                var trunk = Laid(-100f, 0f, 100f, 0f, 40f);
-                RoadSpatialGrid.Commit(trunk);
-                RoadSpatialGrid.Commit(Laid(-6f, -20f, 6f, -20f, 45f));
-                RoadSpatialGrid.FinalizeRoadNetwork();
-                return RoadNetworkGenerator.JoinLocation(finder, world, new List<Vector2>(trunk.Points), new RoadConnectionPlanner.Location("Cave", new Vector3(0f, 0f, -40f), 5f));
+                var points = new List<Vector2>();
+                int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
+                for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
+                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
             }
-            Assert.False(Join(0), "the road to the first junction was built");
-            Assert.True(Join(2), "refused: " + RoadSpatialGrid.LastRefusal);
+            var trunk = Laid(-100f, 0f, 100f, 0f, 40f);
+            RoadSpatialGrid.Commit(trunk);
+            RoadSpatialGrid.Commit(Laid(-6f, -20f, 6f, -20f, 45f));
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            return RoadNetworkGenerator.JoinLocation(finder, world, new List<Vector2>(trunk.Points), new RoadConnectionPlanner.Location("Cave", new Vector3(0f, 0f, -40f), 5f), TestRecord.Current);
         }
-        finally { RoadNetworkGenerator.JoinRetries = retries; RoadPathfinder.JunctionStep = step; }
+        Assert.False(Join(0), "the road to the first junction was built");
+        Assert.True(Join(2), "refused: " + RoadSpatialGrid.LastRefusal);
     }
 }

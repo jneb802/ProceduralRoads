@@ -11,6 +11,14 @@ public static partial class PlacedLocationReader
     /// set for cannot be read, as a prefab that cannot be loaded.</summary>
     internal static readonly Dictionary<Vector2, IReadOnlyList<LevelOp>> ReplayedOps = new();
 
-    private static partial IReadOnlyList<LevelOp>? Replay(Vector2 centre, ZDO proxy) =>
-        ReplayedOps.TryGetValue(centre, out IReadOnlyList<LevelOp>? ops) ? ops : null;
+    /// <summary>The networked parts a location's replay reads from its prefab, as a test sets them: handed to the one part matcher
+    /// (LocationPrefabLevelling.SetParts) as the game's draw hands them (LocationPrefabLevelling.PlacedOps).</summary>
+    internal static readonly Dictionary<Vector2, (string Prefab, LocationPrefabLevelling.Part[] Parts)> ReplayedParts = new();
+
+    private static partial IReadOnlyList<LevelOp>? Replay(Vector2 centre, ZDO proxy)
+    {
+        if (!ReplayedOps.TryGetValue(centre, out IReadOnlyList<LevelOp>? ops)) return null;
+        if (ReplayedParts.TryGetValue(centre, out var parts)) LocationPrefabLevelling.SetParts(parts.Prefab, parts.Parts);
+        return ops;
+    }
 }

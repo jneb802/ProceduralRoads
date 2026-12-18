@@ -65,14 +65,13 @@ public class RememberedPieceTests : IDisposable
     private (RoadSpatialGrid.PlannedPath? plan, string? why, Vector2? at, int rests) Plan(List<Vector2> path, float? endGround = null)
     {
         int rests = RoadPitches.RestsRefusals;
-        var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world, 40f, endGround);
+        var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Plain, 40f, endGround);
         return (plan, RoadSpatialGrid.LastRefusal, RoadSpatialGrid.RefusedAt, RoadPitches.RestsRefusals - rests);
     }
 
     [Fact]
     public void APieceAskedAgainOnTheSameNetworkIsAnsweredAsItWasPlanned()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             var path = Line(-60f, 60f);
             var fresh = Plan(path);
@@ -88,13 +87,12 @@ public class RememberedPieceTests : IDisposable
             // The caller's plan is its own: changing it changes nothing remembered.
             again.plan!.Heights[0] += 5f;
             SameAs(fresh.plan, Plan(path).plan);
-        });
+        }
     }
 
     [Fact]
     public void APieceRefusedForAClimbTooSteepForItsRestsIsAnsweredWithItsRefusalAndCounted()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             world.Grade = 0.6f;
             var path = Line(-20f, 60f);
@@ -111,13 +109,12 @@ public class RememberedPieceTests : IDisposable
             Assert.Equal(fresh.why, again.why);
             Assert.Equal(fresh.at, again.at);
             Assert.Equal(fresh.rests, again.rests);
-        });
+        }
     }
 
     [Fact]
     public void APieceAskedOtherwiseIsPlannedAfresh()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             var path = Line(-60f, 60f);
             RoadSpatialGrid.RemembersPlans = true;
@@ -149,13 +146,41 @@ public class RememberedPieceTests : IDisposable
             // A trial's plan.
             RoadGrade.Trial(() => Plan(path));
             Assert.Equal(before, RoadSpatialGrid.PiecesRecalled);
-        });
+        }
+    }
+
+    /// <summary>
+    /// The location a road is carried into (RoadLocationProtection.Targets.Into) is part of the asking: a piece through that
+    /// location's footprint, planned first carried into it and then not (a reverse join's landing tier refused, the next tier
+    /// planned without it, on the same network), is answered each time as planned afresh: kept carried in, refused for the
+    /// footprint without.
+    /// </summary>
+    [Fact]
+    public void APieceCarriedIntoItsLocationIsNotAnsweredForOneThatIsNot()
+    {
+        var into = new Vector2(-60f, 0f);
+        try
+        {
+            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(into, 10f) });
+            PlacedLocations.Preload(into, (_, _) => 40f);
+            var path = Line(-100f, -20f);
+            var carried = new RoadLocationProtection.Targets(null, null, into);
+            RoadSpatialGrid.PlannedPath? Asked(RoadLocationProtection.Targets targets) =>
+                RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Plain, 40f, null, locations: targets);
+            RoadSpatialGrid.PlannedPath? freshCarried = Asked(carried), freshNot = Asked(default);
+            Assert.NotNull(freshCarried);
+            Assert.Null(freshNot);
+            RoadSpatialGrid.RemembersPlans = true;
+            SameAs(freshCarried, Asked(carried));
+            SameAs(freshNot, Asked(default));
+            SameAs(freshCarried, Asked(carried));
+        }
+        finally { PlacedLocations.Reset(); }
     }
 
     [Fact]
     public void AWriteToTheNetworkForgetsEveryPiece()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             var path = Line(-60f, 60f);
             RoadSpatialGrid.RemembersPlans = true;
@@ -164,20 +189,19 @@ public class RememberedPieceTests : IDisposable
             int before = RoadSpatialGrid.PiecesRecalled;
             Plan(path);
             Assert.Equal(before, RoadSpatialGrid.PiecesRecalled);
-        });
+        }
     }
 
     [Fact]
     public void NotRememberingEveryPieceIsPlannedAfresh()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             var path = Line(-60f, 60f);
             int before = RoadSpatialGrid.PiecesRecalled;
             Plan(path);
             Plan(path);
             Assert.Equal(before, RoadSpatialGrid.PiecesRecalled);
-        });
+        }
     }
 
     /// <summary>A copy (what a remembered piece hands out) holds every field of the plan: a field added to PlannedPath and not
@@ -185,9 +209,8 @@ public class RememberedPieceTests : IDisposable
     [Fact]
     public void ACopyOfAPlanHoldsEveryFieldOfIt()
     {
-        PlainRoads.WithModDefaults(() =>
         {
-            var plan = RoadSpatialGrid.PlanRoadPath(Line(-60f, 60f), 4f, world, 40f, null)!;
+            var plan = RoadSpatialGrid.PlanRoadPath(Line(-60f, 60f), 4f, world, RoadRules.Default, 40f, null)!;
             plan.Widths = plan.Points.Select(_ => 4f).ToList();
             plan.Unpainted = plan.Points.Select(_ => true).ToList();
             plan.Junctions ??= new List<RoadSpatialGrid.Junction>();
@@ -208,6 +231,21 @@ public class RememberedPieceTests : IDisposable
                 }
                 else Assert.Equal(a, b);
             }
-        });
+        }
+    }
+
+    /// <summary>Every memo keyed on a road's targets compares them whole (RoadLocationProtection.Targets.Same): the ground a viaduct
+    /// jump was bought on (RoadPathfinder.SearchGround, the remembered viaduct move's key, read by the location clearance with
+    /// the location carried into) is another ground where only the location carried into differs, and the same where all agree.</summary>
+    [Fact]
+    public void TheGroundAViaductJumpWasBoughtOnHoldsTheLocationCarriedInto()
+    {
+        Vector2 start = new(1f, 2f), end = new(3f, 4f);
+        var plain = new RoadPathfinder.SearchGround(start, end, new RoadLocationProtection.Targets(start, end));
+        var into = new RoadPathfinder.SearchGround(start, end, new RoadLocationProtection.Targets(start, end, end));
+        Assert.False(plain.Equals(into));
+        Assert.True(into.Equals(new RoadPathfinder.SearchGround(start, end, new RoadLocationProtection.Targets(start, end, end))));
+        Assert.True(new RoadLocationProtection.Targets(start, end, end).Same(new RoadLocationProtection.Targets(start, end, end)));
+        Assert.False(new RoadLocationProtection.Targets(start, end).Same(new RoadLocationProtection.Targets(start, end, end)));
     }
 }

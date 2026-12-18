@@ -24,7 +24,7 @@ public static partial class PlacedLocationReader
         Vector3 at = proxy.GetPosition();
         Quaternion turn = proxy.GetRotation();
         return LocationPrefabLevelling.PlacedOps(centre, proxy.GetInt(ZDOVars.s_seed), at, turn,
-            asset =>
+            (asset, _) =>
             {
                 // A prefab whose rocks cannot be read keeps its parts' draw; the log says its rocks are missing.
                 try { s_prefabRocks[centre] = PrefabRocks(asset, at, turn); }
@@ -35,16 +35,6 @@ public static partial class PlacedLocationReader
                 }
             });
     }
-
-    /// <summary>Whether the location whose identity is <paramref name="centre"/> (LocationPrefabLevelling.LocationOf) keeps every
-    /// rock (<see cref="LocationRock.KeepsEveryRock"/>).</summary>
-    internal static bool KeepsEveryRock(Vector2 centre) =>
-        LocationPrefabLevelling.LocationOf(centre, out ZoneSystem.LocationInstance instance) && LocationRock.KeepsEveryRock(instance.m_location.m_prefab.name);
-
-    /// <summary>The location's exterior radius (the location whose identity is <paramref name="centre"/>,
-    /// LocationPrefabLevelling.LocationOf; 0 for none): its rock, for leading a staircase round it. The one owner of which rocks a location keeps (docs/OWNERS.md).</summary>
-    internal static float RockRadius(Vector2 centre) =>
-        LocationPrefabLevelling.LocationOf(centre, out ZoneSystem.LocationInstance instance) ? instance.m_location.m_exteriorRadius : 0f;
 
     private static readonly Dictionary<int, Bounds> s_rockBox = new();
 
@@ -60,17 +50,7 @@ public static partial class PlacedLocationReader
     internal static List<LocationRock> LocationRocks(int x0, int z0, int w, int h, Vector2 centre, float root, float yaw, out int world)
     {
         world = 0;
-        var rocks = new List<LocationRock>();
-        if (ZDOMan.instance == null || ZNetScene.instance == null) return rocks;
-        // Only the location's own parts: a boulder of the world's standing in its footprint is any
-        // road's to carve (a rock2_mountain that stayed put while the frost cave beside it turned,
-        // in game). Where the prefab's parts are not known, every boulder there, as before.
-        string? location = LocationPrefabLevelling.LocationOf(centre, out ZoneSystem.LocationInstance instance)
-            ? instance.m_location.m_prefab.name : null;
-        var rootAt = new Vector3(centre.x, root, centre.y);
-        Quaternion turn = Quaternion.Euler(0f, yaw, 0f);
-        float rockRadius = RockRadius(centre);
-        bool keepSmall = KeepsEveryRock(centre);
+        if (ZDOMan.instance == null || ZNetScene.instance == null) return new List<LocationRock>();
         var zones = new HashSet<Vector2s>();
         for (int z = z0; z <= z0 + h + 64; z += 64)
             for (int x = x0; x <= x0 + w + 64; x += 64)
@@ -78,41 +58,106 @@ public static partial class PlacedLocationReader
         var objects = new List<ZDO>();
         foreach (Vector2s zone in zones)
             ZDOMan.instance.FindObjects(zone, objects, new HashSet<ZoneSystem.SectorIndex>());
+        var saved = new List<SavedObject>();
         foreach (ZDO zdo in objects)
         {
-            Vector3 p = zdo.GetPosition();
-            if (p.x < x0 || p.x > x0 + w || p.z < z0 || p.z > z0 + h) continue;
-            var at = new Vector2(p.x, p.z);
-            if (!RoadLocationProtection.Contains(at)) continue;
             GameObject? prefab = ZNetScene.instance.GetPrefab(zdo.GetPrefab());
             if (prefab == null) continue;
-            bool rock = RoadRockPolicy.IsClearableRock(prefab.name, RoadRockCarve.FracturedFrom());
-            // The location's own rocks of kinds no road clears, its ice above all (Hildir's cave:
-            // ice_rock1, rock3_ice, caverock_ice_*): kept and kept clear of, as its large rocks
-            // are. Left out, a staircase ran up beside and behind its great ice block.
-            bool ownRock = !rock && location != null && LocationRock.OwnRockName(prefab.name)
-                && LocationPrefabLevelling.IsPart(location, rootAt, turn, p) == true;
-            bool piece = !rock && !ownRock && location != null && prefab.GetComponent<WearNTear>() != null
-                && LocationPrefabLevelling.IsPart(location, rootAt, turn, p) == true;
-            if (piece)
-            {
-                Vector3 pieceScale = zdo.GetVec3(ZDOVars.s_scaleHash, Vector3.zero);
-                rocks.Add(LocationRock.Of(p, zdo.GetRotation(), pieceScale != Vector3.zero ? pieceScale : Vector3.one, LocalBox(prefab), prefab.name, built: true));
-                continue;
-            }
-            if (!rock && !ownRock) continue;
-            if (!ownRock && location != null && LocationPrefabLevelling.IsPart(location, rootAt, turn, p) == false) { world++; continue; }
-            Vector3? setScale = SavedScale(zdo);
-            LocationRock box = BoxOf(zdo, prefab);
-            // Its real top where it counts: a rock an approach keeps clear of (large, round the
-            // mouth, or at a location keeping every rock); a small one elsewhere is cleared anyway.
-            bool kept = ownRock || box.KeptAt(centre, rockRadius, keepSmall, out _);
-            rocks.Add(kept ? WithTop(box, () => Copy(prefab, p, zdo.GetRotation(), setScale)) : box);
+            Vector3 pieceScale = zdo.GetVec3(ZDOVars.s_scaleHash, Vector3.zero);
+            saved.Add(new SavedObject(prefab, zdo.GetPosition(), zdo.GetRotation(), pieceScale != Vector3.zero ? pieceScale : null, SavedScale(zdo)));
         }
+        List<LocationRock> rocks = OwnRocks(saved, x0, z0, w, h, centre, root, yaw, out world);
         // And its prefab's own static rocks, read as its placement was replayed (KeptOps, PrefabRocks): a crypt's stones and stair
         // slabs have no ZNetView, so no saved object stands for them.
         if (s_prefabRocks.TryGetValue(centre, out List<LocationRock>? own)) rocks.AddRange(own);
         return rocks;
+    }
+
+    /// <summary>The location's own boulders and building pieces among <paramref name="objects"/> (<see cref="LocationRocks"/>):
+    /// one owner for the objects a placing saved and for those a prediction draws (<see cref="Predict"/>), each classed by
+    /// <see cref="Classify"/> with the one part matcher (LocationPrefabLevelling.IsPart, asked with the object's own prefab).</summary>
+    private static List<LocationRock> OwnRocks(IEnumerable<SavedObject> objects, int x0, int z0, int w, int h, Vector2 centre, float root, float yaw, out int world)
+    {
+        world = 0;
+        var rocks = new List<LocationRock>();
+        string? location = LocationPrefabLevelling.LocationOf(centre, out ZoneSystem.LocationInstance instance)
+            ? instance.m_location.m_prefab.name : null;
+        var rootAt = new Vector3(centre.x, root, centre.y);
+        Quaternion turn = Quaternion.Euler(0f, yaw, 0f);
+        float rockRadius = RockRadius(centre);
+        bool keepSmall = KeepsEveryRock(centre);
+        foreach (SavedObject o in objects)
+        {
+            Vector3 p = o.Position;
+            if (p.x < x0 || p.x > x0 + w || p.z < z0 || p.z > z0 + h) continue;
+            var at = new Vector2(p.x, p.z);
+            if (!RoadLocationProtection.Contains(at)) continue;
+            GameObject prefab = o.Prefab;
+            int objectPrefab = prefab.name.GetStableHashCode();
+            Own own = Classify(prefab.name, RoadRockPolicy.IsClearableRock(prefab.name, RoadRockCarve.FracturedFrom()),
+                prefab.GetComponent<WearNTear>() != null,
+                location != null ? () => LocationPrefabLevelling.IsPart(location, rootAt, turn, p, objectPrefab) : null);
+            if (own == Own.None) continue;
+            if (own == Own.World) { world++; continue; }
+            if (own == Own.Piece)
+            {
+                rocks.Add(LocationRock.Of(p, o.Rotation, o.PieceScale ?? Vector3.one, LocalBox(prefab), prefab.name, built: true));
+                continue;
+            }
+            Vector3? setScale = o.Scale;
+            Quaternion rotation = o.Rotation;
+            LocationRock box = LocationRock.Of(p, rotation, setScale ?? Vector3.one, LocalBox(prefab), prefab.name);
+            // Its real top where it counts: a rock an approach keeps clear of (large, round the
+            // mouth, or at a location keeping every rock); a small one elsewhere is cleared anyway.
+            bool kept = own == Own.OwnRock || box.KeptAt(centre, rockRadius, keepSmall, out _);
+            rocks.Add(kept ? WithTop(box, () => Copy(prefab, p, rotation, setScale)) : box);
+        }
+        return rocks;
+    }
+
+    /// <summary>
+    /// With the seeded turn (<see cref="SeededLocationTurn"/>): the record a placing of the not yet placed location
+    /// <paramref name="instance"/> in <paramref name="zone"/> would be read as (LocationsFirstLoad.Read), without placing it: its
+    /// predicted root and turn, and the game's draw replayed at them (LocationPrefabLevelling.PlacedOps, with the seed the game hands
+    /// SpawnLocation, <see cref="FixedLocationYaw.LocationSeed"/>): the terrain modifiers it keeps, its prefab's own static rocks
+    /// (<see cref="PrefabRocks"/>) and the networked parts SpawnLocation would make (each enabled ZNetView still active after the
+    /// draw, its scale saved when it syncs it), put together by <see cref="Predicted"/>. Null when the prefab cannot be read. Main thread.
+    /// </summary>
+    internal static PlacedLocationRecord? Predict(Vector2 centre, Vector2s zone, ZoneSystem.LocationInstance instance, Func<float, float, float> ground)
+    {
+        if (WorldGenerator.instance == null || ZNetScene.instance == null) return null;
+        Quaternion turn = SeededLocationTurn.Predict(instance, zone, ground, out float root);
+        var at = new Vector3(instance.m_position.x, root, instance.m_position.z);
+        int seed = FixedLocationYaw.LocationSeed(WorldGenerator.instance.GetSeed(), zone.x, zone.y);
+        List<LocationRock> prefabRocks = new();
+        var parts = new List<DrawnPart>();
+        IReadOnlyList<LevelOp>? ops = LocationPrefabLevelling.PlacedOps(centre, seed, at, turn, (asset, views) =>
+        {
+            try { prefabRocks = PrefabRocks(asset, at, turn); }
+            catch (Exception e)
+            {
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
+                    $"[STAIRS] {asset.name}'s own static rocks at ({centre.x:F0}, {centre.y:F0}) not predicted: {e.GetType().Name} {e.Message}");
+            }
+            foreach (ZNetView view in views)
+            {
+                if (!view.gameObject.activeSelf) continue;
+                GameObject? prefab = ZNetScene.instance.GetPrefab(Utils.GetPrefabName(view.gameObject));
+                if (prefab == null) continue;
+                Transform t = view.transform;
+                Vector3? scale = null, pieceScale = null;
+                if (view.m_syncInitialScale)
+                {
+                    Vector3 s = t.localScale;
+                    scale = s;
+                    if (!(Mathf.Approximately(s.x, s.y) && Mathf.Approximately(s.x, s.z))) pieceScale = s;
+                }
+                parts.Add(new DrawnPart(prefab, t.position, t.rotation, pieceScale, scale, LocationPrefabLevelling.PartOf(view).Snap));
+            }
+        });
+        if (ops == null) return null;
+        return Predicted(centre, instance.m_location.m_prefab.name, at, turn, ops, parts, prefabRocks, ground,
+            (objects, x0, z0, w, h, c, r, y) => OwnRocks(objects, x0, z0, w, h, c, r, y, out _));
     }
 
     /// <summary>
@@ -140,7 +185,8 @@ public static partial class PlacedLocationReader
             if (!collider.enabled || collider.isTrigger) continue;
             if (interior != null && collider.transform.IsChildOf(interior)) continue;
             string? mesh = collider is MeshCollider m && m.sharedMesh != null ? m.sharedMesh.name : null;
-            if (!LocationRock.OwnRockName(collider.gameObject.name) && !LocationRock.OwnRockName(mesh)) continue;
+            string layer = LayerMask.LayerToName(collider.gameObject.layer);
+            if (!LocationRock.OwnStaticCollider(collider.gameObject.name, mesh, layer)) continue;
             named++;
             if (UnderAView(collider.transform)) { networked++; continue; }
             // The prefab stands at the origin, unturned, while it is replayed: its pose in the world is its pose in the prefab.
@@ -214,11 +260,6 @@ public static partial class PlacedLocationReader
         float scalar = zdo.GetFloat(ZDOVars.s_scaleScalarHash, 0f);
         return saved != Vector3.zero ? saved : scalar > 0f ? Vector3.one * scalar : (Vector3?)null;
     }
-
-    /// <summary>A saved rock's box (<see cref="LocationRock.Of"/>) as planning reads it: its prefab's colliders' box at the saved
-    /// scale and turn. The rock clearing's probe reads a live rock through this too.</summary>
-    internal static LocationRock BoxOf(ZDO zdo, GameObject prefab) =>
-        LocationRock.Of(zdo.GetPosition(), zdo.GetRotation(), SavedScale(zdo) ?? Vector3.one, LocalBox(prefab), prefab.name);
 
     /// <summary>Most cells a rock's top is read over: past it, its box stands for it.</summary>
     private const int MaxTopCells = 6400;

@@ -14,7 +14,7 @@ namespace ProceduralRoads.Tests;
 /// (PlacedLocationShape.ArrivesNearby, RoadRockPolicy.PlayerHeight): the ladder's last resort. Every other reached test keeps
 /// RoadNetworkGenerator.ReachRise.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstMoundTests
 {
     /// <summary>The crypt's mound level on top out to 12 m and falling a stair to level ground 14 m out: from the road's end 18 m out,
     /// a stair under the landing and within its reach, the staircase onto the landing walks level rows from the road's end to its
@@ -28,8 +28,8 @@ public partial class LocationsFirstTests
         MoundWorld world = Mound(Heightmap.Biome.BlackForest, 0.5f, 3f);
         world.Ground = (x, z) => 50f + Mathf.Clamp(3f - 0.5f * (new Vector2(x, z).magnitude - 12f), 2f, 3f);
         PlacedLocation crypt = CryptOnAMound(world, 3f);
-        float easeMax = RoadPitches.EaseMax;
-        RoadPitches.EaseMax = 6f;
+        RoadRules? config = RoadRules.AmbientForTests;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { EaseMax = 6f };
         try
         {
             Assert.Equal(3, StairLayout.RestFloors);
@@ -44,22 +44,20 @@ public partial class LocationsFirstTests
             Assert.True(arrival != null && arrival.Target.Entrance == 0, $"arrived at {(arrival == null ? "none" : EntranceArrivals.Name(arrival.Target))}");
             Assert.Equal(new Vector2(0f, CryptRoadEnd), end);
         }
-        finally { RoadPitches.EaseMax = easeMax; }
+        finally { RoadRules.AmbientForTests = config; }
     }
 
     /// <summary>The Dvergr tower on a mound falling 0.85: the road's end 18 m out, within its entrance's landing's reach, is 1.7 m
-    /// under the landing, over ReachRise (1.5 m) and under a player's height. Its staircase rung the only one, and no staircase
-    /// laid from any start (a rest two rows long, RoadPitches.EaseMax 4 m), every way onto the landing is refused: the way in
-    /// alone does not take it (PlanEntry). Last, the ladder ends the road there, nearby up to a player's height
-    /// (PlacedLocationShape.ArrivesNearby), where Arrives keeps ReachRise.</summary>
+    /// under the landing, over ReachRise (1.5 m) and under a player's height. With its staircase rung, a 4 m staircase is laid
+    /// onto the landing from it (the way in comes first). With every way rung refused (here: none on the ladder), the ladder's
+    /// last resort ends the road there, nearby up to a player's height (PlacedLocationShape.ArrivesNearby), where Arrives keeps
+    /// ReachRise. At 2 m no staircase fitted from any start (a rest two rows long), so the staircase rung itself was refused;
+    /// at 4 m one fits, and the last resort is reached only once the ladder has no way left.</summary>
     [Fact]
     public void AClimbOfOnePointSevenMetresWithinTheLandingsReachEndsTheRoadNearby()
     {
         PlacedLocation tower = TowerOnAMound(0.85f, out MoundWorld world);
-        float easeMax = RoadPitches.EaseMax;
-        RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
-        RoadPitches.EaseMax = 4f;
-        RoadNetworkGenerator.ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs };
+        RoadRules? config = RoadRules.AmbientForTests;
         try
         {
             var (path, plans) = DownTheMound(world, CryptRoadEnd);
@@ -71,22 +69,24 @@ public partial class LocationsFirstTests
             Assert.False(entrance.Arrives(end, height));
             Assert.True(entrance.ArrivesNearby(end, height));
 
-            // Every way onto the landing, as a rung asks it: none.
-            var (wayPath, wayPlans) = DownTheMound(world, CryptRoadEnd);
-            Assert.False(RoadNetworkGenerator.PlanEntry(tower, false, wayPath, wayPlans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-                out _, out _, out _, out _, only: RoadNetworkGenerator.EntryWays.Stairs));
-
-            var (entered, road, stairs, why, rung) = Arrive(tower, path, plans);
+            // No way rung left: the last resort ends the road where it stands, nearby.
+            var (entered, road, stairs, why, rung) = Arrive(tower, path, plans, TestRecord.Current with { ArrivalOrder = Array.Empty<RoadNetworkGenerator.ArrivalRung>() });
             Assert.True(entered, why);
             Assert.Null(road);
             Assert.Null(stairs);
             Assert.Equal("nearby", rung);
             Assert.Equal(new Vector2(0f, CryptRoadEnd), path[path.Count - 1]);
+
+            // The staircase rung, asked first, lays the 4 m staircase onto the landing: nearby is never taken before it.
+            var (wayPath, wayPlans) = DownTheMound(world, CryptRoadEnd);
+            var (onStairs, _, laid, stairsWhy, stairsRung) = Arrive(tower, wayPath, wayPlans, TestRecord.Current with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.WayInStairs } });
+            Assert.True(onStairs, stairsWhy);
+            Assert.NotNull(laid);
+            Assert.Equal("stairs", stairsRung);
         }
         finally
         {
-            RoadPitches.EaseMax = easeMax;
-            RoadNetworkGenerator.ArrivalOrder = order;
+            RoadRules.AmbientForTests = config;
         }
     }
 
@@ -138,15 +138,15 @@ public partial class LocationsFirstTests
     /// <summary>The arrival ladder (RoadNetworkGenerator.PlanArrival, by reflection) at <paramref name="location"/> from a road
     /// along <paramref name="path"/> ending there: entered, its way's road and staircase, why not, and its rung.</summary>
     private static (bool entered, RoadSpatialGrid.PlannedPath? road, RoadStairSpan? stairs, string why, string rung) Arrive(PlacedLocation location,
-        List<Vector2> path, List<RoadSpatialGrid.PlannedPath> plans)
+        List<Vector2> path, List<RoadSpatialGrid.PlannedPath> plans, RoadRules? rules = null)
     {
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             Path = path, Plans = plans, EndCenter = location.Centre,
-            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, location, RoadNetworkGenerator.RoadWidth, 0f, 0f),
+            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, location, RoadConstants.RoadWidth, 0f, 0f),
         };
         MethodInfo planArrival = typeof(RoadNetworkGenerator).GetMethod("PlanArrival", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var args = new object?[] { road, location, false, null, null, null, null, null, null, null };
+        var args = new object?[] { road, location, false, null, null, null, null, null, null, null, rules ?? TestRecord.Current };
         bool entered = (bool)planArrival.Invoke(null, args)!;
         return (entered, (RoadSpatialGrid.PlannedPath?)args[4], (RoadStairSpan?)args[5], (string)args[6]!, (string)args[8]!);
     }

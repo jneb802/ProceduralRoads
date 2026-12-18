@@ -14,9 +14,7 @@ public class SharedZoneWriterTests
     public void RealWriterMeetsAcrossZonesAndPreservesPreexistingVerge(bool reverse)
     {
         using var scope = new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.Amplitude)
-            .AndKeep(() => RoadEarthworkNoise.FillSpread)
-            .AndKeep(() => RoadTerrainModifier.BatterPerMetre);
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
         var plane = new PlaneTerrain(64, 0, .25f);
         var paint = new Color(.2f, .4f, .6f, .3f);
         var heightmaps = new Heightmap[2];
@@ -24,7 +22,7 @@ public class SharedZoneWriterTests
         {
             scope.WithTerrain(plane).WithZdos();
             RoadTerrainModifier.ResetForWorld(); RoadSpatialGrid.Clear(); RoadSpatialGrid.FinalizeRoadNetwork();
-            RoadEarthworkNoise.Amplitude = 0; RoadEarthworkNoise.FillSpread = 0; RoadTerrainModifier.BatterPerMetre = 0;
+            RoadRules.AmbientForTests = RoadRules.Ambient with { FaceNoise = 0, FillSpread = 0, BatterPerMetre = 0 };
             var points = new List<RoadSpatialGrid.RoadPoint>();
             for (int x = 16; x <= 48; x++) points.Add(new RoadSpatialGrid.RoadPoint(new Vector2(x, 0), 4, 67));
             foreach (int zone in reverse ? new[] { 1, 0 } : new[] { 0, 1 })

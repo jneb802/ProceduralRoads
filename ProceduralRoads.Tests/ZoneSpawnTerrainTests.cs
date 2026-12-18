@@ -18,13 +18,13 @@ public sealed class ZoneSpawnTerrainTests : IDisposable
         RoadTerrainModifier.ResetForWorld();
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         NetworkCutoff.UseNewNetwork();
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(-16f, 0f), new(0f, 0f), new(16f, 0f) },
-            new List<float> { 40f, 40f, 40f }, RoadConstants.DefaultRoadWidth);
+            new List<float> { 40f, 40f, 40f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
-        var run = new StairRun { From = new Vector2(8f, 0f), To = new Vector2(12f, 0f), Width = RoadConstants.DefaultRoadWidth, Kit = StairKit.Stone };
+        var run = new StairRun { From = new Vector2(8f, 0f), To = new Vector2(12f, 0f), Width = RoadConstants.RoadWidth, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Prefab = "Breaking", Kind = StructurePieceKind.StairStep,
             Position = new Vector3(8f, 40f, 0f), HealthFraction = 0.5f });
         StairStructures.Add(run);

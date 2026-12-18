@@ -25,6 +25,9 @@ public sealed class RingEndTests : IDisposable
     private readonly IDisposable _source = StaticOverride.Keep(() => LocationLevelling.Source);
     private readonly IDisposable _root = StaticOverride.Keep(() => LocationLevelling.PlacementHeightSource);
     private readonly IDisposable _grade = GradeCap.At(0.35f);
+    // The ring's level is two of the record's junction steps (RoadRules.JunctionStep); the plain
+    // record joins anywhere (0), so these ring cases stand on the game's step.
+    private readonly IDisposable _ring = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { JunctionStep = RoadRules.Default.JunctionStep });
     private static readonly Vector2 Centre = new(0f, 0f);
     private const float Radius = 20f;
     private const string Refusal = "ring end off its landing level";
@@ -45,6 +48,7 @@ public sealed class RingEndTests : IDisposable
         RoadNetworkGenerator.Reset();
         PlacedLocations.Reset();
         RoadLocationProtection.Reset();
+        _ring.Dispose();
         _grade.Dispose();
         _root.Dispose();
         _source.Dispose();
@@ -57,7 +61,7 @@ public sealed class RingEndTests : IDisposable
         var flat = new LevelOp(0f, landingOffset, 0f, 12f, false);
         LocationLevelling.Source = c => c == Centre ? new[] { flat } : null;
         LocationLevelling.PlacementHeightSource = c => c == Centre ? landing : null;
-        // Exercise the fallback that formerly counted a ring end at any height.
+        // Exercise the restored-locations fallback, which must not count a ring end at any height.
         if (fallback) RoadNetworkGenerator.RestoreReachedLocations(new[] { (Centre, true, false) });
         if (!preloaded) return null;
         Func<float, float, float> ground = (_, _) => landing;
@@ -120,19 +124,19 @@ public sealed class RingEndTests : IDisposable
         switch (caller)
         {
             case "refusal":
-                Assert.Equal(accepted ? null : Refusal, RoadNetworkGenerator.RoadRefusal(road, out _)?.Reason);
+                Assert.Equal(accepted ? null : Refusal, RoadNetworkGenerator.RoadRefusal(road, out _, TestRecord.Current)?.Reason);
                 break;
             case "reached":
                 RoadSpatialGrid.Commit(road.Plans[0]);
-                Assert.Equal(accepted, RoadNetworkGenerator.Reached(Centre, Radius));
+                Assert.Equal(accepted, RoadNetworkGenerator.Reached(Centre, Radius, TestRecord.Current));
                 break;
             case "endReached":
                 RoadSpatialGrid.Commit(road.Plans[0]);
-                Assert.Equal(accepted, RoadNetworkGenerator.EndReached(Centre, Radius));
+                Assert.Equal(accepted, RoadNetworkGenerator.EndReached(Centre, Radius, TestRecord.Current));
                 break;
             case "endRefusal":
                 Assert.Equal(accepted ? null : Refusal, RoadNetworkGenerator.EndNotLevel(road.Path, road.Plans,
-                    road.Stairs, road.Approaches, road.StartCenter, 0f, Centre, Radius, false, true)?.refusal);
+                    road.Stairs, road.StartCenter, 0f, Centre, Radius, false, true, TestRecord.Current)?.refusal);
                 break;
             default: throw new ArgumentException(caller);
         }
@@ -140,7 +144,7 @@ public sealed class RingEndTests : IDisposable
 
     private RoadPathfinder Finder()
     {
-        var finder = new RoadPathfinder(_world) { Stairs = true, Meander = 0f, TerrainVarianceThreshold = 1000f };
+        var finder = new RoadPathfinder(_world, RoadRules.Plain with { JunctionStep = RoadRules.Default.JunctionStep }) { Stairs = true, Meander = 0f, TerrainVarianceThreshold = 1000f };
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, finder);
         return finder;
     }
@@ -152,7 +156,7 @@ public sealed class RingEndTests : IDisposable
     {
         Place(16f, preloaded);
         Finder();
-        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, Centre, Radius, 4f, "ring arrival"));
+        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, Centre, Radius, 4f, TestRecord.Current, "ring arrival"));
         Assert.Equal(Refusal, RoadSpatialGrid.LastRefusal);
         var reasons = (IDictionary<string, int>)typeof(RoadNetworkGenerator)
             .GetField("m_refusalReasons", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -174,7 +178,7 @@ public sealed class RingEndTests : IDisposable
         Vector2 start = new(0f, 120f);
         float ring = RoadNetworkGenerator.KeepOutEdge(Centre, Radius, 4f);
         return RoadNetworkGenerator.TrialBuilds(finder, new List<Vector2> { start, new(0f, ring) },
-            start, 0f, Centre, ring, false, preloaded, false, false, 4f, 0f, Radius);
+            start, 0f, Centre, ring, false, preloaded, false, false, 4f, 0f, Radius, TestRecord.Current);
     }
 
     [Theory]
@@ -197,7 +201,7 @@ public sealed class RingEndTests : IDisposable
         if (caller == "generation")
             {
             Finder();
-            Assert.Equal(accepted, RoadNetworkGenerator.GenerateRoad(road.Path[0], 0f, Centre, Radius, 4f, "ring arrival"));
+            Assert.Equal(accepted, RoadNetworkGenerator.GenerateRoad(road.Path[0], 0f, Centre, Radius, 4f, TestRecord.Current, "ring arrival"));
         }
         else if (caller == "trial") Assert.Equal(accepted, Trial(Finder(), true));
         else AssertCaller(caller, road, accepted);
@@ -234,7 +238,7 @@ public sealed class RingEndTests : IDisposable
         var road = RingRoad(location);
         Assert.InRange(Vector2.Distance(location.Shape.Landing, road.Path[1]), 0f, RoadNetworkGenerator.LandingReach);
         Assert.False(PlacedLocations.Landed(Centre));
-        Assert.False(RoadNetworkGenerator.BehindRidge(Centre, Radius, road.Path[1], 50f));
+        Assert.False(RoadNetworkGenerator.BehindRidge(Centre, Radius, road.Path[1], 50f, TestRecord.Current));
         AssertCaller(caller, road, false);
     }
 
@@ -243,11 +247,11 @@ public sealed class RingEndTests : IDisposable
     {
         PlacedLocation location = Place(16f, true, landingOffset: 11f)!;
         var road = RingRoad(location);
-        Assert.Equal(Refusal, RoadNetworkGenerator.RoadRefusal(road, out _)?.Reason);
+        Assert.Equal(Refusal, RoadNetworkGenerator.RoadRefusal(road, out _, TestRecord.Current)?.Reason);
         RoadSpatialGrid.Commit(road.Plans[0]);
-        Assert.False(RoadNetworkGenerator.Reached(Centre, Radius));
+        Assert.False(RoadNetworkGenerator.Reached(Centre, Radius, TestRecord.Current));
         PlacedLocations.MarkLanded(Centre);
-        Assert.True(RoadNetworkGenerator.Reached(Centre, Radius));
+        Assert.True(RoadNetworkGenerator.Reached(Centre, Radius, TestRecord.Current));
     }
 
     [Theory]
@@ -264,7 +268,7 @@ public sealed class RingEndTests : IDisposable
         if (caller == "generation")
         {
             Finder();
-            Assert.True(RoadNetworkGenerator.GenerateRoad(road.Path[0], 0f, Centre, Radius, 4f, "ring arrival"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(road.Path[0], 0f, Centre, Radius, 4f, TestRecord.Current, "ring arrival"));
         }
         else if (caller == "trial") Assert.True(Trial(Finder(), false));
         else AssertCaller(caller, road, true);

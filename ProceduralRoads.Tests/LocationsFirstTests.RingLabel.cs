@@ -10,7 +10,7 @@ namespace ProceduralRoads.Tests;
 /// resort alone (Way); a ring end more than ReachRise off its arrival height, which the Mistlands' any-height ring keeps, is
 /// "ring-offlevel", and the [WAYIN] line says how far off it is.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstMoundTests
 {
     /// <summary>A Mistlands tower whose road ends at its ring 12 m under its entrance's landing, the ring rung the only one: the
     /// Mistlands' any-height ring keeps the end (RingLevel), and its rung is "ring-offlevel", never "nearby"; the [WAYIN] line
@@ -26,20 +26,21 @@ public partial class LocationsFirstTests
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             Path = path, Plans = plans, EndCenter = tower.Centre,
-            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadNetworkGenerator.RoadWidth, 0f, 0f),
+            Ends = new RoadNetworkGenerator.LocationEndContext(0f, 10f, false, true, null, tower, RoadConstants.RoadWidth, 0f, 0f),
         };
         MethodInfo planArrival = typeof(RoadNetworkGenerator).GetMethod("PlanArrival", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null };
         RoadNetworkGenerator.ArrivalRung[] order = RoadNetworkGenerator.ArrivalOrder;
-        RoadNetworkGenerator.ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.RingNearby };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.RingNearby } };
+        RoadRules ringOnly = TestRecord.Current with { ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.RingNearby } };
+        var args = new object?[] { road, tower, false, null, null, null, null, null, null, null, ringOnly };
         try
         {
             Assert.False((bool)planArrival.Invoke(null, args)!);
             Assert.Equal(RoadNetworkGenerator.OffLevelRing, (string)args[8]!);
             Assert.Equal("ring-offlevel", (string)args[8]!);
             MethodInfo off = typeof(RoadNetworkGenerator).GetMethod("RingOffText", BindingFlags.NonPublic | BindingFlags.Static)!;
-            Assert.Equal(" (-12.0 m)", (string)off.Invoke(null, new object?[] { road, tower, false, "ring-offlevel" })!);
+            Assert.Equal(" (-12.0 m)", (string)off.Invoke(null, new object?[] { road, tower, false, "ring-offlevel", ringOnly })!);
         }
-        finally { RoadNetworkGenerator.ArrivalOrder = order; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { ArrivalOrder = order }; }
     }
 }

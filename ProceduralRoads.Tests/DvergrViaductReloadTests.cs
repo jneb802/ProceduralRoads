@@ -55,21 +55,12 @@ public sealed class DvergrViaductReloadTests : IDisposable
         {
             Prefab = "Eikthyrnir", Centre = new Vector2(100f, 0f), Root = world.GetHeight(100f, 0f), X0 = 40, Z0 = -60, W = 121, H = 121,
         });
-        bool viaducts = RoadPathfinder.ConfiguredViaducts;
-        RoadPathfinder.ConfiguredViaducts = true;
-        try
-        {
-            RoadNetworkGenerator.GenerateRoads(force: true);
-        }
-        finally
-        {
-            RoadPathfinder.ConfiguredViaducts = viaducts;
-        }
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain with { Viaducts = true }, force: true);
 
         RoadCrossing before = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
-        Assert.True(DvergrViaduct.Applies(before, world));
+        Assert.True(DvergrViaduct.Applies(before, world, TestRecord.Current));
         int seed = world.GetSeed();
-        List<StructurePiece> planned = BridgeStructures.Solve(before, world, seed);
+        List<StructurePiece> planned = BridgeStructures.Solve(before, world, seed, TestRecord.Current);
         Assert.NotEmpty(planned);
         List<Vector2s> zones = StructurePlans.PlannedZones;
         int piecesInZones = zones.Sum(z => StructurePlans.PlannedPieceCount(z));
@@ -87,8 +78,8 @@ public sealed class DvergrViaductReloadTests : IDisposable
         RoadCrossing after = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
         Assert.Equal(before.FromBank, after.FromBank);
         Assert.Equal(before.ToBank, after.ToBank);
-        Assert.True(DvergrViaduct.Applies(after, world), DvergrViaduct.Refusal(after, world));
-        List<StructurePiece> again = BridgeStructures.Solve(after, world, seed);
+        Assert.True(DvergrViaduct.Applies(after, world, TestRecord.Current), DvergrViaduct.Refusal(after, world, TestRecord.Current));
+        List<StructurePiece> again = BridgeStructures.Solve(after, world, seed, TestRecord.Current);
         Assert.Equal(planned.Select(p => (p.Prefab, p.Position, p.YawDegrees)), again.Select(p => (p.Prefab, p.Position, p.YawDegrees)));
         Assert.Equal(zones, StructurePlans.PlannedZones);
         Assert.Equal(piecesInZones, zones.Sum(z => StructurePlans.PlannedPieceCount(z)));
@@ -127,10 +118,10 @@ public sealed class DvergrViaductReloadTests : IDisposable
         float was = DvergrViaduct.MinViaductPier;
         try
         {
-            DvergrViaduct.MinViaductPier = 1000f;   // no viaduct could be chosen now
-            Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(back, new FlatWorldForKit()));
+            RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = 1000f };   // no viaduct could be chosen now
+            Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(back, new FlatWorldForKit(), TestRecord.Current));
         }
-        finally { DvergrViaduct.MinViaductPier = was; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = was }; }
     }
 
     private sealed class FlatWorldForKit : WorldGenerator
@@ -140,27 +131,27 @@ public sealed class DvergrViaductReloadTests : IDisposable
 
     /// <summary>A viaduct saved with the ends an earlier layout recorded (at grade, its deck stopping within a metre of each
     /// bank) is built to those ends by a layout that raises some viaducts a step or two and runs a river viaduct's deck on
-    /// past its bay piers: its deck at their height and between their edges, which its end stairs come down from. Before,
-    /// the deck stood raised and reached past them while its stairs came down from the recorded ends, at grade.</summary>
+    /// past its bay piers: its deck at their height and between their edges, which its end stairs come down from: the
+    /// deck never stands raised and reaching past them while its stairs come down from the recorded ends, at grade.</summary>
     [Fact]
     public void AViaductSavedWithAnEarlierLayoutsEndsIsBuiltToThem()
     {
         var world = new DvergrViaductTests.MistGorge { Line = 20f };
         _scope.WithWorld(world);
-        float share = DvergrViaduct.RaisedShare;
+        RoadRules? config = RoadRules.AmbientForTests;
         try
         {
-            DvergrViaduct.RaisedShare = 1f;
+            RoadRules.AmbientForTests = RoadRules.Ambient with { ViaductRaiseShare = 1f };
             RoadCrossing c = DvergrViaductTests.Gorge();
-            Assert.True(DvergrViaduct.Applies(c, world), DvergrViaduct.Refusal(c, world));
+            Assert.True(DvergrViaduct.Applies(c, world, TestRecord.Current), DvergrViaduct.Refusal(c, world, TestRecord.Current));
             // The earlier layout's deck: at grade, whole modules from the first pier to within a metre of each bank.
             float atGrade = DvergrViaduct.AtGrade(c, world), module = DvergrViaduct.Module;
-            float anchor = DvergrViaduct.PierAlongs(c, world)[0];
+            float anchor = DvergrViaduct.PierAlongs(c, world, TestRecord.Current)[0];
             float first = anchor - module * Mathf.CeilToInt((anchor - 1f) / module - 1e-4f);
             float last = anchor + module * Mathf.CeilToInt((c.Width - 1f - anchor) / module - 1e-4f);
             Vector2 nearEdge = c.FromBank + c.Direction * (first - module * 0.5f), farEdge = c.FromBank + c.Direction * (last + module * 0.5f);
             // This layout, asked of the crossing with no ends recorded, raises its deck and runs it on past the far bay pier.
-            Assert.True(DvergrViaduct.RaisedSteps(c, world) > 0, "the fixture's viaduct is not raised");
+            Assert.True(DvergrViaduct.RaisedSteps(c, world, TestRecord.Current) > 0, "the fixture's viaduct is not raised");
             Assert.True(c.Along(DvergrViaduct.EdgesOf(c, world).far) > last + module, "the fixture's deck does not reach past the far bank");
             float Ground(Vector2 p) => world.GetHeight(p.x, p.y);
             c.FromEnd = StructureEnds.Decide(nearEdge, c.Direction, atGrade, Ground);
@@ -169,9 +160,9 @@ public sealed class DvergrViaductReloadTests : IDisposable
             Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded));
             RoadCrossing saved = Assert.Single(loaded);
 
-            Assert.Equal(atGrade, DvergrViaduct.DeckHeight(saved, world), 3);
+            Assert.Equal(atGrade, DvergrViaduct.DeckHeight(saved, world, TestRecord.Current), 3);
             Assert.Equal((nearEdge, farEdge), DvergrViaduct.EdgesOf(saved, world));
-            List<StructurePiece> pieces = DvergrViaduct.SolveComplete(saved, world, world.GetSeed());
+            List<StructurePiece> pieces = DvergrViaduct.SolveComplete(saved, world, world.GetSeed(), TestRecord.Current);
             Assert.All(pieces.FindAll(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor), p => Assert.Equal(atGrade - DvergrViaduct.FloorDrop, p.Position.y, 3));
             // Its deck between the recorded edges, every piece of it; nothing stands past them, a pier no more than a floor.
             List<float> deck = pieces.FindAll(p => p.Kind == StructurePieceKind.ViaductDeck).ConvertAll(p => DvergrViaductTests.Along(saved, p));
@@ -180,6 +171,6 @@ public sealed class DvergrViaductReloadTests : IDisposable
             Assert.DoesNotContain(pieces, p => p.Kind == StructurePieceKind.ViaductPier
                 && (DvergrViaductTests.Along(saved, p) < first - module || DvergrViaductTests.Along(saved, p) > last + module));
         }
-        finally { DvergrViaduct.RaisedShare = share; }
+        finally { RoadRules.AmbientForTests = config; }
     }
 }

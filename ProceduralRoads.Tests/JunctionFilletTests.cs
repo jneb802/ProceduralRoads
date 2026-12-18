@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Valheim.Testing;
 using Xunit;
 using Valheim.Testing.Doubles;
 
@@ -13,7 +14,7 @@ namespace ProceduralRoads.Tests;
 [Collection("RoadStatics")]
 public class JunctionFilletTests
 {
-    /// <summary>The fillet radius the mod lays (the suite runs with it off: PlainRoads).</summary>
+    /// <summary>The fillet radius the mod lays (the suite runs with it off: RoadRules.Plain).</summary>
     private const float Width = 4f, Height = 40f, Radius = 4f;
     /// <summary>The paint's solid core either side of a point (RoadProfile.PaintStrength).</summary>
     private const float Solid = Width * 0.5f * RoadConstants.RoadFlatCoreRatio;
@@ -46,22 +47,22 @@ public class JunctionFilletTests
         var branch = Dense(dir * 40f, dir * shortOf);
         var fill = new List<Vector2>();
         var world = new Flat();
-        float before = RoadJunctionFillet.Radius;
+        var rules = RoadRules.Plain with { BendRadius = radius > 0f ? RoadRules.Default.BendRadius : 0f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = radius;
             RoadSpatialGrid.Commit(Piece(trunk));
-            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world))
+            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world, rules))
             {
                 Assert.Equal(0f, f.TotalLength);
                 Assert.All(f.Heights, h => Assert.InRange(h, Height - 0.01f, Height + 0.01f));
                 fill.AddRange(f.Points);
             }
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
         return (trunk, branch, fill);
     }
 
@@ -147,20 +148,20 @@ public class JunctionFilletTests
         var trunk = Dense(new Vector2(-40f, 0f), new Vector2(0f, 0f));
         var branch = Dense(new Vector2(0f, 40f), new Vector2(0f, 2f));
         var world = new Flat();
-        float before = RoadJunctionFillet.Radius;
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = Radius;
+            var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(Piece(trunk));
             var fill = new List<Vector2>();
-            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world)) fill.AddRange(f.Points);
+            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world, rules)) fill.AddRange(f.Points);
             Assert.Contains(fill, q => q.x < -2.5f);
             Assert.DoesNotContain(fill, q => q.x > 1f);
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
     }
 
     /// <summary>A staircase's flight leaving the trunk 10 m from a 35 degree junction, up into its acute corner, clear of the
@@ -183,20 +184,20 @@ public class JunctionFilletTests
             plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = "stone_stair", Position = new Vector3(at.x, Height + 0.5f * k, at.y) });
         }
         var world = new Flat();
-        float before = RoadJunctionFillet.Radius;
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         StairStructures.Reset();
         try
         {
-            RoadJunctionFillet.Radius = Radius;
+            var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(Piece(trunk));
             var span = new RoadStairSpan { FromPoint = foot, ToPoint = top, FromHeight = Height, ToHeight = Height + 1.5f, Plan = plan };
             if (!own) StairStructures.Add(StairRun.FromPlan(foot, top, RoadStairRuns.Width, plan));
             var points = new List<Vector2>();
             var heights = new List<float>();
-            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world, null,
+            foreach (var f in RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world, rules, null,
                          own ? new List<RoadStairSpan> { span } : null))
             {
                 points.AddRange(f.Points);
@@ -208,7 +209,7 @@ public class JunctionFilletTests
             StairStructures.Add(run);
             Assert.False(RoadStairRuns.OnALaidFlight(points, heights, out Vector2 at), $"fill at {at} under the flight");
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); StairStructures.Reset(); }
+        finally { RoadSpatialGrid.Clear(); StairStructures.Reset(); }
     }
 
     /// <summary>Ground at <see cref="Height"/> within half a metre of the given points, a wall 10 m over it everywhere else.</summary>
@@ -237,23 +238,22 @@ public class JunctionFilletTests
         // On level ground both corners are filled, out past the stretch onto the trunk's centreline.
         Assert.Contains(level, q => q.magnitude > 2.4f);
         var world = new Walled(level);
-        float before = RoadJunctionFillet.Radius, cap = RoadNetworkGenerator.EarthworkCap;
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = Radius;
-            RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
+            var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius, EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(Piece(trunk));
             var own = new List<RoadSpatialGrid.PlannedPath> { Piece(branch) };
-            var generated = RoadJunctionFillet.For(own, world).SelectMany(f => f.Points).ToList();
-            var appended = RoadNetworkGenerator.AppendOf(own, new List<RoadCrossing>(), new List<RoadStairSpan>()).WithFills.Skip(1)
+            var generated = RoadJunctionFillet.For(own, world, rules).SelectMany(f => f.Points).ToList();
+            var appended = RoadNetworkGenerator.AppendOf(own, new List<RoadCrossing>(), new List<RoadStairSpan>(), TestRecord.Current).WithFills.Skip(1)
                 .SelectMany(f => f.Points).ToList();
             foreach (var fill in new[] { generated, appended })
                 Assert.DoesNotContain(fill, q => q.magnitude > 2.4f);
         }
-        finally { RoadJunctionFillet.Radius = before; RoadNetworkGenerator.EarthworkCap = cap; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
     }
 
     /// <summary>Nothing laid past the trunk's centreline: no spur on the junction's outside.</summary>
@@ -276,18 +276,18 @@ public class JunctionFilletTests
         var trunk = new List<Vector2>();
         for (int x = -40; x <= 40; x += 2) trunk.Add(new Vector2(x, 0f));
         var branch = Dense(new Vector2(1f, 40f), new Vector2(1f, 3f));
-        float before = RoadJunctionFillet.Radius;
         using var worldScope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = Radius;
+            var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(trunk, trunk.ConvertAll(p => Height + 0.3f * p.x),
                 trunk.ConvertAll(_ => default(RoadPointDebugInfo)), Width, 80f, false));
             var piece = new RoadSpatialGrid.PlannedPath(branch, branch.ConvertAll(_ => Height + 0.3f),
                 branch.ConvertAll(_ => default(RoadPointDebugInfo)), Width, Vector2.Distance(branch[0], branch[branch.Count - 1]), false);
-            var fills = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { piece }, world);
+            var fills = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { piece }, world, rules);
             int onTrunk = 0;
             foreach (var f in fills)
                 for (int k = 0; k < f.Points.Count; k++)
@@ -301,6 +301,31 @@ public class JunctionFilletTests
                 }
             Assert.True(onTrunk > 0, "no fill on the trunk's centreline");
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
+    }
+
+    /// <summary>When a branch meets a trunk near its dead-end (as at StartTemple, 2 m before the end), the fillet rounds the
+    /// continuing side cleanly and never lays points past the trunk's dead-end.</summary>
+    [Fact]
+    public void AJunctionNearADeadEndNeverOvershootsPastTheTrunksEnd()
+    {
+        var trunk = Dense(new Vector2(-2f, 0f), new Vector2(40f, 0f)); // dead-end 2 m west of origin
+        var branch = Dense(new Vector2(0f, 40f), new Vector2(0f, 1f));
+        var world = new Flat();
+        var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        using var worldScope = new ValheimWorldScope().WithWorld(world);
+        RoadLocationProtection.Reset();
+        RoadSpatialGrid.Clear();
+        try
+        {
+            RoadSpatialGrid.Commit(Piece(trunk));
+            var fill = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(branch) }, world, rules)
+                .SelectMany(f => f.Points).ToList();
+            Assert.NotEmpty(fill);
+            Assert.Contains(fill, p => p.x > 1f && p.y > 0.5f); // continuing east side IS filleted
+            Assert.DoesNotContain(fill, p => p.x < -2.01f);     // never overshoots past dead-end at x = -2
+        }
+        finally { RoadSpatialGrid.Clear(); }
     }
 }

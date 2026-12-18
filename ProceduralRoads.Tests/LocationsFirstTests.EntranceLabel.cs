@@ -9,11 +9,12 @@ public partial class LocationsFirstTests
     /// <summary>The landing a way onto an entrance was planned onto rides on the road's entry (PlannedRoad.Entries' arrival), so
     /// the log's label reads one record: a way laid onto the tower's entrance 0 (a road since its way in stops its entrance's
     /// clearance short of the door, RoadLocationEntry.WayInEnd; a staircase before) is recorded as laid onto entrance 0, as the
-    /// reached test's geometry (RoadNetworkGenerator.ReachedTarget) finds it.</summary>
+    /// reached test's geometry (RoadNetworkGenerator.ReachedTarget) finds it. The tower on its apron (<see cref="PadApron"/>): the road
+    /// arrives on its level landing.</summary>
     [Fact]
     public void AWayLaidOntoAnEntranceIsRecordedOnThatEntranceAsTheReachedTestFindsIt()
     {
-        PlacedLocation tower = TowerOnAPad(PadSlope, PadHeight, PadBatter, null);
+        PlacedLocation tower = TowerOnAPad(PadSlope, PadHeight, PadBatter, null, PadApron);
         Assert.True(ToTheTower(tower, out string state), state);
         Assert.True(PlacedLocations.Landed(tower.Centre), state);
         Assert.Equal(0, EntranceArrivals.LaidAt(tower.Centre));
@@ -31,7 +32,7 @@ public partial class LocationsFirstTests
         var road = new RoadNetworkGenerator.PlannedRoad();
         road.Entries.Add((tower, null, null, arrival));
         RoadNetworkGenerator.ManualAppend append = RoadNetworkGenerator.AppendOf(new List<RoadSpatialGrid.PlannedPath>(), new List<RoadCrossing>(),
-            new List<RoadStairSpan>(), RoadNetworkGenerator.LocationEnds.Of(road));
+            new List<RoadStairSpan>(), TestRecord.Current, RoadNetworkGenerator.LocationEnds.Of(road));
         var (location, carried, _) = Assert.Single(append.Arrivals);
         Assert.Same(tower, location);
         Assert.Same(arrival, carried);

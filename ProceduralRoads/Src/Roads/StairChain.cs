@@ -56,7 +56,7 @@ public static class StairChain
     /// <summary>Whether two headings face less than <see cref="BackTrackYaw"/> apart: the same way, as a chain doubling back
     /// beside itself reads its two stairs (<see cref="BackTracks"/>) and a way over a crest its two legs
     /// (RoadStairRuns.LegsCarryOnTheSameWay).</summary>
-    internal static bool FaceTheSameWay(float a, float b) => YawApart(a, b) < BackTrackYaw - YawSlack;
+    internal static bool FaceTheSameWay(float a, float b) => Geometry2D.YawApart(a, b) < BackTrackYaw - YawSlack;
 
     /// <summary>
     /// Where a chain doubles back alongside itself (the invariant every chain laid keeps; tests read it too). Across
@@ -64,7 +64,7 @@ public static class StairChain
     /// facing less than <see cref="BackTrackYaw"/> apart, within <see cref="PassClose"/> of each other: the chain climbs
     /// over a hump and comes back down beside the way up (a crest), or down into a dip and back up beside it (a pit). A
     /// staircase only climbs, so a height comes once in each; over a ridge crossed on, the two stairs at a height face
-    /// opposite ways. And in either, or both: a switchback's pad (two floors abreast) whose two legs, the pieces behind
+    /// opposite ways. And in either, or both: a switchback's pad (two rows abreast, a row's width apart) whose two legs, the pieces behind
     /// each floor, both go down from it, both up, or are both flat. One line per fault; none where the chain is a through
     /// climb or its legs go off away from each other.
     /// </summary>
@@ -93,10 +93,14 @@ public static class StairChain
             {
                 StairPiece a = floors[i], b = floors[j];
                 float h = Surface(a);
-                if (FloatBits.Abs(h - Surface(b)) > 0.05f || YawApart(a.YawDegrees, b.YawDegrees) > 0.1f) continue;
+                if (FloatBits.Abs(h - Surface(b)) > 0.05f || Geometry2D.YawApart(a.YawDegrees, b.YawDegrees) > 0.1f) continue;
                 Vector2 d = At(b) - At(a);
+                // Two rows abreast: a row's width apart (RoadStairRuns.Width), as the switchback's pad was two rows one width apart.
+                // A row wider than a stair is its lanes' floors a piece apart: those are one row, never a pad (read a piece apart,
+                // every floor row of a 4 m staircase was a pad with both legs the same way, and a ridge's two staircases were
+                // refused as doubling back).
                 if (FloatBits.Abs(Vector2.Dot(d, StairLayout.Forward(a.YawDegrees))) > 0.1f
-                    || FloatBits.Abs(FloatBits.Abs(Vector2.Dot(d, StairLayout.Right(a.YawDegrees))) - StairLayout.PieceRun) > 0.1f) continue;
+                    || FloatBits.Abs(FloatBits.Abs(Vector2.Dot(d, StairLayout.Right(a.YawDegrees))) - RoadStairRuns.Width) > 0.1f) continue;
                 // A pad: the leg behind each floor (a flight leaving it may bend a step off straight back).
                 int? Leg(StairPiece pad)
                 {
@@ -122,10 +126,8 @@ public static class StairChain
     /// however wide the loop its flights make. Over a ridge crossed on, or turned off it, it turns less (the knoll at
     /// -6955,3372: in on 243, up west to a landing at 40 and back down east 8.7 m from the way up, out on 26: 143 degrees).
     /// </summary>
-    public static bool TurnsBack(float into, float outOf) => YawApart(into, outOf) > 180f - BackTrackYaw + YawSlack;
+    public static bool TurnsBack(float into, float outOf) => Geometry2D.YawApart(into, outOf) > 180f - BackTrackYaw + YawSlack;
 
-    /// <summary>How far apart two yaws are, 0 to 180 degrees.</summary>
-    public static float YawApart(float a, float b) => FloatBits.Abs(StairLayout.Wrap(a - b + 180f) - 180f);
 
     /// <summary>One line per chain that doubled back alongside itself (<see cref="BackTracks"/>), once per location and outcome:
     /// a crest or a pit, and whether it was joined where its flights pass, laid as one staircase, or refused.</summary>

@@ -35,7 +35,7 @@ public sealed class GridPublicationTests : IDisposable
     public void FirstPublishedPointsAreVisibleToSettlementBeforeAndAfterReload(bool cuts, bool ordinaryRoadFirst)
     {
         if (ordinaryRoadFirst)
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300, 300), new(340, 300) }, 4, WorldGenerator.instance);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300, 300), new(340, 300) }, 4, WorldGenerator.instance, RoadRules.Plain);
         if (cuts)
             RoadSpatialGrid.CommitCuts(new[] { new Vector3(0, 28, 0) }, StairLayout.CutRadius * 2f);
         else
@@ -43,7 +43,7 @@ public sealed class GridPublicationTests : IDisposable
         RoadSpatialGrid.FinalizeRoadNetwork();
         var zone = new Vector2s(0, 0);
         var before = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        float beforeGround = RoadTerrainModifier.FinishedGround((_, _) => 30)(0, 0);
+        float beforeGround = RoadTerrainModifier.FinishedGround((_, _) => 30, TestRecord.Current)(0, 0);
         bool initialized = RoadSpatialGrid.IsInitialized;
         int records = RoadSpatialGrid.StoredPointRecords, version = RoadSpatialGrid.RoadNetworkVersion;
         float? length = RoadSpatialGrid.CommittedPathLengthMeters;
@@ -51,7 +51,7 @@ public sealed class GridPublicationTests : IDisposable
         RoadSpatialGrid.Clear();
         Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(saved));
         var after = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        float afterGround = RoadTerrainModifier.FinishedGround((_, _) => 30)(0, 0);
+        float afterGround = RoadTerrainModifier.FinishedGround((_, _) => 30, TestRecord.Current)(0, 0);
         Assert.True(initialized, $"cuts={cuts}, roadFirst={ordinaryRoadFirst}: stored={records}, visible before/after={before.Count}/{after.Count}, finished ground={beforeGround:R}/{afterGround:R}");
         Assert.NotEmpty(before);
         Assert.All(before, p => Assert.Equal(cuts, p.cutOnly));

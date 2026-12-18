@@ -48,10 +48,16 @@ public static class RoadLocationProtection
         /// <summary>The target (its start's or its end's) the road is carried into along its way onto a placed Location's landing,
         /// planned as the road's own last stretch (RoadNetworkGenerator.PlanWayIn): that footprint, where it may be entered
         /// (<see cref="Enterable"/>), is not held to its ring by this protection; the Location's own shape judges the way in
-        /// (RoadLocationEntry.Plan, PlacedLocationShape.KeepsOff). Null: none, every footprint as before.</summary>
+        /// (RoadLocationEntry.Plan, PlacedLocationShape.KeepsOff). Null: none, every footprint held to its ring.</summary>
         public readonly Vector2? Into;
         public Targets(Vector2? start, Vector2? end) { Start = start; End = end; Into = null; }
         public Targets(Vector2? start, Vector2? end, Vector2? into) { Start = start; End = end; Into = into; }
+        /// <summary>Whether <paramref name="o"/> names the same targets bit for bit, its start, end and the one it is carried into
+        /// alike: the one comparison every memo keyed on a road's targets makes (a remembered piece, a remembered search, a
+        /// staircase end's carry), so none drops one the planner reads.</summary>
+        internal bool Same(in Targets o) => Same(Start, o.Start) && Same(End, o.End) && Same(Into, o.Into);
+        private static bool Same(Vector2? a, Vector2? b) => a.HasValue == b.HasValue
+            && (a is not Vector2 u || b is Vector2 v && FloatBits.ToInt(u.x) == FloatBits.ToInt(v.x) && FloatBits.ToInt(u.y) == FloatBits.ToInt(v.y));
         internal bool Departs(Footprint f) => Start is Vector2 s && f.Is(s);
         internal bool Arrives(Footprint f) => End is Vector2 e && f.Is(e);
         /// <summary>Whether <paramref name="f"/> is the footprint the road is carried into along its way in (<see cref="Into"/>), every
@@ -60,19 +66,32 @@ public static class RoadLocationProtection
         /// <summary>Whether <paramref name="f"/> is a target whose footprint may be entered (<see cref="Enterable"/>): a
         /// target not on the preload list is a location the road stops at the edge of.</summary>
         internal bool Enters(Footprint f) => (Departs(f) || Arrives(f)) && Enterable(f.Centre);
-        /// <summary>The location a road carried on into a location (a way onto its landing, a carried edge) is planned into: its
-        /// end, else its start, where that is a location's footprint (<see cref="Footprint.Is"/>) that may be entered
-        /// (<see cref="Enterable"/>); null for none (an end that is no location's, a shore landing say, has no footprint to be let
-        /// into; a location not on the preload list is not entered).</summary>
-        internal Vector2? Location => End is Vector2 e && Enterable(e) && Holds(e, e) ? e : Start is Vector2 s && Enterable(s) && Holds(s, s) ? s : null;
+        /// <summary>The location a road carried on into a location (a way onto its landing, a carried edge) is planned into: the
+        /// one it is carried into along its way in (<see cref="Into"/>), else its end, else its start, where that is a location's
+        /// footprint (<see cref="Footprint.Is"/>) that may be entered (<see cref="Enterable"/>); null for none (an end that is no
+        /// location's has no footprint to be let into; a location not on the preload list is not entered).
+        /// Into first: a way in at a road's start is planned with the road's end as its other target, and where that end is a
+        /// placed location too, its points were stored into the end's location and the terrain writer (<see cref="Admits"/>) left
+        /// the start's ground under them unwritten.</summary>
+        internal Vector2? Location =>
+            Into is Vector2 i && Enterable(i) && Holds(i, i) ? i
+            : End is Vector2 e && Enterable(e) && Holds(e, e) ? e : Start is Vector2 s && Enterable(s) && Holds(s, s) ? s : null;
         /// <summary>The target whose own footprint holds <paramref name="p"/> (rim included, as <see cref="Contains(Vector2)"/>)
         /// and may be entered (<see cref="Enterable"/>): the arrival's, else the departure's, else the one the road is carried into
         /// along its way in (<see cref="Into"/>: every piece of a road planned with its way onto a landing carries it, the piece
         /// before a wade onto the landing too, which runs on into the footprint up to the wade's bank, RoadNetworkGenerator.PlanWayIn);
-        /// null where none's does. Another location's footprint holding it makes it no target's.</summary>
-        internal Vector2? Holding(Vector2 p) =>
-            End is Vector2 e && Enterable(e) && Holds(e, p) ? e : Start is Vector2 s && Enterable(s) && Holds(s, p) ? s
-            : Into is Vector2 i && Enterable(i) && Holds(i, p) ? i : null;
+        /// null where none's does. Another location's footprint holding it makes it no target's. <paramref name="reach"/>: how far
+        /// the point levels the ground round it inside a footprint (RoadLocationEntry.InsideReach of its width, as the terrain
+        /// writer reads a point into a location, RoadTerrainModifier.CalculateBlendedHeight bounded): a point outside every target's
+        /// footprint whose write reaches into one is held by that one. A road may run along its own target's rim (a trimmed arrival
+        /// grazes its own location's clearance, <see cref="ArrivalKeep"/>); stored into no location, the part of its band inside
+        /// the rim was left to the location's ground, metres under the road's stored height where the road ran on a fill. A
+        /// footprint holding the point itself comes first. 0 (the default): the footprints alone, rim included.</summary>
+        internal Vector2? Holding(Vector2 p, float reach = 0f) =>
+            HoldingWithin(p, 0f) ?? (reach > 0f ? HoldingWithin(p, reach) : null);
+        private Vector2? HoldingWithin(Vector2 p, float reach) =>
+            End is Vector2 e && Enterable(e) && Holds(e, p, reach) ? e : Start is Vector2 s && Enterable(s) && Holds(s, p, reach) ? s
+            : Into is Vector2 i && Enterable(i) && Holds(i, p, reach) ? i : null;
     }
 
     /// <summary>
@@ -83,8 +102,8 @@ public static class RoadLocationProtection
     /// RoadNetworkGenerator.KeepOutEdge), no point is stored into it (<see cref="Targets.Holding"/>, <see cref="Targets.Location"/>),
     /// nothing is carried on into it (RoadNetworkGenerator.CarryOnToEdges) and no structure stands in it
     /// (<see cref="StructureEnters"/>). The search may still run through it centre to centre (its line is trimmed at the
-    /// ring). A target that is no location's (no location's footprint is it, <see cref="Footprint.Is"/>: a shore landing,
-    /// RoadCoastalLandings) may be entered as before: nothing is placed there, so its ground is the natural ground, known
+    /// ring). A target that is no location's (no location's footprint is it, <see cref="Footprint.Is"/>) may
+    /// be entered: nothing is placed there, so its ground is the natural ground, known
     /// when its road is planned. The one owner of the preload-list rule (docs/OWNERS.md, location protection).
     /// </summary>
     internal static bool Enterable(Vector2 location) => PlacedLocations.Preloaded(location) || !IsLocation(location);
@@ -102,14 +121,16 @@ public static class RoadLocationProtection
     }
 
     /// <summary>Whether the footprint of the location <paramref name="location"/> (<see cref="Footprint.Is"/>) holds
-    /// <paramref name="p"/>, rim included.</summary>
-    private static bool Holds(Vector2 location, Vector2 p)
+    /// <paramref name="p"/>, rim included, or comes within <paramref name="reach"/> of it.</summary>
+    private static bool Holds(Vector2 location, Vector2 p, float reach = 0f)
     {
         Ensure();
         if (InstalledButUnprepared) return false;
-        if (cells.TryGetValue(new Vector2i(Bin(p.x), Bin(p.y)), out var list))
-            foreach (var f in list)
-                if (f.Is(location) && Contains(p - f.Centre, f.Radius)) return true;
+        for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
+            for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
+                if (cells.TryGetValue(new Vector2i(x, z), out var list))
+                    foreach (var f in list)
+                        if (f.Is(location) && Contains(p - f.Centre, f.Radius + reach)) return true;
         return false;
     }
 
@@ -152,34 +173,63 @@ public static class RoadLocationProtection
         Ensure();
         if (InstalledButUnprepared || cells.Count == 0) return null;
         var mine = own as IReadOnlyCollection<Targets> ?? new List<Targets>(own);
+        foreach (StructurePiece piece in pieces)
+            if (Enters(piece, mine, null) is Footprint first) { hit = first; return piece; }
+        return null;
+    }
+
+    /// <summary>Every footprint of a location its road does not go to that <paramref name="piece"/> enters, read as
+    /// <see cref="StructureEnters"/> reads a piece (its body, the ground it stands on; <paramref name="own"/> the road's targets),
+    /// each once, into <paramref name="into"/>: the account of a piece let enter (NetworkGround's record of a railing's clip),
+    /// never a verdict.</summary>
+    internal static void FootprintsEntered(StructurePiece piece, IEnumerable<Targets> own, List<Footprint> into)
+    {
+        Ensure();
+        if (InstalledButUnprepared || cells.Count == 0) return;
+        Enters(piece, own as IReadOnlyCollection<Targets> ?? new List<Targets>(own), into);
+    }
+
+    /// <summary>The one reading of a piece against the footprints (<see cref="StructureEnters"/>, <see cref="FootprintsEntered"/>):
+    /// the first footprint of a location <paramref name="mine"/> does not go to that <paramref name="piece"/> enters, by its body
+    /// first, then by the vertices under it; null where none. With <paramref name="all"/>, every such footprint goes there once,
+    /// the first still returned.</summary>
+    private static Footprint? Enters(StructurePiece piece, IReadOnlyCollection<Targets> mine, List<Footprint>? all)
+    {
+        Footprint? first = null;
         bool Other(Footprint f)
         {
             foreach (Targets t in mine) if (t.Enters(f)) return false;
             return true;
         }
-        foreach (StructurePiece piece in pieces)
+        // Whether the reading stops at f: at the first, unless every one is asked for.
+        bool Stops(Footprint f)
         {
-            StructurePlans.BodyBox(piece, out Vector2 low, out Vector2 high);
-            for (int z = Bin(low.y); z <= Bin(high.y); z++)
-                for (int x = Bin(low.x); x <= Bin(high.x); x++)
-                {
-                    if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                    foreach (var f in list)
-                    {
-                        // The point of the body's box nearest the centre: inside the footprint, the body reaches it.
-                        var nearest = new Vector2(Mathf.Clamp(f.Centre.x, low.x, high.x), Mathf.Clamp(f.Centre.y, low.y, high.y));
-                        if (Contains(nearest - f.Centre, f.Radius) && Other(f)) { hit = f; return piece; }
-                    }
-                }
-            foreach ((int vx, int vz) in StructureGround.VerticesUnder(piece.Position))
-            {
-                var v = new Vector2(vx, vz);
-                if (!cells.TryGetValue(new Vector2i(Bin(v.x), Bin(v.y)), out var list)) continue;
-                foreach (var f in list)
-                    if (Contains(v - f.Centre, f.Radius) && Other(f)) { hit = f; return piece; }
-            }
+            first ??= f;
+            if (all == null) return true;
+            foreach (Footprint had in all) if (had.Centre == f.Centre && had.Radius == f.Radius) return false;
+            all.Add(f);
+            return false;
         }
-        return null;
+        StructurePlans.BodyBox(piece, out Vector2 low, out Vector2 high);
+        for (int z = Bin(low.y); z <= Bin(high.y); z++)
+            for (int x = Bin(low.x); x <= Bin(high.x); x++)
+            {
+                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
+                foreach (var f in list)
+                {
+                    // The point of the body's box nearest the centre: inside the footprint, the body reaches it.
+                    var nearest = new Vector2(Mathf.Clamp(f.Centre.x, low.x, high.x), Mathf.Clamp(f.Centre.y, low.y, high.y));
+                    if (Contains(nearest - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+                }
+            }
+        foreach ((int vx, int vz) in StructureGround.VerticesUnder(piece.Position))
+        {
+            var v = new Vector2(vx, vz);
+            if (!cells.TryGetValue(new Vector2i(Bin(v.x), Bin(v.y)), out var list)) continue;
+            foreach (var f in list)
+                if (Contains(v - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+        }
+        return first;
     }
 
     public static Func<IEnumerable<Footprint>?>? Source;
@@ -279,6 +329,52 @@ public static class RoadLocationProtection
     /// lookup (<see cref="NearestFootprint"/>) both ask the private overload.</summary>
     public static bool Contains(Vector2 point) => BlocksSegment(point, point, 0f, default);
 
+    /// <summary>Whether the terrain writer leaves the ground at <paramref name="point"/> to its Location: no staircase's cut or
+    /// battered face is written there (RoadTerrainModifier.RoadDelta), committed there (RoadStairRuns.CutsOutsideFootprints), nor
+    /// shaped there by an approach (StairLayout.HugFootprint, the approach's "needs earthwork in the footprint" refusal). The
+    /// ground under a placed Location's own
+    /// built pieces and under the rocks and boulders it keeps (RoadNetworkGenerator.UnderLocationBody), and still the whole footprint of a Location whose pieces were not
+    /// read (not placed first: PlacedLocations.TryGetReady) and wherever two footprints overlap. The one owner of the line. Over a kept
+    /// rock a cut is written down to the rock's real top (<see cref="CutFloor"/>, <see cref="KeepsGround(Vector2, float)"/>); what is
+    /// held whole is where <see cref="CutFloor"/> is positive infinity.</summary>
+    public static bool KeepsGround(Vector2 point) => !float.IsNegativeInfinity(CutFloor(point));
+
+    /// <summary>Whether a cut taking the ground at <paramref name="point"/> down to <paramref name="cutTo"/> goes into the ground the
+    /// writer leaves to its Location (<see cref="CutFloor"/>): anywhere it keeps whole, and under the real top of a rock it keeps.
+    /// What every plan-time reading of a cut in a footprint asks (an approach's cover, a hugging search's rows and faces, the lip
+    /// blend), so it holds what the writer writes.</summary>
+    public static bool KeepsGround(Vector2 point, float cutTo) => cutTo < CutFloor(point);
+
+    /// <summary>The lowest the terrain writer takes the ground at <paramref name="point"/> with a staircase's cut: negative infinity
+    /// where it does not keep it (<see cref="KeepsGround(Vector2)"/>: outside every footprint, or off a placed Location's body);
+    /// positive infinity where it keeps it whole (two footprints overlapping, a Location not placed first, under its own built
+    /// pieces); the real top of the rocks it keeps there (RoadNetworkGenerator.BodyCutFloor: a cut may take
+    /// the dirt down to a kept rock's top, never into it). The one owner of the line, read by the writer
+    /// (RoadTerrainModifier.CutAt's hold) and by every predictor of it.</summary>
+    public static float CutFloor(Vector2 point)
+    {
+        Ensure();
+        if (InstalledButUnprepared) return float.PositiveInfinity;
+        if (!cells.TryGetValue(new Vector2i(Bin(point.x), Bin(point.y)), out var list)) return float.NegativeInfinity;
+        bool found = false;
+        Footprint holding = default;
+        for (int i = 0; i < list.Length; i++)
+        {
+            Footprint f = list[i];
+            if (!Contains(point - f.Centre, f.Radius)) continue;
+            if (found)
+            {
+                if (!holding.Is(f.Centre)) return float.PositiveInfinity;
+                continue;
+            }
+            found = true;
+            holding = f;
+        }
+        if (!found) return float.NegativeInfinity;
+        return !PlacedLocations.TryGetReady(holding.Centre, out PlacedLocation location)
+            ? float.PositiveInfinity : RoadNetworkGenerator.BodyCutFloor(location, point);
+    }
+
     /// <summary>Whether <paramref name="offset"/> from a footprint's centre is within <paramref name="radius"/>, rim included.</summary>
     private static bool Contains(Vector2 offset, float radius) => offset.sqrMagnitude <= radius * radius;
 
@@ -298,7 +394,7 @@ public static class RoadLocationProtection
         BlocksSegment(a, b, clearance, null, null, targets, Mode.Route, true, out _);
 
     /// <summary>The location clearance of a road's line once trimmed: the final check (RoadSpatialGrid.PlanRoadPath) and every
-    /// step that shapes the line before it (the pull, the sway, the network snap, the bends' fillets and the spline) ask
+    /// step that shapes the line before it (the pull, the sway, the network snap and the bend owner's arcs and fillets) ask
     /// this, with the road's width and the ends it was planned between, so a shaped line the final check would refuse is
     /// never made. <see cref="Clearance"/> of <paramref name="width"/>; a trimmed arrival may graze its own location's
     /// clearance, its own location's alone (<paramref name="targets"/>, <see cref="BlocksFinalSegment"/>). The one owner of location protection (docs/OWNERS.md).</summary>
@@ -347,7 +443,7 @@ public static class RoadLocationProtection
     /// not come nearer the centre), or NaN where <paramref name="endpoint"/> is not one: an end between
     /// the location's arrival edge (<see cref="Footprint.Arrival"/>) and its whole footprint's clearance edge. Asked only of
     /// the location the end was planned to (<see cref="Targets"/>): another footprint near that end keeps its whole clearance.
-    /// An end on the clearance edge keeps the whole footprint, as before; an end carried in over the ground
+    /// An end on the clearance edge keeps the whole footprint; an end carried in over the ground
     /// the location only paints keeps only the ground it shapes.</summary>
     private static float ArrivalKeep(Vector2? endpoint, Footprint location, float clearance)
     {
@@ -375,7 +471,7 @@ public static class RoadLocationProtection
         if (InstalledButUnprepared) return true;
         // The early pass below needs a clearance of zero or more (an arrival's trim keeps at least the footprint's radius,
         // more than the radius plus a negative clearance): every caller asks one, and any other (negative, NaN) is judged
-        // by the tests alone, as before the early pass.
+        // by the tests alone, without the early pass.
         bool passOver = early && clearance >= 0f;
         for (int z = Bin(Mathf.Min(a.y, b.y) - clearance); z <= Bin(Mathf.Max(a.y, b.y) + clearance); z++)
             for (int x = Bin(Mathf.Min(a.x, b.x) - clearance); x <= Bin(Mathf.Max(a.x, b.x) + clearance); x++)
@@ -426,7 +522,7 @@ public static class RoadLocationProtection
 
     /// <summary>Whether no footprint's edge comes within <paramref name="reach"/> of <paramref name="p"/>: then no segment from
     /// <paramref name="p"/> shorter than <paramref name="reach"/> less a clearance comes within that clearance of one, and
-    /// <see cref="BlocksRoute"/> refuses none (a search's steps from a cell: RoadPathfinder.RoadMoveCost). False where the
+    /// <see cref="BlocksRoute"/> refuses none (a search's steps from a cell: RoadPathfinder.RoadStepCost). False where the
     /// index is installed but not built (<see cref="InstalledButUnprepared"/>), where <see cref="BlocksRoute"/> refuses
     /// everything.</summary>
     internal static bool NoneWithin(Vector2 p, float reach)

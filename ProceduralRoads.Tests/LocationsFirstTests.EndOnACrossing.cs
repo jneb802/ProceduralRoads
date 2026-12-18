@@ -11,7 +11,7 @@ namespace ProceduralRoads.Tests;
 /// to (-821.0, -3053.9); (2957.9, -455.5) likewise), the road's pieces stopping at the ford's near bank: "no road at the end", no way
 /// onto the landing tried, the crypt kept at its ring.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The road across the swamp to its ring end 22 m out, its last three waypoints a raised ford whose structure is its own
     /// (the road's pieces stop at its near bank): the road ends on the ford, and its way onto the landing is planned from there.</summary>
@@ -32,8 +32,8 @@ public partial class LocationsFirstTests
         };
         var crossings = new List<RoadCrossing> { ford };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.DoesNotContain("no road at the end", why);
         Assert.True(entered && (road != null || span != null), why);

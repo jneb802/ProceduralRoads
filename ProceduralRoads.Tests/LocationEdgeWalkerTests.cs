@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Valheim.Testing;
+using Valheim.Testing.Doubles;
 using Xunit;
 
 namespace ProceduralRoads.Tests;
@@ -82,7 +84,7 @@ public class LocationEdgeWalkerTests
     /// <summary>Where a placed-first Location's body is known, its old rock-radius ring only leads a way round: a way in from
     /// behind whose straight line its body refuses is led round on the ring, by the road and the staircase alike; one whose
     /// straight line keeps off the body comes straight in, inside the radius; no point is refused by the radius; and the body
-    /// still keeps its gap. Where the body is not known, every way in from behind is led round as before.</summary>
+    /// still keeps its gap. Where the body is not known, every way in from behind is led round.</summary>
     [Fact]
     public void APlacedFirstLocationWithAKnownBodyIsLedRoundOnTheRadiusRingButNeverRefusedByIt()
     {
@@ -131,7 +133,7 @@ public class LocationEdgeWalkerTests
         Assert.Contains("built pieces", shape.KeepsOff(new Vector2(0f, -22f), stairs));
         Assert.Equal("", shape.KeepsOff(new Vector2(0f, -27f), road));
 
-        // Not known, the radius still keeps the way off and every end behind is led round, as before.
+        // Not known, the radius still keeps the way off and every end behind is led round.
         PlacedLocationShape unknown = Tower(bodyKnown: false);
         Assert.True(unknown.Behind(clear, landing, road));
         Assert.True(RoadLocationEntry.Route(clear, unknown, landing, road).Count > 2);
@@ -233,7 +235,7 @@ public class LocationEdgeWalkerTests
         Assert.Contains("Stone (22)", kept);
         Assert.True(slabKeptOff > 0, "off the way in the slab is kept off");
 
-        // A rock whose box covers the way in but stands over the walker (a cliff over a mouth) is no stair: kept off as before.
+        // A rock whose box covers the way in but stands over the walker (a cliff over a mouth) is no stair: kept off.
         var cliff = new LocationRock(landing - shape.Front * 6f, 8f, 8f, 0f, Crypt3Stones.Root - 5f, Crypt3Stones.Root + 40f, "cliff_mistlands1");
         PlacedLocationShape under = Crypt3Stones.Shape(new List<LocationRock>(Crypt3Stones.Rocks()) { cliff });
         Assert.DoesNotContain(under.DoorStairs, r => r.Name == "cliff_mistlands1");
@@ -243,8 +245,8 @@ public class LocationEdgeWalkerTests
     /// <summary>A door-stair rock is walked onto only where it is a step by the one walk rule (StairLayout.Walkable from the way in's
     /// level, the landing's ground): a 0.15 m lip is walked all along the corridor, a 1.5 m stone never is. Every other part of a
     /// door-stair rock is kept off by the walker's own reach (Walker.RockMargin), as a kept rock is, the road's and the staircase's
-    /// alike: a lip at the door exempts neither the rock where it rises nor its tall cells beside the way (before, the headroom box
-    /// counted a 2 m stone as a step, and beside a door stair only cells over head height were kept off). A rock whose top is not
+    /// alike: a lip at the door exempts neither the rock where it rises nor its tall cells beside the way (the headroom box does not
+    /// count a 2 m stone as a step, and beside a door stair cells under head height are kept off too). A rock whose top is not
     /// known is no door stair: its box keeps the entrance's clearance.</summary>
     [Fact]
     public void ADoorStairRockIsWalkedOntoOnlyWhereItIsAStep()
@@ -349,13 +351,126 @@ public class LocationEdgeWalkerTests
             List<Vector2>? line = null;
             float height = float.NaN;
             var request = new LocationApproachRequest { RoadEnd = from, RoadHeight = level, Centre = Crypt3Stones.Centre };
-            RoadLocationEntry.Plan(request, shape, Width, Crypt3Stones.Ground, out _, planner: (List<Vector2> l, float h, out string why) =>
+            RoadLocationEntry.Plan(request, shape, Width, Crypt3Stones.Ground, out _, TestRecord.Current, planner: (List<Vector2> l, float h, out string why) =>
             {
                 line ??= l; if (float.IsNaN(height)) height = h; why = "captured"; return null;
             });
             Assert.True(line != null, at + ": no way in planned");
             Assert.True(Vector2.Distance(line![line.Count - 1], end) < 0.01f, at + FormattableString.Invariant($", planned to ({line[line.Count - 1].x:F1}, {line[line.Count - 1].y:F1})"));
             Assert.True(Mathf.Abs(height - level) <= StairLayout.StepUp, at + FormattableString.Invariant($" at {height:F2}, the landing at {level:F2}"));
+        }
+    }
+
+    /// <summary>Static masonry colliders on Valheim's solid static/piece layers (e.g. SunkenCrypt4's stone crypt exterior and
+    /// green-torch stair pedestals, whose names do not contain "rock") are accepted by <see cref="LocationRock.OwnStaticCollider"/>
+    /// alongside rock-named colliders, while non-solid helper layers and cleared stakes are ignored.</summary>
+    [Fact]
+    public void OwnStaticColliderCapturesSolidStaticMasonryAndExcludesNonSolidLayersAndStakes()
+    {
+        Assert.True(LocationRock.OwnStaticCollider("Stone (19)", "Rock_3", "Default"));
+        Assert.True(LocationRock.OwnStaticCollider("Cube", "Rock_4", "piece_nonsolid")); // OwnRockName always kept
+        Assert.True(LocationRock.OwnStaticCollider("SunkenCrypt_exterior", "SunkenCrypt_mesh", "static_solid"));
+        Assert.True(LocationRock.OwnStaticCollider("crypt_stairs", "mesh_stairs", "Default"));
+        Assert.True(LocationRock.OwnStaticCollider("stone_pedestal", "pedestal", "piece"));
+        Assert.True(LocationRock.OwnStaticCollider("altar_base", "altar", "Default_small"));
+
+        Assert.False(LocationRock.OwnStaticCollider("dvergrprops_wood_stakewall", "stake", "piece"));
+        Assert.False(LocationRock.OwnStaticCollider("placement_ghost", "mesh", "piece_nonsolid"));
+        Assert.False(LocationRock.OwnStaticCollider("sight_blocker", "mesh", "viewblock"));
+        Assert.False(LocationRock.OwnStaticCollider("ground_mesh", "mesh", "terrain"));
+        Assert.False(LocationRock.OwnStaticCollider("ray_ignore", "mesh", "Ignore Raycast"));
+        Assert.False(LocationRock.OwnStaticCollider("trigger_box", "mesh", "hitbox"));
+        Assert.False(LocationRock.OwnStaticCollider("unknown_layer", "mesh", ""));
+    }
+
+    /// <summary>A SunkenCrypt4 with its static exterior stone masonry and green-torch stair pedestals read into Body:
+    /// (1) a wrap-around chord grazing the SW masonry corner (as at (-4175.86, 958.55)) is refused by KeepsOff and led around
+    ///     with >= BodyMargin clearance so cobblestone never grazes the masonry corner;
+    /// (2) FrontLaneOnly activates from the static masonry body, refusing an arrival/departure turning back past the door line
+    ///     toward the stair pedestals (as at (-1156.2, 1787.5)), while straight door arrivals onto the landing stay accepted;
+    /// (3) terrain paint inside the crypt's footprint never paints directly on vertices under the crypt's body.</summary>
+    [Fact]
+    public void SunkenCryptStaticMasonryKeepsRoadsAndCobblestoneOffCornersAndPedestalsWhileAllowingDoorArrival()
+    {
+        const float root = 30.6f, rockRadius = 12f;
+        var centre = new Vector2(0f, 0f);
+        Func<float, float, float> ground = (_, _) => root;
+
+        // SunkenCrypt4 in prefab frame (yaw = 0): door at (0, -8.5) facing -z, torches at (±2.5, -3.94),
+        // stone crypt body spanning x in [-4.5, 4.5], z in [-5.8, 5.5] (10x11 m exterior masonry + stair pedestals).
+        var masonryBox = new LocationRock(new Vector2(0f, -0.15f), 4.5f, 5.65f, 0f, root - 1f, root + 4f, "SunkenCrypt_exterior");
+        LocationRock masonry = Crypt3Stones.WithTop(masonryBox, c =>
+            Mathf.Abs(c.x) <= 1.5f && c.y <= -5.0f ? root + 0.15f : root + 2.5f); // walkable entrance steps at mouth, tall walls & pedestals elsewhere
+        var rocks = new List<LocationRock>
+        {
+            new(new Vector2(-2.5f, -3.94f), 0.12f, 0.12f, 0f, root + 1.9f, root + 3.4f, "CastleKit_groundtorch_green", built: true),
+            new(new Vector2(2.5f, -3.94f), 0.12f, 0.12f, 0f, root + 1.9f, root + 3.4f, "CastleKit_groundtorch_green", built: true),
+            masonry,
+        };
+        PlacedLocationShape shape = PlacedLocationShape.Of(centre, 0f, PlacedLocationShape.DoorFlat, rockRadius, rocks,
+            ground, false, root, "SunkenCrypt4", entrance: 0, bodyKnown: true);
+
+        var road = PlacedLocationShape.Walker.Road(Width);
+        Vector2 door = shape.Door!.Value; // (0, -8.5)
+        Assert.True(shape.FrontLaneOnly, "static crypt masonry activates FrontLaneOnly");
+
+        // Door arrival from straight in front stays clear.
+        Assert.Equal("", shape.KeepsOff(door, road));
+        Assert.Equal("", shape.KeepsOff(door + new Vector2(0f, -4f), road));
+
+        // 1. Wrap-around chord grazing the SW masonry corner (local (+4.52, +6.27), 7.73 m from centre): refused!
+        var cornerGraze = new Vector2(4.52f, 6.27f);
+        Assert.NotEqual("", shape.KeepsOff(cornerGraze, road));
+        var southEnd = new Vector2(-8.5f, 14.8f);
+        Assert.False(shape.KeepsOffAllTheWay(southEnd, door, road));
+        List<Vector2> routed = RoadLocationEntry.Route(southEnd, shape, door, road);
+        Assert.True(routed.Count > 2, "road from behind is led around the crypt masonry");
+        foreach (Vector2 p in Along(routed.Skip(1).ToList()))
+            Assert.Equal("", shape.KeepsOff(p, road));
+
+        // 2. Arrival/departure curving back past the door line toward the stair pedestal (local (-3.36, -6.77)): refused!
+        var pedestalGraze = new Vector2(-3.36f, -6.77f);
+        Assert.False(shape.OnTheWayIn(pedestalGraze));
+        Assert.NotEqual("", shape.KeepsOff(pedestalGraze, road));
+
+        // 3. Road paint never writes directly onto vertices under the placed crypt's masonry body.
+        var record = new PlacedLocationRecord
+        {
+            Prefab = "SunkenCrypt4", Centre = centre, Yaw = 0f, Root = root, RockRadius = rockRadius,
+            Ops = new List<LevelOp>(), Rocks = rocks, X0 = -20, Z0 = -20, W = 41, H = 41,
+        };
+        var prevSource = RoadLocationProtection.Source;
+        try
+        {
+            RoadLocationProtection.Source = null;
+            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, 20f) });
+            PlacedLocations.Reset();
+            PlacedLocations.Ready(new PlacedLocation { Record = record, Ground = ground, Shape = shape });
+            using var scope = new ValheimWorldScope();
+            scope.WithWorld(new SyntheticWorld { HasRiver = false, HasMountain = false });
+            Vector2s zone = new(0, 0);
+            Heightmap hm = scope.RegisterHeightmap(zone, 64);
+            TerrainComp tc = hm.m_terrainComp!;
+            var roadPts = new List<RoadSpatialGrid.RoadPoint>
+            {
+                new() { p = new Vector2(0f, -8.5f), h = root, w = Width, intoLocation = true, location = centre },
+                new() { p = new Vector2(0f, -6.5f), h = root, w = Width, intoLocation = true, location = centre },
+                new() { p = new Vector2(5.0f, 0f), h = root, w = Width, intoLocation = true, location = centre },
+            };
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, roadPts, hm, tc);
+            int grid = tc.m_width + 1;
+            float spacing = RoadConstants.ZoneSize / tc.m_width;
+            int Idx(int wx, int wz) => Mathf.RoundToInt(wz / spacing + tc.m_width / 2f) * grid + Mathf.RoundToInt(wx / spacing + tc.m_width / 2f);
+            // Vertex (4, 0) lies inside masonryBox (HalfX=4.5): must NOT be painted despite road point at (5, 0) 1 m away!
+            Assert.False(tc.m_modifiedPaint[Idx(4, 0)], "cobblestone must not paint under crypt masonry vertex (4, 0)");
+            // Open road vertex (0, -9) in front of the door IS painted cleanly.
+            Assert.True(tc.m_modifiedPaint[Idx(0, -9)], "open road in front of the crypt door must still paint");
+        }
+        finally
+        {
+            PlacedLocations.Reset();
+            RoadLocationProtection.Reset();
+            RoadLocationProtection.Source = prevSource;
         }
     }
 

@@ -4,23 +4,10 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 public class RoadRockPolicyTests
 {
-    /// <summary>The carve reaches as far past a rock as the widest box: the road at its default width (4 m, as always), and a
-    /// deck's half width where the road setting is narrower (a viaduct's and a Dvergr wood deck's, 3 m), or the setting where wider.</summary>
-    [Theory]
-    [InlineData(4f, 4f)]
-    [InlineData(2f, 3f)]
-    [InlineData(3f, 3f)]
-    [InlineData(10f, 10f)]
-    public void TheCarveReachesTheWidestBox(float roadWidth, float reach)
-    {
-        float was = RoadNetworkGenerator.RoadWidth;
-        try
-        {
-            RoadNetworkGenerator.RoadWidth = roadWidth;
-            Assert.Equal(reach, RoadRockPolicy.CarveReach);
-        }
-        finally { RoadNetworkGenerator.RoadWidth = was; }
-    }
+    /// <summary>The carve reaches as far past a rock as the widest box: the road's width (4 m, as always), wider than a deck's
+    /// half width (a viaduct's and a Dvergr wood deck's, 3 m).</summary>
+    [Fact]
+    public void TheCarveReachesTheWidestBox() => Assert.Equal(4f, RoadRockPolicy.CarveReach);
 
     [Theory]
     [InlineData("rock1_mountain")]
@@ -37,7 +24,7 @@ public class RoadRockPolicyTests
     [InlineData("HeathRockPillar")]
     public void NaturalBouldersClearInEveryBiome(string name)
     {
-        // One list everywhere (the owner's decision of 14 Nov 2026): a boulder is cleared whichever biome its centre stands
+        // One list everywhere: a boulder is cleared whichever biome its centre stands
         // in, so one at a biome border is judged as its road's.
         Assert.True(RoadRockPolicy.CanClear(name,true,false,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClear(name,false,false,false,true,true,true));
@@ -80,8 +67,8 @@ public class RoadRockPolicyTests
     }
 
     /// <summary>
-    /// A listed rock on the road is left to the rock clearing at generation in every biome (the owner's decision of 14 Nov
-    /// 2026: no biome keeps one): a boulder in the Ashlands or Deep North and a Mistlands rock in the Plains are placed and
+    /// A listed rock on the road is left to the rock clearing at generation in every biome (no biome keeps
+    /// one): a boulder in the Ashlands or Deep North and a Mistlands rock in the Plains are placed and
     /// carved as one in its home biome is, never kept off the road as vegetation.
     /// </summary>
     [Fact]
@@ -111,9 +98,8 @@ public class RoadRockPolicyTests
     }
 
     /// <summary>
-    /// A rock through a bridge's deck goes whole wherever it stands: a 49 m rock4_coast in the Mistlands spanning a deck was
-    /// once kept by a biome rule and stood through the deck. No biome keeps a rock from the clearing now (the owner's
-    /// decision of 14 Nov 2026), so the same rock beside a plain road there is carved. The pass (RoadRockProbe) asks these two questions per rock;
+    /// A rock through a bridge's deck goes whole wherever it stands: a 49 m rock4_coast in the Mistlands spanning a deck is
+    /// taken whole. No biome keeps a rock from the clearing, so the same rock beside a plain road there is carved. The pass (RoadRockProbe) asks these two questions per rock;
     /// its physics cannot run offline.
     /// </summary>
     [Theory]
@@ -169,14 +155,13 @@ public class RoadRockPolicyTests
 
     /// <summary>
     /// A location's keep wins over every way a rock is taken, whichever box meets it first. The pass visits the road's boxes
-    /// before the structures' (RockClearances.Near), so a road box whose point is in no location's footprint judged a location
-    /// rock first: one the road kept but a deck takes (a 49 m rock4_coast in the Mistlands) was then removed whole
-    /// through a staircase's deck on the location's approach, as the later approach box looked again only at a rock the road
-    /// cleared. Now an approach box keeps it whatever the first decided (RoadRockHit.Revisited), and a rock judged first on
-    /// the approach was kept from the start; the same for a rock the road clears. No biome keeps a rock from the clearing now
-    /// (the owner's decision of 14 Nov 2026), so the road-kept case is a listed rock that is not the world's registered
-    /// vegetation (<paramref name="vegetation"/> false). Unprotected, both are taken as before: whole through a deck, and
-    /// beside it carved, the road-kept one kept.
+    /// before the structures' (RockClearances.Near), so a road box whose point is in no location's footprint may judge a location
+    /// rock first (one the road keeps but a deck takes, such as a 49 m rock4_coast in the Mistlands, through a staircase's
+    /// deck on the location's approach). An approach box keeps it whatever the first decided (RoadRockHit.Revisited), as a rock
+    /// judged first on the approach is kept from the start; the same for a rock the road clears. No biome keeps a rock from
+    /// the clearing, so the road-kept case is a listed rock that is not the world's registered vegetation
+    /// (<paramref name="vegetation"/> false). Unprotected, both are taken: whole through a deck, and beside it carved, the
+    /// road-kept one kept.
     /// </summary>
     [Theory]
     [InlineData("rock4_coast", false, false, true)]
@@ -339,7 +324,6 @@ public class RoadRockPolicyTests
     [InlineData("Rock_3_frac")]
     [InlineData("Rock_3_deepnorth")]
     [InlineData("RockDolmen_1")]
-    [InlineData("rock_mistlands1")]
     [InlineData("rock_3")]
     [InlineData("wood_floor")]
     public void TinFragmentsAndUnrecognisedSceneryStay(string name) =>
@@ -368,8 +352,6 @@ public class RoadRockPolicyTests
         Assert.True(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClearMistlands(name,cliffs,rocks,true,false,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClearMistlands(name,false,false,true,false,false,true,true,true));
-        Assert.True(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
-        Assert.True(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,false,false,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,true,false,true,true,true));
         Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,true,true,true,true));
@@ -384,15 +366,6 @@ public class RoadRockPolicyTests
     [InlineData("cliff_mistlands1_creep")]
     public void TheMistlandsPathTakesNothingElse(string name) =>
         Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
-
-    [Theory]
-    [InlineData("rock4_forest")] [InlineData("Rock_3")] [InlineData("rock2_heath")]
-    public void BouldersClearInMeadowsSwampAndAtSeaToo(string name)
-    {
-        Assert.True(RoadRockPolicy.CanClear(name, true, false, false, true, true, true));
-        Assert.True(RoadRockPolicy.CanClear(name, true, false, false, true, true, true));
-        Assert.True(RoadRockPolicy.CanClear(name, true, false, false, true, true, true));
-    }
 
     [Fact]
     public void AFracturedRockIsJudgedAsTheRocksThatFractureIntoIt()
@@ -589,6 +562,77 @@ public class RoadRockPolicyTests
         }
     }
 
+    private sealed class FlatGround : WorldGenerator
+    {
+        public override float GetHeight(float x, float z) => 40f;
+        public override Heightmap.Biome GetBiome(float x, float z, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
+        public override void GetRiverWeight(float x, float z, out float w, out float width) { w = 0f; width = 0f; }
+    }
+
+    /// <summary>
+    /// A rock rooted in a roadless zone, reaching over the road next door: a Mountain road runs 16 m inside zone (0,0),
+    /// along its border with zone (1,0). The road's zone is probed first, while (1,0) is not generated yet; (1,0) is
+    /// generated later with a 40 m rock1_mountain rooted 5 m inside it, across the road. Looking at (1,0) only for road in
+    /// its own terrain reach or a structure 46 m round its centre would find neither and leave the rock on the road, so the
+    /// live pass asks what the server's ghost and saved-rock passes ask
+    /// (RoadRockPolicy.OwnRockReach, RoadRockPolicy.RoadWithin): a road within its own rocks' reach, probed that far.
+    /// </summary>
+    [Fact]
+    public void ARoadlessZoneWhoseRockReachesTheRoadNextDoorIsLookedAtThatFar()
+    {
+        RoadSpatialGrid.Clear();
+        var made = new List<GameObject>();
+        try
+        {
+            var road = new List<Vector2>();
+            for (float z = -40f; z <= 40f; z += 4f) road.Add(new Vector2(16f, z));
+            Assert.True(RoadSpatialGrid.AddRoadPath(road, 4f, new FlatGround(), RoadRules.Plain, null, null));
+            var roadZone = new Vector2s(0, 0);
+            var rockZone = new Vector2s(1, 0);
+            Vector3 centre = ZoneSystem.GetZonePos(rockZone);
+            Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsInZone(roadZone));
+            // The road is outside the rock zone's terrain and more than its corner reach from its centre.
+            Assert.Empty(RoadSpatialGrid.GetRoadPointsInZone(rockZone));
+            Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(centre, RoadRockPolicy.ZoneCornerReach));
+
+            GameObject Rock(string name, Vector3 at, Vector3 size)
+            {
+                var go = new GameObject(name + "(Clone)");
+                go.transform.position = at;
+                go.AddComponent<BoxCollider>().size = size;
+                made.Add(go);
+                return go;
+            }
+            var none = new Dictionary<string, List<string>>();
+            // Only rocks standing well inside: the zone keeps the corner reach and is not looked at.
+            var inside = Rock("rock1_mountain", new Vector3(64f, 40f, 0f), new Vector3(10f, 8f, 10f));
+            var tree = Rock("Beech1", new Vector3(37f, 40f, 0f), new Vector3(40f, 8f, 40f));
+            float small = RoadRockPolicy.OwnRockReach(centre, new[] { inside, tree }, none);
+            Assert.Equal(RoadRockPolicy.ZoneCornerReach, small);
+            Assert.False(RoadRockPolicy.ZoneNeedsLook(rockZone, centre, small));
+
+            // The 40 m rock rooted 5 m inside (1,0), its body over the road in (0,0).
+            var big = Rock("rock1_mountain", new Vector3(37f, 40f, 0f), new Vector3(40f, 20f, 40f));
+            Assert.Equal(rockZone, ZoneSystem.GetZone(big.transform.position));
+            float reach = RoadRockPolicy.OwnRockReach(centre, new[] { inside, tree, big }, none);
+            Assert.True(reach > RoadRockPolicy.ZoneCornerReach, $"reach {reach}");
+            Assert.True(RoadRockPolicy.ZoneNeedsLook(rockZone, centre, reach));
+            // Every road point under the rock is within the probe's radius.
+            var under = RoadSpatialGrid.GetRoadPointsInZone(roadZone).FindAll(p => p.p.x >= 17f - 4f && p.p.y >= -20f && p.p.y <= 20f);
+            Assert.NotEmpty(under);
+            foreach (var p in under)
+                Assert.True(new Vector2(p.p.x - centre.x, p.p.y - centre.z).magnitude <= reach, $"({p.p.x},{p.p.y}) beyond {reach}");
+            // The server's ghost pass asks the same question of the same reach.
+            Assert.Equal(1, ServerBakePlanner.ProbeGhostRocks(centre, reach, settle: false, () => 1));
+            Assert.Equal(0, ServerBakePlanner.ProbeGhostRocks(centre, small, settle: false, () => 1));
+        }
+        finally
+        {
+            foreach (var go in made) Object.DestroyImmediate(go);
+            RoadSpatialGrid.Clear();
+        }
+    }
+
     [Fact]
     public void EveryKnownRockWidensTheProbeAndNothingElse()
     {
@@ -598,11 +642,10 @@ public class RoadRockPolicyTests
     }
 
     /// <summary>
-    /// Rocks in a zone explored before the road network are the players' landscape and are never carved or removed,
-    /// by the zone's own pass or by a neighbour's that reaches over the border, judged by the rock's body (its colliders'
-    /// bounds), not its root: a boulder rooted next door whose body reaches over the border is kept too. The physics pass
-    /// itself (RoadRockClearing, RoadRockProbe, which passes the root's colliders' bounds) asks this one question; it cannot
-    /// run offline, so it is checked in game. Before, only the root's zone was asked.
+    /// Nothing in a zone explored before the road network is ever taken, by the zone's own pass or by a neighbour's that
+    /// reaches over the border: a box (a zone's centre, a rock's chunk, vegetation) any of whose body is there may not be
+    /// touched. The physics pass itself (RoadRockClearing, RoadRockProbe, RoadRockCarve per chunk) asks this one question; it
+    /// cannot run offline, so it is checked in game.
     /// </summary>
     [Fact]
     public void ACutoffZoneKeepsItsRocks()
@@ -618,9 +661,152 @@ public class RoadRockPolicyTests
             Assert.False(May(10f, -20f, 2f), "a boulder in the explored zone");
             Assert.False(May(-31f, 31f, 0.5f), "its corner");
             Assert.True(May(70f, 0f, 2f), "a boulder next door, generated with the network");
-            Assert.False(May(35f, 0f, 4f), "a boulder rooted next door, its body over the border");
+            Assert.False(May(35f, 0f, 4f), "a chunk next door, its body over the border");
             Assert.True(May(37f, 0f, 4f), "one whose body stops short of it");
-            Assert.False(RoadRockPolicy.ZoneNeedsLook(new Vector2s(0, 0), new UnityEngine.Vector3(0f, 30f, 0f)), "the explored zone's own pass");
+            Assert.False(RoadRockPolicy.ZoneNeedsLook(new Vector2s(0, 0), new UnityEngine.Vector3(0f, 30f, 0f), RoadRockPolicy.ZoneCornerReach), "the explored zone's own pass");
+        }
+        finally { NetworkCutoff.Forget(); }
+    }
+
+    /// <summary>
+    /// A rock is judged by its root's zone and its body's. Rooted in a
+    /// zone generated with the network, its far side reaching an explored zone, it is its root zone's new rock: the pass
+    /// carves what the road needs of it (the road's boxes are never in an explored zone) and takes no chunk there, so it is
+    /// never removed whole, whatever its size, a deck's either, and with no network view to carve it is kept. Rooted in the
+    /// explored zone (the mirror case: a players' rock reaching over the road next door), it is kept whole. Either
+    /// way the line is listed, so it is logged once.
+    /// </summary>
+    [Fact]
+    public void ARockRootedInNewLandIsCarvedThoughItsFarSideReachesExploredLand()
+    {
+        using var world = new Valheim.Testing.Doubles.ValheimWorldScope().WithZoneSystem();
+        NetworkCutoff.Forget();
+        try
+        {
+            NetworkCutoff.SnapshotWorld(new[] { new Vector2s(0, 0) });
+            NetworkCutoff.UseLoadedNetwork(7, null);
+            static RoadRockPolicy.OldLand Of(float rootX, float half) => RoadRockPolicy.OldLandOf(new UnityEngine.Vector3(rootX, 30f, 0f),
+                new UnityEngine.Vector3(rootX - half, 28f, -half), new UnityEngine.Vector3(rootX + half, 48f, half));
+            Assert.Equal(RoadRockPolicy.OldLand.None, Of(70f, 17f));
+            Assert.Equal(RoadRockPolicy.OldLand.FarSide, Of(45f, 17f));   // rooted 13 m into the new zone, 4 m over the border
+            Assert.Equal(RoadRockPolicy.OldLand.Rooted, Of(28f, 17f));    // the mirror: rooted 4 m inside the explored zone
+            Assert.Equal(RoadRockPolicy.OldLand.Rooted, Of(10f, 2f));
+
+            var natural = new HashSet<string> { "rock1_mountain" };
+            RoadRockHit judged = RoadRockHit.Judged("rock1_mountain", 35f, new[] { "rock1_mountain" }, natural, true, true,
+                false, false, null, false, true, true, true);
+            Assert.True(judged.Clears);
+            RoadRockHit farSide = judged.WithFarSideInOldLand();
+            Assert.True(farSide.FarSideInOldLand);
+            Assert.True(farSide.Listed, "a known rock's line is logged once");
+            Assert.Contains(RoadRockPolicy.FarSideNote, farSide.Verdict);
+            Assert.Equal(judged.Kind, farSide.Kind);
+            RoadRockPolicy.Taking Taken(RoadRockHit hit, bool onDeck, float size, bool networked) =>
+                RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, onDeck, size, networked, hit.LocationStakes, hit.Structure, hit.FarSideInOldLand);
+            Assert.Equal(RoadRockPolicy.Taking.Carve, Taken(farSide, false, 35f, true));
+            Assert.Equal(RoadRockPolicy.Taking.Carve, Taken(farSide, false, 3f, true));    // small: carved, not removed whole
+            Assert.Equal(RoadRockPolicy.Taking.Carve, Taken(farSide, true, 35f, true));    // through a deck: carved, not whole
+            Assert.Equal(RoadRockPolicy.Taking.Keep, Taken(farSide, false, 35f, false));   // nothing to carve with: kept
+            Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, Taken(judged, false, 3f, true));   // the same small rock in new land alone
+            Assert.Equal(RoadRockPolicy.Taking.Keep, RoadRockPolicy.HowTaken(false, false, false, 35f, true, farSideInOldLand: true));
+            Assert.Equal(RoadRockPolicy.Taking.Keep, RoadRockPolicy.HowTaken(true, false, false, 2f, true, stakes: true, farSideInOldLand: true));
+
+            RoadRockHit rooted = RoadRockHit.RootedInOldLand("rock1_mountain", clearableRock: true);
+            Assert.False(rooted.Clears);
+            Assert.True(rooted.Listed, "the mirror case's keep is logged once too");
+            Assert.Equal(RoadRockPolicy.KeptRootedInOldLand, rooted.Verdict);
+            Assert.Equal(RoadRockPolicy.Taking.Keep, Taken(rooted, true, 35f, true));
+            Assert.False(RoadRockHit.RootedInOldLand("Beech1", clearableRock: false).Listed, "a tree there is kept unlogged");
+        }
+        finally { NetworkCutoff.Forget(); }
+    }
+
+    /// <summary>
+    /// The pass's way in (RoadRockProbe.Judge asks RoadRockHit.ByOldLand of every rock a box meets first): a rock rooted in
+    /// explored land is never judged and kept whole; one whose far side reaches it is judged by the rules and then never removed
+    /// whole; any other is as judged. The far-side rock is judged, not kept unjudged like the rooted one.
+    /// </summary>
+    [Fact]
+    public void ThePassJudgesARockByItsRootAndItsFarSide()
+    {
+        var natural = new HashSet<string> { "rock1_mountain" };
+        int judged = 0;
+        RoadRockHit Judge()
+        {
+            judged++;
+            return RoadRockHit.Judged("rock1_mountain", 3f, new[] { "rock1_mountain" }, natural, true, true, false, false, null, false, true, true, true);
+        }
+        RoadRockHit rooted = RoadRockHit.ByOldLand(RoadRockPolicy.OldLand.Rooted, "rock1_mountain", () => true, Judge);
+        Assert.Equal(0, judged);
+        Assert.Equal(RoadRockPolicy.KeptRootedInOldLand, rooted.Verdict);
+        Assert.False(rooted.Clears);
+        RoadRockHit farSide = RoadRockHit.ByOldLand(RoadRockPolicy.OldLand.FarSide, "rock1_mountain", () => true, Judge);
+        Assert.Equal(1, judged);
+        Assert.True(farSide.Clears && farSide.FarSideInOldLand);
+        Assert.Equal(RoadRockPolicy.Taking.Carve, RoadRockPolicy.HowTaken(farSide.Clears, farSide.DeckTakes, false, farSide.Size, true,
+            farSideInOldLand: farSide.FarSideInOldLand));
+        RoadRockHit plain = RoadRockHit.ByOldLand(RoadRockPolicy.OldLand.None, "rock1_mountain", () => true, Judge);
+        Assert.Equal(2, judged);
+        Assert.False(plain.FarSideInOldLand);
+        Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(plain.Clears, plain.DeckTakes, false, plain.Size, true));
+    }
+
+    /// <summary>
+    /// What the carve does with a rock it has no chunks to carve (RoadRockProbe.CarveOne asks RoadRockPolicy.KeptWhenNotCarvable):
+    /// a viaduct pier's rock and one reaching explored land are kept; any other goes whole.
+    /// </summary>
+    [Fact]
+    public void ARockReachingExploredLandWithNothingToCarveIsKept()
+    {
+        Assert.NotNull(RoadRockPolicy.KeptWhenNotCarvable(structure: true, farSideInOldLand: false));
+        Assert.NotNull(RoadRockPolicy.KeptWhenNotCarvable(structure: false, farSideInOldLand: true));
+        Assert.Null(RoadRockPolicy.KeptWhenNotCarvable(structure: false, farSideInOldLand: false));
+    }
+
+    /// <summary>
+    /// The chunks the carve takes of a rock whose far side reaches an explored zone (RoadRockCarve.Carve asks
+    /// RoadRockPolicy.TakeChunks, with its chunks' bounds against NetworkCutoff and the real cut-off rule): a chunk in the road
+    /// that reaches the explored zone stays; what the rest cuts off goes with it; and where a chunk the carve would cut off is in
+    /// the explored zone, nothing is taken (reject, never protect: no chunk left hanging over old land). Zone (0, 0) is explored:
+    /// x up to 32.
+    /// </summary>
+    [Fact]
+    public void TheCarveTakesNoChunkInExploredLandAndRefusesToLeaveOneHangingThere()
+    {
+        using var world = new Valheim.Testing.Doubles.ValheimWorldScope().WithZoneSystem();
+        NetworkCutoff.Forget();
+        try
+        {
+            NetworkCutoff.SnapshotWorld(new[] { new Vector2s(0, 0) });
+            NetworkCutoff.UseLoadedNetwork(7, null);
+            RoadRockPolicy.ChunkTaking Take(float[][] boxes, params int[] chosen)
+            {
+                bool Old(int i) => !RoadRockPolicy.MayTouch(new UnityEngine.Vector3(boxes[i][0], boxes[i][2], boxes[i][4]),
+                    new UnityEngine.Vector3(boxes[i][1], boxes[i][3], boxes[i][5]));
+                var standing = new List<int>();
+                for (int i = 0; i < boxes.Length; i++) standing.Add(i);
+                return RoadRockPolicy.TakeChunks(chosen, Old, taken => CutOff(boxes, standing.ToArray(), new List<int>(taken).ToArray()));
+            }
+
+            // 0 in the road on the ground (new land), 1 sat on 0 alone (new land), 2 straddling the border in the road.
+            float[][] clear = { Box(34f, 36f, 0f, 1f), Box(34f, 36f, 1.05f, 2f), Box(31f, 33.5f, 0f, 1f) };
+            var a = Take(clear, 0, 2);
+            Assert.False(a.Refused);
+            Assert.Equal(new[] { 0, 1 }, a.Taken.ToArray());
+            Assert.Equal(1, a.InTheRoad);
+            Assert.Equal(1, a.LeftInOldLand);
+
+            // The chunk sat on 0 now overhangs the explored zone: cut off by the carve, so nothing is taken.
+            float[][] overhang = { Box(34f, 36f, 0f, 1f), Box(30f, 36f, 1.05f, 2f) };
+            var b = Take(overhang, 0);
+            Assert.True(b.Refused);
+            Assert.Empty(b.Taken);
+
+            // The same overhang also resting on a chunk on the ground in the explored zone: held, so the carve goes on.
+            float[][] held = { Box(34f, 36f, 0f, 1f), Box(30f, 36f, 1.05f, 2f), Box(28f, 31f, 0f, 1.06f) };
+            var c = Take(held, 0);
+            Assert.False(c.Refused);
+            Assert.Equal(new[] { 0 }, c.Taken.ToArray());
         }
         finally { NetworkCutoff.Forget(); }
     }
@@ -817,8 +1003,8 @@ public class RoadRockPolicyTests
         Assert.True(RoadRockPolicy.StandsOn(terrain + RoadRockPolicy.GroundTouch, terrain));
         Assert.False(RoadRockPolicy.StandsOn(terrain + RoadRockPolicy.GroundTouch + 0.01f, terrain));
         Assert.True(RoadRockPolicy.StandsOn(terrain - cut, terrain));
-        // Read as before (the uncut ground over a zone not ready, and no read where none answers, which held it up),
-        // fragment 2 stood and held 1: nothing was cut off.
+        // Read the naive way (the uncut ground over a zone not ready, and no read where none answers, which holds it up),
+        // fragment 2 stands and holds 1: nothing is cut off.
         bool Before(int i) => !answers[i] || RoadRockPolicy.StandsOn(underside[i], terrain);
         Assert.Empty(RoadRockPolicy.CutOff(new[] { 0, 1, 2, 3, 4, 5 }, new System.Collections.Generic.HashSet<int> { 0 }, Before, Touch));
     }
@@ -885,6 +1071,38 @@ public class RoadRockPolicyTests
         Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(2, false, 0, 26));
         Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(0, true, 0, 26));
         Assert.Equal(RoadRockPolicy.ZoneVerdict.Done, RoadRockPolicy.JudgeZone(0, false, 0, 0));
+    }
+
+    /// <summary>
+    /// A rock nobody owns (ZDO owner 0: the game owns a ZDO only inside a player's active area) is not one another peer owns:
+    /// a zone kept only for it waits for the player's zone to change, as one with only unsimulated movers does, and is looked
+    /// at once while the player stands still, not every retry period (on the timer every 2 s for as long as the player stands
+    /// away from it). A rock another peer owns still holds the
+    /// zone on the timer, and so does anything else that does.
+    /// </summary>
+    [Fact]
+    public void ARockNobodyOwnsWaitsForThePlayersZoneNotTheTimer()
+    {
+        Assert.True(RoadRockPolicy.Unowned(0L));
+        Assert.False(RoadRockPolicy.Unowned(123456789L));
+        Assert.Equal(RoadRockPolicy.ZoneVerdict.WaitForPlayerZone, RoadRockPolicy.JudgeZone(0, false, 0, 0, unowned: 1));
+        Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(0, true, 0, 0, unowned: 1));
+        Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(0, false, 1, 0, unowned: 1));
+        Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(1, false, 0, 0, unowned: 1));
+
+        var standing = new Vector2s(-47, -28);
+        int looks = 0;
+        bool waiting = false;
+        Vector2s waitedFrom = default;
+        for (int step = 0; step < 100; step++)
+        {
+            if (waiting && RoadRockPolicy.ReleasesWaiting(waitedFrom, 1, standing, 1)) waiting = false;
+            if (waiting) continue;
+            looks++;
+            Assert.Equal(RoadRockPolicy.ZoneVerdict.WaitForPlayerZone, RoadRockPolicy.JudgeZone(0, false, 0, 0, unowned: 1));
+            waiting = true; waitedFrom = standing;
+        }
+        Assert.Equal(1, looks);
     }
 
     /// <summary>
@@ -1009,7 +1227,7 @@ public class RoadRockPolicyTests
         RoadRockPolicy.SortNearestFirst(queue, z => RoadRockPolicy.NearestReferenceDistanceSquared(players, z.x, z.z));
         Assert.Equal(new[] { (6400f, 6400f), (-640f, 640f), (6336f, 6400f), (0f, 0f), (640f, 0f) }, queue.ToArray());
 
-        // Nobody connected: outward from the world centre, as before.
+        // Nobody connected: outward from the world centre.
         queue = new List<(float x, float z)>(zones);
         RoadRockPolicy.SortNearestFirst(queue, z => RoadRockPolicy.NearestReferenceDistanceSquared(new List<(float x, float z)>(), z.x, z.z));
         Assert.Equal(new[] { (0f, 0f), (640f, 0f), (-640f, 640f), (6336f, 6400f), (6400f, 6400f) }, queue.ToArray());

@@ -9,11 +9,10 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A way onto a placed Location's landing across a swamp's shallows, planned as the road's own last stretch: its water crossed as the
-/// road's (RoadCrossingDetector), its fill and earthwork judged as the road's. Offline every SunkenCrypt4's way in was refused as
-/// "water" (judged on the bare ground), then at the dry floor; in game a crypt whose road ended on its own wade was refused "a wade
-/// on a structure's levelled end".
+/// road's (RoadCrossingDetector), its fill and earthwork judged as the road's. Judged on the bare ground a SunkenCrypt4's way in
+/// would be refused as "water", and a crypt whose road ends on its own wade as "a wade on a structure's levelled end".
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests : LocationsFirstTestBase
 {
     private const float SwampShallows = 29.6f, CryptDirt = 30.9f;
 
@@ -27,7 +26,8 @@ public partial class LocationsFirstTests
     /// <summary>A SunkenCrypt4 (its entrance 8.5 m out of its front, -z at yaw 0) on a dry mound in a swamp: the mound's dirt at
     /// <see cref="CryptDirt"/> within 12 m of its centre, down to the swamp's waded shallows (<see cref="SwampShallows"/>) by 16 m, the swamp
     /// out to 40 m, dry ground again (the dirt's height) from 44 m (<see cref="SwampGround"/>). <paramref name="groundAt"/> in its place.</summary>
-    private PlacedLocation SunkenCryptInASwamp(Func<float, float, float>? groundAt = null, Heightmap.Biome biome = Heightmap.Biome.Swamp)
+    private PlacedLocation SunkenCryptInASwamp(Func<float, float, float>? groundAt = null, Heightmap.Biome biome = Heightmap.Biome.Swamp,
+        RoadRules? rules = null)
     {
         const string crypt = "SunkenCrypt4";
         var world = new MoundWorld { Biome = biome };
@@ -50,7 +50,7 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = entrance, Entrances = new[] { entrance } };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, rules ?? RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
@@ -63,21 +63,21 @@ public partial class LocationsFirstTests
         float from = path[0].y;
         var points = Enumerable.Range(0, Mathf.RoundToInt(-22f - from) + 1).Select(k => At(from + k)).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => RoadConstants.DryRoadFloor), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, points.Count - 1, false);
+            RoadConstants.RoadWidth, points.Count - 1, false);
         return (path, new List<RoadSpatialGrid.PlannedPath> { piece });
     }
 
     /// <summary>A crypt on a mound in a swamp, entered from a ring end in the swamp: the way in, the road's own last stretch over the shallows
     /// (crossed as the swamp's rules choose for any road) and on up onto the dirt in front of the door, ends level with it within a step (StairLayout.StepUp). Judged on
-    /// the bare ground, it was refused "water" at its first point.</summary>
+    /// the bare ground, it would be refused "water" at its first point.</summary>
     [Fact]
     public void ACryptOnAMoundInASwampIsReachedOnTheDirtInFront()
     {
         PlacedLocation crypt = SunkenCryptInASwamp();
         var (path, plans) = RoadAcrossTheSwamp();
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null, $"entered {entered}, staircase {span != null}: {why}");
         Vector2 last = road!.Points[road.Points.Count - 1];
@@ -116,8 +116,8 @@ public partial class LocationsFirstTests
     /// on the wade 0.6 m under the dirt): the way in is the road's own last stretch, so its wade goes on under the water (the
     /// road's own wade, the bed's own surface) out of the water and on up onto the dirt to the porch with no earthwork: no fill over the
     /// shallows, no cut. A wade that runs onto the landing is the way in whole, from the wade's far bank over the stretch of road it
-    /// replaces (not back over its own road). It ends on the dirt at its first end, within a step of the ground there (StairLayout.StepUp). It was refused as "a wade on a
-    /// structure's levelled end": the way in was a levelled end built at the dry floor, a step over the wade's bed.</summary>
+    /// replaces (not back over its own road). It ends on the dirt at its first end, within a step of the ground there (StairLayout.StepUp). A way in
+    /// built as a levelled end at the dry floor, a step over the wade's bed, would be refused as "a wade on a structure's levelled end".</summary>
     [Fact]
     public void ACryptsRoadEndingOnAWadeIsFordedUpOntoTheDirtWithNoEarthwork()
     {
@@ -125,8 +125,8 @@ public partial class LocationsFirstTests
         var (path, plans) = RoadAcrossTheSwamp();
         var crossings = new List<RoadCrossing> { WadeToTheEnd(path) };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null, $"entered {entered}, staircase {span != null}: {why}");
         // The road's wade goes on past its old ring end under the water and up onto the dirt to the landing: a wade that runs
@@ -141,7 +141,7 @@ public partial class LocationsFirstTests
         // On up onto the dirt to the porch, ending at the first of its ends from the ring (PlacedLocationShape.Ends, the lip of the
         // landing's level ground), within a step of the ground there.
         Vector2 last = road.Points[road.Points.Count - 1];
-        Vector2 end = RoadLocationEntry.WayInEnd(crypt.Entrances[0], ringEnd, PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth));
+        Vector2 end = RoadLocationEntry.WayInEnd(crypt.Entrances[0], ringEnd, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
         Assert.True(OnTheLip(crypt.Entrances[0], last) && Vector2.Distance(last, crypt.Shape.Landing) <= RoadNetworkGenerator.LandingReach,
             $"the way in ends at {last}, off the lip (the first end from the ring: {end})");
         Assert.True(Vector2.Distance(last, end) < 0.5f, $"the way in ends at {last}, the first end from the ring at {end}");
@@ -173,23 +173,23 @@ public partial class LocationsFirstTests
         var path = Enumerable.Range(0, 9).Select(k => At(-50f - RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => At(path[0].y + k)).ToList();
         var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(_ => CryptDirt), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, points.Count - 1, false) };
+            RoadConstants.RoadWidth, points.Count - 1, false) };
         var crossings = new List<RoadCrossing>();
         Vector2 roadEnd = path[path.Count - 1];
-        List<Vector2> line = RoadLocationEntry.Route(roadEnd, crypt.Aim, RoadLocationEntry.WayInEnd(crypt.Aim, roadEnd, PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth)),
-            PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth));
+        List<Vector2> line = RoadLocationEntry.Route(roadEnd, crypt.Aim, RoadLocationEntry.WayInEnd(crypt.Aim, roadEnd, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth)),
+            PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
         var dense = new List<Vector2>(path);
         for (int k = 1; k < line.Count; k++)
         {
             int cells = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(line[k - 1], line[k]) / RoadPathfinder.CellSize));
             for (int c = 1; c <= cells; c++) dense.Add(Vector2.Lerp(line[k - 1], line[k], c / (float)cells));
         }
-        List<RoadCrossing> found = RoadCrossingDetector.Detect(dense, world, true, true);
+        List<RoadCrossing> found = RoadCrossingDetector.Detect(dense, world, RoadRules.Plain, true, true);
         RoadCrossing chosen = Assert.Single(found);
-        Assert.True(StructureEnds.MeetEnds(dense, found, world, RoadNetworkGenerator.EarthworkLimit, null, RoadNetworkGenerator.RoadWidth) == null, $"the road's own ends do not meet its {chosen.Kind} {chosen.Style} from {chosen.FromBank} to {chosen.ToBank}");
+        Assert.True(StructureEnds.MeetEnds(dense, found, world, RoadRules.Ambient.EarthworkLimit, RoadRules.Plain, null, RoadConstants.RoadWidth) == null, $"the road's own ends do not meet its {chosen.Kind} {chosen.Style} from {chosen.FromBank} to {chosen.ToBank}");
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out _, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out _, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null, why);
         RoadCrossing over = Assert.Single(crossings);
@@ -197,25 +197,28 @@ public partial class LocationsFirstTests
         Assert.Equal(chosen.Style, over.Style);
         Assert.True(Vector2.Distance(over.ToBank, chosen.ToBank) < RoadPathfinder.CellSize, $"its bank at {over.ToBank}, the detector's at {chosen.ToBank}");
         Assert.False(road!.FollowTerrain);
-        Assert.True(road.Points[0].magnitude <= over.ToBank.magnitude + 0.5f, $"the way in starts at {road.Points[0]}, over the pool");
+        // The way-in piece begins at the span's far JoinOverlap (under its joining piece), not back over the pool.
+        Assert.True(road.Points[0].magnitude <= over.ToBank.magnitude + StructureEnds.JoinOverlap + 0.5f, $"the way in starts at {road.Points[0]}, over the pool");
     }
 
     /// <summary>A road coming in at an angle to its way in: the road and its way in are planned as one road, so its joint turns no
-    /// tighter than any of the road's own bends (RoadSwitchbacks.MinBendRadius): no corner where the road ends and the way in starts.</summary>
+    /// tighter than any of the road's own bends (RoadSwitchbacks.MinBendRadius): no corner where the road ends and the way in starts.
+    /// The bend owner rounds it (RoadSwitchbacks.Shape, its bend radius on: the suite runs plain roads).</summary>
     [Fact]
     public void TheJointBetweenARoadAndItsWayInIsNoSharperThanTheRoadsOwnBends()
     {
-        PlacedLocation crypt = SunkenCryptInASwamp((_, _) => CryptDirt, Heightmap.Biome.Meadows);
+        var rules = RoadRules.Plain with { BendRadius = 24f };
+        PlacedLocation crypt = SunkenCryptInASwamp((_, _) => CryptDirt, Heightmap.Biome.Meadows, rules);
         // The road from the south-west to a ring end 22 m out in front of the crypt: its way in turns 40 degrees there.
         Vector2 ringEnd = new(0f, -22f), along = new Vector2(Mathf.Sin(40f * Mathf.Deg2Rad), Mathf.Cos(40f * Mathf.Deg2Rad));
         var path = Enumerable.Range(0, 9).Select(k => ringEnd - along * (RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => path[0] + along * k).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => CryptDirt), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, points.Count - 1, false);
+            RoadConstants.RoadWidth, points.Count - 1, false);
         var plans = new List<RoadSpatialGrid.PlannedPath> { piece };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out _, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out _, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null, why);
         var (line, _) = RoadAndWayIn(plans, road!);
@@ -243,11 +246,11 @@ public partial class LocationsFirstTests
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = SwampShallows, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
         PlacedLocationShape door = crypt.Entrances[0];
 
-        RoadSpatialGrid.PlannedPath? wayIn = RoadLocationEntry.Plan(request, door, RoadNetworkGenerator.RoadWidth, crypt.Ground, out string why);
+        RoadSpatialGrid.PlannedPath? wayIn = RoadLocationEntry.Plan(request, door, RoadConstants.RoadWidth, crypt.Ground, out string why, TestRecord.Current);
 
         Assert.True(wayIn != null, why);
-        Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth));
-        List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth));
+        Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
+        List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
         var dense = new List<Vector2> { roadEnd };
         for (int k = 1; k < line.Count; k++)
         {
@@ -255,21 +258,21 @@ public partial class LocationsFirstTests
             for (int c = 1; c <= cells; c++) dense.Add(Vector2.Lerp(line[k - 1], line[k], c / (float)cells));
         }
         WorldGenerator world = WorldGenerator.instance!;
-        List<RoadCrossing> crossings = RoadCrossingDetector.Detect(dense, world, true, true);
-        float landing = door.Landings(crypt.Ground, RoadLocationEntry.InsideReach(RoadNetworkGenerator.RoadWidth) + RoadLocationEntry.EndSlack,
-            RoadLocationEntry.RoadLandingTries, PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth).BodyMargin)[0].height;
-        List<RoadSpatialGrid.PlannedPath>? asRoad = RoadGrade.Trial(() => RoadNetworkGenerator.PlanRoadPathWithCrossings(dense, crossings, RoadNetworkGenerator.RoadWidth,
-            SwampShallows, landing, null, default, new RoadLocationProtection.Targets(null, crypt.Centre, crypt.Centre)));
+        List<RoadCrossing> crossings = RoadCrossingDetector.Detect(dense, world, RoadRules.Plain, true, true);
+        float landing = door.Landings(crypt.Ground, RoadLocationEntry.InsideReach(RoadConstants.RoadWidth) + RoadLocationEntry.EndSlack,
+            RoadLocationEntry.RoadLandingTries, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth).BodyMargin)[0].height;
+        List<RoadSpatialGrid.PlannedPath>? asRoad = RoadGrade.Trial(() => RoadNetworkGenerator.PlanRoadPathWithCrossings(dense, crossings, RoadConstants.RoadWidth, RoadRules.Plain,
+            SwampShallows, landing, null, new RoadLocationProtection.Targets(null, crypt.Centre, crypt.Centre)));
 
         Assert.NotNull(asRoad);
         RoadSpatialGrid.PlannedPath last = asRoad![asRoad.Count - 1];
         Assert.Equal(last.FollowTerrain, wayIn!.FollowTerrain);
         Assert.Equal(last.Points[last.Points.Count - 1], wayIn.Points[wayIn.Points.Count - 1]);
         Assert.Equal(last.Heights[last.Heights.Count - 1], wayIn.Heights[wayIn.Heights.Count - 1]);
-        bool roadRidge = RoadNetworkGenerator.AlongARidge(asRoad, crossings, out _, out _) != null;
-        bool wayInRidge = RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { wayIn }, crossings, out _, out _) != null;
+        bool roadRidge = RoadNetworkGenerator.AlongARidge(asRoad, crossings, out _, out _, TestRecord.Current) != null;
+        bool wayInRidge = RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { wayIn }, crossings, out _, out _, TestRecord.Current) != null;
         Assert.Equal(roadRidge, wayInRidge);
-        Assert.Equal(RoadNetworkGenerator.PastTerrainLimit(asRoad, RoadNetworkGenerator.EarthworkLimit, new List<Vector2>()) > 0,
-            RoadNetworkGenerator.PastTerrainLimit(new List<RoadSpatialGrid.PlannedPath> { wayIn }, RoadNetworkGenerator.EarthworkLimit, new List<Vector2>()) > 0);
+        Assert.Equal(RoadNetworkGenerator.PastTerrainLimit(asRoad, RoadRules.Ambient.EarthworkLimit, new List<Vector2>()) > 0,
+            RoadNetworkGenerator.PastTerrainLimit(new List<RoadSpatialGrid.PlannedPath> { wayIn }, RoadRules.Ambient.EarthworkLimit, new List<Vector2>()) > 0);
     }
 }

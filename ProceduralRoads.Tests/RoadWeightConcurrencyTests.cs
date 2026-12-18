@@ -44,7 +44,7 @@ public class RoadWeightConcurrencyTests : System.IDisposable
         // stay right; this pins the answers with many readers spread out.
         RoadSpatialGrid.Clear();
         var world = new Flat();
-        RoadSpatialGrid.AddRoadPath(Line(-2000f, 2000f, 0f), 4f, world, null, null);
+        RoadSpatialGrid.AddRoadPath(Line(-2000f, 2000f, 0f), 4f, world, RoadRules.Plain, null, null);
 
         var onRoad = new Vector2(0f, 0f);
         var offRoad = new Vector2(0f, 400f);
@@ -79,7 +79,7 @@ public class RoadWeightConcurrencyTests : System.IDisposable
         // the commit is done every later read sees it.
         RoadSpatialGrid.Clear();
         var world = new Flat();
-        RoadSpatialGrid.AddRoadPath(Line(-400f, 400f, 0f), 4f, world, null, null);
+        RoadSpatialGrid.AddRoadPath(Line(-400f, 400f, 0f), 4f, world, RoadRules.Plain, null, null);
 
         var probe = new Vector2(0f, 64f);
         RoadSpatialGrid.GetRoadWeight(probe.x, probe.y, out float before, out _);
@@ -95,7 +95,7 @@ public class RoadWeightConcurrencyTests : System.IDisposable
             }));
 
         // Commit a second road through the probe while those readers hammer it.
-        RoadSpatialGrid.AddRoadPath(Line(-400f, 400f, 64f), 4f, world, null, null);
+        RoadSpatialGrid.AddRoadPath(Line(-400f, 400f, 64f), 4f, world, RoadRules.Plain, null, null);
 
         RoadSpatialGrid.GetRoadWeight(probe.x, probe.y, out float after, out _);
         readersStop.Cancel();
@@ -121,13 +121,13 @@ public class RoadWeightConcurrencyTests : System.IDisposable
         var world = new Flat();
         const int roads = 24;
         Parallel.For(0, roads, new ParallelOptions { MaxDegreeOfParallelism = 12 },
-            i => RoadSpatialGrid.AddRoadPath(Line(-200f, 200f, i * 128f), 4f, world, null, null));
+            i => RoadSpatialGrid.AddRoadPath(Line(-200f, 200f, i * 128f), 4f, world, RoadRules.Plain, null, null));
 
         int parallelPoints = RoadSpatialGrid.TotalRoadPoints;
 
         RoadSpatialGrid.Clear();
         for (int i = 0; i < roads; i++)
-            RoadSpatialGrid.AddRoadPath(Line(-200f, 200f, i * 128f), 4f, world, null, null);
+            RoadSpatialGrid.AddRoadPath(Line(-200f, 200f, i * 128f), 4f, world, RoadRules.Plain, null, null);
 
         Assert.Equal(RoadSpatialGrid.TotalRoadPoints, parallelPoints);
     }

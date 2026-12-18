@@ -19,7 +19,7 @@ public class LocationProtectionTests : IDisposable
     public void AnUnselectedLocationIsSkirtedByTheSearch()
     {
         Pit();
-        var path = new RoadPathfinder(new Flat()).FindPath(new Vector2(-80, 0), new Vector2(80, 0));
+        var path = new RoadPathfinder(new Flat(), RoadRules.Plain).FindPath(new Vector2(-80, 0), new Vector2(80, 0));
         Assert.NotNull(path);
         for (int i = 1; i < path!.Count; i++)
         {

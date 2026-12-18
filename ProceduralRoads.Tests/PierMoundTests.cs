@@ -11,7 +11,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A mound under a structure's limiting pier (StructureGround.Mound): a viaduct whose piers stand a little over the pier
 /// ceiling (DvergrViaduct.PierCeiling) is built on mounds under them, the ground raised to the ceiling under the deck and
-/// no further, at most the kit's limit (BridgeSupport.MostMoundOf), above or under water alike (StructureGround.MayRaise); the mound is stored
+/// no further, at most the one earthwork limit (RoadNetworkGenerator.ShapedLimit, 8 m), above or under water alike (StructureGround.MayRaise); the mound is stored
 /// with the road as mound points (ground, not road: it clears no vegetation and no rock and reaches nothing), and the
 /// terrain writer and the finished ground every structure reads agree on it.
 /// </summary>
@@ -57,8 +57,8 @@ public sealed class PierMoundTests : IDisposable
     private static float Bank(DeepValley v) => 16f + v.Depth / v.Face + 2f;
 
     /// <summary>
-    /// A valley whose floor lies 27.5 m under its flats: a viaduct at grade stands its piers 1.5 m over the ceiling. Before,
-    /// no viaduct (the search's valley jump and the kind refused it); now the road is generated over a viaduct on mounds:
+    /// A valley whose floor lies 27.5 m under its flats: a viaduct at grade stands its piers 1.5 m over the ceiling. The
+    /// road is generated over a viaduct on mounds:
     /// under each pier over the ceiling the ground its shafts and screens stand on, raised to the ceiling under the deck,
     /// stored as mound points, in the finished ground the viaduct is laid on, and the viaduct laid on it
     /// (BridgeStructures.Solve, read by the support rule).
@@ -69,18 +69,18 @@ public sealed class PierMoundTests : IDisposable
         var world = new DeepValley();
         _scope.WithWorld(world);
         float bank = Bank(world);
-        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why);
+        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why, TestRecord.Current);
         Assert.True(jump != null, $"the valley jump is refused: {why}");
-        Assert.True(DvergrViaduct.TallestPier(jump!, world) > DvergrViaduct.PierCeiling, "the case does not need a mound");
+        Assert.True(DvergrViaduct.TallestPier(jump!, world, TestRecord.Current) > DvergrViaduct.PierCeiling, "the case does not need a mound");
 
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, "across"), "no road");
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, TestRecord.Current, "across"), "no road");
         RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.ValleyJump);
-        Assert.True(BridgeStructures.IsViaduct(c, world));
-        float deck = DvergrViaduct.DeckHeight(c, world), top = deck - DvergrViaduct.PierCeiling;
-        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, world);
+        Assert.True(BridgeStructures.IsViaduct(c, world, TestRecord.Current));
+        float deck = DvergrViaduct.DeckHeight(c, world, TestRecord.Current), top = deck - DvergrViaduct.PierCeiling;
+        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, world, TestRecord.Current);
         Assert.NotEmpty(mounds);
-        Func<int, int, float> finished = StructureGround.Vertices(world);
+        Func<int, int, float> finished = StructureGround.Vertices(world, TestRecord.Current);
         foreach (StructureGround.Mound m in mounds)
         {
             Assert.Equal(top, m.Top);
@@ -91,10 +91,10 @@ public sealed class PierMoundTests : IDisposable
                 // Every vertex of the mesh cell round it at the top (the writer's flat), so the game's mesh reads it there.
                 foreach (var (x, z) in new[] { (Mathf.FloorToInt(p.x), Mathf.FloorToInt(p.y)), (Mathf.CeilToInt(p.x), Mathf.CeilToInt(p.y)) })
                     Assert.Equal(top, finished(x, z), 3);
-                Assert.True(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) <= RoadRules.ViaductMostMound + 1e-3f);
+                Assert.True(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) <= RoadRules.Ambient.ShapedLimit + 1e-3f);
             }
         }
-        List<StructurePiece> pieces = BridgeStructures.Solve(c, world, world.GetSeed());
+        List<StructurePiece> pieces = BridgeStructures.Solve(c, world, world.GetSeed(), TestRecord.Current);
         Assert.NotEmpty(pieces);
         // Its piers stand on the mounds: no pier's piece reaches below the mound's top by more than its sunk footing.
         float lowestShaftTop = pieces.Where(p => p.Kind == StructurePieceKind.ViaductPier && p.Prefab != DvergrViaduct.Footing).Min(p => p.Position.y);
@@ -125,7 +125,7 @@ public sealed class PierMoundTests : IDisposable
         _scope.WithWorld(world);
         float floor = DeepValley.Top - world.Depth, top = floor + 2f;
         var mound = new StructureGround.Mound(new List<Vector2> { new(-2f, 0.3f), new(2f, 0.3f), new(0f, -0.7f), new(0f, 1.3f), new(-1f, 0.3f), new(1f, 0.3f) }, top);
-        Assert.True(StructureGround.MayRaise(floor, top, BridgeStructures.Kit.DvergrViaduct));
+        Assert.True(StructureGround.MayRaise(floor, top, TestRecord.Current));
         var ground = new RoadNetworkGenerator.CrossingGround();
         ground.Mounds.Add(mound);
         if (manual)
@@ -147,7 +147,7 @@ public sealed class PierMoundTests : IDisposable
         RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, hm.m_terrainComp!);
         TerrainComp tc = hm.m_terrainComp!;
         int grid = tc.m_width + 1, raised = 0;
-        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world));
+        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
         for (int vz = 0; vz < grid; vz++)
             for (int vx = 0; vx < grid; vx++)
             {
@@ -166,9 +166,62 @@ public sealed class PierMoundTests : IDisposable
         return heights;
     }
 
+    /// <summary>
+    /// A mound inside a Location's footprint (a staircase end floor's walk-off fill, RoadStairRuns.WalkOffFills) is written where
+    /// the Location does not keep its ground whole, the test a staircase's cut inside a footprint is written by
+    /// (RoadLocationProtection.CutFloor): with the Location placed and nothing of it on the mound's ground, the writer raises the
+    /// mesh cell round each point to the mound's top and the finished ground reads the same; where the footprint keeps its ground
+    /// whole (its Location not placed), nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AMoundInsideAFootprintIsWrittenOnlyWhereTheLocationDoesNotKeepItsGroundWhole(bool placed)
+    {
+        var world = new DeepValley();
+        _scope.WithWorld(world);
+        float floor = DeepValley.Top - world.Depth, top = floor + 0.4f;
+        var centre = new Vector2(0f, 6f);
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, 10f) });
+        Func<float, float, float> placedGround = (_, _) => floor;
+        if (placed)
+            PlacedLocations.Ready(new PlacedLocation
+            {
+                Record = new PlacedLocationRecord { Centre = centre },
+                Ground = placedGround,
+                Shape = PlacedLocationShape.Of(centre, 0f, PlacedLocationShape.DoorFlat, 8f, Array.Empty<LocationRock>(), placedGround, bodyKnown: true),
+            });
+        try
+        {
+            var mound = new StructureGround.Mound(new List<Vector2> { new(0.3f, 0.3f), new(1.3f, 0.3f) }, top);
+            Assert.Equal(!placed, float.IsPositiveInfinity(RoadLocationProtection.CutFloor(new Vector2(1f, 0f))));
+            var ground = new RoadNetworkGenerator.CrossingGround();
+            ground.Mounds.Add(mound);
+            ground.CommitGround();
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            var zone = new Vector2s(0, 0);
+            Heightmap hm = Heightmap.CreateForZone(zone);
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, hm.m_terrainComp!);
+            TerrainComp tc = hm.m_terrainComp!;
+            int grid = tc.m_width + 1;
+            Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
+            foreach (Vector2 p in mound.Points)
+            {
+                int vx = Mathf.RoundToInt(p.x) + tc.m_width / 2, vz = Mathf.RoundToInt(p.y) + tc.m_width / 2, i = vz * grid + vx;
+                Assert.Equal(placed, tc.m_modifiedHeight[i]);
+                if (placed) Assert.Equal(top, BuriedPieces.MeshHeight(p.x, p.y, finished), 3);
+            }
+        }
+        finally
+        {
+            RoadLocationProtection.Reset();
+            PlacedLocations.Reset();
+        }
+    }
+
     /// <summary>A mound is ground, not road: the rock clearing (RockClearances.Near, the one owner of which rocks a road
     /// clears) gives it no headroom box, stored by generation or by a manual road's append; a road point beside it still
-    /// gets one. Before, every mound point was a road box under the deck.</summary>
+    /// gets one.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -199,62 +252,85 @@ public sealed class PierMoundTests : IDisposable
         Assert.NotEmpty(RockClearances.Near(new Vector3(0f, 0f, 20.5f), 1f, Ground, out _));
     }
 
-    /// <summary>A valley 32.5 m deep: its piers 6.5 m over the ceiling, more than a viaduct's mound makes up
-    /// (RoadRules.ViaductMostMound): no viaduct, and no mound. Every other kit's mound keeps the global limit
-    /// (BridgeSupport.MostMound).</summary>
+    /// <summary>More than the largest pier rock lifts a pier's footings (BuriedPieces.PierRockScales' largest, its highest point
+    /// 8.44 m over its root): a valley this much deeper than the ceiling and the full mound has no viaduct.</summary>
+    private const float PastTheLargestRock = 12f;
+
+    /// <summary>A valley 34.5 m deep: its piers 8.5 m over the ceiling, more than a mound makes up (the one earthwork limit,
+    /// RoadNetworkGenerator.ShapedLimit, 8 m): the mound under each such pier is held to that limit, never past it, and the pier
+    /// stands on a rock on it for the rest (DvergrViaduct.Stand, the one owner of how a pier stands:
+    /// every pier, valleys included). A valley deeper than the mound and the largest rock together: no viaduct, and no mound.
+    /// Every kit's mound is held to that one limit, never past it.</summary>
     [Fact]
     public void NoMoundIsMadeOverItsMost()
     {
-        var world = new DeepValley { Depth = 32.5f };
+        var world = new DeepValley { Depth = DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit + 0.5f };
         _scope.WithWorld(world);
         float bank = Bank(world);
-        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why));
-        Assert.Contains("ceiling", why);
         var probe = RoadCrossing.Between(new Vector2(-bank, 0f), new Vector2(bank, 0f), DeepValley.Top - world.Depth, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         probe.ValleyJump = true;
-        Assert.Null(DvergrViaduct.Mounds(probe, world, DeepValley.Top));
-        Assert.Empty(DvergrViaduct.Mounds(probe, world));
-        Assert.True(StructureGround.MayRaise(40f, 40f + RoadRules.ViaductMostMound, BridgeStructures.Kit.DvergrViaduct));
-        Assert.False(StructureGround.MayRaise(40f, 40f + RoadRules.ViaductMostMound + 0.01f, BridgeStructures.Kit.DvergrViaduct));
-        Assert.True(StructureGround.MayRaise(40f, 40f + BridgeSupport.MostMound, BridgeStructures.Kit.Stone));
-        Assert.False(StructureGround.MayRaise(40f, 40f + BridgeSupport.MostMound + 0.01f, BridgeStructures.Kit.Stone));
-        Assert.False(StructureGround.MayRaise(float.NaN, 40f, BridgeStructures.Kit.DvergrViaduct));
+        List<StructureGround.Mound>? mounds = DvergrViaduct.Mounds(probe, world, DeepValley.Top, TestRecord.Current);
+        Assert.NotNull(mounds);
+        Assert.NotEmpty(mounds!);
+        foreach (StructureGround.Mound m in mounds!)
+            foreach (Vector2 p in m.Points)
+                Assert.True(m.Top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) <= RoadRules.Ambient.ShapedLimit + 1e-3f);
+        DvergrViaduct.PierStands stands = DvergrViaduct.StandsOf(probe, world, DeepValley.Top, earth: true, TestRecord.Current)!;
+        Assert.Contains(stands.Stands, s => s.Rock > 0f && !float.IsNaN(s.Mound));
+
+        var deeper = new DeepValley { Depth = DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit + PastTheLargestRock, Face = 6f };
+        _scope.WithWorld(deeper);
+        float far = Bank(deeper);
+        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-far, 0f), new Vector2(far, 0f), deeper, out string why, TestRecord.Current));
+        Assert.Contains("ceiling", why);
+        var past = RoadCrossing.Between(new Vector2(-far, 0f), new Vector2(far, 0f), DeepValley.Top - deeper.Depth, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        past.ValleyJump = true;
+        Assert.Null(DvergrViaduct.Mounds(past, deeper, DeepValley.Top, TestRecord.Current));
+        Assert.Empty(DvergrViaduct.Mounds(past, deeper, TestRecord.Current));
+        Assert.True(StructureGround.MayRaise(40f, 40f + RoadRules.Ambient.ShapedLimit, TestRecord.Current));
+        Assert.False(StructureGround.MayRaise(40f, 40f + RoadRules.Ambient.ShapedLimit + 0.01f, TestRecord.Current));
+        Assert.Equal(RoadConstants.TerrainDeltaMax, RoadRules.Ambient.ShapedLimit);
+        Assert.False(StructureGround.MayRaise(float.NaN, 40f, TestRecord.Current));
     }
 
-    /// <summary>A valley 30.5 m deep: its piers 4.5 m over the ceiling, within a viaduct's mound (RoadRules.ViaductMostMound,
-    /// the maintainer's 5.5 m): the viaduct is laid on its mounds, and the support rule holds every piece on them.</summary>
+    /// <summary>A valley 33 m deep: its piers 7 m over the ceiling, within the one
+    /// earthwork limit (RoadNetworkGenerator.ShapedLimit, 8 m): the pier stays at its ceiling, the viaduct is laid on mounds
+    /// only as high as it needs, and the support rule holds every piece on them.</summary>
     [Fact]
     public void AViaductPierUpToItsMoundOverTheCeilingStandsOnItsMound()
     {
-        var world = new DeepValley { Depth = 30.5f };
+        var world = new DeepValley { Depth = 33f };
         _scope.WithWorld(world);
         float bank = Bank(world);
-        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why);
+        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why, TestRecord.Current);
         Assert.True(jump != null, $"the valley jump is refused: {why}");
-        Assert.True(DvergrViaduct.TallestPier(jump!, world) > DvergrViaduct.PierCeiling + BridgeSupport.MostMound, "the case is within the global mound");
+        Assert.True(DvergrViaduct.TallestPier(jump!, world, TestRecord.Current) > DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit - 1.5f, "the case needs a mound past the old viaduct limit");
 
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, "across"), "no road");
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, TestRecord.Current, "across"), "no road");
         RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.ValleyJump);
-        Assert.True(BridgeStructures.IsViaduct(c, world));
-        float top = DvergrViaduct.DeckHeight(c, world) - DvergrViaduct.PierCeiling;
-        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, world);
+        Assert.True(BridgeStructures.IsViaduct(c, world, TestRecord.Current));
+        float top = DvergrViaduct.DeckHeight(c, world, TestRecord.Current) - DvergrViaduct.PierCeiling;
+        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, world, TestRecord.Current);
         Assert.NotEmpty(mounds);
-        Assert.Contains(mounds, m => m.Points.Any(p => top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) > BridgeSupport.MostMound));
+        Assert.Contains(mounds, m => m.Points.Any(p => top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) > RoadRules.Ambient.ShapedLimit - 1.5f));
         foreach (StructureGround.Mound m in mounds)
             foreach (Vector2 p in m.Points)
-                Assert.True(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) <= RoadRules.ViaductMostMound + 1e-3f);
+                Assert.True(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world) <= RoadRules.Ambient.ShapedLimit + 1e-3f);
         // The support rule holds every piece on the mounds.
-        Assert.NotEmpty(BridgeStructures.Solve(c, world, world.GetSeed()));
-        Assert.False(DvergrViaduct.Refuses(c, world, world.GetSeed()), "the support rule refuses it");
+        Assert.NotEmpty(BridgeStructures.Solve(c, world, world.GetSeed(), TestRecord.Current));
+        Assert.False(DvergrViaduct.Refuses(c, world, world.GetSeed(), TestRecord.Current), "the support rule refuses it");
     }
 
     /// <summary>A ship's way (DvergrViaduct.ShipWayUnder) viaduct whose piers would stand 28 m, 2 m over the ceiling, on a bed
     /// under the water: each such pier stands on a mound of the bed's ground up to the ceiling under the deck
-    /// (deck - PierCeiling; water is no limit, the top may rise above the surface). On the bare bed the support rule refuses it (the screens' enforced
-    /// bands under the margin); once its road's ground is stored as generation stores it (RoadNetworkGenerator.GroundOf,
+    /// (deck - PierCeiling; water is no limit, the top may rise above the surface). On the bare bed the support rule holds it only
+    /// on a rock under each such pier (DvergrViaduct.RocksFor, the rule's own top-up); once its road's ground is stored as generation
+    /// stores it (RoadNetworkGenerator.GroundOf,
     /// CommitGround), the finished ground is the mound's top under each such pier and the support rule holds every piece,
-    /// whole and ruined, as a valley viaduct's (AViaductPierUpToItsMoundOverTheCeilingStandsOnItsMound).</summary>
+    /// whole and ruined, as a valley viaduct's (AViaductPierUpToItsMoundOverTheCeilingStandsOnItsMound), with no rock. Its deck
+    /// stands over the ship (no gap of its own) and its 32 m bay is beyond what piers at the ceiling carry, so the bay is left
+    /// open over the modules they do not carry (DvergrViaduct.StandsOf).</summary>
     [Theory]
     [InlineData(28f, false)]
     [InlineData(30.5f, true)]
@@ -264,90 +340,108 @@ public sealed class PierMoundTests : IDisposable
         _scope.WithWorld(river);
         RoadCrossing c = DvergrViaductTests.River();
         Assert.NotNull(DvergrViaduct.ShipWayUnder(c, river));
-        Assert.True(BridgeStructures.IsViaduct(c, river));
-        float tallest = DvergrViaduct.TallestPier(c, river);
-        Assert.InRange(tallest, DvergrViaduct.PierCeiling + 1f, DvergrViaduct.PierCeiling + RoadRules.ViaductMostMound);
-        Assert.Null(DvergrViaduct.Refusal(c, river));
-        float top = DvergrViaduct.DeckHeight(c, river) - DvergrViaduct.PierCeiling;
+        Assert.True(BridgeStructures.IsViaduct(c, river, TestRecord.Current));
+        float tallest = DvergrViaduct.TallestPier(c, river, TestRecord.Current);
+        Assert.InRange(tallest, DvergrViaduct.PierCeiling + 1f, DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit);
+        Assert.Null(DvergrViaduct.Refusal(c, river, TestRecord.Current));
+        float top = DvergrViaduct.DeckHeight(c, river, TestRecord.Current) - DvergrViaduct.PierCeiling;
         Assert.Equal(breaksTheSurface, RoadWater.AtOrOverSea(top));
-        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, river);
+        List<StructureGround.Mound> mounds = DvergrViaduct.Mounds(c, river, TestRecord.Current);
         Assert.NotEmpty(mounds);
         foreach (StructureGround.Mound m in mounds)
         {
             Assert.Equal(top, m.Top, 3);
             foreach (Vector2 p in m.Points)
-                Assert.InRange(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, river), 0f, RoadRules.ViaductMostMound + 1e-3f);
+                Assert.InRange(top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, river), 0f, RoadRules.Ambient.ShapedLimit + 1e-3f);
         }
-        // The mound is what holds it: on the bare bed the support rule refuses it.
-        Assert.True(DvergrViaduct.Refuses(c, river, river.GetSeed()), "held on the bare bed: the case does not need its mound");
+        // Its bay piers cannot stand low enough to carry the bay (mound and rock together): the deck is open over it.
+        DvergrViaduct.PierStands stands = DvergrViaduct.StandsOf(c, river, DvergrViaduct.DeckHeight(c, river, TestRecord.Current), earth: true, TestRecord.Current)!;
+        Assert.True(stands.Open);
+        Assert.True(stands.Gap > 0f);
+        // On the bare bed the support rule holds it only on rocks under its piers (RocksFor).
+        DvergrViaduct.Solve(c, river, river.GetSeed(), ruin: false, out DvergrViaduct.HoldReport bare, TestRecord.Current, say: false);
+        Assert.NotEmpty(bare.Rocks);
         // Its road's ground stored as generation stores it; the finished ground every structure reads is the mound's top.
-        RoadNetworkGenerator.CrossingGround ground = RoadNetworkGenerator.GroundOf(new List<RoadCrossing> { c }, say: false);
+        RoadNetworkGenerator.CrossingGround ground = RoadNetworkGenerator.GroundOf(new List<RoadCrossing> { c }, TestRecord.Current, say: false);
         Assert.Equal(mounds.Count, ground.Mounds.Count);
         ground.CommitGround();
         RoadSpatialGrid.FinalizeRoadNetwork();
-        Func<int, int, float> finished = StructureGround.Vertices(river);
+        Func<int, int, float> finished = StructureGround.Vertices(river, TestRecord.Current);
         foreach (Vector2 p in mounds.SelectMany(m => m.Points))
             Assert.Equal(top, finished(Mathf.RoundToInt(p.x), Mathf.RoundToInt(p.y)), 3);
         foreach (bool ruin in new[] { false, true })
         {
-            List<StructurePiece> laid = DvergrViaduct.Solve(c, river, river.GetSeed(), ruin, out DvergrViaduct.HoldReport report, say: false);
+            List<StructurePiece> laid = DvergrViaduct.Solve(c, river, river.GetSeed(), ruin, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
             Assert.True(laid.Count > 0, $"ruin {ruin}: refused, {report.Unheld.Count} carrying piece(s) under the margin");
             Assert.Empty(report.Unheld);
+            Assert.Empty(report.Rocks);
         }
-        Assert.False(DvergrViaduct.Refuses(c, river, river.GetSeed()), "the support rule refuses it on its mounds");
+        Assert.False(DvergrViaduct.Refuses(c, river, river.GetSeed(), TestRecord.Current), "the support rule refuses it on its mounds");
     }
 
     /// <summary>The most a valley viaduct stands: piers at the ceiling (DvergrViaduct.PierCeiling, 26 m) on the full mound
-    /// under them (RoadRules.ViaductMostMound, 5.5 m), the deck about 31.5 m over the natural ground (faces of 6, so the banks
+    /// under them (the one earthwork limit, RoadNetworkGenerator.ShapedLimit, 8 m), the deck about 34 m over the natural ground (faces of 6, so the banks
     /// stand on the flats at the rim, where a valley of faces of 1.5 is jumped lower down its faces). The search's probe
     /// offers it, the road is generated over it, its mounds reach the whole limit, and the support rule holds it whole
-    /// and ruined; a valley a little deeper than the two together is no viaduct.</summary>
+    /// and ruined; a valley a little deeper than the two together stands its piers on a rock on the full mound, and one deeper
+    /// than the mound and the largest rock together is no viaduct.</summary>
     [Theory]
-    [InlineData(31f)]
-    [InlineData(31.45f)]
+    [InlineData(33.5f)]
+    [InlineData(33.95f)]
     public void AValleyViaductOnCeilingPiersOverTheFullMoundIsOfferedAndHeld(float depth)
     {
         var world = new DeepValley { Depth = depth, Face = 6f };
         _scope.WithWorld(world);
         float bank = Bank(world);
-        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why);
+        RoadCrossing? jump = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why, TestRecord.Current);
         Assert.True(jump != null, $"the valley jump is refused: {why}");
-        Assert.True(DvergrViaduct.TallestPier(jump!, world) > DvergrViaduct.PierCeiling + RoadRules.ViaductMostMound - 0.6f,
-            $"the case stands {DvergrViaduct.TallestPier(jump!, world):F2} m, short of the ceiling and the full mound");
+        Assert.True(DvergrViaduct.TallestPier(jump!, world, TestRecord.Current) > DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit - 0.6f,
+            $"the case stands {DvergrViaduct.TallestPier(jump!, world, TestRecord.Current):F2} m, short of the ceiling and the full mound");
 
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, "across"), "no road");
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, 0f), 0f, new Vector3(110f, 0f, 0f), 0f, 4f, TestRecord.Current, "across"), "no road");
         RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.ValleyJump);
-        Assert.True(BridgeStructures.IsViaduct(c, world));
-        float deck = DvergrViaduct.DeckHeight(c, world), top = deck - DvergrViaduct.PierCeiling;
+        Assert.True(BridgeStructures.IsViaduct(c, world, TestRecord.Current));
+        float deck = DvergrViaduct.DeckHeight(c, world, TestRecord.Current), top = deck - DvergrViaduct.PierCeiling;
         Assert.True(deck - (DeepValley.Top - depth) > depth - 0.01f, $"the deck {deck:F2} m stands under the valley's depth");
-        float deepest = DvergrViaduct.Mounds(c, world).SelectMany(m => m.Points).Max(p => top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world));
-        Assert.InRange(deepest, RoadRules.ViaductMostMound - 0.6f, RoadRules.ViaductMostMound + 1e-3f);
+        float deepest = DvergrViaduct.Mounds(c, world, TestRecord.Current).SelectMany(m => m.Points).Max(p => top - BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world));
+        Assert.InRange(deepest, RoadRules.Ambient.ShapedLimit - 0.6f, RoadRules.Ambient.ShapedLimit + 1e-3f);
         foreach (bool ruin in new[] { false, true })
         {
-            List<StructurePiece> laid = DvergrViaduct.Solve(c, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report, say: false);
+            List<StructurePiece> laid = DvergrViaduct.Solve(c, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
             Assert.True(laid.Count > 0, $"ruin {ruin}: refused, {report.Unheld.Count} carrying piece(s) under the margin");
             Assert.Empty(report.Unheld);
         }
-        Assert.False(DvergrViaduct.Refuses(c, world, world.GetSeed()), "the support rule refuses it");
+        Assert.False(DvergrViaduct.Refuses(c, world, world.GetSeed(), TestRecord.Current), "the support rule refuses it");
 
-        var deeper = new DeepValley { Depth = DvergrViaduct.PierCeiling + RoadRules.ViaductMostMound + 0.1f, Face = 6f };
+        // A little deeper than the ceiling and the full mound together: offered, its piers on the full mound and a rock on it
+        // (DvergrViaduct.Stand: every pier, valleys included).
+        RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear();
+        var deeper = new DeepValley { Depth = DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit + 0.1f, Face = 6f };
         _scope.WithWorld(deeper);
         float far = Bank(deeper);
-        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-far, 0f), new Vector2(far, 0f), deeper, out string over));
+        RoadCrossing? onRock = DvergrViaduct.ValleyCrossing(new Vector2(-far, 0f), new Vector2(far, 0f), deeper, out string rockWhy, TestRecord.Current);
+        Assert.True(onRock != null, $"refused: {rockWhy}");
+        Assert.Contains(DvergrViaduct.StandsOf(onRock!, deeper, DvergrViaduct.DeckHeight(onRock!, deeper, TestRecord.Current), earth: true, TestRecord.Current)!.Stands,
+            s => s.Rock > 0f && !float.IsNaN(s.Mound));
+        // Deeper than the mound and the largest rock together: no viaduct.
+        var pastRock = new DeepValley { Depth = DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit + PastTheLargestRock, Face = 6f };
+        _scope.WithWorld(pastRock);
+        float farthest = Bank(pastRock);
+        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-farthest, 0f), new Vector2(farthest, 0f), pastRock, out string over, TestRecord.Current));
         Assert.Contains("ceiling", over);
     }
 
-    /// <summary>Water is no limit to a mound: ground under the surface may be raised to above it, up to the kit's limit.</summary>
+    /// <summary>Water is no limit to a mound: ground under the surface may be raised to above it, up to the one earthwork limit.</summary>
     [Fact]
     public void AMoundInWaterMayRiseAboveTheSurface()
     {
         float sea = RoadConstants.SeaLevel;
-        Assert.True(StructureGround.MayRaise(sea - 3f, sea - 0.5f, BridgeStructures.Kit.DvergrViaduct));
-        Assert.True(StructureGround.MayRaise(sea - 1f, sea, BridgeStructures.Kit.DvergrViaduct));
-        Assert.True(StructureGround.MayRaise(sea - 1f, sea + 1f, BridgeStructures.Kit.DvergrViaduct));
-        Assert.True(StructureGround.MayRaise(sea - 1f, sea - 1f + RoadRules.ViaductMostMound, BridgeStructures.Kit.DvergrViaduct));
-        Assert.False(StructureGround.MayRaise(sea - 1f, sea - 1f + RoadRules.ViaductMostMound + 0.01f, BridgeStructures.Kit.DvergrViaduct));
-        Assert.True(StructureGround.MayRaise(sea + 0.5f, sea + 2.5f, BridgeStructures.Kit.DvergrViaduct));
+        Assert.True(StructureGround.MayRaise(sea - 3f, sea - 0.5f, TestRecord.Current));
+        Assert.True(StructureGround.MayRaise(sea - 1f, sea, TestRecord.Current));
+        Assert.True(StructureGround.MayRaise(sea - 1f, sea + 1f, TestRecord.Current));
+        Assert.True(StructureGround.MayRaise(sea - 1f, sea - 1f + RoadRules.Ambient.ShapedLimit, TestRecord.Current));
+        Assert.False(StructureGround.MayRaise(sea - 1f, sea - 1f + RoadRules.Ambient.ShapedLimit + 0.01f, TestRecord.Current));
+        Assert.True(StructureGround.MayRaise(sea + 0.5f, sea + 2.5f, TestRecord.Current));
     }
 }

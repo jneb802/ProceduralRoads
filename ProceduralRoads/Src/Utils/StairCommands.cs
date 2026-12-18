@@ -6,7 +6,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Console commands for looking at the network's staircases in a world: road_stairs_scan (highest and lowest ground
+/// Console commands for looking at the network's staircases in a world: road_stairs_turns (every turn, StairTurns), road_stairs_scan (highest and lowest ground
 /// round a point, the natural ground the game renders) and road_stairs_list (the staircases, tallest first). Registered only with
 /// PROCEDURALROADS_DEV_COMMANDS on (<see cref="ConsoleCommands.DevCommands"/>); off by default. Read-only.
 /// </summary>
@@ -20,6 +20,9 @@ public static class StairCommands
         new Terminal.ConsoleCommand("road_stairs_ends",
             "Every staircase end of the built network in one call (StairEnds): road_stairs_ends [all]. Each end not walkable (all: every end) as a line, then the counts. Ground: the terrain where its zone is loaded (live), else the finished ground the mod predicts (finished).",
             args => { foreach (string line in Ends(args.Length > 1 && args[1] == "all").Split('\n')) args.Context.AddString(line); }, isCheat: true);
+        new Terminal.ConsoleCommand("road_stairs_turns",
+            "Every turn the network's staircases make (StairTurns, read off their laid pieces): road_stairs_turns [min degrees, default 90]. Each row: where (x y z, the walking surface), how far (right positive), how (stair-to-stair, off-a-floor, at-a-join, floor-on-floor, switchback, over-a-landing: the whole turn between two stairs), the kit and the width; nearest first.",
+            Turns, isCheat: true);
         new Terminal.ConsoleCommand("road_stairs_scan",
             "Highest and lowest ground round a point, the natural ground the game renders (works where nothing is loaded): road_stairs_scan <x> <z> <radius> [step, default 16].",
             Scan, isCheat: true);
@@ -89,7 +92,7 @@ public static class StairCommands
         int ok = 0, miss = 0, gap = 0, unverified = 0, live = 0, finished = 0;
         foreach (StairRun run in StairStructures.Runs)
         {
-            Func<float, float, float> predicted = StairEnds.GroundOf(run, world);
+            Func<float, float, float> predicted = StairEnds.GroundOf(world, RoadRules.OfNetwork);
             bool anyLive = false, anyPredicted = false;
             float Terrain(float x, float z)
             {
@@ -99,7 +102,7 @@ public static class StairCommands
             }
             // A road's surface where one is, as the finished ground reads it (StairEnds.WithRoads).
             Func<float, float, float> ground = StairEnds.WithRoads(Terrain);
-            foreach (StairEnds.End end in StairEnds.Read(run, ground, StairStructures.MetAtEnds(run)))
+            foreach (StairEnds.End end in StairEnds.Read(run, ground, RoadRules.OfNetwork, StairStructures.MetAtEnds(run)))
             {
                 if (end.Verdict == StairEnds.Verdict.Ok) ok++; else if (end.Verdict == StairEnds.Verdict.Miss) miss++;
                 else if (end.Verdict == StairEnds.Verdict.Gap) gap++; else unverified++;
@@ -115,6 +118,33 @@ public static class StairCommands
         return sb.ToString();
     }
 
+
+    private static void Turns(Terminal.ConsoleEventArgs args)
+    {
+        float min = args.Length > 1 && float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float m) ? m : 90f;
+        Vector3 me = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+        var rows = new List<(float distance, string line)>();
+        int runs = 0;
+        foreach (StairRun run in StairStructures.Runs)
+        {
+            runs++;
+            foreach (StairTurns.Turn t in StairTurns.Of(run))
+            {
+                if (FloatBits.Abs(t.Degrees) < min - 0.01f) continue;
+                string kind = t.Kind switch
+                {
+                    StairTurns.Kind.StairToStair => "stair-to-stair", StairTurns.Kind.OffAFloor => "off-a-floor", StairTurns.Kind.AtAJoin => "at-a-join",
+                    StairTurns.Kind.FloorOnFloor => "floor-on-floor", StairTurns.Kind.Switchback => "switchback", _ => "over-a-landing",
+                };
+                rows.Add((Vector3.Distance(t.At, me), string.Format(CultureInfo.InvariantCulture,
+                    "TURN {0:F1} {1:F1} {2:F1} {3:F1} deg {4} kit {5} width {6:F0} ({7:F0} m away)",
+                    t.At.x, t.At.y, t.At.z, t.Degrees, kind, run.KitName, run.Width, Vector3.Distance(t.At, me))));
+            }
+        }
+        rows.Sort((a, b) => a.distance.CompareTo(b.distance));
+        foreach (var (_, line) in rows) args.Context.AddString(line);
+        args.Context.AddString(FormattableString.Invariant($"OK: STAIRS_TURNS {rows.Count} turn(s) of {min:F1} degrees or more in {runs} staircase(s)"));
+    }
     private static void Scan(Terminal.ConsoleEventArgs args)
     {
         try

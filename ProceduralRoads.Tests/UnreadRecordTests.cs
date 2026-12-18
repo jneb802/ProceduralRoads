@@ -1,10 +1,11 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using ProceduralRoads;
 using UnityEngine;
 using Valheim.Testing.Doubles;
 using Xunit;
+
+namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A saved record of the network this build cannot read is logged as an error, kept as saved and written back
@@ -37,7 +38,7 @@ public class UnreadRecordTests : System.IDisposable
         var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = 2f, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Stone.Floor, Position = new Vector3(0, 40, 1) });
         StairStructures.Add(run);
-        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null));
+        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null, TestRecord.Current));
         Save();
         byte[] saved = RoadNetworkPersistence.SavedRecord(key)!;
         if (key == "ProceduralRoads_StairRuns")
@@ -57,7 +58,7 @@ public class UnreadRecordTests : System.IDisposable
         }
         else
         {
-            // Format and count, four endpoint floats, then the retired development kit's record number.
+            // Format and count, four endpoint floats, then a kit record number no kit has.
             const int kitAt = 6 * sizeof(int);
             Assert.Equal(StairKit.Stone.Number, System.BitConverter.ToInt32(saved, kitAt));
             System.BitConverter.GetBytes(3).CopyTo(saved, kitAt);
@@ -72,11 +73,36 @@ public class UnreadRecordTests : System.IDisposable
         Assert.Equal(saved, RoadNetworkPersistence.SavedRecord(key));
     }
 
+    /// <summary>A bridge or viaduct's own stair kits (StairKit.Wood, StairKit.DvergrWood, StairKit.BlackMarble) are
+    /// saved and read back as every kit is, by their own numbers and names (never "wood", 3, which names no kit).</summary>
+    [Theory]
+    [InlineData("wooden")]
+    [InlineData("dvergrwood")]
+    [InlineData("blackmarble")]
+    public void AWoodenStairKitsRecordIsReadBack(string name)
+    {
+        StairKit kit = StairKit.Named(name)!;
+        _world.WithZdos();
+        RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); StairStructures.Reset(); BuiltStairs.Reset();
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        RoadSpatialGrid.CommitLevelled(new[] { new Vector2(0, 0), new Vector2(8, 0) }, new[] { 40f, 40f }, 4f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = 2f, Kit = kit };
+        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(0, 40, 1) });
+        StairStructures.Add(run);
+        Assert.NotNull(BuiltStairs.Keep(run, kit, run.Pieces, world: null, TestRecord.Current));
+        Save();
+        StairStructures.Reset(); BuiltStairs.Reset(); RoadSpatialGrid.Clear();
+        Assert.True(Load());
+        Assert.Same(kit, Assert.Single(StairStructures.Runs).Kit);
+        Assert.Same(kit, Assert.Single(BuiltStairs.Sites).Kit);
+        Assert.Empty(RoadNetworkPersistence.KeptRecords);
+    }
+
     [Theory]
     [InlineData("ProceduralRoads_StairRuns")]
     [InlineData("ProceduralRoads_BuiltBridges")]
     [InlineData("ProceduralRoads_BuiltStairs")]
-    [InlineData("ProceduralRoads_HiddenLocationIcons")]
     [InlineData("ProceduralRoads_AppendBridges")]
     [InlineData("ProceduralRoads_Crossings")]
     [InlineData("ProceduralRoads_BridgeZones")]
@@ -110,7 +136,7 @@ public class UnreadRecordTests : System.IDisposable
     {
         var points = new List<Vector2> { new(x, z), new(x + 8f, z), new(x + 16f, z) };
         return new RoadSpatialGrid.PlannedPath(points, new List<float> { 40f, 40f, 40f }, points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, 16f, false);
+            RoadConstants.RoadWidth, 16f, false);
     }
 
     private static byte[] LaidBytes(params (int island, float z)[] inOrder)
@@ -203,7 +229,7 @@ public class UnreadRecordTests : System.IDisposable
         _world.WithZdos();
         RoadNetworkGenerator.Reset(); RoadNetworkPersistence.Reset();
         RoadNetworkPersistence.EnsureMetadataInstance();
-        RoadSpatialGrid.CommitLevelled(new[] { new Vector2(0, 0), new Vector2(8, 0) }, new[] { 40f, 40f }, RoadConstants.DefaultRoadWidth);
+        RoadSpatialGrid.CommitLevelled(new[] { new Vector2(0, 0), new Vector2(8, 0) }, new[] { 40f, 40f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Save();
         const string key = "ProceduralRoads_ReachedLocations";

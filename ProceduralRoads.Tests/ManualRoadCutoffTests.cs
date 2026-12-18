@@ -31,8 +31,7 @@ public sealed class ManualRoadCutoffTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); NetworkCutoff.Forget();
         _scope.WithWorld(new FlatWorld()).WithZdos().WithZoneSystem(); RoadNetworkGenerator.MarkLocationsReady();
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
     }
 
@@ -52,13 +51,13 @@ public sealed class ManualRoadCutoffTests : IDisposable
     /// <summary>A network this build generated on an explored world: a road along z = -200, far from the manual one.</summary>
     private static void GeneratedNetworkOnAnExploredWorld()
     {
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, -200f), new(40f, -200f) }, 4f, WorldGenerator.instance!);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, -200f), new(40f, -200f) }, 4f, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         ZoneSystem.instance!.m_generatedZones.Add(Explored);
         ZoneSystem.instance.m_generatedZones.Add(FarAway);
         NetworkCutoff.SnapshotWorld(new[] { Explored, FarAway });
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
     }
 
     [Fact]
@@ -70,8 +69,8 @@ public sealed class ManualRoadCutoffTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(Explored));
 
         List<string> log = _scope.CaptureLog();
-        var plan = ManualRoads.Prepare(new[] { new Vector2(-16f, 0f), new Vector2(80f, 0f) }, false, new[] { Island() });
-        ManualRoads.Commit(plan);
+        var plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(80f, 0f) }, false, new[] { Island() });
+        ManualRoads.Commit(plan, TestRecord.Current);
 
         // The zone is the network's now, for every writer, and the operator is told so by name.
         Assert.False(NetworkCutoff.Excludes(Explored));
@@ -82,7 +81,7 @@ public sealed class ManualRoadCutoffTests : IDisposable
         Assert.Contains("(1, 0)", warning);
         Assert.Contains(log, line => line.Contains(warning));
 
-        // Its terrain is written, and the seam fade no longer treats it as an edge.
+        // Its terrain is written, and the seam fade does not treat it as an edge.
         RoadTerrainModifier.ApplyAdditionsToLoadedZones();
         Assert.True(tc.SaveCount > 0, "the explored zone on the manual road must get the road");
         Assert.True(RoadTerrainModifier.CarriesCurrentRoads(tc));
@@ -103,7 +102,7 @@ public sealed class ManualRoadCutoffTests : IDisposable
     {
         GeneratedNetworkOnAnExploredWorld();
         // The same road committed straight into the grid, as no command does: nothing admits the zone.
-        var path = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-16f, 0f), new(80f, 0f) }, 4f, WorldGenerator.instance!)!;
+        var path = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-16f, 0f), new(80f, 0f) }, 4f, WorldGenerator.instance!, RoadRules.Plain)!;
         RoadSpatialGrid.CommitAppend(new[] { path }, RoadSpatialGrid.RoadNetworkVersion);
         Heightmap hm = _scope.RegisterHeightmap(Explored);
         RoadTerrainModifier.ApplyAdditionsToLoadedZones();

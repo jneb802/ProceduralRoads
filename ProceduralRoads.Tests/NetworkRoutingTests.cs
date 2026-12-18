@@ -128,15 +128,15 @@ public class NetworkRoutingTests
         {
             var world = new FlatGround();
             scope.WithWorld(world);
-            var finder = new RoadPathfinder(world);
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, 0), new(8, 0), new(16, 0) }, 4, world);
+            var finder = new RoadPathfinder(world, RoadRules.Plain);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, 0), new(8, 0), new(16, 0) }, 4, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
 
-            var path = finder.FindPathToNetwork(new Vector2(0, 0), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(0, 0), null));
+            var path = finder.FindPathToNetwork(new Vector2(0, 0), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(0, 0), null, TestRecord.Current));
             Assert.Null(path);
             Assert.True(finder.AlreadyOnNetwork, "a start already served is not a failure");
 
-            var away = finder.FindPathToNetwork(new Vector2(4000, 4000), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(4000, 4000), null));
+            var away = finder.FindPathToNetwork(new Vector2(4000, 4000), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(4000, 4000), null, TestRecord.Current));
             Assert.False(finder.AlreadyOnNetwork, "a real search must not claim it was already connected");
             Assert.Null(away);
         }
@@ -176,8 +176,8 @@ public class NetworkRoutingTests
         try
         {
             var world=new Flat();
-            RoadSpatialGrid.AddRoadPath(new() {new Vector2(-80,0),new Vector2(80,0)},4,world);
-            var path=new RoadPathfinder(world).FindPathToNetwork(new Vector2(0,100), RoadPathfinder.CellSize,()=>false, // no road within reach of the start
+            RoadSpatialGrid.AddRoadPath(new() {new Vector2(-80,0),new Vector2(80,0)},4,world, RoadRules.Plain);
+            var path=new RoadPathfinder(world, RoadRules.Plain).FindPathToNetwork(new Vector2(0,100), RoadPathfinder.CellSize,()=>false, // no road within reach of the start
                 new[] {new Vector2(-80,0),new Vector2(80,0)});
             Assert.NotNull(path);
             var end=path![path.Count-1];
@@ -197,10 +197,10 @@ public class NetworkRoutingTests
             scope.WithWorld(new Flat());
             typeof(RoadNetworkGenerator).GetField("m_pathfinder",
                 System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!
-                .SetValue(null,new RoadPathfinder(WorldGenerator.instance));
+                .SetValue(null,new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain));
             var hints=new List<Vector2>();
             Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(0,40,0),0,
-                new Vector3(80,40,0),0,4,"fixture",hints));
+                new Vector3(80,40,0),0,4,"fixture",hints, TestRecord.Current));
             Assert.NotEmpty(hints);
             Assert.All(hints,p=>Assert.InRange(System.Math.Abs(p.y),0,0.01f));
         }
@@ -210,10 +210,10 @@ public class NetworkRoutingTests
     [Fact]
     public void ProbeBudgetDoesNotMutateBuildBudget()
     {
-        int original=RoadPathfinder.MaxIterations;
-        var finder=new RoadPathfinder(new Flat());
+        var finder=new RoadPathfinder(new Flat(), RoadRules.Plain);
+        int original=finder.MaxIterations;
         Assert.Null(finder.FindPath(new Vector2(0,0),new Vector2(800,0),iterationLimit:1));
-        Assert.Equal(original,RoadPathfinder.MaxIterations);
+        Assert.Equal(original,finder.MaxIterations);
         Assert.NotNull(finder.FindPath(new Vector2(0,0),new Vector2(80,0)));
         Assert.True(finder.LastPathCost>0);
     }

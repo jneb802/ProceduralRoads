@@ -172,7 +172,7 @@ public class CarryWadeTests : IDisposable
     }
 
     /// <summary>Along the carry's line the ground falls from the dry foot into the shallows the road already crosses: read as
-    /// the search read it, none is water; read as ground a road is moved onto (the old check), seven points are.</summary>
+    /// the search read it, none is water; read as ground a road is moved onto, seven points are.</summary>
     [Fact]
     public void TheCarrysLineIsWalkedAsTheSearchWalkedIt()
     {

@@ -147,7 +147,7 @@ public sealed class BackTrackTests
     {
         StairKit kit = StairKit.BlackMarble;
         var (up, down) = Knoll();
-        Assert.True(RoadStairRuns.JoinLow(up, down, kit, Low, 2f, (_, _) => true, out Vector2 at));
+        Assert.True(RoadStairRuns.JoinLow(up, down, kit, Low, StairWidth.TwoStairsMetres, (_, _) => true, out Vector2 at));
         Assert.Empty(StairChain.BackTracks(up.Plan.Pieces, down.Pieces, kit));
         // Nothing left over the run at 37.5: the pad and the stairs up to it gone from both.
         Assert.All(Walked(up.Plan).Concat(Walked(down)), p => Assert.True(
@@ -181,7 +181,7 @@ public sealed class BackTrackTests
             Assert.Empty(StairChain.BackTracks(up.Pieces, down.Pieces, kit));
             int pieces = up.Pieces.Count + down.Pieces.Count;
             var span = new RoadStairSpan { Plan = up, Kit = kit, ToPoint = new Vector2(up.End.x, up.End.z), ToHeight = up.End.y };
-            Assert.False(RoadStairRuns.JoinLow(span, down, kit, Under, 2f, (_, _) => true, out _));
+            Assert.False(RoadStairRuns.JoinLow(span, down, kit, Under, StairWidth.TwoStairsMetres, (_, _) => true, out _));
             Assert.Equal(pieces, up.Pieces.Count + down.Pieces.Count);
         }
     }
@@ -202,7 +202,7 @@ public sealed class BackTrackTests
         StairPlan below = Plan(first.Select(Over).Reverse(), true), up = Plan(second.Select(Over).Reverse(), false);
         Assert.Single(StairChain.BackTracks(below.Pieces, up.Pieces, kit));
 
-        Assert.True(RoadStairRuns.JoinHigh(below, up, kit, Low, 2f, (_, _) => true, out Vector2 at));
+        Assert.True(RoadStairRuns.JoinHigh(below, up, kit, Low, StairWidth.TwoStairsMetres, (_, _) => true, out Vector2 at));
         Assert.Empty(StairChain.BackTracks(below.Pieces, up.Pieces, kit));
         Assert.All(Walked(below).Concat(Walked(up)), p => Assert.True(
             (p.Kind == StairPieceKind.Stair ? p.Position.y : p.Position.y + kit.FloorTop) > m - 0.01f, $"{p.Kind} at {p.Position}"));
@@ -220,13 +220,14 @@ public sealed class BackTrackTests
     {
         StairKit kit = StairKit.BlackMarble;
         StairPlan below = Plan(StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 180f, 180f, 180f, 180f }, kit, Under).Pieces.ToList(), true);
-        var pad = new List<StairPiece> { F(0f, 39.5f, 1f, 0f), F(2f, 39.5f, 1f, 0f) };
-        StairPlan up = Plan(pad.Concat(StairLayout.LayFlight(new Vector2(2f, 0f), 40f, new[] { 180f, 180f, 180f, 180f }, kit, Under).Pieces), false);
+        // The pad: two 4 m rows abreast at the flights' feet, their lanes' floors (a row's width apart, RoadStairRuns.Width).
+        var pad = new List<StairPiece> { F(-1f, 39.5f, 1f, 0f), F(1f, 39.5f, 1f, 0f), F(3f, 39.5f, 1f, 0f), F(5f, 39.5f, 1f, 0f) };
+        StairPlan up = Plan(pad.Concat(StairLayout.LayFlight(new Vector2(4f, 0f), 40f, new[] { 180f, 180f, 180f, 180f }, kit, Under).Pieces), false);
         var faults = StairChain.BackTracks(below.Pieces, up.Pieces, kit);
         Assert.Contains(faults, f => f.Contains("both legs up"));
         Assert.Contains(faults, f => f.StartsWith("stairs"));
         int pieces = below.Pieces.Count + up.Pieces.Count;
-        Assert.False(RoadStairRuns.JoinHigh(below, up, kit, Under, 2f, (_, _) => true, out _));
+        Assert.False(RoadStairRuns.JoinHigh(below, up, kit, Under, StairWidth.TwoStairsMetres, (_, _) => true, out _));
         Assert.Equal(pieces, below.Pieces.Count + up.Pieces.Count);
     }
 
@@ -242,25 +243,153 @@ public sealed class BackTrackTests
     public void ASwitchbacksPadHasOneLegUpAndOneDown(string inLeg, string outLeg, bool fault)
     {
         StairKit kit = StairKit.BlackMarble;
-        // The pad at 5, two floors abreast facing north; each leg the piece behind its floor.
+        // The pad at 5, two rows abreast facing north, a row's width apart (one floor for each); each leg the piece behind its floor.
         StairPiece Leg(string leg, float x) => leg switch
         {
             "down" => S(x, 4f, -1f, 180f),
             "up" => S(x, 5f, -1f, 0f),
             _ => F(x, 4.5f, -1f, 0f),
         };
-        var pieces = new List<StairPiece> { Leg(inLeg, 0f), F(0f, 4.5f, 1f, 0f), F(2f, 4.5f, 1f, 0f), Leg(outLeg, 2f) };
+        float w = RoadStairRuns.Width;
+        var pieces = new List<StairPiece> { Leg(inLeg, 0f), F(0f, 4.5f, 1f, 0f), F(w, 4.5f, 1f, 0f), Leg(outLeg, w) };
         Assert.Equal(fault, StairChain.BackTracks(pieces, null, kit).Count > 0);
     }
 
-    /// <summary>The search's switchbacks up a narrow gully are through climbs: no pad with both legs flat or the same way.</summary>
+    /// <summary>A 4 m row is its lanes' floors side by side a piece apart, each with its own lane's leg behind it: one row,
+    /// never a pad. A straight flight with a rest row and a level top row has no fault (read a piece apart, each of its floor
+    /// rows was a pad with both legs down, and a ridge's two staircases were refused as doubling back).</summary>
+    [Fact]
+    public void AFourMetreRowsLanesAreOneRowNotAPad()
+    {
+        StairKit kit = StairKit.BlackMarble;
+        var kinds = new[] { StairPieceKind.Stair, StairPieceKind.Stair, StairPieceKind.Landing, StairPieceKind.Stair, StairPieceKind.Stair, StairPieceKind.Landing, StairPieceKind.Landing };
+        StairPlan flight = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 0f, 0f, 0f, 0f, 0f, 0f, 0f }, kit, Under, kinds);
+        Assert.True(flight.Pieces.Count(p => p.Kind == StairPieceKind.Landing) >= 6, "three rows of two lane floors");
+        Assert.Empty(StairChain.BackTracks(flight.Pieces, null, kit));
+    }
+
+    /// <summary>Two 4 m flights abreast, both laid by the layout (each row two lanes side by side), the road up one and back
+    /// down the other: every way to join them where they pass (RoadStairRuns.PassingJoins, a flat run between two rows at one
+    /// height, JoinLow's and JoinHigh's) sets off from a whole row's middle, and its cut keeps the row whole.</summary>
+    [Fact]
+    public void FourMetreFlightsAbreastAreJoinedFromTheirRowsMiddles()
+    {
+        const float width = StairWidth.TwoStairsMetres;
+        StairKit kit = StairKit.BlackMarble;
+        static float Flat(float x, float z) => 40f;
+        var headings = new[] { 0f, 0f, 0f, 0f, 0f };
+        StairPlan first = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, headings, kit, Flat, width: width);
+        StairPlan second = StairLayout.LayFlight(new Vector2(7f, 0f), 40f, headings, kit, Flat, width: width);
+        var joins = PassingJoins(first, second, kit, Flat, width);
+        Assert.NotEmpty(joins);
+        foreach (object join in joins)
+        {
+            var end = (StairContinuation)Field(join, "FirstEnd");
+            Assert.True(Mathf.Abs(end.Edge.x) < 0.1f, System.FormattableString.Invariant($"a join from ({end.Edge.x:F2}, {end.Edge.y:F2}), off the first's middle"));
+        }
+        // The lowest cut: both flights back to the row it joins, each row left with both its lanes.
+        ((System.Action)Field(joins.OrderBy(j => (float)Field(j, "Height")).First(), "Cut"))();
+        foreach (StairPlan plan in new[] { first, second })
+            foreach (var row in plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair && !p.Sunk).GroupBy(p => Mathf.RoundToInt(p.Position.y * 10f)))
+                Assert.True(row.Count() == StairLayout.Lanes(width), System.FormattableString.Invariant($"a row at {row.First().Position.y:F2} of {row.Count()} lane(s)"));
+    }
+
+    /// <summary>RoadStairRuns.PassingJoins over a crest, by reflection: each join's fields read by <see cref="Field"/>.</summary>
+    private static List<object> PassingJoins(StairPlan first, StairPlan second, StairKit kit, System.Func<float, float, float> ground, float width)
+    {
+        var passing = typeof(RoadStairRuns).GetMethod("PassingJoins", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        return ((System.Collections.IEnumerable)passing.Invoke(null, new object[] { first, second, true, kit, ground, width })!).Cast<object>().ToList();
+    }
+
+    private static object Field(object join, string name) => join.GetType().GetField(name)!.GetValue(join)!;
+
+    /// <summary>A ridge's two staircases joined lower down by a flight off a floor row of one onto the other's
+    /// (RoadStairRuns.JoinLow): at 4 m the row is read once, off its middle (StairLayout.RowShift), not once a lane off a
+    /// lane's edge a metre aside.</summary>
+    [Fact]
+    public void ARidgesFlightsAreJoinedLowOffAFloorRowsMiddle()
+    {
+        const float width = StairWidth.TwoStairsMetres;
+        StairKit kit = StairKit.Stone;
+        static float Low(float x, float z) => 30f;
+        float[] lanes = { -1f, 1f };
+        StairPlan Plan(params (StairPieceKind kind, float x, float y, float z)[] rows)
+        {
+            var plan = new StairPlan { Kit = kit.Name, Reached = true, Width = width, StartHeading = 0f, EndHeading = 0f };
+            foreach (var (kind, x, y, z) in rows)
+                foreach (float lane in lanes)
+                    plan.Pieces.Add(new StairPiece { Kind = kind, Prefab = kind == StairPieceKind.Stair ? kit.Stair : kit.Floor,
+                        Position = new Vector3(x + lane, y, z), YawDegrees = kind == StairPieceKind.Stair ? 180f : 0f });
+            return plan;
+        }
+        // The first: a floor row walked at 43, its top a stair climbing to 45. The second: a floor row at 42 a stair's run
+        // on past the first's floor's edge, its top at 44 away to the side.
+        StairPlan first = Plan((StairPieceKind.Landing, 0f, 43f - kit.FloorTop, 10f), (StairPieceKind.Stair, 0f, 44f, 13f));
+        StairPlan second = Plan((StairPieceKind.Landing, 0f, 42f - kit.FloorTop, 14f), (StairPieceKind.Stair, 12f, 43f, 0f));
+        var lowJoins = typeof(RoadStairRuns).GetMethod("LowJoins", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var joins = ((System.Collections.IEnumerable)lowJoins.Invoke(null, new object[] { first, second, kit, (System.Func<float, float, float>)Low, width })!)
+            .Cast<object>().ToList();
+        Assert.NotEmpty(joins);
+        foreach (object join in joins)
+        {
+            var end = (StairContinuation)Field(join, "FirstEnd");
+            Assert.True(Mathf.Abs(end.Edge.x) < 0.1f && Mathf.Abs(end.Edge.y - 11f) < 0.1f,
+                System.FormattableString.Invariant($"a join from ({end.Edge.x:F2}, {end.Edge.y:F2}), off the floor row's middle (0, 11)"));
+        }
+    }
+
+    /// <summary>A low join's flight (RoadStairRuns.LowJoins, laid by StairLayout.JoinDown into the second leg) climbs from the
+    /// low floor up to the high one: its rise is added to the leg whose floor is low (the second where the first's floor is
+    /// high, the first where the second's is), never to the high one's, wherever its pieces are laid.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALowJoinsRiseIsTheLegItClimbs(bool firstHigh)
+    {
+        StairKit kit = StairKit.Stone;
+        const float width = StairWidth.TwoStairsMetres;
+        static float Low(float x, float z) => 30f;
+        StairPlan Plan(params (StairPieceKind kind, float x, float y, float z)[] rows)
+        {
+            var plan = new StairPlan { Kit = kit.Name, Reached = true, Width = width, StartHeading = 0f, EndHeading = 0f };
+            foreach (var (kind, x, y, z) in rows)
+                foreach (float lane in new[] { -1f, 1f })
+                    plan.Pieces.Add(new StairPiece { Kind = kind, Prefab = kind == StairPieceKind.Stair ? kit.Stair : kit.Floor,
+                        Position = new Vector3(x + lane, y, z), YawDegrees = kind == StairPieceKind.Stair ? 180f : 0f });
+            return plan;
+        }
+        // As ARidgesFlightsAreJoinedLowOffAFloorRowsMiddle: the high leg's floor row at 43, the low leg's at 42 past its edge.
+        StairPlan high = Plan((StairPieceKind.Landing, 0f, 43f - kit.FloorTop, 10f), (StairPieceKind.Stair, 0f, 44f, 13f));
+        StairPlan low = Plan((StairPieceKind.Landing, 0f, 42f - kit.FloorTop, 14f), (StairPieceKind.Stair, 12f, 43f, 0f));
+        StairPlan first = firstHigh ? high : low, down = firstHigh ? low : high;
+        var lowJoins = typeof(RoadStairRuns).GetMethod("LowJoins", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        object join = ((System.Collections.IEnumerable)lowJoins.Invoke(null, new object[] { first, down, kit, (System.Func<float, float, float>)Low, width })!)
+            .Cast<object>().First();
+        float highRise = high.Rise, lowRise = low.Rise;
+        int downPieces = down.Pieces.Count;
+        Assert.True(((System.Func<bool>)Field(join, "Lay"))(), (string)Field(join, "Said"));
+        Assert.True(down.Pieces.Count > downPieces, "the flight laid nowhere");
+        Assert.Equal(highRise, high.Rise);
+        Assert.True(low.Rise - lowRise >= StairLayout.PieceRise - 0.01f,
+            System.FormattableString.Invariant($"the low leg rose {low.Rise - lowRise:F2} m by a join of {Field(join, "Said")}"));
+    }
+
+    /// <summary>The search's switchbacks are through climbs: no pad with both legs flat or the same way. At 4 m the 180 off two
+    /// squares is laid where it is the only way (the walled shaft, StairOneDirectionTests.Shaft; a 12 m gully is too narrow for a
+    /// 4 m zigzag, W >= 8 + 8 s), climbed up and searched down.</summary>
     [Fact]
     public void TheSearchsSwitchbacksAreThroughClimbs()
     {
-        static float Gully(float x, float z) => z + (Mathf.Abs(x) > 6f ? 50f : 0f);
-        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 16), Gully);
-        Assert.True(plan.Reached, plan.Reason);
-        Assert.True(plan.Switchbacks > 0);
-        Assert.Empty(StairChain.BackTracks(plan.Pieces, null, StairKit.Stone));
+        const float width = StairWidth.TwoStairsMetres;
+        StairPlan up = StairLayout.Build(new Vector2(-width / 2f, 16f), new Vector2(width / 2f, 16f), StairOneDirectionTests.Shaft, width: width,
+            kit: StairKit.BlackMarble, sunkFoot: false, topLandings: 0);
+        var top = new StairContinuation(new Vector2(width / 2f, 16f), 180f, 12f, StairPieceKind.Landing, 1);
+        StairPlan down = StairLayout.BuildDown(top, new Vector2(-width / 2f, 16f), StairOneDirectionTests.Shaft, width, StairKit.BlackMarble, sunkFoot: false);
+        foreach (StairPlan plan in new[] { up, down })
+        {
+            Assert.True(plan.Reached, plan.Reason);
+            Assert.True(plan.Switchbacks > 0);
+            Assert.Empty(StairChain.BackTracks(plan.Pieces, null, StairKit.BlackMarble));
+        }
     }
 }

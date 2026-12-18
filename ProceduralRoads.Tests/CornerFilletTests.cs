@@ -73,10 +73,10 @@ public class CornerFilletTests
     public void Bends90And135BetweenShortLegsAreFilletedAtTheMinimumRadius()
     {
         // Without the minimum, the 45% share of each leg rounds both corners on a radius of 3 m or less.
-        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var plain, out _, Flat, stair: false, bend: 24f, minRadius: 0f));
+        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var plain, out _, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 0f));
         Assert.True(TightestRadius(plain!) < 3.5f, $"plain tightest {TightestRadius(plain!):F2} m");
 
-        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var shaped, out var landing, Flat, stair: false, bend: 24f, minRadius: 4f));
+        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var shaped, out var landing, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 4f));
         Assert.Equal(2, RoadSwitchbacks.LastFilleted);
         Assert.True(TightestRadius(shaped!) >= 4f * 0.97f, $"tightest {TightestRadius(shaped!):F2} m");
         // On the 1 m dense step a 4 m arc turns a quarter radian a point.
@@ -91,10 +91,10 @@ public class CornerFilletTests
     {
         // North 20 m, a 4 m hook west, then away east-north-east: the road ran to a point and left the other way.
         var hook = new List<Vector2> { new(0f, -20f), new(0f, 0f), new(-4f, 0.5f), new(16f, 9.5f) };
-        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var plain, out _, Flat, stair: false, bend: 24f, minRadius: 0f));
+        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var plain, out _, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 0f));
         Assert.True(SharpestVertex(plain!) > 45f, $"plain sharpest {SharpestVertex(plain!):F1} deg");
 
-        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var shaped, out _, Flat, stair: false, bend: 24f, minRadius: 4f));
+        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 4f));
         Assert.True(TightestRadius(shaped!) >= 4f * 0.97f, $"tightest {TightestRadius(shaped!):F2} m");
         Assert.True(SharpestVertex(shaped!) <= 15f, $"sharpest {SharpestVertex(shaped!):F1} deg");
         // The hook is gone: the road turns from north to east-north-east once, never out west.
@@ -108,7 +108,7 @@ public class CornerFilletTests
     {
         var corners = TwoCorners();
         Vector2 kept = corners[4];
-        Assert.True(RoadSwitchbacks.Shape(corners, Width, out var shaped, out _, Flat, stair: false, bend: 24f, minRadius: 4f,
+        Assert.True(RoadSwitchbacks.Shape(corners, Width, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 4f,
             held: q => (q - kept).sqrMagnitude < 0.25f));
         Assert.Equal(1, RoadSwitchbacks.LastFilleted);
         Assert.True(TightestRadius(shaped!) < 3.5f, "the held 135 degree bend keeps its own arc");
@@ -119,7 +119,7 @@ public class CornerFilletTests
     {
         var hook = new List<Vector2> { new(0f, -20f), new(0f, 0f), new(-4f, 0.5f), new(16f, 9.5f) };
         Vector2 junction = hook[2];
-        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var shaped, out _, Flat, stair: false, bend: 24f, minRadius: 4f,
+        Assert.True(RoadSwitchbacks.Shape(hook, Width, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 24f, minRadius: 4f,
             onRoad: q => (q - junction).sqrMagnitude < 0.25f));
         Assert.Contains(shaped!, q => q.x < -2f);
     }
@@ -127,7 +127,7 @@ public class CornerFilletTests
     [Fact]
     public void WithoutBendRoundingNothingIsFilleted()
     {
-        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var shaped, out _, Flat, stair: false, bend: 0f, minRadius: 4f));
+        Assert.True(RoadSwitchbacks.Shape(TwoCorners(), Width, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 0f, minRadius: 4f));
         Assert.Null(shaped);
         Assert.Equal(0, RoadSwitchbacks.LastFilleted);
     }

@@ -16,7 +16,7 @@ namespace ProceduralRoads;
 /// could ever put back. The deck therefore sits at ONE height, the higher
 /// bank's (both ends already lifted to the water plus a freeboard), and the
 /// drop to the lower bank is walked off by that end's stair run, which is
-/// as many snapped steps as the bank needs (<see cref="EmitSteps"/>). Ruin is
+/// a deck flight off its end (StructureEnds.ShortFlight, a staircase). Ruin is
 /// deterministic per (crossing, world seed) (<see cref="Ruin"/>) and one
 /// profile for every kit (<see cref="BridgeRuin"/>), and a navigation gap over
 /// a river or other water a ship sails (<see cref="NavigationChannel"/>) is always left open so boats still pass. A ford gets no pieces unless it is
@@ -37,10 +37,8 @@ public static partial class BridgeLayout
     public const float DeckHalfWidth = 2f;    // two 2 m plates side by side: a 4 m deck, the road's width
     /// <summary>The end stairs' width: their two lanes, 4 m (the end cuts and the parapets beside them).</summary>
     public const float EndStairsWidth = 2f * DeckHalfWidth;
-    public const int MaxStairSteps = 12;      // a stair marches outward until its foot is in the dirt, at most this far
-    public const float StairRise = StairLayout.PieceRise;   // read only by the offline maps overlay (vs-overlay Program.cs)
+    public const float StairRise = StairLayout.PieceRise;   // read only by the offline maps exporters (tools gw*-overlay Program.cs)
     public const float StairHalfRun = StairLayout.PieceRun / 2f;     // origin at the foot: its LOW snaps are this far OUTWARD
-    public const float StairHalfWidth = StairLayout.PieceRun / 2f;   // ... and this far to either side
 
     /// <summary>Bumped whenever the emitted geometry changes shape. Persisted
     /// with the spawned-zone record, so a world built by an older layout is
@@ -104,7 +102,7 @@ public static partial class BridgeLayout
     ///
     /// <para>16: a viaduct's end stairs railed on both sides in a stepped black marble parapet, a blackmarble_base_1 a step
     /// capped by a blackmarble_1x1, on black marble down to the ground where the stairs' edge has nothing under it, by the
-    /// staircases' railing rules (<see cref="StairRailing.LayParapet"/>, after a hand-built example); and a viaduct's
+    /// staircases' railing rules (since removed: its ways off are deck flights; <see cref="StairRailing.LayBankParapet"/> rails its bank, after a hand-built example); and a viaduct's
     /// bays the widest of 16, 14 and 12 m that carry the deck (<see cref="DvergrViaduct.BaySpacings"/>; never so close that
     /// two piers' tops overlap, past that the middle of a bay walked on iron; a river viaduct in game). A world explored
     /// partly under layout 15 keeps the pieces it has.</para>
@@ -356,7 +354,7 @@ public static partial class BridgeLayout
     /// How far the structure stands above the channel bed: deck height minus
     /// the lowest terrain between the banks. This is the quantity that decides
     /// whether vanilla structural support can reach the deck, and it is NOT
-    /// the water depth the crossing diagnostic used to report on its own - a
+    /// the water depth - a
     /// bridge over a 2.3 m deep channel can stand 12 m tall when its banks are
     /// high. Meaningful for bridges; a ford has no piers.
     /// </summary>
@@ -423,19 +421,83 @@ public static partial class BridgeLayout
         way is ShipWay w && FloatBits.Abs(along - w.Centre) <= w.PierWidth * 0.5f + FairwayClearance;
 
     /// <summary>
-    /// The bays a kit leaves open over the ship's way: the first and how many, of <paramref name="bays"/> equal bays of
-    /// <paramref name="bay"/> metres along the deck from its near end, the supports standing at their ends. The fewest whole
-    /// bays whose opening holds the way kept free of piers (<see cref="ShipWay.PierWidth"/>, which the deck's gap is within)
-    /// and the <see cref="FairwayClearance"/> each side, clear of what reaches <paramref name="reach"/> past the supports
-    /// either side; the run nearest the way's centre, never a bank's bay where a middle run fits. The one owner of how a
-    /// kit's grid covers the ship's way: the way is the crossing's (<see cref="NavigationChannel"/>), the bays the kit's.
+    /// The bays a kit leaves open over the ship's way, on any grid: of <paramref name="openings"/>, the clear runs between the
+    /// kit's supports (metres along the deck from its near end, near first, each from one support's face to the next's; two
+    /// in a row share the support between them), the first and how many in a row are left open; null where no run of them
+    /// holds the way. The fewest openings in a row that hold the way where it lies (<see cref="HoldsTheWay"/>: the way kept
+    /// free of piers, <see cref="ShipWay.PierWidth"/>, which the deck's gap is within, and the <see cref="FairwayClearance"/>
+    /// each side of its centre between the run's two supports, less what reaches <paramref name="reach"/> past each) and that the kit's own ship passes where
+    /// <paramref name="passes"/> asks it (the stone kit's half arches at every height, <see cref="StoneGapHoldsShip"/>); of
+    /// those, never a run with a bank's opening (the first or the last) where one between them holds, and the run nearest the
+    /// way's centre. The one owner of how a kit's grid covers the ship's way: the way is the crossing's
+    /// (<see cref="NavigationChannel"/>), the grid the kit's: equal bays fixed from the deck's near end (the railed kits, the
+    /// Dvergr wood bridge: <see cref="OpenBays(ShipWay, float, int, float)"/>), the stone kit's piers and arch openings
+    /// (<see cref="StoneNavigationBays"/>), or a grid hung on the way (the Dvergr viaduct:
+    /// <see cref="OpenBays(ShipWay, float, float)"/>).
+    /// </summary>
+    public static (int first, int count)? OpenBays(ShipWay way, IReadOnlyList<(float from, float to)> openings, float reach,
+        System.Func<float, float, bool>? passes = null)
+    {
+        int n = openings.Count;
+        for (int count = 1; count <= n; count++)
+        {
+            int best = -1;
+            float bestOff = float.MaxValue;
+            bool bestMiddle = false;
+            for (int a = 0; a + count <= n; a++)
+            {
+                float from = openings[a].from, to = openings[a + count - 1].to;
+                if (!HoldsTheWay(way, from, to, reach) || (passes != null && !passes(from, to))) continue;
+                bool middle = a >= 1 && a + count <= n - 1;
+                if (bestMiddle && !middle) continue;
+                float off = FloatBits.Abs((from + to) * 0.5f - way.Centre);
+                if (middle == bestMiddle && off >= bestOff) continue;
+                best = a;
+                bestOff = off;
+                bestMiddle = middle;
+            }
+            if (best >= 0) return (best, count);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// <see cref="OpenBays(ShipWay, IReadOnlyList{ValueTuple{float, float}}, float, System.Func{float, float, bool}?)"/> on a
+    /// grid of <paramref name="bays"/> equal bays of <paramref name="bay"/> metres fixed from the deck's near end, the supports
+    /// standing at their ends (the railed kits, the Dvergr wood bridge): the first and how many. Where no run of them holds the
+    /// way, every bay (the most a deck opens).
     /// </summary>
     public static (int first, int count) OpenBays(ShipWay way, float bay, int bays, float reach)
     {
-        int count = Mathf.Min(bays, Mathf.CeilToInt((way.PierWidth + 2f * FairwayClearance + 2f * reach) / bay - 1e-4f));
-        int lo = 1, hi = bays - 1 - count;
-        if (hi < lo) (lo, hi) = (0, bays - count);
-        return (Mathf.Clamp(Mathf.RoundToInt((way.Centre - count * bay * 0.5f) / bay), lo, hi), count);
+        var openings = new (float from, float to)[bays];
+        for (int i = 0; i < bays; i++) openings[i] = (i * bay, (i + 1) * bay);
+        return OpenBays(way, openings, reach) ?? (0, bays);
+    }
+
+    /// <summary>
+    /// <see cref="OpenBays(ShipWay, IReadOnlyList{ValueTuple{float, float}}, float, System.Func{float, float, bool}?)"/> for a
+    /// kit whose grid hangs on the ship's way (the Dvergr viaduct: its supports stand every bay out from the opening's two):
+    /// the run nearest the way's centre on such a grid is the one centred on it, so it is the fewest whole bays of
+    /// <paramref name="bay"/> metres that, centred, hold the way (<see cref="HoldsTheWay"/>, clear of what reaches
+    /// <paramref name="reach"/> past the supports either side), centred. The supports either side of the opening, metres
+    /// along the deck, near then far.
+    /// </summary>
+    public static (float near, float far) OpenBays(ShipWay way, float bay, float reach)
+    {
+        float half = bay * 0.5f;
+        for (int count = 1; !HoldsTheWay(way, way.Centre - half, way.Centre + half, reach); half = ++count * bay * 0.5f) { }
+        return (way.Centre - half, way.Centre + half);
+    }
+
+    /// <summary>Whether an opening from a support's face at <paramref name="from"/> to the next's at <paramref name="to"/>
+    /// (metres along the deck) holds the ship's way where it lies: the way kept free of piers (<see cref="ShipWay.PierWidth"/>)
+    /// and the <see cref="FairwayClearance"/> each side of its centre lie between the two supports, less what reaches
+    /// <paramref name="reach"/> past each into the opening. Every kit's open bays are held to it by position
+    /// (<see cref="OpenBays(ShipWay, IReadOnlyList{ValueTuple{float, float}}, float, System.Func{float, float, bool}?)"/>).</summary>
+    public static bool HoldsTheWay(ShipWay way, float from, float to, float reach)
+    {
+        float lo = way.Centre - way.PierWidth * 0.5f - FairwayClearance, hi = way.Centre + way.PierWidth * 0.5f + FairwayClearance;
+        return !(from + reach > lo) && !(to - reach < hi);
     }
 
     /// <summary>Where a ship's way under a bridge lies: its middle, metres along the crossing from
@@ -471,11 +533,11 @@ public static partial class BridgeLayout
     private const float ChannelSampleSpacing = 1f;
 
     /// <summary>Whether water off a river a ship floats in gets a lane (<see cref="NavigationChannel"/>); always on in the
-    /// game. Settable for tests whose fixtures raise a deck by standing the water just under it, over ground above the sea
+    /// game. As set (RoadRules.DeepWaterLanes, the network's record: RoadRules.OfNetwork): tests whose fixtures raise a deck by standing the water just under it, over ground above the sea
     /// (a game crossing's water is the sea level), and so model no water a ship sails. Those kit fixtures model structure: a
     /// deck raised by fake water that reaches no sea, which the game's deck rule (<see cref="DeckEndHeights"/>: the higher
     /// bank, or the water's freeboard) cannot give over dry ground; the game never turns the switch off.</summary>
-    internal static bool DeepWaterLanes = true;
+    internal static bool DeepWaterLanes => RoadRules.OfNetwork.DeepWaterLanes;
 
     /// <summary>
     /// The ship's way under a bridge whose deck has its <paramref name="underside"/> and walking
@@ -516,14 +578,13 @@ public static partial class BridgeLayout
         Vector2 At(float along) => crossing.FromBank + crossing.Direction * along;
         float Weight(float along)
         {
-            Vector2 p = At(along);
-            world.GetRiverWeight(p.x, p.y, out float weight, out _);
-            return weight;
+            return RoadWater.RiverAt(world, At(along));
         }
         int samples = Mathf.Max(1, Mathf.CeilToInt(crossing.Width / ChannelSampleSpacing));
         float step = crossing.Width / samples;
-        var weights = new float[samples + 1];
-        var depth = new float[samples + 1];
+        // This thread's working rows (ChannelScratch): every slot up to samples is written before it is read.
+        ChannelScratch scratch = ChannelScratch.Mine(samples + 1);
+        float[] weights = scratch.Weights, depth = scratch.Depth;
         // The river's part (river and afloat) and the deep water (afloat), the longest run of each.
         int first = -1, last = -2, deepFirst = -1, deepLast = -2;
         for (int i = 0, run = -1, deepRun = -1; i <= samples; i++)
@@ -610,6 +671,27 @@ public static partial class BridgeLayout
         Try(to);
         if (centreline > from && centreline < to) Try(centreline);
         return new ShipWay(best, deckWidth, shipWay);
+    }
+
+    /// <summary>Each thread's river weights and depths across a crossing for <see cref="NavigationChannel"/>, grown to the widest
+    /// asked: a viaduct's ship way is asked for every valley crossing a road's search prices, and two fresh rows each time were
+    /// garbage. NavigationChannel holds neither past its return and is not entered again from inside.</summary>
+    private sealed class ChannelScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public float[] Weights = new float[64], Depth = new float[64];
+        internal override void Clear() { }
+        [System.ThreadStatic] private static ChannelScratch? t_mine;
+        internal static ChannelScratch Mine(int length)
+        {
+            ChannelScratch mine = t_mine is { Released: false } kept ? kept : t_mine = new ChannelScratch();
+            if (mine.Weights.Length < length)
+            {
+                int n = System.Math.Max(length, 2 * mine.Weights.Length);
+                mine.Weights = new float[n];
+                mine.Depth = new float[n];
+            }
+            return mine;
+        }
     }
 
     // ---------------------------------------------------------- snap points
@@ -712,7 +794,7 @@ public static partial class BridgeLayout
         private readonly int m_seed;
         public Ruin(int worldSeed, RoadCrossing crossing) => m_seed = worldSeed ^ StableSeed(crossing);
 
-        public const int RoleStation = 1, RoleDeck = 2, RoleStair = 3, RoleStub = 4, RoleDebris = 5,
+        public const int RoleStation = 1, RoleDeck = 2, RoleStub = 4, RoleDebris = 5,
             RolePostHealth = 6, RoleBeamHealth = 7, RoleDeckHealth = 8, RoleStairHealth = 9, RoleColumnHealth = 10;
         public const int Left = -1, Centre = 0, Right = 1;
 
@@ -720,10 +802,10 @@ public static partial class BridgeLayout
         ///
         /// The four keys are folded into one 32-bit word with distinct odd
         /// multipliers and the word is finalised TWICE with murmur3's fmix32.
-        /// A first version mixed once per key with an XOR, and two rolls that
-        /// differed only in the role -- "does this station stand" and "does its
-        /// ruin leave a stub" -- came out correlated strongly enough that every
-        /// dead station in 100 seeds rolled a stub and none toppled. The roles
+        /// Mixed once per key with an XOR, two rolls that
+        /// differ only in the role -- "does this station stand" and "does its
+        /// ruin leave a stub" -- come out correlated strongly enough that every
+        /// dead station in 100 seeds rolls a stub and none topples. The roles
         /// have to be independent for the ruin to look like ruin.
         /// </summary>
         public float Roll(int bay, int side, int role, int extra = 0)
@@ -811,161 +893,72 @@ public static partial class BridgeLayout
     public static float WoodDeckHeight(RoadCrossing crossing, WorldGenerator world) =>
         crossing.Kind == CrossingKind.Ford ? SpanDeckHeight(crossing, world) : DeckHeight(crossing, world);
 
-    /// <summary>
-    /// Steps down from a deck edge into the bank, two abreast: each step's
-    /// top edge meets the previous one's foot (or the deck), and the stair
-    /// marches OUTWARD until its FOOT EDGE is in the dirt.
-    ///
-    /// The foot edge -- the part a walker steps off onto -- is StairHalfRun
-    /// outward of the step's origin and spans StairHalfWidth to either side,
-    /// so it is not where the origin is. Sampling the origin ended a run with
-    /// its centre on a shelf and its exit edge a metre in the air; both of a
-    /// lane's foot corners have to be grounded, and each lane is asked
-    /// separately because the bank falls away across the deck as well as
-    /// along it. A step whose own origin is above the ground gets a post
-    /// under it, so every step is carried by construction.
-    ///
-    /// Returns whether the run LANDED. It may not: MaxStairSteps of 2 m out
-    /// and 1 m down cannot follow ground that falls faster than 1 in 2. The
-    /// steps emitted in that case are still each supported to the ground --
-    /// nothing floats -- but the walk stops above the dirt, and the caller
-    /// is told so rather than the comment claiming every run reaches it.
-    ///
-    /// <para><paramref name="carry"/> false: no post under a step; the caller carries the steps its own way (the railed
-    /// kits on columns under the stair's edges, <see cref="RailedKit"/>).</para>
-    /// <para>The kits lay their end stairs through <see cref="LayEndStairs"/>, never here: <paramref name="count"/> null
-    /// marches the run as the bank takes it (<see cref="NaturalEnds"/> asks so), else lays that many.</para>
-    /// <para><paramref name="ground"/>: the ground the steps stand on, the generator's where the ends are decided, the
-    /// finished ground (<see cref="StructureGround"/>) where they are laid.</para>
-    /// </summary>
-    private static bool EmitSteps(List<StructurePiece> pieces, System.Func<Vector2, float> ground,
-        Vector2 anchor, Vector2 inward, Vector2 side, float deckH, Ruin r, int bayKey,
-        string stairPrefab = StairPrefab, string postPrefab = PostPrefab, int? count = null, float postSegment = PostSegment,
-        bool carry = true)
-    {
-        float stepYaw = EndStepYaw(inward);
-        float yaw = YawDegrees(inward);
-        Vector2 outward = -inward;
-        bool landed = false;
-        System.Func<int, int, float> vertex = (x, z) => ground(new Vector2(x, z));
-        // A run of a given count (StructureEnds decided it; the road's apron is levelled to its foot) is laid whole; a step
-        // wholly in the ground is left out with the rest of its structure's where it stands without it (LeaveOutBuried).
-        for (int k = 0; count.HasValue ? k < count.Value : k < MaxStairSteps && !landed; k++)
-        {
-            bool bothLanded = true;
-            foreach (int lane in new[] { Ruin.Left, Ruin.Right })
-            {
-                Vector3 at = EndStep(anchor, inward, side, deckH, k, lane);
-                Vector2 p = new(at.x, at.z);
-                float foot = at.y;
-                float health = r.Health(bayKey, lane, Ruin.RoleStairHealth, k);
-                pieces.Add(new StructurePiece
-                    {
-                        Kind = StructurePieceKind.Stair,
-                        Prefab = stairPrefab,
-                        Position = at,
-                        YawDegrees = stepYaw,
-                        HealthFraction = health,
-                    });
-                // Two separate questions, both terrain contact (SupportGraph.Against: the game's support growth). Is the
-                // step itself carried? Its foot over the ground where its carrier would stand (its middle) by more than the
-                // growth: a post carries it, down to that same ground. And has the run ARRIVED: is the edge a walker steps
-                // off onto within the growth of the ground, or in it, all along it (ExitEdgeLands)? A run ends only when
-                // both are true of both lanes: the old rule asked the first alone and stopped with the exit edge in the air.
-                float under = ground(p);
-                bool centreOver = SupportGraph.Against(under, under, foot, foot) == SupportGraph.Terrain.Over;
-                if (centreOver && carry)
-                    EmitColumn(pieces, p, under, foot, yaw, health, postPrefab, postSegment);
-                if (centreOver || !ExitEdgeLands(vertex, p, outward, side, foot))
-                    bothLanded = false;
-            }
-            landed = bothLanded;
-        }
-        return count.HasValue || landed;
-    }
-
-    /// <summary>
-    /// The one way a structure's end stairs are laid, by every kit (the railed and Dvergr wood kits, the viaduct, a ford's
-    /// span): from the end as the road meets it (<see cref="StructureEnds.Of"/>, decided by StructureEnds.MeetEnds),
-    /// its <see cref="StructureEnds.End.Steps"/> down from its edge along its line at its height: the whole run where the
-    /// road comes to the run's foot, down to the row the road lands on, none where it meets the end level. The generator,
-    /// the paint rule (<see cref="StructureEnds.Unpainted"/>) and the repair command read the same end, so they see the
-    /// stairs laid. The kit supplies only its pieces: <paramref name="stairPrefab"/>, and a column of
-    /// <paramref name="postPrefab"/> under a step over the ground (<paramref name="carry"/> false: none, the kit carries
-    /// its steps its own way), down to <paramref name="ground"/>: the finished ground (<see cref="StructureGround"/>), so a
-    /// step on the road's landing or apron needs no column, and one over ground the road cut away has its column carried down
-    /// to it. Returns the steps laid.
-    /// </summary>
-    internal static int LayEndStairs(List<StructurePiece> pieces, System.Func<Vector2, float> ground, StructureEnds.End end, Vector2 side,
-        Ruin r, int bayKey, string stairPrefab = StairPrefab, string postPrefab = PostPrefab, float postSegment = PostSegment,
-        bool carry = true)
-    {
-        if (!end.IsSet || end.Steps <= 0) return 0;
-        EmitSteps(pieces, ground, end.Edge, end.Up, side, end.Height, r, bayKey, stairPrefab, postPrefab, end.Steps, postSegment, carry);
-        return end.Steps;
-    }
-
     /// <summary>A bridge's pieces wholly in its finished ground (<paramref name="ground"/> at the whole-metre vertices, what
     /// burial reads) left out where the rest of the bridge stands without them, the bridge read by the support rule as its
-    /// check reads it (<see cref="ViaductSupport.Of(RoadCrossing, WorldGenerator, IReadOnlyList{StructurePiece})"/>):
+    /// check reads it (<see cref="ViaductSupport.Of(WorldGenerator, IReadOnlyList{StructurePiece})"/>):
     /// BuriedPieces.Omit, the one owner, as the viaduct (DvergrViaduct.LeaveOutBuried) and the staircases leave theirs out.
     /// Only <paramref name="candidate"/>'s pieces: those the kit laid where they may be buried (its end stairs, the stone
     /// kit's pieces laid in its frame).</summary>
-    internal static void LeaveOutBuried(List<StructurePiece> pieces, System.Func<Vector2, float> ground, RoadCrossing crossing,
-        WorldGenerator world, System.Func<StructurePiece, bool> candidate) =>
-        BuriedPieces.Omit(pieces, (x, z) => ground(new Vector2(x, z)), laid => ViaductSupport.Of(crossing, world, laid), candidate);
+    internal static void LeaveOutBuried(List<StructurePiece> pieces, System.Func<Vector2, float> ground,
+        WorldGenerator world, System.Func<StructurePiece, bool> candidate, RoadRules rules) =>
+        BuriedPieces.Omit(pieces, (x, z) => ground(new Vector2(x, z)), laid => ViaductSupport.Of(world, laid, rules), candidate);
 
-    /// <summary>Step <paramref name="k"/> (0 at the anchor) of a structure's end stairs in <paramref name="lane"/>
-    /// (<see cref="Ruin.Left"/>, <see cref="Ruin.Right"/>): its origin, at its foot, down from <paramref name="anchor"/>
-    /// outward of <paramref name="inward"/>, <paramref name="deckH"/> the walking surface at the anchor. The one placement of
-    /// end steps: every kit lays them there (<see cref="EmitSteps"/>) and the viaduct's are cut for there
-    /// (RoadNetworkGenerator.GroundOf).</summary>
-    internal static Vector3 EndStep(Vector2 anchor, Vector2 inward, Vector2 side, float deckH, int k, int lane)
+    /// <summary>
+    /// The pieces of a kit's bridge that would stand on its own end steps (a stone railing's last top-course block, a railed span's end
+    /// braces), judged standing on the end flights that lay an end's steps (one owner
+    /// for an end's steps): the support rule (<see cref="ViaductSupport.Of(WorldGenerator, IReadOnlyList{StructurePiece})"/>, the
+    /// one owner) reads the bridge with the crossing's end flights as met (StructureEnds.End.Flight, its pieces as laid,
+    /// StairRun.FromPlan) and a piece of the bridge it finds falling is left out, again until none is (a piece left out takes
+    /// support from those it held): kept where it holds, never laid to fall (reject, never protect). Where a piece falls only
+    /// against one the rule does not read (a wooden stair) it is no verdict, as the rule's reading of a kit says
+    /// (BridgeStructures.Read), and kept. Before an end is met (no flight) nothing stands under them.
+    /// </summary>
+    internal static void HeldOnTheEndFlights(List<StructurePiece> pieces, RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
-        Vector2 p = StructureEnds.StepCentre(anchor, inward, k) + side * (lane * LaneOffset);
-        return new Vector3(p.x, StructureEnds.StepFoot(deckH, k), p.y);
+        if (pieces.Count == 0) return;
+        var flights = new List<StructurePiece>();
+        foreach (StructureEnds.End? e in new[] { crossing.FromEnd, crossing.ToEnd })
+            if (e is StructureEnds.End { Flight: DeckFlight f })
+                flights.AddRange(StairRun.FromPlan(f.Foot, e.Value.Edge, RoadStairRuns.WidthOf(f.Plan), f.Plan, f.Kit).Pieces);
+        // Only what stood on the end steps: the pieces within a bay (DeckSpan) of an end's edge, past it included. Any other piece the
+        // rule breaks is the kit's verdict (BridgeStructures.CheckSupport refuses the kit), never left out here.
+        var (near, far) = BridgeStructures.Ends(crossing, world, rules);
+        bool AtAnEnd(StructurePiece p)
+        {
+            var at = new Vector2(p.Position.x, p.Position.z);
+            return Vector2.Dot(at - near.Edge, near.Up) < DeckSpan || Vector2.Dot(at - far.Edge, far.Up) < DeckSpan;
+        }
+        var own = new HashSet<StructurePiece>(pieces.FindAll(p => AtAnEnd(p)));
+        for (int round = 0; round <= pieces.Count; round++)
+        {
+            var all = new List<StructurePiece>(pieces);
+            all.AddRange(flights);
+            var drop = new HashSet<StructurePiece>();
+            foreach (ViaductSupport.Held h in ViaductSupport.Of(world, all, rules))
+                if (h.Falls && !h.ThroughUnread && own.Contains(h.Piece)) drop.Add(h.Piece);
+            if (drop.Count == 0) return;
+            pieces.RemoveAll(drop.Contains);
+        }
     }
-
-    /// <summary>An end step's yaw (<see cref="EndStep"/>): the stair prefab rises toward its local -z, so it is turned to
-    /// face out of <paramref name="inward"/>.</summary>
-    internal static float EndStepYaw(Vector2 inward) => YawDegrees(inward) + 180f;
 
     /// <summary>The ground a structure's ends are decided on (the road's levelling is made from them): the levelled ground before roads (RoadNetworkGenerator.GroundBeforeRoads), as StructureEnds meets them.</summary>
     internal static System.Func<Vector2, float> Generator(WorldGenerator world) => RoadNetworkGenerator.GroundBeforeRoads(world);
 
-    /// <summary>Whether one step's exit edge (its foot edge, from corner to corner) has landed: every point of it within the
-    /// game's support growth of the ground or in it (<see cref="SupportGraph.Against"/>, decision 6k: the support growth, not a
-    /// walker's step), read at the lowest of the ground's mesh along the whole edge (<see cref="BuriedPieces.RangeOver"/>, so a
-    /// dip between the corners counts). Ground not known: not landed.</summary>
-    private static bool ExitEdgeLands(System.Func<int, int, float> vertex, Vector2 stepPos, Vector2 outward, Vector2 side, float foot)
-    {
-        Vector2 edge = stepPos + outward * StairHalfRun;
-        float lowest = BuriedPieces.RangeOver(new[] { edge - side * StairHalfWidth, edge + side * StairHalfWidth }, vertex).lowest;
-        return SupportGraph.Against(lowest, lowest, foot, foot) is SupportGraph.Terrain.Meets or SupportGraph.Terrain.Under;
-    }
-
     /// <summary>
     /// The two ends of a bridge or a ford's spanned footbridge in every kit but the viaduct, as the bank takes them
-    /// (StructureEnds.Natural), near end first: each stair run from its deck end as it marches until its foot lands
-    /// (<see cref="EmitSteps"/>). The road meets them as the one owner decides (StructureEnds.MeetEnds), which may lay
+    /// (StructureEnds.Natural), near end first: the stairs whose foot sits nearest the ground the road arrives on, by the one end
+    /// owner (StructureEnds.Decide, as a viaduct's, DvergrViaduct.NaturalEnds). The road meets them as the one owner decides (StructureEnds.MeetEnds), which may lay
     /// fewer. Unset for a span too short for a deck.
     /// </summary>
     internal static (StructureEnds.End near, StructureEnds.End far) NaturalEnds(RoadCrossing crossing, WorldGenerator world)
     {
         bool span = crossing != null && crossing.Kind == CrossingKind.Ford && crossing.Style == FordStyle.Span;
         if (crossing == null || world == null || !BridgeStructures.HasDeck(crossing) || crossing.Width < DeckSpan) return default;
-        Vector2 dir = crossing.Direction, side = new(-dir.y, dir.x);
+        Vector2 dir = crossing.Direction;
         float deckH = span ? SpanDeckHeight(crossing, world) : DeckHeight(crossing, world);
         Vector2 deckEnd = crossing.FromBank + dir * BuiltLength(crossing.Width);
-        Ruin r = new(0, crossing);
-        StructureEnds.End End(Vector2 anchor, Vector2 inward)
-        {
-            var scratch = new List<StructurePiece>();
-            EmitSteps(scratch, Generator(world), anchor, inward, side, deckH, r, 0);
-            int steps = scratch.FindAll(p => p.Kind == StructurePieceKind.Stair).Count / 2;
-            return new StructureEnds.End(anchor, inward, deckH, steps);
-        }
-        return (End(crossing.FromBank, dir), End(deckEnd, -dir));
+        System.Func<Vector2, float> ground = Generator(world);
+        return (StructureEnds.Decide(crossing.FromBank, dir, deckH, ground), StructureEnds.Decide(deckEnd, -dir, deckH, ground));
     }
 
     /// <summary>
@@ -973,9 +966,10 @@ public static partial class BridgeLayout
     /// first. The answer is geometry, not ruin -- a missing step is a repair,
     /// a run that never lands is a crossing this layout cannot walk off --
     /// so the diagnostic reports it apart from the missing pieces. An end the
-    /// road met (<see cref="RoadCrossing.FromEnd"/>) lands on the road.
+    /// road met (<see cref="RoadCrossing.FromEnd"/>) lands on the road; one not met is walked off onto the ground before roads by the
+    /// one walk-onto reader of a structure end (StructureEnds.WalksOntoItsRoad).
     /// </summary>
-    public static (bool near, bool far) StairRunsLand(RoadCrossing crossing, WorldGenerator world)
+    public static (bool near, bool far) StairRunsLand(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (crossing == null || world == null || crossing.Width < DeckSpan)
             return (true, true);
@@ -983,13 +977,10 @@ public static partial class BridgeLayout
         if (crossing.Kind == CrossingKind.Ford && !span)
             return (true, true);   // a wading or raised ford is road, not pieces
 
-        Vector2 dir = crossing.Direction;
-        Vector2 side = new(-dir.y, dir.x);
-        Ruin r = new(0, crossing);   // ruin sets health, never a position
-        List<StructurePiece> scratch = new();
-        var (near, far) = StructureEnds.Of(crossing, world);
+        var (near, far) = StructureEnds.Of(crossing, world, rules);
+        System.Func<Vector2, float> ground = Generator(world);
         bool Lands(StructureEnds.End end, bool met) =>
-            met || EmitSteps(scratch, Generator(world), end.Edge, end.Up, side, end.Height, r, 0);
+            met || StructureEnds.WalksOntoItsRoad(end, (x, z) => ground(new Vector2(x, z)), out _);
         return (Lands(near, crossing.FromEnd != null), Lands(far, crossing.ToEnd != null));
     }
 
@@ -1000,7 +991,7 @@ public static partial class BridgeLayout
     /// railed kits' columns (<see cref="RailedKit"/>) stand on the ground as the hand-built reference's do.</para>
     /// <para>Over ground not known (NaN, <see cref="StructureGround"/>) none: no post reaches it, and the solve that read it
     /// lays nothing (<see cref="BridgeStructures.Solve"/>).</para></summary>
-    private static void EmitColumn(List<StructurePiece> pieces, Vector2 pos, float ground, float topHeight, float yaw, float health,
+    internal static void EmitColumn(List<StructurePiece> pieces, Vector2 pos, float ground, float topHeight, float yaw, float health,
         string postPrefab = PostPrefab, float segment = PostSegment, bool toFoot = false)
     {
         if (float.IsNaN(ground)) return;
@@ -1068,11 +1059,8 @@ public static partial class BridgeLayout
         return new Vector2(Mathf.Sin(rad), Mathf.Cos(rad));
     }
 
-    public static float SnapHeadingDegrees(float yawDegrees) =>
-        Mathf.Round(yawDegrees / PlaceableHeadingStep) * PlaceableHeadingStep;
-
     /// <summary>A structure's line between <paramref name="a"/> and <paramref name="b"/> on the hammer's nearest heading
-    /// (<see cref="SnapHeadingDegrees"/>), turned about its middle at its own length: each end moves at most
+    /// (<see cref="StairLayout.SnapHeading"/>), turned about its middle at its own length: each end moves at most
     /// length/2 x sin(half a step) across the line. A line already on a heading is kept. The search's one turn for a jump on a
     /// knight's heading (4.1 degrees off the hammer's nearest; the grid's eight are on it): a bridge's and a viaduct's.</summary>
     public static (Vector2 from, Vector2 to) TurnedOntoPlaceableHeading(Vector2 a, Vector2 b)
@@ -1081,15 +1069,14 @@ public static partial class BridgeLayout
         if (length < 1e-3f) return (a, b);
         float yaw = YawDegrees((b - a) * (1f / length));
         if (HeadingIsPlaceable(yaw)) return (a, b);
-        Vector2 middle = (a + b) * 0.5f, along = HeadingDirection(SnapHeadingDegrees(yaw)) * (length * 0.5f);
+        Vector2 middle = (a + b) * 0.5f, along = HeadingDirection(StairLayout.SnapHeading(yaw)) * (length * 0.5f);
         return (middle - along, middle + along);
     }
 
-    /// <summary>Whether a heading is one the hammer can produce. Rounding to
-    /// the nearest step already puts the difference in +-half a step, so there
-    /// is no wrap to handle.</summary>
+    /// <summary>Whether a heading is one the hammer can produce: within <paramref name="toleranceDegrees"/> of its snap
+    /// (<see cref="StairLayout.SnapHeading"/>, which wraps into 0..360), the turn between them taken the short way round.</summary>
     public static bool HeadingIsPlaceable(float yawDegrees, float toleranceDegrees = 0.05f) =>
-        FloatBits.Abs(yawDegrees - SnapHeadingDegrees(yawDegrees)) <= toleranceDegrees;
+        FloatBits.Abs(StairLayout.Wrap(yawDegrees - StairLayout.SnapHeading(yawDegrees) + 180f) - 180f) <= toleranceDegrees;
 
     /// <summary>The admissible headings for a bearing, NEAREST FIRST: the one
     /// it rounds to, then its two neighbours, and so on outward. A site whose
@@ -1100,7 +1087,7 @@ public static partial class BridgeLayout
     /// caller and the nearest workable line always wins.</summary>
     public static IEnumerable<float> NearestPlaceableHeadings(float yawDegrees, int count = 3)
     {
-        float nearest = SnapHeadingDegrees(yawDegrees);
+        float nearest = StairLayout.SnapHeading(yawDegrees);
         yield return nearest;
         for (int k = 1; k <= count / 2 && k * 2 + 1 <= PlaceableHeadings; k++)
         {

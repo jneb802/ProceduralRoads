@@ -6,12 +6,12 @@ namespace ProceduralRoads;
 /// <summary>Known natural boulders and copper and silver deposits only, never tin, fragments or arbitrary destructibles.</summary>
 public static class RoadRockPolicy
 {
-    /// <summary>How far past a rock's footprint a road's or a structure's walking box can reach it: the widest of the road (the
-    /// Roads/RoadWidth setting, 4 m at its default, as the carve always reached) and the decks that do not follow the setting, a
+    /// <summary>How far past a rock's footprint a road's or a structure's walking box can reach it: the widest of the road (its
+    /// width, <see cref="RoadConstants.RoadWidth"/>, 4 m, as the carve always reached) and the decks of another width, a
     /// viaduct's (<see cref="DvergrViaduct.HalfWidth"/>) and a Dvergr wood deck's (half its <see cref="DvergrWoodBridge.BeamLength"/>).
-    /// A narrow road setting no longer shrinks the reach under a deck's edge. The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
+    /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
     public static float CarveReach =>
-        UnityEngine.Mathf.Max(RoadNetworkGenerator.RoadWidth, UnityEngine.Mathf.Max(DvergrViaduct.HalfWidth, DvergrWoodBridge.BeamLength / 2f));
+        UnityEngine.Mathf.Max(RoadConstants.RoadWidth, UnityEngine.Mathf.Max(DvergrViaduct.HalfWidth, DvergrWoodBridge.BeamLength / 2f));
 
     /// <summary>Height of the clearance over a walking surface: a player's
     /// (<see cref="PlayerHeight"/>) with a little room over the head.</summary>
@@ -51,26 +51,62 @@ public static class RoadRockPolicy
     }
 
     /// <summary>
-    /// Whether a rock whose body spans <paramref name="min"/> to <paramref name="max"/> (its colliders' bounds) may be carved
-    /// or removed at all: never where any of it is in a zone explored before the road network reached the world
-    /// (NetworkCutoff.ExcludesAny), where the rocks are the players' landscape, whichever side of the border its root is on.
+    /// Whether whatever spans <paramref name="min"/> to <paramref name="max"/> (a zone's centre, a rock's chunk, a piece of
+    /// vegetation: its colliders' bounds) may be taken at all: never where any of it is in a zone explored before the road
+    /// network reached the world (NetworkCutoff.ExcludesAny), the players' landscape, which the network never edits. A whole
+    /// rock is judged by <see cref="OldLandOf"/>.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
     public static bool MayTouch(UnityEngine.Vector3 min, UnityEngine.Vector3 max) =>
         !NetworkCutoff.ExcludesAny(new UnityEngine.Vector2(min.x, min.z), new UnityEngine.Vector2(max.x, max.z));
 
+    /// <summary>How a rock stands to the land explored before the road network (<see cref="OldLandOf"/>).</summary>
+    public enum OldLand
+    {
+        /// <summary>None of its body is in an explored zone: judged as any rock.</summary>
+        None,
+        /// <summary>Rooted in a zone generated with the network (a new rock no player has seen), its far side reaching an
+        /// explored zone: its root zone's rock, carved as any (the chunks the road needs, which are never in an explored
+        /// zone), but never removed whole, and no chunk of it in an explored zone is taken (<see cref="MayTouch"/> per chunk).</summary>
+        FarSide,
+        /// <summary>Rooted in an explored zone: the players' landscape, kept whole wherever its body reaches, a road next door too.</summary>
+        Rooted,
+    }
+
+    /// <summary>
+    /// How a rock rooted at <paramref name="root"/> whose body spans <paramref name="min"/> to <paramref name="max"/> (its
+    /// colliders' bounds) stands to the land explored before the road network: judged by its root's zone and its body's.
+    /// The one question every rock pass asks of a rock (the live pass, the server's ghost pass and its saved-rock pass all
+    /// judge through RoadRockProbe). The one owner of which rocks a road clears or carves (docs/OWNERS.md).
+    /// </summary>
+    public static OldLand OldLandOf(UnityEngine.Vector3 root, UnityEngine.Vector3 min, UnityEngine.Vector3 max) =>
+        MayTouch(min, max) ? OldLand.None : MayTouch(root, root) ? OldLand.FarSide : OldLand.Rooted;
+
+    /// <summary>The verdict on a rock rooted in an explored zone (<see cref="OldLand.Rooted"/>).</summary>
+    public const string KeptRootedInOldLand = "keep: rooted in a zone explored before the road network";
+
+    /// <summary>What a rock whose far side reaches an explored zone (<see cref="OldLand.FarSide"/>) adds to its line.</summary>
+    public const string FarSideNote = "far side in a zone explored before the road network: carved by its root zone, nothing taken there";
+
     /// <summary>A zone is 64 m across: 46 m from its centre reaches its corners.</summary>
     public const float ZoneCornerReach = 46f;
 
     /// <summary>
-    /// Whether the pass looks at a zone at all: it has road, or ANY structure (a bridge or viaduct deck, wooden or Dvergr,
-    /// a staircase, a spanned ford) within the reach of its probe -- the same question the probe then asks
-    /// (<see cref="StructurePlans.ClearancesNear"/>), so no structure is left to be "reached from its banks" -- and the
-    /// zone is not one NetworkCutoff leaves as the players found it.
+    /// Whether the live pass looks at a zone at all: it has road, or a road point or ANY structure (a bridge or viaduct deck,
+    /// wooden or Dvergr, a staircase, a spanned ford) lies within <paramref name="ownReach"/>, the reach of the zone's own
+    /// clearable rocks (<see cref="OwnRockReach"/>, never under <see cref="ZoneCornerReach"/>), which its probe then
+    /// covers (<see cref="RoadWithin"/>, the question the server's ghost pass asks too), so a roadless zone whose rock
+    /// reaches over the road next door is looked at -- and the zone is not one NetworkCutoff leaves as the players found it.
     /// </summary>
-    public static bool ZoneNeedsLook(Vector2s zone, UnityEngine.Vector3 zoneCentre) =>
+    public static bool ZoneNeedsLook(Vector2s zone, UnityEngine.Vector3 zoneCentre, float ownReach) =>
         MayTouch(zoneCentre, zoneCentre) &&
-        (RoadSpatialGrid.GetRoadPointsInZone(zone).Count > 0 || StructurePlans.AnyStructureNear(zoneCentre, ZoneCornerReach));
+        (RoadSpatialGrid.GetRoadPointsInZone(zone).Count > 0 || RoadWithin(zoneCentre, ownReach));
+
+    /// <summary>Whether a road point or a structure (<see cref="StructurePlans.AnyStructureNear"/>) lies within
+    /// <paramref name="reach"/> of a zone's centre: the one question every rock pass (the live pass, the ghost pass, the
+    /// saved-rock pass) asks of a zone's own rocks' reach before it probes there.</summary>
+    public static bool RoadWithin(UnityEngine.Vector3 centre, float reach) =>
+        RoadSpatialGrid.GetRoadPointsNearPosition(centre, reach).Count > 0 || StructurePlans.AnyStructureNear(centre, reach);
 
     /// <summary>Squared distance on the ground plane (the live rock pass orders its zones by their distance from the player).</summary>
     public static float FlatDistanceSquared(float dx, float dz) => dx * dx + dz * dz;
@@ -146,7 +182,7 @@ public static class RoadRockPolicy
     // Copper (Black Forest) and silver (Mountain; rock3_silver is the older silver deposit, off in the world's
     // vegetation) deposits are carved like boulders, with no ore left behind: each is a Destructible that swaps
     // for a networked fractured MineRock5 on its first hit, the thing the carve works on. Tin (MineRock_Tin) has
-    // no fractured version and the old MineRock_Copper no MineRock5, so they stay.
+    // no fractured version and the legacy MineRock_Copper no MineRock5, so they stay.
     private static readonly HashSet<string> NaturalBoulders = new() { "rock1_mountain", "rock2_mountain", "rock3_mountain",
         "rock3_mountain_1", "rock2_heath", "rock4_heath", "rock4_forest", "rock4_coast", "HeathRockPillar", "Rock_3", "Rock_4",
         "Rock_4_plains", "rock4_copper", "silvervein", "rock3_silver" };
@@ -188,16 +224,21 @@ public static class RoadRockPolicy
 
     /// <summary>
     /// The verdict on a zone after its pass: <paramref name="holding"/> objects round it the game will still move
-    /// (<see cref="HoldsZone"/>), <paramref name="unsimulated"/> that would move but sit outside the game's active area.
-    /// Road points without ground or a rock owned elsewhere are retried on the timer, as are simulated movers; a zone
-    /// with only unsimulated movers waits for the player's zone to change rather than being marked done, so a rock
-    /// that falls into the road once the player comes close is still found.
+    /// (<see cref="HoldsZone"/>), <paramref name="unsimulated"/> that would move but sit outside the game's active area,
+    /// <paramref name="unowned"/> rocks kept because nobody owns them (owner 0: the game gives a ZDO an owner only inside the
+    /// active area round a player, ZDOMan.ReleaseNearbyZDOS). Road points without ground or a rock another peer owns are
+    /// retried on the timer, as are simulated movers; a zone with only unsimulated movers or unowned rocks waits for the
+    /// player's zone to change rather than being marked done (nothing changes for either until the active area moves), so a
+    /// rock that falls into the road, or that this peer comes to own, once the player comes close is still found.
     /// </summary>
-    public static ZoneVerdict JudgeZone(int groundMisses, bool ownedElsewhere, int holding, int unsimulated)
+    public static ZoneVerdict JudgeZone(int groundMisses, bool ownedElsewhere, int holding, int unsimulated, int unowned = 0)
     {
         if (groundMisses > 0 || ownedElsewhere || holding > 0) return ZoneVerdict.RetryOnTimer;
-        return unsimulated > 0 ? ZoneVerdict.WaitForPlayerZone : ZoneVerdict.Done;
+        return unsimulated > 0 || unowned > 0 ? ZoneVerdict.WaitForPlayerZone : ZoneVerdict.Done;
     }
+
+    /// <summary>Whether a ZDO owner id is nobody's (owner 0: outside every player's active area), not another peer's.</summary>
+    public static bool Unowned(long owner) => owner == 0L;
 
     /// <summary>Whether the zones waiting for the player's zone are looked at again: the player's zone
     /// (ZNet's reference position, the one the game simulates round) or the road network changed since they waited.</summary>
@@ -247,13 +288,22 @@ public static class RoadRockPolicy
     /// is never carved, nor kept for its biome. Otherwise a rock the road's clearing takes (<paramref name="clears"/>) is
     /// carved, or removed whole when small (<see cref="CarveRemovesWhole"/>) or with no network view to carve; anything
     /// else is kept. A deposit is a rock like any other here. A Location's stakes the clearing takes (<paramref name="stakes"/>,
-    /// LocationRock.ClearedForAWay) go whole: they are no rock to carve.
+    /// LocationRock.ClearedForAWay) go whole: they are no rock to carve. A viaduct pier's rock the clearing takes
+    /// (<paramref name="structure"/>, RoadRockHit.Structure) is only ever carved, whatever its size, and
+    /// kept where it cannot be: its pier stands on it.
+    /// A rock whose far side reaches an explored zone (<paramref name="farSideInOldLand"/>, <see cref="OldLand.FarSide"/>) is
+    /// never removed whole, a deck's either: what the road or deck takes of it is carved where it has a network view, else it
+    /// is kept, as are a Location's stakes reaching there.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
-    public static Taking HowTaken(bool clears, bool deckTakes, bool onDeck, float size, bool networked, bool stakes = false)
+    public static Taking HowTaken(bool clears, bool deckTakes, bool onDeck, float size, bool networked, bool stakes = false, bool structure = false,
+        bool farSideInOldLand = false)
     {
+        if (farSideInOldLand)
+            return (clears || (onDeck && deckTakes)) && !stakes && networked ? Taking.Carve : Taking.Keep;
         if (onDeck && deckTakes) return Taking.RemoveWhole;
         if (!clears) return Taking.Keep;
+        if (structure) return networked ? Taking.Carve : Taking.Keep;
         if (stakes) return Taking.RemoveWhole;
         return networked && !CarveRemovesWhole(size) ? Taking.Carve : Taking.RemoveWhole;
     }
@@ -288,6 +338,18 @@ public static class RoadRockPolicy
     /// </summary>
     public static IReadOnlyList<string> PolicyNames(string name, IReadOnlyDictionary<string, List<string>> fracturedFrom) =>
         fracturedFrom.TryGetValue(name, out var sources) && sources.Count > 0 ? sources : new[] { name };
+
+    /// <summary>Whether a rock is one of the network's own structure pieces, a viaduct pier's rock: its ZDO
+    /// carries the structure's marker (<paramref name="marked"/>, StructurePlans.MarkerHash), no player's Piece is on it, and
+    /// its prefab, or the one it is the fractured copy of (<paramref name="policyNames"/>, <see cref="PolicyNames"/>: a pier
+    /// rock carved once keeps its marker, RoadRockCarve.Carve), is the pier rock (StructurePiece.Scaled). Read by the rock
+    /// pass (RoadRockProbe), the live pass and the bake alike.</summary>
+    public static bool IsStructureRock(IReadOnlyList<string> policyNames, bool piece, bool marked)
+    {
+        if (!marked || piece) return false;
+        foreach (string n in policyNames) if (StructurePiece.Scaled(n)) return true;
+        return false;
+    }
 
     /// <summary>
     /// Which chunks to take at one road point so the road stays passable: the
@@ -404,6 +466,63 @@ public static class RoadRockPolicy
         return !float.IsNaN(finished);
     }
 
+    /// <summary>What a carve takes of a rock (<see cref="TakeChunks"/>).</summary>
+    public readonly struct ChunkTaking
+    {
+        /// <summary>The chunks taken: the first <see cref="InTheRoad"/> in the road, then those that cuts off.</summary>
+        public readonly List<int> Taken;
+        public readonly int InTheRoad;
+        /// <summary>Chunks in the road left standing: in a zone explored before the network.</summary>
+        public readonly int LeftInOldLand;
+        /// <summary>Nothing taken: a chunk the carve would cut off is in such a zone (<see cref="RefusedOverOldLand"/>).</summary>
+        public readonly bool Refused;
+        public ChunkTaking(List<int> taken, int inTheRoad, int leftInOldLand, bool refused)
+        { Taken = taken; InTheRoad = inTheRoad; LeftInOldLand = leftInOldLand; Refused = refused; }
+    }
+
+    /// <summary>Why a carve took nothing of a rock (<see cref="ChunkTaking.Refused"/>).</summary>
+    public const string RefusedOverOldLand =
+        "kept whole: the carve would leave a chunk in a zone explored before the road network with nothing to hold it";
+
+    /// <summary>
+    /// The chunks a carve takes of the <paramref name="chosen"/> ones in the road (RoadRockCarve.ChooseChunks): none in a zone
+    /// explored before the road network (<paramref name="inOldLand"/>, <see cref="MayTouch"/> of its body), the players'
+    /// landscape; then what taking the rest cuts off (<paramref name="cutOffBy"/>, <see cref="CutOff"/>). Where any chunk so
+    /// cut off is in such a zone, nothing is taken (reject, never protect: no chunk is left hanging over the explored land, and
+    /// the rock stays whole as the world placed it). Only a rock whose far side reaches such a zone (<see cref="OldLand.FarSide"/>)
+    /// has chunks there. The one owner of which rocks a road clears or carves (docs/OWNERS.md).
+    /// </summary>
+    public static ChunkTaking TakeChunks(IEnumerable<int> chosen, System.Func<int, bool> inOldLand, System.Func<ICollection<int>, IEnumerable<int>> cutOffBy)
+    {
+        var taken = new List<int>();
+        int left = 0;
+        foreach (int i in chosen)
+        {
+            if (taken.Contains(i)) continue;
+            if (inOldLand(i)) left++;
+            else taken.Add(i);
+        }
+        int inTheRoad = taken.Count;
+        if (inTheRoad == 0) return new ChunkTaking(taken, 0, left, false);
+        var cut = new List<int>();
+        foreach (int i in cutOffBy(taken))
+        {
+            if (inOldLand(i)) return new ChunkTaking(new List<int>(), 0, left, true);
+            if (!taken.Contains(i) && !cut.Contains(i)) cut.Add(i);
+        }
+        taken.AddRange(cut);
+        return new ChunkTaking(taken, inTheRoad, left, false);
+    }
+
+    /// <summary>Why a rock judged for carving that has no chunks to carve (not a MineRock5, no fractured copy) is kept rather
+    /// than removed whole, or null where it goes whole: a viaduct pier's rock (<paramref name="structure"/>) stays, its pier
+    /// stands on it; one whose far side reaches a zone explored before the network (<paramref name="farSideInOldLand"/>,
+    /// <see cref="OldLand.FarSide"/>) stays, removed whole it would take its far side out of that zone.</summary>
+    public static string? KeptWhenNotCarvable(bool structure, bool farSideInOldLand) =>
+        structure ? "a viaduct pier's rock"
+        : farSideInOldLand ? "it reaches a zone explored before the road network"
+        : null;
+
     /// <summary>
     /// The fragments a carve leaves with nothing to hold them: a fragment stays
     /// while it touches the ground, or touches -- from below, the side or above --
@@ -477,6 +596,25 @@ public static class RoadRockPolicy
         return reach;
     }
 
+    /// <summary>How far round a zone's centre its own clearable rocks (<paramref name="objects"/>: the zone's objects, of which
+    /// only clearable rocks count, <see cref="IsClearableRock(string, IReadOnlyDictionary{string, List{string}})"/>) reach,
+    /// a road's or deck's reach included (<see cref="CarveReach"/>); never under <see cref="ZoneCornerReach"/>. The one rule
+    /// for the three rock passes: the live pass (RoadRockClearing, over the loaded zone's live rocks), the ghost pass
+    /// (over the objects generation just placed) and the saved-rock pass (over those it brought alive), each asking
+    /// <see cref="RoadWithin"/> of it and probing that far.</summary>
+    public static float OwnRockReach(UnityEngine.Vector3 centre, IEnumerable<UnityEngine.GameObject> objects,
+        IReadOnlyDictionary<string, List<string>> fracturedFrom)
+    {
+        var bounds = new List<(UnityEngine.Vector2 min, UnityEngine.Vector2 max)>();
+        foreach (var go in objects)
+        {
+            if (go == null || !IsClearableRock(RoadRockCarve.PrefabName(go, go.GetComponent<ZNetView>()), fracturedFrom)) continue;
+            foreach (var c in go.GetComponentsInChildren<UnityEngine.Collider>())
+                bounds.Add((new UnityEngine.Vector2(c.bounds.min.x, c.bounds.min.z), new UnityEngine.Vector2(c.bounds.max.x, c.bounds.max.z)));
+        }
+        return OwnObjectsReach(new UnityEngine.Vector2(centre.x, centre.z), bounds, ZoneCornerReach, CarveReach);
+    }
+
     /// <summary>Whether any clearing rule could take this prefab (every rock in <see cref="KnownRocks"/>). The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
     public static bool IsClearableRock(string name) => IsNaturalBoulder(name) || IsMistlandsRock(name, true, true);
 
@@ -489,8 +627,7 @@ public static class RoadRockPolicy
         return false;
     }
 
-    /// <summary>A natural boulder (or copper or silver deposit) the clearing takes: in every biome alike (the owner's decision of
-    /// 14 Nov 2026), so a rock at a biome border is judged as its road's.</summary>
+    /// <summary>A natural boulder (or copper or silver deposit) the clearing takes: in every biome alike, so a rock at a biome border is judged as its road's.</summary>
     public static bool CanClear(string name, bool registeredVegetation,
         bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
         IsNaturalBoulder(name) && registeredVegetation && Free(protectedLocation, playerPiece, hasNetworkView, validView, owned);

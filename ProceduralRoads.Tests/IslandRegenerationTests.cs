@@ -9,13 +9,13 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Single-island regeneration (road_regen_island) on the synthetic world: one island, a spawn temple and three road locations.
+/// Single-island regeneration (road_regen_islands) on the synthetic world: one island, a spawn temple and three road locations.
 /// </summary>
 public class IslandRegenerationTests : System.IDisposable
 {
     private readonly ValheimWorldScope _world = new ValheimWorldScope();
-    /// <summary>LocationsFirstLoad.PlacingStage (the mod's loading-panel label; LocationsFirstLoad itself is not compiled here).</summary>
-    private const string PlacingStage = "Placing locations before their roads";
+    /// <summary>LocationsFirstLoad.PredictingStage (the mod's loading-panel label; LocationsFirstLoad itself is not compiled here).</summary>
+    private const string PredictingStage = "Predicting how the game will place locations";
 
     private static readonly (string name, float x, float z, float radius)[] StandardLocations =
     {
@@ -82,7 +82,6 @@ public class IslandRegenerationTests : System.IDisposable
         if (ZoneSystem.instance != null) RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
         RoadNetworkGenerator.Reset();
         RoadNetworkGenerator.GenerateOnLoad = true;
-        ProceduralRoadsPlugin.ConfigLocationNames = new();
     }
 
     public void Dispose() => _world.Dispose();
@@ -93,11 +92,11 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             int globalPoints = RoadSpatialGrid.TotalRoadPoints;
             Assert.True(globalPoints > 0, "global generation produced no road points");
 
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(new Vector3(0f, 0f, 0f), out string summary), summary);
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, new Vector3(0f, 0f, 0f), out string summary), summary);
             Assert.True(RoadNetworkGenerator.RoadsAvailable);
             Assert.Equal(globalPoints, RoadSpatialGrid.TotalRoadPoints);
             Assert.Contains("roads", summary);
@@ -105,41 +104,33 @@ public class IslandRegenerationTests : System.IDisposable
         finally { TearDown(); }
     }
 
+    /// <summary>An operator's generation, one island or the world: Hildir's cave is never among its destinations.</summary>
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public void OperatorGenerationKeepsCapturedOptionsWhenLiveOptionsChange(bool oneIsland, bool capturedQuestLocations)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OperatorGenerationNeverChoosesHildirsCave(bool oneIsland)
     {
         SetUp(("StartTemple", 0f, 0f, 25f), ("Eikthyrnir", 260f, 40f, 10f), ("Hildir_cave", -220f, 150f, 18f));
-        RoadNetworkOptions previous = RoadNetworkGenerator.NetworkOptions;
         try
         {
-            RoadNetworkGenerator.NetworkOptions = new RoadNetworkOptions { HildirQuestLocations = capturedQuestLocations };
             List<string>? chosen = null;
-            bool? duringPlacing = null;
             IEnumerable<bool> Record(RoadNetworkGenerator.GenerationWork work)
             {
                 chosen = work.AllSelected.Select(d => d.name).ToList();
-                duringPlacing = RoadNetworkGenerator.HildirRoads("Hildir_cave");
                 yield break;
             }
             RoadNetworkGenerator.LocationsFirst = (work, _) => Record(work);
-            Assert.Null(RoadLifecycleManager.BeginForOperator(oneIsland ? Vector3.zero : null, _ => { },
+            Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.Plain, oneIsland ? Vector3.zero : null, _ => { },
                 answer: ExistingWorldRoads.NewZonesOnly));
-            RoadNetworkGenerator.NetworkOptions.HildirQuestLocations = !capturedQuestLocations;
             FinishLoad();
 
             Assert.True(RoadNetworkGenerator.RoadsAvailable);
             Assert.NotNull(chosen);
-            Assert.Equal(capturedQuestLocations, chosen!.Contains("Hildir_cave"));
-            Assert.Equal(capturedQuestLocations, duringPlacing);
+            Assert.DoesNotContain("Hildir_cave", chosen!);
         }
         finally
         {
             RoadNetworkGenerator.LocationsFirst = null;
-            RoadNetworkGenerator.NetworkOptions = previous;
             TearDown();
         }
     }
@@ -157,7 +148,7 @@ public class IslandRegenerationTests : System.IDisposable
             Assert.False(RoadNetworkGenerator.RoadsAvailable);
             Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
 
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary), summary);
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0);
 
             RoadNetworkGenerator.GenerateOnLoad = true;
@@ -219,7 +210,7 @@ public class IslandRegenerationTests : System.IDisposable
             IEnumerable<bool> Hold(RoadNetworkGenerator.GenerationWork work, RoadPreparation preparation)
             {
                 chosen = work.AllSelected.Select(d => d.name).ToList();
-                preparation.BeginStage(PlacingStage, 1, "locations"); yield return true;
+                preparation.BeginStage(PredictingStage, 1, "locations"); yield return true;
                 while (!release) { preparation.EndSlice(); yield return true; }
                 preparation.CompleteUnit();
             }
@@ -227,13 +218,13 @@ public class IslandRegenerationTests : System.IDisposable
 
             StartLoad();
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (RoadLifecycleManager.Progress.PreparationStage != PlacingStage && RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 30)
+            while (RoadLifecycleManager.Progress.PreparationStage != PredictingStage && RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 30)
                 RoadLifecycleManager.Tick();
             for (int frame = 0; frame < 10; frame++) RoadLifecycleManager.Tick();
 
             Assert.True(RoadLifecycleManager.IsGenerating);
             Assert.Equal("Preparing", RoadLifecycleManager.Progress.Phase);
-            Assert.Equal(PlacingStage, RoadLifecycleManager.Progress.PreparationStage);
+            Assert.Equal(PredictingStage, RoadLifecycleManager.Progress.PreparationStage);
             Assert.False(RoadNetworkGenerator.RoadsAvailable);
             Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
             Assert.Contains("Eikthyrnir", chosen!);
@@ -291,7 +282,7 @@ public class IslandRegenerationTests : System.IDisposable
             RoadNetworkGenerator.GenerateOnLoad = false;
             StartLoad();
             Assert.False(RoadLifecycleManager.IsGenerating);
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary), summary);
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0);
             byte[] network = RoadSpatialGrid.SerializeAllRoadPoints()!;
             int version = RoadSpatialGrid.RoadNetworkVersion;
@@ -318,8 +309,8 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(force: true);
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary), summary);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
             RoadNetworkGenerator.SaveGlobalRoadData();
             Assert.Equal(1, ZDOMan.instance!.CountWithPrefab(RoadNetworkPersistence.MetadataPrefabName));
 
@@ -327,6 +318,32 @@ public class IslandRegenerationTests : System.IDisposable
             RoadNetworkGenerator.Reset();
             Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
             Assert.Equal(network, RoadSpatialGrid.SerializeAllRoadPoints());
+        }
+        finally { TearDown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IslandUsesCapturedIconedDestinationAfterSettingsChange(bool required)
+    {
+        SetUp(("StartTemple", 0f, 0f, 25f), ("PortBefore", 240f, -60f, 12f));
+        try
+        {
+            RoadNetworkGenerator.GenerateOnLoad = false;
+            var port = ZoneSystem.instance!.GetLocationList().Single(l => l.m_location.m_prefab.name == "PortBefore");
+            port.m_location.m_iconPlaced = true;
+            using var config = new TestConfig();
+            var entry = required ? ProceduralRoadsPlugin.RequiredLocations : ProceduralRoadsPlugin.CustomLocations;
+            entry.Value = "PortBefore";
+            var running = ProceduralRoadsPlugin.Configured(RoadRules.Plain);
+            // The settings change after the command captured its rules but before the location list is gathered.
+            entry.Value = "PortAfter";
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(running, Vector3.zero, out string summary), summary);
+            Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(240f, 0f, -60f), 20f));
+            var next = ProceduralRoadsPlugin.Configured(RoadRules.Plain);
+            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(next, Vector3.zero, out string refused));
+            Assert.Contains("no road-eligible locations", refused);
         }
         finally { TearDown(); }
     }
@@ -340,11 +357,13 @@ public class IslandRegenerationTests : System.IDisposable
         try
         {
             RoadNetworkGenerator.GenerateOnLoad = false;
-            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string without));
+            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string without));
             Assert.Contains("no road-eligible locations", without);
 
-            ProceduralRoadsPlugin.ConfigLocationNames = new() { "ModCamp" };
-            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary), summary);
+            using var config = new TestConfig();
+            ProceduralRoadsPlugin.CustomLocations.Value = "ModCamp";
+            // The record road_regen_islands builds at its entry (RoadRules.FromConfig): the .cfg's names on the suite's roads.
+            Assert.True(RoadNetworkGenerator.RegenerateIslandAt(ProceduralRoadsPlugin.Configured(RoadRules.Plain), Vector3.zero, out string summary), summary);
             Assert.Contains("ModCamp", RoadNetworkGenerator.GetRegisteredLocations());
             var nearCamp = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(240f, 0f, -60f), 12f + 8f);
             Assert.True(nearCamp.Count > 0, "no road reaches the configured location");
@@ -362,7 +381,7 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp();
         try
         {
-            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(new Vector3(3000f, 0f, 3000f), out string summary));
+            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, new Vector3(3000f, 0f, 3000f), out string summary));
             Assert.Contains("No island", summary);
             Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
         }

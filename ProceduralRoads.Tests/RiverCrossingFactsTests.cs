@@ -48,13 +48,10 @@ public sealed class RiverCrossingFactsTests : IDisposable
 
     private static int Bits(float f) => BitConverter.ToInt32(BitConverter.GetBytes(f), 0);
 
-    private static readonly MethodInfo Crossing = typeof(RoadPathfinder).GetMethod("TryGetRiverCrossing", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
     private static (bool found, Vector2i landing, int cost) Ask(RoadPathfinder finder, Vector2i cell, Vector2? leaving, Vector2Int direction)
     {
-        var args = new object?[] { cell, leaving, direction, null, null };
-        bool found = (bool)Crossing.Invoke(finder, args)!;
-        return (found, (Vector2i)args[3]!, Bits((float)args[4]!));
+        bool found = finder.TryGetRiverCrossing(cell, leaving, direction, out Vector2i landing, out float cost);
+        return (found, landing, Bits(cost));
     }
 
     private static IEnumerable<Vector2Int> Principal()
@@ -65,7 +62,7 @@ public sealed class RiverCrossingFactsTests : IDisposable
     }
 
     private static RoadPathfinder Finder(WorldGenerator world, bool fords, bool bridges) =>
-        new(world) { Fords = fords, Bridges = bridges };
+        new(world, RoadRules.Plain) { Fords = fords, Bridges = bridges };
 
     public static IEnumerable<object[]> Worlds()
     {
@@ -76,85 +73,104 @@ public sealed class RiverCrossingFactsTests : IDisposable
     private static WorldGenerator World(string name) =>
         name == "wide" ? new BridgeTests.WideRiverWorld { EastRise = 1f } : new SyntheticWorld { HasRiver = true, HasMountain = false };
 
-    /// <summary>Every cell near the river, every principal direction, with bridges and fords, bridges only and fords only:
+    /// <summary>The z rows swept, out to <paramref name="reach"/> either side of the river's middle row: on the wide river
+    /// two (z 0 and -1: within |y| 120 m its ground and its river read x alone, so every further row is one of these again,
+    /// keyed apart by TheFactsKeyTellsEveryCellDirectionAndSwitchApart); on the synthetic world every row (its dome, its
+    /// noise and its channel's meander change with z).</summary>
+    private static (int minX, int maxX) RiverBand(WorldGenerator world)
+    {
+        if (world is SyntheticWorld s)
+        {
+            int c = Mathf.RoundToInt(s.RiverX / RoadConstants.PathfindingCellSize);
+            int half = Mathf.CeilToInt(s.RiverHalfWidth / RoadConstants.PathfindingCellSize) + 6;
+            return (c - half, c + half);
+        }
+        return (-12, 12);
+    }
+
+    private static IEnumerable<int> Rows(string name, int reach)
+    {
+        if (name == "wide") { yield return -1; yield return 0; yield break; }
+        for (int z = -reach; z <= reach; z++) yield return z;
+    }
+
+    /// <summary>Cells across the river band and its banks, every principal direction, with bridges and fords, bridges only and fords only:
     /// a pathfinder asked a second time gives what a fresh one gives the first time, and the exact start (left from a point
-    /// that is not the cell's centre) is judged afresh, as before.</summary>
+    /// that is not the cell's centre) is judged afresh.</summary>
     [Theory]
     [MemberData(nameof(Worlds))]
     public void ACrossingAskedAgainIsTheCrossingAFreshSearchFinds(string name)
     {
         WorldGenerator world = World(name);
+        var (minX, maxX) = RiverBand(world);
         int found = 0;
         foreach (var (fords, bridges) in new[] { (true, true), (false, true), (true, false) })
         {
             var kept = Finder(world, fords, bridges);
-            for (int x = -40; x <= 40; x++)
-                for (int z = -3; z <= 3; z++)
+            var freshFinder = Finder(world, fords, bridges);
+            for (int x = minX; x <= maxX; x++)
+                foreach (int z in Rows(name, 2))
                     foreach (Vector2Int d in Principal())
                     {
                         var cell = new Vector2i(x, z);
-                        var fresh = Ask(Finder(world, fords, bridges), cell, null, d);
+                        freshFinder.ClearCrossingFactsForTests();
+                        var fresh = Ask(freshFinder, cell, null, d);
                         Assert.Equal(fresh, Ask(kept, cell, null, d));
                         Assert.Equal(fresh, Ask(kept, cell, null, d));
                         if (fresh.found) found++;
                         if (z == 0 && d.y == 0)
                         {
                             Vector2 leaving = new(x * RoadConstants.PathfindingCellSize + 1.5f, 0.75f);
-                            Assert.Equal(Ask(Finder(world, fords, bridges), cell, leaving, d), Ask(kept, cell, leaving, d));
+                            freshFinder.ClearCrossingFactsForTests();
+                            Assert.Equal(Ask(freshFinder, cell, leaving, d), Ask(kept, cell, leaving, d));
                         }
                     }
             // One pathfinder whose crossings were asked with bridges on, asked with them off, gives what one with them off gives.
             kept.Bridges = !bridges;
             kept.Fords = true;
-            for (int x = -40; x <= 40; x++)
+            var toggledFresh = Finder(world, true, !bridges);
+            for (int x = minX; x <= maxX; x++)
                 foreach (Vector2Int d in Principal())
-                    Assert.Equal(Ask(Finder(world, true, !bridges), new Vector2i(x, 0), null, d), Ask(kept, new Vector2i(x, 0), null, d));
+                {
+                    toggledFresh.ClearCrossingFactsForTests();
+                    Assert.Equal(Ask(toggledFresh, new Vector2i(x, 0), null, d), Ask(kept, new Vector2i(x, 0), null, d));
+                }
         }
         Assert.True(found > 0, "the sweep should find crossings");
     }
 
-    private static readonly MethodInfo Facts = typeof(RoadPathfinder).GetMethod("CrossingFactsFor", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
-    private static bool InteriorWater(RoadPathfinder finder, Vector2i cell, Vector2Int direction, bool whole)
-    {
-        object facts = Facts.Invoke(finder, new object?[] { cell, null, direction, whole })!;
-        return (bool)facts.GetType().GetField("InteriorWater")!.GetValue(facts)!;
-    }
+    private static bool InteriorWater(RoadPathfinder finder, Vector2i cell, Vector2Int direction, bool whole) =>
+        finder.CrossingFactsFor(cell, null, direction, whole).InteriorWater;
 
     private static IEnumerable<Vector2Int> AllMoves() => RoadPathfinder.Directions;
 
-    /// <summary>An ordinary move asks only whether water lies inside it (RoadPathfinder.RoadMoveCost); the facts memo then
+    /// <summary>An ordinary move asks only whether water lies inside it (RoadPathfinder.RoadStepCost); the facts memo then
     /// holds that answer alone. The same answer as the whole facts give, and a crossing asked after it is the crossing a
-    /// fresh pathfinder finds, in every direction a search moves, in both memory modes.</summary>
+    /// fresh pathfinder finds, in every direction a search moves.</summary>
     [Theory]
     [MemberData(nameof(Worlds))]
     public void AMovesWaterProbeAskedFirstLeavesTheCrossingAFreshSearchFinds(string name)
     {
         WorldGenerator world = World(name);
-        bool low = GenerationMemory.Low;
-        try
-        {
-            foreach (bool keepLess in new[] { false, true })
-            {
-                GenerationMemory.Low = keepLess;
-                var probed = Finder(world, true, true);
-                int wet = 0;
-                for (int x = -40; x <= 40; x++)
-                    for (int z = -2; z <= 2; z++)
-                        foreach (Vector2Int d in AllMoves())
-                        {
-                            var cell = new Vector2i(x, z);
-                            bool water = InteriorWater(probed, cell, d, whole: false);
-                            Assert.Equal(InteriorWater(Finder(world, true, true), cell, d, whole: true), water);
-                            Assert.Equal(water, InteriorWater(probed, cell, d, whole: false));
-                            Assert.Equal(Ask(Finder(world, true, true), cell, null, d), Ask(probed, cell, null, d));
-                            Assert.Equal(water, InteriorWater(probed, cell, d, whole: false));
-                            if (water) wet++;
-                        }
-                Assert.True(wet > 0, "the sweep should find moves over water");
-            }
-        }
-        finally { GenerationMemory.Low = low; }
+        var (minX, maxX) = RiverBand(world);
+        var probed = Finder(world, true, true);
+        var freshFinder = Finder(world, true, true);
+        int wet = 0;
+        for (int x = minX; x <= maxX; x++)
+            foreach (int z in Rows(name, 1))
+                foreach (Vector2Int d in AllMoves())
+                {
+                    var cell = new Vector2i(x, z);
+                    bool water = InteriorWater(probed, cell, d, whole: false);
+                    freshFinder.ClearCrossingFactsForTests();
+                    Assert.Equal(InteriorWater(freshFinder, cell, d, whole: true), water);
+                    Assert.Equal(water, InteriorWater(probed, cell, d, whole: false));
+                    freshFinder.ClearCrossingFactsForTests();
+                    Assert.Equal(Ask(freshFinder, cell, null, d), Ask(probed, cell, null, d));
+                    Assert.Equal(water, InteriorWater(probed, cell, d, whole: false));
+                    if (water) wet++;
+                }
+        Assert.True(wet > 0, "the sweep should find moves over water");
     }
 
     /// <summary>The facts memo's packed key keeps every cell, direction and switch apart, negative cells included.</summary>
@@ -182,7 +198,8 @@ public sealed class RiverCrossingFactsTests : IDisposable
         var world = new Counting(new BridgeTests.WideRiverWorld { EastRise = 1f });
         var finder = Finder(world, true, true);
         int crossings = 0;
-        for (int x = -40; x <= 40; x++)
+        var (minX, maxX) = RiverBand(world);
+        for (int x = minX; x <= maxX; x++)
             foreach (Vector2Int d in Principal())
             {
                 var cell = new Vector2i(x, 0);
@@ -193,35 +210,5 @@ public sealed class RiverCrossingFactsTests : IDisposable
                 if (first.found) crossings++;
             }
         Assert.True(crossings > 0);
-    }
-
-    /// <summary>With the generation keeping less in memory (GenerationMemory.Low), the crossing facts are worked out again at
-    /// each ask, not kept, and give the same crossings as kept ones.</summary>
-    [Theory]
-    [MemberData(nameof(Worlds))]
-    public void KeepingLessInMemoryGivesTheSameCrossingsAndKeepsNone(string name)
-    {
-        WorldGenerator world = World(name);
-        bool low = GenerationMemory.Low;
-        try
-        {
-            var kept = Finder(world, true, true);
-            GenerationMemory.Low = true;
-            var unkept = Finder(world, true, true);
-            var store = typeof(RoadPathfinder).GetField("m_crossings", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            for (int x = -40; x <= 40; x++)
-                foreach (Vector2Int d in Principal())
-                {
-                    var cell = new Vector2i(x, 0);
-                    GenerationMemory.Low = false;
-                    var keptAnswer = Ask(kept, cell, null, d);
-                    GenerationMemory.Low = true;
-                    Assert.Equal(keptAnswer, Ask(unkept, cell, null, d));
-                    Assert.Equal(keptAnswer, Ask(unkept, cell, null, d));
-                }
-            Assert.Empty((System.Collections.IEnumerable)store.GetValue(unkept)!);
-            Assert.True(((System.Collections.ICollection)store.GetValue(kept)!).Count > 0);
-        }
-        finally { GenerationMemory.Low = low; }
     }
 }

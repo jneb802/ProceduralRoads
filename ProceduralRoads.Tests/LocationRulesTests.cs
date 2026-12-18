@@ -12,7 +12,7 @@ public class LocationRulesTests
     /// <summary>A Location not listed, or not known, takes the globals: a staircase may serve it.</summary>
     [Theory]
     [InlineData(null)]
-    [InlineData("Crypt2")]
+    [InlineData("Ruin3")]
     [InlineData("StoneTower1")]
     [InlineData("trollcave02")]
     public void ALocationNotListedTakesTheGlobals(string? prefab)
@@ -33,28 +33,54 @@ public class LocationRulesTests
         Assert.Equal($"no staircase to {prefab} (rule)", LocationRules.NoStaircase(prefab));
     }
 
-    /// <summary>The helper itself, on the road's end Locations: a staircase the road lays with an end within the reach of a troll cave or
-    /// a bear cave the road ends at is no staircase to it; one beside a tower, past the reach, or one an earlier road laid, is not; a
-    /// road that does not end at the cave (no end Locations) is not judged. The wiring in the planner is pinned by the tests in
+    /// <summary>Every crypt the game places (the burial chambers, Hildir's crypt, the sunken crypt): no staircase, as a troll cave,
+    /// and the refusal names the rule. A name that only looks like one (another case) is not listed.</summary>
+    [Theory]
+    [InlineData("Crypt2")]
+    [InlineData("Crypt3")]
+    [InlineData("Crypt4")]
+    [InlineData("Hildir_crypt")]
+    [InlineData("SunkenCrypt4")]
+    public void NoStaircaseServesACrypt(string prefab)
+    {
+        Assert.False(LocationRules.For(prefab).Staircase);
+        Assert.Equal($"no staircase to {prefab} (rule)", LocationRules.NoStaircase(prefab));
+        Assert.True(LocationRules.For(prefab.ToLowerInvariant()).Staircase);
+    }
+
+    /// <summary>The helper itself, on the road's end Locations: a staircase the road lays with an end within the one reach
+    /// (RoadNetworkGenerator.PlacedLocationReach, 64 m) of a landing of a troll cave or a bear cave the road ends at is no staircase
+    /// to it, measured from the landing, never the centre (one reach, one anchor); one
+    /// beside a tower, past the reach, or one an earlier road laid, is not; a road that does not end at the cave (no end Locations) is
+    /// not judged. The 60 m row lies more than 40 m from the centre. The wiring in the planner is pinned by the tests in
     /// LocationsFirstTests (EntranceStairs) through GenerateRoad.</summary>
     [Theory]
     [InlineData("TrollCave02", 30f, true)]
     [InlineData("BearCave", 30f, true)]
-    [InlineData("TrollCave02", 90f, false)]
+    [InlineData("TrollCave02", 60f, true)]
+    [InlineData("TrollCave02", 70f, false)]
     [InlineData("StoneTower1", 30f, false)]
     public void AStaircaseEndingAtTheCaveARoadEndsAtIsNoStaircaseToIt(string prefab, float away, bool refused)
     {
-        var record = new PlacedLocationRecord { Prefab = prefab, Centre = new UnityEngine.Vector2(100f, 100f) };
-        var stair = new RoadStairSpan { FromPoint = new UnityEngine.Vector2(100f + away, 100f), ToPoint = new UnityEngine.Vector2(100f + away + 50f, 100f) };
-        string? why = LocationRules.NoStaircaseEndingAt(new[] { stair }, new[] { record }, out _);
+        var centre = new UnityEngine.Vector2(100f, 100f);
+        var placed = new PlacedLocation
+        {
+            Record = new PlacedLocationRecord { Prefab = prefab, Centre = centre },
+            Shape = PlacedLocationShape.Of(centre, 0f, new LevelOp(0f, 30f, 0f, 4f, false, 7f, 3f), 0f, null),
+        };
+        UnityEngine.Vector2 landing = placed.EntranceTargets[0].Landing;
+        var stair = new RoadStairSpan { FromPoint = landing + new UnityEngine.Vector2(away, 0f), ToPoint = landing + new UnityEngine.Vector2(away + 50f, 0f) };
+        Assert.True((stair.FromPoint - centre).magnitude > 40f || away < 40f, $"landing {landing}: the 60 m row must lie past the old 40 m from the centre");
+        string? why = LocationRules.NoStaircaseEndingAt(new[] { stair }, new[] { placed }, out _);
         Assert.Equal(refused ? $"no staircase to {prefab} (rule)" : null, why);
-        Assert.Null(LocationRules.NoStaircaseEndingAt(new[] { stair }, System.Array.Empty<PlacedLocationRecord>(), out _));
+        Assert.Null(LocationRules.NoStaircaseEndingAt(new[] { stair }, System.Array.Empty<PlacedLocation>(), out _));
         stair.Existing = true;
-        Assert.Null(LocationRules.NoStaircaseEndingAt(new[] { stair }, new[] { record }, out _));
+        Assert.Null(LocationRules.NoStaircaseEndingAt(new[] { stair }, new[] { placed }, out _));
     }
 
     private static string Row(LocationRules.Rules r) =>
-        $"staircase={r.Staircase} frontOnly={r.FrontOnly} cutIntoRock={r.CutIntoRock} ownLandingOnly={r.OwnLandingOnly}";
+        $"staircase={r.Staircase} frontOnly={r.FrontOnly} cutIntoRock={r.CutIntoRock} ownLandingOnly={r.OwnLandingOnly}"
+        + $" keepsEveryRock={r.KeepsEveryRock} neverADestination={r.NeverADestination}";
 
     /// <summary>The approved exceptions, all of them: a new one is a line here and in <see cref="LocationRules.Exceptions"/>.</summary>
     [Fact]
@@ -62,20 +88,30 @@ public class LocationRulesTests
     {
         Assert.Equal(new[]
             {
-                "BearCave: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False",
-                "Mistlands_DvergrTownEntrance1: staircase=True frontOnly=True cutIntoRock=False ownLandingOnly=False",
-                "Mistlands_DvergrTownEntrance2: staircase=True frontOnly=True cutIntoRock=False ownLandingOnly=False",
-                "MountainCave02: staircase=True frontOnly=False cutIntoRock=True ownLandingOnly=False",
-                "TrollCave02: staircase=False frontOnly=False cutIntoRock=True ownLandingOnly=False",
+                "BearCave: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "Crypt2: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "Crypt3: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "Crypt4: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "Hildir_camp: staircase=True frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=True neverADestination=False",
+                "Hildir_cave: staircase=True frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=True neverADestination=True",
+                "Hildir_crypt: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=True neverADestination=True",
+                "Hildir_plainsfortress: staircase=True frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=True neverADestination=True",
+                "Mistlands_DvergrTownEntrance1: staircase=True frontOnly=True cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "Mistlands_DvergrTownEntrance2: staircase=True frontOnly=True cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "MountainCave02: staircase=True frontOnly=False cutIntoRock=True ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "SunkenCrypt4: staircase=False frontOnly=False cutIntoRock=False ownLandingOnly=False keepsEveryRock=False neverADestination=False",
+                "TrollCave02: staircase=False frontOnly=False cutIntoRock=True ownLandingOnly=False keepsEveryRock=False neverADestination=False",
             },
             LocationRules.Exceptions.OrderBy(e => e.Key, System.StringComparer.Ordinal).Select(e => $"{e.Key}: {Row(e.Value)}"));
         Assert.True(LocationRules.Staircase);
         Assert.False(LocationRules.FrontOnly);
         Assert.False(LocationRules.CutIntoRock);
         Assert.False(LocationRules.OwnLandingOnly);
+        Assert.False(LocationRules.KeepsEveryRock);
+        Assert.False(LocationRules.NeverADestination);
     }
 
-    /// <summary>A cave cut into rock (the old s_cutIntoRock): the troll cave and the frost cave, no other.</summary>
+    /// <summary>A cave cut into rock: the troll cave and the frost cave, no other.</summary>
     [Theory]
     [InlineData("TrollCave02", true)]
     [InlineData("MountainCave02", true)]
@@ -86,7 +122,7 @@ public class LocationRulesTests
     public void ACaveCutIntoRockIsTheTrollCaveAndTheFrostCaveOnly(string? prefab, bool expected) =>
         Assert.Equal(expected, LocationRules.For(prefab).CutIntoRock);
 
-    /// <summary>A Location entered only from its front (the old s_frontOnly): the two Dvergr town entrances, no other, not the
+    /// <summary>A Location entered only from its front: the two Dvergr town entrances, no other, not the
     /// boss's entrance.</summary>
     [Theory]
     [InlineData("Mistlands_DvergrTownEntrance1", true)]
@@ -97,13 +133,13 @@ public class LocationRulesTests
     public void ALocationEnteredFromItsFrontOnlyIsADvergrTownEntrance(string? prefab, bool expected) =>
         Assert.Equal(expected, LocationRules.For(prefab).FrontOnly);
 
-    /// <summary>The boss's entrance match (the old name match): any prefab whose name holds BossEntrance, in any case, and no other; its
+    /// <summary>The boss's entrance match: any prefab whose name holds BossEntrance, in any case, and no other; its
     /// other values are the globals.</summary>
     [Theory]
     [InlineData("Mistlands_DvergrBossEntrance1", true)]
     [InlineData("SomeBossEntrance", true)]
     [InlineData("custom_bossentrance_2", true)]
-    [InlineData("Crypt4", false)]
+    [InlineData("StoneTower1", false)]
     [InlineData("Mistlands_DvergrTownEntrance1", false)]
     [InlineData("Boss", false)]
     public void ABossEntranceIsAnyNameHoldingBossEntranceInAnyCase(string prefab, bool expected)
@@ -115,7 +151,7 @@ public class LocationRulesTests
         Assert.False(rules.CutIntoRock);
     }
 
-    /// <summary>The stake prefix a way clears (the old LocationRock.ClearedForAWay literal), read through LocationRules.</summary>
+    /// <summary>The stake prefix a way clears, read through LocationRules.</summary>
     [Theory]
     [InlineData("dvergrprops_wood_stakewall", true)]
     [InlineData("dvergrprops_wood_stake", true)]
@@ -138,7 +174,7 @@ public class LocationRulesTests
     public void NoPerPrefabListIsOutsideLocationRules()
     {
         var named = new System.Text.RegularExpressions.Regex(
-            "\"[^\"]*(TrollCave02|MountainCave02|BearCave|Mistlands_DvergrTownEntrance|BossEntrance|dvergrprops_wood_stake)",
+            "\"[^\"]*(TrollCave02|MountainCave02|BearCave|Mistlands_DvergrTownEntrance|BossEntrance|dvergrprops_wood_stake|Hildir)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         var sets = new System.Text.RegularExpressions.Regex(@"static\s+readonly\s+(?:HashSet|IReadOnlySet)<string>");
         var allowed = new[]
@@ -149,7 +185,7 @@ public class LocationRulesTests
             ("Roads/RoadNetworkGenerator.cs", ", 40 },"),
         };
         // Name sets that are not a Location's rule: registered and configured names, warned prefabs, the rock prefabs RoadRockPolicy owns.
-        var allowedSets = new[] { "RegisteredLocationNames", "ConfiguredLocationNames", "s_warnedPrefabs", "NaturalBoulders", "MistlandsBoulders", "MistlandsCliffs", "s_reported" };
+        var allowedSets = new[] { "RegisteredLocationNames", "s_warnedPrefabs", "NaturalBoulders", "MistlandsBoulders", "MistlandsCliffs", "s_reported" };
         string root = System.IO.Path.Combine(OwnersDocTests.RepoRoot(), "ProceduralRoads", "Src");
         var found = new System.Collections.Generic.List<string>();
         foreach (string file in System.IO.Directory.GetFiles(root, "*.cs", System.IO.SearchOption.AllDirectories))

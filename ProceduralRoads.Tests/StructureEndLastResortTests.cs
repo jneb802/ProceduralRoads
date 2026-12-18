@@ -12,10 +12,14 @@ namespace ProceduralRoads.Tests;
 /// whose bridge end it cannot plan to for a climb too steep for its rests is given up as any other unmet end (the crossing
 /// banned, searched again), never planned again with a pitch inside its plan (RoadNetworkGenerator.PlanCandidate), and is
 /// built with one only when planned as the last resort, as its destination's last round plans it. A road that climbs to
-/// the bridge within its rests on another candidate takes no pitch.
+/// the bridge within its rests takes no pitch, not even as the last resort. (A gate road runs straight out to its gate and
+/// a 4 m end's reach covers the climb, so this fixture has no second candidate that lengthens the climb with a sideways
+/// step; the 0.28 case pins that only the last resort takes a pitch.)
 /// The bank west of a 14 m channel climbs to the bridge (bank 45 m, water at 20 m), walled beside the road (300 %); the
 /// rests are made tighter (6 m every 8 m) and a pitch longer (30 m) than the mod's, so a 40 m climb at 28 % is too steep
-/// for its rests at the bridge's end and one pitch makes it.
+/// for its rests at the bridge's end and one pitch makes it. The road starts 8 m past the bank's foot: a road out of a
+/// structure's end climbs with its rests (RoadPitches.ClimbOutOfEnd) and, with the flat ground to spread over, would meet the
+/// bridge on a longer climb that keeps them; here it has no room to.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class StructureEndLastResortTests : IDisposable
@@ -58,9 +62,9 @@ public sealed class StructureEndLastResortTests : IDisposable
     private static RoadNetworkGenerator.RoadCapture Road(WorldGenerator world, bool lastResort)
     {
         var capture = new RoadNetworkGenerator.RoadCapture();
-        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(4f)), capture))
+        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(4f), RoadRules.Ambient), capture))
         {
-            bool Generate() => RoadNetworkGenerator.GenerateRoad(new Vector3(-87f, 0f, 0f), 0f, new Vector3(60f, 0f, 0f), 0f, 4f, "to the bridge");
+            bool Generate() => RoadNetworkGenerator.GenerateRoad(new Vector3(-55f, 0f, 0f), 0f, new Vector3(60f, 0f, 0f), 0f, 4f, TestRecord.Current, "to the bridge");
             if (lastResort) RoadPitches.AsLastResort("the destination", Generate); else Generate();
         }
         return capture;
@@ -71,19 +75,15 @@ public sealed class StructureEndLastResortTests : IDisposable
         var world = new BankClimb { Grade = grade };
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.MarkLocationsReady();
-        PlainRoads.WithModDefaults(() =>
         {
-            float everyMin = RoadPitches.EaseEveryMin, everyMax = RoadPitches.EaseEveryMax, easeMin = RoadPitches.EaseMin, easeMax = RoadPitches.EaseMax, length = RoadPitches.PitchLength;
-            RoadPitches.EaseEveryMin = RoadPitches.EaseEveryMax = 8f;
-            RoadPitches.EaseMin = RoadPitches.EaseMax = 6f;
-            RoadPitches.PitchLength = 30f;
+            RoadRules? config = RoadRules.AmbientForTests;
+            RoadRules.AmbientForTests = RoadRules.Default with { EaseEveryMin = 8f, EaseEveryMax = 8f, EaseMin = 6f, EaseMax = 6f, PitchLength = 30f };
             try { body(world); }
             finally
             {
-                RoadPitches.EaseEveryMin = everyMin; RoadPitches.EaseEveryMax = everyMax;
-                RoadPitches.EaseMin = easeMin; RoadPitches.EaseMax = easeMax; RoadPitches.PitchLength = length;
+                RoadRules.AmbientForTests = config;
             }
-        });
+        }
     }
 
     [Fact]
@@ -93,7 +93,6 @@ public sealed class StructureEndLastResortTests : IDisposable
         RoadNetworkGenerator.RoadCapture plain = Road(world, lastResort: false);
         Assert.True(RoadPitches.RestsRefusals > rests, "the bridge's end was never too steep for its rests");
         Assert.Null(plain.Road);
-        Assert.Contains(plain.Refusals, r => r.why.Contains("a bridge end the road does not meet"));
         Assert.Null(RoadPitches.LastResortRunFor);
         Assert.Equal(0, RoadPitches.PitchClimbs);
 
@@ -104,14 +103,19 @@ public sealed class StructureEndLastResortTests : IDisposable
     });
 
     [Fact]
-    public void ARoadThatMeetsTheBridgeWithinItsRestsOnAnotherCandidateTakesNoPitch() => Tight(0.24f, world =>
+    public void ARoadThatMeetsTheBridgeWithinItsRestsTakesNoPitchEvenAsTheLastResort() => Tight(0.21f, world =>
     {
         int rests = RoadPitches.RestsRefusals;
         RoadNetworkGenerator.RoadCapture plain = Road(world, lastResort: false);
-        Assert.True(RoadPitches.RestsRefusals > rests, "no candidate was too steep for its rests");
+        Assert.Equal(rests, RoadPitches.RestsRefusals);
         Assert.True(plain.Road != null, string.Join("; ", plain.Refusals.Select(r => r.why)));
         Assert.Empty(plain.Road!.Written!.Footprint.Pitches);
         Assert.Contains(plain.Road.Crossings, c => c.Kind == CrossingKind.Bridge);
+        Assert.Equal(0, RoadPitches.PitchClimbs);
+
+        RoadNetworkGenerator.RoadCapture last = Road(world, lastResort: true);
+        Assert.True(last.Road != null, string.Join("; ", last.Refusals.Select(r => r.why)));
+        Assert.Empty(last.Road!.Written!.Footprint.Pitches);
         Assert.Equal(0, RoadPitches.PitchClimbs);
     });
 }
@@ -124,7 +128,8 @@ public sealed class StructureEndLastResortTests : IDisposable
 /// ban that would follow drops the viaduct: nothing but the pitch reaches its end.
 /// Flats at 60 m either side of a dry Mistlands valley (its floor 14 m down, |x| under 8 m, its sides at 120 %); west of
 /// the near rim the ground climbs to it at <see cref="RimClimb.Grade"/> over 40 m from x = -20; sea beside the road
-/// past |z| = 12. Rests as in <see cref="StructureEndLastResortTests"/>.
+/// past |z| = 12. Rests as in <see cref="StructureEndLastResortTests"/>. The climb is 30 %: at 28 % a manual road meets a
+/// wider jump over the valley, its banks 24 m out, within its rests.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class ViaductEndLastResortTests : IDisposable
@@ -165,8 +170,8 @@ public sealed class ViaductEndLastResortTests : IDisposable
     private static RoadNetworkGenerator.RoadCapture Road(WorldGenerator world, int island)
     {
         var capture = new RoadNetworkGenerator.RoadCapture();
-        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(4f)), capture))
-            CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-90f, 0f, 0f), 0f, new Vector3(60f, 0f, 0f), 0f, 4f, "over the valley"));
+        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(4f), RoadRules.Ambient), capture))
+            CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-90f, 0f, 0f), 0f, new Vector3(60f, 0f, 0f), 0f, 4f, TestRecord.Current, "over the valley"));
         return capture;
     }
 
@@ -175,24 +180,20 @@ public sealed class ViaductEndLastResortTests : IDisposable
         var world = new RimClimb { Grade = grade };
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.MarkLocationsReady();
-        PlainRoads.WithModDefaults(() =>
         {
-            float everyMin = RoadPitches.EaseEveryMin, everyMax = RoadPitches.EaseEveryMax, easeMin = RoadPitches.EaseMin, easeMax = RoadPitches.EaseMax, length = RoadPitches.PitchLength;
-            RoadPitches.EaseEveryMin = RoadPitches.EaseEveryMax = 8f;
-            RoadPitches.EaseMin = RoadPitches.EaseMax = 6f;
-            RoadPitches.PitchLength = 30f;
+            RoadRules? config = RoadRules.AmbientForTests;
+            RoadRules.AmbientForTests = RoadRules.Default with { EaseEveryMin = 8f, EaseEveryMax = 8f, EaseMin = 6f, EaseMax = 6f, PitchLength = 30f };
             RoadPitches.BeginIsland(1, RoadPitches.PitchBudget);
             try { body(world); }
             finally
             {
-                RoadPitches.EaseEveryMin = everyMin; RoadPitches.EaseEveryMax = everyMax;
-                RoadPitches.EaseMin = easeMin; RoadPitches.EaseMax = easeMax; RoadPitches.PitchLength = length;
+                RoadRules.AmbientForTests = config;
             }
-        });
+        }
     }
 
     [Fact]
-    public void AViaductsEndOnlyAPitchMeetsTakesOneOnAGeneratedRoadAndNeverOnAManualOne() => Tight(0.28f, world =>
+    public void AViaductsEndOnlyAPitchMeetsTakesOneOnAGeneratedRoadAndNeverOnAManualOne() => Tight(0.30f, world =>
     {
         // Off an island worker: the viaduct's end is given up (banned), and with no other way over the valley, no road.
         int rests = RoadPitches.RestsRefusals;

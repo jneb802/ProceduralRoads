@@ -16,13 +16,8 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadProfile
 {
-    /// <summary>
-    /// How much of the half-width is levelled fully flat: all of it. At the
-    /// paint's 60 % a 4 m road had a 2.4 m flat top and its paint (to 85 %)
-    /// ran onto the shoulder, which on a raised road is the side of the bank.
-    /// Levelling only: paint keeps its own bands. Settable for tests.
-    /// </summary>
-    internal static float FlatCoreRatio = 1f;
+    /// <summary>How much of the half-width is levelled fully flat, as set (RoadRules.FlatCoreRatio, the network.s record: RoadRules.OfNetwork).</summary>
+    internal static float FlatCoreRatio => RoadRules.OfNetwork.FlatCoreRatio;
 
     /// <summary>
     /// How strongly terrain is pulled to road height at a lateral distance
@@ -40,11 +35,18 @@ public static class RoadProfile
     /// </summary>
     // Inlined (the game's runtime calls it otherwise): asked for every road point reaching every vertex the writer fits.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static float LevelBlend(float distFromCenter, float roadWidth, float blendMargin)
+    public static float LevelBlend(float distFromCenter, float roadWidth, float blendMargin) =>
+        LevelBlend(distFromCenter, roadWidth, blendMargin, FlatCoreRatio);
+
+    /// <summary><see cref="LevelBlend(float, float, float)"/> with <paramref name="flatCoreRatio"/> already read from the active rules
+    /// and optional <paramref name="flatExtra"/> shoulder widening for raised ridges/embankments (RoadEarthworkNoise.RidgeShoulderExtra).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static float LevelBlend(float distFromCenter, float roadWidth, float blendMargin, float flatCoreRatio, float flatExtra = 0f)
     {
         float halfWidth = roadWidth * 0.5f;
-        float flatCore = halfWidth * FlatCoreRatio;
-        float outerEdge = halfWidth + Mathf.Max(0f, blendMargin);
+        float extra = Mathf.Max(0f, flatExtra);
+        float flatCore = halfWidth * flatCoreRatio + extra;
+        float outerEdge = halfWidth + extra + Mathf.Max(0f, blendMargin);
 
         if (distFromCenter <= flatCore)
             return 1f;
@@ -57,8 +59,14 @@ public static class RoadProfile
     /// <summary>How wide the side slope <see cref="LevelBlend"/> makes for this road width and blend margin: from the
     /// flat core's edge to the blend's outer edge. The face the earthwork noise is laid across
     /// (<see cref="RoadEarthworkNoise.FaceBump"/>).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static float FaceWidth(float roadWidth, float blendMargin) =>
-        roadWidth * 0.5f * (1f - FlatCoreRatio) + Mathf.Max(0f, blendMargin);
+        FaceWidth(roadWidth, blendMargin, FlatCoreRatio);
+
+    /// <summary><see cref="FaceWidth(float, float)"/> with <paramref name="flatCoreRatio"/> already read from the active rules.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static float FaceWidth(float roadWidth, float blendMargin, float flatCoreRatio) =>
+        roadWidth * 0.5f * (1f - flatCoreRatio) + Mathf.Max(0f, blendMargin);
 
     /// <summary>The width two roads' levelled ground meets at: a road's width and the blend past each edge. The one owner of the painted edge and footprint of a road (docs/OWNERS.md).</summary>
     public static float Footprint(float width) => width + 2f * RoadConstants.TerrainBlendMargin;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Valheim.Testing;
 using Xunit;
 
 namespace ProceduralRoads.Tests;
@@ -35,7 +36,7 @@ public partial class LocationsFirstTests
         var location = new Vector2(1344f, 7168.3f);
         float over = RoadNetworkGenerator.RidgeOver(end, DvergrProfile[0], location, DvergrProfile[DvergrProfile.Length - 1], Along(end, location, DvergrProfile));
         Assert.InRange(over, 14.5f, 15.2f);
-        Assert.True(over > RoadNetworkGenerator.RidgeRise);
+        Assert.True(over > RoadNetworkGenerator.RidgeRise(TestRecord.Current));
     }
 
     /// <summary>A climb of 8 m from the road's end up to the location, which the player sees from the road, and a slope down
@@ -52,7 +53,7 @@ public partial class LocationsFirstTests
         Assert.True(RoadNetworkGenerator.RidgeOver(end, down[0], location, down[down.Length - 1], Along(end, location, down)) <= 0f);
         // A cut 6 m deep at the road's end, the ground falling away past it: within the road's own blend, not a ridge.
         Func<Vector2, float> cut = q => q.y < RoadNetworkGenerator.RidgePastEnd - 0.5f ? 52f : 46.4f - q.y * 0.1f;
-        Assert.True(RoadNetworkGenerator.RidgeOver(end, 46.4f, location, 42f, cut) <= RoadNetworkGenerator.RidgeRise);
+        Assert.True(RoadNetworkGenerator.RidgeOver(end, 46.4f, location, 42f, cut) <= RoadNetworkGenerator.RidgeRise(TestRecord.Current));
     }
 
     /// <summary>The cave, placed on its ground, with a ridge <paramref name="ridge"/> m high across the line from the road at
@@ -80,6 +81,8 @@ public partial class LocationsFirstTests
     [InlineData(15.2f, false)]
     public void ALocationBehindARidgeFromItsNetworkIsNotReachedOnTheFallback(float ridge, bool reached)
     {
+        // Within two of the record's junction steps of its landing (RingLevel): the game's step, as the plain record has none.
+        using var ring = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { JunctionStep = RoadRules.Default.JunctionStep });
         _world.Biome = Heightmap.Biome.BlackForest;
         PlacedLocation cave = BehindARidge(ridge);
         Vector2 landing = cave.Shape.Landing;
@@ -89,14 +92,14 @@ public partial class LocationsFirstTests
         try
         {
             Assert.True(Vector2.Distance(landing, new Vector2(0f, 26f)) > RoadNetworkGenerator.LandingReach, "the road is on the landing");
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             bool attempted = false;
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("MountainCave02", Vector3.zero, 10f, () => attempted = true));
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("MountainCave02", Vector3.zero, 10f, () => attempted = true, TestRecord.Current));
             Assert.Equal(!reached, attempted);
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
             Assert.Equal(reached ? 0 : 1, RoadNetworkGenerator.BehindRidgeCount);
-            Assert.Equal(!reached, RoadNetworkGenerator.BehindRidge(new Vector2(0f, 0f), 10f, new Vector2(0f, 26f), under));
+            Assert.Equal(!reached, RoadNetworkGenerator.BehindRidge(new Vector2(0f, 0f), 10f, new Vector2(0f, 26f), under, TestRecord.Current));
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -107,6 +110,8 @@ public partial class LocationsFirstTests
     [InlineData(15.2f, false)]
     public void ANormalRingEndKeepsTheRidgeRefusal(float ridge, bool accepted)
     {
+        // Within two of the record's junction steps of its landing (RingLevel): the game's step, as the plain record has none.
+        using var ring = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { JunctionStep = RoadRules.Default.JunctionStep });
         _world.Biome = Heightmap.Biome.BlackForest;
         PlacedLocation cave = BehindARidge(ridge);
         float height = cave.LandingHeight - 2f;
@@ -114,7 +119,7 @@ public partial class LocationsFirstTests
         var plan = new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => height),
             path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 94f, false);
         var refusal = RoadNetworkGenerator.EndNotLevel(path, new List<RoadSpatialGrid.PlannedPath> { plan },
-            new List<RoadStairSpan>(), new List<RoadStairSpan>(), path[0], 0f, new Vector2(0f, 0f), 10f, false, true);
+            new List<RoadStairSpan>(), path[0], 0f, new Vector2(0f, 0f), 10f, false, true, TestRecord.Current);
         Assert.Equal(accepted ? null : RoadNetworkGenerator.RidgeRefusal, refusal?.refusal);
     }
 

@@ -19,7 +19,7 @@ public sealed class StairSiteTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         RoadNetworkGenerator.MarkLocationsReady(); RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade; RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         CommitFixtureRoad();
     }
     public void Dispose() { RoadNetworkGenerator.Reset(); _world.Dispose(); }
@@ -30,7 +30,7 @@ public sealed class StairSiteTests : IDisposable
     {
         var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
         for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }), TestRecord.Current);
         StructureAppendQueue.Reset();
         BuiltBridges.Reset();
     }
@@ -51,7 +51,7 @@ public sealed class StairSiteTests : IDisposable
         StairRun run = StairRun.FromPlan(from, to, RoadStairRuns.Width, plan, StairKit.Stone);
         StairStructures.Add(run);
         StairStructures.MarkStanding(run);
-        StairStructures.Settle(run, StructureGround.Vertices(world));
+        StairStructures.Settle(run, StructureGround.Vertices(world, TestRecord.Current));
         Assert.True(run.Pieces.Select(p => ZoneSystem.GetZone(p.Position)).Distinct().Count() >= 2, "the staircase must span more than one zone");
         Assert.DoesNotContain(run.Pieces, p => p.Kind == StructurePieceKind.StairSupport);
         Assert.Contains(StairStructures.Dresser(run, world), p => p.Kind == StructurePieceKind.StairSupport);
@@ -106,7 +106,7 @@ public sealed class StairSiteTests : IDisposable
         Assert.Equal(Keys(built.Pieces.Where(p => p.Kind != StructurePieceKind.StairSupport).ToList()),
             Keys(StairStructures.PiecesOf(run, world).Where(p => StairStructures.IsLayoutKind(p.Kind) && p.Kind != StructurePieceKind.StairSupport).ToList()));
         List<Vector2s> zones = ZonesOf(run);
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         BuiltStair site = Assert.Single(BuiltStairs.Sites);
         Assert.Equal(layout, Keys(site.Pieces));
         Assert.Equal(StairKit.DressingVersion, site.Layout);
@@ -131,7 +131,7 @@ public sealed class StairSiteTests : IDisposable
             run = TheRun(built.From);
             Assert.Equal(layout, Keys(StairStructures.PiecesOf(run, world)));
             List<Vector2s> rest = ZonesOf(run).Skip(1).ToList();
-            foreach (Vector2s zone in rest) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+            foreach (Vector2s zone in rest) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
             List<Vector2s> all = ZonesOf(run);
             Assert.Equal(Expected(dressed), LiveIn(all));
 
@@ -141,7 +141,7 @@ public sealed class StairSiteTests : IDisposable
             Assert.Contains(later, p => p.Prefab == "later_light");
             List<Vector2s> otherZones = ZonesOf(other);
             Assert.Empty(otherZones.Intersect(all));
-            foreach (Vector2s zone in otherZones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+            foreach (Vector2s zone in otherZones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
             Assert.Equal(Keys(later), Keys(Assert.Single(BuiltStairs.Sites, s => s.From == other.From).Pieces));
             Assert.Equal(Expected(later), LiveIn(otherZones));
         }
@@ -149,17 +149,17 @@ public sealed class StairSiteTests : IDisposable
     }
 
     /// <summary>A staircase with pieces standing and no saved site (built before staircases were saved, or its record lost)
-    /// is started: reaching another of its zones lays it zone by zone from its layout, as before, saving nothing.</summary>
+    /// is started: reaching another of its zones lays it zone by zone from its layout, saving nothing.</summary>
     [Fact] public void AStaircaseWithZonesBuiltAndNoSavedSiteIsLaidZoneByZone()
     {
         StairRun run = AddStaircase(WorldGenerator.instance!, -100f);
         // Its layout as its kit lays it: the walking pieces and what holds them up.
         List<StructurePiece> dressed = StairStructures.Dresser(run, WorldGenerator.instance!);
         List<Vector2s> zones = ZonesOf(run);
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         BuiltStairs.Reset();
         StructurePlans.ForgetSpawned();
-        foreach (Vector2s zone in zones.Skip(1)) Assert.True(StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full) > 0);
+        foreach (Vector2s zone in zones.Skip(1)) Assert.True(StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         Assert.Empty(BuiltStairs.Sites);
         Assert.Equal(Expected(dressed), LiveIn(zones));
     }
@@ -171,7 +171,7 @@ public sealed class StairSiteTests : IDisposable
         StairRun run = AddStaircase(WorldGenerator.instance!, -100f);
         List<StructurePiece> dressed = StairStructures.Dresser(run, WorldGenerator.instance!);
         List<Vector2s> zones = ZonesOf(run);
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         byte[] saved = BuiltStairs.Serialize();
         Reload();
         Assert.Equal(saved, BuiltStairs.Serialize());

@@ -38,7 +38,7 @@ public class DoorLaneTests
     public void ABuiltPieceBesideTheLaneKeepsTheWalkersBodyOffAndOneInsideItKeepsTheClearance()
     {
         PlacedLocationShape shape = Tower(out Vector2 landing);
-        // Inside the lane (2.0 m off its line): only the entrance's clearance from the piece (3.75 m off), as before.
+        // Inside the lane (2.0 m off its line): only the entrance's clearance from the piece (3.75 m off).
         Assert.Equal("", shape.Refusal(landing + new Vector2(2f, 2f), 1f, 1f));
         // Outside it (2.6 m off its line, 3.15 m from the piece): only the walker's own body (rockMargin 1) is kept off the piece.
         Assert.Equal("", shape.Refusal(landing + new Vector2(2.6f, 2f), 1f, 1f));

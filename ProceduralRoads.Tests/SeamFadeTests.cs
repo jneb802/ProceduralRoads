@@ -10,12 +10,12 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road that leaves a zone left as it is (NetworkCutoff) for a zone the network writes fades in from the border:
 /// no change on the border, part of the road part of the way, the full road past the fade. A world with nothing
-/// excluded is written exactly as before, and the excluded zone itself is never written.
+/// excluded is written with no fade, and the excluded zone itself is never written.
 /// </summary>
 public sealed class SeamFadeTests : IDisposable
 {
     private const int Width = 64;
-    private const float RoadWidth = RoadConstants.DefaultRoadWidth;
+    private const float RoadWidth = RoadConstants.RoadWidth;
     private const float Lift = 1.5f;
 
     private static readonly Vector2s Writable = new(0, 0);
@@ -76,7 +76,7 @@ public sealed class SeamFadeTests : IDisposable
     private static void ExcludeOnANewNetwork(params Vector2s[] explored)
     {
         NetworkCutoff.SnapshotWorld(explored);
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
     }
 
     [Fact]
@@ -131,7 +131,7 @@ public sealed class SeamFadeTests : IDisposable
     {
         var path = new List<Vector2>();
         for (float x = -40f; x <= 100f; x += 4f) path.Add(new Vector2(x, 0f));
-        RoadSpatialGrid.AddRoadPath(path, RoadWidth, WorldGenerator.instance!);
+        RoadSpatialGrid.AddRoadPath(path, RoadWidth, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         List<RoadSpatialGrid.RoadPoint> points = RoadSpatialGrid.GetRoadPointsInZone(Explored);
         Assert.NotEmpty(points);
@@ -246,8 +246,8 @@ public sealed class SeamFadeTests : IDisposable
 
     /// <summary>
     /// The same footprint in the fade, with a road onto another location's landing in the zone: away from that road its ground
-    /// is still left as it is. Only the road onto the landing and the shared border write inside a footprint; before, the
-    /// fade moved the footprint's ground under its pieces wherever the zone held any road onto a landing.
+    /// is still left as it is. Only the road onto the landing and the shared border write inside a footprint: the
+    /// fade does not move the footprint's ground under its pieces wherever the zone holds any road onto a landing.
     /// </summary>
     [Fact]
     public void AFootprintInTheFadeKeepsItsGroundBesideARoadOntoAnotherLanding()
@@ -310,7 +310,7 @@ public sealed class SeamFadeTests : IDisposable
         keptTc.Save();
         kept.RebuildTerrain();
         float face = RoadTerrainModifier.PaintFace;
-        RoadTerrainModifier.PaintFace = 0f;   // the paint's own height test alone
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PaintFace = 0f };   // the paint's own height test alone
         try
         {
             int mid = Index(32 - (int)(NetworkCutoff.SeamFadeDistance / 2f), 0);
@@ -330,7 +330,7 @@ public sealed class SeamFadeTests : IDisposable
                 Assert.False(written.m_modifiedPaint[beside], "the face under the held fill is painted");
             }
         }
-        finally { RoadTerrainModifier.PaintFace = face; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { PaintFace = face }; }
     }
 
     [Fact]

@@ -86,7 +86,7 @@ public class PreloadListTests : IDisposable
     public void AMarkedRoadIsStoredIntoALocationOnlyWhereItIsOnTheList(bool onTheList)
     {
         if (onTheList) PlacedLocations.Preload(Centre, (x, z) => 40f);
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, Width, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = new List<Vector2> { new(0f, 40f), new(0f, 30f), new(0f, 19f), new(0f, 15f) };
         var plan = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 40f), points.ConvertAll(_ => default(RoadPointDebugInfo)), Width, 25f, false)

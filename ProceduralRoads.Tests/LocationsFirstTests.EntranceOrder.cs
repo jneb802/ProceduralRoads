@@ -1,33 +1,22 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Valheim.Testing;
 using Xunit;
 
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// The order the ways onto a placed location's landing are tried in (RoadNetworkGenerator.EntryRoadsFirst, asked by PlanEntryTo):
-/// onto a measured entrance every start's road before any start's staircase; onto any other landing each start in turn, its road then its staircase.
+/// The order the ways onto a placed location's landing are tried in (RoadNetworkGenerator.PlanEntryTo):
+/// onto every target every start's road before any start's staircase.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstMoundTests
 {
-    /// <summary>The ground, the pathfinder's and the placed location's alike: level at 50, rising <c>slope</c> in 1 from 16 m
-    /// out of the centre toward it to <c>top</c> over it, flat on top inside 16 m.</summary>
-    private sealed class MoundWorld : WorldGenerator
-    {
-        public Func<float, float, float> Ground = (_, _) => 50f;
-        public Heightmap.Biome Biome = Heightmap.Biome.Mountain;
-        public override float GetHeight(float x, float z) => Ground(x, z);
-        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Biome;
-        public override int GetSeed() => 77;
-        public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0f; width = 0f; }
-    }
-
     /// <summary>A Dvergr guard tower (its entrance 13.5 m out of its front, facing out toward the road's start) on top of a
     /// mound, its ring (20 m) on the mound's side: from the road's end there, too steep for a road onto its landing and a
     /// staircase fits; from 12 or 24 m back along the road a road onto it fits. With <paramref name="withEntrance"/> its measured
     /// entrance and its fallback, else its one landing (a location with no entrances).</summary>
-    private PlacedLocation TowerOnAMound(Heightmap.Biome biome, float slope, float top, bool withEntrance)
+    private PlacedLocation TowerOnAMound(Heightmap.Biome biome, float slope, float top, bool withEntrance, RoadRules? rules = null)
     {
         const string tower = "Mistlands_GuardTower1_ruined_new";
         var world = new MoundWorld { Biome = biome };
@@ -53,13 +42,13 @@ public partial class LocationsFirstTests
         };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, rules ?? RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
     private void LandsByRoad(PlacedLocation tower)
     {
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower"),
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         Assert.True(PlacedLocations.Landed(tower.Centre));
         Assert.Empty(StairStructures.Runs);
@@ -75,20 +64,20 @@ public partial class LocationsFirstTests
     {
         PlacedLocation tower = TowerOnAMound(biome, 0.6f, 2f, withEntrance: true);
         LandsByRoad(tower);
-        Assert.True(RoadNetworkGenerator.EntryRoadsFirst(tower.Entrances[0]));
     }
 
     /// <summary>A Mountains location with no entrances, the same mound shape (a staircase fits from the road's end, a road from
     /// further back): every target now takes the arrival ladder's order, every start's road before any start's staircase ("level,
-    /// then stairs", RoadNetworkGenerator.EntryRoadsFirst), so the road from further back lands it and no staircase is laid.</summary>
+    /// then stairs", RoadNetworkGenerator.PlanEntryTo), so the road from further back lands it and no staircase is laid.</summary>
     [Fact]
     public void AMountainsArrivalOntoALandingThatIsNoEntranceTriesEveryRoadFirst()
     {
-        PlacedLocation tower = TowerOnAMound(Heightmap.Biome.Mountain, 1.0f, 8f, withEntrance: false);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower"),
+        var rules = RoadRules.Plain with { BendRadius = 24f };
+        PlacedLocation tower = TowerOnAMound(Heightmap.Biome.Mountain, 1.0f, 8f, withEntrance: false, rules);
+        // The road's line rounded by the bend owner, as the mod's roads are (the suite runs plain roads, whose line is its legs).
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         Assert.True(PlacedLocations.Landed(tower.Centre));
         Assert.Empty(StairStructures.Runs);
-        Assert.True(RoadNetworkGenerator.EntryRoadsFirst(tower.Shape));
     }
 }

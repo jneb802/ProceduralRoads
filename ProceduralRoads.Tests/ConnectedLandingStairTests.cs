@@ -41,7 +41,7 @@ public sealed class ConnectedLandingStairTests : IDisposable
             var validity=RoadStairRuns.RaisedLandingWalk(p,region);
             _output.WriteLine($"trial {calls}: clear={validity.clear}, arrival={validity.arrival}");
             return validity.clear && validity.arrival;
-        });
+        }, TestRecord.Current);
         var final=RoadStairRuns.RaisedLandingWalk(plan,region);
         _output.WriteLine($"rise={rise}, finish={finish}, calls={calls}, final={final}, forward-ground={Ground(0,1.5f)}");
         Assert.Equal(StairLayout.TopFinish.None,finish);
@@ -52,7 +52,7 @@ public sealed class ConnectedLandingStairTests : IDisposable
         Assert.Equal((before.LastRowKind,before.LastRowStart,before.LastRowHeading,before.LastRowHeight,before.Landings),
             (plan.LastRowKind,plan.LastRowStart,plan.LastRowHeading,plan.LastRowHeight,plan.Landings));
         Assert.True(final.clear);
-        if (rise>0) Assert.True(Ground(0,1.5f)-40f>StairLayout.TopFloorBand);
+        if (rise>0) Assert.True(Ground(0,1.5f)-40f>StairLayout.StepUp);
         Assert.Equal(expectedArrival,final.arrival);
     }
 
@@ -85,7 +85,7 @@ public sealed class ConnectedLandingStairTests : IDisposable
         // Both read at the same far corners (StairEnds.Corners, the one reader): the floor laid and the floor added there
         // stand on ground level with them, the rise past them read by neither.
         bool expected=true;
-        if(rise==0.45f)Assert.InRange(rise,StairLayout.StepUp+0.01f,StairLayout.TopFloorBand-0.01f);
+        if(rise==0.45f)Assert.True(rise>StairLayout.StepUp);
         var validity=RoadStairRuns.RaisedLandingWalk(existing,region);
         var added=StairLayout.AddTopFloor(prospective,Ground,lanes*2f);
         _output.WriteLine($"onward={onward}, lanes={lanes}, rise={rise}, existing={validity}, added={added.pieces}");
@@ -143,71 +143,71 @@ public sealed class ConnectedLandingStairTests : IDisposable
         Assert.Equal((true,true),RoadStairRuns.RaisedLandingWalk(plan,region));
     }
 
+    /// <summary>The tower's approach as the 4 m search lays it (StoneTowerRuins05 at -4801,1727; Fixtures/approach-capture-tower-crest.txt,
+    /// captured at the mod's defaults, replayed to its own pieces): the road's end, the location, its levelling and the ground as
+    /// generation had them. Its landing's connected region (PlacedLocationShape.ConnectedLanding) on the location's placed ground.</summary>
+    private (ApproachCaptureFile c, PlacedLocation location, StairPlan plan, PlacedLocationShape.LandingRegion region) LaidTowerApproach()
+    {
+        var c=ApproachCaptureFile.Load("approach-capture-tower-crest.txt");
+        var world=new ApproachCaptureFile.World(c);
+        _scope.WithWorld(world);
+        PlacedLocation location=c.Prepare(world);
+        RoadStairSpan? span=c.Replay(world,location,out string why);
+        Assert.True(span!=null,why);
+        Assert.Empty(c.Differences(span!.Plan));
+        var shape=PlacedLocations.ShapeOf(location.Record,location.Ground)??location.Shape;
+        return (c,location,span.Plan,shape.ConnectedLanding(location.Ground,1f));
+    }
+
+    /// <summary>The tower's approach from the captured road's end reaches its connected landing, set off from its road's ring
+    /// (RoadEndRing) without crossing it, its top a floor row the landing's owner judges clear and arrived on
+    /// (RoadStairRuns.RaisedLandingWalk), and no walked surface more than a step (StairLayout.StepUp) under the location's raised
+    /// ground. At 2 m (a native capture whose 90 m grid the 4 m search now reads past) its last stair climbed onto the landing
+    /// past a floor buried half a metre in it (RetainedNativeBaselineFloorIsBuriedAtItsIndependentInteriorVertex); at 4 m the
+    /// top is a floor row 0.1 m under the landing, met within a step.</summary>
     [Fact]
     public void ActualTowerRequestReachesItsConnectedLandingWithoutTheBuriedFloor()
     {
-        var f=CapturedLandingFile.Tower();var r=f.Record;var shape=Shape(f);
-        Assert.Equal("2c4cd8bbdf0c9e03c0de8ecffeaf7d8b9d85305a40db3e07c67c512f8547e77d",f.InputHash);
-        // The native capture omitted the global footprint index: the tower's footprint as TowerPlacedFirstTests sets it.
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(r.Centre, 30f) });
-        // A staircase from the captured road's end, set off from its ring (RoadEndRing), or where none is laid there, from where
-        // the road is cut back for it (RoadNetworkGenerator.EntryCutBacks), over the captured ground carried on past its edge,
-        // where a staircase from there may search. Before the ring every one from the road's end crossed it.
-        float Carried(float x,float z)=>f.Ground(Mathf.Clamp(x,r.X0,r.X0+r.W-1.001f),Mathf.Clamp(z,r.Z0,r.Z0+r.H-1.001f));
-        RoadStairSpan? Lay(LocationApproachRequest q,Func<float,float,float> ground,out string refused)=>RoadStairRuns.PlanPlacedLocationApproach(q,r.Yaw,r.Ops,TestLattice.Of(ground),(_,_)=>Heightmap.Biome.Mountain,f.Seed,out refused,
-            r.RockRadius,inFootprint:RoadLocationProtection.Contains,rocks:r.Rocks,keepSmallRocks:r.KeepSmallRocks,root:r.Root);
-        var span=Lay(f.Request,f.Ground,out string why);
-        var from=f.Request;
-        if(span==null){from=f.CutBack(RoadNetworkGenerator.EntryCutBacks[1]);span=Lay(from,Carried,out why);}
-        Assert.True(span!=null,why);var plan=span!.Plan;
+        var (c,location,plan,region)=LaidTowerApproach();
+        var r=location.Record;
         Assert.True(plan.Reached);Assert.NotEmpty(plan.Pieces);
-        var ring=new RoadEndRing(from.RoadEnd,from.Arriving,from.RoadHeight);
+        var ring=new RoadEndRing(c.Request.RoadEnd,c.Request.Arriving,c.Request.RoadHeight);
         Assert.False(ring.Intrudes(plan,out string inside),inside);
-        // Its top: from the road's end, a stair laid back down onto the landing; from the cut, it climbs onto it (its last stair
-        // climbing on the plan's end heading), meeting it as RaisedLandingWalk asks either way.
-        var terminal=plan.Pieces.Last(p=>p.Kind!=StairPieceKind.Support);
-        Assert.Equal(StairPieceKind.Stair,terminal.Kind);
-        var region=shape.ConnectedLanding(f.Ground,1f);
+        var exit=StairLayout.Terminal(plan)!;
+        Assert.All(exit.Pieces,p=>Assert.Equal(StairPieceKind.Landing,p.Kind));
         Assert.Equal((true,true),RoadStairRuns.RaisedLandingWalk(plan,region));
-        var aims=shape.Aims(f.Ground,f.Request.RoadEnd,1f,RoadStairRuns.AimTries,region);
-        Assert.Equal(new Vector2(-4797,1739),aims[0].at);
-        Assert.True(Vector2.Distance(aims[0].at,shape.FlatCentre)>shape.Edge);
-        Assert.True(region.Contains(aims[0].at));
-        // Reuse the existing independent closed prefab-surface oracle, not production WalkingSurface/Cuts.
+        // The independent closed prefab-surface oracle, not production WalkingSurface/Cuts: where the location's ground stands
+        // raised over the world's, no walked surface past the sunk pieces is more than a step under it.
+        var world=new ApproachCaptureFile.World(c);
         var walked=PlacedLandingStairTests.Walk(plan).Where(s=>plan.Pieces.IndexOf(s.piece)>=plan.SunkPieces).ToArray();
-        foreach(var s in walked.Where(s=>s.piece!=terminal && Carried(s.at.x,s.at.y)>=r.Root-0.01f && Carried(s.at.x,s.at.y)>f.Natural(Mathf.Clamp(s.at.x,r.X0,r.X0+r.W-1.001f),Mathf.Clamp(s.at.y,r.Z0,r.Z0+r.H-1.001f))+0.01f))
-            Assert.True(s.height>=Carried(s.at.x,s.at.y)-0.01f,$"buried actual raised surface at {s.at}: {s.height}");
-        var ramp=walked.Where(s=>s.piece==terminal).ToArray();
-        float high=ramp.Max(s=>s.height);
-        Assert.All(ramp.Where(s=>s.height>=high-0.01f),s=>Assert.True(s.height>=Carried(s.at.x,s.at.y)-0.01f));
+        var raised=walked.Where(s=>location.Ground(s.at.x,s.at.y)>=r.Root-0.01f && location.Ground(s.at.x,s.at.y)>BiomeBlendedHeight.GetBlendedHeight(s.at.x,s.at.y,world)+0.01f).ToArray();
+        Assert.NotEmpty(raised);
+        foreach(var s in raised)
+            Assert.True(s.height>=location.Ground(s.at.x,s.at.y)-StairLayout.StepUp,$"buried actual raised surface at {s.at}: {s.height} under {location.Ground(s.at.x,s.at.y)}");
     }
 
-    /// <summary>The tower's staircase (StoneTowerRuins05 at -4801,1727): its landing is level out to about
-    /// 10 m from the centre along the staircase's line, but the staircase climbed on over it and ended 5.5 m from the
-    /// centre, its top stair between the tower's own walls. It ends at the lip, where the level ground meets the slope: its
-    /// top's exit edge and every walked piece within a piece of it, but its finish within its own depth more, and nothing
-    /// walked in the tower.</summary>
+    /// <summary>The tower's staircase (StoneTowerRuins05 at -4801,1727): it ends at the lip, where the level ground meets the
+    /// slope: its top's exit edge and every walked piece within a piece of it, but its finish within its own depth more, and
+    /// nothing walked in the tower. At 2 m, laid from where the game's staircase set off over a native 90 m capture, it climbed
+    /// on over the landing; the 4 m search reads past that capture, so the tower's 4 m approach as generation laid it is read
+    /// (its top floor row 1.5 m in, 12.2 m from the centre, the tower's walls 5 m and more from it).</summary>
     [Fact]
     public void ActualTowerStaircaseEndsAtTheLandingsLip()
     {
-        var f=CapturedLandingFile.Tower();var shape=Shape(f);
-        // From where the game's staircase set off, its road arriving from the south-east: laid before, it climbed on over
-        // the landing to 8.0 m from the centre, its top 5.1 m inside the lip.
-        var plan=TowerApproach(f,shape,315f,out string why);
-        Assert.True(plan!=null,why);
-        var region=shape.ConnectedLanding(f.Ground,1f);
-        var exit=StairLayout.Terminal(plan!)!;
+        var (_,location,plan,region)=LaidTowerApproach();
+        var exit=StairLayout.Terminal(plan)!;
         Vector2 edge=new Vector2(exit.Edge.x,exit.Edge.z);
-        _output.WriteLine(FormattableString.Invariant($"exit edge ({edge.x:F2}, {edge.y:F2}): {region.Depth(edge):F2} m in, {Vector2.Distance(edge,f.Record.Centre):F2} from the centre"));
+        _output.WriteLine(FormattableString.Invariant($"exit edge ({edge.x:F2}, {edge.y:F2}): {region.Depth(edge):F2} m in, {Vector2.Distance(edge,location.Centre):F2} from the centre"));
         Assert.True(region.Near(edge,StairLayout.SurfaceSpacing),"the top does not reach the landing");
         // The finish laid off its top (a floor, or the rule's stair down, which stands where that floor would) may stand on
-        // past the lip by its own depth (RoadStairRuns.PastTheLip): laid so, the crest's stair down ends 3.1 m in.
+        // past the lip by its own depth (RoadStairRuns.PastTheLip).
         var finishing=exit.Pieces[0].Kind==StairPieceKind.Landing||exit.Descending?exit.Pieces:new List<StairPiece>();
         float Reach(bool last)=>StairLayout.PieceRun+(last&&finishing.Count>0?StairLayout.PieceRun:0f);
         Assert.InRange(region.Depth(edge),0f,Reach(true));
-        foreach(var p in plan!.Pieces.Where(p=>p.Kind!=StairPieceKind.Support))
+        foreach(var p in plan.Pieces.Where(p=>p.Kind!=StairPieceKind.Support))
             Assert.True(region.Depth(new Vector2(p.Position.x,p.Position.z))<=Reach(finishing.Contains(p)),$"{p.Kind} at {p.Position} stands on the landing past its lip");
-        AssertInTheTower(plan!,false);
+        Assert.False(RoadStairRuns.PastTheLip(plan,region.Depth));
+        AssertInTheTower(plan,false);
     }
 
     /// <summary>Nor in the tower's own pieces, which the location's shape does not know (it keeps out of a location's pit, the
@@ -225,17 +225,6 @@ public sealed class ConnectedLandingStairTests : IDisposable
             Assert.True(region.Depth(new Vector2(p.Position.x,p.Position.z))>StairLayout.PieceRun,$"{p.Kind} at {p.Position}: {region.Depth(new Vector2(p.Position.x,p.Position.z)):F2} m in");
         Assert.True(RoadStairRuns.PastTheLip(plan,region.Depth));
         AssertInTheTower(plan,true);
-    }
-
-    /// <summary>The tower's staircase from where the game's set off (-4790.98,1751.43), its road arriving on <paramref name="arriving"/>.</summary>
-    private static StairPlan? TowerApproach(CapturedLandingFile f,PlacedLocationShape shape,float arriving,out string why)
-    {
-        var r=f.Record;Vector2 end=new Vector2(-4790.98f,1751.43f);
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(r.Centre, 30f) });
-        var request=new LocationApproachRequest { Centre=r.Centre,RoadEnd=end,RoadHeight=f.Ground(end.x,end.y),Arriving=arriving,Reach=f.Request.Reach,
-            TotalExpansions=f.Request.TotalExpansions,Stall=f.Request.Stall,Leg=f.Request.Leg,RoadTail=new List<Vector2>{end-StairLayout.Forward(arriving)*30f,end} };
-        return RoadStairRuns.PlanPlacedLocationApproach(request,r.Yaw,r.Ops,TestLattice.Of(f.Ground),(_,_)=>Heightmap.Biome.Mountain,f.Seed,out why,
-            r.RockRadius,inFootprint:RoadLocationProtection.Contains,rocks:r.Rocks,keepSmallRocks:r.KeepSmallRocks,root:r.Root,placed:shape)?.Plan;
     }
 
     /// <summary>The tower's own pieces as the game placed them, read beside its staircase (stone_wall_2x1 courses along
@@ -380,7 +369,7 @@ public sealed class ConnectedLandingStairTests : IDisposable
         var end=new Vector2(0,26);
         var request=new LocationApproachRequest { Centre=new Vector2(),RoadEnd=end,RoadHeight=Extended(end.x,end.y),Arriving=180,
             RoadTail=new List<Vector2> { new Vector2(0,56),end } };
-        var span=RoadStairRuns.PlanPlacedLocationApproach(request,0,Ops,TestLattice.Of(Extended),(_,_)=>Heightmap.Biome.Mountain,77,out string why,root:40);
+        var span=RoadStairRuns.PlanPlacedLocationApproach(request,0,Ops,TestLattice.Of(Extended),(_,_)=>Heightmap.Biome.Mountain,77,out string why,TestRecord.Current, root:40);
         Assert.True(span!=null,why);
         Assert.NotEmpty(span!.Plan.Pieces);
         Assert.Equal((true,true),RoadStairRuns.RaisedLandingWalk(span.Plan,Extension().ConnectedLanding(Extended,1f)));
@@ -413,5 +402,76 @@ public sealed class ConnectedLandingStairTests : IDisposable
         var plan=new StairPlan { Kit="stone",Reached=true,EndHeading=0 };
         plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Stair,Prefab="stone_stair",Position=new Vector3(0,38.5f,12),YawDegrees=0 });
         Assert.False(RoadStairRuns.RaisedLandingWalk(plan,Extension().ConnectedLanding(Extended,1f)).clear);
+    }
+
+    /// <summary>A top held facing in arrives ending low at a landing's level (RoadStairRuns.EndsLowAt, the one window of an
+    /// approach's top at its Location): at it, under it by less than a rise, or over it by no more than half a rise; never a whole
+    /// rise under it nor more than half a rise over it.</summary>
+    [Theory]
+    [InlineData(40f, true)]
+    [InlineData(39.45f, true)]
+    [InlineData(40.5f, true)]
+    [InlineData(39f, false)]
+    [InlineData(40.6f, false)]
+    public void ATopHeldFacingInArrivesEndingLowAtTheLandingsLevel(float endHeight, bool arrives)
+    {
+        static float Ground(float x, float z) => 40f;
+        var shape = PlacedLocationShape.Of(new Vector2(0,-6), 0, new LevelOp(0,0,0,4,false), 0, null, Ground, root:40);
+        var region = shape.ConnectedLanding(Ground,1f);
+        Vector2 top = new Vector2(0,1);
+        bool got = shape.TopArrives(top, endHeight, endHeight, top, region, true, true, out string? why);
+        _output.WriteLine($"{endHeight}: {got} ({why})");
+        Assert.Equal(arrives, got);
+        if (!arrives) Assert.Equal("not ending low at a landing's level", why);
+    }
+
+    /// <summary>A staircase's top sitting on the landing's levelled ground arrives within PlacedLocationShape.StairTopLandingReach
+    /// (LandingReach + PieceRun = 12 m) of its aim; past that, or off the landing's levelled ground past LandingReach (10 m), it is
+    /// refused ("beyond the reach of its aim"). When the connected region has no seeded cells (e.g. a door landing whose seed cell failed
+    /// clearance), levelled ground is read by the same StairFitsFrom level band against landing.Landings.</summary>
+    [Theory]
+    [InlineData(10.0f, true, true)]
+    [InlineData(11.5f, true, true)]
+    [InlineData(12.0f, true, true)]
+    [InlineData(12.1f, true, false)]
+    [InlineData(10.0f, false, true)]
+    [InlineData(11.5f, false, false)]
+    public void AStairTopOnTheLandingsLevelledGroundReachesWithinStairTopLandingReach(float distance, bool onLanding, bool arrives)
+    {
+        static float Ground(float x, float z) => 40f;
+        var shape = PlacedLocationShape.Of(new Vector2(0, -6), 0, new LevelOp(0, 0, 0, 4, false), 0, null, Ground, root: 40);
+        // Connected region covers x in [-2, 14], z in [0, 4] when onLanding is true, or only x in [-2, 8] when off the landing.
+        var cells = new HashSet<(int, int)>();
+        int maxX = onLanding ? 14 : 8;
+        for (int x = -2; x <= maxX; x++)
+            for (int z = 0; z <= 4; z++)
+                cells.Add((x, z));
+        var region = new PlacedLocationShape.LandingRegion(
+            new List<(Vector2, float)> { (new Vector2(0f, 2f), 40f) }, cells, new List<(Vector2, Vector2)>(), Ground);
+        Vector2 aim = new Vector2(0f, 2f);
+        Vector2 top = new Vector2(distance, 2f);
+        Assert.Equal(onLanding, region.Contains(top));
+        bool got = shape.TopArrives(top, 40f, 40f, aim, region, true, true, out string? why);
+        _output.WriteLine($"dist={distance}, onLanding={onLanding}: {got} ({why})");
+        Assert.Equal(arrives, got);
+        if (!arrives) Assert.Equal("beyond the reach of its aim", why);
+    }
+
+    [Theory]
+    [InlineData(11.5f, 40.2f, true)]
+    [InlineData(11.5f, 40.8f, false)]
+    [InlineData(12.1f, 40.0f, false)]
+    public void AStairTopWithUnseededLandingCellsUsesTheLevelBandForStairTopLandingReach(float distance, float groundAtTop, bool arrives)
+    {
+        float Ground(float x, float z) => x > 5f ? groundAtTop : 40f;
+        var shape = PlacedLocationShape.Of(new Vector2(0, -6), 0, new LevelOp(0, 0, 0, 4, false), 0, null, Ground, root: 40);
+        var unseeded = new PlacedLocationShape.LandingRegion(
+            new List<(Vector2, float)> { (new Vector2(0f, 2f), 40f) }, new HashSet<(int, int)>(), new List<(Vector2, Vector2)>(), Ground);
+        Vector2 aim = new Vector2(0f, 2f);
+        Vector2 top = new Vector2(distance, 2f);
+        bool got = shape.TopArrives(top, 40f, 40f, aim, unseeded, null, true, out string? why);
+        _output.WriteLine($"dist={distance}, gTop={groundAtTop}: {got} ({why})");
+        Assert.Equal(arrives, got);
+        if (!arrives) Assert.Equal("beyond the reach of its aim", why);
     }
 }

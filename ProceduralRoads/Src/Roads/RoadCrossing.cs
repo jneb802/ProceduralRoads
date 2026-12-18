@@ -42,6 +42,11 @@ public sealed class RoadCrossing
 
     public CrossingKind Kind = CrossingKind.Ford;
     public FordStyle Style = FordStyle.None;
+    /// <summary>Whether its ends were met under the bridge-end rules (RoadRules.BridgeEndsToWater, recorded where it is made from the
+    /// record: RoadCrossingDetector.Detect, the search's bridge, the valley viaduct): what decides the ground cut under its deck
+    /// (RoadNetworkGenerator.GroundOf), so the cut reads the crossing, never the rule again. Not saved: a saved network's
+    /// crossings are the ambient record's.</summary>
+    internal bool EndsToWater;
     /// <summary>The island worker that recorded it (<see cref="CrossIslandReads.Tag"/>): another island's worker does not see it.
     /// 0 for none. Not saved.</summary>
     public int Island;
@@ -121,6 +126,14 @@ public sealed class RoadCrossing
     /// <summary>An end met on a landing it shares with the facing end of the next structure along the road
     /// (StructureEnds.Share). Decided with the end, counted when the road is laid; not saved.</summary>
     internal bool FromShared, ToShared;
+    /// <summary>The height each end's landing was landed at (StructureEnds.Met.Landing, RoadStairRuns.Land): its own, or the landing it
+    /// shares with the next structure's end (StructureEnds.Share) or a held road end (StructureEnds.SharedHeldLanding). The road's stretch
+    /// to the end is landed at it (RoadSpatialGrid.LevelledEnds). Decided with the end; not saved.</summary>
+    internal float? FromLanding, ToLanding;
+    /// <summary>An end of a viaduct with no plain gate on any heading that the road leaves or reaches by its own staircase off
+    /// the deck's end row (a stair gate, StructureEnds.Flight): met flush at the deck's edge with no end stairs and no apron,
+    /// its staircase laid from that row with the road's own (RoadStairRuns.LayOnce). Decided with the end; not saved.</summary>
+    internal bool FromRowStairs, ToRowStairs;
 
     public override string ToString() => System.FormattableString.Invariant(
         $"{Kind}{(Kind == CrossingKind.Ford ? "/" + Style : "")} {FromBank} -> {ToBank}, {Width:F1} m{(Kit is BridgeStructures.Kit k ? ", " + k : "")}{(ValleyJump ? ", valley" : "")}");
@@ -243,17 +256,6 @@ public static class RoadCrossingDetector
     /// (RoadWater.River), which no levelling changes.</summary>
     internal static float Ground(float x, float z, WorldGenerator world) => RoadNetworkGenerator.GroundBeforeRoads(x, z, world);
 
-    /// <summary>
-    /// A bridge spans water, not land. The scan crosses the whole river band,
-    /// dry shore included, so a bar, hump or ridge inside it was decked over
-    /// and the deck ran through it. A run of ground above
-    /// <see cref="Waterline"/> at least <see cref="MinLand"/> long inside a
-    /// jump splits it, the land between built as road, and a deck end over
-    /// land standing above the deck is walked in (<see cref="OffLand"/>).
-    /// Walking every end in to the water instead, and raising the shore to
-    /// meet it, built a causeway out to the bridge. Settable for tests.
-    /// </summary>
-    internal static bool ToWater = true;
     /// <summary>Ground this far under the water line or deeper is channel; above it, land that splits a jump.</summary>
     public const float WaterDepth = 0.4f;
     public const float Waterline = RoadWater.Surface - WaterDepth;
@@ -265,14 +267,15 @@ public static class RoadCrossingDetector
 
     /// <summary>Waypoints at each end of every run of ground above the waterline
     /// at least <see cref="MinLand"/> long lying between water on a river jump,
-    /// so the jump is detected as two crossings with land between.</summary>
-    internal static void SplitAtLand(List<Vector2> path, WorldGenerator world)
+    /// so the jump is detected as two crossings with land between. A segment <paramref name="viaduct"/> says a viaduct
+    /// spans (<see cref="Detect"/>) is left whole.</summary>
+    internal static void SplitAtLand(List<Vector2> path, WorldGenerator world, System.Func<Vector2, Vector2, bool>? viaduct = null)
     {
         for (int i = path.Count - 1; i >= 1; i--)
         {
             Vector2 a = path[i - 1], b = path[i];
             float length = Vector2.Distance(a, b);
-            if (length < 2f * MinLand || !SegmentCrossesRiver(a, b, world)) continue;
+            if (length < 2f * MinLand || viaduct?.Invoke(a, b) == true || !SegmentCrossesRiver(a, b, world)) continue;
             int n = Mathf.CeilToInt(length / 2f);
             var dry = new bool[n + 1];
             for (int k = 0; k <= n; k++) dry[k] = AboveWaterline(a + (b - a) * (k / (float)n), world);
@@ -373,9 +376,9 @@ public static class RoadCrossingDetector
     /// (RoadNetworkGenerator.InvalidCrossings), as for shallow water no ford may cross. Runs on the geometry every
     /// other rule here has settled, and the line it walks along is the crossing's own, so the heading holds.
     /// </summary>
-    private static RoadCrossing ClearOfGround(RoadCrossing crossing, WorldGenerator world)
+    private static RoadCrossing ClearOfGround(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
-        float deck = BridgeStructures.DeckHeight(crossing, world);
+        float deck = BridgeStructures.DeckHeight(crossing, world, rules);
         if (GroundThroughDeck(crossing.FromBank, crossing.ToBank, deck, world) == null) return crossing;
         Vector2 from = OffLand(crossing.FromBank, crossing.ToBank, deck, world);
         Vector2 to = OffLand(crossing.ToBank, from, deck, world);
@@ -391,7 +394,7 @@ public static class RoadCrossingDetector
                 // The strip the road takes over runs from the outermost end the bridge ever had.
                 walked.FromLand = from != crossing.FromBank ? crossing.FromLand ?? crossing.FromBank : crossing.FromLand;
                 walked.ToLand = to != crossing.ToBank ? crossing.ToLand ?? crossing.ToBank : crossing.ToLand;
-                if (GroundThroughDeck(from, to, BridgeStructures.DeckHeight(walked, world), world) == null)
+                if (GroundThroughDeck(from, to, BridgeStructures.DeckHeight(walked, world, rules), world) == null)
                 {
                     System.Threading.Interlocked.Increment(ref DeckLineWalkedIn);
                     return walked;
@@ -408,10 +411,10 @@ public static class RoadCrossingDetector
     /// <paramref name="anyDepth"/>: the crossing's biome wades at any depth (RoadRules.WadesAnyDepth). <paramref name="fromBank"/>,
     /// <paramref name="toBank"/>: whether that end is a bank the road climbs out onto (false: the road's own end, in the water).</summary>
     internal static WadeVerdict WadeEligibility(float depth, bool anyDepth, Vector2 from, Vector2 to, WorldGenerator world,
-        bool standing = false, bool fromBank = true, bool toBank = true)
+        RoadRules rules, bool standing = false, bool fromBank = true, bool toBank = true)
     {
         if (!(standing ? depth <= ShallowMaxDepth : anyDepth || depth <= RoadConstants.FordWadeMaxDepth)) return WadeVerdict.TooDeep;
-        return WadeBanksWithinGrade(from, to, world, WadeSurface(standing, depth).floor, fromBank, toBank) ? WadeVerdict.Eligible : WadeVerdict.BanksTooSteep;
+        return WadeBanksWithinGrade(from, to, world, rules, WadeSurface(standing, depth).floor, fromBank, toBank) ? WadeVerdict.Eligible : WadeVerdict.BanksTooSteep;
     }
 
     /// <summary>Shallow wades paint the natural bed; a deeper standing pool raises it only to the wade limit.</summary>
@@ -428,10 +431,10 @@ public static class RoadCrossingDetector
     /// A painted bed (no <paramref name="floor"/>) is judged as it lies, every step of it. A levelled bed (a deeper standing
     /// pool's, at its <paramref name="floor"/>: <see cref="WadeSurface"/>) is judged on the profile the planner builds
     /// (<see cref="LevelledWadeWithinGrade"/>).</summary>
-    internal static bool WadeBanksWithinGrade(Vector2 from, Vector2 to, WorldGenerator world, float floor = float.NegativeInfinity,
+    internal static bool WadeBanksWithinGrade(Vector2 from, Vector2 to, WorldGenerator world, RoadRules rules, float floor = float.NegativeInfinity,
         bool fromBank = true, bool toBank = true)
     {
-        if (floor > float.NegativeInfinity) return LevelledWadeWithinGrade(from, to, world, floor, fromBank, toBank);
+        if (floor > float.NegativeInfinity) return LevelledWadeWithinGrade(from, to, world, floor, fromBank, toBank, rules);
         float step = SampleSpacing;
         float length = Vector2.Distance(from, to);
         int n = Mathf.Max(1, Mathf.CeilToInt(length / step));
@@ -454,14 +457,14 @@ public static class RoadCrossingDetector
     /// builds over it (RoadNetworkGenerator.PlanPieces plans it as road, RoadSpatialGrid.PlanRoadPath, no lower than the floor):
     /// the bed at its floor, the ground before roads standing over it kept, sampled every 2 m, and at each bank the road's ramp from the
     /// floor up to the bank's road (its ground, no lower than RoadWater.DryFloor), over the length the grade cap needs for
-    /// that rise (RoadGrade.EaseLength). The ramp cuts into the bank and never fills out over the bed (the owner's choice of 18 Nov
-    /// 2026: an abrupt lip keeps its span): the bank cut down within the cap (RoadGrade.CutWithin), which must keep the bank's
+    /// that rise (RoadGrade.EaseLength). The ramp cuts into the bank and never fills out over the bed (an abrupt lip keeps its
+    /// span): the bank cut down within the cap (RoadGrade.CutWithin), which must keep the bank's
     /// road at the bank, so the bank is wherever the ramp meets the land road and the road meets it level; its cut within the
-    /// earthwork cap (RoadNetworkGenerator.PastTerrainLimit, over the ground before roads, RoadNetworkGenerator.EarthworkLimit). A
+    /// earthwork cap (RoadNetworkGenerator.PastTerrainLimit, over the ground before roads, RoadRules.EarthworkLimit, the record passed). A
     /// bank only fill would meet within the cap is refused. The whole profile is then judged by the builder's grade judge
     /// (RoadSpatialGrid.WorstOverLimit): the bed between the ramps, every step of it, within the cap. A trench or ridge the road
     /// makes there is the built road's to search round (RoadNetworkGenerator.Ridges), as every road's.</summary>
-    private static bool LevelledWadeWithinGrade(Vector2 from, Vector2 to, WorldGenerator world, float floor, bool fromBank, bool toBank)
+    private static bool LevelledWadeWithinGrade(Vector2 from, Vector2 to, WorldGenerator world, float floor, bool fromBank, bool toBank, RoadRules rules)
     {
         float step = SampleSpacing;
         float length = Vector2.Distance(from, to);
@@ -501,7 +504,7 @@ public static class RoadCrossingDetector
                     i => (i == 0 && a == 0 && fromBank) || (i == end && b == last && toBank))) return false;
             for (int i = 0; i < rampHeights.Count; i++)
             {
-                if (RoadNetworkGenerator.PastTerrainLimit(rampPoints[i], rampHeights[i], RoadNetworkGenerator.EarthworkLimit, world)) return false;
+                if (RoadNetworkGenerator.PastTerrainLimit(rampPoints[i], rampHeights[i], rules.EarthworkLimit, world)) return false;
                 heights[a + i] = rampHeights[i];
             }
             return true;
@@ -531,58 +534,47 @@ public static class RoadCrossingDetector
     private const float MinTrimmedPier = 2f;
     private const float ShoreStep = 0.5f;
 
-    /// <summary>Relative odds of each ford style among the styles a site
-    /// allows, equal by default. 0 removes a style; when every allowed style
-    /// is 0 the site raises the road (always allowed). Settable for tests.</summary>
-    public static float ConfiguredWadeWeight = RoadConstants.DefaultFordStyleWeight;
-    public static float ConfiguredRaiseWeight = RoadConstants.DefaultFordStyleWeight;
-    public static float ConfiguredSpanWeight = RoadConstants.DefaultFordStyleWeight;
-
-    /// <summary>Decline a bank-top climb that would put the deck out of
-    /// reach of vanilla's structural support (RoadConstants.MaxBridgePierHeight).
-    /// Settable for tests.</summary>
-    internal static bool DeclineTallClimbs = true;
-
     /// <summary>Which arm of the trim ladder each over-tall climb took.
     /// Reported so a rule that never fires is visible as a zero rather than
     /// as an unchanged result that looks like agreement.</summary>
-    public static int TrimSeen, TrimAlreadyFine, TrimNoBanks, TrimStillTall, TrimTrimmed, TrimToEdge, TrimStuck;
-
-    public static void SetFordStyleWeights(float wade, float raise) => SetFordStyleWeights(wade, raise, ConfiguredSpanWeight);
-
-    public static void SetFordStyleWeights(float wade, float raise, float span)
-    {
-        ConfiguredWadeWeight = Mathf.Max(0f, wade);
-        ConfiguredRaiseWeight = Mathf.Max(0f, raise);
-        ConfiguredSpanWeight = Mathf.Max(0f, span);
-    }
+    public static int TrimSeen, TrimAlreadyFine, TrimNoBanks, TrimTrimmed, TrimToEdge, TrimStuck;
 
     /// <summary>The crossings on a path, classified as the pathfinder
     /// accepted them: with <paramref name="bridges"/> a jump longer than a
     /// ford, or over water too deep or sailable for one, is a bridge and a
     /// ford may be spanned; without <paramref name="fords"/> every crossing
-    /// is a bridge; without bridges every crossing is a ford.</summary>
-    public static List<RoadCrossing> Detect(List<Vector2> path, WorldGenerator world, bool bridges = false, bool fords = true,
-        IReadOnlyList<(Vector2 site, FordStyle style)>? refusedShallows = null)
+    /// is a bridge; without bridges every crossing is a ford. A segment
+    /// <paramref name="viaduct"/> says is a river viaduct the search bought (DvergrViaduct.AddJumps lays it) is not a river
+    /// crossing of the detector's, nor split at its land, nor a standing-water run's
+    /// (DetectShallows): the viaduct owns all the water under it (RoadCrossingDetector.LineOverWater).</summary>
+    public static List<RoadCrossing> Detect(List<Vector2> path, WorldGenerator world, RoadRules rules, bool bridges = false, bool fords = true,
+        IReadOnlyList<(Vector2 site, FordStyle style)>? refusedShallows = null, System.Func<Vector2, Vector2, bool>? viaduct = null)
     {
         List<RoadCrossing> crossings = new();
         if (path == null || path.Count < 2 || world == null)
             return crossings;
-        if (bridges && ToWater)
-            SplitAtLand(path, world);
+        if (bridges && rules.BridgeEndsToWater)
+            SplitAtLand(path, world, viaduct);
 
+        bool anyRiverSeg = false;
         for (int i = 1; i < path.Count; i++)
         {
-            if (!SegmentCrossesRiver(path[i - 1], path[i], world))
+            if (viaduct?.Invoke(path[i - 1], path[i]) == true || !SegmentCrossesRiver(path[i - 1], path[i], world))
                 continue;
-            RoadCrossing? crossing = Build(path, i - 1, i, world, bridges, fords);
-            if (crossing != null)
-                crossings.Add(crossing);
+            anyRiverSeg = true;
+            RoadCrossing? crossing = Build(path, i - 1, i, world, bridges, fords, rules);
+            if (crossing == null)
+                continue;
+            // The segments a crossing consumes are not judged again (ConsumeInterval).
+            ConsumeInterval(crossings, crossing);
+            if (crossing.ToIndex > i) i = crossing.ToIndex;
+            crossings.Add(crossing);
         }
-        if ((fords || bridges) && Shallows)
+        if ((fords || bridges) && rules.Shallows)
         {
-            DetectShallows(path, world, bridges, fords, crossings, refusedShallows);
+            DetectShallows(path, world, rules, bridges, fords, crossings, refusedShallows, viaduct, skipRiverCheck: !anyRiverSeg);
             crossings.Sort((x, y) => x.FromIndex.CompareTo(y.FromIndex));
+            JoinStripsToShallows(path, world, rules, bridges, fords, crossings, refusedShallows, viaduct);
             var spacingRefusals = refusedShallows == null
                 ? new List<(Vector2 site, FordStyle style)>() : new List<(Vector2 site, FordStyle style)>(refusedShallows);
             while (KeepStructuresApart(crossings) is RoadCrossing crowded)
@@ -590,8 +582,9 @@ public static class RoadCrossingDetector
                 // Reclassify a deep pool through its owner, with full bank context and its prior treatment refusals.
                 spacingRefusals.Add((crowded.ShallowSite!.Value, FordStyle.Span));
                 crossings.RemoveAll(c => c.Shallow);
-                DetectShallows(path, world, bridges, fords, crossings, spacingRefusals);
+                DetectShallows(path, world, rules, bridges, fords, crossings, spacingRefusals, viaduct, skipRiverCheck: !anyRiverSeg);
                 crossings.Sort((x, y) => x.FromIndex.CompareTo(y.FromIndex));
+                JoinStripsToShallows(path, world, rules, bridges, fords, crossings, spacingRefusals, viaduct);
             }
             // Spacing may replace a shallow span with a raise. It cannot bring back a treatment this plan already refused.
             if (refusedShallows != null)
@@ -600,7 +593,8 @@ public static class RoadCrossingDetector
                         if (c.ShallowSite == refused.site && c.Style == refused.style) c.Invalid = true;
         }
         if (bridges)
-            JoinSharedBanks(path, crossings, world, fords);
+            JoinSharedBanks(path, crossings, world, fords, rules);
+        foreach (RoadCrossing c in crossings) c.EndsToWater = rules.BridgeEndsToWater;
         return crossings;
     }
 
@@ -615,38 +609,52 @@ public static class RoadCrossingDetector
     /// otherwise both stay as they were, and an end neither can meet is refused as
     /// before (StructureEnds.MeetEnds).
     /// </summary>
-    internal static void JoinSharedBanks(List<Vector2> path, List<RoadCrossing> crossings, WorldGenerator world, bool fords)
+    internal static void JoinSharedBanks(List<Vector2> path, List<RoadCrossing> crossings, WorldGenerator world, bool fords, RoadRules rules)
     {
         crossings.Sort((x, y) => x.FromIndex.CompareTo(y.FromIndex));
         for (int k = 1; k < crossings.Count; k++)
         {
             RoadCrossing a = crossings[k - 1], b = crossings[k];
             if (!SharesABank(a, b)) continue;
-            if (Joined(path, a, b, world, fords) is not RoadCrossing joined) continue;
+            if (Joined(path, a, b, world, fords, rules) is not RoadCrossing joined) continue;
             crossings[k - 1] = joined;
             crossings.RemoveAt(k);
             k--;
+            // The joined crossing's bank-top climb consumes its interval as a single jump's does.
+            ConsumeInterval(crossings, joined);
+            k = crossings.IndexOf(joined);
         }
     }
 
+    /// <summary>
+    /// A crossing is its banks and the interval of the path it consumes
+    /// (<see cref="RoadCrossing.FromIndex"/>, <see cref="RoadCrossing.ToIndex"/>). A bank-top climb (<see cref="Build"/>) can walk a
+    /// bank on over another wet run, which then lies under <paramref name="crossing"/>'s deck: every other crossing inside its
+    /// interval is dropped, either way along the path (a far top over the runs after it, a near top over those before it), as a
+    /// pool's run inside a crossing is never measured (DetectShallows, Taken). The search's jump (JumpCrossings) and the build
+    /// read the one crossing.
+    /// </summary>
+    private static void ConsumeInterval(List<RoadCrossing> crossings, RoadCrossing crossing) =>
+        crossings.RemoveAll(c => c != crossing && c.FromIndex >= crossing.FromIndex && c.ToIndex <= crossing.ToIndex);
+
     /// <summary>Whether two crossings on one road share a bank: both structures (BridgeStructures.HasDeck) with less than a
-    /// stub of road between them (StructureEnds.StubLength), the rule <see cref="KeepStructuresApart"/> asks.</summary>
+    /// stub of road between them (StructureEnds.StubBetweenBanks), the rule <see cref="KeepStructuresApart"/> asks.</summary>
     internal static bool SharesABank(RoadCrossing a, RoadCrossing b) =>
-        BridgeStructures.HasDeck(a) && BridgeStructures.HasDeck(b) && Vector2.Distance(a.ToBank, b.FromBank) < StructureEnds.StubLength;
+        BridgeStructures.HasDeck(a) && BridgeStructures.HasDeck(b) && StructureEnds.StubBetweenBanks(Vector2.Distance(a.ToBank, b.FromBank));
 
     /// <summary>The one crossing two that share a bank (<see cref="SharesABank"/>) become, or null where it is not one valid
     /// structure within the bridge span with a kit that fits (<see cref="JoinSharedBanks"/>).</summary>
-    internal static RoadCrossing? Joined(List<Vector2> path, RoadCrossing a, RoadCrossing b, WorldGenerator world, bool fords)
+    internal static RoadCrossing? Joined(List<Vector2> path, RoadCrossing a, RoadCrossing b, WorldGenerator world, bool fords, RoadRules rules)
     {
         if (a.FromIndex < 0 || b.ToIndex >= path.Count || a.FromIndex >= b.ToIndex) return null;
-        RoadCrossing? joined = Build(path, a.FromIndex, b.ToIndex, world, bridges: true, fords);
+        RoadCrossing? joined = Build(path, a.FromIndex, b.ToIndex, world, bridges: true, fords, rules);
         if (joined == null || joined.Invalid || !BridgeStructures.HasDeck(joined) || joined.Width > RoadConstants.MaxBridgeSpan) return null;
-        if (!BridgeStructures.IsViaduct(joined, world) && BridgeStructures.KitsThatFit(joined, world).Count == 0) return null;
+        if (!BridgeStructures.IsViaduct(joined, world, rules) && BridgeStructures.KitsThatFit(joined, world, rules).Count == 0) return null;
         return joined;
     }
 
     /// <summary>
-    /// Two structures on one road with less than a stub of road between them (StructureEnds.StubLength: a span's end apron
+    /// Two structures on one road with less than a stub of road between them (StructureEnds.StubBetweenBanks: a span's end apron
     /// and its approach need that much) would stand on each other's ends: the later shallow one (else the earlier) is
     /// raised instead when shallow, or returned for reclassification through DetectShallows when deep. Each pool keeps its own crossing: merged, two pools would make a
     /// crossing longer than a ford may be.
@@ -657,7 +665,7 @@ public static class RoadCrossingDetector
         for (int k = 1; k < crossings.Count; k++)
         {
             RoadCrossing a = crossings[k - 1], b = crossings[k];
-            if (!Structure(a) || !Structure(b) || Vector2.Distance(a.ToBank, b.FromBank) >= StructureEnds.StubLength) continue;
+            if (!Structure(a) || !Structure(b) || !StructureEnds.StubBetweenBanks(Vector2.Distance(a.ToBank, b.FromBank))) continue;
             RoadCrossing? raised = b.Shallow && b.Kind == CrossingKind.Ford ? b : a.Shallow && a.Kind == CrossingKind.Ford ? a : null;
             if (raised == null) continue;
             if (!WadeSurface(raised.Shallow, RoadWater.DepthOver(raised.RiverbedHeight)).followTerrain) return raised;
@@ -666,8 +674,6 @@ public static class RoadCrossingDetector
         return null;
     }
 
-    /// <summary>Standing water is detected on the ground before roads (<see cref="Ground"/>) by the same owner as river crossings. Settable for tests.</summary>
-    internal static bool Shallows = true;
     /// <summary>A wet run shorter than one path cell is a puddle: the dry-land floor raises it.</summary>
     public const float ShallowMinLength = RoadConstants.PathfindingCellSize;
     /// <summary>The deepest standing water a ford may raise. Deeper water needs a bridge.</summary>
@@ -696,8 +702,34 @@ public static class RoadCrossingDetector
         return null;
     }
 
-    private static void DetectShallows(List<Vector2> path, WorldGenerator world, bool bridges, bool fords, List<RoadCrossing> crossings,
-        IReadOnlyList<(Vector2 site, FordStyle style)>? refusedShallows)
+    /// <summary>
+    /// A river ford with no deck (a raised or waded strip of a river's water) that meets a standing-water run end to end is one
+    /// crossing with it, not its own: the run is measured again with the strip's segments in it (<see cref="DetectShallows"/>'s
+    /// strips), so the water from the structure's bank out over the shelf is one ford, as a fine path reads it where the river's
+    /// own crossing is the structure. A strip no run takes in is kept as it was.
+    /// </summary>
+    private static void JoinStripsToShallows(List<Vector2> path, WorldGenerator world, RoadRules rules, bool bridges, bool fords,
+        List<RoadCrossing> crossings, IReadOnlyList<(Vector2 site, FordStyle style)>? refusedShallows, System.Func<Vector2, Vector2, bool>? viaduct)
+    {
+        List<RoadCrossing>? strips = null;
+        foreach (RoadCrossing c in crossings)
+            if (!c.Shallow && c.Kind == CrossingKind.Ford && !BridgeStructures.HasDeck(c)
+                && crossings.Exists(s => s.Shallow && (s.FromIndex == c.ToIndex || s.ToIndex == c.FromIndex)))
+                (strips ??= new List<RoadCrossing>()).Add(c);
+        if (strips == null) return;
+        var segments = new HashSet<int>();
+        foreach (RoadCrossing c in strips)
+            for (int seg = c.FromIndex; seg < c.ToIndex; seg++) segments.Add(seg);
+        crossings.RemoveAll(c => c.Shallow || strips.Contains(c));
+        DetectShallows(path, world, rules, bridges, fords, crossings, refusedShallows, viaduct, segments);
+        foreach (RoadCrossing c in strips)
+            if (!crossings.Exists(s => s.Shallow && s.FromIndex <= c.FromIndex && s.ToIndex >= c.ToIndex)) crossings.Add(c);
+        crossings.Sort((x, y) => x.FromIndex.CompareTo(y.FromIndex));
+    }
+
+    private static void DetectShallows(List<Vector2> path, WorldGenerator world, RoadRules rules, bool bridges, bool fords, List<RoadCrossing> crossings,
+        IReadOnlyList<(Vector2 site, FordStyle style)>? refusedShallows, System.Func<Vector2, Vector2, bool>? viaduct = null,
+        HashSet<int>? strips = null, bool skipRiverCheck = false)
     {
         // Measure the whole pool at a wet destination as at a through crossing (its kind, its site). Only a wade can end
         // inside it, judged on the stretch the road walks up to the requested end (Close); its banks are clipped back to the
@@ -763,12 +795,17 @@ public static class RoadCrossingDetector
         // outside every crossing already found.
         bool Taken(int seg)
         {
+            // A river strip joined to the run beside it (JoinStripsToShallows) is the run's.
+            if (strips != null && strips.Contains(seg - offset)) return false;
             for (int i = 0; i < crossings.Count; i++)
             {
                 var c = crossings[i];
                 int at = i < firstCrossing ? seg - offset : seg;
                 if (at >= c.FromIndex && at < c.ToIndex) return true;
             }
+            // A river viaduct's segment is the viaduct's (Detect's viaduct), as in the river loop.
+            if (viaduct?.Invoke(path[seg], path[seg + 1]) == true) return true;
+            if (skipRiverCheck && (!before.HasValue || seg > 0) && (!after.HasValue || seg < path.Count - 2)) return false;
             return SegmentCrossesRiver(path[seg], path[seg + 1], world);
         }
         int runSeg = -1; Vector2 runStart = default; float runLen = 0f, bed = float.MaxValue;
@@ -817,7 +854,7 @@ public static class RoadCrossingDetector
                 }
                 bool ownFrom = insideFrom || landingFrom, ownTo = insideTo || landingTo;
                 float wadeBed = insideFrom || insideTo ? Profile(wadeFrom.top, wadeTo.top, world).riverbed : bed;
-                WadeVerdict wade = WadeEligibility(RoadWater.DepthOver(wadeBed), false, wadeFrom.top, wadeTo.top, world, standing: true,
+                WadeVerdict wade = WadeEligibility(RoadWater.DepthOver(wadeBed), false, wadeFrom.top, wadeTo.top, world, rules, standing: true,
                     fromBank: !ownFrom, toBank: !ownTo);
                 if ((!ownFrom && !RoadWater.BuiltDry(wadeFrom.height)) || (!ownTo && !RoadWater.BuiltDry(wadeTo.height))) wade = WadeVerdict.BanksTooSteep;
                 if (ford)
@@ -844,17 +881,17 @@ public static class RoadCrossingDetector
                         }
                 if (ford && eligible.Count == 0) c.Invalid = true;
                 c.Style = !ford || eligible.Count == 0 ? FordStyle.None
-                    : PickFordStyle(eligible, SiteHash(site), standing: true);
+                    : PickFordStyle(eligible, SiteHash(site), rules, standing: true);
                 // The deck-line rule (ClearOfGround) for the span this pool would get.
                 if (c.Style == FordStyle.Span && spanTo.HasValue)
                 {
                     var span = RoadCrossing.Between(runStart, spanTo.Value, bed, fairwayCenter, fairwayWidth, CrossingKind.Ford, FordStyle.Span);
-                    if (GroundThroughDeck(span.FromBank, span.ToBank, BridgeStructures.DeckHeight(span, world), world) != null)
+                    if (GroundThroughDeck(span.FromBank, span.ToBank, BridgeStructures.DeckHeight(span, world, rules), world) != null)
                     {
                         System.Threading.Interlocked.Increment(ref DeckLineSpanDropped);
                         eligible.Remove(FordStyle.Span);
                         spanTo = null;
-                        c.Style = eligible.Count == 0 ? FordStyle.None : PickFordStyle(eligible, SiteHash(site), standing: true);
+                        c.Style = eligible.Count == 0 ? FordStyle.None : PickFordStyle(eligible, SiteHash(site), rules, standing: true);
                         if (eligible.Count == 0) c.Invalid = true;
                     }
                 }
@@ -895,7 +932,7 @@ public static class RoadCrossingDetector
                             c = turned;
                         }
                     }
-                    c = ClearOfGround(c, world);
+                    c = ClearOfGround(c, world, rules);
                     c.Shallow = true;
                     if (c.Width > RoadConstants.MaxBridgeSpan
                         || !BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(c.Direction))) c.Invalid = true;
@@ -988,16 +1025,23 @@ public static class RoadCrossingDetector
             float t = (float)s / samples;
             float x = a.x + (b.x - a.x) * t;
             float y = a.y + (b.y - a.y) * t;
-            float weight = 0f;
-            if (!standing) world.GetRiverWeight(x, y, out weight, out _);
-            if ((standing || RoadWater.River(weight))
-                && RoadWater.Wet(ground != null ? ground(new Vector2(x, y)) : Ground(x, y, world)))
+            float h = ground != null ? ground(new Vector2(x, y)) : Ground(x, y, world);
+            if (!RoadWater.Wet(h)) continue;
+            if (standing || RoadWater.River(RoadWater.RiverAt(world, new Vector2(x, y))))
                 return true;
         }
         return false;
     }
 
-    private static RoadCrossing? Build(List<Vector2> path, int fromIndex, int toIndex, WorldGenerator world, bool bridges, bool fords)
+    /// <summary>Whether there is water under the line from <paramref name="a"/> to
+    /// <paramref name="b"/> as this detector reads it: river water (<see cref="SegmentCrossesRiver"/>, its river loop's test) or,
+    /// with RoadRules.Shallows, any water on the same samples (the standing water it measures). The one reader a valley
+    /// viaduct's line asks (DvergrViaduct.ValleyCrossing, GradeDeck.OverRiver), so the search prices as a river viaduct exactly
+    /// the line the build's detector leaves to it (DvergrViaduct.IsRiverJump).</summary>
+    internal static bool LineOverWater(Vector2 a, Vector2 b, WorldGenerator world, RoadRules rules) =>
+        SegmentCrossesRiver(a, b, world, standing: rules.Shallows);
+
+    private static RoadCrossing? Build(List<Vector2> path, int fromIndex, int toIndex, WorldGenerator world, bool bridges, bool fords, RoadRules rules)
     {
         Vector2 a = path[fromIndex], b = path[toIndex];
         float jumpLength = Vector2.Distance(a, b);
@@ -1085,10 +1129,10 @@ public static class RoadCrossingDetector
         {
             float depth = RoadWater.DepthOver(riverbed);
             eligible.Add(FordStyle.Raise);
-            WadeVerdict wade = WadeEligibility(depth, water.WadesAnyDepth, from, to, world);
+            WadeVerdict wade = WadeEligibility(depth, water.WadesAnyDepth, from, to, world, rules);
             if (wade == WadeVerdict.Eligible) eligible.Add(FordStyle.Wade);
             if (bridges && width >= RoadConstants.FordSpanMinWidth) eligible.Add(FordStyle.Span);
-            style = PickFordStyle(eligible, SiteHash(center));
+            style = PickFordStyle(eligible, SiteHash(center), rules);
             // A wade its banks rule out is a short bridge where one fits.
             if (wade == WadeVerdict.BanksTooSteep && eligible.Contains(FordStyle.Span)) style = FordStyle.Span;
         }
@@ -1188,7 +1232,7 @@ public static class RoadCrossingDetector
             {
                 // A span nobody can repair is worse than a ford they can wade.
                 eligible.Remove(FordStyle.Span);
-                style = PickFordStyle(eligible, SiteHash(center));
+                style = PickFordStyle(eligible, SiteHash(center), rules);
             }
         }
 
@@ -1215,9 +1259,9 @@ public static class RoadCrossingDetector
         // A free span stands on its banks with nothing in the water, so the
         // pier ceiling has no column to apply to. Exempting it is what lets a
         // narrow deep channel be crossed at all.
-        if (!ford && onTops && DeclineTallClimbs
+        if (!ford && onTops && rules.DeclineTallClimbs
             && Vector2.Distance(from, to) > BridgeLayout.FreeSpanMaxWidth)
-            TrimClimbToSupportCeiling(path, world, carriesPieces,
+            TrimClimbToSupportCeiling(world, carriesPieces,
                 ref from, ref to, ref fromIndex, ref toIndex, ref onTops,
                 ref riverbed, ref fairwayCenter, ref fairwayWidth,
                 edgeFrom, edgeTo, edgeFromIndex, edgeToIndex);
@@ -1231,7 +1275,7 @@ public static class RoadCrossingDetector
         }
 
         Vector2? fromLand = null, toLand = null;
-        if (!ford && !onTops && water.BridgesOffLand && ToWater)
+        if (!ford && !onTops && water.BridgesOffLand && rules.BridgeEndsToWater)
         {
             // Along the same line, so the heading and its placeability hold.
             float deck = Mathf.Max(Mathf.Max(Ground(from.x, from.y, world),
@@ -1253,12 +1297,12 @@ public static class RoadCrossingDetector
         // Last, on the settled geometry: no deck through the ground between its banks (ClearOfGround). A ford span
         // whose deck would meet ground is laid as another ford style, as for one no hammer can place.
         if (!ford)
-            crossing = ClearOfGround(crossing, world);
-        else if (style == FordStyle.Span && GroundThroughDeck(from, to, BridgeStructures.DeckHeight(crossing, world), world) != null)
+            crossing = ClearOfGround(crossing, world, rules);
+        else if (style == FordStyle.Span && GroundThroughDeck(from, to, BridgeStructures.DeckHeight(crossing, world, rules), world) != null)
         {
             System.Threading.Interlocked.Increment(ref DeckLineSpanDropped);
             eligible.Remove(FordStyle.Span);
-            crossing.Style = PickFordStyle(eligible, SiteHash(center));
+            crossing.Style = PickFordStyle(eligible, SiteHash(center), rules);
         }
         return crossing;
     }
@@ -1287,11 +1331,11 @@ public static class RoadCrossingDetector
     /// without reading the water.
     /// The one owner of ford or bridge (docs/OWNERS.md).
     /// </summary>
-    internal static bool IsFordJump(Vector2 a, Vector2 b, WorldGenerator world)
+    internal static bool IsFordJump(Vector2 a, Vector2 b, WorldGenerator world, RoadRules rules)
     {
-        if (Shallows && !SegmentCrossesRiver(a, b, world))
+        if (rules.Shallows && !SegmentCrossesRiver(a, b, world))
         {
-            var crossings = Detect(new List<Vector2> { a, b }, world, bridges: true);
+            var crossings = Detect(new List<Vector2> { a, b }, world, rules, bridges: true);
             return crossings.Count > 0 && crossings.TrueForAll(c => !c.Invalid && c.Kind == CrossingKind.Ford);
         }
         float jumpLength = Vector2.Distance(a, b);
@@ -1356,17 +1400,17 @@ public static class RoadCrossingDetector
         return (riverbed, fairwayCenter, fairwayWidth);
     }
 
-    private static float WeightOf(FordStyle style) => style switch
+    private static float WeightOf(FordStyle style, RoadRules rules) => style switch
     {
-        FordStyle.Wade => ConfiguredWadeWeight,
-        FordStyle.Raise => ConfiguredRaiseWeight,
-        FordStyle.Span => ConfiguredSpanWeight,
+        FordStyle.Wade => rules.WadeWeight,
+        FordStyle.Raise => rules.RaiseWeight,
+        FordStyle.Span => rules.SpanWeight,
         _ => 0f,
     };
 
     /// <summary>Weighted pick driven by the site hash, so a world regenerates
     /// with the same river fords. Standing pools always try Wade, Span, then Raise.</summary>
-    internal static FordStyle PickFordStyle(List<FordStyle> eligible, int hash, bool standing = false)
+    internal static FordStyle PickFordStyle(List<FordStyle> eligible, int hash, RoadRules rules, bool standing = false)
     {
         if (standing)
             return eligible.Contains(FordStyle.Wade) ? FordStyle.Wade
@@ -1375,7 +1419,7 @@ public static class RoadCrossingDetector
         bool equal = true;
         foreach (FordStyle s in eligible)
         {
-            float w = Mathf.Max(0f, WeightOf(s));
+            float w = Mathf.Max(0f, WeightOf(s, rules));
             total += w;
             if (first < 0f) first = w;
             else if (FloatBits.Abs(w - first) > 1e-6f) equal = false;
@@ -1388,7 +1432,7 @@ public static class RoadCrossingDetector
         float r = (hash & 0xFFFF) / 65536f * total;
         foreach (FordStyle s in eligible)
         {
-            float w = Mathf.Max(0f, WeightOf(s));
+            float w = Mathf.Max(0f, WeightOf(s, rules));
             if (w <= 0f) continue;
             if (r < w) return s;
             r -= w;
@@ -1598,7 +1642,7 @@ public static class RoadCrossingDetector
 
     /// <summary>The biome of the jump from <paramref name="a"/> to <paramref name="b"/> as the detector reads a crossing's: at
     /// the middle of its two shores (<see cref="Shore"/> each way, RoadBiome.OfCrossing). The search reads a jump's here
-    /// (RoadPathfinder's crossing facts), so it prices the bridge the detector builds (the owner's decision of 13 Nov 2026).</summary>
+    /// (RoadPathfinder's crossing facts), so it prices the bridge the detector builds.</summary>
     internal static Heightmap.Biome ShoreBiome(Vector2 a, Vector2 b, WorldGenerator world) =>
         RoadBiome.OfCrossing(Shore(a, b, world), Shore(b, a, world), world);
 
@@ -1662,7 +1706,7 @@ public static class RoadCrossingDetector
     /// the call site would sample a different line from the one measured here.
     /// </summary>
     private static void TrimClimbToSupportCeiling(
-        List<Vector2> path, WorldGenerator world, bool carriesPieces,
+        WorldGenerator world, bool carriesPieces,
         ref Vector2 from, ref Vector2 to, ref int fromIndex, ref int toIndex, ref bool onTops,
         ref float riverbed, ref Vector2 fairwayCenter, ref float fairwayWidth,
         Vector2 edgeFrom, Vector2 edgeTo, int edgeFromIndex, int edgeToIndex)

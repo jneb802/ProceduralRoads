@@ -32,13 +32,16 @@ public static class RoadConnectionPlanner
         Func<Location,Location,float?> price, Func<Location,Location,bool> build,
         Func<Location,bool> joinNetwork, Func<string,int> priority,
         Action<Location,string> report, Action<int>? settled = null, Action<int>? pricing = null, Action? pricedOne = null, Action? connecting = null,
-        Action<int,bool>? attempted = null)
+        Action<int,bool>? attempted = null, bool rooted = true)
     {
         if (locations.Count < 2) return;
+        // Index 0 is the tree's root. Not rooted (an island without the spawn) it is no location:
+        // never priced or built, and the tree starts from the location the rule for one with no priced edge takes.
+        int first = rooted ? 0 : 1;
         static (int,int) Key(int a,int b) => a<b ? (a,b) : (b,a);
         var pairs = new HashSet<(int,int)>();
-        for (int a=0; a<locations.Count; a++)
-            foreach (int b in Enumerable.Range(0,locations.Count).Where(b => b!=a)
+        for (int a=first; a<locations.Count; a++)
+            foreach (int b in Enumerable.Range(first,locations.Count-first).Where(b => b!=a)
                 .OrderBy(b => Vector3.SqrMagnitude(locations[a].Position-locations[b].Position)).ThenBy(b=>b).Take(PairNeighbours))
                 if (Vector3.Distance(locations[a].Position,locations[b].Position)<=PairReach)
                     pairs.Add(Key(a,b));
@@ -72,8 +75,16 @@ public static class RoadConnectionPlanner
             if (cost.HasValue && !float.IsNaN(cost.Value) && !float.IsInfinity(cost.Value))
                 costs.Add(ordered[i],cost.Value);
         }
-        var tree = new SortedSet<int> { 0 };
+        var tree = new SortedSet<int>();
         var remaining = new SortedSet<int>(Enumerable.Range(1,locations.Count-1));
+        if (rooted) tree.Add(0);
+        else
+        {
+            // The root: the location the rule for one with no priced edge takes (below), highest priority, then index.
+            int root = remaining.OrderByDescending(i=>priority(locations[i].Name)).ThenBy(i=>i).First();
+            tree.Add(root); remaining.Remove(root); settled?.Invoke(root);
+            report(locations[root],"the tree's root");
+        }
         // After pricing, pairs is the set of candidates not yet offered to the
         // full builder. Removing a failed price below must not recreate one.
         bool BuildOnce(int from,int to) => pairs.Remove(Key(from,to))

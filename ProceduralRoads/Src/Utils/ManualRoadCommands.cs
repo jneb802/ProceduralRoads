@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Globalization;
 using System.Linq;
@@ -10,11 +11,47 @@ public static class ManualRoadCommands
 {
     private static BepInEx.Logging.ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
+    // Clients keep their first topology for the session. Check on the main thread both before
+    // planning and on return from the worker, before consuming confirmations or changing the draft.
+    // Admitted players only (JoinHold.ConnectedPlayers): a peer refused at PeerInfo while the search
+    // held the world stays listed until its socket closes and must not throw the search away.
+    private static void RequireSoloBuild()
+    {
+        if (JoinHold.ConnectedPlayers() > 0)
+            throw new InvalidOperationException("Wait until all other players disconnect before building roads. You can still edit marks.");
+    }
+
     public static void Register()
     {
-        new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z | player <peer-id>] [force]. Goes round zones players changed unless forced. Host only.", a => Execute(a, "connect"), isCheat: true);
-        new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [force]. Goes round zones players changed unless forced. Host only.", a => Execute(a, "path"), isCheat: true);
-        new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [force], clear. Clearing removes marks, never built roads. Host only.", a => Execute(a, "mark"), isCheat: true);
+        new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z] [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "connect"), isCheat: true);
+        new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "path"), isCheat: true);
+        new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [budget <steps>] [force], clear, cancel (stops a manual road search). Clearing removes marks, never built roads." + BudgetHelp + " Host only.", a => Execute(a, "mark"), isCheat: true);
+    }
+
+    /// <summary>The word a manual road command's budget follows (<see cref="TakeBudget"/>).</summary>
+    internal const string BudgetWord = "budget";
+
+    /// <summary>What every manual road command's help says of its budget.</summary>
+    internal static string BudgetHelp => FormattableString.Invariant(
+        $" budget <steps>: search further than the default {RoadRules.Default.ManualPathfindingMaxIterations} steps (staircases in proportion); it may take longer, with the world held meanwhile. Build only when no other players are connected.");
+
+    /// <summary>
+    /// The one reading of a manual road command's budget (road_connect, road_path, road_mark build): the word
+    /// <see cref="BudgetWord"/> and a whole number of search steps above 0 after it, anywhere among the command's words (taken out
+    /// of <paramref name="words"/>), any number the user gives; null where the command names none (ManualRoads.SearchRules: the
+    /// default). Given twice, or with no such number after it, is refused with how to give it.
+    /// </summary>
+    internal static int? TakeBudget(ref string[] words)
+    {
+        int at = Array.IndexOf(words, BudgetWord);
+        if (at < 0) return null;
+        string usage = FormattableString.Invariant(
+            $"budget takes a whole number of search steps above 0 after it (the default is {RoadRules.Default.ManualPathfindingMaxIterations}): budget <steps>.");
+        if (Array.IndexOf(words, BudgetWord, at + 1) >= 0) throw new ArgumentException("Give budget once. " + usage);
+        if (at + 1 >= words.Length || !int.TryParse(words[at + 1], NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out int steps) || steps <= 0)
+            throw new ArgumentException(usage);
+        words = words.Where((_, i) => i != at && i != at + 1).ToArray();
+        return steps;
     }
 
     private static Vector2 Position(string[] words)
@@ -50,22 +87,17 @@ public static class ManualRoadCommands
     }
 
     /// <summary>
-    /// Runs an action a frame or two later, so the console has drawn what was printed before a long search freezes the
-    /// game. Set by the plugin (a BepInEx coroutine); unset, the action runs at once.
+    /// Runs a manual road's search off the main thread and hands its plan, or what it threw, back on the main thread
+    /// (RoadLifecycleManager's per-frame tick, the generation's runner). Set by the plugin; unset (the unit suite), both at once.
     /// </summary>
-    internal static Action<Action>? NextFrame;
-    /// <summary>Frames the console gets to redraw between the start line and the search.</summary>
-    internal const int FramesBeforeSearch = 2;
-    private static bool s_connectPending;
-    internal static bool ConnectPending => s_connectPending;
-    internal const string ConnectBusy = "A road_connect search is already running. Wait for its result line.";
+    internal static Action<Func<ManualRoads.Plan>, Action<ManualRoads.Plan?, Exception?>>? OffMainThread;
 
-    /// <summary>A new world forgets a search that was waiting for its frame.</summary>
-    internal static void ResetPending() => s_connectPending = false;
-
-    private static void Defer(Action action)
+    private static void SearchThen(Func<ManualRoads.Plan> search, Action<ManualRoads.Plan?, Exception?> done)
     {
-        if (NextFrame == null) action(); else NextFrame(action);
+        if (OffMainThread != null) { OffMainThread(search, done); return; }
+        ManualRoads.Plan? plan = null; Exception? thrown = null;
+        try { plan = search(); } catch (Exception ex) { thrown = ex; }
+        done(plan, thrown);
     }
 
     /// <summary>Whether the command's own work changed the road network, whatever threw after.</summary>
@@ -74,6 +106,7 @@ public static class ManualRoadCommands
     private static void Execute(Terminal.ConsoleEventArgs args, string operation)
     {
         var outcome = new Outcome();
+        bool awaitingLaunch = false;
         // A road is in the network once the grid's version moves, whatever throws after that.
         int versionBefore = RoadSpatialGrid.RoadNetworkVersion;
         try
@@ -83,20 +116,29 @@ public static class ManualRoadCommands
             string actor = Player.m_localPlayer == null ? "console" : "host";
             var draft = ManualRoads.Draft(actor);
             string[] words = args.Args.Skip(1).ToArray();
+            // budget <steps>: the road's search budget, its staircases' in proportion (ManualRoads.SearchRules).
+            int? budget = TakeBudget(ref words);
             // force: through zones players changed, as asked, with no second run (ManualRoads.Prepare).
             bool force = ManualRoads.EndsInForce(words);
             if (force) words = words.Take(words.Length - 1).ToArray();
             if (force && operation == "mark" && (words.Length != 1 || words[0] != "build"))
                 throw new ArgumentException("force goes only with road_mark build.");
-            ManualRoads.Plan plan;
+            if (budget != null && operation == "mark" && (words.Length != 1 || words[0] != "build"))
+                throw new ArgumentException("budget goes only with road_mark build.");
+            if (operation != "mark" || words.FirstOrDefault() == "build") RequireSoloBuild();
+            RoadRules rules;
+            IReadOnlyList<Vector2> points;
+            ManualRoads.Location? location = null;
             bool clearDraft = false;
             if (operation == "mark")
             {
-                if (words.Length == 0) throw new ArgumentException("Use road_mark add, list, undo, build or clear.");
+                if (words.Length == 0) throw new ArgumentException("Use road_mark add, list, undo, build, clear or cancel.");
                 switch (words[0])
                 {
                     case "add":
-                        draft.Add(Position(words.Skip(1).ToArray()));
+                        Vector2 mark = Position(words.Skip(1).ToArray());
+                        ManualRoads.RefuseMark(mark); // Refused as it is made, not at road_mark build.
+                        draft.Add(mark);
                         args.Context.AddString($"Mark {draft.Points.Count}: {draft.Command}"); return;
                     case "list":
                         if (words.Length != 1) throw new ArgumentException("Use road_mark list.");
@@ -108,17 +150,27 @@ public static class ManualRoadCommands
                     case "clear":
                         if (words.Length != 1) throw new ArgumentException("Use road_mark clear.");
                         draft.Clear(); args.Context.AddString("Marks cleared. Built roads are unchanged."); return;
+                    case "cancel":
+                        if (words.Length != 1) throw new ArgumentException("Use road_mark cancel.");
+                        args.Context.AddString(ManualRoads.CancelSearch() ? ManualRoads.CancelAsked : "No manual road search is running."); return;
                     case "build":
                         if (words.Length != 1) throw new ArgumentException("Use road_mark build.");
-                        plan = ManualRoads.Prepare(draft.Points, false, force: force); clearDraft = true; break;
-                    default: throw new ArgumentException("Use road_mark add, list, undo, build or clear.");
+                        rules = RoadRules.FromConfig().WithTheNetworksWear();
+                        // The marks as they stand now: marks added while the search runs wait for the next build.
+                        points = draft.Points.ToList();
+                        if (points.Count > 0) SayIfNoNetwork(args, rules, points[0]);
+                        clearDraft = true; break;
+                    default: throw new ArgumentException("Use road_mark add, list, undo, build, clear or cancel.");
                 }
             }
             else if (operation == "connect")
             {
                 Vector2 at = Position(words);
+                // No network on this island: refused before anything is asked or searched.
+                rules = RoadRules.FromConfig().WithTheNetworksWear();
+                if (ManualRoads.NoNetworkOn(rules, at)) throw new InvalidOperationException(ManualRoads.NoNetworkSaid(connect: true));
                 // Inside a location: the network is joined from the location, as the generator joins it, once asked twice.
-                ManualRoads.Location? location = ManualRoads.LocationAt(at);
+                location = ManualRoads.LocationAt(at, rules);
                 if (location != null && !ManualRoads.ConfirmLocation(actor, location, DateTime.UtcNow))
                 {
                     string warning = ManualRoads.InsideLocationWarning(at, location);
@@ -126,28 +178,53 @@ public static class ManualRoadCommands
                     Log.LogInfo($"Manual road: {warning}");
                     return;
                 }
-                if (s_connectPending) { args.Context.AddString(ConnectBusy); return; }
-                // The start line is printed now; the search (main thread) starts once the console has drawn it.
-                args.Context.AddString(ManualRoads.ConnectStarting(at));
-                s_connectPending = true;
-                void Search()
-                {
-                    var searched = new Outcome();
-                    int before = RoadSpatialGrid.RoadNetworkVersion;
-                    try
-                    {
-                        Complete(args, operation, ManualRoads.Prepare(new[] { at }, true, null, force, location), draft, false, actor, searched);
-                    }
-                    catch (Exception ex) { Fail(args, ex, searched, before); }
-                    finally { s_connectPending = false; }
-                }
-                Defer(Search);
-                return;
+                points = new[] { at };
             }
-            else plan = ManualRoads.Prepare(ManualRoadDraft.ParsePath(words), false, force: force);
-            Complete(args, operation, plan, draft, clearDraft, actor, outcome);
+            else
+            {
+                points = ManualRoadDraft.ParsePath(words);
+                rules = RoadRules.FromConfig().WithTheNetworksWear();
+                if (points.Count > 0) SayIfNoNetwork(args, rules, points[0]);
+            }
+            if (ManualRoads.Busy) { args.Context.AddString(ManualRoads.SearchBusy); return; }
+            // Asked now (every refusal before the search, on this thread); the start line printed; the search runs beside the
+            // game with the world held (RoadLifecycleManager.HoldsTheWorld), and its result is said on this thread when it ends.
+            bool connect = operation == "connect";
+            ManualRoads.Request request = ManualRoads.BeginSearch(rules, points, connect, force, location, budget, args.Context.AddString);
+            awaitingLaunch = true;
+            args.Context.AddString(ManualRoads.SearchStarting(points, connect));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            SearchThen(() => ManualRoads.SearchFor(request), (plan, thrown) =>
+            {
+                awaitingLaunch = false; // The callback can run inline in the command's try block.
+                if (ManualRoads.EndSearch()) { plan = null; thrown = new OperationCanceledException(); }
+                Log.LogInfo(FormattableString.Invariant($"Manual road: searched in {clock.Elapsed.TotalMilliseconds:F0} ms, the world held meanwhile."));
+                var searched = new Outcome();
+                int before = RoadSpatialGrid.RoadNetworkVersion;
+                try
+                {
+                    if (thrown != null) Fail(args, thrown, searched, before);
+                    else Complete(args, operation, plan!, draft, clearDraft, actor, searched);
+                }
+                catch (Exception ex) { Fail(args, ex, searched, before); }
+            });
         }
-        catch (Exception ex) { Fail(args, ex, outcome, versionBefore); }
+        catch (Exception ex)
+        {
+            // A synchronous launch failure has no completion callback to release the world.
+            if (awaitingLaunch) ManualRoads.EndSearch();
+            Fail(args, ex, outcome, versionBefore);
+        }
+    }
+
+    /// <summary>road_path's and road_mark build's no-network warning (ManualRoads.NoNetworkOn, NoNetworkSaid), printed up front,
+    /// before the search; the road is then planned as asked.</summary>
+    private static void SayIfNoNetwork(Terminal.ConsoleEventArgs args, RoadRules rules, Vector2 at)
+    {
+        if (!ManualRoads.NoNetworkOn(rules, at)) return;
+        string said = ManualRoads.NoNetworkSaid(connect: false);
+        Log.LogInfo($"Manual road: {said}");
+        args.Context.AddString(said);
     }
 
     /// <summary>Commits a planned road and says the result; the summary is the console's last line.</summary>
@@ -158,12 +235,13 @@ public static class ManualRoadCommands
             args.Context.AddString(plan.From != null ? $"{plan.From} is already served by a road. Nothing added." : "Already connected to a road on this island. Nothing added.");
             return;
         }
+        RequireSoloBuild();
         // Into zones players changed only on purpose: the same command a second time, or force.
         if (!ManualRoads.ConfirmPlayerZones(actor, operation, plan, DateTime.UtcNow))
         { args.Context.AddString(ManualRoads.PlayerZonesWarning(plan.PlayerZones, built: false)); return; }
         // Not saved here: the commit marks the network changed, and the next world save writes it whole
         // (RoadLifecycleManager.OnPrepareSave).
-        ManualRoads.Commit(plan); outcome.Committed = true;
+        ManualRoads.Commit(plan, RoadRules.OfNetwork); outcome.Committed = true;
         if (clearDraft) { args.Context.AddString(draft.Command); draft.Clear(); }
         string built = operation == "connect"
             ? FormattableString.Invariant($"Road added: {plan.Length:F0} m from {(plan.From != null ? plan.From.ToString() : $"{plan.Start.x:F0}, {plan.Start.y:F0}")} to the network at ({plan.End.x:F0}, {plan.End.y:F0}){(plan.Refused.Count > 0 ? $", after {plan.Refused.Count} road(s) refused" : "")}.")
@@ -183,9 +261,11 @@ public static class ManualRoadCommands
     {
         outcome.Committed |= RoadSpatialGrid.RoadNetworkVersion != versionBefore;
         bool committed = outcome.Committed;
-        string said = committed ? $"Road was added; application needs attention: {ex.Message}. Do not repeat the build. Save/reload or revisit the affected zones to retry." : $"Road not added: {ex.Message}";
-        // A refusal is said in one line; only a defect carries its stack.
-        if (!committed && ManualRoads.IsRefusal(ex)) Log.LogInfo($"Manual road: {said}");
+        bool cancelled = !committed && ex is OperationCanceledException;
+        string said = committed ? $"Road was added; application needs attention: {ex.Message}. Do not repeat the build. Save/reload or revisit the affected zones to retry."
+            : cancelled ? ManualRoads.CancelledSaid : $"Road not added: {ex.Message}";
+        // A refusal or a cancel is said in one line; only a defect carries its stack.
+        if (!committed && (cancelled || ManualRoads.IsRefusal(ex))) Log.LogInfo($"Manual road: {said}");
         else Log.LogWarning($"Manual road: {ex}");
         args.Context.AddString(said);
     }

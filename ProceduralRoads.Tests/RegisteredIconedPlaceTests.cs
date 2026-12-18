@@ -16,18 +16,12 @@ public class RegisteredIconedPlaceTests : System.IDisposable
 {
     private readonly ValheimWorldScope _world = new ValheimWorldScope();
     private readonly List<string> _registered = new();
-    private readonly List<string> _previousConfig = ProceduralRoadsPlugin.ConfigLocationNames;
 
     public void Dispose()
     {
         foreach (string name in _registered) RoadNetworkGenerator.UnregisterLocation(name);
-        ProceduralRoadsPlugin.ConfigLocationNames = _previousConfig;
-        Call("RegisterConfiguredLocations");
         _world.Dispose();
     }
-
-    private static object? Call(string name, params object[] args) => typeof(RoadNetworkGenerator)
-        .GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, args);
 
     private void Register(string name) { RoadNetworkGenerator.RegisterLocation(name); _registered.Add(name); }
 
@@ -44,8 +38,8 @@ public class RegisteredIconedPlaceTests : System.IDisposable
     [Fact]
     public void AConfiguredIconedPlaceIsADestination()
     {
-        ProceduralRoadsPlugin.ConfigLocationNames = new() { "MWL_Port_Test" };
-        Call("RegisterConfiguredLocations");
+        using var config = new TestConfig();
+        ProceduralRoadsPlugin.CustomLocations.Value = "MWL_Port_Test";
         Assert.False(PlacedLocations.PlayerDecides("MWL_Port_Test", false, true, false));
     }
 
@@ -91,7 +85,7 @@ public class RegisteredIconedPlaceTests : System.IDisposable
         RoadNetworkGenerator.LocationData? data = null;
         System.Action<RoadNetworkGenerator.LocationData?> complete = value => data = value;
         MethodInfo steps = typeof(RoadNetworkGenerator).GetMethod("GatherLocationSteps", BindingFlags.Static | BindingFlags.NonPublic)!;
-        using (RoadPreparation preparation = new(p => (IEnumerable<bool>)steps.Invoke(null, new object[] { ZoneSystem.instance!, p, complete })!))
+        using (RoadPreparation preparation = new(p => (IEnumerable<bool>)steps.Invoke(null, new object[] { ZoneSystem.instance!, TestRecord.Current, p, complete })!))
             preparation.Drain();
         Assert.NotNull(data);
         List<(string name, Vector3 position, float radius)> all = data!.Value.AllLocations;

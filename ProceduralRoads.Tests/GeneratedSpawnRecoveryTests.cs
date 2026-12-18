@@ -25,10 +25,10 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
         RoadNetworkGenerator.Reset();
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
         var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(2, 0), Width = 4f, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Prefab = Prefab, Kind = StructurePieceKind.StairStep, Position = new Vector3(0, 40, 0) });
-        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null));
+        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null, TestRecord.Current));
         StairStructures.Add(run);
     }
 
@@ -40,8 +40,8 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
     }
 
     private static int Spawn(bool ghost) => ghost
-        ? StructurePlacement.SpawnGhostInZone(Zone)
-        : StructurePlacement.OnZoneSpawned(Zone, ZoneSystem.SpawnMode.Full);
+        ? StructurePlacement.SpawnGhostInZone(Zone, TestRecord.Current)
+        : StructurePlacement.OnZoneSpawned(Zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
 
     private static List<ZDO> Pieces() => ZDOMan.instance!.Zdos
         .Where(z => z.GetInt(StructurePlans.MarkerHash) == 1 && !ZDOMan.instance.DestroyQueue.Contains(z)).ToList();
@@ -85,10 +85,10 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
     {
         ZNetScene.instance!.AddPrefab(Prefab);
         if (client) ZNet.instance!.Server = false;
-        else { NetworkCutoff.SnapshotWorld(new[] { Zone }); NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork(); }
+        else { NetworkCutoff.SnapshotWorld(new[] { Zone }); NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork(); }
 
-        Assert.Equal(0, StructurePlacement.SpawnGhostInZone(Zone));
-        Assert.Equal(0, StructurePlacement.OnZoneSpawned(Zone, ZoneSystem.SpawnMode.Full));
+        Assert.Equal(0, StructurePlacement.SpawnGhostInZone(Zone, TestRecord.Current));
+        Assert.Equal(0, StructurePlacement.OnZoneSpawned(Zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
         Assert.False(StructurePlans.IsSpawned(Zone));
         Assert.Empty(Pieces());
     }
@@ -104,7 +104,7 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
         var run = new StairRun { From = new Vector2(8, 0), To = new Vector2(12, 0), Width = 4f, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Prefab = "Breaking", Kind = StructurePieceKind.StairStep, Position = new Vector3(8, 40, 0), HealthFraction = 0.5f });
         run.Pieces.Add(new StructurePiece { Prefab = Prefab, Kind = StructurePieceKind.StairStep, Position = new Vector3(12, 40, 0) });
-        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null));
+        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null, TestRecord.Current));
         StairStructures.Add(run);
         ZNetScene.instance!.AddPrefab(Prefab);
         ZNetScene.instance.AddPrefab("Breaking");
@@ -131,8 +131,8 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
     /// there: the append's piece goes out, and the zone's plan after it, each once. An append marks only its own work done: it
     /// is not the zone's plan, so it neither records the zone built nor stands for its plan (StructurePlans.ZoneHasLivePieces
     /// counts an append's pieces as the plan only when the plan is all of them). Whether the append's pieces go out from the
-    /// zone's spawn or first from the queue's own retry (StructurePlacement.ApplyPendingAppends). Before, the completed
-    /// append recorded the zone built and its own staircase was never laid.
+    /// zone's spawn or first from the queue's own retry (StructurePlacement.ApplyPendingAppends), the completed append never
+    /// records the zone built, so its own staircase is laid.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -144,7 +144,7 @@ public sealed class GeneratedSpawnRecoveryTests : IDisposable
         ZoneSystem.instance!.Generated.Add(Zone);
         var run = new StairRun { From = new Vector2(8, 0), To = new Vector2(12, 0), Width = 4f, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Prefab = "Appended", Kind = StructurePieceKind.StairStep, Position = new Vector3(12, 40, 0) });
-        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null));
+        Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null, TestRecord.Current));
         StairStructures.Add(run);
         List<StructurePiece> appended = StructurePlans.BuildablePlanFor(Zone)!.FindAll(p => p.Prefab == "Appended");
         Assert.Single(appended);

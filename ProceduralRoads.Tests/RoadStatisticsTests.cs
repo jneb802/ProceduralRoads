@@ -69,6 +69,110 @@ public sealed class RoadStatisticsTests : IDisposable
         before=Bytes(); RoadSpatialGrid.Clear(); Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(before));
         Assert.Null(RoadSpatialGrid.CommittedPathLengthMeters); Assert.Equal(before,Bytes());
     }
+    /// <summary>A road at <paramref name="x"/> of <paramref name="length"/> metres, committed and recorded as laid as the generator
+    /// lays one (RoadSpatialGrid.CommitRoad, RecordLaid with what it committed).</summary>
+    private static void Lay(float x,float length)
+    {
+        var plan=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(x,0),new(x+2,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,length,false);
+        float committed=RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true);
+        Assert.Equal(length,committed);
+        RoadSpatialGrid.RecordLaid(new[]{plan},committed:committed);
+    }
+    /// <summary>Islands' roads forgotten (RoadSpatialGrid.ForgetOn, as road_regen_islands and a failed island leave them out): the
+    /// network's length is the kept roads' committed lengths, a manual road's included, never "unknown"; a save's laid record keeps
+    /// each road's, so it holds after a load too.</summary>
+    [Fact]
+    public void ForgettingRoadsLeavesTheKeptRoadsLengthThroughASave()
+    {
+        Lay(-500,123.25f); Lay(500,456.5f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var manual=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(-300,0),new(-298,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,77f,false);
+        float appended=RoadSpatialGrid.CommitAppend(new[]{manual},RoadSpatialGrid.RoadNetworkVersion);
+        Assert.Equal(77f,appended);
+        RoadSpatialGrid.RecordLaid(new[]{manual},"Manual road 1",manual:true,committed:appended);
+        Assert.Equal(123.25f+456.5f+77f,RoadSpatialGrid.CommittedPathLengthMeters);
+
+        Assert.True(RoadSpatialGrid.ForgetOn(_=>false,p=>p.x>0,null)>0);
+        Assert.Equal(123.25f+77f,RoadSpatialGrid.CommittedPathLengthMeters);
+        Assert.Equal("200m",RoadSpatialGrid.Statistics.LengthText());
+
+        byte[] points=Bytes(), laid=RoadSpatialGrid.SerializeLaid();
+        RoadSpatialGrid.Clear();
+        Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(points)); RoadSpatialGrid.LoadLaid(laid);
+        Assert.Equal(123.25f+77f,RoadSpatialGrid.CommittedPathLengthMeters);
+        Assert.Equal(new[]{123.25f,77f},RoadSpatialGrid.ReadLaidRoads().Select(r=>r.Length).ToArray());
+        // Forgotten by place on the loaded network, retagged as a kept network is (KeepNetworkOff): the manual road is left.
+        Assert.True(RoadSpatialGrid.ForgetOn(_=>false,p=>p.x<-400,CrossIslandReads.Kept)>0);
+        Assert.Equal(77f,RoadSpatialGrid.CommittedPathLengthMeters);
+    }
+    /// <summary>A road along <paramref name="points"/> of <paramref name="length"/> metres, laid as <see cref="Lay"/> lays one.</summary>
+    private static void LayLine(IEnumerable<Vector2> points,float length)
+    {
+        var line=points.ToList();
+        var plan=new RoadSpatialGrid.PlannedPath(line,line.Select(_=>40f).ToList(),new List<RoadPointDebugInfo>(),4,length,false);
+        RoadSpatialGrid.RecordLaid(new[]{plan},committed:RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true));
+    }
+    private static IEnumerable<Vector2> Steps(Vector2 from,Vector2 to)
+    {
+        int n=Mathf.RoundToInt(Vector2.Distance(from,to)/2f);
+        for(int i=0;i<=n;i++) yield return Vector2.Lerp(from,to,i/(float)n);
+    }
+    /// <summary>An island built again (road_regen_islands: forgotten by place on the network read back) takes its roads' stored
+    /// points that stand off its land with them: a road on the island (x under 0) running onto the beach past the land's edge
+    /// (its last points at x 0 to 6, the band over the shallow line the island's cells do not hold) to a junction with a road
+    /// kept off the island. The beach points go with their road; the kept road keeps every point, its junction included, and
+    /// the length is the kept roads'. A network read without its laid record goes by place alone.</summary>
+    [Fact]
+    public void ARoadForgottenByPlaceTakesItsPointsOffTheLandWithIt()
+    {
+        LayLine(Steps(new Vector2(-40,0),new Vector2(6,0)),46f);
+        LayLine(Steps(new Vector2(6,-20),new Vector2(6,20)),40f);
+        LayLine(Steps(new Vector2(500,0),new Vector2(520,0)),20f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        static bool OnBeach(RoadSpatialGrid.RoadPoint p)=>p.p.x>=0f&&p.p.x<3.9f&&Mathf.Abs(p.p.y)<0.5f;
+        static bool OnKept(RoadSpatialGrid.RoadPoint p)=>Mathf.Abs(p.p.x-6f)<0.01f||p.p.x>=500f;
+        int kept=RoadSpatialGrid.SnapshotAllRoadPoints().Count(OnKept);
+        Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(),OnBeach);
+        byte[] points=Bytes(), laid=RoadSpatialGrid.SerializeLaid();
+
+        Assert.True(RoadSpatialGrid.ForgetOn(_=>false,p=>p.x<0f,CrossIslandReads.Kept)>0);
+        Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(),OnBeach);
+        Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(),p=>p.p.x<0f);
+        Assert.Equal(kept,RoadSpatialGrid.SnapshotAllRoadPoints().Count(OnKept));
+        Assert.Equal(60f,RoadSpatialGrid.CommittedPathLengthMeters);
+
+        // Read back without its laid record: nothing says which points were that road's, so they go by place alone.
+        RoadSpatialGrid.Clear();
+        Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(points)); RoadSpatialGrid.LoadLaid(null);
+        RoadSpatialGrid.ForgetOn(_=>false,p=>p.x<0f,CrossIslandReads.Kept);
+        Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(),OnBeach);
+        // With it, as a load reads both.
+        RoadSpatialGrid.Clear();
+        Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(points)); RoadSpatialGrid.LoadLaid(laid);
+        RoadSpatialGrid.ForgetOn(_=>false,p=>p.x<0f,CrossIslandReads.Kept);
+        Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(),OnBeach);
+        Assert.Equal(kept,RoadSpatialGrid.SnapshotAllRoadPoints().Count(OnKept));
+    }
+    /// <summary>Where the laid record does not hold the network's roads (a save's record unread or absent) or the length was never
+    /// known (a released build's network), forgetting roads leaves the length unknown, never a short sum.</summary>
+    [Fact]
+    public void ForgettingRoadsWithoutACoveringRecordLeavesTheLengthUnknown()
+    {
+        Lay(-500,10f); Lay(500,20f);
+        RoadSpatialGrid.ForgetUnreadLaid();
+        RoadSpatialGrid.ForgetOn(_=>false,p=>p.x>0,null);
+        Assert.Null(RoadSpatialGrid.CommittedPathLengthMeters);
+
+        RoadSpatialGrid.Clear(); Lay(-500,10f); Lay(500,20f);
+        RoadSpatialGrid.LoadLaid(null);
+        RoadSpatialGrid.ForgetOn(_=>false,p=>p.x>0,null);
+        Assert.Null(RoadSpatialGrid.CommittedPathLengthMeters);
+
+        RoadSpatialGrid.Clear();
+        Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(Released())); RoadSpatialGrid.LoadLaid(null);
+        RoadSpatialGrid.ForgetOn(_=>false,_=>true,CrossIslandReads.Kept);
+        Assert.Null(RoadSpatialGrid.CommittedPathLengthMeters);
+    }
     [Fact]
     public void EmptyLegacyAndNewNetworksHaveKnownZeroLength()
     {

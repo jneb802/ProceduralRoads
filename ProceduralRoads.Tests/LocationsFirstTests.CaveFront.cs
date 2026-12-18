@@ -9,7 +9,7 @@ public partial class LocationsFirstTests
     /// <summary>A cave's entrance is reached by network level with its landing on its entrance side (measured from the landing), anywhere
     /// there, not on its door's lane only: a road ending beside the mouth but in front of it, within the landing's reach, is at the
     /// entrance; one beside it and behind the landing is not (it would be walked in under the mouth's overhang). A non-cave entrance is
-    /// reached from anywhere within the landing's reach as before.</summary>
+    /// reached from anywhere within the landing's reach.</summary>
     [Theory]
     [InlineData("TrollCave02", false)]
     [InlineData("Crypt4", true)]
@@ -17,6 +17,7 @@ public partial class LocationsFirstTests
     {
         PlacedLocation cave = Cave();
         cave.Record.Prefab = prefab;
+        cave.Record.Rocks.Add(Piece(cave.Centre, 50f, 56f));
         cave.Entrances = new[] { PlacedLocationShape.Of(cave.Centre, cave.Record.Yaw, CaveFloor[0], 0f, null, cave.Ground, false, cave.Record.Root, prefab, 0, bodyKnown: true) };
         PlacedLocations.Ready(cave);
         PlacedLocationShape entrance = cave.Entrances[0];

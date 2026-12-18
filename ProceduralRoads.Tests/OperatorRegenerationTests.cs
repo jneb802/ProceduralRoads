@@ -8,14 +8,14 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// road_generate and road_regen_island over a world that already has a network (with a river and a mountain: crossings and
+/// road_generate and road_regen_islands over a world that already has a network (with a river and a mountain: crossings and
 /// staircases), run as the game runs them
 /// (RoadLifecycleManager.BeginForOperator, then the frames): the new network replaces the old one whole, and a run that
 /// publishes nothing (it fails, finds nothing to build, or is cancelled) leaves the old one as it was, in the world.
-/// The location on the mountain's side (a crypt, then a village once roads had to end level with their locations) stands where
-/// its road climbs by staircases however a road's end meets them (RoadEndRing): 5 m east, at -220,150, once the ends met
-/// the staircases on their rings, the staircases of the road's zigzag up the side were refused on one another or not
-/// reached, and the road was built with none. A location on that side gets staircases or none as the search falls (for the
+/// The location on the mountain's side (a village, its road ending level with it) stands where
+/// its road climbs by staircases however a road's end meets them (RoadEndRing): 5 m east, at -220,150, with the ends meeting
+/// the staircases on their rings, the staircases of the road's zigzag up the side are refused on one another or not
+/// reached, and the road is built with none. A location on that side gets staircases or none as the search falls (for the
 /// crypt: -230,150 none with the ring or without it, -220,140 none without it).
 /// </summary>
 public class OperatorRegenerationTests : IDisposable
@@ -32,7 +32,14 @@ public class OperatorRegenerationTests : IDisposable
     {
         ExistingWorldFirstLoad.SaveNow = () => { _asked.Add($"save started={RoadLifecycleManager.IsGenerating}"); return true; };
         ExistingWorldFirstLoad.Backup = () => { _asked.Add($"backup started={RoadLifecycleManager.IsGenerating}"); return "World_backup_20261109-120000"; };
-        var world = new WithAMesa { HasRiver = true, HasMountain = true };
+        SetupWorld(withStructures: false);
+    }
+
+    private void SetupWorld(bool withStructures)
+    {
+        WorldGenerator world = withStructures
+            ? new WithAMesa { HasRiver = true, HasMountain = true, IslandPeakHeight = 38f, IslandRadius = 750f }
+            : new SyntheticWorld { HasRiver = false, HasMountain = false, IslandPeakHeight = 38f, IslandRadius = 750f };
         _world.WithWorld(world);
         _world.WithZoneSystem();
         foreach (var (name, x, z, radius) in new[]
@@ -50,8 +57,7 @@ public class OperatorRegenerationTests : IDisposable
         ManualRoads.Reset();
         ZoneSystem.instance!.LocationsGenerated = true;
         ManualRoadCommands.Register();
-        // The locations in the mountain wait for their placing (PlacedLocations.NeedsPlacing): placed as the load would.
-        RoadNetworkGenerator.LocationsFirst = TestPlacing.PlaceAll;
+        RoadNetworkGenerator.LocationsFirst = withStructures ? TestPlacing.PlaceAll : null;
     }
 
     public void Dispose()
@@ -87,7 +93,7 @@ public class OperatorRegenerationTests : IDisposable
             m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 18f },
             m_position = new Vector3(Gone.x, world.GetHeight(Gone.x, Gone.z), Gone.z),
         });
-        RoadNetworkGenerator.GenerateRoads();
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain);
         Assert.True(PointsNearGone() > 0, "the old network has no road to the location that goes");
         ZoneSystem.instance!.m_locationInstances.Remove(zone);
         return RoadSpatialGrid.TotalRoadPoints;
@@ -96,17 +102,17 @@ public class OperatorRegenerationTests : IDisposable
     private static List<string> Begin(Vector3? island)
     {
         var told = new List<string>();
-        Assert.Null(RoadLifecycleManager.BeginForOperator(island, told.Add));
+        Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.Plain, island, told.Add));
         return told;
     }
 
     /// <summary>road_generate replaces the network whole: nothing of the old one (its road to a location now gone) is left, and the new one is
     /// what a generation on an empty world builds, not one joined onto the old. Inside the run RoadsAvailable is false (its
-    /// workers own the world), which once kept the old network in place.</summary>
+    /// workers own the world), and the old network still goes.</summary>
     [Fact]
     public void RoadGenerateOverANetworkReplacesItWhole()
     {
-        RoadNetworkGenerator.GenerateRoads();
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain);
         int fresh = RoadSpatialGrid.TotalRoadPoints, roads = RoadNetworkGenerator.GetRoadStartPoints().Count;
         int stairs = StairStructures.Runs.Count, crossings = RoadNetworkGenerator.GetRoadCrossings().Count;
         RoadNetworkGenerator.Reset();
@@ -141,13 +147,13 @@ public class OperatorRegenerationTests : IDisposable
         Assert.True(PointsNearGone() > 0);
     }
 
-    /// <summary>road_regen_island at a point in the ocean is refused before anything is cleared: the network stays.</summary>
+    /// <summary>road_regen_islands at a point in the ocean is refused before anything is cleared: the network stays.</summary>
     [Fact]
     public void AnOceanPointKeepsTheNetwork()
     {
         int old = OldNetwork();
 
-        Assert.False(RoadNetworkGenerator.RegenerateIslandAt(new Vector3(3000f, 0f, 3000f), out string summary));
+        Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, new Vector3(3000f, 0f, 3000f), out string summary));
 
         Assert.Contains("No island", summary);
         Assert.True(RoadNetworkGenerator.RoadsAvailable);
@@ -160,7 +166,7 @@ public class OperatorRegenerationTests : IDisposable
     /// staircase tests (8 rises, the road was carried up a face on earthwork). A road onto its top
     /// climbs a face on a staircase whose foot and top are on level ground, whatever the step-up (StairLayout.StepUp): the
     /// old network's staircase does not hang on how the search on the mountain's side falls (at a step-up of 0.25 m the
-    /// road to the village there was refused for its grade at the door it first took, and the network had none).
+    /// road to the village there is refused for its grade at the door it first takes, and the network has none).
     /// </summary>
     private sealed class WithAMesa : SyntheticWorld
     {
@@ -170,7 +176,7 @@ public class OperatorRegenerationTests : IDisposable
         public const float Half = 40f;
         /// <summary>The synthetic mountain ridge runs the world's length; here it ends this far out along z, the sea floor
         /// beyond at the synthetic terrain's own height off its island, so the world's land lies near its centre as the suite's
-        /// other worlds' does and its island scan is bounded to it (IslandDetector.BoundedScan). Every test's network (its road
+        /// other worlds' does and its island scan is bounded to it (RoadRules.IslandScanToLand). Every test's network (its road
         /// points and staircases) is the same as with the ridge running on.</summary>
         public const float RidgeEnds = 1600f;
         public override float GetHeight(float x, float z)
@@ -201,6 +207,7 @@ public class OperatorRegenerationTests : IDisposable
     [InlineData(true)]
     public void CancellingAnOperatorsRunKeepsTheOldRoadsAndTheWorld(bool oneIsland)
     {
+        SetupWorld(withStructures: true);
         OldNetwork();
         int old = ManualRoad();
         int stairs = StairStructures.Runs.Count, crossings = RoadNetworkGenerator.GetRoadCrossings().Count;
@@ -228,15 +235,17 @@ public class OperatorRegenerationTests : IDisposable
         finally { RoadLifecycleManager.ReturnToMenuForTests = null; }
     }
 
-    /// <summary>An old network that was itself a replacement left alone the zones explored this session before it. Read back
-    /// after a run that published nothing, it leaves them alone still: from the world alone it would count only the zones
-    /// explored before this session, write its roads into the rest, and save them as its own.</summary>
+    /// <summary>An old network that was itself a replacement left alone the zones explored this session before it that players
+    /// built in (the rest it carried). Read back after a run that published nothing, it leaves them alone still:
+    /// from the world alone it would count only the zones explored before this session, write its roads into the rest, and
+    /// save them as its own.</summary>
     [Fact]
     public void TheNetworkReadBackLeavesAloneWhatItLeftAlone()
     {
         OldNetwork();
         var explored = new Vector2s(9, 9);
-        ZoneSystem.instance!.Generated.Add(explored);      // explored this session, under the first network
+        ZoneSystem.instance!.Generated.Add(explored);      // explored this session, under the first network: a player builds there
+        ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(explored), "piece_workbench".GetStableHashCode()).Set(ZDOVars.s_creator, 1234L);
         Begin(null);                                       // a replacement: it leaves that zone alone
         RoadLifecycleManager.RunToEndForTests();
         Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
@@ -253,6 +262,21 @@ public class OperatorRegenerationTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(explored), "the network read back writes a zone it left alone");
     }
 
+    [Fact]
+    public void OnlyAdmittedPlayersBlockOrStopAnOperatorRun()
+    {
+        RoadLifecycleManager.WorldCannotHold = JoinHold.ConnectedPlayerRefusal;
+        ZNet.instance.Peers[21] = new ZNetPeer { Ready = false };
+        ZNet.instance.Peers[22] = new ZNetPeer();
+        Assert.StartsWith("1 other player", RoadLifecycleManager.WhyAnOperatorsRunCannotStart());
+        ZNet.instance.Peers.Remove(22);
+        var told = Begin(null);
+        ZNet.instance.Peers[21].Ready = true;
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal("Cancelled", RoadLifecycleManager.Progress.Phase);
+        Assert.Contains(told, line => line.Contains("1 other player"));
+    }
+
     /// <summary>An operator's run goes on only while the world can be held for it (RoadGeneration_Patch in the game: a player
     /// who connects meanwhile is neither held nor given new land). Asked before it starts, and every frame: the run stops,
     /// says why, and keeps the old roads.</summary>
@@ -262,7 +286,7 @@ public class OperatorRegenerationTests : IDisposable
         int old = OldNetwork();
         string? cannot = "1 other player(s) are connected";
         RoadLifecycleManager.WorldCannotHold = () => cannot;
-        Assert.Equal(cannot, RoadLifecycleManager.BeginForOperator(null, _ => { }));
+        Assert.Equal(cannot, RoadLifecycleManager.BeginForOperator(RoadRules.Plain, null, _ => { }));
         Assert.False(RoadLifecycleManager.IsGenerating);
 
         cannot = null;
@@ -283,7 +307,7 @@ public class OperatorRegenerationTests : IDisposable
     public void AClientsCommandIsRefusedAtOnce()
     {
         _world.WithNetwork(server: false);
-        string? refused = RoadLifecycleManager.BeginForOperator(null, _ => { });
+        string? refused = RoadLifecycleManager.BeginForOperator(RoadRules.Plain, null, _ => { });
         Assert.Contains("only on the server", refused);
         Assert.False(RoadLifecycleManager.IsGenerating);
     }
@@ -292,7 +316,7 @@ public class OperatorRegenerationTests : IDisposable
 
     private static string? Command(string command, Vector3? island = null, bool force = false, DateTime? now = null,
         ExistingWorldRoads? answer = null, List<string>? told = null) =>
-        RoadLifecycleManager.BeginForOperator(island, told != null ? told.Add : _ => { }, command: command, force: force,
+        RoadLifecycleManager.BeginForOperator(RoadRules.Plain, island, told != null ? told.Add : _ => { }, command: command, force: force,
             now: now ?? Noon, answer: answer);
 
     /// <summary>road_generate over a generated network refuses first and says what it would replace; nothing starts and the
@@ -300,6 +324,7 @@ public class OperatorRegenerationTests : IDisposable
     [Fact]
     public void RoadGenerateOverANetworkAsksThenRunsOnTheRepeat()
     {
+        SetupWorld(withStructures: true);
         int old = OldNetwork();
 
         string? asked = Command("road_generate");
@@ -336,42 +361,42 @@ public class OperatorRegenerationTests : IDisposable
         RoadLifecycleManager.RunToEndForTests();
     }
 
-    /// <summary>road_regen_island clears the whole network first, so it asks too; another command does not confirm it.</summary>
+    /// <summary>road_regen_islands clears the whole network first, so it asks too; another command does not confirm it.</summary>
     [Fact]
     public void RoadRegenIslandOverANetworkAsksToo()
     {
         OldNetwork();
-        Assert.NotNull(Command("road_regen_island", Vector3.zero));
+        Assert.NotNull(Command("road_regen_islands", Vector3.zero));
         Assert.NotNull(Command("road_generate"));
         Assert.False(RoadLifecycleManager.IsGenerating);
         Assert.Null(Command("road_generate"));
         RoadLifecycleManager.RunToEndForTests();
     }
 
-    /// <summary>road_regen_island's repeat is the same island, wherever on it the operator stands: 15 m on from where it was
+    /// <summary>road_regen_islands's repeat is the same island, wherever on it the operator stands: 15 m on from where it was
     /// asked, it runs.</summary>
     [Fact]
     public void RoadRegenIslandIsConfirmedOnTheSameIslandAnywhere()
     {
         OldNetwork();
         Vector3 asked = new(0f, 0f, 0f), moved = new(12f, 0f, -9f);
-        Assert.Same(ManualRoads.IslandAt(asked), ManualRoads.IslandAt(moved));
-        Assert.NotNull(Command("road_regen_island", asked));
-        Assert.Null(Command("road_regen_island", moved));
+        Assert.Same(ManualRoads.IslandAt(RoadRules.Plain, asked), ManualRoads.IslandAt(RoadRules.Plain, moved));
+        Assert.NotNull(Command("road_regen_islands", asked));
+        Assert.Null(Command("road_regen_islands", moved));
         RoadLifecycleManager.RunToEndForTests();
     }
 
-    /// <summary>road_regen_island off any island is confirmed only in the same zone: asked at one point in the ocean, the same
+    /// <summary>road_regen_islands off any island is confirmed only in the same zone: asked at one point in the ocean, the same
     /// command at another one zones away asks again, where both counted as one "no island".</summary>
     [Fact]
     public void RoadRegenIslandOffAnyIslandIsNotConfirmedElsewhere()
     {
         OldNetwork();
         Vector3 asked = new(3000f, 0f, 3000f), elsewhere = new(3200f, 0f, 3000f);
-        Assert.Null(ManualRoads.IslandAt(asked));
-        Assert.Null(ManualRoads.IslandAt(elsewhere));
-        Assert.NotNull(Command("road_regen_island", asked));
-        Assert.NotNull(Command("road_regen_island", elsewhere));
+        Assert.Null(ManualRoads.IslandAt(RoadRules.Plain, asked));
+        Assert.Null(ManualRoads.IslandAt(RoadRules.Plain, elsewhere));
+        Assert.NotNull(Command("road_regen_islands", asked));
+        Assert.NotNull(Command("road_regen_islands", elsewhere));
         Assert.False(RoadLifecycleManager.IsGenerating);
     }
 
@@ -432,10 +457,10 @@ public class OperatorRegenerationTests : IDisposable
         RoadSpatialGrid.SnapshotAllRoadPoints().Count(p => ZoneOf(p.p) == zone);
 
     /// <summary>
-    /// road_generate over a network with no answer given builds in new land only (the owner's default), on a host and on a
-    /// dedicated server alike (the command reads no screen): every explored zone is left as it is and planned round, as the
-    /// load's new-land-only network does. Before, an operator's run planned straight through them (NetworkCutoff's
-    /// Planning.None) and wrote only the ones loaded round the operator, so its roads there were records with no ground.
+    /// road_generate over a network with no answer given builds in new land only (the default), on a host and on a
+    /// dedicated server alike (the command reads no screen): every explored zone players built in is left as it is and planned
+    /// round, as the load's new-land-only network does; an explored zone of the old network's nobody built in is carried.
+    /// None is planned straight through, which would leave roads there as records with no ground.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -445,21 +470,26 @@ public class OperatorRegenerationTests : IDisposable
         ExistingWorldFirstLoad.CanAsk = () => hostHasScreen;
         OldNetwork();
         List<Vector2s> explored = MiddleRoadZones(4);
-        Assert.NotEmpty(explored);
+        Assert.True(explored.Count >= 2, "too few road zones");
         foreach (Vector2s zone in explored) ZoneSystem.instance!.m_generatedZones.Add(zone);   // explored under the old network
+        List<Vector2s> built = explored.Take(explored.Count / 2).ToList(), wild = explored.Skip(built.Count).ToList();
+        foreach (Vector2s zone in built)
+            ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(zone), "piece_workbench".GetStableHashCode()).Set(ZDOVars.s_creator, 1234L);
 
         var told = new List<string>();
         Assert.Null(Command("road_generate", force: true, told: told));
         WhilePlanning();
-        foreach (Vector2s zone in explored) Assert.True(NetworkCutoff.Avoids(zone), $"the search goes through explored zone {zone.x},{zone.y}");
+        foreach (Vector2s zone in built) Assert.True(NetworkCutoff.Avoids(zone), $"the search goes through built zone {zone.x},{zone.y}");
+        foreach (Vector2s zone in wild) Assert.False(NetworkCutoff.Avoids(zone), $"the search goes round carried zone {zone.x},{zone.y}");
         RoadLifecycleManager.RunToEndForTests();
 
         Assert.Empty(_asked);
-        foreach (Vector2s zone in explored)
+        foreach (Vector2s zone in built)
         {
-            Assert.True(NetworkCutoff.Excludes(zone), $"explored zone {zone.x},{zone.y} would be written");
+            Assert.True(NetworkCutoff.Excludes(zone), $"built zone {zone.x},{zone.y} would be written");
             Assert.Equal(0, PointsIn(zone));
         }
+        foreach (Vector2s zone in wild) Assert.False(NetworkCutoff.Excludes(zone), $"carried zone {zone.x},{zone.y} was left out");
         Assert.Contains(told, l => l.StartsWith("Generating roads in new land only") && l.Contains("many minutes"));
     }
 
@@ -467,7 +497,7 @@ public class OperatorRegenerationTests : IDisposable
     /// road_generate IncludeExplored over a network: the world saved, then backed up, before the run starts; then built
     /// through the explored land round only the zones players changed: one with a player's piece, and one dug where the old
     /// network left the land alone. A zone the old network wrote (its terrain compiler the network's) and a wild one become
-    /// the network's. Before, the answer did not exist: the run made no backup and wrote only the loaded zones.
+    /// the network's, not only the loaded zones.
     /// </summary>
     [Fact]
     public void ThroughExploredLandBacksUpFirstAndGoesRoundOnlyPlayersZones()
@@ -508,7 +538,7 @@ public class OperatorRegenerationTests : IDisposable
     }
 
     /// <summary>IncludeExplored when the world cannot be saved, or not backed up: nothing starts, the network and its cutoff
-    /// stay as they were. Before, there was no backup to fail.</summary>
+    /// stay as they were.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -529,7 +559,7 @@ public class OperatorRegenerationTests : IDisposable
 
     /// <summary>The confirm lists the loading screen's three answers in their own words, with the word for each and the
     /// note on the old roads, says it can take many minutes, and is keyed on the answer: a warning for one does not confirm
-    /// another. Skip runs nothing and confirms nothing. Before, it named no answer.</summary>
+    /// another. Skip runs nothing and confirms nothing.</summary>
     [Fact]
     public void TheConfirmListsTheThreeAnswersAndKeysOnTheAnswer()
     {
@@ -553,20 +583,19 @@ public class OperatorRegenerationTests : IDisposable
         RoadLifecycleManager.RunToEndForTests();
     }
 
-    /// <summary>road_regen_island IncludeExplored: the island's explored land nobody built in becomes the network's; explored
-    /// land off the island stays as it is (the command builds nothing there; its old pieces would otherwise go). Before, the
-    /// island's explored zone stayed out too.</summary>
+    /// <summary>road_regen_islands IncludeExplored: the island's explored land nobody built in becomes the network's; explored
+    /// land off the island stays as it is (the command builds nothing there; its old pieces would otherwise go).</summary>
     [Fact]
     public void RoadRegenIslandThroughExploredLandLeavesLandOffItsIslandAlone()
     {
         OldNetwork();
         Vector2s onIsland = MiddleRoadZones(1)[0];
         var offIsland = ZoneSystem.GetZone(new Vector3(3000f, 0f, 3000f));
-        Assert.Null(ManualRoads.IslandAt(new Vector3(3000f, 0f, 3000f)));
+        Assert.Null(ManualRoads.IslandAt(RoadRules.Plain, new Vector3(3000f, 0f, 3000f)));
         ZoneSystem.instance!.m_generatedZones.Add(onIsland);
         ZoneSystem.instance.m_generatedZones.Add(offIsland);
 
-        Assert.Null(Command("road_regen_island", Vector3.zero, force: true, answer: ExistingWorldRoads.IncludeExplored));
+        Assert.Null(Command("road_regen_islands", Vector3.zero, force: true, answer: ExistingWorldRoads.IncludeExplored));
         RoadLifecycleManager.RunToEndForTests();
 
         Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
@@ -574,8 +603,28 @@ public class OperatorRegenerationTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(offIsland), "land off the island was opened");
     }
 
+    /// <summary>road_regen_islands replaceall at an island, new land only, over a network: the old network's zones
+    /// on the island go with the new one, and land off it stays as it is whatever the answer (it builds nothing there, so the
+    /// old pieces there stay), as through the explored land.</summary>
+    [Fact]
+    public void RoadRegenIslandAloneCarriesTheIslandsZonesAndLeavesLandOffItAlone()
+    {
+        OldNetwork();
+        Vector2s onIsland = MiddleRoadZones(1)[0];
+        var offIsland = ZoneSystem.GetZone(new Vector3(3000f, 0f, 3000f));
+        ZoneSystem.instance!.m_generatedZones.Add(onIsland);
+        ZoneSystem.instance.m_generatedZones.Add(offIsland);
+
+        Assert.Null(Command("road_regen_islands", Vector3.zero, force: true, answer: ExistingWorldRoads.NewZonesOnly));
+        RoadLifecycleManager.RunToEndForTests();
+
+        Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
+        Assert.False(NetworkCutoff.Excludes(onIsland), "the old network's zone on the island was left out");
+        Assert.True(NetworkCutoff.Excludes(offIsland), "land off the island was opened");
+    }
+
     /// <summary>The one reading of a command's words: force last, then an answer by name in any case, the rest left for the
-    /// command (road_regen_island's x z). Ask, a list of answers and unknown words are refused.</summary>
+    /// command (road_regen_islands's x z). Ask, a list of answers and unknown words are refused.</summary>
     [Fact]
     public void ACommandsWordsAreReadOnce()
     {

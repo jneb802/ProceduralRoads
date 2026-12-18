@@ -42,6 +42,7 @@ public static partial class RoadRockCarve
         public int chunks;        // chunks in the rock
         public int onRoad;        // removed because they stand in the road
         public int unsupported;   // removed because the carve cut them off (RoadRockPolicy.CutOff)
+        public int inOldLand;     // in the road or cut off, but left: in a zone explored before the network (RoadRockPolicy.MayTouch)
         public bool swapped;      // an intact boulder was swapped for its fractured copy
         public float chunkSize;   // mean bounds diagonal of the removed road chunks, m
         public string note;
@@ -62,7 +63,9 @@ public static partial class RoadRockCarve
     internal static List<GameObject>? GhostSpawned;
 
     /// <summary>The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
-    public static Result Carve(GameObject root)
+    /// <param name="inLocationArea">The rock stands in a Location's area (RoadRockHit.InLocationArea): its
+    /// chunks are taken over the road to the sky (RockClearances.OpenedFor).</param>
+    public static Result Carve(GameObject root, RoadRules rules, bool inLocationArea = false)
     {
         var result = new Result { outcome = Outcome.NotCarvable, note = "" };
         var rock = root.GetComponent<MineRock5>();
@@ -93,6 +96,7 @@ public static partial class RoadRockCarve
             else
                 copy = Object.Instantiate(fractured, root.transform.position, root.transform.rotation);
             copy.GetComponent<ZNetView>().SetLocalScale(root.transform.localScale);
+            CarryStructureMarker(root, copy);
             // Out of the way, not yet destroyed: switched off, its colliders
             // leave the physics scene at once (a destroyed object's stay until
             // the frame ends), and if no chunk of the copy is in the road the
@@ -113,15 +117,27 @@ public static partial class RoadRockCarve
         var areas = rock.m_hitAreas;
         result.chunks = areas.Count;
         var near = RoadClearances(rock, new GroundReader());
-        var take = ChooseChunks(rock, near);
+        var chosen = new List<int>();
+        foreach (int i in ChooseChunks(rock, near, inLocationArea))
+            if (areas[i].m_health > 0f && areas[i].m_collider != null) chosen.Add(i);
+        // What the carve takes: the chosen chunks outside explored land and what that cuts off (judged while every chunk
+        // still has its collider), or nothing where a chunk it would leave unsupported is in explored land.
+        var taking = RoadRockPolicy.TakeChunks(chosen, i => InOldLand(areas[i].m_collider), taken => CutOffChunks(rock, taken, rules));
+        result.inOldLand = taking.LeftInOldLand;
+        if (taking.Refused)
+        {
+            if (original != null) UndoSwap(rock.gameObject, original, result);
+            result.outcome = Outcome.Untouched;
+            result.note = RoadRockPolicy.RefusedOverOldLand;
+            return result;
+        }
         var removed = new List<int>();
         float size = 0f;
-        foreach (int i in take)
+        for (int k = 0; k < taking.InTheRoad; k++)
         {
-            var area = areas[i];
-            if (area.m_health <= 0f || area.m_collider == null) continue;
-            size += area.m_collider.bounds.size.magnitude;
-            area.m_health = 0f;
+            int i = taking.Taken[k];
+            size += areas[i].m_collider.bounds.size.magnitude;
+            areas[i].m_health = 0f;
             removed.Add(i);
         }
         result.onRoad = removed.Count;
@@ -158,9 +174,10 @@ public static partial class RoadRockCarve
             result.note = result.swapped ? "swapped but no chunk in the road" : "no chunk in the road";
             return result;
         }
-        // Judged while every chunk still has its collider: what the carve cuts off goes with it.
-        foreach (int i in CutOffChunks(rock, removed))
+        // What the carve cuts off goes with it (RoadRockPolicy.TakeChunks, judged above).
+        for (int k = taking.InTheRoad; k < taking.Taken.Count; k++)
         {
+            int i = taking.Taken[k];
             areas[i].m_health = 0f;
             removed.Add(i);
             result.unsupported++;
@@ -176,6 +193,16 @@ public static partial class RoadRockCarve
         }
         result.outcome = Outcome.Carved;
         return result;
+    }
+
+    /// <summary>A chunk any of whose body is in a zone explored before the road network (<see cref="RoadRockPolicy.MayTouch"/>):
+    /// never taken, and none left unsupported (<see cref="RoadRockPolicy.TakeChunks"/>), the players' landscape. Only a rock
+    /// rooted in a new zone whose far side reaches such a zone has one (RoadRockPolicy.OldLand.FarSide); a rock rooted there is
+    /// never carved.</summary>
+    private static bool InOldLand(Collider chunk)
+    {
+        Bounds b = chunk.bounds;
+        return !RoadRockPolicy.MayTouch(b.min, b.max);
     }
 
     /// <summary>Whether any collider of <paramref name="whole"/> stands in the way
@@ -194,6 +221,22 @@ public static partial class RoadRockCarve
                 if (c != null && c.transform.IsChildOf(whole)) return true;
         }
         return false;
+    }
+
+    /// <summary>One of the network's own structure pieces (a viaduct pier's rock: its ZDO carries StructurePlans.MarkerHash) stays
+    /// the network's as its fractured copy: the marker, and an append's key where it has one (StructurePlans.AppendKeyHash),
+    /// go over to the copy, so the rock pass still judges it the pier's (RoadRockPolicy.IsStructureRock), a structure rebuilt
+    /// takes it with its pieces (StructurePlacement) and a zone counts it among its live pieces (StructurePlans.ZoneHasLivePieces).
+    /// Any other rock carries nothing.</summary>
+    private static void CarryStructureMarker(GameObject root, GameObject copy)
+    {
+        ZNetView fromView = root.GetComponent<ZNetView>(), toView = copy.GetComponent<ZNetView>();
+        if (fromView == null || toView == null) return;
+        ZDO from = fromView.GetZDO(), to = toView.GetZDO();
+        if (from == null || to == null || from.GetInt(StructurePlans.MarkerHash) != 1) return;
+        to.Set(StructurePlans.MarkerHash, 1);
+        string key = from.GetString(StructurePlans.AppendKeyHash, "");
+        if (key.Length > 0) to.Set(StructurePlans.AppendKeyHash, key);
     }
 
     /// <summary>Put the whole rock back: the copy goes (and leaves the ghost list), the original is switched on again.</summary>
@@ -215,7 +258,7 @@ public static partial class RoadRockCarve
     /// (<see cref="RoadRockPolicy.TouchingFragments"/>), read from each chunk's own mesh. A chunk
     /// whose shape cannot be read is not judged and stays, as one with no ground read under it does.
     /// </summary>
-    private static List<int> CutOffChunks(MineRock5 rock, ICollection<int> taken)
+    private static List<int> CutOffChunks(MineRock5 rock, ICollection<int> taken, RoadRules rules)
     {
         var areas = rock.m_hitAreas;
         var standing = new List<int>();
@@ -232,7 +275,7 @@ public static partial class RoadRockCarve
         {
             var shape = Corners(areas[i].m_collider);
             if (shape != null) corners[i] = shape;
-            ground[i] = shape == null || OnGround(areas[i].m_collider, reader);
+            ground[i] = shape == null || OnGround(areas[i].m_collider, reader, rules);
         }
         var touching = RoadRockPolicy.TouchingFragments(corners);
         return RoadRockPolicy.CutOff(standing, taken, i => ground[i], (i, j) => touching.TryGetValue(i, out var t) && t.Contains(j));
@@ -258,7 +301,7 @@ public static partial class RoadRockCarve
     /// <see cref="GroundReader"/> reads it, road levelling included) in some column, or reaches under it. A chunk with no
     /// ground read under it at all is not judged and stays.
     /// </summary>
-    private static bool OnGround(Collider chunk, GroundReader ground)
+    private static bool OnGround(Collider chunk, GroundReader ground, RoadRules rules)
     {
         Bounds b = chunk.bounds;
         int nx = Mathf.Clamp(Mathf.CeilToInt(b.size.x / GroundStep), 2, 8);
@@ -269,7 +312,7 @@ public static partial class RoadRockCarve
             {
                 float x = Mathf.Lerp(b.min.x, b.max.x, (ix + 0.5f) / nx);
                 float z = Mathf.Lerp(b.min.z, b.max.z, (iz + 0.5f) / nz);
-                if (!ground.At(x, z, out float g)) continue;
+                if (!ground.At(x, z, out float g, rules)) continue;
                 read = true;
                 if (chunk.Raycast(new Ray(new Vector3(x, b.min.y - 1f, z), Vector3.up), out RaycastHit hit, b.size.y + 2f) &&
                     RoadRockPolicy.StandsOn(hit.point.y, g)) return true;
@@ -286,12 +329,12 @@ public static partial class RoadRockCarve
     internal sealed class GroundReader
     {
         /// <summary><see cref="At(float, float, out float)"/> as the clearances read it (RockClearances.GroundAt).</summary>
-        public bool At(Vector3 at, out float ground) => At(at.x, at.z, out ground);
+        public bool At(Vector3 at, out float ground) => At(at.x, at.z, out ground, RoadRules.OfNetwork);
 
         private readonly Dictionary<Vector2s, bool> m_ready = new Dictionary<Vector2s, bool>();
         private System.Func<Vector2, float>? m_finished;
 
-        public bool At(float x, float z, out float ground)
+        public bool At(float x, float z, out float ground, RoadRules rules)
         {
             var at = new Vector3(x, 0f, z);
             Vector2s zone = ZoneSystem.GetZone(at);
@@ -300,7 +343,7 @@ public static partial class RoadRockCarve
             bool read = ready && NaturalGround.Live(at, out terrain);
             float finished = float.NaN;
             if (!read && WorldGenerator.instance != null)
-                finished = (m_finished ??= StructureGround.At(WorldGenerator.instance))(new Vector2(x, z));
+                finished = (m_finished ??= StructureGround.At(WorldGenerator.instance, rules))(new Vector2(x, z));
             return RoadRockPolicy.FragmentGround(ready, read, terrain, finished, out ground);
         }
 
@@ -400,8 +443,10 @@ public static partial class RoadRockCarve
     /// walk (<see cref="RockClearances"/>), so a rock arching over a road over that stays. It once took what hung over a road
     /// up to 4 m (RoadRockPolicy.Headroom), the game calling a chunk supported if its bounding box meets a neighbour's.
     /// </summary>
-    private static HashSet<int> ChooseChunks(MineRock5 rock, List<RockClearance> near)
+    private static HashSet<int> ChooseChunks(MineRock5 rock, List<RockClearance> near, bool inLocationArea = false)
     {
+        // A box over a rock in a Location's area, or a walk on, opened to the rock's top (RockClearances.OpenedFor).
+        float rockTop = RockBounds(rock) is Bounds live ? live.max.y : float.NaN;
         var index = new Dictionary<Collider, int>();
         for (int i = 0; i < rock.m_hitAreas.Count; i++)
         {
@@ -409,8 +454,9 @@ public static partial class RoadRockCarve
             if (area.m_health > 0f && area.m_collider != null) index[area.m_collider] = i;
         }
         var removed = new HashSet<int>();
-        foreach (var box in near)
+        foreach (var given in near)
         {
+            RockClearance box = RockClearances.OpenedFor(given, inLocationArea, rockTop);
             Vector3 centre = box.Centre, half = box.Half;
             Quaternion turn = box.Turn;
             float width = 2f * half.x;

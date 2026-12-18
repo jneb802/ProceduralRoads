@@ -98,8 +98,14 @@ public class StairLayoutGroundTests : IDisposable
         "generation" => 7,
         "unpricedLedge" => false,
         "endGuardReach" => 8f,
+        "intoHeading" => (float?)272.5f,
+        "keepOut" => Bodies,
+        "restFloors" => (int?)4,
         _ => throw new InvalidOperationException($"{p.Name}: not covered by this test"),
     }).ToArray();
+
+    /// <summary>The bodies a leg's walk keeps out of (its KeepOut, StairKeepOut.ForRoadStairs where it is asked for): one pier's box.</summary>
+    private static readonly StairKeepOut Bodies = new(new[] { new StairKeepOut.Box(new Vector2(14f, 3f), new Vector2(1f, 0f), 1f, 1f, 30f, 33f) });
 
     private static RoadStairRuns.LocationLay MakeLocationLay(object?[] args) => (RoadStairRuns.LocationLay)LocationLayCtor.Invoke(args);
 
@@ -112,7 +118,7 @@ public class StairLayoutGroundTests : IDisposable
             case int i: yield return (name, i + 1); break;
             case float f:
                 yield return (name, f + 0.25f); yield return (name + " by an ulp", Float(Bits(f) + 1));
-                if (name is "arriving" or "leaving" or "arriveWithin" or "facing") yield return (name + " none", null);
+                if (name is "arriving" or "leaving" or "arriveWithin" or "facing" or "intoHeading") yield return (name + " none", null);
                 break;
             case Vector2 v:
                 yield return (name + ".x", new Vector2(v.x + 0.25f, v.y)); yield return (name + ".y", new Vector2(v.x, v.y + 0.25f));
@@ -132,7 +138,11 @@ public class StairLayoutGroundTests : IDisposable
                 yield return (name + ".Travel", new RoadEndRing(g.Centre, g.Travel + 0.25f, g.Height, g.Through));
                 yield return (name + ".Height", new RoadEndRing(g.Centre, g.Travel, g.Height + 0.25f, g.Through));
                 yield return (name + ".Through", new RoadEndRing(g.Centre, g.Travel, g.Height, !g.Through));
-                yield return (name + ".Radius", new RoadEndRing(g.Centre, g.Travel, g.Height, g.Through, RoadNetworkGenerator.RoadWidth + 1f));
+                yield return (name + ".Radius", new RoadEndRing(g.Centre, g.Travel, g.Height, g.Through, RoadConstants.RoadWidth + 1f));
+                yield return (name + " none", null);
+                break;
+            case StairKeepOut:
+                yield return (name + ": other bodies", new StairKeepOut(new[] { new StairKeepOut.Box(new Vector2(10f, 3f), new Vector2(1f, 0f), 1f, 1f, 30f, 33f) }));
                 yield return (name + " none", null);
                 break;
             case StairKit kit:
@@ -201,14 +211,14 @@ public class StairLayoutGroundTests : IDisposable
             Centre = new Vector2(0f, 0f), RoadTail = new List<Vector2> { before, end },
         };
         return RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, TestLattice.Of(Cave), (x, z) => Heightmap.Biome.Mountain, 77,
-            out why, placed: shape);
+            out why, TestRecord.Current, placed: shape);
     }
 
     /// <summary>
     /// A way up onto a placed cave's landing (PlanPlacedLocationApproach, as RoadNetworkGenerator.PlanEntry lays one on every
     /// trial of its road): its legs laid through the generation's layouts and kept there, and laid again for the same location
     /// on the same ground it is handed copies of them, the staircase field for field the one laid afresh, as it is after the
-    /// cache is cleared. Before, every leg was laid afresh each time, none kept.
+    /// cache is cleared.
     /// </summary>
     [Fact]
     public void AnApproachLaidFromTheCacheIsTheOneLaidAfresh()
@@ -232,15 +242,14 @@ public class StairLayoutGroundTests : IDisposable
 
     // --- The ground in the key -----------------------------------------------------------------------------------
 
-    /// <summary>A location's apron at 52 m out to 12 m from the origin, a face of 1.2 below it down to 40 m at 22 m out
-    /// (LocationApproachStairTests.ApronWorld).</summary>
+    /// <summary>A location's apron at 44.8 m out to 12 m from the origin, a face of 1.2 below it down to 40 m at 16 m out.</summary>
     private sealed class ApronWorld : WorldGenerator
     {
         public override float GetHeight(float wx, float wy)
         {
             if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
             float r = new Vector2(wx, wy).magnitude;
-            return 40f + Mathf.Clamp((22f - r) * 1.2f, 0f, 12f);
+            return 40f + Mathf.Clamp((16f - r) * 1.2f, 0f, 4.8f);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override int GetSeed() => 77;
@@ -248,37 +257,25 @@ public class StairLayoutGroundTests : IDisposable
 
     private static readonly IReadOnlyList<LevelOp> Apron = new[] { new LevelOp(0f, 0f, 0f, 12f, false) };
 
+    /// <summary>The way up onto the apron from a road's end below it, laid by the one approach owner
+    /// (RoadStairRuns.PlanPlacedLocationApproach) on the generation's lattice, which reads the location's published ground.</summary>
     private static RoadStairSpan? LayAtApron(WorldGenerator world, out string why)
     {
-        var end = new Vector2(-24f, 0f);
+        var end = new Vector2(-18f, 0f);
         var path = new List<Vector2> { end + new Vector2(-30f, 0f), end };
-        return RoadStairRuns.LayLocationApproach(end, world.GetHeight(end.x, end.y), StairLayout.Bearing(path[0], end),
-            new Vector2(0f, 0f), 52f, Apron, false, path, 1, new List<RoadStairSpan>(), world, out why);
-    }
-
-    /// <summary>An approach staircase onto a location not on the preload list (its ground not known when its road is planned) is
-    /// refused: no piece of it stands in the location (RoadLocationProtection.Enterable, through RoadStairRuns.Blocked); onto the
-    /// same location on the list it is laid.</summary>
-    [Fact]
-    public void AnApproachStaircaseOntoALocationNotOnThePreloadListIsRefused()
-    {
-        var world = new ApronWorld();
-        _scope.WithWorld(world);
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 20f) });
-        RoadStairSpan? off = LayAtApron(world, out string why);
-        Assert.True(off == null && why.Contains("another location"), why);
-        RoadStairRuns.ResetCache();
-        PlacedLocations.Preload(new Vector2(0f, 0f));
-        RoadStairSpan? on = LayAtApron(world, out string onWhy);
-        Assert.True(on != null, onWhy);
+        var request = new LocationApproachRequest
+        {
+            RoadEnd = end, RoadHeight = world.GetHeight(end.x, end.y), Arriving = StairLayout.Bearing(path[0], end),
+            Centre = new Vector2(0f, 0f), RoadTail = path,
+        };
+        return RoadStairRuns.PlanPlacedLocationApproach(request, 0f, Apron, RoadStairRuns.LayoutGround.Lattice(world),
+            (x, z) => Heightmap.Biome.Mountain, 77, out why, TestRecord.Current);
     }
 
     /// <summary>
     /// A layout laid before a location's ground is published (PlacedLocations.Publish, which names a new ground generation) is not
     /// handed out once it is:
-    /// the approach onto that location is laid again on the ground it now leaves, the one laid afresh on it. Before, the
-    /// layout's key (RoadStairRuns.Plan) named neither its ground nor its generation, and the same call was handed the
-    /// layout laid on the ground as it had been.
+    /// the approach onto that location is laid again on the ground it now leaves, the one laid afresh on it.
     /// </summary>
     [Fact]
     public void ALayoutLaidBeforeALocationsGroundIsPublishedIsNotHandedOutAfter()
@@ -304,9 +301,8 @@ public class StairLayoutGroundTests : IDisposable
 
     /// <summary>
     /// Every ground a layout is laid on is named in full (LayoutGround): the lattice by its world; the lattice levelled to a
-    /// crossing's end by the end's foot, the staircase's foot and the end's height, bit for bit (before, only the height went
-    /// into the key, rounded to a centimetre); a location's expected ground by its centre, the ground under it and its levelling,
-    /// read by value; a ground of its own by itself. No two of them are one ground.
+    /// crossing's end by the end's foot, the staircase's foot and the end's height, bit for bit (not only the height, rounded to a centimetre);
+    /// a ground of its own by itself. No two of them are one ground.
     /// </summary>
     [Fact]
     public void EveryGroundALayoutIsLaidOnIsNamedInFull()
@@ -317,27 +313,20 @@ public class StairLayoutGroundTests : IDisposable
         var foot = new Vector2(20.5f, 4.75f);
         RoadStairRuns.LayoutGround lattice = RoadStairRuns.LayoutGround.Lattice(world);
         RoadStairRuns.LayoutGround levelled = RoadStairRuns.LayoutGround.Levelled(world, meet, foot, 41.5f);
-        RoadStairRuns.LayoutGround expected = RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52f, Apron, world);
         RoadStairRuns.LayoutGround own = RoadStairRuns.LayoutGround.Own(Cave);
-        // Each the same made again (the levelling a list of its own, read by value).
+        // Each the same made again .
         Assert.Equal(lattice, RoadStairRuns.LayoutGround.Lattice(world));
         Assert.Equal(levelled, RoadStairRuns.LayoutGround.Levelled(world, meet, foot, 41.5f));
-        Assert.Equal(expected, RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52f, Apron.ToList(), world));
         Assert.Equal(own, RoadStairRuns.LayoutGround.Own(Cave));
         Assert.Equal(levelled.GetHashCode(), RoadStairRuns.LayoutGround.Levelled(world, meet, foot, 41.5f).GetHashCode());
         var grounds = new (string what, RoadStairRuns.LayoutGround ground)[]
         {
-            ("lattice", lattice), ("levelled", levelled), ("expected", expected), ("own", own),
+            ("lattice", lattice), ("levelled", levelled), ("own", own),
             ("another world's lattice", RoadStairRuns.LayoutGround.Lattice(other)),
             ("levelled in another world", RoadStairRuns.LayoutGround.Levelled(other, meet, foot, 41.5f)),
             ("levelled from another end", RoadStairRuns.LayoutGround.Levelled(world, new Vector2(Float(Bits(meet.x) + 1), meet.y), foot, 41.5f)),
             ("levelled to another foot", RoadStairRuns.LayoutGround.Levelled(world, meet, new Vector2(foot.x, foot.y + 0.25f), 41.5f)),
             ("levelled to a height an ulp off", RoadStairRuns.LayoutGround.Levelled(world, meet, foot, Float(Bits(41.5f) + 1))),
-            ("expected round another centre", RoadStairRuns.LayoutGround.Expected(new Vector2(0.25f, 0f), 52f, Apron, world)),
-            ("expected over another root", RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52.25f, Apron, world)),
-            ("expected with another levelling", RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52f, new[] { new LevelOp(0f, 0f, 0f, 12.25f, false) }, world)),
-            ("expected with no levelling", RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52f, null, world)),
-            ("expected in another world", RoadStairRuns.LayoutGround.Expected(new Vector2(0f, 0f), 52f, Apron, other)),
             ("another ground of its own", RoadStairRuns.LayoutGround.Own((x, z) => CaveGround(x, z))),
         };
         for (int i = 0; i < grounds.Length; i++)

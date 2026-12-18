@@ -31,7 +31,7 @@ public sealed class ReleasedSavePolicyTests : IDisposable
     private const string Starts = "ProceduralRoads_StartPoints";
     private const string Crossings = "ProceduralRoads_Crossings";
     private static readonly string[] NewerRecords =
-        { "ProceduralRoads_CoastLandings", "ProceduralRoads_BuiltBridges", "ProceduralRoads_BuiltStairs" };
+        { "ProceduralRoads_BuiltBridges", "ProceduralRoads_BuiltStairs" };
     private static readonly Vector2s Built = new(2, -3);
     /// <summary>The cut-down network record's grid cells and stored points (Fixtures/released-network/README.md).</summary>
     private const int ReleasedCells = 4, ReleasedPoints = 232;
@@ -130,7 +130,7 @@ public sealed class ReleasedSavePolicyTests : IDisposable
         Open(released);
         if (released)
             Assert.Throws<InvalidOperationException>(() =>
-                ManualRoads.Prepare(new[] { new Vector2(-20f, 100f), new Vector2(60f, 100f) }, false));
+                ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-20f, 100f), new Vector2(60f, 100f) }, false));
 
         SetGenerator("m_networkDirty", true); // as an append marks it
         switch (entry)
@@ -181,5 +181,100 @@ public sealed class ReleasedSavePolicyTests : IDisposable
         var zones = new HashSet<Vector2s>();
         Assert.True(RoadNetworkPersistence.TryLoadGlobalRoadData(new List<(Vector2, string)>(), new List<RoadCrossing>(), zones));
         Assert.Equal(new[] { Built }, zones.ToArray());
+    }
+
+    /// <summary>
+    /// A network an older version (1.x) made loads exactly as it is, with no
+    /// question and nothing upgraded or generated; the host and the log are told once per load that it was made by 1.x and is
+    /// not updated by 2.0. Its records stay that build's own bytes through a save, and the next load says so once again.
+    /// </summary>
+    [Fact]
+    public void AnOlderVersionsNetworkLoadsAsItIsWithOneMessageAndNoQuestion()
+    {
+        Func<bool> canAsk = ExistingWorldFirstLoad.CanAsk;
+        Action<string>? tell = ExistingWorldFirstLoad.Tell;
+        var told = new List<string>();
+        try
+        {
+            ExistingWorldFirstLoad.CanAsk = () => true;
+            ExistingWorldFirstLoad.Tell = told.Add;
+            RoadNetworkGenerator.GenerateOnLoad = true;
+            var log = _world.CaptureLog();
+            Open(released: true);
+            Assert.False(RoadLifecycleManager.ChoicePending, "a load asked about an older version's network");
+            Assert.False(RoadLifecycleManager.IsGenerating, "a load generated over an older version's network");
+            string said = Assert.Single(told);
+            Assert.Equal(RoadNetworkPersistence.OlderVersionNetworkText, said);
+            Assert.Contains("older version of Procedural Roads (1.x)", said);
+            Assert.Contains("Procedural Roads 2.0 keeps it exactly as it is and does not update it", said);
+            Assert.Single(log, l => l.Contains(RoadNetworkPersistence.OlderVersionNetworkText));
+
+            // Later signals of the same load say nothing more; a save keeps the records as 1.x wrote them.
+            RoadLifecycleManager.OnWorldDataLoaded();
+            RoadLifecycleManager.OnPlayerSpawn(Vector3.zero);
+            Assert.Single(told);
+            SetGenerator("m_networkDirty", true);
+            RoadLifecycleManager.OnPrepareSave();
+            AssertReleasedRecordsKept();
+
+            // The next load: the same, said once again.
+            RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
+            RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear();
+            RoadNetworkGenerator.GenerateOnLoad = true;
+            LegacyWorldTests.OpenWorld();
+            Assert.True(RoadSpatialGrid.LoadedFromReleasedFormat);
+            Assert.False(RoadLifecycleManager.ChoicePending);
+            Assert.False(RoadLifecycleManager.IsGenerating);
+            Assert.Equal(2, told.Count);
+            AssertReleasedRecordsKept();
+        }
+        finally
+        {
+            ExistingWorldFirstLoad.CanAsk = canAsk;
+            ExistingWorldFirstLoad.Tell = tell;
+        }
+    }
+
+    /// <summary>
+    /// Every command that would change an older version's network refuses with the same words and changes nothing:
+    /// road_regen_islands (every unexplored island, or the island at x z), road_generate over it (its developer form,
+    /// replaceall, is the only way to replace it) and a manual road. This version's own network is a control: nothing is
+    /// told on its load.
+    /// </summary>
+    [Fact]
+    public void EveryCommandThatWouldChangeAnOlderVersionsNetworkRefusesWithTheSameWords()
+    {
+        Action<string>? tell = ExistingWorldFirstLoad.Tell;
+        var told = new List<string>();
+        try
+        {
+            ExistingWorldFirstLoad.Tell = told.Add;
+            Open(released: true);
+            RoadRules rules = RoadRules.FromConfig();
+            string text = RoadNetworkPersistence.OlderVersionNetworkText;
+            Assert.Equal(text, RoadLifecycleManager.RegenerateIslands(rules, _ => { }, "road_regen_islands", force: true));
+            Assert.Equal(text, RoadLifecycleManager.RegenerateIslands(rules, _ => { }, "road_regen_islands", force: true, at: Vector3.zero));
+            Assert.Equal(text, RoadLifecycleManager.BeginForOperator(rules, Vector3.zero, _ => { }, command: "road_regen_islands", force: true,
+                islands: RoadNetworkGenerator.IslandSet.There(Vector3.zero, keepTheRest: true)));
+            Assert.Equal(text, RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll: false));
+            Assert.Null(RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll: true));
+            Assert.Equal(text, Assert.Throws<InvalidOperationException>(() => ManualRoads.RefuseOnReleasedNetwork()).Message);
+            Assert.False(RoadLifecycleManager.IsGenerating);
+            RoadLifecycleManager.OnPrepareSave();
+            AssertReleasedRecordsKept();
+        }
+        finally { ExistingWorldFirstLoad.Tell = tell; }
+
+        // This version's network: loads with nothing told.
+        RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
+        RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.Reset();
+        told.Clear();
+        ExistingWorldFirstLoad.Tell = told.Add;
+        try
+        {
+            Open(released: false);
+            Assert.Empty(told);
+        }
+        finally { ExistingWorldFirstLoad.Tell = tell; }
     }
 }

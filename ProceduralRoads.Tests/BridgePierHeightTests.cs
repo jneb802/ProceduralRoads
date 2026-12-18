@@ -6,10 +6,10 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// Pier height - how far the structure stands above the channel bed - is the
 /// quantity that decides whether vanilla structural support can reach the
-/// deck. The crossing diagnostic used to report only water depth, which is a
+/// deck. It is not the water depth, which is a
 /// different number and can be far smaller: a bridge over a shallow channel
 /// between high banks is a tall structure. These tests pin the difference so
-/// nobody surveys bridge height off the wrong field again.
+/// nobody surveys bridge height off the wrong field.
 /// </summary>
 public class BridgePierHeightTests
 {
@@ -41,7 +41,11 @@ public class BridgePierHeightTests
 
     /// <summary>Raising a bank raises the deck and therefore the piers, while
     /// the channel is untouched and its depth does not move. A survey taken
-    /// from bed depth would see no change at all.</summary>
+    /// from bed depth would see no change at all. The same crossing (its banks
+    /// as found on the level world) is read over the world with its east bank
+    /// raised: the east bank's step up at x = 41 is rendered as the game does,
+    /// a 1 m slope from the shelf, and a crossing detected on the raised world
+    /// finds its bank part way up that slope, not on the raised plateau.</summary>
     [Fact]
     public void RaisingABankRaisesThePiersButNotTheWaterDepth()
     {
@@ -51,7 +55,7 @@ public class BridgePierHeightTests
         Assert.Equal(BedDepth(flat), BedDepth(raised), 3);
 
         float flatPier = BridgeLayout.PierHeight(flat, flatWorld);
-        float raisedPier = BridgeLayout.PierHeight(raised, raisedWorld);
+        float raisedPier = BridgeLayout.PierHeight(flat, raisedWorld);
         Assert.True(raisedPier > flatPier + 1.5f,
             $"raising the bank by 2 m should raise the piers; {flatPier:F2} -> {raisedPier:F2}");
     }

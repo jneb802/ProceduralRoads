@@ -49,8 +49,7 @@ public class FordSeamTests
     }
 
     /// <summary>Two pieces sharing their joint (a road and its way in planned as one, split there) whose heights there are 6.06 m
-    /// apart: the walk step refuses it at the joint. Before, the joint's second point was dropped as the same piece's and no judge
-    /// read the two heights together. Within a step, the joint is walked.</summary>
+    /// apart: the walk step refuses it at the joint. Within a step, the joint is walked.</summary>
     [Fact]
     public void AJointTwoPiecesShareMoreThanAStepApartIsAStepNoOneWalksUp()
     {

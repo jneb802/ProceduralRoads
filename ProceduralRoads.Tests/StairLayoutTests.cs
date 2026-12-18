@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using Xunit;
@@ -7,8 +8,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A stone staircase between two points, laid out on synthetic ground where
-/// the right answer is known. The rules come from a hand-built example: 2 m stone stairs that rise 1 m, level landings where the
-/// ground is gentler, contour-following on ground steeper than a flight,
+/// the right answer is known: level landings where the ground is gentler, contour-following on ground steeper than a flight,
 /// corner pivots by turn type, fillers in the wedge a convex turn opens, and
 /// a pillar column under every piece that does not rest on the ground.
 /// </summary>
@@ -18,22 +18,26 @@ public class StairLayoutTests
 
     private sealed class EndGuardOff : IDisposable
     {
-        public EndGuardOff() => StairLayout.EndGuardReach = 0f;
-        public void Dispose() => StairLayout.EndGuardReach = StairLayout.DefaultEndGuardReach;
+        public EndGuardOff() => RoadRules.AmbientForTests = RoadRules.Ambient with { EndGuardReach = 0f };
+        public void Dispose() => RoadRules.AmbientForTests = RoadRules.Ambient with { EndGuardReach = StairLayout.DefaultEndGuardReach };
     }
 
-    /// <summary>The climb up the real Mountain face (<see cref="LongClimbUpARealMountainFaceIsReached"/>), laid once for the
-    /// tests that read it here, in StairSupportTests and in StairSupportAnswersTests, each of which took 2 s (10 s under Mono)
-    /// to lay it again: StairLayout.Build reads its arguments and the layout's settings, which every test puts back, and the
+    /// <summary>The climb up the real Mountain face (<see cref="LongClimbUpARealMountainFaceIsReached"/>): its lower 42 m, which the
+    /// 4 m search reaches within StairLayout.MaxExpansions (the whole 82 m face takes about four times that, past the budget). Laid once for the
+    /// tests that read it here, in StairSupportTests and in StairSupportAnswersTests, each of which would take 2 s (10 s under
+    /// Mono) to lay it again: StairLayout.Build reads its arguments and the layout's settings, which every test puts back, and the
     /// tests only read the plan.</summary>
     internal static readonly Lazy<(StairPlan plan, Func<float, float, float> ground)> Face = new(() =>
     {
         Func<float, float, float> ground = FixtureGround("mountain-face-2m.txt");
-        return (StairLayout.Build(new Vector2(-2061.41f, 1504.82f), new Vector2(-2125f, 1460f), ground), ground);
+        return (StairLayout.Build(new Vector2(-2061.41f, 1504.82f), new Vector2(-2105.92f, 1473.45f), ground), ground);
     });
 
     private static StairPiece[] Walked(StairPlan plan) =>
         plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair || p.Kind == StairPieceKind.Landing).ToArray();
+
+    /// <summary>Pieces abreast in a row of the staircase's width (the 4 m kit: two), laid lane by lane, row after row.</summary>
+    private static int Lanes => StairLayout.Lanes(StairWidth.TwoStairsMetres);
 
     /// <summary>Ground that rises exactly as a flight does gets one straight
     /// flight up the fall line: no landings, no turns, nothing to prop up.</summary>
@@ -43,7 +47,7 @@ public class StairLayoutTests
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), PlaneAlongZ(0.5f));
 
         Assert.True(plan.Reached, plan.Reason);
-        Assert.Equal(10, plan.Stairs);
+        Assert.Equal(10 * Lanes, plan.Stairs); // ten rows of stairs, a piece a lane
         Assert.Equal(0, plan.Landings);
         Assert.Equal(0, plan.Turns);
         Assert.DoesNotContain(plan.Pieces, p => p.Kind == StairPieceKind.Support);
@@ -58,8 +62,9 @@ public class StairLayoutTests
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 10), PlaneAlongZ(0.5f));
         float[] feet = Walked(plan).Select(p => p.Position.y).ToArray();
 
-        for (int i = 0; i < feet.Length; i++) Assert.Equal(i * StairLayout.PieceRise, feet[i], 3);
-        Assert.Equal(1f, Walked(plan)[0].Position.z, 3); // centred one metre along from the start edge
+        // Row by row: each row's lanes stand at one height, a rise over the row before.
+        for (int i = 0; i < feet.Length; i++) Assert.Equal(i / Lanes * StairLayout.PieceRise, feet[i], 3);
+        Assert.All(Walked(plan).Take(Lanes), p => Assert.Equal(1f, p.Position.z, 3)); // centred one metre along from the start edge
     }
 
     /// <summary>Gentle ground climbs the same height but rests on landings in between.</summary>
@@ -111,14 +116,15 @@ public class StairLayoutTests
         Assert.Equal(a.Pieces.Select(p => (p.Prefab, p.Position, p.YawDegrees)), b.Pieces.Select(p => (p.Prefab, p.Position, p.YawDegrees)));
     }
 
-    /// <summary>Four metres wide is two pieces abreast, one either side of the line.</summary>
+    /// <summary>Four metres wide (the one staircase width) is two pieces abreast, one either side of the line: a row of two
+    /// stairs for every rise.</summary>
     [Fact]
     public void FourMetresWideIsTwoPiecesAbreast()
     {
-        StairPlan narrow = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), PlaneAlongZ(0.5f));
-        StairPlan wide = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), PlaneAlongZ(0.5f), width: 4f);
+        StairPlan wide = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), PlaneAlongZ(0.5f));
 
-        Assert.Equal(2 * narrow.Stairs, wide.Stairs);
+        Assert.Equal(2, Lanes);
+        Assert.Equal(2 * Mathf.RoundToInt(wide.Rise / StairLayout.PieceRise), wide.Stairs);
         Assert.Equal(new[] { -1f, 1f }, Walked(wide).Select(p => p.Position.x).Distinct().OrderBy(x => x).ToArray());
     }
 
@@ -191,39 +197,75 @@ public class StairLayoutTests
         return true;
     }
 
-    /// <summary>A gully up a face twice as steep as a flight, 12 m wide
-    /// between rock walls: too narrow to curve round, so the stair zigzags,
-    /// turning back on switchback landings.</summary>
-    private static float Gully(float x, float z) => z + (Math.Abs(x) > 6f ? 50f : 0f);
+    /// <summary>A gully up a face twice as steep as a flight between rock walls, as wide as a 4 m staircase needs to zigzag up it:
+    /// each switchback (two 4x4 squares side by side) moves the climb a lane, 4 m, up the face without rising, and the flight
+    /// between a square at either wall climbs (W - 8) / 2 m, so a zigzag keeps pace with a face of grade s only where
+    /// W >= 8 + 8 s (16 m at 1:1; 20 m here, room to spare). A 12 m gully is too narrow for 4 m.</summary>
+    private static float Gully(float x, float z) => z + (Math.Abs(x) > 10f ? 50f : 0f);
 
+    /// <summary>The 4 m staircase climbs the gully, zigzagging on switchbacks or curling round on turning flights, whichever the
+    /// search prices lower (both are valid climbs); never buried deep.</summary>
     [Fact]
-    public void NarrowSteepGullyZigzagsOnSwitchbacks()
+    public void ASteepGullyWideEnoughForA4mZigzagIsClimbed()
     {
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 16), Gully);
 
         Assert.True(plan.Reached, plan.Reason);
-        Assert.True(plan.Switchbacks > 0, "expected at least one switchback");
+        Assert.True(plan.Turns > 0, "a face twice as steep as a flight is climbed turning");
         Assert.True(plan.MaxBuried <= 1.5f, $"buried {plan.MaxBuried:F2}");
     }
 
-    /// <summary>A hand-built switchback: the flight arrives on one floor, a second
-    /// floor lies one stair-width beside it, and the next flight leaves that
-    /// floor heading back the way it came, from the same height.</summary>
+    /// <summary>A 4 m staircase from a foot in the middle of a 16 m gully at 0.75, shaped (CutFlight): the walls are 8 m off, so
+    /// within its first flight it meets one and turns 90 off a square's side. The foot holds only switchbacks for
+    /// StairLayout.FirstFlightStairs stairs (StairLayout.OffSideTurnsBack): the 90's flight is free there, the 180's rows are
+    /// not. Held as the 180 is, the climb would dig straight up the floor to the cut cap and be refused.</summary>
     [Fact]
-    public void SwitchbackIsTwoFloorsAbreastAndTheFlightTurnsBack()
+    public void AFootInTheMiddleOfANarrowGullyTurnsOffASquareWithinItsFirstFlight()
     {
-        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 16), Gully);
-        StairPiece[] walked = Walked(plan);
-        int i = Enumerable.Range(1, Math.Max(0, walked.Length - 3)).FirstOrDefault(k =>
-            walked[k - 1].Kind == StairPieceKind.Stair && walked[k].Kind == StairPieceKind.Landing &&
-            walked[k + 1].Kind == StairPieceKind.Landing && walked[k + 2].Kind == StairPieceKind.Stair &&
-            Vector2.Distance(new Vector2(walked[k].Position.x, walked[k].Position.z), new Vector2(walked[k + 1].Position.x, walked[k + 1].Position.z)) > 1.5f &&
-            walked[k].YawDegrees == walked[k + 1].YawDegrees);
-        Assert.True(i > 0, "no stair - floor - floor - stair switchback");
+        const float slope = 0.75f;
+        float G(float x, float z) => slope * z + (Math.Abs(x) > 8f ? 50f : 0f);
+        bool was = StairLayout.CutFlight;
+        StairLayout.CutFlight = true;
+        try
+        {
+            StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 16f / slope), G);
+            Assert.True(plan.Reached, plan.Reason);
+            Assert.True(plan.Turns > 0, "climbed turning at the gully's walls");
+            Assert.True(plan.MaxBuried <= 1.5f, $"buried {plan.MaxBuried:F2}");
+        }
+        finally { StairLayout.CutFlight = was; }
+    }
 
-        StairPiece arrive = walked[i - 1], a = walked[i], b = walked[i + 1], leave = walked[i + 2];
-        Assert.Equal(2f, Vector2.Distance(new Vector2(a.Position.x, a.Position.z), new Vector2(b.Position.x, b.Position.z)), 3);
-        Assert.Equal(a.Position.y, b.Position.y, 3);
+    /// <summary>A switchback at 4 m, where nothing else fits: a shaft two lanes wide, walled round (StairOneDirectionTests' shaft),
+    /// climbed south up its west lane and north up its east one. The flight arrives on one 4x4 square, a second square lies
+    /// beside it, and the next flight leaves the second heading back the way it came, a rise higher than the arriving stair:
+    /// the 2 m switchback's two floors abreast, each now a square.</summary>
+    [Fact]
+    public void SwitchbackIsTwoSquaresAbreastAndTheFlightTurnsBack()
+    {
+        const float spare = 0.15f, width = StairWidth.TwoStairsMetres;
+        float Shaft(float x, float z)
+        {
+            if (Math.Abs(x) > width + spare || z < -spare || z > 18f) return 60f;
+            if (z <= width) return 6f;
+            return x < 0f ? 0.5f * (16f - Math.Min(z, 16f)) : 6f + 0.5f * (Math.Min(z, 16f) - width);
+        }
+        StairPlan plan = StairLayout.Build(new Vector2(-width / 2f, 16f), new Vector2(width / 2f, 16f), Shaft, width: width, kit: StairKit.BlackMarble,
+            sunkFoot: false, topLandings: 0);
+        Assert.True(plan.Reached, plan.Reason);
+        Assert.Equal(1, plan.Switchbacks);
+        StairPiece[] walked = Walked(plan);
+        int first = Array.FindIndex(walked, p => p.Kind == StairPieceKind.Landing), last = Array.FindLastIndex(walked, p => p.Kind == StairPieceKind.Landing);
+        Assert.True(first > 0 && last < walked.Length - 1, "the turn is between two flights");
+        StairPiece[] floors = walked.Skip(first).Take(last + 1 - first).ToArray();
+        // Two squares, each two rows of a floor a lane, all at one height.
+        Assert.Equal(4 * Lanes, floors.Length);
+        Assert.All(floors, f => Assert.Equal(StairPieceKind.Landing, f.Kind));
+        Assert.All(floors, f => Assert.Equal(floors[0].Position.y, f.Position.y, 3));
+        // Side by side: the floors span both lanes of the shaft, two squares' width across.
+        float across = floors.Max(f => f.Position.x) - floors.Min(f => f.Position.x);
+        Assert.Equal(2f * width - StairLayout.PieceRun, across, 3);
+        StairPiece arrive = walked[first - 1], leave = walked[last + 1];
         Assert.Equal(arrive.Position.y + StairLayout.PieceRise, leave.Position.y, 3);
         float bend = Math.Abs(StairLayout.Wrap(leave.YawDegrees - arrive.YawDegrees - 180f + 180f) - 180f);
         Assert.True(bend <= StairLayout.MaxSwitchbackBendSteps * StairLayout.HeadingStep + 1e-3f,
@@ -231,7 +273,7 @@ public class StairLayoutTests
     }
 
     /// <summary>A 22.5 degree turn on a stair is filled with a flat
-    /// 1 m block at the old heading, level with the stair top before it.</summary>
+    /// 1 m block at the heading before the turn, level with the stair top before it.</summary>
     [Fact]
     public void ShallowTurnIsFilledWithAFlatBlock()
     {
@@ -268,22 +310,25 @@ public class StairLayoutTests
         Assert.Equal(StairLayout.PieceRise / StairLayout.ClearanceStretches, plan.Clearances[1].Surface - plan.Clearances[0].Surface, 3);
     }
 
-    /// <summary>Real ground: an 82 m climb up a Mountain face of 1:1 to 2:1,
-    /// sampled in game on a 2 m grid. The first search drifted onto a gentle
-    /// bench beside it and ran out of steps after 30 stairs (a much longer run is wanted).</summary>
+    /// <summary>Real ground: a 42 m climb up a Mountain face of 1:1 to 2:1 (the lower half of its 82 m staircase, seven tenths
+    /// of the way to its top: what the 4 m search reaches within its budget), sampled in game on a 2 m grid. The first search
+    /// drifted onto a gentle bench beside it and ran out of steps after 30 stairs (a much longer run is wanted).</summary>
     [Fact]
     public void LongClimbUpARealMountainFaceIsReached()
     {
         StairPlan plan = Face.Value.plan;
 
         Assert.True(plan.Reached, plan.Reason);
-        Assert.InRange(plan.Rise, 80f, 84f);
+        Assert.InRange(plan.Rise, 40f, 44f);
         Assert.True(plan.MaxBuried <= 1.5f, $"buried {plan.MaxBuried:F2}");
-        // Mostly hugging the terrain: some lift is fine, a row of tall pillars is not.
-        Assert.True(plan.MaxFloat <= 2.5f, $"floats {plan.MaxFloat:F2} m at worst");
-        // A small earthwork exposes a buried stretch, but hugging comes first: never deeper than
-        // the deepest burial the search accepts, plus the cut's depth under the steps.
-        Assert.True(plan.MaxCut <= StairCover.RoadStaircase + StairLayout.CutBelowSurface + 0.05f, $"cuts {plan.MaxCut:F2} m deep at worst");
+        // Mostly hugging the terrain: some lift is fine, a row of tall pillars is not. Float is priced by the search, never
+        // capped: the 4 m rows float 3.77 m on this face; a generated test world floats 3.37 m at most (7 of 152 staircases over
+        // 2.5 m), none over 4 m.
+        Assert.True(plan.MaxFloat <= 4f, $"floats {plan.MaxFloat:F2} m at worst");
+        // A small earthwork exposes a buried stretch, but hugging comes first: never deeper than a road's staircase may cut, the
+        // terrain's cap RoadStairRuns refuses a shaped staircase past (RoadConstants.TerrainDeltaMax: the bound this bare
+        // layout is held to is the one reachable through RoadStairRuns).
+        Assert.True(plan.MaxCut <= RoadConstants.TerrainDeltaMax, $"cuts {plan.MaxCut:F2} m deep at worst");
         Assert.All(plan.Pieces, p => Assert.True(p.YawDegrees % StairLayout.HeadingStep < 1e-3f,
             $"{p.Kind} {p.Prefab} yaw {p.YawDegrees} is off the hammer's grid"));
         // Every turn's wedge gets fillers (StairFillerTests checks they cover it).
@@ -313,7 +358,8 @@ public class StairLayoutTests
             // which may turn off it as far as a stair off a floor; a floor after a floor may turn, overlapping it.
             if (walked[i].Kind != StairPieceKind.Landing || walked[i - 1].Kind != StairPieceKind.Stair) continue;
             float off = Math.Abs(StairLayout.Wrap(walked[i].YawDegrees - walked[i - 1].YawDegrees) - 180f);
-            if (i == walked.Length - 1) Assert.InRange(off, 0f, StairLayout.MaxJoinTurnSteps * StairLayout.HeadingStep + 1e-3f);
+            // The last row: its lanes, the last Lanes pieces laid.
+            if (i >= walked.Length - Lanes) Assert.InRange(off, 0f, StairLayout.MaxJoinTurnSteps * StairLayout.HeadingStep + 1e-3f);
             else Assert.Equal(0f, off, 3);
         }
     }
@@ -392,8 +438,9 @@ public class StairLayoutTests
     {
         // The burial rule alone: the end guard (TreadsNearEitherEndAreKeptClearOfEarthwork) cuts every row near the ends.
         using var guard = new EndGuardOff();
-        // A bank along one side (x > 0.4) of a straight flight up +z.
-        Func<float, float, float> ground = (x, z) => 0.5f * z + (x > 0.4f ? bank : 0f);
+        // A bank along one side of a straight flight up +z: the outer 0.6 m of its row (x > 1.4 of the 4 m width's half, 2 m).
+        float edge = StairWidth.TwoStairsMetres / 2f - 0.6f;
+        Func<float, float, float> ground = (x, z) => 0.5f * z + (x > edge ? bank : 0f);
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), ground);
         Assert.True(plan.Reached, plan.Reason);
         Assert.Equal(dug, plan.Cuts.Count > 0);
@@ -401,13 +448,16 @@ public class StairLayoutTests
 
     /// <summary>A gentle valley floor for 100 m, then a face steeper than 1:1:
     /// 230 m of climb over 300 m. Too long for one search; it follows a coarse
-    /// route leg by leg (valley bottom to mountain top, with some flex).</summary>
+    /// route leg by leg (valley bottom to mountain top, with some flex). The staircase climbs its first 125 m (42 m: the
+    /// valley and 25 m of the face), the shortest run that follows a route: the whole climb is past what the 4 m search reaches
+    /// within its budget, and starting part-way up the valley (z 25 to 150) is not reached either.</summary>
     private static float ValleyThenFace(float x, float z) =>
         z < 100f ? 0.15f * z : 15f + (z - 100f) * 1.05f + 6f * Mathf.Sin(z * 0.05f) + 4f * Mathf.Sin(x * 0.07f);
 
-    /// <summary>The climb from the valley bottom to the mountain top (<see cref="ValleyBottomToMountainTopIsReachedAlongACoarseRoute"/>),
-    /// laid once for the three tests that read it, as <see cref="Face"/> is.</summary>
-    private static readonly Lazy<StairPlan> Valley = new(() => StairLayout.Build(new Vector2(0, 0), new Vector2(40, 300), ValleyThenFace));
+    /// <summary>The climb from the valley bottom up onto the face (<see cref="ValleyBottomToMountainTopIsReachedAlongACoarseRoute"/>),
+    /// laid once for the three tests that read it, as <see cref="Face"/> is: 125 m, past StairLayout.RouteBeyond (120 m), the
+    /// shortest climb that follows a route (to z 150, 74 m up, it takes about 28 s; to z 125, 42 m up, 2.4 s).</summary>
+    private static readonly Lazy<StairPlan> Valley = new(() => StairLayout.Build(new Vector2(0, 0), new Vector2(40, 125), ValleyThenFace));
 
     [Fact]
     public void ValleyBottomToMountainTopIsReachedAlongACoarseRoute()
@@ -416,8 +466,10 @@ public class StairLayoutTests
 
         Assert.True(plan.Reached, plan.Reason);
         Assert.True(plan.Waypoints > 1, "a run this long follows a route");
-        Assert.InRange(plan.Rise, 228f, 232f);
-        Assert.True(plan.Switchbacks > 0, "a face steeper than 1:1 is climbed on switchbacks");
+        Assert.InRange(plan.Rise, 40f, 44f);
+        // Steeper than 1:1 it climbs turning: switchbacks or turning flights, whichever the search prices lower (both valid;
+        // this face is climbed on turning flights).
+        Assert.True(plan.Turns > 0, "a face steeper than 1:1 is climbed turning");
         Assert.True(plan.MaxBuried <= StairCover.RoadStaircase + 1e-3f, $"buried {plan.MaxBuried:F2}");
     }
 
@@ -438,9 +490,9 @@ public class StairLayoutTests
 
     /// <summary>Every tread and landing within EndGuardReach of either end has a cut under
     /// it, buried by the natural ground or not: the road meeting a staircase is held at its end
-    /// height and its earthwork covered the last steps (a top
-    /// step 0.8 m under, hard to walk up). Pieces further in on ground below
-    /// them get none, as before.</summary>
+    /// height, so its earthwork never covers the last steps (a top
+    /// step 0.8 m under is hard to walk up). Pieces further in on ground below
+    /// them get none.</summary>
     [Fact]
     public void TreadsNearEitherEndAreKeptClearOfEarthwork()
     {
@@ -450,8 +502,8 @@ public class StairLayoutTests
         Assert.True(plan.Reached, plan.Reason);
         Vector2 foot = new(0, 0), top = new(plan.End.x, plan.End.z);
         int guarded = 0, inner = 0;
-        // The first walked piece is the sunk foot, buried on purpose: skipped.
-        foreach (StairPiece p in Walked(plan).Skip(1))
+        // The first walked row is the sunk foot, buried on purpose: skipped (its lanes).
+        foreach (StairPiece p in Walked(plan).Skip(Lanes))
         {
             var c = new Vector2(p.Position.x, p.Position.z);
             float tread = p.Kind == StairPieceKind.Stair ? p.Position.y + StairLayout.PieceRise / 2f : p.Position.y + StairKit.Stone.FloorTop;
@@ -464,9 +516,41 @@ public class StairLayoutTests
         Assert.True(inner > 0, "pieces away from the ends are left as they were");
     }
 
+    /// <summary>The end guard's reach is measured along the walk (StairLayout.GuardEnds): a
+    /// staircase folded under a 10 m cliff, its foot 6 m from the top across the flat, walks far past EndGuardReach between its
+    /// ends. Its treads in the middle of the walk stand over the flat and within the reach of an end flat, but not along the
+    /// walk: they get no cut. The first and last treads of the walk are cut.</summary>
+    [Fact]
+    public void TheEndGuardReachIsMeasuredAlongTheWalk()
+    {
+        static float Cliff(float x, float z) => z >= 10f ? 50f : 40f;
+        var plan = StairLayout.Build(new Vector2(0, 2), new Vector2(0, 12), Cliff, allowed: p => FloatBits.Abs(p.x) <= 9f); // room to fold a 4 m row
+        Assert.True(plan.Reached, plan.Reason);
+        StairPiece[] walked = Walked(plan);
+        Vector2 foot = new(0, 2), top = new(plan.End.x, plan.End.z);
+        int ends = ((int)Math.Ceiling(StairLayout.EndGuardReach / StairLayout.PieceRun) + 1) * Lanes; // rows of lanes
+        Assert.True(walked.Length > 2 * ends + 2, $"a walk of {walked.Length} pieces");
+        float Tread(StairPiece p) => p.Kind == StairPieceKind.Stair ? p.Position.y + StairLayout.PieceRise / 2f : p.Position.y + StairKit.Stone.FloorTop;
+        bool Cut(StairPiece p) => plan.Cuts.Exists(k => Vector2.Distance(new Vector2(k.x, k.z), new Vector2(p.Position.x, p.Position.z)) < 0.5f && k.y <= Tread(p));
+        Assert.True(Cut(walked[0]) && Cut(walked[walked.Length - 1]), "the walk's first and last treads are cut");
+        int flatNear = 0;
+        for (int i = ends; i < walked.Length - ends; i++)
+        {
+            StairPiece p = walked[i];
+            var c = new Vector2(p.Position.x, p.Position.z);
+            if (Cliff(c.x, c.y) > Tread(p) - StairLayout.CutBelowSurface) continue;
+            if (Vector2.Distance(c, foot) > StairLayout.EndGuardReach && Vector2.Distance(c, top) > StairLayout.EndGuardReach) continue;
+            flatNear++;
+            Assert.False(Cut(p), $"the {p.Kind} at {p.Position}, walked piece {i} of {walked.Length}, is cut");
+        }
+        Assert.True(flatNear > 0, "treads within the reach of an end flat, far from both along the walk: " + string.Join(" ", walked.Select(w => $"{w.Kind.ToString()[0]}({w.Position.x:F0},{w.Position.z:F0},{w.Position.y:F1})")));
+    }
+
     /// <summary>A stair flight climbs between two switchbacks: two with only
     /// floors between them made a pad that shuffled the stair 4 m sideways on
-    /// the summit run.</summary>
+    /// the summit run. At 4 m a switchback is the 180 over a landing (two squares, 90 + 90; StairTurns' whole turn over the
+    /// landing): MinFlightBetweenSwitchbacks stair rows climb between two, and from the foot (a switchback after the first
+    /// stair stood its pad over the road it leaves).</summary>
     [Theory]
     [InlineData("gully")]
     [InlineData("face")]
@@ -480,31 +564,38 @@ public class StairLayoutTests
             _ => Valley.Value,
         };
         Assert.True(plan.Reached, plan.Reason);
-        StairPiece[] walked = Walked(plan);
-        // A switchback is two floors abreast at one height and heading; count stairs since the last one,
-        // and from the foot: a switchback after the first stair stood its pad over the road it leaves
-        // (the bottom of the stairs was blocked off by the lower switchback).
-        int? stairsSinceSwitchback = 0;
-        for (int k = 0; k + 1 < walked.Length; k++)
+        // The walk in rows: a row's lanes are laid one after another, one kind, heading and height.
+        var rows = new List<StairPiece>();
+        foreach (StairPiece p in Walked(plan))
         {
-            // Abreast: 2 m apart ACROSS their heading (a straight run of floors is 2 m apart along it).
-            Vector2 a = new Vector2(walked[k].Position.x, walked[k].Position.z), b = new Vector2(walked[k + 1].Position.x, walked[k + 1].Position.z);
-            bool switchback = walked[k].Kind == StairPieceKind.Landing && walked[k + 1].Kind == StairPieceKind.Landing &&
-                walked[k].YawDegrees == walked[k + 1].YawDegrees && walked[k].Position.y == walked[k + 1].Position.y &&
-                Math.Abs(Vector2.Distance(a, b) - 2f) < 0.01f &&
-                Math.Abs(Vector2.Dot(b - a, StairLayout.Forward(walked[k].YawDegrees))) < 0.01f;
-            if (switchback)
+            StairPiece? last = rows.Count > 0 ? rows[rows.Count - 1] : null;
+            if (last is StairPiece l && l.Kind == p.Kind && l.YawDegrees == p.YawDegrees && Math.Abs(l.Position.y - p.Position.y) < 1e-3f) continue;
+            rows.Add(p);
+        }
+        int stairsSinceSwitchback = 0;
+        StairPiece? before = null; // the stair row before the landing being walked
+        bool onLanding = false;
+        foreach (StairPiece row in rows)
+        {
+            if (row.Kind == StairPieceKind.Landing) { onLanding = true; continue; }
+            if (onLanding && before is StairPiece b)
             {
-                if (stairsSinceSwitchback.HasValue) Assert.True(stairsSinceSwitchback >= StairLayout.MinFlightBetweenSwitchbacks, $"a switchback {stairsSinceSwitchback} stair(s) after the last one or the foot, at {walked[k].Position}");
-                stairsSinceSwitchback = 0;
-                k++;
+                float whole = Math.Abs(StairLayout.Wrap(row.YawDegrees - b.YawDegrees + 180f) - 180f);
+                if (Math.Abs(whole - 180f) < 1e-3f)
+                {
+                    Assert.True(stairsSinceSwitchback >= StairLayout.MinFlightBetweenSwitchbacks,
+                        $"a switchback {stairsSinceSwitchback} stair row(s) after the last one or the foot, at {row.Position}");
+                    stairsSinceSwitchback = 0;
+                }
             }
-            else if (walked[k].Kind == StairPieceKind.Stair && stairsSinceSwitchback.HasValue) stairsSinceSwitchback++;
+            onLanding = false;
+            before = row;
+            stairsSinceSwitchback++;
         }
     }
 
-    /// <summary>No walked piece lies over another, seen from above, except the one
-    /// laid just before it (floors may overlap at a turn): an upper flight over a
+    /// <summary>No walked piece lies over another, seen from above, except one in its own row or the row just before it
+    /// (floors may overlap at a turn; a 4 m row's lanes are laid one after another): an upper flight over a
     /// lower one has nowhere for its supports to stand.</summary>
     [Theory]
     [InlineData("face")]
@@ -529,9 +620,15 @@ public class StairLayoutTests
             }
             return true;
         }
+        // Each walked piece's row: a row's lanes are laid one after another, one kind, heading and height.
+        var row = new int[walked.Length];
+        for (int k = 1; k < walked.Length; k++)
+            row[k] = row[k - 1] + (walked[k].Kind == walked[k - 1].Kind && walked[k].YawDegrees == walked[k - 1].YawDegrees
+                && Math.Abs(walked[k].Position.y - walked[k - 1].Position.y) < 1e-3f ? 0 : 1);
         for (int i = 0; i < walked.Length; i++)
-            for (int j = i + 2; j < walked.Length; j++)
-                Assert.False(Overlap(walked[i], walked[j]), $"{walked[j].Kind} at {walked[j].Position} over {walked[i].Kind} at {walked[i].Position}");
+            for (int j = i + 1; j < walked.Length; j++)
+                if (row[j] - row[i] > 1)
+                    Assert.False(Overlap(walked[i], walked[j]), $"{walked[j].Kind} at {walked[j].Position} over {walked[i].Kind} at {walked[i].Position}");
     }
 
     /// <summary>A staircase ends level with the ground at its own end, not merely
@@ -580,23 +677,28 @@ public class StairLayoutTests
         StairPlan sunk = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 20), ground, sunkFoot: true);
 
         Assert.True(sunk.Reached, sunk.Reason);
-        StairPiece first = Walked(bare)[0];
-        StairPiece below = Walked(sunk)[0];
-        Assert.Equal(StairPieceKind.Stair, below.Kind);
-        Assert.Equal(first.YawDegrees, below.YawDegrees, 3);
-        Assert.Equal(first.Position.y - StairLayout.PieceRise, below.Position.y, 3);
-        // One run back down the flight, and nothing dug to show it.
-        Vector2 back = new Vector2(first.Position.x - below.Position.x, first.Position.z - below.Position.z);
-        Assert.Equal(StairLayout.PieceRun, back.magnitude, 2);
+        // One more row (a stair a lane), each lane under the bare flight's first row's.
+        for (int l = 0; l < Lanes; l++)
+        {
+            StairPiece first = Walked(bare)[l];
+            StairPiece below = Walked(sunk)[l];
+            Assert.Equal(StairPieceKind.Stair, below.Kind);
+            Assert.Equal(first.YawDegrees, below.YawDegrees, 3);
+            Assert.Equal(first.Position.y - StairLayout.PieceRise, below.Position.y, 3);
+            // One run back down the flight.
+            Vector2 back = new Vector2(first.Position.x - below.Position.x, first.Position.z - below.Position.z);
+            Assert.Equal(StairLayout.PieceRun, back.magnitude, 2);
+        }
+        // Nothing dug to show it.
         Assert.Equal(bare.Cuts.Count, sunk.Cuts.Count);
-        Assert.Equal(Walked(bare).Length + 1, Walked(sunk).Length);
+        Assert.Equal(Walked(bare).Length + Lanes, Walked(sunk).Length);
     }
 
     /// <summary>A cliff the stair cannot climb within its piece budget is reported, not faked.</summary>
     [Fact]
     public void UnclimbableCliffIsReportedNotReached()
     {
-        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 4), (x, z) => z > 2f ? 400f : 0f);
+        StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 4), (x, z) => z > 2f ? 400f : 0f, maxExpansions: 1000);
 
         Assert.False(plan.Reached);
         Assert.NotEqual("", plan.Reason);

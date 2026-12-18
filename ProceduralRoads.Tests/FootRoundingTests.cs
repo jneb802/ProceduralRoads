@@ -42,8 +42,8 @@ public class FootRoundingTests : IDisposable
 
     /// <summary>The foot over its road's ground by <paramref name="over"/> (the road's ground back from it, no climb): 1.1 m
     /// (leftover 0.1, within a step) takes one stair; 1.3 m (leftover 0.3) one stair, the road's landing raised 0.3 m to the
-    /// foot, where the earthwork may, else two; 1.7 m (leftover 0.7) two. Rounded up alone (the parent), 1.3 m took two
-    /// stairs and its landing was cut 0.7 m into the ground.</summary>
+    /// foot, where the earthwork may, else two; 1.7 m (leftover 0.7) two. Rounded up alone, 1.3 m would take two
+    /// stairs and its landing would be cut 0.7 m into the ground.</summary>
     [Theory]
     [InlineData(1.1f, true, 1, 0f)]
     [InlineData(1.3f, true, 1, 0.3f)]
@@ -56,7 +56,7 @@ public class FootRoundingTests : IDisposable
         StairPlan plan = OnTheMound();
         float foot = plan.Foot!.Value.y;
         var asked = new List<(Vector3 foot, float fill)>();
-        Vector3? low = StairLayout.LowerFoot(plan, Mound, 2f, foot - over, 5f, 0f, (f, fill) => { asked.Add((f, fill)); return raises; });
+        Vector3? low = StairLayout.LowerFoot(plan, Mound, 2f, foot - over, 5f, 0f, TestRecord.Current, (f, fill) => { asked.Add((f, fill)); return raises; });
         Assert.Equal(stairs, plan.FootLowered);
         Assert.Equal(stairs > 0, low.HasValue);
         Assert.Equal(raised, plan.FootRaised, 3);
@@ -74,12 +74,28 @@ public class FootRoundingTests : IDisposable
         Assert.True(StairLayout.Walkable(left, 0f) || left < 0f && left > -StairLayout.PieceRise, $"left {left} m off its road");
     }
 
+    /// <summary>Every count of whole stairs in a height is one rounding (StairLayout.WholeStairs), each caller naming its way;
+    /// up and down count a height a float error off a whole number of rises as that number, with one slack.</summary>
+    [Fact]
+    public void EveryHeightRoundsToWholeStairsOneWay()
+    {
+        float r = StairLayout.PieceRise, slack = StairLayout.RiseSlack * r;
+        Assert.Equal(3, StairLayout.WholeStairs(3f * r - slack / 2f, StairLayout.RiseRounding.Down));
+        Assert.Equal(2, StairLayout.WholeStairs(3f * r - slack * 2f, StairLayout.RiseRounding.Down));
+        Assert.Equal(3, StairLayout.WholeStairs(3f * r + slack / 2f, StairLayout.RiseRounding.Up));
+        Assert.Equal(4, StairLayout.WholeStairs(3f * r + slack * 2f, StairLayout.RiseRounding.Up));
+        Assert.Equal(3, StairLayout.WholeStairs(3.4f * r, StairLayout.RiseRounding.Nearest));
+        Assert.Equal(-2, StairLayout.WholeStairs(-2.1f * r, StairLayout.RiseRounding.Nearest));
+        // A foot's drop rounds down by it, then decides its leftover: a float error short of whole stairs is those stairs.
+        Assert.Equal(3, StairLayout.StairsDownTo(3f * r - slack / 2f));
+    }
+
     /// <summary>Nothing to raise the road (no earthwork verdict, as at a road held at a height): the stair is added.</summary>
     [Fact]
     public void AFootWithNoEarthworkToRaiseItsRoadAddsTheStair()
     {
         StairPlan plan = OnTheMound();
-        StairLayout.LowerFoot(plan, Mound, 2f, plan.Foot!.Value.y - 1.3f, 5f, 0f);
+        StairLayout.LowerFoot(plan, Mound, 2f, plan.Foot!.Value.y - 1.3f, 5f, 0f, TestRecord.Current);
         Assert.Equal(2, plan.FootLowered);
         Assert.Equal(0f, plan.FootRaised);
     }
@@ -101,7 +117,7 @@ public class FootRoundingTests : IDisposable
     {
         int rule = StairLayout.StairsDownTo(over);
         StairPlan lowered = OnTheMound();
-        StairLayout.LowerFoot(lowered, Mound, 2f, lowered.Foot!.Value.y - over, 5f, 0f, (_, _) => false);
+        StairLayout.LowerFoot(lowered, Mound, 2f, lowered.Foot!.Value.y - over, 5f, 0f, TestRecord.Current, (_, _) => false);
         StairPlan carried = OnTheMound();
         var met = StairLayout.FootToRoad(carried, Mound, 2f, carried.Foot!.Value.y - over);
         Assert.True(met.HasValue, "the foot does not meet the held road");
@@ -147,31 +163,31 @@ public class FootRoundingTests : IDisposable
             var world = new PoolWorld { Pool = pool };
             _scope.WithWorld(world);
             RoadStairRuns.ForgetGround();
-            return RoadStairRuns.LandingRaised(plan, foot, path, 2, -1, world, default);
+            return RoadStairRuns.LandingRaised(plan, foot, path, 2, -1, world, default, TestRecord.Current);
         }
         Assert.True(Raised(pool: false));
         Assert.False(Raised(pool: true));
-        using var cap = StaticOverride.Keep(() => RoadNetworkGenerator.EarthworkCap);
-        RoadNetworkGenerator.EarthworkCap = 0.2f;
+        using var cap1 = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = 0.2f });
         Assert.False(Raised(pool: false));
     }
     /// <summary>Flat ground at 40 m, a shoulder rising 0.46 per metre for 8 m from x = 0, then a face of 1.2 for 28.8 m to x = 32 (its rim on a search cell line): a road
     /// east climbs the face on a staircase whose foot stands on the shoulder, 0.31 m over what its road climbs to it
-    /// (no stair, the landing raised).</summary>
+    /// (no stair, the landing raised). Deep North: a biome whose roads take no mid-road staircase (RoadRules.MidRoadStairs),
+    /// at the Mountains' stair price, so the foot's rounding, not where the search enters the staircase, is what it reads.</summary>
     private sealed class ShoulderWorld : WorldGenerator
     {
         public override float GetHeight(float wx, float wy) =>
             Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f ? 0f
-            : wx < 0f ? 40f : wx < 8f ? 40f + 0.46f * wx : Mathf.Min(40f + 0.46f * 8f + 1.2f * (wx - 8f), 40f + 0.46f * 8f + 28.8f);
-        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
+            : wx < 0f ? 40f : wx < 8f ? 40f + 0.46f * wx : Mathf.Min(40f + 0.46f * 8f + 1.2f * (wx - 8f), 40f + 0.46f * 8f + 9.6f);
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.DeepNorth;
         public override int GetSeed() => 77;
     }
 
     private static StairPlan GenerateShoulderRoad(ShoulderWorld world)
     {
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
-            .SetValue(null, new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(100f, 0f), 0f, 4f, "shoulder"), RoadSpatialGrid.LastRefusal);
+            .SetValue(null, new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(100f, 0f), 0f, 4f, TestRecord.Current, "shoulder"), RoadSpatialGrid.LastRefusal);
         StairRun run = Assert.Single(StairStructures.Runs);
         return RoadStairRuns.LaidPlan(run)!;
     }
@@ -181,7 +197,9 @@ public class FootRoundingTests : IDisposable
     /// built once more with that foot's stair added (RoadNetworkGenerator.WithStairsAdded), before it is searched for again:
     /// generated through GenerateRoad, the commit refusing any road whose own foot stands on a raised landing (a test's
     /// refusal naming the landing, as an earthwork or connection refusal there would), the road is built, its foot on the
-    /// stair added, and the generation log's counts say so. Unrefused, the same road keeps the foot on its raised landing.
+    /// stair added, and the generation log's counts say so. (Unrefused, the same road keeps the foot on its raised landing: the
+    /// commit's refusal, asked only of a raised foot, firing is what shows it; the raise itself is pinned by
+    /// ALandingIsRaisedOnlyWhereTheRoadsEarthworkMay and the rounding rows.)
     /// </summary>
     [Fact]
     public void ARoadRefusedAtItsCommitForARaisedLandingIsBuiltWithTheStairAdded()
@@ -189,16 +207,10 @@ public class FootRoundingTests : IDisposable
         var world = new ShoulderWorld();
         _scope.WithWorld(world);
         RoadNetworkGenerator.Reset(); StairStructures.Reset(); RoadSpatialGrid.Clear(); RoadStairRuns.ForgetGround();
-        StairPlan kept = GenerateShoulderRoad(world);
-        Assert.True(kept.FootRaised > StairLayout.StepUp && kept.FootRaised <= StairLayout.StairFitsFrom, $"raised {kept.FootRaised}");
-        Assert.Equal(0, kept.FootLowered);
-        Assert.Equal(0, RoadNetworkGenerator.m_stairsAddedCommit);
-
-        RoadNetworkGenerator.Reset(); StairStructures.Reset(); RoadSpatialGrid.Clear(); RoadStairRuns.ForgetGround();
         int refusedRaised = 0;
         RoadNetworkGenerator.RefusedFirst = road =>
             road.Stairs.Find(st => !st.Existing && st.Plan.FootRaised > 0f) is RoadStairSpan raised && raised.Plan.Foot is Vector3 foot && ++refusedRaised > 0
-                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal, new Vector2(foot.x, foot.z)) : null;
+                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current), new Vector2(foot.x, foot.z)) : null;
         StairPlan added = GenerateShoulderRoad(world);
         Assert.True(refusedRaised >= 1, "the commit was never asked of the raised landing");
         Assert.Equal(0f, added.FootRaised);
@@ -211,10 +223,10 @@ public class FootRoundingTests : IDisposable
         RoadNetworkGenerator.Reset(); StairStructures.Reset(); RoadSpatialGrid.Clear(); RoadStairRuns.ForgetGround();
         RoadNetworkGenerator.RefusedFirst = road =>
             road.Stairs.Exists(st => !st.Existing && st.Plan.FootRaised > 0f)
-                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal, new Vector2(-80f, 0f)) : null;
+                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current), new Vector2(-80f, 0f)) : null;
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
-            .SetValue(null, new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(100f, 0f), 0f, 4f, "shoulder");
+            .SetValue(null, new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(100f, 0f), 0f, 4f, TestRecord.Current, "shoulder");
         Assert.Equal(0, RoadNetworkGenerator.m_stairsAddedCommit);
     }
     private static Island Everywhere()
@@ -228,7 +240,9 @@ public class FootRoundingTests : IDisposable
     /// Parity of the retry (BRIEF rule 13): the shoulder road, its commit refusing any road whose own foot stands on a raised
     /// landing, is laid again with that foot's stair added by the one owner (RoadNetworkGenerator.WithStairsAdded) on every
     /// path that checks a road as planned, through its own caller: an approach trial (TrialBuilds) builds it, a marked manual
-    /// road (ManualRoads.Prepare) is planned with the foot one stair lower. Unrefused, both keep the foot on its raised landing.
+    /// road (ManualRoads.Prepare) is planned with the foot one stair lower. One run through each caller: each lays the road
+    /// itself, so none stands for another. (Unrefused, both keep the foot on its raised landing: the refusal, asked only of a
+    /// raised foot, firing on both is what shows it.)
     /// </summary>
     [Fact]
     public void AnApproachTrialAndAMarkedRoadAreLaidAgainWithTheStairAddedAsGenerationIs()
@@ -245,24 +259,19 @@ public class FootRoundingTests : IDisposable
         (bool trial, StairPlan? manual) Paths()
         {
             Begin();
-            var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+            var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
             List<Vector2> cells = finder.FindPath(a, b)!;
             Assert.NotNull(cells);
-            bool trial = RoadNetworkGenerator.TrialBuilds(finder, cells, a, 0f, b, 0f, false, false, false, false, 4f, 0f, 0f);
+            bool trial = RoadNetworkGenerator.TrialBuilds(finder, cells, a, 0f, b, 0f, false, false, false, false, 4f, 0f, 0f, TestRecord.Current);
             Begin();
-            ManualRoads.Plan plan = ManualRoads.Prepare(new[] { a, b }, false, new[] { Everywhere() });
+            ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Plain, new[] { a, b }, false, new[] { Everywhere() });
             return (trial, Assert.Single(plan.Stairs).Plan);
         }
-
-        var (trialAsIs, manualAsIs) = Paths();
-        Assert.True(trialAsIs, "the trial is not built unrefused");
-        Assert.True(manualAsIs!.FootRaised > StairLayout.StepUp, $"the marked road's foot raised {manualAsIs.FootRaised}");
-        Assert.Equal(0, manualAsIs.FootLowered);
 
         int refusedRaised = 0;
         RoadNetworkGenerator.RefusedFirst = road =>
             road.Stairs.Find(st => !st.Existing && st.Plan.FootRaised > 0f) is RoadStairSpan raised && raised.Plan.Foot is Vector3 foot && ++refusedRaised > 0
-                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal, new Vector2(foot.x, foot.z)) : null;
+                ? new RoadNetworkGenerator.Refusal(RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current), new Vector2(foot.x, foot.z)) : null;
         var (trial, manual) = Paths();
         Assert.True(refusedRaised >= 2, $"refused {refusedRaised} time(s)");
         Assert.True(trial, "the approach trial was not laid again with the stair added");

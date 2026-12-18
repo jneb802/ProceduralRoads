@@ -8,6 +8,7 @@
           `dotnet test` uses. tools/test-runners/run-tests.sh runs both (net48 under Mono on macOS/Linux).
         -->
         <TargetFrameworks>net48;net10.0</TargetFrameworks>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <LangVersion>10</LangVersion>
         <Nullable>enable</Nullable>
         <DefineConstants>$(DefineConstants);ROADS_TESTS</DefineConstants>
@@ -35,14 +36,31 @@
         <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.cs" Link="ModSrc/StairLayout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairEnds.cs" Link="ModSrc/StairEnds.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Switchbacks.cs" Link="ModSrc/StairLayout.Switchbacks.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Shape.cs" Link="ModSrc/StairLayout.Shape.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Hug.cs" Link="ModSrc/StairLayout.Hug.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Ridges.cs" Link="ModSrc/StairLayout.Ridges.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Predict.cs" Link="ModSrc/StairLayout.Predict.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Cuts.cs" Link="ModSrc/StairLayout.Cuts.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairChain.cs" Link="ModSrc/StairChain.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.cs" Link="ModSrc/StructureEnds.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Remembered.cs" Link="ModSrc/StructureEnds.Remembered.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/GenerationCache.cs" Link="ModSrc/GenerationCache.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Flights.cs" Link="ModSrc/StructureEnds.Flights.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Fixed.cs" Link="ModSrc/StructureEnds.Fixed.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Gates.cs" Link="ModSrc/StructureEnds.Gates.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairSupport.cs" Link="ModSrc/StairSupport.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/GenerationTables.cs" Link="ModSrc/GenerationTables.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Utils/AnyThreadLog.cs" Link="ModSrc/AnyThreadLog.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairRailing.cs" Link="ModSrc/StairRailing.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RailingCatalogue.cs" Link="ModSrc/RailingCatalogue.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairGallery.cs" Link="ModSrc/StairGallery.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/LaidDump.cs" Link="ModSrc/LaidDump.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairWidth.cs" Link="ModSrc/StairWidth.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLanes.cs" Link="ModSrc/StairLanes.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairTurns.cs" Link="ModSrc/StairTurns.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Gallery.cs" Link="ModSrc/StairLayout.Gallery.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairWear.cs" Link="ModSrc/StairWear.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/Vines.cs" Link="ModSrc/Vines.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureWear.cs" Link="ModSrc/StructureWear.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Feet.cs" Link="ModSrc/StairLayout.Feet.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Tops.cs" Link="ModSrc/StairLayout.Tops.cs"/>
@@ -50,6 +68,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/StairRoute.cs" Link="ModSrc/StairRoute.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairCover.cs" Link="ModSrc/StairCover.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairFiller.cs" Link="ModSrc/StairFiller.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairFiller.Table.cs" Link="ModSrc/StairFiller.Table.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairKit.cs" Link="ModSrc/StairKit.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadStairRuns.cs" Link="ModSrc/RoadStairRuns.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadStairRuns.Feet.cs" Link="ModSrc/RoadStairRuns.Feet.cs"/>
@@ -64,7 +83,6 @@
         <Compile Include="../ProceduralRoads/Src/Roads/PlacedLocationGround.cs" Link="ModSrc/PlacedLocationGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/PlacedLocations.cs" Link="ModSrc/PlacedLocations.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/PlacedLocationReader.Ground.cs" Link="ModSrc/PlacedLocationReader.Ground.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/HiddenLocationIcons.cs" Link="ModSrc/HiddenLocationIcons.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLocationEntry.cs" Link="ModSrc/RoadLocationEntry.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadBeside.cs" Link="ModSrc/RoadBeside.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/CrossIslandReads.cs" Link="ModSrc/CrossIslandReads.cs"/>
@@ -96,27 +114,31 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadRockHit.cs" Link="ModSrc/RoadRockHit.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadRockCarve.Prefabs.cs" Link="ModSrc/RoadRockCarve.Prefabs.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RockClearances.cs" Link="ModSrc/RockClearances.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/WalkOn.cs" Link="ModSrc/WalkOn.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/LocationPlacementHeights.cs" Link="ModSrc/LocationPlacementHeights.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/LocationPrefabLevelling.Locations.cs" Link="ModSrc/LocationPrefabLevelling.Locations.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLocationApproach.cs" Link="ModSrc/RoadLocationApproach.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/TemporaryAssetRead.cs" Link="ModSrc/TemporaryAssetRead.cs"/>
 
-        <Compile Include="../ProceduralRoads/Src/Roads/RoadCoastalLandings.cs" Link="ModSrc/RoadCoastalLandings.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConnectionPlanner.cs" Link="ModSrc/RoadConnectionPlanner.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadParallel.cs" Link="ModSrc/RoadParallel.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.cs" Link="ModSrc/GenerationMemory.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Admission.cs" Link="ModSrc/GenerationMemory.Admission.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Machine.cs" Link="ModSrc/GenerationMemory.Machine.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkRouting.cs" Link="ModSrc/RoadNetworkRouting.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkRouting.Stitch.cs" Link="ModSrc/RoadNetworkRouting.Stitch.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadDoors.cs" Link="ModSrc/RoadDoors.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadWayIn.cs" Link="ModSrc/RoadWayIn.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Finished.cs" Link="ModSrc/RoadNetworkGenerator.Finished.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/EntranceArrivals.cs" Link="ModSrc/EntranceArrivals.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadEndpoint.cs" Link="ModSrc/RoadEndpoint.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadEndRing.cs" Link="ModSrc/RoadEndRing.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkOptions.cs" Link="ModSrc/RoadNetworkOptions.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSelection.cs" Link="ModSrc/RoadNetworkSelection.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTopology.cs" Link="ModSrc/RoadTopology.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConstants.cs" Link="ModSrc/RoadConstants.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.cs" Link="ModSrc/RoadPathfinder.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Remembered.cs" Link="ModSrc/RoadPathfinder.Remembered.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Gates.cs" Link="ModSrc/RoadPathfinder.Gates.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.cs" Link="ModSrc/RoadNetworkGenerator.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadIslandActivity.cs" Link="ModSrc/RoadIslandActivity.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGenerationProgress.cs" Link="ModSrc/RoadGenerationProgress.cs"/>
@@ -126,6 +148,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.cs" Link="ModSrc/RoadLifecycleManager.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.cs" Link="ModSrc/RoadSpatialGrid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Remembered.cs" Link="ModSrc/RoadSpatialGrid.Remembered.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Seams.cs" Link="ModSrc/RoadNetworkGenerator.Seams.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Laid.cs" Link="ModSrc/RoadSpatialGrid.Laid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTerrainModifier.cs" Link="ModSrc/RoadTerrainModifier.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkPersistence.cs" Link="ModSrc/RoadNetworkPersistence.cs"/>
@@ -133,12 +156,16 @@
         <Compile Include="../ProceduralRoads/Src/Utils/BiomeBlendedHeight.cs" Link="ModSrc/BiomeBlendedHeight.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NaturalGround.cs" Link="ModSrc/NaturalGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/FloatBits.cs" Link="ModSrc/FloatBits.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/Geometry2D.cs" Link="ModSrc/Geometry2D.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadCrossing.cs" Link="ModSrc/RoadCrossing.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.cs" Link="ModSrc/BridgeLayout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.RailedKits.cs" Link="ModSrc/BridgeLayout.RailedKits.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.StoneKit.cs" Link="ModSrc/BridgeLayout.StoneKit.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/Ships.cs" Link="ModSrc/Ships.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/DvergrViaduct.cs" Link="ModSrc/DvergrViaduct.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/DvergrViaduct.Rock.cs" Link="ModSrc/DvergrViaduct.Rock.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/DvergrViaduct.Stand.cs" Link="ModSrc/DvergrViaduct.Stand.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairKeepOut.cs" Link="ModSrc/StairKeepOut.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/DvergrWoodBridge.cs" Link="ModSrc/DvergrWoodBridge.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructurePiece.cs" Link="ModSrc/StructurePiece.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureSource.cs" Link="ModSrc/StructureSource.cs"/>
@@ -156,6 +183,12 @@
         <Compile Include="../ProceduralRoads/Src/Utils/IslandDetector.cs" Link="ModSrc/IslandDetector.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/DebugSwitches.cs" Link="ModSrc/DebugSwitches.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/FixedLocationYaw.cs" Link="ModSrc/FixedLocationYaw.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/SeededLocationTurn.cs" Link="ModSrc/SeededLocationTurn.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Patches/ZoneSystem.PlaceLocations.cs" Link="ModSrc/ZoneSystem.PlaceLocations.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/LocationPrefabLevelling.Parts.cs" Link="ModSrc/LocationPrefabLevelling.Parts.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlacedLocationReader.Records.cs" Link="ModSrc/PlacedLocationReader.Records.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadRockProbe.Candidates.cs" Link="ModSrc/RoadRockProbe.Candidates.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Utils/UnityRandom.cs" Link="ModSrc/UnityRandom.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ServerBakePlanner.cs" Link="ModSrc/ServerBakePlanner.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GhostRepairLedger.cs" Link="ModSrc/GhostRepairLedger.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ServerBakeFaults.cs" Link="ModSrc/ServerBakeFaults.cs"/>
@@ -165,6 +198,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/VegetationClearing.cs" Link="ModSrc/VegetationClearing.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadClearAreaManager.cs" Link="ModSrc/RoadClearAreaManager.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkCutoff.cs" Link="ModSrc/NetworkCutoff.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/IslandRegenPlan.cs" Link="ModSrc/IslandRegenPlan.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkGround.cs" Link="ModSrc/NetworkGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ExistingWorldFirstLoad.cs" Link="ModSrc/ExistingWorldFirstLoad.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/TerrainFingerprint.cs" Link="ModSrc/TerrainFingerprint.cs"/>

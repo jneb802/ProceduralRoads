@@ -15,7 +15,9 @@ namespace ProceduralRoads.Tests;
 /// planner with production's arguments: the planning lattice of a world answering from those samples, the locations' preload,
 /// RoadLocationProtection.Contains, the record's rocks and shape. The file format: "seed", "request", "tail", "top", "biome",
 /// "footprint" rows, the location's centre ("locationcentre"), the records (PlacedLocations.Write), the window ("window" then one
-/// "cell" row per sample, rows of x within z, on the 8 m grid from -10000), then the laid "span" and its "piece" rows.
+/// "cell" row per sample, rows of x within z, on the 8 m grid from -10000), the fine layer ("fine" then one "vertex" row per
+/// 1 m vertex, rows of x within z: the rendered ground's own samples, BiomeBlendedHeight, over the approach's reach), then the
+/// laid "span" and its "piece" rows.
 /// </summary>
 internal sealed class ApproachCaptureFile
 {
@@ -30,6 +32,8 @@ internal sealed class ApproachCaptureFile
     public int Ix0, Iz0, Nx, Nz;
     public float[] Height = Array.Empty<float>(), River = Array.Empty<float>(), RiverWidth = Array.Empty<float>();
     public Heightmap.Biome[] Biomes = Array.Empty<Heightmap.Biome>();
+    public int Fx0, Fz0, Fnx, Fnz;
+    public float[] Vertex = Array.Empty<float>();
     public string Kit = "";
     public Vector2 From, To;
     public float FromHeight, ToHeight;
@@ -44,7 +48,7 @@ internal sealed class ApproachCaptureFile
     {
         var c = new ApproachCaptureFile { Name = name };
         var records = new System.Text.StringBuilder();
-        int cell = 0;
+        int cell = 0, vertex = 0;
         foreach (string raw in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", name)))
         {
             string line = raw.TrimEnd('\r');
@@ -83,6 +87,11 @@ internal sealed class ApproachCaptureFile
                     c.River[cell] = F(f[3]); c.RiverWidth[cell] = F(f[4]);
                     cell++;
                     break;
+                case "fine":
+                    c.Fx0 = I(f[1]); c.Fz0 = I(f[2]); c.Fnx = I(f[3]); c.Fnz = I(f[4]);
+                    c.Vertex = new float[c.Fnx * c.Fnz];
+                    break;
+                case "vertex": c.Vertex[vertex++] = F(f[1]); break;
                 case "span":
                     c.From = new Vector2(F(f[1]), F(f[2])); c.FromHeight = F(f[3]); c.To = new Vector2(F(f[4]), F(f[5])); c.ToHeight = F(f[6]); c.Kit = f[7];
                     break;
@@ -93,6 +102,7 @@ internal sealed class ApproachCaptureFile
             }
         }
         if (cell != c.Nx * c.Nz) throw new FormatException($"{name}: {cell} cells for a {c.Nx}x{c.Nz} window");
+        if (vertex != c.Fnx * c.Fnz) throw new FormatException($"{name}: {vertex} vertices for a {c.Fnx}x{c.Fnz} fine layer");
         c.Records = PlacedLocations.Read(records.ToString());
         return c;
     }
@@ -107,7 +117,9 @@ internal sealed class ApproachCaptureFile
     /// <summary>
     /// The world the capture was taken on, over its window: the samples answered as the offline world answers them (bilinear
     /// between the 8 m samples from -10000, to the bit; a biome by its nearest sample; a biome's own height field by the
-    /// height dumped), and nothing outside the window: a replay reading past it is an incomplete capture, not a guess.
+    /// height dumped, at a 1 m vertex of the fine layer by the rendered ground's own sample there, so the blend the generation
+    /// read at that vertex is read again to the bit), and nothing outside the window: a replay reading past it is an incomplete
+    /// capture, not a guess.
     /// </summary>
     internal sealed class World : WorldGenerator
     {
@@ -151,6 +163,8 @@ internal sealed class ApproachCaptureFile
         public override float GetBiomeHeight(Heightmap.Biome biome, float wx, float wy, out Color mask, bool preGeneration = false, bool riverPreDN = true)
         {
             mask = default;
+            int i = (int)wx - _c.Fx0, k = (int)wy - _c.Fz0;
+            if (wx == Mathf.Floor(wx) && wy == Mathf.Floor(wy) && i >= 0 && k >= 0 && i < _c.Fnx && k < _c.Fnz) return _c.Vertex[k * _c.Fnx + i];
             return GetHeight(wx, wy);
         }
 
@@ -167,7 +181,7 @@ internal sealed class ApproachCaptureFile
         PlacedLocations.Reset();
         RoadLocationProtection.Set(Footprints);
         foreach (PlacedLocationRecord r in Records) PlacedLocations.Remember(r);
-        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world));
+        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
         if (!PlacedLocations.TryGetReady(Location, out PlacedLocation location)) throw new InvalidOperationException($"{Name}: the location at {Location} is not ready");
         return location;
     }
@@ -189,7 +203,7 @@ internal sealed class ApproachCaptureFile
             Stall = Request.Stall, Leg = Request.Leg,
         };
         return RoadStairRuns.PlanPlacedLocationApproach(request, r.Yaw, r.Ops, RoadStairRuns.LayoutGround.Lattice(world),
-            (x, z) => world.GetBiome(x, z), world.GetSeed(), out why, r.RockRadius, RoadLocationProtection.Contains, r.Rocks,
+            (x, z) => world.GetBiome(x, z), world.GetSeed(), out why, TestRecord.Current, r.RockRadius, RoadLocationProtection.KeepsGround, r.Rocks,
             r.KeepSmallRocks, r.Root, Top, joinedAims, placed: PlacedLocations.ShapeOf(r, location.Ground) ?? location.Shape);
     }
 

@@ -10,7 +10,7 @@ namespace ProceduralRoads.Tests;
 /// Two crossings that share a bank (RoadCrossingDetector.JoinSharedBanks): one river split in two by a path point in the
 /// water, each half a bridge, with no ground between for the first one's far end to meet. They become one crossing, bank to
 /// bank, built by the same detector as a single jump; with ground between, or where the joined span is longer than a bridge
-/// may span, they stay two as before.
+/// may span, they stay two.
 /// </summary>
 public class SharedBankTests
 {
@@ -59,7 +59,7 @@ public class SharedBankTests
         using (new ValheimWorldScope().WithWorld(world))
         {
             var path = SplitAtTheMiddle(30f);
-            var crossings = RoadCrossingDetector.Detect(path, world, bridges: true, fords: true);
+            var crossings = RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: true);
             Describe(crossings);
             var c = Assert.Single(crossings);
             Assert.Equal(CrossingKind.Bridge, c.Kind);
@@ -79,7 +79,7 @@ public class SharedBankTests
         var world = new Channels(-30f, -6f, 6f, 30f);
         using (new ValheimWorldScope().WithWorld(world))
         {
-            var crossings = RoadCrossingDetector.Detect(SplitAtTheMiddle(30f), world, bridges: true, fords: true);
+            var crossings = RoadCrossingDetector.Detect(SplitAtTheMiddle(30f), world, RoadRules.Plain, bridges: true, fords: true);
             Describe(crossings);
             Assert.Equal(2, crossings.Count);
             Assert.All(crossings, c => Assert.Equal(CrossingKind.Bridge, c.Kind));
@@ -88,20 +88,20 @@ public class SharedBankTests
         // The same river without the island: one crossing.
         var whole = new Channels(-30f, 30f);
         using (new ValheimWorldScope().WithWorld(whole))
-            Assert.Single(RoadCrossingDetector.Detect(SplitAtTheMiddle(30f), whole, bridges: true, fords: true));
+            Assert.Single(RoadCrossingDetector.Detect(SplitAtTheMiddle(30f), whole, RoadRules.Plain, bridges: true, fords: true));
     }
 
     [Fact]
     public void AJoinedSpanOverTheBridgeSpanIsRefusedAsBefore()
     {
         // Each half within the bridge span, the whole river past it: the two stay as they were, and their shared bank is
-        // refused by the end owner as before (never one bridge longer than the search may cross).
+        // refused by the end owner (never one bridge longer than the search may cross).
         float half = 0.5f * RoadConstants.MaxBridgeSpan + 6f;
         var world = new Channels(-half, half);
         using (new ValheimWorldScope().WithWorld(world))
         {
             var path = SplitAtTheMiddle(half);
-            var crossings = RoadCrossingDetector.Detect(path, world, bridges: true, fords: true);
+            var crossings = RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: true);
             Describe(crossings);
             Assert.Equal(2, crossings.Count);
             Assert.True(Vector2.Distance(crossings[0].ToBank, crossings[1].FromBank) < StructureEnds.StubLength, "the two share a bank");
@@ -112,7 +112,7 @@ public class SharedBankTests
         var narrower = new Channels(-within, within);
         using (new ValheimWorldScope().WithWorld(narrower))
         {
-            var c = Assert.Single(RoadCrossingDetector.Detect(SplitAtTheMiddle(within), narrower, bridges: true, fords: true));
+            var c = Assert.Single(RoadCrossingDetector.Detect(SplitAtTheMiddle(within), narrower, RoadRules.Plain, bridges: true, fords: true));
             Assert.True(c.Width <= RoadConstants.MaxBridgeSpan);
         }
     }

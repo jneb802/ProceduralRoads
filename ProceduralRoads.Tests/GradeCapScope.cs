@@ -19,17 +19,17 @@ namespace ProceduralRoads.Tests;
 /// </summary>
 internal sealed class GradeCap : IDisposable
 {
-    private readonly float m_previous;
+    private readonly RoadRules? m_previous;
 
     private GradeCap(float cap)
     {
         if (!RoadGrade.Capped(cap))
             throw new ArgumentOutOfRangeException(nameof(cap), cap, "a grade cap scope is a positive cap");
-        m_previous = RoadGrade.Configured;
-        RoadGrade.Configured = cap;
+        m_previous = RoadRules.AmbientForTests;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = cap };
     }
 
     public static GradeCap At(float grade) => new GradeCap(grade);
 
-    public void Dispose() => RoadGrade.Configured = m_previous;
+    public void Dispose() => RoadRules.AmbientForTests = m_previous;
 }

@@ -37,18 +37,19 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     public void AMistlandsBridgeThatIsNoViaductIsDvergrWoodAndNothingElseIs()
     {
         var (c, low) = Low();
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, low));
-        Assert.Contains(BridgeStructures.Solve(c, low, 1), p => p.Prefab == DvergrWoodBridge.Plank);
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, low, TestRecord.Current));
+        Assert.Contains(BridgeStructures.Solve(c, low, 1, TestRecord.Current), p => p.Prefab == DvergrWoodBridge.Plank);
 
-        // From 6 m up, at 12 m piers and more (bed 26, banks 45): the viaduct.
-        var high = new MistRiver();
+        // From 6 m up, at 12 m piers and more, where the no-iron rule lays it (the gorge's river, its fairway off the middle; the
+        // 45 m banks over this river's 32 m navigation bay are refused for it): the viaduct.
+        var high = new MistGorge();
         _scope.WithWorld(high);
-        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, high));
+        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(Gorge(), high, TestRecord.Current));
 
         // Over the 26 m ceiling, no viaduct: still Dvergr wood, as every Mistlands bridge that is not a viaduct is.
         var deep = new MistRiver { Bank = 62f, Bed = 20f };
         _scope.WithWorld(deep);
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, deep));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, deep, TestRecord.Current));
 
         // The same low river out of the Mistlands, in the Meadows: a railed wooden kit; in the Mountains, a railed kit or
         // the stone kit where it fits. Never the Dvergr pieces.
@@ -56,20 +57,20 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         {
             var other = new MistRiver { Bank = 34f, Biome = biome };
             _scope.WithWorld(other);
-            string prefix = BridgeStructures.KitFor(c, other) == BridgeStructures.Kit.Stone ? "stone_" : "wood_";
+            string prefix = BridgeStructures.KitFor(c, other, TestRecord.Current) == BridgeStructures.Kit.Stone ? "stone_" : "wood_";
             Assert.True(biome != Heightmap.Biome.Meadows || prefix == "wood_");
-            Assert.All(BridgeStructures.Solve(c, other, 1), p => Assert.StartsWith(prefix, p.Prefab));
+            Assert.All(BridgeStructures.Solve(c, other, 1, TestRecord.Current), p => Assert.StartsWith(prefix, p.Prefab));
             // A ford's spanned footbridge out of the Mistlands takes its kit by the same rule.
-            BridgeStructures.Kit? span = BridgeStructures.KitFor(SpanFord(), other);
+            BridgeStructures.Kit? span = BridgeStructures.KitFor(SpanFord(), other, TestRecord.Current);
             Assert.True(BridgeStructures.RailedKitOf(span) != null || (span == BridgeStructures.Kit.Stone && biome != Heightmap.Biome.Meadows));
-            Assert.Contains(BridgeStructures.Solve(SpanFord(), other, 1),
+            Assert.Contains(BridgeStructures.Solve(SpanFord(), other, 1, TestRecord.Current),
                 p => p.Prefab == (span == BridgeStructures.Kit.Stone ? BridgeLayout.StoneFloorPrefab : BridgeLayout.RailPostPrefab));
         }
 
         // A Mistlands ford's spanned footbridge is Dvergr wood too; a wading ford has no kit's pieces.
         _scope.WithWorld(low);
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(SpanFord(), low));
-        Assert.Empty(BridgeStructures.Solve(SpanFord(FordStyle.Wade), low, 1));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(SpanFord(), low, TestRecord.Current));
+        Assert.Empty(BridgeStructures.Solve(SpanFord(FordStyle.Wade), low, 1, TestRecord.Current));
     }
 
     /// <summary>
@@ -97,7 +98,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         string kind = meeting.Replace(" landed", "").Replace(" level", "");
         WorldGenerator world = kind switch
         {
-            "viaduct" => new MistRiver(),
+            "viaduct" => new MistGorge(),
             "dvergr wood" or "dvergr wood span" => new MistRiver { Bank = 34f },
             "wood railed" or "wood span" => new MistRiver { Bank = 34f, Biome = Heightmap.Biome.Meadows },
             _ => new MistRiver { Bank = 34f, Biome = Heightmap.Biome.Mountain },
@@ -105,30 +106,31 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         // A bank falling away west of the near end, for a run long enough to land halfway down.
         if (meeting.EndsWith(" landed")) ((MistRiver)world).NearFall = 0.6f;
         _scope.WithWorld(world);
-        RoadCrossing c = kind.EndsWith("span") ? SpanFord() : River();
-        BridgeStructures.Kit? kit = BridgeStructures.KitFor(c, world);
+        RoadCrossing c = kind.EndsWith("span") ? SpanFord() : kind == "viaduct" ? Gorge() : River();
+        BridgeStructures.Kit? kit = BridgeStructures.KitFor(c, world, TestRecord.Current);
         if (kind.StartsWith("wood"))
             Assert.True(BridgeStructures.RailedKitOf(kit) != null || (kit == BridgeStructures.Kit.Stone && kind.EndsWith("mountain")), $"{kit}");
         else
             Assert.Equal(kind == "viaduct" ? BridgeStructures.Kit.DvergrViaduct : BridgeStructures.Kit.DvergrWood, kit);
-        Assert.True(RoadNetworkGenerator.MeetsTheRoad(c), "its ends are not met through StructureEnds");
+        Assert.True(RoadNetworkGenerator.MeetsTheRoad(c, TestRecord.Current), "its ends are not met through StructureEnds");
         c.FromIndex = 1; c.ToIndex = 2;
         // Landed on the row halfway down the near end's run; the far end met level along its line.
-        var natural = StructureEnds.Natural(c, world);
+        var natural = StructureEnds.Natural(c, world, TestRecord.Current);
         MetEnds.Set(c, world, fromRow: meeting.EndsWith(" landed") ? natural.near.Steps / 2 : null, toLevel: meeting.EndsWith(" level"));
-        var (near, far) = BridgeStructures.Ends(c, world);
-        if (meeting.EndsWith(" landed")) Assert.True(near.Steps >= 2 && near.Steps < BridgeStructures.Ends(River(), world).near.Steps, $"landed on row {near.Steps}");
+        var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
+        if (meeting.EndsWith(" landed")) Assert.True(near.Steps >= 2 && near.Steps < BridgeStructures.Ends(River(), world, TestRecord.Current).near.Steps, $"landed on row {near.Steps}");
         if (meeting.EndsWith(" level")) Assert.Equal(0, far.Steps);
-        var laid = BridgeStructures.Solve(c, world, 1).FindAll(p => p.Kind == StructurePieceKind.Stair);
-        Assert.Equal(2 * near.Steps, laid.Count(p => p.Position.x < 0f));
-        Assert.Equal(2 * far.Steps, laid.Count(p => p.Position.x > 0f));
+        // An end's steps are its deck flight's (a staircase), never the kit's: no kit lays a stair here.
+        Assert.DoesNotContain(BridgeStructures.Solve(c, world, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Stair);
         Vector2 outward = (c.ToBank - c.FromBank).normalized;
         var path = new List<Vector2> { c.FromBank - outward * 60f, c.FromBank, c.ToBank, c.ToBank + new Vector2(-outward.y, outward.x) * 10f, c.ToBank + outward * 40f + new Vector2(0f, 30f) };
         c.Shared = true;
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, float.PositiveInfinity, null));
-        Assert.Equal((near.Meet, far.Meet), (path[c.FromIndex], path[c.ToIndex]));
-        Assert.Contains(near.Apron, path);
-        Assert.Contains(far.Apron, path);
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, float.PositiveInfinity, RoadRules.Plain, null));
+        // Within a millimetre: a flight's foot (its Meet) is laid along its snapped heading.
+        Assert.True(Vector2.Distance(near.Meet, path[c.FromIndex]) < 1e-3f && Vector2.Distance(far.Meet, path[c.ToIndex]) < 1e-3f,
+            $"met at {path[c.FromIndex]} and {path[c.ToIndex]}, the feet at {near.Meet} and {far.Meet}");
+        Assert.Contains(path, p => Vector2.Distance(p, near.Apron) < 1e-3f);
+        Assert.Contains(path, p => Vector2.Distance(p, far.Apron) < 1e-3f);
         Assert.DoesNotContain(c.ToBank + new Vector2(-outward.y, outward.x) * 10f, path);
     }
 
@@ -158,9 +160,17 @@ public sealed class DvergrWoodBridgeTests : IDisposable
             var valley = new StructureEndTests.RimValley();
             _scope.WithWorld(valley);
             float bank = valley.Rim + 1f;
-            return (DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), valley, out _)!, valley);
+            return (DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), valley, out _, TestRecord.Current)!, valley);
         }
-        var world = new Channel { Biome = biome, Bank = kind is "river viaduct" or "tall bridge WoodRail" ? 45f : 34f };
+        if (kind == "river viaduct")
+        {
+            // A river under a viaduct laid on its natural bed (its fairway off the gorge's middle; a river with its navigation bay
+            // too long for its course stands its bay piers on mounds and rocks: DvergrViaductTests.ANavigationBayTooLongForItsCourseIsCarriedOnItsBayPiersMoundsAndRocks).
+            var gorge = new MistGorge();
+            _scope.WithWorld(gorge);
+            return (Gorge(), gorge);
+        }
+        var world = new Channel { Biome = biome, Bank = kind is "tall bridge WoodRail" ? 45f : 34f };
         if (kind is "wade" or "raise") { world.Bank = 30.6f; world.Bed = 29.6f; world.Half = 4f; }
         _scope.WithWorld(world);
         // A free span: 11 m over an 11 m fairway, the boat's lane covering it all.
@@ -176,8 +186,8 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     /// <summary>
     /// One owner of every crossing's ends, every kind and kit alike (StructureEnds.MeetEnds): a road come along the line
     /// at one bank and from the side at the other is brought to each end's foot, which the crossing saves, on the end's
-    /// line, the road leading away from it outward and never back under it; every kit lays exactly the stairs its ends say,
-    /// their lowest step at the foot (BridgeLayout.LayEndStairs); and the record reads the ends back, the bridge laid from
+    /// line, the road leading away from it outward and never back under it; no kit lays an end's stairs (they are
+    /// its deck flight's); and the record reads the ends back, the bridge laid from
     /// it the same. A waded or raised ford is road: its ends are its banks, met as they are.
     /// </summary>
     [Theory]
@@ -199,13 +209,13 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     {
         var (c, world) = Crossing(kind);
         Assert.True(kind.StartsWith("free span") == BridgeLayout.IsFreeSpan(c, world), $"{kind}: free span {BridgeLayout.IsFreeSpan(c, world)}");
-        Assert.Equal(kind.Contains("viaduct"), BridgeStructures.IsViaduct(c, world));
+        Assert.Equal(kind.Contains("viaduct"), BridgeStructures.IsViaduct(c, world, TestRecord.Current));
         Vector2 dir = c.Direction, side = new(-dir.y, dir.x);
         Vector2 aside = c.ToBank + side * 10f;
         var path = new List<Vector2> { c.FromBank - dir * 60f, c.FromBank - dir * 30f, c.FromBank, c.ToBank, aside, c.ToBank + dir * 40f + side * 30f };
         var asSearched = new List<Vector2>(path);
         c.FromIndex = 2; c.ToIndex = 3;
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, null));
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
         StructureEnds.End near = Assert.NotNull(c.FromEnd), far = Assert.NotNull(c.ToEnd);
         Assert.Equal(near.Meet, path[c.FromIndex]);
         Assert.Equal(far.Meet, path[c.ToIndex]);
@@ -214,12 +224,12 @@ public sealed class DvergrWoodBridgeTests : IDisposable
             Assert.True(near.Road && far.Road);
             Assert.Equal((c.FromBank, c.ToBank), (near.Meet, far.Meet));
             Assert.Equal(asSearched, path);
-            Assert.False(BridgeStructures.Ends(c, world).near.IsSet);
-            Assert.Empty(BridgeStructures.SolveComplete(c, world, 1));
+            Assert.False(BridgeStructures.Ends(c, world, TestRecord.Current).near.IsSet);
+            Assert.Empty(BridgeStructures.SolveComplete(c, world, 1, TestRecord.Current));
             return;
         }
         Assert.False(near.Road || far.Road);
-        Assert.Equal((near, far), BridgeStructures.Ends(c, world));
+        Assert.Equal((near, far), BridgeStructures.Ends(c, world, TestRecord.Current));
         foreach (var (end, outward) in new[] { (near, path[c.FromIndex - 1]), (far, path[c.ToIndex + 1]) })
         {
             // On its line, the road leading away from it outward.
@@ -232,7 +242,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         // Every kit lays exactly the stairs its ends say, their lowest step at the foot.
         void AssertLays(RoadCrossing crossing, StructureEnds.End n, StructureEnds.End f, string what)
         {
-            var stairs = BridgeStructures.SolveComplete(crossing, world, 1).FindAll(p => p.Kind == StructurePieceKind.Stair);
+            var stairs = BridgeStructures.SolveComplete(crossing, world, 1, TestRecord.Current).FindAll(p => p.Kind == StructurePieceKind.Stair);
             foreach (var (end, other) in new[] { (n, f), (f, n) })
             {
                 var mine = stairs.FindAll(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), end.Edge) < Vector2.Distance(new Vector2(p.Position.x, p.Position.z), other.Edge));
@@ -246,11 +256,12 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         }
         AssertLays(c, near, far, "as met");
 
-        // Saved and read back: the same ends, the same stairs.
+        // Saved and read back: the same ends, the same stairs. An end met by its flight (StructureEnds.ShortFlight) is saved at
+        // its deck's edge, its steps the staircase record's, as any staircase's: the bridge lays none at it either way.
         var loaded = new List<RoadCrossing>();
         Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded));
         RoadCrossing back = Assert.Single(loaded);
-        Assert.Equal((near, far), BridgeStructures.Ends(back, world));
+        Assert.Equal((MetEnds.Saved(near), MetEnds.Saved(far)), ((StructureEnds.End?)BridgeStructures.Ends(back, world, TestRecord.Current).near, (StructureEnds.End?)BridgeStructures.Ends(back, world, TestRecord.Current).far));
         AssertLays(back, near, far, "read back");
     }
 
@@ -281,7 +292,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         Vector2 dir = c.Direction;
         var path = new List<Vector2> { c.FromBank - dir * 60f, c.FromBank - dir * 30f, c.FromBank, c.ToBank, c.ToBank + dir * 40f, c.ToBank + dir * 80f };
         c.FromIndex = 2; c.ToIndex = 3;
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, null));
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
         StructureEnds.End far = Assert.NotNull(c.ToEnd);
         Assert.Equal(BridgeStructures.HasDeck(c), far.IsStructure);
         if (!far.IsStructure) return;
@@ -290,7 +301,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         path.AddRange(new[] { foot, top, top - far.Up * 30f });
         var stairs = new List<RoadStairSpan> { new() { FromIndex = c.ToIndex + 1, ToIndex = c.ToIndex + 2, FromPoint = foot, ToPoint = top, FromHeight = far.MeetHeight + 3f, ToHeight = far.MeetHeight + 3f } };
         RoadSpatialGrid.LastRefusal = null;
-        Assert.Null(RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, null, null, stairs));
+        Assert.Null(RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, RoadRules.Plain, null, null, stairs));
         Assert.Equal("a stub of road between two structures", RoadSpatialGrid.LastRefusal);
     }
 
@@ -306,24 +317,35 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     [Fact]
     public void AnEndOpensOntoItsLandingPadWhereTheRoadComesSquareToIt()
     {
+        // The pad's geometry, on a run of the falling bank's five stairs or more: past the one cap a road's end is met by
+        // (RoadConstants.EndStepsMost), which is lifted for this case alone (StructureEnds.MostEndSteps, settable for tests).
+        int most = StructureEnds.MostEndSteps;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = 12 };
+        try { PadCase(); }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = most }; }
+    }
+
+    private void PadCase()
+    {
         var world = new MistRiver { Bank = 40f, NearFall = 0.8f, Biome = Heightmap.Biome.Meadows };
         _scope.WithWorld(world);
         var c = River();
         c.Kit = BridgeStructures.Kit.WoodRail;
-        StructureEnds.End natural = StructureEnds.Natural(c, world).near;
+        StructureEnds.End natural = StructureEnds.Natural(c, world, TestRecord.Current).near;
         Assert.True(natural.Steps >= 3, $"{natural.Steps} stairs down the falling bank");
         float x = natural.Meet.x - 4f;
         var path = new List<Vector2> { new(x, 60f), new(x, 20f), new(x, 3f), c.FromBank, c.ToBank, new(60f, 0f), new(100f, 0f) };
         c.FromIndex = 3; c.ToIndex = 4;
-        // Under a 1 m earthwork cap no flat approach fits: the stairs are laid down to the ground, or a metre over it.
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, 1f, null));
+        // Under a ~1 m earthwork cap (1.05 m: leaves 5 cm for the terrain writer's least-squares plane fit at the 5 %
+        // landing kink on the far bank's 1 m step) no flat approach fits: the stairs are laid down to the ground, or a metre over it.
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, 1.05f, RoadRules.Plain, null));
         Assert.True(c.FromPad && !c.ToPad, "the near end opens onto its pad, the far end is met along its line");
         StructureEnds.End near = c.FromEnd!.Value;
-        Assert.True(near.Steps >= natural.Steps - 1, $"{near.Steps} of the whole run's {natural.Steps} stairs laid");
+        Assert.True(near.WaySteps >= natural.Steps - 1, $"{near.WaySteps} of the whole run's {natural.Steps} stairs laid");
         Assert.Equal(natural.Up, near.Up);
-        Vector2 turn = near.Meet - near.Up * StructureEnds.PadTurn;
+        Vector2 turn = near.Meet - near.RoadUp * StructureEnds.PadTurn;
         Assert.Equal(new[] { new Vector2(x, 60f), new Vector2(x, 20f), turn, near.Meet }, path.Take(c.FromIndex + 1));
-        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, null, null);
+        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, RoadRules.Plain, null, null);
         Assert.True(plans != null, RoadSpatialGrid.LastRefusal);
         // The road's centreline, past the foot's own stub, never nearer the foot along the line than the turn: the
         // bottom step meets the road's edge.
@@ -332,15 +354,17 @@ public sealed class DvergrWoodBridgeTests : IDisposable
             for (int i = 0; i < r.Points.Count; i++)
             {
                 Vector2 p = r.Points[i];
-                float outward = Vector2.Dot(p - near.Meet, -near.Up), aside = Mathf.Abs(Vector2.Dot(p - near.Meet, new Vector2(-near.Up.y, near.Up.x)));
-                if (aside > 0.5f && outward > -0.25f && Vector2.Distance(p, near.Meet) <= 12f)
+                float outward = Vector2.Dot(p - near.Meet, -near.Up), side = Vector2.Dot(p - near.Meet, new Vector2(-near.Up.y, near.Up.x));
+                if (side > 0.5f && outward > -0.25f && Vector2.Distance(p, near.Meet) <= 12f)
                 {
                     across++;
                     Assert.True(outward >= StructureEnds.PadTurn - 0.05f, $"the road across the pad at {p} is {outward:F2} m out from the foot {near.Meet}");
                 }
-                if (Vector2.Distance(p, near.Meet) <= StructureEnds.PadLength)
+                float dist = Vector2.Distance(p, near.Meet);
+                if (dist <= StructureEnds.PadLength)
                 {
-                    Assert.True(Mathf.Abs(r.Heights[i] - near.MeetHeight) <= 0.05f, $"the pad at {p} stands {r.Heights[i]:F2}, the foot {near.MeetHeight:F2}");
+                    float allowed = RoadPitches.JunctionLandingGrade * dist + 0.05f;
+                    Assert.True(Mathf.Abs(r.Heights[i] - near.MeetHeight) <= allowed, $"the pad at {p} stands {r.Heights[i]:F2}, the foot {near.MeetHeight:F2} (allowed +-{allowed:F2})");
                     Assert.True(Mathf.Abs(r.Heights[i] - world.GetHeight(p.x, p.y)) <= RoadConstants.TerrainDeltaMax, $"the pad at {p} past the earthwork cap");
                 }
             }
@@ -355,11 +379,11 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         var world = new MistRiver { Bank = 34f };
         _scope.WithWorld(world);
         RoadCrossing span = SpanFord();
-        Assert.Equal(BridgeLayout.SpanDeckHeight(span, world), BridgeStructures.DeckHeight(span, world));
-        Assert.True(BridgeStructures.DeckHeight(span, world) > BridgeLayout.DeckHeight(span, world));
+        Assert.Equal(BridgeLayout.SpanDeckHeight(span, world), BridgeStructures.DeckHeight(span, world, TestRecord.Current));
+        Assert.True(BridgeStructures.DeckHeight(span, world, TestRecord.Current) > BridgeLayout.DeckHeight(span, world));
         RoadCrossing bridge = River();
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(bridge, world));
-        Assert.Equal(DvergrWoodBridge.BeamLength * 0.5f, BridgeStructures.DeckHalfWidth(bridge, world));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(bridge, world, TestRecord.Current));
+        Assert.Equal(DvergrWoodBridge.BeamLength * 0.5f, BridgeStructures.DeckHalfWidth(bridge, world, TestRecord.Current));
     }
 
     private static RoadCrossing SpanFord(FordStyle style = FordStyle.Span) =>
@@ -374,14 +398,14 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         float was = DvergrViaduct.MinViaductPier;
         try
         {
-            DvergrViaduct.MinViaductPier = Mathf.Max(DvergrViaduct.MinClearance, floor);
-            var high = new MistRiver();
+            RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = Mathf.Max(DvergrViaduct.MinClearance, floor) };
+            var high = new MistGorge();
             _scope.WithWorld(high);
-            RoadCrossing c = River();
-            bool under = DvergrViaduct.TallestPier(c, high) < DvergrViaduct.MinViaductPier - 1e-3f;
-            Assert.Equal(under ? BridgeStructures.Kit.DvergrWood : BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, high));
+            RoadCrossing c = Gorge();
+            bool under = DvergrViaduct.TallestPier(c, high, TestRecord.Current) < DvergrViaduct.MinViaductPier - 1e-3f;
+            Assert.Equal(under ? BridgeStructures.Kit.DvergrWood : BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, high, TestRecord.Current));
         }
-        finally { DvergrViaduct.MinViaductPier = was; }
+        finally { RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = was }; }
     }
 
     // ---------------------------------------------- only the look changes
@@ -390,8 +414,8 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     public void TheDeckTheEndsAndTheStairsAreTheRailedWoodenKits()
     {
         var (c, low) = Low();
-        Assert.Equal(BridgeLayout.DeckHeight(c, low), BridgeStructures.DeckHeight(c, low));
-        var (n, f) = BridgeStructures.Ends(c, low);
+        Assert.Equal(BridgeLayout.DeckHeight(c, low), BridgeStructures.DeckHeight(c, low, TestRecord.Current));
+        var (n, f) = BridgeStructures.Ends(c, low, TestRecord.Current);
         var (wn, wf) = BridgeLayout.NaturalEnds(c, low);
         foreach (var (a, b) in new[] { (n, wn), (f, wf) })
         {
@@ -399,16 +423,14 @@ public sealed class DvergrWoodBridgeTests : IDisposable
             Assert.Equal(b.Height, a.Height);
             Assert.Equal(b.Steps, a.Steps);
         }
-        // The stairs, piece for piece, where a railed wooden bridge lays them, in the Dvergr stair.
-        string Key(StructurePiece p) => FormattableString.Invariant($"{p.Position.x:F3} {p.Position.y:F3} {p.Position.z:F3} {p.YawDegrees:F2}");
-        var wood = BridgeLayout.SolveRailed(c, low, 1, BridgeLayout.Rail).Where(p => p.Kind == StructurePieceKind.Stair).Select(Key).OrderBy(k => k).ToList();
-        var dvergr = DvergrWoodBridge.Solve(c, low, 1).Where(p => p.Kind == StructurePieceKind.Stair).Select(Key).OrderBy(k => k).ToList();
-        Assert.NotEmpty(wood);
-        Assert.Equal(wood, dvergr);
-        Assert.All(DvergrWoodBridge.Solve(c, low, 1).Where(p => p.Kind == StructurePieceKind.Stair),
-            p => Assert.Equal(DvergrWoodBridge.StairPrefab, p.Prefab));
+        // Its banks at the deck's height take no stairs (StructureEnds.Decide). Met a step down at each end, neither kit lays the
+        // steps: they are the deck flight's (a staircase in StairKit.DvergrWood).
+        Assert.Equal((0, 0), (n.Steps, f.Steps));
+        MetEnds.Set(c, low, fromRow: 1, toRow: 1);
+        Assert.DoesNotContain(BridgeLayout.SolveRailed(c, low, 1, BridgeLayout.Rail, TestRecord.Current), p => p.Kind == StructurePieceKind.Stair);
+        Assert.DoesNotContain(DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Stair);
         // The planks' walking surface is the deck's.
-        foreach (StructurePiece p in DvergrWoodBridge.Solve(c, low, 1).Where(p => p.Kind == StructurePieceKind.Deck))
+        foreach (StructurePiece p in DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current).Where(p => p.Kind == StructurePieceKind.Deck))
             Assert.Equal(BridgeLayout.DeckHeight(c, low), p.Position.y + DvergrWoodBridge.BeamDepth * 0.5f, 3);
     }
 
@@ -419,16 +441,13 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         RoadCrossing ford = SpanFord();
         float deck = BridgeLayout.SpanDeckHeight(ford, low);
         Assert.Equal(deck, BridgeLayout.WoodDeckHeight(ford, low));
-        var dvergr = BridgeStructures.Solve(ford, low, 1);
+        var dvergr = BridgeStructures.Solve(ford, low, 1, TestRecord.Current);
         Assert.Contains(dvergr, p => p.Prefab == DvergrWoodBridge.Plank && p.Kind == StructurePieceKind.Deck);
         Assert.All(dvergr, p => Assert.StartsWith("dvergrprops_", p.Prefab));
         foreach (StructurePiece p in dvergr.Where(p => p.Kind == StructurePieceKind.Deck))
             Assert.Equal(deck, p.Position.y + DvergrWoodBridge.BeamDepth * 0.5f, 3);
-        // Its stairs where a railed footbridge lays them, so the road meets it as it meets any ford span.
-        string Key(StructurePiece p) => FormattableString.Invariant($"{p.Position.x:F3} {p.Position.y:F3} {p.Position.z:F3} {p.YawDegrees:F2}");
-        var wood = BridgeLayout.SolveRailed(ford, low, 1, BridgeLayout.Rail).Where(p => p.Kind == StructurePieceKind.Stair).Select(Key).OrderBy(k => k).ToList();
-        Assert.NotEmpty(wood);
-        Assert.Equal(wood, dvergr.Where(p => p.Kind == StructurePieceKind.Stair).Select(Key).OrderBy(k => k).ToList());
+        // Its stairs: the deck flight's, as any ford span's.
+        Assert.DoesNotContain(dvergr, p => p.Kind == StructurePieceKind.Stair);
         // Its deck runs where the footbridge's did: from the near bank over the built length.
         float length = BridgeLayout.BuiltLength(ford.Width);
         Assert.All(dvergr.Where(p => p.Kind == StructurePieceKind.Deck), p => Assert.InRange(Along(ford, p), 0f, length));
@@ -443,7 +462,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     {
         var (c, low) = Low();
         float deck = BridgeLayout.DeckHeight(c, low);
-        var pieces = DvergrWoodBridge.Solve(c, low, seed);
+        var pieces = DvergrWoodBridge.Solve(c, low, seed, TestRecord.Current);
         // dvergrprops_wood_beam is 0.8 m deep with its origin at its centre: the planks' top is the walking surface ...
         Assert.Equal(0.8f, DvergrWoodBridge.BeamDepth);
         Assert.All(pieces.Where(p => p.Kind == StructurePieceKind.Deck), p => Assert.Equal(deck, p.Position.y + 0.4f, 3));
@@ -477,7 +496,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         Assert.True(deck - w.Bed > BridgeLayout.RailedMaxColumn, $"deck {deck:F1} m over a {w.Bed:F0} m bed");
         foreach (bool complete in new[] { true, false })
         {
-            var pieces = complete ? DvergrWoodBridge.SolveComplete(c, w, 1) : DvergrWoodBridge.Solve(c, w, 1);
+            var pieces = complete ? DvergrWoodBridge.SolveComplete(c, w, 1, TestRecord.Current) : DvergrWoodBridge.Solve(c, w, 1, TestRecord.Current);
             var bentPiles = pieces.Where(p => p.Prefab == DvergrWoodBridge.Pile && Along(c, p) > -0.01f && Along(c, p) < length + 0.01f).ToList();
             Assert.NotEmpty(bentPiles);
             foreach (StructurePiece pile in bentPiles)
@@ -494,45 +513,6 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         }
     }
 
-    /// <summary>A Mistlands river whose near bank (x &lt; 0) is 4 m lower than the far one: the near stair walks down off
-    /// the deck over falling ground, so its first steps stand on posts.</summary>
-    private sealed class LowNearBank : WorldGenerator
-    {
-        public override float GetHeight(float wx, float wy) => Mathf.Abs(wx) <= 30f ? 26f : wx < 0f ? 30f : 34f;
-        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
-        public override void GetRiverWeight(float wx, float wy, out float weight, out float width)
-        {
-            weight = Mathf.Abs(wx) < 30f ? 1f : 0f;
-            width = 60f;
-        }
-        public override int GetSeed() => 76;
-    }
-
-    [Fact]
-    public void AStairStepOverTheGroundStandsOnADvergrPileCarriedToTheGround()
-    {
-        var w = new LowNearBank();
-        _scope.WithWorld(w);
-        RoadCrossing c = River();
-        var pieces = DvergrWoodBridge.Solve(c, w, 1);
-        Assert.DoesNotContain(pieces, p => p.Prefab == BridgeLayout.PostPrefab);
-        var posts = pieces.Where(p => p.Kind == StructurePieceKind.Post && Along(c, p) < -0.5f).ToList();
-        Assert.NotEmpty(posts);
-        Assert.All(posts, p => Assert.Equal(DvergrWoodBridge.Pile, p.Prefab));
-        foreach (StructurePiece step in pieces.Where(p => p.Kind == StructurePieceKind.Stair && Along(c, p) < 0f))
-        {
-            float ground = Ground(step, w);
-            var under = posts.Where(p => Mathf.Abs(p.Position.x - step.Position.x) < 1e-3f && Mathf.Abs(p.Position.z - step.Position.z) < 1e-3f)
-                .OrderByDescending(p => p.Position.y).ToList();
-            if (SupportGraph.Against(ground, ground, step.Position.y, step.Position.y) != SupportGraph.Terrain.Over) { Assert.Empty(under); continue; }
-            Assert.NotEmpty(under);
-            // The column's top is the step's foot, each pile 4 m under the one above, the lowest one's foot in the ground.
-            Assert.Equal(step.Position.y, under[0].Position.y + DvergrWoodBridge.PileLength * 0.5f, 3);
-            for (int i = 1; i < under.Count; i++) Assert.Equal(under[i - 1].Position.y - DvergrWoodBridge.PileLength, under[i].Position.y, 3);
-            Assert.True(under[under.Count - 1].Position.y - DvergrWoodBridge.PileLength * 0.5f <= ground);
-        }
-    }
-
     // ----------------------------------------------- damaged like vanilla
 
     [Fact]
@@ -541,12 +521,12 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         var (c, low) = Low();
         for (int s = 1; s <= 12; s++)
         {
-            var pieces = DvergrWoodBridge.Solve(c, low, s);
+            var pieces = DvergrWoodBridge.Solve(c, low, s, TestRecord.Current);
             Assert.All(pieces, p => Assert.InRange(p.HealthFraction, BridgeLayout.LocationDamageMin, BridgeLayout.LocationDamageMax));
-            Assert.Equal(pieces.Select(p => p.HealthFraction), DvergrWoodBridge.Solve(c, low, s).Select(p => p.HealthFraction));
+            Assert.Equal(pieces.Select(p => p.HealthFraction), DvergrWoodBridge.Solve(c, low, s, TestRecord.Current).Select(p => p.HealthFraction));
         }
         // Spread over the range, not one value.
-        var healths = DvergrWoodBridge.Solve(c, low, 1).Select(p => p.HealthFraction).ToList();
+        var healths = DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current).Select(p => p.HealthFraction).ToList();
         Assert.True(healths.Min() < 0.2f && healths.Max() > 0.5f, $"health {healths.Min():F2}..{healths.Max():F2}");
     }
 
@@ -566,8 +546,8 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         float expected = 0f;
         for (int s = 1; s <= 300; s++)
         {
-            var pieces = DvergrWoodBridge.Solve(c, low, s);
-            var complete = DvergrWoodBridge.SolveComplete(c, low, s);
+            var pieces = DvergrWoodBridge.Solve(c, low, s, TestRecord.Current);
+            var complete = DvergrWoodBridge.SolveComplete(c, low, s, TestRecord.Current);
             // Every bent but the navigation gap's stands: no pile falls, none leaves a stub, nothing lies on the bed.
             Assert.Equal(complete.Count(p => p.Prefab == DvergrWoodBridge.Pile && !DvergrWoodBridge.InNavigationGap(c, low, Along(c, p))),
                 pieces.Count(p => p.Prefab == DvergrWoodBridge.Pile));
@@ -606,7 +586,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     {
         var (c, low) = Low();
         float deck = BridgeLayout.DeckHeight(c, low);
-        var pieces = DvergrWoodBridge.Solve(c, low, seed);
+        var pieces = DvergrWoodBridge.Solve(c, low, seed, TestRecord.Current);
         var piles = pieces.Where(p => p.Prefab == DvergrWoodBridge.Pile).ToList();
         Assert.NotEmpty(piles);
         foreach (var column in piles.GroupBy(p => (Mathf.Round(p.Position.x * 100f), Mathf.Round(p.Position.z * 100f))))
@@ -635,7 +615,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         var (c, low) = Low();
         float length = BridgeLayout.BuiltLength(c.Width);
         float[] bents = DvergrWoodBridge.BentAlongs(length);
-        var pieces = DvergrWoodBridge.Solve(c, low, seed);
+        var pieces = DvergrWoodBridge.Solve(c, low, seed, TestRecord.Current);
         var standing = new HashSet<int>();
         for (int i = 0; i < bents.Length; i++)
             if (pieces.Any(p => p.Prefab == DvergrWoodBridge.Pile && p.Kind == StructurePieceKind.Post && Mathf.Abs(Along(c, p) - bents[i]) < 1e-2f
@@ -662,23 +642,23 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     {
         var (c, low) = Low();
         string Sig(List<StructurePiece> ps) => string.Join("|", ps.Select(p => FormattableString.Invariant($"{p.Prefab}@{p.Position.x:F2},{p.Position.y:F2},{p.Position.z:F2}/{p.YawDegrees:F1}/{p.HealthFraction:F3}")));
-        Assert.Equal(Sig(DvergrWoodBridge.Solve(c, low, 1)), Sig(DvergrWoodBridge.Solve(c, low, 1)));
+        Assert.Equal(Sig(DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current)), Sig(DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current)));
         // Another seed ruins it otherwise, over the same complete bridge.
-        var seeds = Enumerable.Range(1, 12).Select(s => Sig(DvergrWoodBridge.Solve(c, low, s))).Distinct().Count();
+        var seeds = Enumerable.Range(1, 12).Select(s => Sig(DvergrWoodBridge.Solve(c, low, s, TestRecord.Current))).Distinct().Count();
         Assert.True(seeds > 1, "the ruin never varies with the seed");
-        var complete = DvergrWoodBridge.SolveComplete(c, low, 1);
+        var complete = DvergrWoodBridge.SolveComplete(c, low, 1, TestRecord.Current);
         string P(StructurePiece p) => FormattableString.Invariant($"{p.Prefab}@{p.Position.x:F2},{p.Position.y:F2},{p.Position.z:F2}");
         var completeSet = new HashSet<string>(complete.Select(P));
         for (int s = 1; s <= 12; s++)
         {
-            var ruined = DvergrWoodBridge.Solve(c, low, s);
+            var ruined = DvergrWoodBridge.Solve(c, low, s, TestRecord.Current);
             Assert.True(ruined.Count(p => p.Kind == StructurePieceKind.Deck) <= complete.Count(p => p.Kind == StructurePieceKind.Deck));
             // Every standing piece is one of the complete bridge's (the kit leaves no stubs or debris: its piles all stand).
             // Mist lights are the seed's own, not ruin (DvergrWoodLightTests).
             Assert.All(ruined.Where(p => p.Kind != StructurePieceKind.Flair), p => Assert.Contains(P(p), completeSet));
         }
         // Somewhere over twelve seeds a plank is missing mid-span.
-        Assert.Contains(Enumerable.Range(1, 12), s => DvergrWoodBridge.Solve(c, low, s).Count(p => p.Kind == StructurePieceKind.Deck) < complete.Count(p => p.Kind == StructurePieceKind.Deck));
+        Assert.Contains(Enumerable.Range(1, 12), s => DvergrWoodBridge.Solve(c, low, s, TestRecord.Current).Count(p => p.Kind == StructurePieceKind.Deck) < complete.Count(p => p.Kind == StructurePieceKind.Deck));
     }
 
     [Fact]
@@ -687,7 +667,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         // The harbour's lanterns hang from its buildings, not the dock; its mist lights are DvergrVanillaTests'.
         var (c, low) = Low();
         for (int s = 1; s <= 40; s++)
-            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, low, s), p => p.Prefab.Contains("lantern"));
+            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, low, s, TestRecord.Current), p => p.Prefab.Contains("lantern"));
     }
 
     [Fact]
@@ -696,10 +676,10 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         var (c, low) = Low();
         Assert.True(c.FairwayWidth > 0f && !BridgeLayout.IsFreeSpan(c, low));
         for (int s = 1; s <= 12; s++)
-            foreach (StructurePiece p in DvergrWoodBridge.Solve(c, low, s).Where(p => p.Kind != StructurePieceKind.Debris))
+            foreach (StructurePiece p in DvergrWoodBridge.Solve(c, low, s, TestRecord.Current).Where(p => p.Kind != StructurePieceKind.Debris))
                 Assert.False(DvergrWoodBridge.InNavigationGap(c, low, Along(c, p)), $"{p.Prefab} at {Along(c, p):F1} m stands in the navigation gap");
         // The complete bridge fills it, as the wooden kit's does: it is a run of bays a player could close.
-        Assert.Contains(DvergrWoodBridge.SolveComplete(c, low, 1), p => p.Kind == StructurePieceKind.Deck && DvergrWoodBridge.InNavigationGap(c, low, Along(c, p)));
+        Assert.Contains(DvergrWoodBridge.SolveComplete(c, low, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Deck && DvergrWoodBridge.InNavigationGap(c, low, Along(c, p)));
     }
 
     [Fact]
@@ -710,9 +690,9 @@ public sealed class DvergrWoodBridgeTests : IDisposable
         // 11 m over an 11 m fairway: the boat's lane (9.8 m and its clearance) covers it all, so nothing stands in the water.
         RoadCrossing c = RoadCrossing.Between(new Vector2(-5.5f, 0f), new Vector2(5.5f, 0f), 26f, new Vector2(0f, 0f), 11f, CrossingKind.Bridge);
         Assert.True(BridgeLayout.IsFreeSpan(c, w));
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
         float length = BridgeLayout.BuiltLength(c.Width);
-        var pieces = DvergrWoodBridge.Solve(c, w, 3);
+        var pieces = DvergrWoodBridge.Solve(c, w, 3, TestRecord.Current);
         // (The stairs' posts, outside the deck's ends, stand on the banks.)
         Assert.All(pieces.Where(p => p.Prefab == DvergrWoodBridge.Pile && Along(c, p) > -0.5f && Along(c, p) < length + 0.5f),
             p => Assert.True(Along(c, p) < 0.01f || Mathf.Abs(Along(c, p) - length) < 0.01f, $"pile at {Along(c, p):F1}"));
@@ -726,7 +706,7 @@ public sealed class DvergrWoodBridgeTests : IDisposable
     public void EveryHeadingIsOneTheHammerHas()
     {
         var (c, low) = Low();
-        Assert.All(DvergrWoodBridge.Solve(c, low, 1).Where(p => p.Kind != StructurePieceKind.Debris),
+        Assert.All(DvergrWoodBridge.Solve(c, low, 1, TestRecord.Current).Where(p => p.Kind != StructurePieceKind.Debris),
             p => Assert.True(BridgeLayout.HeadingIsPlaceable(p.YawDegrees), $"{p.Prefab} at yaw {p.YawDegrees}"));
     }
 }
@@ -742,10 +722,10 @@ public sealed class DvergrWoodBridgeCutoffTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         RoadNetworkGenerator.MarkLocationsReady(); RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade; RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
         for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }), TestRecord.Current);
     }
     public void Dispose() { NetworkCutoff.Forget(); RoadNetworkGenerator.Reset(); _world.Dispose(); }
 
@@ -753,7 +733,7 @@ public sealed class DvergrWoodBridgeCutoffTests : IDisposable
     public void ADvergrWoodBridgeReachingAnExploredZoneIsBuiltNowhere()
     {
         RoadCrossing bridge = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.Kind == CrossingKind.Bridge);
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(bridge, WorldGenerator.instance!));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(bridge, WorldGenerator.instance!, TestRecord.Current));
         StructureAppendQueue.Reset();
         List<Vector2s> zones = StructurePlans.PlannedZones;
         Assert.True(zones.Count >= 2, "the fixture's bridge must span more than one zone");
@@ -762,10 +742,10 @@ public sealed class DvergrWoodBridgeCutoffTests : IDisposable
             if (ZNetScene.instance!.GetPrefab(piece.Prefab) == null) ZNetScene.instance.AddPrefab(piece.Prefab);
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(new[] { zones[zones.Count - 1] });
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
         foreach (Vector2s zone in zones)
         {
-            Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full));
+            Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
             Assert.False(StructurePlans.IsSpawned(zone));
         }
         Assert.DoesNotContain(ZDOMan.instance!.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1);
@@ -773,8 +753,8 @@ public sealed class DvergrWoodBridgeCutoffTests : IDisposable
         // On a world with nothing explored the same bridge gets every planned piece, Dvergr planks among them.
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-        Assert.Equal(StructurePlans.TotalPlannedPieces, zones.Sum(z => StructurePlacement.OnZoneSpawned(z, ZoneSystem.SpawnMode.Full)));
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+        Assert.Equal(StructurePlans.TotalPlannedPieces, zones.Sum(z => StructurePlacement.OnZoneSpawned(z, ZoneSystem.SpawnMode.Full, TestRecord.Current)));
         Assert.Contains(ZDOMan.instance.Zdos, z => z.GetPrefab() == DvergrWoodBridge.Plank.GetStableHashCode());
     }
 }

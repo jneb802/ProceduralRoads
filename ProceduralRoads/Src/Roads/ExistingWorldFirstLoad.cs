@@ -73,7 +73,7 @@ public static class ExistingWorldFirstLoad
     };
 
     /// <summary>
-    /// The answer road_generate and road_regen_island take when none is typed: over a road network (one in memory, or a
+    /// The answer road_generate and road_regen_islands take when none is typed: over a road network (one in memory, or a
     /// saved one this build could not read), new land only; on a world with none, the first load's own
     /// (<see cref="Recommended"/>). An operator writes explored land under an existing network only by naming
     /// IncludeExplored.
@@ -105,12 +105,34 @@ public static class ExistingWorldFirstLoad
         ExistingWorldRoads.IncludeExplored =>
             "The old network's ground in explored land cannot be undone: where the new roads do not run, the old roads stay " +
             "as levelled, painted ground. The backup is the undo.",
-        ExistingWorldRoads.NewZonesOnly => "The old roads there stay as they are, but are no longer part of the network.",
+        ExistingWorldRoads.NewZonesOnly => "The land the old network was built in is built in again, except the zones with your " +
+            "buildings; the old roads in the rest of the explored land stay as they are, but are no longer part of the network.",
         _ => "Nothing is run, and the roads stay as they are.",
     };
 
-    /// <summary>The words road_generate and road_regen_island take after their own (the point, for road_regen_island).</summary>
+    /// <summary>The words road_generate and the developer's road_regen_islands replaceall take after their own (the point, for
+    /// road_regen_islands).</summary>
     public const string CommandWords = "[NewZonesOnly|IncludeExplored|Skip] [force]";
+
+    /// <summary>The developer's word (PROCEDURALROADS_DEV_COMMANDS) for road_generate and road_regen_islands to replace the whole
+    /// network: replacing it whole stays a developer command.</summary>
+    public const string ReplaceAllWord = "replaceall";
+
+    /// <summary>
+    /// <see cref="ReadCommand(IReadOnlyList{string}, out ExistingWorldRoads?, out bool, out List{string})"/> for a command with a
+    /// developer's replace-all form: <see cref="ReplaceAllWord"/>, anywhere among the words, is read only when
+    /// <paramref name="developer"/> (PROCEDURALROADS_DEV_COMMANDS); without, it is an unknown word.
+    /// </summary>
+    public static string? ReadCommand(IReadOnlyList<string> words, bool developer, out ExistingWorldRoads? answer, out bool force,
+        out bool replaceAll, out List<string> rest)
+    {
+        var kept = new List<string>(words);
+        replaceAll = developer && kept.RemoveAll(w => string.Equals(w, ReplaceAllWord, StringComparison.OrdinalIgnoreCase)) > 0;
+        string? bad = ReadCommand(kept, out answer, out force, out rest);
+        if (bad == null && rest.Find(w => string.Equals(w, ReplaceAllWord, StringComparison.OrdinalIgnoreCase)) is string word)
+            bad = $"unknown word '{word}'";
+        return bad;
+    }
 
     /// <summary>
     /// Reads a command's words (after its name): force last (ManualRoads.EndsInForce), then one answer word

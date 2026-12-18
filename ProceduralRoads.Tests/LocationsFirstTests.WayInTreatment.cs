@@ -10,10 +10,9 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// One treatment for a road's water (rule 13): a way onto a placed Location's landing treats its pool through generation's own loop
 /// (RoadNetworkGenerator.EachTreatment over DetectCrossings and MeetEnds, as PlanCandidate's PlanTreatments), never a copy of its
-/// own. Before, the way in detected, met and planned once: a pool whose first treatment could not be planned was refused instead of
-/// treated as the next style, and the search's viaduct jumps were not found on it.
+/// own.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The ground of a crypt on dry dirt with one pool across its approach: the dirt out to 28 m, the swamp's shallows from 32 to
     /// 38 m, dry again from 42 m.</summary>
@@ -33,7 +32,7 @@ public partial class LocationsFirstTests
         var finder = (RoadPathfinder)typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
         Vector2 roadEnd = new(0f, -50f);
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         // One line for both paths, ending 2 m in front of the landing (as the way in's end stood before it ended on the landing
         // itself): the parity asked is of the two planners given the same line. Ended on the landing, the way in finds the pool's
         // banks a metre wider and wades it where the road raises it (an open finding of the levelled-area experiment).
@@ -43,7 +42,7 @@ public partial class LocationsFirstTests
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = CryptDirt, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, landing, crypt.Centre,
-            RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
         Assert.True(wayIn != null && planned != null, why);
 
         var dense = new List<Vector2> { roadEnd };
@@ -53,13 +52,13 @@ public partial class LocationsFirstTests
             for (int c = 1; c <= cells; c++) dense.Add(Vector2.Lerp(line[k - 1], line[k], c / (float)cells));
         }
         // The road stops outside the crypt's footprint: only a way in enters it (RoadLocationProtection.Targets.Into).
-        dense.RemoveAll(p => p.magnitude < Footprint + RoadNetworkGenerator.RoadWidth);
+        dense.RemoveAll(p => p.magnitude < Footprint + RoadConstants.RoadWidth);
         bool was = RoadSpatialGrid.SuppressWiggle;
         RoadSpatialGrid.SuppressWiggle = true;
         RoadNetworkGenerator.RoadPlan asRoad;
         try
         {
-            asRoad = RoadNetworkGenerator.PlanCandidate(finder, dense, new Vector2(0f, 0f), 0f, crypt.Centre, 0f, false, false, false, false, RoadNetworkGenerator.RoadWidth);
+            asRoad = RoadNetworkGenerator.PlanCandidate(finder, dense, new Vector2(0f, 0f), 0f, crypt.Centre, 0f, false, false, false, false, RoadConstants.RoadWidth, TestRecord.Current);
         }
         finally { RoadSpatialGrid.SuppressWiggle = was; }
 
@@ -101,5 +100,25 @@ public partial class LocationsFirstTests
         RoadNetworkGenerator.EachTreatment((_, _) => { once++; return false; });
         RoadNetworkGenerator.EachTreatment((_, failed) => { once++; failed.Add(new RoadCrossing { Kind = CrossingKind.Bridge }); return true; });
         Assert.Equal(2, once);
+    }
+
+    /// <summary>The treatment loop started with a style already refused at a site (a road refused at its commit on a waded shallow
+    /// ford's bank, RoadNetworkGenerator.RoadPlan.TreatAgain): its first attempt is asked with it
+    /// refused, and a style that fails then is refused after it.</summary>
+    [Fact]
+    public void TheTreatmentLoopStartsWithTheStylesRefusedAtACommit()
+    {
+        var site = new Vector2(3f, 4f);
+        var asked = new List<List<(Vector2 site, FordStyle style)>>();
+        RoadNetworkGenerator.EachTreatment((refused, failed) =>
+        {
+            asked.Add(new List<(Vector2, FordStyle)>(refused));
+            if (asked.Count > 1) return false;
+            failed.Add(new RoadCrossing { Kind = CrossingKind.Ford, Style = FordStyle.Raise, Shallow = true, ShallowSite = site });
+            return true;
+        }, new[] { (site, FordStyle.Wade) });
+        Assert.Equal(2, asked.Count);
+        Assert.Equal(new[] { (site, FordStyle.Wade) }, asked[0]);
+        Assert.Equal(new[] { (site, FordStyle.Wade), (site, FordStyle.Raise) }, asked[1]);
     }
 }

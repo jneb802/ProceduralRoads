@@ -26,7 +26,7 @@ public class TerrainCompilerLifecycleTests : System.IDisposable
         var path = new List<Vector2>();
         for (float x = -40f; x <= 40f; x += 8f)
             path.Add(new Vector2(x, 0f));
-        RoadSpatialGrid.AddRoadPath(path, 4f, world);
+        RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var points = RoadSpatialGrid.GetRoadPointsInZone(Zone);
         Assert.True(points.Count > 0);

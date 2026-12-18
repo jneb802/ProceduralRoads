@@ -34,11 +34,11 @@ public sealed class IslandActivityTests
     public async Task RealPathfinderPublishesBatchesWhileDestinationCountsStayUnchanged(bool toNetwork)
     {
         var world=new SearchWorld(); using var scope=new ValheimWorldScope(); scope.WithWorld(world);
-        RoadSpatialGrid.Clear(); int limit=RoadPathfinder.MaxIterations; RoadPathfinder.MaxIterations=1024;
+        RoadSpatialGrid.Clear();
         var owner=new RoadIslandActivity(1,1); var token=owner.Claim(4,3);
         world.Steps=()=>owner.Snapshot()[0].SearchSteps;
-        var finder=new RoadPathfinder(world) { Activity=token };
-        var search=Task.Run(()=>toNetwork ? finder.FindPathToNetwork(new Vector2(0,0), RoadPathfinder.CellSize,()=>RoadNetworkGenerator.Reached(new Vector2(0,0),null)) : finder.FindPath(new Vector2(0,0),new Vector2(20000,20000),1024));
+        var finder=new RoadPathfinder(world, RoadRules.Plain with { PathfindingMaxIterations=1024 }) { Activity=token };
+        var search=Task.Run(()=>toNetwork ? finder.FindPathToNetwork(new Vector2(0,0), RoadPathfinder.CellSize,()=>RoadNetworkGenerator.Reached(new Vector2(0,0),null, TestRecord.Current)) : finder.FindPath(new Vector2(0,0),new Vector2(20000,20000),1024));
         try
         {
             Assert.True(world.First.Wait(3000)); var first=owner.Snapshot()[0];
@@ -50,7 +50,7 @@ public sealed class IslandActivityTests
         finally
         {
             world.ContinueFirst.Set(); world.ContinueSecond.Set();
-            try { await search; } finally { RoadPathfinder.MaxIterations=limit; }
+            await search;
             world.First.Dispose(); world.Second.Dispose(); world.ContinueFirst.Dispose(); world.ContinueSecond.Dispose();
             RoadSpatialGrid.Clear();
         }
@@ -65,10 +65,10 @@ public sealed class IslandActivityTests
         var previous=RoadNetworkGenerator.IslandActivity; RoadNetworkGenerator.IslandActivity=token;
         try
         {
-            var plan=RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new(-100,-100),new(100,-100) },4,world);
+            var plan=RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new(-100,-100),new(100,-100) },4,world, RoadRules.Plain);
             Assert.NotNull(plan); RoadSpatialGrid.Commit(plan!); RoadSpatialGrid.Commit(plan!);
             float length=RoadSpatialGrid.TotalRoadLength;
-            Assert.Null(RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new Vector2(0,0) },4,world));
+            Assert.Null(RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new Vector2(0,0) },4,world, RoadRules.Plain));
             Assert.Equal(length,RoadSpatialGrid.TotalRoadLength);
             RoadSpatialGrid.CommitLevelled(new[]{new Vector2(0,0),new Vector2(8,0)},new[]{45f,45f},4);
             Assert.Equal(length,RoadSpatialGrid.TotalRoadLength);
@@ -99,7 +99,7 @@ public sealed class IslandActivityTests
         var previous=RoadNetworkGenerator.IslandActivity;
         try
         {
-            var plan=RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new(-100,-100),new(100,-100) },4,world)!;
+            var plan=RoadSpatialGrid.PlanRoadPath(new System.Collections.Generic.List<Vector2> { new(-100,-100),new(100,-100) },4,world, RoadRules.Plain)!;
             RoadNetworkGenerator.IslandActivity=first; RoadSpatialGrid.Commit(plan);
             first.Finish(); first.Finish();
             var finished=new RoadGenerationProgress(1,"Generating",1,2,1,islands:owner.Snapshot(),totalKilometres:RoadSpatialGrid.SnapshotTotalKilometres());

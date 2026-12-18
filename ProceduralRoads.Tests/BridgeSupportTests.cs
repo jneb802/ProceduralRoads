@@ -21,7 +21,7 @@ public class BridgeSupportTests
     [Fact]
     public void TheThirdPoleMatchesTheSupportMeasuredInGame()
     {
-        Assert.Equal(54.39f, BridgeSupport.ColumnSupport(3, BridgeLayout.PostSegment), 2);
+        Assert.Equal(54.39f, BridgeSupportEstimates.ColumnSupport(3, BridgeLayout.PostSegment), 2);
     }
 
     /// <summary>Also measured in game: readings of 9.95 and 8.35 reported
@@ -43,9 +43,9 @@ public class BridgeSupportTests
     [Fact]
     public void AColumnOfTwoMetrePolesRunsOutAtEight()
     {
-        Assert.Equal(8, BridgeSupport.MaxPoles(BridgeLayout.PostSegment));
-        Assert.True(BridgeSupport.ColumnSupport(8, BridgeLayout.PostSegment) >= SupportGraph.Wood.Min);
-        Assert.True(BridgeSupport.ColumnSupport(9, BridgeLayout.PostSegment) < SupportGraph.Wood.Min);
+        Assert.Equal(8, BridgeSupportEstimates.MaxPoles(BridgeLayout.PostSegment));
+        Assert.True(BridgeSupportEstimates.ColumnSupport(8, BridgeLayout.PostSegment) >= SupportGraph.Wood.Min);
+        Assert.True(BridgeSupportEstimates.ColumnSupport(9, BridgeLayout.PostSegment) < SupportGraph.Wood.Min);
     }
 
     /// <summary>
@@ -83,7 +83,7 @@ public class BridgeSupportTests
         float freeColumn = 0f;
         for (int n = 1; n <= 20; n++)
         {
-            if (BridgeSupport.ColumnSupport(n, BridgeLayout.PostSegment) >= SupportGraph.Wood.Min)
+            if (BridgeSupportEstimates.ColumnSupport(n, BridgeLayout.PostSegment) >= SupportGraph.Wood.Min)
                 freeColumn = BridgeLayout.PostSegment * n;
         }
         // 18 m measured against 16 m for a bare column that carries nothing,
@@ -102,8 +102,8 @@ public class BridgeSupportTests
     [Fact]
     public void SmallerPiecesDoNotBuyHeight()
     {
-        float twoMetre = (BridgeSupport.MaxPoles(2f) - 1) * 2f;
-        float oneMetre = (BridgeSupport.MaxPoles(1f) - 1) * 1f;
+        float twoMetre = (BridgeSupportEstimates.MaxPoles(2f) - 1) * 2f;
+        float oneMetre = (BridgeSupportEstimates.MaxPoles(1f) - 1) * 1f;
         Assert.True(oneMetre <= twoMetre + 1f,
             $"1 m poles reached {oneMetre:F1} m against {twoMetre:F1} m for 2 m poles");
     }

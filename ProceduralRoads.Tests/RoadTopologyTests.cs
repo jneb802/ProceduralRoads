@@ -30,7 +30,7 @@ public class RoadTopologyTests
 
     private static RoadTopology Build(IEnumerable<RoadTopology.SourcePoint> points, IEnumerable<(Vector2, Vector2)>? links = null,
         IEnumerable<RoadTopology.SourceLocation>? locations = null) =>
-        RoadTopology.Build(7, Reach, points, links ?? NoLinks, locations ?? NoLocations);
+        RoadTopology.Build(7, Reach, points, (links ?? NoLinks).Select(l => (RoadTopology.SourceLink)l), locations ?? NoLocations);
 
     private static string RouteAt(RoadTopology t, float x, float z)
     {
@@ -239,5 +239,78 @@ public class RoadTopologyTests
         Assert.Equal(0, t.Components);
         Assert.False(t.TryFindRoad(Vector3.zero, 100f, out _, out _, out _, out _));
         Assert.NotNull(RoadTopology.Deserialize(t.Bytes));
+    }
+
+    // Roads are joined by a way up or down, so a location needs no
+    // second road. A road that stops 12.7 m over a location's landing is no way through the location, so it must not count
+    // as joined there: then the island's stitch searches the road-to-road link. Fixtures/yard-offlevel.csv holds
+    // the roads as built: A (road 109, kept at GuardTower1_new's ring 12.7 m over its landing), B (road 127, the stretch
+    // nearest A), L (road 112 where it lands on the tower at its level) and J (the link built by hand with road_mark).
+    internal static readonly Vector2 Tower = new(-4536.45f, -5255.09f);
+    internal const float TowerLanding = 64.60f;
+    /// <summary>The tower's yard as the stitch had it: road A's nearest point, 28.6 m out, stood inside it.</summary>
+    internal const float TowerReach = 32f;
+
+    internal static Dictionary<string, List<RoadTopology.SourcePoint>> Island51Roads()
+    {
+        Dictionary<string, List<RoadTopology.SourcePoint>> roads = new();
+        foreach (string line in System.IO.File.ReadLines(System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "yard-offlevel.csv")))
+        {
+            if (line.StartsWith("#", StringComparison.Ordinal)) continue;
+            string[] f = line.Split(',');
+            float F(int i) => float.Parse(f[i], System.Globalization.CultureInfo.InvariantCulture);
+            if (!roads.TryGetValue(f[0], out List<RoadTopology.SourcePoint>? list)) roads[f[0]] = list = new();
+            list.Add(new RoadTopology.SourcePoint(new Vector2(F(1), F(2)), F(3), RoadConstants.RoadWidth, walked: true));
+        }
+        return roads;
+    }
+
+    private static int ComponentOfRoad(RoadTopology.ComponentMap map, List<RoadTopology.SourcePoint> road)
+    {
+        int c = map.ComponentOf(road[road.Count / 2].Position, 1f);
+        Assert.True(c >= 0);
+        return c;
+    }
+
+    internal static RoadTopology.SourceLocation TowerYard() =>
+        new(Tower, TowerReach, offered: false, level: _ => TowerLanding);
+
+    [Fact]
+    public void ARoadStoppingOverALocationIsNotJoinedThroughIt()
+    {
+        Dictionary<string, List<RoadTopology.SourcePoint>> roads = Island51Roads();
+        RoadTopology.ComponentMap map = RoadTopology.BuildComponents(RoadRide.Reach, roads["A"].Concat(roads["B"]).Concat(roads["L"]),
+            Array.Empty<RoadTopology.SourceLink>(), new[] { TowerYard() });
+        int a = ComponentOfRoad(map, roads["A"]), landed = ComponentOfRoad(map, roads["L"]), b = ComponentOfRoad(map, roads["B"]);
+        // Road A stands 12.7 m over the landing at the ring: no way through the tower to road 112 (which, with road B, was one
+        // network in the run), so A is a network of its own and the island's stitch is asked for A against B, 29 m apart.
+        Assert.NotEqual(a, landed);
+        Assert.NotEqual(a, b);
+        Assert.Equal(3, map.Components);
+        float gap = roads["A"].Min(p => roads["B"].Min(q => Vector2.Distance(p.Position, q.Position)));
+        Assert.True(gap < 40f && gap < RoadNetworkGenerator.StitchMaxGap, $"gap {gap:F1} m");
+    }
+
+    [Fact]
+    public void NetworkAtALocationsLevelStillJoinsThroughIt()
+    {
+        Dictionary<string, List<RoadTopology.SourcePoint>> roads = Island51Roads();
+        // Road A laid 12.7 m lower, so it stops at the landing's level at the ring: it joins road 112 through the tower.
+        List<RoadTopology.SourcePoint> level = roads["A"].Select(p =>
+            new RoadTopology.SourcePoint(p.Position, p.Height - 12.7f, p.Width, p.Walked)).ToList();
+        RoadTopology.ComponentMap atLevel = RoadTopology.BuildComponents(RoadRide.Reach, level.Concat(roads["L"]),
+            Array.Empty<RoadTopology.SourceLink>(), new[] { TowerYard() });
+        Assert.Equal(1, atLevel.Components);
+
+        // The way down: road A stops outside the yard and a staircase takes it down onto the landing, its top on the landing
+        // with no road laid on past it. The staircase's top joins road 112 through the tower.
+        List<RoadTopology.SourcePoint> shortA = roads["A"].Where(p => (p.Position - Tower).magnitude > TowerReach).ToList();
+        RoadTopology.SourcePoint foot = shortA.OrderBy(p => (p.Position - Tower).sqrMagnitude).First();
+        Vector2 top = Tower + new Vector2(0f, 14f);
+        var stairs = new[] { new RoadTopology.SourceLink(foot.Position, top, foot.Height, TowerLanding) };
+        Assert.Equal(1, RoadTopology.BuildComponents(RoadRide.Reach, shortA.Concat(roads["L"]), stairs, new[] { TowerYard() }).Components);
+        // A top standing off the landing's level does not.
+        var offLevel = new[] { new RoadTopology.SourceLink(foot.Position, top, foot.Height, TowerLanding + 12.7f) };
+        Assert.Equal(2, RoadTopology.BuildComponents(RoadRide.Reach, shortA.Concat(roads["L"]), offLevel, new[] { TowerYard() }).Components);
     }
 }

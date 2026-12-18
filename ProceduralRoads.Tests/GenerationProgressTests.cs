@@ -75,6 +75,9 @@ public sealed class GenerationProgressTests : IDisposable
     public GenerationProgressTests()
     {
         scope.WithWorld(world).WithZdos().WithZoneSystem().WithNetwork(server: true);
+        // A dedicated server with staged generation Off (its default): the load builds every island before play, the run these
+        // tests pin. A hosted load stages its far islands and waits for Play now (IslandSetRegenerationTests).
+        ZNet.instance.Dedicated = true;
         RoadNetworkGenerator.Reset();
         RoadNetworkGenerator.GenerateOnLoad = true;
         ProceduralRoadsPlugin.IslandRoadPercentage.Value = 100;
@@ -629,7 +632,7 @@ public sealed class GenerationProgressTests : IDisposable
     [InlineData("failure")]
     [InlineData("cancel")]
     [InlineData("unload")]
-    public void IntegratedQueuedRegistrationAppliesAfterEachTerminalPath(string terminal)
+    public void QueuedRegistrationAppliesAfterEachTerminalPathOfADedicatedLoad(string terminal)
     {
         string name="QueuedIntegration"+terminal;
         world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
@@ -670,7 +673,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void IntegratedSpawnFallbackRunsOnceOverFramesAndNeverThrows(bool fail)
+    public void DedicatedSpawnFallbackRunsOnceOverFramesAndNeverThrows(bool fail)
     {
         int primes=0; var oldPrime=LocationLevelling.Prime;
         LocationLevelling.Prime=()=> { primes++; if(fail) throw new InvalidOperationException("controlled spawn preparation failure"); };
@@ -701,7 +704,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.True(leftOut);
     }
     [Fact]
-    public void IntegratedSpawnFallbackDoesNotGenerateForJoinedClient()
+    public void SpawnFallbackDoesNotGenerateForJoinedClient()
     {
         scope.WithNetwork(server:false); ZoneSystem.instance!.LocationsGenerated=true;
         int reads=world.MainReads;
@@ -710,7 +713,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
     }
     [Fact]
-    public void IntegratedSpawnFallbackRetainsPublishedNetworkAfterZoneApplicationFails()
+    public void DedicatedSpawnFallbackRetainsPublishedNetworkAfterZoneApplicationFails()
     {
         RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
         var zones=RoadSpatialGrid.GetZonesWithRoadPoints().Take(2).ToArray();
@@ -1235,6 +1238,99 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.Null(JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.Connected,Join(104));
     }
+
+    /// <summary>A hosted world: a peer joining while the host waits to play on its starting area is refused with
+    /// the game's "server full" and the waiting reason, and sent nothing; Play now sends nothing either; a peer joining after it
+    /// is admitted and sent the network as published, once (the join's send, VersionHandshake), and a second ask with nothing
+    /// changed sends nothing.</summary>
+    [Fact]
+    public void AHostedJoinIsRefusedWhileTheHostWaitsAndAdmittedAfterPlayNowWithOneSend()
+    {
+        ZNet.instance.Dedicated = false;
+        RoadNetworkSync.Register(_ => true);
+        var rpc = Jotunn.Managers.NetworkManager.Instance.Rpcs[RoadNetworkSync.RpcName];
+        try
+        {
+            Begin(); Finish();
+            long run = RoadLifecycleManager.Progress.RunId;
+            Assert.True(RoadLifecycleManager.WaitingToPlay);
+            var log = scope.CaptureLog();
+            int before = rpc.Sent.Count;
+            Assert.EndsWith("; the host has not entered the world yet", JoinHold.Reason);
+            Assert.Equal(ZNet.ConnectionStatus.ErrorFull, Join(102));
+            RoadNetworkSync.Publish();
+            Assert.Equal(before, rpc.Sent.Count);
+            Assert.True(RoadLifecycleManager.PlayNow(run));
+            Assert.Null(JoinHold.Reason);
+            Assert.Equal(before, rpc.Sent.Count);
+            Assert.Equal(ZNet.ConnectionStatus.Connected, Join(103));
+            RoadNetworkSync.Publish();
+            RoadNetworkSync.Publish();
+            Assert.Single(rpc.Sent.Skip(before));
+            Assert.Single(log, l => l.Contains($"[SYNC] sent peer ") && l.Contains($" the road network {RoadSpatialGrid.RoadNetworkVersion} "));
+        }
+        finally
+        {
+            RoadNetworkSync.Register(_ => false);
+            RoadNetworkSync.Reset();
+        }
+    }
+
+    /// <summary>The spawn fallback on a hosted world (its load went past the loading screen, so its player spawned before the
+    /// network was decided) stages as any hosted first load: once the starting area is built the host waits, held where it
+    /// stands (HoldsForGeneration: the panel shows and its player takes no input; HoldsTheWorld), while the queue builds the
+    /// island left for later with the host's player as a reference (the plugin's Update passes the player references while the
+    /// host waits); Play now, with no spawn pending, lets the host go once, and a later spawn starts nothing.</summary>
+    [Fact]
+    public void AHostedSpawnFallbackHoldsTheHostInTheWorldUntilPlayNow()
+    {
+        ZNet.instance.Dedicated = false;
+        ZoneSystem.instance!.LocationsGenerated = true;
+        RoadLifecycleManager.OnPlayerSpawn(new Vector3(-1800f, 45f, 0f));
+        Assert.True(RoadLifecycleManager.IsGenerating);
+        Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);
+        long run = RoadLifecycleManager.Progress.RunId;
+        Finish();
+        Assert.True(RoadLifecycleManager.WaitingToPlay);
+        Assert.True(RoadLifecycleManager.HoldsForGeneration);
+        Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.p.x > 0f);
+        var host = new[] { (-1800f, 0f) };
+        var clock = Stopwatch.StartNew();
+        while (StagedIslands.Running == null && clock.ElapsedMilliseconds < 10000) StagedIslands.Tick(host);
+        Assert.NotNull(StagedIslands.Running);
+        Assert.True(RoadLifecycleManager.PlayNow(run));
+        Assert.False(RoadLifecycleManager.WaitingToPlay);
+        Assert.False(RoadLifecycleManager.HoldsForGeneration);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        RoadLifecycleManager.OnPlayerSpawn(Vector3.zero);
+        Assert.False(RoadLifecycleManager.IsGenerating);
+        Assert.Equal(run, RoadLifecycleManager.Progress.RunId);
+        while (StagedIslands.Holds) { StagedIslands.Tick(host); Thread.Yield(); }
+        Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.p.x > 0f);
+    }
+
+    /// <summary>A hosted start cancelled while its starting area is built (Cancel and return to menu) offers no Play now from
+    /// the cancel on: its snapshots while it stops and returns to the menu say nothing of a starting area (no Play now, no
+    /// "Preparing starting area" prefix, Cancel alone in the footer; RoadGenerationPanelTests.AStoppedStartSaysNothingOfAStartingArea).</summary>
+    [Fact]
+    public void ACancelledHostedStartOffersNoPlayNow()
+    {
+        ZNet.instance.Dedicated = false;
+        int menus = 0; RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
+        world.Gate = true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);
+        Assert.Equal(RoadGenerationPanel.PreparingPrefix, RoadGenerationPanel.SummaryPrefix(RoadLifecycleManager.Progress));
+        long run = RoadLifecycleManager.Progress.RunId;
+        Assert.True(RoadLifecycleManager.RequestCancel(run));
+        Assert.Equal(("Stopping", RoadPlayNow.None), (RoadLifecycleManager.Progress.Phase, RoadLifecycleManager.Progress.PlayNow));
+        Assert.False(RoadGenerationPanel.PlayShown(RoadLifecycleManager.Progress));
+        Assert.Equal("", RoadGenerationPanel.SummaryPrefix(RoadLifecycleManager.Progress));
+        world.Release.Set();
+        Assert.True(SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return menus == 1; }, 10000), "the menu was not dispatched");
+        Assert.Equal(("ReturningToMenu", RoadPlayNow.None), (RoadLifecycleManager.Progress.Phase, RoadLifecycleManager.Progress.PlayNow));
+        Assert.False(RoadGenerationPanel.PlayShown(RoadLifecycleManager.Progress));
+    }
     [Theory]
     [InlineData("failure")]
     [InlineData("stop")]
@@ -1258,5 +1354,57 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.Null(JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.Connected,Join(201));
         world.Release.Set();
+    }
+
+    /// <summary>An island built off the main thread (StagedIslands.Start) parks at a real stop check. The first reader of a zone
+    /// on its land it generates (the spawn's seam, before vanilla reads the zone) drains it first: told to stop, its worker leaves at the stop
+    /// check and is joined, what it wrote is forgotten by its tag while hidden, and only then does the reader go on, with no
+    /// island hidden, no attempt left to publish and none of its work left. With no attempt, and for a zone off its land, the
+    /// seam does nothing.</summary>
+    [Fact]
+    public void TheFirstReaderOfAStagedIslandsLandDrainsItFirst()
+    {
+        const int tag = 4;
+        Vector2s near = ZoneSystem.GetZone(new Vector3(1925f, 0f, 0f)), far = ZoneSystem.GetZone(new Vector3(-1925f, 0f, 0f));
+        int Mine() => CrossIslandReads.On(tag, () => RoadSpatialGrid.GetRoadPointsInZone(near).Count);
+        int before = Mine();
+        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
+        using var parked = new ManualResetEventSlim(false);
+        bool pastTheStop = false;
+        var attempt = StagedIslands.Start(tag, zone => zone.x > 0, p => p.x > 0f, stop => CrossIslandReads.On(tag, () =>
+        {
+            var path = new List<Vector2> { new(1900f, 0f), new(1950f, 0f) };
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => 45f), path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 50f, false));
+            parked.Set();
+            stop.WaitHandle.WaitOne();
+            RoadLifecycleManager.ThrowIfCancellationRequested();
+            pastTheStop = true;
+            return 0;
+        }));
+        try
+        {
+            Assert.True(parked.Wait(5000), "the staged worker never parked");
+            Assert.True(CrossIslandReads.IsHidden(tag));
+            Assert.True(Mine() > before);
+            Assert.Equal(before, RoadSpatialGrid.GetRoadPointsInZone(near).Count);
+            ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(far);
+            Assert.Same(attempt, StagedIslands.Running);
+            Assert.True(StagedIslands.Publishes(attempt));
+
+            // A zone of its land generated already is read as the published network leaves it: no drain.
+            ZoneSystem.instance!.m_generatedZones.Add(near);
+            ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
+            Assert.Same(attempt, StagedIslands.Running);
+            ZoneSystem.instance.m_generatedZones.Remove(near);
+            ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
+            Assert.True(attempt.Drained);
+            Assert.False(pastTheStop);
+            Assert.Null(StagedIslands.Running);
+            Assert.False(CrossIslandReads.AnyHidden);
+            Assert.False(StagedIslands.Publishes(attempt));
+            Assert.Equal(before, Mine());
+        }
+        // The background budget its start made ends with it (no queue releases it).
+        finally { StagedIslands.Drain(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); }
     }
 }

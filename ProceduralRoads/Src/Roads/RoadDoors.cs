@@ -41,7 +41,24 @@ public static partial class RoadNetworkGenerator
     {
         if (radius <= 0f || GenerationWorld == null) return Array.Empty<RoadDoor>();
         var key = (LocationKey(centre), Mathf.RoundToInt(radius * 10f), Mathf.RoundToInt(width * 10f), PlacedLocations.TryGetReady(centre, out _));
+        if (s_doors.TryGetValue(key, out RoadDoor[]? built)) return built;
+        // An island hidden while it builds keeps the doors it builds to itself until its show: they are read from its own
+        // inputs (CrossIslandReads), which the published network does not hold yet.
+        int tag = CrossIslandReads.Tag;
+        if (CrossIslandReads.IsHidden(tag))
+            return s_stagedDoors.GetOrAdd(tag, _ => new()).GetOrAdd(key, _ => BuildDoors(centre, radius, width, rules));
         return s_doors.GetOrAdd(key, _ => BuildDoors(centre, radius, width, rules));
+    }
+
+    /// <summary>The doors an island hidden while it builds built (<see cref="DoorsOf"/>), by its tag: its own until its show adds
+    /// those the published catalogue lacks (<see cref="FoldStagedDoors"/>), or they go with it (ForgetNetworkOn).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<((float, float) location, int radius, int width, bool placed), RoadDoor[]>> s_stagedDoors = new();
+
+    /// <summary>A hidden island's doors join the published catalogue, where it has none for them: at its show, on the main thread.</summary>
+    internal static void FoldStagedDoors(int tag)
+    {
+        if (!s_stagedDoors.TryRemove(tag, out var staged)) return;
+        foreach (var entry in staged) s_doors.TryAdd(entry.Key, entry.Value);
     }
 
     /// <summary>What a metre of a door's price (<see cref="RoadDoor.Price"/>) costs the search
@@ -125,6 +142,7 @@ public static partial class RoadNetworkGenerator
     private static void ResetDoors()
     {
         s_doors.Clear();
+        s_stagedDoors.Clear();
         m_doorLocations = m_doorCount = m_doorlessLocations = m_levelDoorLocations = m_unlevelLocations = 0;
         m_doorRoads = m_doorRoadsFound = m_doorFallbacks = 0;
         m_doorRetries = m_doorRetriesBuilt = 0;

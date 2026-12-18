@@ -88,6 +88,16 @@ public static class RoadNetworkPersistence
     /// <summary>Hash key for the answer of the world's first load, saved when it skipped the roads (ExistingWorldFirstLoad).</summary>
     private static readonly int FirstLoadHash = "ProceduralRoads_FirstLoad".GetStableHashCode();
 
+    /// <summary>Hash key for the staged queue's record (StagedQueueRecord): the islands a first load left for later that are
+    /// still waiting. Never sent to peers (not in <see cref="SentRecords"/>).</summary>
+    private static readonly int StagedQueueHash = "ProceduralRoads_StagedQueue".GetStableHashCode();
+
+    /// <summary>Hash key for the save's identity: a fresh random id written beside the staged queue's record at each
+    /// save that writes it (StagedIslands.BeforeSave), so a staged island's checkpoints (CheckpointStore) are built on only from
+    /// the exact save they continue from. This server's alone: never sent to peers (not in <see cref="SentRecords"/>; the
+    /// metadata ZDO stands far outside every peer's area).</summary>
+    private static readonly int SaveIdHash = "ProceduralRoads_SaveId".GetStableHashCode();
+
     /// <summary>
     /// Whether the last TryLoadGlobalRoadData found a saved network it could
     /// not read: the metadata ZDO holds road data, but its version is unknown,
@@ -578,6 +588,30 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, ZonesWithNetworkHash, () => record);
     }
 
+    /// <summary>The staged queue's saved record (StagedQueueRecord.Read reads it), or null for none. A record no session wrote over
+    /// stays as it was saved: only <see cref="SaveStagedQueue"/> changes it.</summary>
+    internal static byte[]? LoadStagedQueue() => GetMetadataZDO()?.GetByteArray(StagedQueueHash, null);
+
+    /// <summary>Save the staged queue's record (StagedQueueRecord.Serialize; an empty array: the queue finished, no record).</summary>
+    internal static void SaveStagedQueue(byte[] record)
+    {
+        ZDO? metadataZdo = ClaimedMetadata();
+        if (metadataZdo == null)
+        {
+            Log.LogWarning("[SAVE] No metadata ZDO: the staged queue not saved");
+            return;
+        }
+        metadataZdo.Set(StagedQueueHash, record);
+    }
+
+    /// <summary>The identity of the save this session was loaded from (<see cref="SaveIdHash"/>), or null: none saved (a world
+    /// saved before it was kept, or by no staged queue).</summary>
+    internal static Guid? LoadSaveId() => GetMetadataZDO()?.GetByteArray(SaveIdHash, null) is { Length: 16 } id ? new Guid(id) : null;
+
+    /// <summary><paramref name="id"/> saved as the identity of the save being prepared (StagedIslands.BeforeSave, beside the
+    /// queue's record, <see cref="SaveStagedQueue"/>). Nothing without a metadata ZDO (the record is not saved either).</summary>
+    internal static void SaveSaveId(Guid id) => ClaimedMetadata()?.Set(SaveIdHash, id.ToByteArray());
+
     /// <summary>Whether the world's first load skipped the roads (ExistingWorldFirstLoad).</summary>
     public static bool FirstLoadSkipped() => ExistingWorldFirstLoad.SaysSkipped(GetMetadataZDO()?.GetByteArray(FirstLoadHash, null));
 
@@ -882,7 +916,7 @@ public static class RoadNetworkPersistence
 
     /// <summary>A zone list: [count] then [x][y] per zone, each a 32-bit int (the casts keep the bytes as they were before
     /// Valheim 1.0 made a zone id a pair of shorts).</summary>
-    private static void WriteZones(BinaryWriter writer, IReadOnlyCollection<Vector2s> zones)
+    internal static void WriteZones(BinaryWriter writer, IReadOnlyCollection<Vector2s> zones)
     {
         writer.Write(zones.Count);
         foreach (Vector2s zone in zones)
@@ -893,7 +927,7 @@ public static class RoadNetworkPersistence
     }
 
     /// <summary>A zone list as <see cref="WriteZones"/> writes it; a count past <see cref="MaxSavedZones"/> throws.</summary>
-    private static List<Vector2s> ReadZones(BinaryReader reader, string what)
+    internal static List<Vector2s> ReadZones(BinaryReader reader, string what)
     {
         int count = reader.ReadInt32();
         if (count < 0 || count > MaxSavedZones) throw new InvalidDataException($"invalid {what} count {count}");
@@ -1080,5 +1114,213 @@ public static class RoadNetworkPersistence
             Log.LogWarning($"Failed to deserialize river crossings: {ex.Message}");
             return false;
         }
+    }
+}
+
+/// <summary>
+/// The staged queue's saved record (ProceduralRoads_StagedQueue; RoadNetworkPersistence.SaveStagedQueue and
+/// LoadStagedQueue): what a save holds of a first load's islands left for later, so a reload finishes them as the run began
+/// them. Never sent to peers. Format 1, little-endian (BinaryWriter): the format; the saved network's version
+/// (RoadSpatialGrid.RoadNetworkVersion, another one at load = a stale record); every RoadRules setting by name, its value as
+/// invariant text (<see cref="WriteRules"/>); the chosen list's length; each waiting island (its number in the chosen order,
+/// its centre and cell count to find it again, its pitch share, its destinations and its replacements' pool); the numbers
+/// of the islands that failed; the zones players explored while islands waited (StagedIslands' explored set). An empty array
+/// is no record (a queue that finished).
+/// </summary>
+internal sealed class StagedQueueRecord
+{
+    internal const int Format = 1;
+
+    internal sealed class Waiting
+    {
+        internal readonly int Number;
+        internal readonly Vector2 Centre;
+        internal readonly int Cells;
+        internal readonly float PitchShare;
+        internal readonly List<(string name, Vector3 position, float radius)> Destinations;
+        internal readonly List<(string name, Vector3 position, float radius)> Candidates;
+        internal Waiting(int number, Vector2 centre, int cells, float pitchShare,
+            List<(string name, Vector3 position, float radius)> destinations, List<(string name, Vector3 position, float radius)> candidates)
+        { Number = number; Centre = centre; Cells = cells; PitchShare = pitchShare; Destinations = destinations; Candidates = candidates; }
+    }
+
+    internal readonly int NetworkVersion;
+    internal readonly RoadRules Rules;
+    internal readonly int ChosenCount;
+    internal readonly List<Waiting> Islands;
+    internal readonly List<int> Failed;
+    internal readonly List<Vector2s> Explored;
+
+    internal StagedQueueRecord(int networkVersion, RoadRules rules, int chosenCount, List<Waiting> islands, List<int> failed, List<Vector2s> explored)
+    { NetworkVersion = networkVersion; Rules = rules; ChosenCount = chosenCount; Islands = islands; Failed = failed; Explored = explored; }
+
+    /// <summary>This record with the zones explored while its islands waited replaced by <paramref name="explored"/>, in the
+    /// saved order (x, then y): a queue kept as saved (flag off, or being prepared again) still saves the land players saw.</summary>
+    internal StagedQueueRecord WithExplored(IEnumerable<Vector2s> explored) => new(NetworkVersion, Rules, ChosenCount, Islands, Failed,
+        System.Linq.Enumerable.ToList(System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderBy(explored, z => z.x), z => z.y)));
+
+    /// <summary>Every RoadRules setting (an init property), by name, in name order: the run's whole record.</summary>
+    private static readonly System.Reflection.PropertyInfo[] Settings = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OrderBy(
+        System.Linq.Enumerable.Where(typeof(RoadRules).GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic), p => p.CanWrite && p.GetIndexParameters().Length == 0),
+        p => p.Name, StringComparer.Ordinal));
+
+    /// <summary>A setting's value as invariant text: numbers round-trip, an enum by its number, a list of names or rungs
+    /// comma-separated. A setting of another type throws (a new kind of setting gets its text here).</summary>
+    private static string Text(object value) => value switch
+    {
+        float f => f.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+        int i => i.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        bool b => b ? "true" : "false",
+        Enum e => Convert.ToInt64(e, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        LocationNames names => string.Join(",", System.Linq.Enumerable.OrderBy(names.Names, n => n, StringComparer.Ordinal)),
+        RoadNetworkGenerator.ArrivalRung[] rungs => string.Join(",", System.Linq.Enumerable.Select(rungs, r => ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        _ => throw new InvalidOperationException($"a road setting of type {value.GetType().Name} has no saved text"),
+    };
+
+    /// <summary>The value <see cref="Text"/> wrote, as <paramref name="type"/>; throws where it is not one.</summary>
+    private static object Value(Type type, string text)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        if (type == typeof(float)) return float.Parse(text, System.Globalization.NumberStyles.Float, invariant);
+        if (type == typeof(int)) return int.Parse(text, System.Globalization.NumberStyles.Integer, invariant);
+        if (type == typeof(bool)) return text == "true" ? true : text == "false" ? false : throw new InvalidDataException($"a setting of \"{text}\"");
+        if (type.IsEnum) return Enum.ToObject(type, long.Parse(text, System.Globalization.NumberStyles.Integer, invariant));
+        if (type == typeof(LocationNames)) return LocationNames.Parse(text);
+        if (type == typeof(RoadNetworkGenerator.ArrivalRung[]))
+            return text.Length == 0 ? Array.Empty<RoadNetworkGenerator.ArrivalRung>()
+                : System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(text.Split(','), r => (RoadNetworkGenerator.ArrivalRung)int.Parse(r, invariant)));
+        throw new InvalidDataException($"a road setting of type {type.Name} has no saved text");
+    }
+
+    private static void Write(BinaryWriter w, List<(string name, Vector3 position, float radius)> locations)
+    {
+        w.Write(locations.Count);
+        foreach (var (name, position, radius) in locations)
+        {
+            w.Write(name); w.Write(position.x); w.Write(position.y); w.Write(position.z); w.Write(radius);
+        }
+    }
+
+    private static List<(string name, Vector3 position, float radius)> ReadLocations(BinaryReader r)
+    {
+        int count = Count(r, "locations");
+        var locations = new List<(string name, Vector3 position, float radius)>(count);
+        for (int i = 0; i < count; i++)
+            locations.Add((r.ReadString(), new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()), r.ReadSingle()));
+        return locations;
+    }
+
+    private static int Count(BinaryReader r, string what)
+    {
+        int count = r.ReadInt32();
+        if (count < 0 || count > r.BaseStream.Length - r.BaseStream.Position) throw new InvalidDataException($"a count of {count} {what}");
+        return count;
+    }
+
+    /// <summary>Every setting of <paramref name="rules"/> by name, in name order, as invariant text: the run's settings as the record
+    /// saves them, the one canonical form of a run's rules (<see cref="RulesHash"/>).</summary>
+    private static void WriteRules(BinaryWriter w, RoadRules rules)
+    {
+        w.Write(Settings.Length);
+        foreach (var setting in Settings)
+        {
+            w.Write(setting.Name);
+            w.Write(Text(setting.GetValue(rules)!));
+        }
+    }
+
+    /// <summary>The hash of <paramref name="rules"/> in their saved form (<see cref="WriteRules"/>, FNV-1a): equal for runs whose
+    /// saved settings are equal. A staged island's checkpoint is stamped with it (CheckpointStore) and read back only under the same.</summary>
+    internal static long RulesHash(RoadRules rules)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true)) WriteRules(w, rules);
+        return CheckpointCodec.Fnv(ms.ToArray(), (int)ms.Length);
+    }
+
+    /// <summary>The record as saved (format 1).</summary>
+    internal byte[] Serialize()
+    {
+        using var ms = new MemoryStream();
+        using (var w = new BinaryWriter(ms, Encoding.UTF8))
+        {
+            w.Write(Format);
+            w.Write(NetworkVersion);
+            WriteRules(w, Rules);
+            w.Write(ChosenCount);
+            w.Write(Islands.Count);
+            foreach (Waiting island in Islands)
+            {
+                w.Write(island.Number); w.Write(island.Centre.x); w.Write(island.Centre.y); w.Write(island.Cells); w.Write(island.PitchShare);
+                Write(w, island.Destinations);
+                Write(w, island.Candidates);
+            }
+            w.Write(Failed.Count);
+            foreach (int number in Failed) w.Write(number);
+            RoadNetworkPersistence.WriteZones(w, Explored);
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>The record <see cref="Serialize"/> wrote; null for none (no bytes, or an empty array: a queue that finished). One
+    /// of another format, or whose bytes are not a record's, throws (its load keeps it unread). A setting this build does not
+    /// have, or one of this build's the record does not name, throws <see cref="RulesMismatch"/>: the run cannot finish with the
+    /// settings it began with.</summary>
+    internal static StagedQueueRecord? Read(byte[]? data)
+    {
+        if (data == null || data.Length == 0) return null;
+        using var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8);
+        int format = r.ReadInt32();
+        if (format != Format) throw new InvalidDataException($"unknown staged queue format {format}");
+        int version = r.ReadInt32();
+        int settings = Count(r, "settings");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < settings; i++) values[r.ReadString()] = r.ReadString();
+        object rules = RoadRules.Default with { };
+        foreach (var setting in Settings)
+        {
+            if (!values.TryGetValue(setting.Name, out string? text)) throw new RulesMismatch($"the saved run has no {setting.Name} setting");
+            values.Remove(setting.Name);
+            object value;
+            try { value = Value(setting.PropertyType, text); }
+            catch (Exception e) when (e is FormatException || e is OverflowException || e is InvalidDataException)
+            { throw new RulesMismatch($"the saved run's {setting.Name} is \"{text}\", not a value of this version's"); }
+            setting.SetValue(rules, value);
+        }
+        if (values.Count > 0) throw new RulesMismatch($"the saved run has settings this version does not: {string.Join(", ", values.Keys)}");
+        int chosen = r.ReadInt32();
+        if (chosen < 0) throw new InvalidDataException($"a chosen count of {chosen}");
+        int count = Count(r, "waiting islands");
+        var islands = new List<Waiting>(count);
+        var numbers = new HashSet<int>();
+        for (int i = 0; i < count; i++)
+        {
+            int number = r.ReadInt32();
+            var centre = new Vector2(r.ReadSingle(), r.ReadSingle());
+            int cells = r.ReadInt32();
+            float share = r.ReadSingle();
+            if (number < 1 || number > chosen) throw new InvalidDataException($"a waiting island numbered {number} of {chosen}");
+            if (!numbers.Add(number)) throw new InvalidDataException($"two waiting islands numbered {number}");
+            islands.Add(new Waiting(number, centre, cells, share, ReadLocations(r), ReadLocations(r)));
+        }
+        int failedCount = Count(r, "failed islands");
+        var failed = new List<int>(failedCount);
+        for (int i = 0; i < failedCount; i++)
+        {
+            int number = r.ReadInt32();
+            if (number < 1 || number > chosen || !numbers.Add(number))
+                throw new InvalidDataException($"a failed island numbered {number} of {chosen}, twice or also waiting");
+            failed.Add(number);
+        }
+        List<Vector2s> explored = RoadNetworkPersistence.ReadZones(r, "staged explored zone");
+        if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("the staged queue runs past its islands");
+        return new StagedQueueRecord(version, (RoadRules)rules, chosen, islands, failed, explored);
+    }
+
+    /// <summary>A saved run's settings that are not this version's (<see cref="Read"/>): its queue does not resume.</summary>
+    internal sealed class RulesMismatch : IOException
+    {
+        internal RulesMismatch(string message) : base(message) { }
     }
 }

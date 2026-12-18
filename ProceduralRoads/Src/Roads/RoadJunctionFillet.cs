@@ -412,6 +412,58 @@ public static class RoadJunctionFillet
     /// stitches, the one reader, are done).</summary>
     internal static void Reset() { lock (s_laid) s_laid.Clear(); }
 
+    /// <summary>Hidden island <paramref name="tag"/>'s fills as committed (IslandImage.Capture), with the points and corners
+    /// let go already, so a restored island's stitch lets go of what it would have.</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag)
+    {
+        List<Laid> mine;
+        lock (s_laid) mine = s_laid.FindAll(f => f.Island == tag);
+        w.Write(mine.Count);
+        foreach (Laid fill in mine)
+        {
+            CheckpointCodec.WriteOptional(w, fill.Label);
+            w.Write(fill.Width);
+            CheckpointCodec.WriteVector2(w, fill.End);
+            CheckpointCodec.WriteVector2(w, fill.Junction);
+            w.Write(fill.Points.Length);
+            for (int i = 0; i < fill.Points.Length; i++) { CheckpointCodec.WriteVector2(w, fill.Points[i]); w.Write(fill.Gone[i]); }
+            w.Write(fill.Corners.Count);
+            foreach (Corner c in fill.Corners) { w.Write(c.From); w.Write(c.Count); w.Write(c.Arc); CheckpointCodec.WriteVector2(w, c.OnOther); }
+        }
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s fills read back (<see cref="WriteIsland"/>) where it has none.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        int n = CheckpointCodec.Count(r, 1);
+        var mine = new List<Laid>(n);
+        for (int f = 0; f < n; f++)
+        {
+            string? label = CheckpointCodec.ReadOptional(r);
+            float width = r.ReadSingle();
+            Vector2 end = CheckpointCodec.ReadVector2(r);
+            Vector2 junction = CheckpointCodec.ReadVector2(r);
+            int count = CheckpointCodec.Count(r, 9);
+            var points = new Vector2[count];
+            var gone = new bool[count];
+            for (int i = 0; i < count; i++) { points[i] = CheckpointCodec.ReadVector2(r); gone[i] = r.ReadBoolean(); }
+            int corners = CheckpointCodec.Count(r, 20);
+            var list = new List<Corner>(corners);
+            for (int c = 0; c < corners; c++)
+            {
+                int from = r.ReadInt32(), cornerCount = r.ReadInt32(), arc = r.ReadInt32();
+                if (from < 0 || cornerCount < 0 || from + cornerCount > count || arc < 0 || arc > cornerCount) throw new System.IO.InvalidDataException("a fill's corner past its points");
+                list.Add(new Corner(from, cornerCount, arc, CheckpointCodec.ReadVector2(r)));
+            }
+            mine.Add(new Laid(tag, label, width, end, junction, points, gone, list));
+        }
+        lock (s_laid)
+        {
+            if (s_laid.Exists(f => f.Island == tag)) throw new InvalidOperationException($"island {tag} already has junction fills");
+            s_laid.AddRange(mine);
+        }
+    }
+
     /// <summary>The fills of the roads going (RoadNetworkGenerator.ForgetNetworkOn): by island (<paramref name="byTag"/>) or where
     /// the road end they serve stands (<paramref name="byPlace"/>); the rest retagged to <paramref name="tag"/> where one is given.</summary>
     internal static void ForgetOn(Func<int, bool> byTag, Func<Vector2, bool> byPlace, int? tag)

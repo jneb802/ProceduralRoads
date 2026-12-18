@@ -13,15 +13,20 @@ public static class ManualRoads
     private static int worldEpoch;
     public static bool Busy { get; private set; }
 
-    /// <summary>Whether a manual road's work may start now: no other manual road's (<see cref="Busy"/>) and no generation running.
+    /// <summary>Whether a manual road's work may start now: no other manual road's (<see cref="Busy"/>), no generation running,
+    /// and no staged queue building or preparing an island now (StagedIslands.ManualRoadRefusal: between its islands a manual road
+    /// on a finished island may be made; the island it is on and the land it reaches are asked by its search and
+    /// its commit).
     /// The one owner of a manual road's admission: its search, its planning, its commit and an append another command makes
     /// (<see cref="AppendHeld"/>) all ask it.</summary>
-    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating;
+    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && StagedIslands.ManualRoadRefusal == null;
 
-    /// <summary>Refuses a manual road's work that may not start now (<see cref="Admits"/>).</summary>
+    /// <summary>Refuses a manual road's work that may not start now (<see cref="Admits"/>); while a staged queue builds or prepares
+    /// an island, with its text (StagedIslands.ManualRoadRefusal).</summary>
     private static void Admit()
     {
-        if (!Admits) throw new InvalidOperationException("Road generation is busy.");
+        if (Admits) return;
+        throw new InvalidOperationException(Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
     }
 
     /// <summary>An append to the network (<paramref name="append"/>: RoadNetworkGenerator.AppendManualRoad) made with the guard held
@@ -30,6 +35,8 @@ public static class ManualRoads
     internal static List<Vector2s> AppendHeld(Func<List<Vector2s>> append)
     {
         Admit();
+        // An append outside a manual road's plan (the stair gallery) has no island or reach to ask: none while a staged queue holds.
+        if (StagedIslands.Refusal is string queued) throw new InvalidOperationException(queued);
         return Held(append);
     }
 
@@ -502,9 +509,25 @@ public static class ManualRoads
         void Reach(Vector2 p, float width) => ReachedBy(p, width, zones);
         // A cut-only point as far as its cut and batter reach (RoadTerrainModifier.CutReach).
         void ReachBy(Vector2 p, float reach) => NetworkCutoff.ZonesOver(p - new Vector2(reach, reach), p + new Vector2(reach, reach), zones);
-        // Its staircases and bridges by their pieces' bodies (StructurePlans.ZonesOf, as they are held back by), a staircase's
-        // walking boxes by their boxes.
-        foreach (StairRun run in append.Runs.Select(r => r.run))
+        StructureZones(append.Runs.Select(r => r.run), crossings, rules, zones);
+        foreach (RoadSpatialGrid.PlannedPath path in append.WithFills.Concat(append.IntoLocation))
+            for (int i = 0; i < path.Points.Count; i++)
+                Reach(path.Points[i], path.WidthAt(i));
+        foreach (Vector3 cut in append.StairCuts) ReachBy(new Vector2(cut.x, cut.z), RoadTerrainModifier.StairCutReach + RoadTerrainModifier.CutGatherPad);
+        foreach (Vector3 cut in append.Ground.Cuts) Reach(new Vector2(cut.x, cut.z), RoadNetworkGenerator.CrossingGround.CutWidth);
+        foreach (var (at, _) in append.Ground.Raised) Reach(at.p, at.w);
+        // Read once: the plan's guard and the commit's admission ask the same append.
+        append.Zones = zones;
+        return zones;
+    }
+
+    /// <summary>The zones <paramref name="runs"/> and the bridges of <paramref name="crossings"/> reach, into
+    /// <paramref name="zones"/>: their pieces' bodies (StructurePlans.ZonesOf, as they are held back by) and a staircase's walking
+    /// boxes by their boxes. A manual road's structures (<see cref="ZonesReached"/>) and an island staged generation publishes
+    /// (RoadNetworkGenerator.PublishStagedIsland, its append's committed scope) alike.</summary>
+    internal static void StructureZones(IEnumerable<StairRun> runs, IEnumerable<RoadCrossing> crossings, RoadRules rules, HashSet<Vector2s> zones)
+    {
+        foreach (StairRun run in runs)
         {
             zones.UnionWith(StructurePlans.ZonesOf(run.Pieces, debris: true));
             foreach (StairClearance box in run.Clearances)
@@ -514,19 +537,10 @@ public static class ManualRoads
                 NetworkCutoff.ZonesOver(c - half, c + half, zones);
             }
         }
-        foreach (RoadSpatialGrid.PlannedPath path in append.WithFills.Concat(append.IntoLocation))
-            for (int i = 0; i < path.Points.Count; i++)
-                Reach(path.Points[i], path.WidthAt(i));
-        foreach (Vector3 cut in append.StairCuts) ReachBy(new Vector2(cut.x, cut.z), RoadTerrainModifier.StairCutReach + RoadTerrainModifier.CutGatherPad);
-        foreach (Vector3 cut in append.Ground.Cuts) Reach(new Vector2(cut.x, cut.z), RoadNetworkGenerator.CrossingGround.CutWidth);
-        foreach (var (at, _) in append.Ground.Raised) Reach(at.p, at.w);
         var world = WorldGenerator.instance;
         if (world != null)
             foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(crossings.ToList()))
                 zones.UnionWith(StructurePlans.ZonesOf(BridgeStructures.PiecesOf(crossing, world, world.GetSeed(), rules), debris: true));
-        // Read once: the plan's guard and the commit's admission ask the same append.
-        append.Zones = zones;
-        return zones;
     }
 
     /// <summary>The zones a road point stored <paramref name="width"/> wide writes, into <paramref name="zones"/>: as far as a zone
@@ -663,6 +677,7 @@ public static class ManualRoads
         if (island == null) throw new InvalidOperationException("No road island was detected at the first waypoint.");
         bool OnIsland(Vector2 p) => island.ContainsPoint(p.x, p.y);
         if (points.Any(p => !OnIsland(p))) throw new ArgumentException("All waypoints must be on the same island.");
+        if (StagedIslands.ManualRoadRefusalOn(points[0]) is string waiting) throw new InvalidOperationException(waiting);
         var plan = new Plan { Epoch = worldEpoch, Version = RoadSpatialGrid.RoadNetworkVersion, Start = points[0], Forced = force,
             End = points[points.Count - 1], From = fromLocation };
         // Where the network left a zone as it is, a terrain compiler there is a player's; elsewhere it is the roads'.
@@ -820,6 +835,8 @@ public static class ManualRoads
         if (plan.Epoch != worldEpoch || plan.Version != RoadSpatialGrid.RoadNetworkVersion)
             throw new InvalidOperationException(NetworkMovedSaid);
         if (plan.AlreadyConnected) return;
+        if (StagedIslands.ManualRoadRefusalReaching(ZonesReached(plan.Append!, plan.Crossings, rules)) is string reaching)
+            throw new InvalidOperationException(reaching);
         if (plan.From != null) ForgetLocation();
         plan.ExploredZonesWritten = Held(() =>
             RoadNetworkGenerator.AppendManualRoad(plan.Paths, plan.Crossings, plan.Stairs, plan.Start, plan.Version, rules, plan.Append));

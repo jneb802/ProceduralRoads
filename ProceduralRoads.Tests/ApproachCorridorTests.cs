@@ -306,6 +306,34 @@ public class ApproachCorridorTests : IDisposable
         Assert.Single(LocationWaysIn.Twins());
     }
 
+    /// <summary>The invariant reads the network the game sees: a road an island hidden while it builds records (CrossIslandReads.Hide)
+    /// up the face another road came in by is a twin to its own worker alone, and to everyone once shown.</summary>
+    [Fact]
+    public void AHiddenIslandsTwinIsNamedOnlyOnceShown()
+    {
+        const int hidden = 3;
+        var points = ItsRoad.Select(p => new Vector2(p.x, p.z)).ToList();
+        var heights = ItsRoad.Select(p => p.h).ToList();
+        LocationWaysIn.Way first = LocationWaysIn.Of(points, heights, Cave)!, beside = LocationWaysIn.Of(points.ConvertAll(p => p + new Vector2(0f, -8f)), heights, Cave)!;
+        Assert.True(LocationWaysIn.SameWay(beside, first));
+        try
+        {
+            LocationWaysIn.Record(Cave, first);
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                LocationWaysIn.Record(Cave, beside);
+                Assert.Single(LocationWaysIn.Twins());
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.Empty(LocationWaysIn.Twins());
+            CrossIslandReads.Show(hidden);
+            Assert.Single(LocationWaysIn.Twins());
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
     /// <summary>A road arriving as road is a way in too (LocationWaysIn.Record): a second road up the same face beside it, 8 m
     /// off at its heights, joins it where its arrival passes nearest; one in from the other side does not.</summary>
     [Fact]

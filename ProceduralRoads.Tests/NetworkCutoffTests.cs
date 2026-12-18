@@ -223,6 +223,35 @@ public sealed class NetworkCutoffTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(B));
     }
 
+    /// <summary>Staged generation: an island built after the first network plans round what that network leaves
+    /// alone and the zones players explored while it waited, without beginning a new network (same world, same excluded set,
+    /// same record); the zones explored on it are left alone once it is built, and the queue's end plans round nothing.</summary>
+    [Fact]
+    public void AStagedIslandPlansRoundTheExcludedAndItsExploredZonesAndLeavesThemAloneOnceBuilt()
+    {
+        NetworkCutoff.SnapshotWorld(new[] { A });
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+        ZoneSystem.instance!.Generated.UnionWith(new[] { A, B, C });
+        Assert.False(NetworkCutoff.AvoidsAny);
+
+        NetworkCutoff.PlanStaged(new[] { B });
+        Assert.True(NetworkCutoff.Avoids(A));
+        Assert.True(NetworkCutoff.Avoids(B));
+        Assert.False(NetworkCutoff.Avoids(C));
+        Assert.False(NetworkCutoff.Excludes(B));
+        Assert.True(NetworkCutoff.TryRead(NetworkCutoff.Record(5, ZoneSystem.instance.Generated), out _, out HashSet<Vector2s> before));
+        Assert.Equal(new[] { B, C }, before.OrderBy(z => z.x));
+
+        NetworkCutoff.ExcludeStaged(new[] { B });
+        Assert.True(NetworkCutoff.Excludes(B));
+        Assert.True(NetworkCutoff.TryRead(NetworkCutoff.Record(5, ZoneSystem.instance.Generated), out _, out HashSet<Vector2s> after));
+        Assert.Equal(new[] { C }, after);
+
+        NetworkCutoff.EndStaged();
+        Assert.False(NetworkCutoff.AvoidsAny);
+        Assert.True(NetworkCutoff.Excludes(A));
+    }
+
     /// <summary>An operator's run that publishes nothing puts back the cutoff it kept (<see cref="NetworkCutoff.Keep"/>,
     /// <see cref="NetworkCutoff.PutBack"/>): the next run carries the previous network's zones as if none had begun.</summary>
     [Fact]

@@ -152,7 +152,7 @@ public sealed class LaidDumpTests : IDisposable
     public void ACrossingNamesThePointsOnItsLine()
     {
         Network();
-        var crossings = (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+        var crossings = RoadNetworkGenerator.CrossingRegistry;
         crossings.Add(new RoadCrossing { Kind = CrossingKind.Bridge, FromBank = new Vector2(400f, 110f), ToBank = new Vector2(400f, 120f) });
         var b = LaidDump.Roads(new Vector2(400f, 110f), 5f).Where(r => r.Road == 1).ToList();
         Assert.Equal(new[] { "road", "road", "bridge", "bridge", "bridge" }, b.Select(r => r.Kind).ToArray());

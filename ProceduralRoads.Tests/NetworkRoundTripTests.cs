@@ -416,7 +416,7 @@ public sealed class NetworkRoundTripTests : IDisposable
         var (_, saved) = LoadCachedSave();
         Assert.True(saved.AllCrossingsValid);
         Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), RoadSpatialGrid.LastReadRefusal);
-        var registry = (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+        var registry = RoadNetworkGenerator.CrossingRegistry;
         Assert.NotEmpty(registry);
         Assert.All(registry, c => Assert.Null(RoadNetworkPersistence.CrossingRecordFault(c)));
         int made = registry.Count;
@@ -455,5 +455,191 @@ public sealed class NetworkRoundTripTests : IDisposable
             StructurePlans.SpawnedZones);
         RoadNetworkGenerator.SaveClearedZones();
         foreach (string k in keys) Assert.True(first[k]!.SequenceEqual(RoadNetworkPersistence.SavedRecord(k)!), $"{k} was not written again as it was read");
+    }
+
+    /// <summary>A start an island hidden while it builds records, even at the same place and label as a published one, waits
+    /// for its show: the starts read (and saved, and sent) are the published ones; a list read before is not changed by a later
+    /// record; shown, its starts join in the order it recorded them; forgotten while hidden, the published start stays.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenIslandsStartsWaitForItsShow(bool show)
+    {
+        const int hidden = 8;
+        try
+        {
+            var a = (new Vector2(10f, 10f), "Road 1");
+            var b = (new Vector2(500f, 500f), "Road 2");
+            CrossIslandReads.Current = 2;
+            try { RoadNetworkGenerator.RecordStart(a.Item1, a.Item2); }
+            finally { CrossIslandReads.Current = 0; }
+            IReadOnlyList<(Vector2 position, string label)> held = RoadNetworkGenerator.GetRoadStartPoints();
+
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                RoadNetworkGenerator.RecordStart(a.Item1, a.Item2);
+                RoadNetworkGenerator.RecordStart(b.Item1, b.Item2);
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.Equal(new[] { a }, RoadNetworkGenerator.GetRoadStartPoints());
+            Assert.Single(held);
+
+            if (show)
+            {
+                RoadNetworkGenerator.FoldStagedStarts(hidden);
+                CrossIslandReads.Show(hidden);
+                Assert.Equal(new[] { a, a, b }, RoadNetworkGenerator.GetRoadStartPoints());
+                Assert.Single(held);
+            }
+            else
+            {
+                RoadNetworkGenerator.ForgetStagedIsland(hidden, p => p.x > 400f);
+                CrossIslandReads.Discard(hidden);
+                RoadNetworkGenerator.FoldStagedStarts(hidden);
+                Assert.Equal(new[] { a }, RoadNetworkGenerator.GetRoadStartPoints());
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>A hidden island's points, start and crossing change no record the network is saved with and no byte a peer is
+    /// sent, while it builds and after it is forgotten: every record, the empty and optional ones too, and the peer's records
+    /// read as before. Shown, its work is in both.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenIslandChangesNoSavedRecordAndNoPeerByteUntilItsShow(bool show)
+    {
+        const int hidden = 9;
+        Generate();
+        string[] keys =
+        {
+            "ProceduralRoads_GlobalData", "ProceduralRoads_StartPoints", "ProceduralRoads_Crossings", "ProceduralRoads_ReachedLocations",
+            "ProceduralRoads_BridgeZones", "ProceduralRoads_AppendBridges", "ProceduralRoads_PlacedLocations", "ProceduralRoads_StairRuns",
+            "ProceduralRoads_WalkOn", "ProceduralRoads_BuiltBridges", "ProceduralRoads_BuiltStairs", "ProceduralRoads_Pitches",
+            "ProceduralRoads_LaidRoads", "ProceduralRoads_WriterRules",
+        };
+        Dictionary<string, byte[]?> Saved()
+        {
+            RoadNetworkGenerator.SaveGlobalRoadData();
+            return keys.ToDictionary(k => k, k => RoadNetworkPersistence.SavedRecord(k));
+        }
+        List<(string name, byte[] bytes)> Sent() => RoadNetworkGenerator.SentRecords();
+        void Same(Dictionary<string, byte[]?> was, Dictionary<string, byte[]?> now)
+        {
+            foreach (string k in keys)
+                Assert.True(was[k] == null ? now[k] == null : now[k] != null && was[k]!.SequenceEqual(now[k]!), $"{k} changed");
+        }
+        var before = Saved();
+        var sentBefore = Sent();
+        int crossings = RoadNetworkGenerator.GetRoadCrossings().Count;
+        try
+        {
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                var points = new List<Vector2> { new(200f, -300f), new(240f, -300f), new(280f, -300f) };
+                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
+                RoadNetworkGenerator.RecordStart(points[0], "Road hidden");
+            }
+            finally { CrossIslandReads.Current = 0; }
+            RoadCrossing ford = RoadCrossing.Between(new Vector2(-170f, -300f), new Vector2(-130f, -300f), 29.5f, new Vector2(-150f, -300f), 20f,
+                CrossingKind.Ford, FordStyle.Wade);
+            ford.Island = hidden;
+            RoadNetworkGenerator.CrossingRegistry.Add(ford);
+
+            Same(before, Saved());
+            Assert.Equal(sentBefore.Select(r => r.name), Sent().Select(r => r.name));
+            Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
+
+            if (show)
+            {
+                RoadSpatialGrid.FoldStaged(hidden);
+                RoadNetworkGenerator.FoldStagedStarts(hidden);
+                CrossIslandReads.Show(hidden);
+                var after = Saved();
+                Assert.False(before["ProceduralRoads_GlobalData"]!.SequenceEqual(after["ProceduralRoads_GlobalData"]!));
+                Assert.False(before["ProceduralRoads_StartPoints"]!.SequenceEqual(after["ProceduralRoads_StartPoints"]!));
+                Assert.Equal(crossings + 1, RoadNetworkGenerator.GetRoadCrossings().Count);
+                Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.NotEqual(p.First.bytes, p.Second.bytes));
+            }
+            else
+            {
+                RoadNetworkGenerator.ForgetStagedIsland(hidden, _ => false);
+                CrossIslandReads.Discard(hidden);
+                Same(before, Saved());
+                Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    // ---- The staged queue's record (StagedQueueRecord) ----
+
+    /// <summary>The staged queue's record reads back as written: every setting of the run (a float, a flags enum, a list of
+    /// names, the arrival ladder's order among them), each waiting island with its destinations and pool, the failed numbers
+    /// and the explored zones; it is saved on the network's metadata and read from there.</summary>
+    [Fact]
+    public void AStagedQueueRecordReadsBackAsWritten()
+    {
+        RoadRules rules = RoadRules.Default with
+        {
+            SlopePrice = 7.25f, ExcludedBiomes = Heightmap.Biome.Swamp | Heightmap.Biome.Mountain, StagedGeneration = true,
+            CustomLocations = LocationNames.Parse("Crypt4,StoneTower1"),
+            ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.RingNearby, RoadNetworkGenerator.ArrivalRung.WayInRoad },
+        };
+        var island = new StagedQueueRecord.Waiting(5, new Vector2(1800.5f, -20.25f), 912, 0.125f,
+            new() { ("WoodVillage1", new Vector3(1950f, 45f, 150f), 12f) },
+            new() { ("WoodVillage1", new Vector3(1950f, 45f, 150f), 12f), ("Crypt4", new Vector3(1700f, 46.5f, -80f), 8f) });
+        var record = new StagedQueueRecord(-123456, rules, 9, new() { island }, new() { 7 }, new() { new Vector2s(28, 0), new Vector2s(-3, 4) });
+        _scope.WithZdos().WithNetwork(server: true);
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        RoadNetworkPersistence.SaveStagedQueue(record.Serialize());
+
+        StagedQueueRecord read = StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue())!;
+        Assert.Equal(record.Serialize(), read.Serialize());
+        Assert.Equal(rules with { ArrivalOrder = read.Rules.ArrivalOrder }, read.Rules);
+        Assert.Equal(rules.ArrivalOrder, read.Rules.ArrivalOrder);
+        Assert.Equal(new[] { 5 }, read.Islands.Select(i => i.Number));
+        Assert.Equal(island.Candidates, read.Islands[0].Candidates);
+        Assert.Equal(new[] { new Vector2s(28, 0), new Vector2s(-3, 4) }, read.Explored);
+    }
+
+    /// <summary>No record and an empty one (a queue that finished) are no queue; a record of another format throws (its load
+    /// keeps it as saved); one naming a setting this version lacks, or lacking one it has, is a rules mismatch.</summary>
+    [Fact]
+    public void AStagedQueueRecordOfAnotherFormatOrOtherSettingsIsRefused()
+    {
+        Assert.Null(StagedQueueRecord.Read(null));
+        Assert.Null(StagedQueueRecord.Read(Array.Empty<byte>()));
+        byte[] bytes = new StagedQueueRecord(1, RoadRules.Default, 1, new(), new(), new()).Serialize();
+        byte[] other = (byte[])bytes.Clone();
+        other[0] = 2;
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(other));
+        // The first setting's name (after format, version and count): one letter changed is a setting this version lacks.
+        byte[] renamed = (byte[])bytes.Clone();
+        renamed[13] ^= 0x20;
+        var mismatch = Assert.Throws<StagedQueueRecord.RulesMismatch>(() => StagedQueueRecord.Read(renamed));
+        Assert.Contains("has no", mismatch.Message);
+    }
+
+    /// <summary>A record whose numbers cannot be a queue's is refused before anything is sized by them: a negative chosen
+    /// count, a waiting island numbered twice, a failed one outside the chosen, twice, or also waiting.</summary>
+    [Fact]
+    public void AStagedQueueRecordWithImpossibleNumbersIsRefused()
+    {
+        StagedQueueRecord.Waiting Waiting(int number) => new(number, new Vector2(10f, 20f), 5, 0.5f, new(), new());
+        byte[] Bytes(int chosen, List<StagedQueueRecord.Waiting> islands, List<int> failed) =>
+            new StagedQueueRecord(1, RoadRules.Default, chosen, islands, failed, new()).Serialize();
+        Assert.NotNull(StagedQueueRecord.Read(Bytes(3, new() { Waiting(1), Waiting(3) }, new() { 2 })));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(-1, new(), new())));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(2), Waiting(2) }, new())));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 4 })));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 0 })));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 2, 2 })));
+        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 1 })));
     }
 }

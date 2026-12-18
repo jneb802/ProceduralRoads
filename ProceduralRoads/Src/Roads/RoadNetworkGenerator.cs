@@ -147,18 +147,20 @@ public static partial class RoadNetworkGenerator
     /// <summary>Registrations asked for while a generation runs: its island workers read the
     /// registered names, so the set cannot change under them. Another mod registering from a
     /// world-load hook now overlaps the asynchronous initial generation; it is applied when the
-    /// generation ends (it takes effect from the next generation), never refused.</summary>
+    /// generation ends (it takes effect from the next generation), never refused. So too while a staged queue holds its run
+    /// (StagedIslands.Holds: its background islands' workers read them): applied once it lets go.</summary>
     private static readonly List<(string name, bool add)> m_pendingRegistrations = new();
 
     private static bool DeferWhileGenerating(string name, bool add)
     {
-        if (!IsGenerating) return false;
+        if (!IsGenerating && !StagedIslands.Holds) return false;
         lock (m_pendingRegistrations) m_pendingRegistrations.Add((name, add));
         Log.LogDebug($"Road location {(add ? "registration" : "removal")} of {name} queued until road generation ends");
         return true;
     }
 
-    /// <summary>Apply registrations queued while a generation ran. Called as it ends.</summary>
+    /// <summary>Apply registrations queued while a generation ran. Called as it ends, and as a staged queue lets go (one still
+    /// holding queues them again, in order).</summary>
     internal static void ApplyPendingRegistrations()
     {
         (string name, bool add)[] pending;
@@ -588,7 +590,7 @@ public static partial class RoadNetworkGenerator
     private static List<(Vector2 a, Vector2 b)> StructureSpans()
     {
         var spans = new List<(Vector2 a, Vector2 b)>();
-        foreach (RoadCrossing crossing in m_roadCrossings) spans.Add((crossing.FromBank, crossing.ToBank));
+        foreach (RoadCrossing crossing in CrossingsSnapshot()) spans.Add((crossing.FromBank, crossing.ToBank));
         foreach (StairRun run in StairStructures.Runs) spans.Add((run.From, run.To));
         return spans;
     }
@@ -644,6 +646,8 @@ public static partial class RoadNetworkGenerator
         int reached = 0; foreach (bool s in served) if (s) reached++;
         if (RoadsLog) { LogUnconnected(selected, rules); EntranceArrivals.Log(selected, rules); }
         IslandActivity?.Measured(served);
+        if (Tally is IslandTally t) { System.Threading.Interlocked.Add(ref t.Selected, selected.Count); System.Threading.Interlocked.Add(ref t.Connected, reached); }
+        if (!CountsShown) return;
         System.Threading.Interlocked.Add(ref m_destinationsSelected, selected.Count);
         System.Threading.Interlocked.Add(ref m_destinationsConnected, reached);
     }
@@ -1022,31 +1026,55 @@ public static partial class RoadNetworkGenerator
 
     /// <summary>The locations reached without height (<see cref="ReachOffLevel"/>), by identity (<see cref="LocationKey"/>):
     /// while a location's second attempt runs, and after it for good where it reached the location.</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), bool> m_offLevel = new();
+    private static readonly StagedMap<(float, float), bool> m_offLevel = new();
     /// <summary>The custom locations among the destinations (<see cref="IsModLocation"/>), by identity (<see cref="LocationKey"/>), for the
     /// tests that know a location by its centre only (a road's trim, <see cref="OffLevelStandOff"/>): noted as an island's
     /// destinations are planned (<see cref="GenerateRoutedRoads"/>) and as a location falls back (<see cref="ReachOffLevel"/>).</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), bool> m_customLocations = new();
+    private static readonly StagedMap<(float, float), bool> m_customLocations = new();
 
     /// <summary>Changes to the arrival state since it was read: lets the saved-record owner retain an unread record
     /// until this version rewrites that state. Not saved and not part of the network's identity.</summary>
     internal static long ReachedLocationsRevision => System.Threading.Interlocked.Read(ref s_reachedLocationsRevision);
     private static long s_reachedLocationsRevision;
 
+    /// <summary>The arrival state changed on this thread: a new revision, but for a write an island hidden while it builds keeps
+    /// to itself (StagedMap), whose revision comes at its show (<see cref="FoldStagedReached"/>).</summary>
+    private static void ReachedChanged()
+    {
+        if (!CrossIslandReads.IsHidden(CrossIslandReads.Tag)) System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+    }
+
+    /// <summary>A hidden island's arrival identities and stand-offs (off level, custom, kept stand-off, and their removals) join the
+    /// published ones: at its show, on the main thread, one revision when a saved arrival (off level or custom,
+    /// <see cref="ReachedLocations"/>) changed; the stand-offs are not saved.</summary>
+    internal static void FoldStagedReached(int tag)
+    {
+        bool saved = m_offLevel.Fold(tag);
+        saved |= m_customLocations.Fold(tag);
+        bool changed = m_standOffRadius.Fold(tag) | saved;
+        if (!changed) return;
+        if (saved) System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+        IslandNetworkChanged();
+    }
+
     /// <summary>The network's arrival identities, in stable order for its saved metadata.</summary>
     internal static (Vector2 centre, bool offLevel, bool custom)[] ReachedLocations() =>
-        m_offLevel.Keys.Union(m_customLocations.Keys).OrderBy(k => k.Item1).ThenBy(k => k.Item2)
-            .Select(k => (new Vector2(k.Item1, k.Item2), m_offLevel.ContainsKey(k), m_customLocations.ContainsKey(k))).ToArray();
+        m_offLevel.Published.Keys.Union(m_customLocations.Published.Keys).OrderBy(k => k.Item1).ThenBy(k => k.Item2)
+            .Select(k => (new Vector2(k.Item1, k.Item2), m_offLevel.Published.ContainsKey(k), m_customLocations.Published.ContainsKey(k))).ToArray();
 
     /// <summary>The arrival identities of the locations on <paramref name="on"/> are gone (<see cref="ForgetNetworkOn"/>); the
     /// rest are kept as they are. The stand-offs measured are gone there too, or everywhere with <paramref name="everyStandOff"/>
-    /// (a kept network read back: measured again as roads arrive, as a loaded network's are).</summary>
+    /// (a kept network read back: measured again as roads arrive, as a loaded network's are). A new revision only when a saved
+    /// arrival (off level or custom, <see cref="ReachedLocations"/>) went: a forgetting that took none, or only stand-offs
+    /// (never saved), leaves a kept arrivals record as it was read.</summary>
     private static void ForgetReachedOn(Func<Vector2, bool> on, bool everyStandOff)
     {
-        foreach (var store in new System.Collections.Concurrent.ConcurrentDictionary<(float, float), bool>[] { m_offLevel, m_customLocations })
-            foreach (var key in store.Keys) if (on(new Vector2(key.Item1, key.Item2))) store.TryRemove(key, out _);
-        foreach (var key in m_standOffRadius.Keys) if (everyStandOff || on(new Vector2(key.Item1, key.Item2))) m_standOffRadius.TryRemove(key, out _);
-        System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+        bool removed = false;
+        foreach (var store in new[] { m_offLevel.Published, m_customLocations.Published })
+            foreach (var key in store.Keys) if (on(new Vector2(key.Item1, key.Item2)) && store.TryRemove(key, out _)) removed = true;
+        foreach (var key in m_standOffRadius.Published.Keys)
+            if (everyStandOff || on(new Vector2(key.Item1, key.Item2))) m_standOffRadius.Published.TryRemove(key, out _);
+        if (removed) System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
         IslandNetworkChanged();
     }
 
@@ -1061,8 +1089,8 @@ public static partial class RoadNetworkGenerator
             foreach (var location in locations)
             {
                 var key = LocationKey(location.centre);
-                if (location.offLevel) m_offLevel[key] = true;
-                if (location.custom) m_customLocations[key] = true;
+                if (location.offLevel) m_offLevel.Published[key] = true;
+                if (location.custom) m_customLocations.Published[key] = true;
             }
         IslandNetworkChanged();
     }
@@ -1071,7 +1099,7 @@ public static partial class RoadNetworkGenerator
     internal static void NoteCustomLocation(string name, Vector3 position, RoadRules rules)
     {
         if (IsModLocation(name, rules) && m_customLocations.TryAdd(LocationKey(new Vector2(position.x, position.z)), true))
-            System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+            ReachedChanged();
     }
 
     /// <summary>
@@ -1336,7 +1364,7 @@ public static partial class RoadNetworkGenerator
     /// the largest of the grade's round the location (eight bearings, read once) and of every road end trimmed to it
     /// (<see cref="OffLevelStandOff"/>). The grade's, the outermost a road's end may stand at, so an end at the MWL stand-off
     /// (<see cref="StandOffPastRing"/>) and one at the grade's alike are in reach.</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), float> m_standOffRadius = new();
+    private static readonly StagedMap<(float, float), float> m_standOffRadius = new();
 
     private static float CompassStandOff(Vector2 centre, float ring, float locationLevel, WorldGenerator world)
     {
@@ -1463,12 +1491,13 @@ public static partial class RoadNetworkGenerator
         var centre = new Vector2(position.x, position.z);
         if (radius <= 0f || !OffLevelAllowed(centre, name, rules) || Reached(centre, radius, rules, name)) return false;
         (float, float) key = LocationKey(centre);
-        if (m_offLevel.TryAdd(key, true)) System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+        if (m_offLevel.TryAdd(key, true)) ReachedChanged();
         NoteCustomLocation(name, position, rules);
         IslandNetworkChanged();
         if (Reached(centre, radius, rules, name) || attempt() && Reached(centre, radius, rules, name))
         {
-            System.Threading.Interlocked.Increment(ref m_reachedOffLevel);
+            if (CountsShown) System.Threading.Interlocked.Increment(ref m_reachedOffLevel);
+            if (Tally is IslandTally t) System.Threading.Interlocked.Increment(ref t.ReachedOffLevel);
             string prefab = PlacedLocations.TryGetReady(centre, out PlacedLocation placed) ? placed.Record.Prefab : name;
             string off = ArrivalOffset(centre, radius) is (float locationLevel, float offset) ? FormattableString.Invariant($", the network {offset:+0.0;-0.0} m off its level ({locationLevel:F1} m)") : "";
             Log.LogDebug(FormattableString.Invariant($"  reached off level: {prefab} at ({position.x:F0}, {position.z:F0}){off}"));
@@ -1480,10 +1509,11 @@ public static partial class RoadNetworkGenerator
             : (q, h) => RingLevel(centre, radius, q, h, rules);
         if (NetworkNear(centre, KeepOutEdge(centre, radius, RoadConstants.RoadWidth) + ReachPastEdge, inReach, true))
         {
-            System.Threading.Interlocked.Increment(ref m_behindRidge);
+            if (CountsShown) System.Threading.Interlocked.Increment(ref m_behindRidge);
+            if (Tally is IslandTally t) System.Threading.Interlocked.Increment(ref t.BehindRidge);
             Log.LogDebug(FormattableString.Invariant($"  behind a ridge: {name} at ({position.x:F0}, {position.z:F0}), the network in reach ends behind ground over {RidgeRise(rules):F0} m above it and the location: unserved"));
         }
-        if (m_offLevel.TryRemove(key, out _)) System.Threading.Interlocked.Increment(ref s_reachedLocationsRevision);
+        if (m_offLevel.TryRemove(key)) ReachedChanged();
         IslandNetworkChanged();
         return false;
     }
@@ -2104,12 +2134,24 @@ public static partial class RoadNetworkGenerator
     }
 
     private static int m_roadsGeneratedCount = 0;
+    /// <summary>The last road number handed out (a road start's label where it has none): every road committed, an island's
+    /// hidden while it builds too, so no two share one; as <see cref="m_roadsGeneratedCount"/> where nothing is hidden. Under
+    /// <see cref="m_recordGate"/>.</summary>
+    private static int s_roadNumbers;
     private static List<(Vector2 position, string label)> m_roadStartPoints = new();
     /// <summary>The island worker that recorded each of <see cref="m_roadStartPoints"/> (<see cref="CrossIslandReads.Tag"/>), for
     /// a failed island's roads to be left out by it (<see cref="ForgetNetworkOn"/>); none for a road loaded or made by hand. Under
     /// <see cref="m_recordGate"/>.</summary>
     private static readonly Dictionary<(Vector2 position, string label), int> m_startTags = new();
+    /// <summary>The start points an island hidden while it builds (CrossIslandReads.Hide) recorded, by its tag, in the order it
+    /// recorded them: kept out of <see cref="m_roadStartPoints"/> until its show (<see cref="FoldStagedStarts"/>), dropped when
+    /// it is forgotten. Under <see cref="m_recordGate"/>.</summary>
+    private static readonly Dictionary<int, List<(Vector2 position, string label)>> m_stagedStarts = new();
     private static readonly List<RoadCrossing> m_roadCrossings = new();
+#if ROADS_TESTS
+    /// <summary>The crossings list itself, for the tests that seed it as a generation would.</summary>
+    internal static List<RoadCrossing> CrossingRegistry => m_roadCrossings;
+#endif
 
     public static bool RoadsGenerated => m_roadsGenerated;
     /// <summary>
@@ -2127,10 +2169,12 @@ public static partial class RoadNetworkGenerator
         m_locationsReady || (ZoneSystem.instance != null && ZoneSystem.instance.LocationsGenerated);
 
     /// <summary>River crossings of the generated roads (fords and bridges
-    /// prototypes): empty unless the network was generated with either on.</summary>
-    public static IReadOnlyList<RoadCrossing> GetRoadCrossings() => m_roadCrossings;
-    /// <summary>The crossings copied under the lock islands add them under.</summary>
-    internal static RoadCrossing[] CopyRoadCrossings() { lock (m_recordGate) return m_roadCrossings.ToArray(); }
+    /// prototypes): empty unless the network was generated with either on.
+    /// A copy taken under the gate islands add them under (<see cref="CrossingsSnapshot"/>): an island appending meanwhile
+    /// does not change it, and an island hidden while it builds is not in it.</summary>
+    public static IReadOnlyList<RoadCrossing> GetRoadCrossings() => CrossingsSnapshot();
+    /// <summary><see cref="CrossingsSnapshot"/> as an array (the topology task's copy).</summary>
+    internal static RoadCrossing[] CopyRoadCrossings() => CrossingsSnapshot().ToArray();
     /// <summary>The crossings and the road start points in a fixed order, whichever island committed its roads first
     /// (the same rule as <see cref="StairStructures.SortCanonical"/>): generation lays islands in parallel, and the saved
     /// bytes must not depend on which finished first. Crossings by their banks, start points by position then label. No
@@ -2140,7 +2184,7 @@ public static partial class RoadNetworkGenerator
     {
         lock (m_recordGate)
         {
-            m_roadCrossings.Sort((a, b) =>
+            CrossIslandReads.SortShown(m_roadCrossings, c => c.Island, (a, b) =>
             {
                 int c = a.FromBank.x.CompareTo(b.FromBank.x);
                 if (c == 0) c = a.FromBank.y.CompareTo(b.FromBank.y);
@@ -2160,21 +2204,22 @@ public static partial class RoadNetworkGenerator
         }
     }
     /// <summary>The crossings built so far, copied under the gate commits take (another island may append meanwhile): on an
-    /// island worker, its own island's and untagged ones (CrossIslandReads).</summary>
+    /// island worker, its own island's and untagged ones; off one, all but an island hidden while it builds (CrossIslandReads).
+    /// The one read of the crossings outside their commits: the crossings themselves, not copies of them.</summary>
     internal static List<RoadCrossing> CrossingsSnapshot()
     {
-        lock (m_recordGate) return Visible(m_roadCrossings);
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        lock (m_recordGate) return Visible(m_roadCrossings, view);
     }
 
-    /// <summary>A copy of <paramref name="all"/> holding what this thread sees of it (<see cref="CrossIslandReads.Sees(int, int)"/>).
-    /// The caller holds the gate. Not counted: the whole list is filtered, near or far; the reads near a location count.</summary>
-    private static List<RoadCrossing> Visible(List<RoadCrossing> all)
+    /// <summary>A copy of <paramref name="all"/> holding what <paramref name="view"/> sees of it. The caller holds the gate.
+    /// Not counted: the whole list is filtered, near or far; the reads near a location count.</summary>
+    private static List<RoadCrossing> Visible(List<RoadCrossing> all, CrossIslandReads.View view)
     {
-        int me = CrossIslandReads.Me;
-        if (me == 0) return new List<RoadCrossing>(all);
+        if (view.SeesAll) return new List<RoadCrossing>(all);
         var visible = new List<RoadCrossing>(all.Count);
         foreach (RoadCrossing c in all)
-            if (CrossIslandReads.Sees(me, c.Island)) visible.Add(c);
+            if (view.Sees(c.Island)) visible.Add(c);
         return visible;
     }
     public static bool RoadsLoadedFromZDO => m_roadsLoadedFromZDO;
@@ -2222,7 +2267,38 @@ public static partial class RoadNetworkGenerator
     /// <summary>
     /// Get the start points of all generated roads for visualization.
     /// </summary>
-    public static IReadOnlyList<(Vector2 position, string label)> GetRoadStartPoints() => m_roadStartPoints;
+    public static IReadOnlyList<(Vector2 position, string label)> GetRoadStartPoints()
+    {
+        lock (m_recordGate) return new List<(Vector2 position, string label)>(m_roadStartPoints);
+    }
+
+    /// <summary>A road's start, recorded on this thread's island (<see cref="CrossIslandReads.Tag"/>): one an island hidden while it
+    /// builds records waits for its show (<see cref="m_stagedStarts"/>).</summary>
+    internal static void RecordStart(Vector2 at, string label)
+    {
+        int tag = CrossIslandReads.Tag;
+        lock (m_recordGate)
+        {
+            if (CrossIslandReads.IsHidden(tag))
+            {
+                if (!m_stagedStarts.TryGetValue(tag, out var staged)) m_stagedStarts[tag] = staged = new List<(Vector2 position, string label)>();
+                staged.Add((at, label));
+            }
+            else { m_roadStartPoints.Add((at, label)); m_startTags[(at, label)] = tag; }
+        }
+    }
+
+    /// <summary>Island <paramref name="tag"/>'s staged start points join the network's, in the order it recorded them: its
+    /// show, on the main thread, before CrossIslandReads.Show.</summary>
+    internal static void FoldStagedStarts(int tag)
+    {
+        lock (m_recordGate)
+        {
+            if (!m_stagedStarts.TryGetValue(tag, out var staged)) return;
+            m_stagedStarts.Remove(tag);
+            foreach (var s in staged) { m_roadStartPoints.Add(s); m_startTags[s] = tag; }
+        }
+    }
 
     public static void Initialize() => Reset();
 
@@ -2248,16 +2324,23 @@ public static partial class RoadNetworkGenerator
     /// <summary>
     /// Tests: a whole-world generation run to its end as the game runs it (<see cref="RoadLifecycleManager.Begin"/>, its
     /// frames pumped): with <paramref name="force"/> as road_generate runs it (<see cref="RoadLifecycleManager.BeginForOperator"/>),
-    /// without as the load does. Throws as the game's console would say it: busy, or the generation failed.
+    /// without as the load does (a fresh world's first load, as a dedicated server loads it: staged when <paramref name="rules"/> say so, no Play now). Throws as the game's
+    /// console would say it: busy, or the generation failed.
     /// </summary>
     internal static void GenerateRoads(RoadRules rules, bool force = false)
     {
         if (RoadLifecycleManager.HasNetwork && !force) return;
         string? refused = force
             ? RoadLifecycleManager.BeginForOperator(rules, null, line => Log.LogInfo(line))
-            : RoadLifecycleManager.Begin(new RoadLifecycleManager.GenerationRequest(rules, NetworkCutoff.Next.Nothing)) ? null : RoadLifecycleManager.Busy;
+            : RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: false)) ? null : RoadLifecycleManager.Busy;
         if (refused == RoadLifecycleManager.Busy) throw new InvalidOperationException(refused);
         RoadLifecycleManager.RunToEndForTests();
+        // A staged first load: the islands it left for later built and published as the game's frames would, nobody playing.
+        while (StagedIslands.Holds)
+        {
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            System.Threading.Thread.Yield();
+        }
     }
 
     /// <summary>Tests: road_regen_islands at <paramref name="worldPos"/>, run to its end as the game runs it. Returns whether it
@@ -2279,14 +2362,105 @@ public static partial class RoadNetworkGenerator
     /// the locations among them that wait for their placing placed first (<see cref="LocationsFirst"/>) and made ready, then
     /// everything the island workers read. The one way a network is prepared, for the whole world or (with
     /// <paramref name="islands"/>) for a set of islands, which either replace the network or are built again in it, the rest
-    /// of it kept (<see cref="IslandSet.KeepTheRest"/>).
+    /// of it kept (<see cref="IslandSet.KeepTheRest"/>). <paramref name="staged"/>: a world's first network staged
+    /// (StagedIslands.Stages): the whole world is prepared and chosen as ever, and the chosen islands far from the spawn are
+    /// left unbuilt (<see cref="GenerationWork.Later"/>).
     /// </summary>
-    internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null)
+    internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null,
+        bool staged = false)
     {
         var world=WorldGenerator.instance;
         var zones=ZoneSystem.instance;
         var start=DateTime.Now;
-        return new RoadPreparation(p=>PrepareSteps(force,islands,world,zones,rules,cutoff,start,p));
+        return new RoadPreparation(p=>PrepareSteps(force,islands,world,zones,rules,cutoff,start,p,staged));
+    }
+
+    /// <summary>
+    /// A staged queue's run prepared again on the network a save loaded (StagedIslands.Resume), as steps the queue's
+    /// frame runs (no world hold: play and joins go on). Not <see cref="PrepareSteps"/>: the whole-world selection is not made
+    /// again (<paramref name="record"/> carries its result: each waiting island's number, destinations, pool and pitch share,
+    /// the run's settings), and nothing of the loaded network starts afresh (<see cref="UseRunSearches"/> alone, never
+    /// <see cref="ResetGenerationState"/>). The islands are found again by the detector (centre and cell count); one not found
+    /// refuses the resume (a record saved for another network is not resumed at all, StagedIslands.Resume: an island built since,
+    /// by road_regen_islands, moved the network's version). The rest is the first load's
+    /// preparation for the waiting islands' destinations only: their placings predicted or read (<see cref="LocationsFirst"/>),
+    /// their ground, their not-placed verdicts, the seal, their doors. The loaded network is kept apart from them
+    /// (<see cref="KeepLoadedNetworkApart"/>). Its result's <see cref="GenerationWork.Islands"/> hold every place of the chosen
+    /// list (a published place holds no island and no destination), so each island keeps its number.
+    /// </summary>
+    internal static RoadPreparation BeginStagedResume(StagedQueueRecord record)
+    {
+        var world = WorldGenerator.instance;
+        var start = DateTime.Now;
+        return new RoadPreparation(p => StagedResumeSteps(record, world, start, p));
+    }
+
+    private static IEnumerable<bool> StagedResumeSteps(StagedQueueRecord record, WorldGenerator? world, DateTime startTime, RoadPreparation preparation)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork) { preparation.Refuse(RoadLifecycleManager.NotTheServer); yield break; }
+        if (world == null) { preparation.Refuse("WorldGenerator not available, cannot resume staged generation"); yield break; }
+        RoadRules rules = record.Rules;
+        preparation.BeginStage("Finding the staged islands again"); yield return true;
+        List<Island>? islands = null;
+        foreach (var step in IslandDetector.DetectRoadIslandsSteps(world, rules, preparation, value => islands = value)) yield return step;
+        // A record cannot have chosen more islands than the world has (its bytes are refused before anything is sized by them).
+        if (record.ChosenCount > islands!.Count)
+        {
+            preparation.Refuse($"Staged generation not resumed: the saved queue chose {record.ChosenCount} island(s), and this world has {islands.Count}");
+            yield break;
+        }
+        var found = new Dictionary<int, Island>();
+        foreach (StagedQueueRecord.Waiting waiting in record.Islands)
+        {
+            Island? island = islands!.FirstOrDefault(i => i.CellCount == waiting.Cells && (i.Center - waiting.Centre).sqrMagnitude < 1f);
+            if (island == null)
+            {
+                preparation.Refuse(System.FormattableString.Invariant(
+                    $"Staged generation not resumed: island {waiting.Number} (centre {waiting.Centre.x:F0}, {waiting.Centre.y:F0}, {waiting.Cells} cells) is not among this world's islands"));
+                yield break;
+            }
+            found[waiting.Number] = island;
+        }
+        preparation.BeginStage("Indexing island membership", found.Sum(f => (long)f.Value.Cells.Count), "cells"); yield return true;
+        foreach (var kv in found)
+            foreach (var step in kv.Value.PrepareMembership(preparation)) yield return step;
+
+        var work = new GenerationWork(startTime, world, rules, wholeWorld: true) { SavedPitchShares = new float[record.ChosenCount] };
+        var waitingBy = record.Islands.ToDictionary(w => w.Number);
+        for (int place = 0; place < record.ChosenCount; place++)
+        {
+            if (waitingBy.TryGetValue(place + 1, out StagedQueueRecord.Waiting? waiting))
+            {
+                work.Islands.Add(new IslandWork(found[place + 1], waiting.Destinations, null, 0f, waiting.Candidates));
+                work.SavedPitchShares[place] = waiting.PitchShare;
+                work.Later.Add(place);
+            }
+            else work.Islands.Add(new IslandWork(new Island(), new List<(string name, Vector3 position, float radius)>(), null, 0f));
+        }
+        // The islands that failed before the save stay failed (StagedIslands.Failed: never tried again, counted by road_staged,
+        // kept by the next save's record; StagedQueueRecord.Read keeps each number among the chosen, once).
+        foreach (int number in record.Failed)
+            work.FailedIslands.Enqueue((number, work.Islands[number - 1].Island, new InvalidOperationException("it failed before the save")));
+        Log.LogInfo($"Staged generation resumes: {work.Later.Count} of the {record.ChosenCount} chosen island(s) wait: " +
+            (work.Later.Count == 0 ? "none" : string.Join(", ", work.Later.OrderBy(i => i).Select(i => $"number {i + 1} (id {work.Islands[i].Island.Id})"))));
+        if (work.Later.Count == 0) { preparation.Result = work; yield break; }
+        // Each waiting island weighed for the queue's order (GenerationWork.Slowness), one island a step.
+        preparation.BeginStage("Weighing the islands left", work.Later.Count, "islands"); yield return true;
+        foreach (int place in work.Later.OrderBy(i => i)) { work.Slowness(place); yield return true; }
+
+        UseRunSearches(world, rules);
+        KeepLoadedNetworkApart(rules);
+        if (LocationsFirst != null)
+            foreach (var step in RoadPreparation.Own(LocationsFirst(work, preparation))) yield return step;
+        IEnumerable<(string name, Vector3 position, float radius)> destinations =
+            work.AllSelected.Concat(work.Islands.SelectMany(i => i.Candidates));
+        foreach (var step in PlacedLocations.PrepareSteps(LevellingGround(world), preparation, world,
+            rules, destinations.Select(d => new Vector2(d.position.x, d.position.z)), whilePlaying: true)) yield return step;
+        PlacedLocations.FindNotPlaced(work.AllSelected.Select(d => new Vector2(d.position.x, d.position.z)), world,
+            work.Islands.SelectMany(i => i.Candidates).Select(d => new Vector2(d.position.x, d.position.z)));
+        foreach (var step in PrepareAndSealSteps(preparation, seal: false)) yield return step;
+        foreach (var step in CatalogueDoors(work, preparation, rules)) yield return step;
+        preparation.Result = work;
     }
 
     /// <summary>
@@ -2345,7 +2519,7 @@ public static partial class RoadNetworkGenerator
     }
 
     private static IEnumerable<bool> PrepareSteps(bool force,IslandSet? only,WorldGenerator? capturedWorld,ZoneSystem? capturedZones,
-        RoadRules rules,NetworkCutoff.Next cutoff,DateTime startTime,RoadPreparation preparation)
+        RoadRules rules,NetworkCutoff.Next cutoff,DateTime startTime,RoadPreparation preparation,bool staged)
     {
         if (!RoadLifecycleManager.HoldsTheNetwork)
         {
@@ -2470,6 +2644,15 @@ public static partial class RoadNetworkGenerator
                 locations.Value.SpawnRadius, candidates));
             preparation.Checkpoint(); yield return true;
         }
+        // A staged first network (StagedIslands): the chosen islands far from the spawn wait, each keeping its place in the
+        // chosen order; everything above and below is prepared for every chosen island, as with every island built first.
+        if (staged && only == null)
+        {
+            work.Later = StagedIslands.Later(work.Islands.Select(i => i.Island).ToList(), spawn, rules.StagedFirstLoadRadius);
+            Log.LogInfo($"Staged generation: {work.Building} of the {work.Islands.Count} chosen island(s) are built before play (the starter " +
+                $"island and those within {rules.StagedFirstLoadRadius:F0} m of the spawn); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
+                (work.Later.Count == 0 ? "none" : string.Join(", ", work.Later.OrderBy(i => i).Select(i => $"number {i + 1} (id {work.Islands[i].Island.Id})"))));
+        }
         if (only != null)
         {
             // The islands start afresh from here as a whole-world generation does from its start; the network off them is
@@ -2501,7 +2684,7 @@ public static partial class RoadNetworkGenerator
         // The same verdict for every location a replacement may be drawn from (PlacedLocations.NoRoadAsReplacement).
         PlacedLocations.FindNotPlaced(work.AllSelected.Select(d => new Vector2(d.position.x, d.position.z)), world,
             work.Islands.SelectMany(i => i.Candidates).Select(d => new Vector2(d.position.x, d.position.z)));
-        RoadParallel.IslandsRunning = Math.Min(work.Islands.Count, work.Workers);
+        RoadParallel.IslandsRunning = Math.Min(work.Building, work.Workers);
         foreach(var step in PrepareAndSealSteps(preparation)) yield return step;
         foreach(var step in CatalogueDoors(work, preparation, rules)) yield return step;
         preparation.Result=work;
@@ -2546,6 +2729,22 @@ public static partial class RoadNetworkGenerator
         /// a failure after this keeps it; one before discards it.</summary>
         internal bool Published;
         internal readonly List<IslandWork> Islands = new();
+        /// <summary>The places in <see cref="Islands"/> of the chosen islands this run leaves unbuilt, for staged generation to
+        /// build later (StagedIslands.Later, a staged first load: StagedIslands.Stages); empty otherwise. They stay in
+        /// <see cref="Islands"/>, so every island keeps its number and pitch share (<see cref="Plan"/>).</summary>
+        internal HashSet<int> Later = new();
+        /// <summary>How many islands this run builds: the chosen ones but <see cref="Later"/>.</summary>
+        internal int Building => Islands.Count - Later.Count;
+        /// <summary>The memory admission the run's islands start through (<see cref="Run"/>), set once the islands left for later
+        /// are weighed and before the first of the run's starts; null before. A staged queue reads it to start islands left for
+        /// later beside the run's only once all of these are let start (StagedIslands.MayStartAnother).</summary>
+        internal volatile GenerationMemory.IslandAdmission? RunAdmission;
+
+        /// <summary>How many of the run's islands its admission has not let start yet (<see cref="RunAdmission"/>); null before it
+        /// opens.</summary>
+        internal int? RunIslandsToStart => RunAdmission is GenerationMemory.IslandAdmission admission ? Math.Max(0, m_runIslands - admission.Started) : null;
+
+        private volatile int m_runIslands;
         internal readonly int Workers = RoadParallel.IslandWorkers;
         /// <summary>Each island as it ends, said in the log and counted in the progress: whether it failed (<see cref="FailedIslands"/>).</summary>
         internal readonly System.Collections.Concurrent.ConcurrentQueue<(string detail, bool failed)> Finished = new();
@@ -2555,118 +2754,295 @@ public static partial class RoadNetworkGenerator
         internal IEnumerable<(string name, Vector3 position, float radius)> AllSelected => Islands.SelectMany(i => i.Locations);
         internal System.Threading.CancellationToken Cancellation;
         internal RoadIslandActivity? Activity;
-        internal void Compute()
+        internal void Compute() =>
+            Run(Building, Workers, Plan, admission =>
+            {
+                // No island left to publish: the generation fails as one island set's does, and nothing is published.
+                var failedHere = FailedIslands.Where(f => !Later.Contains(f.number - 1)).OrderBy(f => f.number).ToList();
+                if (Building > 0 && failedHere.Count == Building)
+                {
+                    // Each island's own fault said, not only the first one's that ends the generation. Only the run's: an island left for later
+                    // that failed beside them (StagedIslands, built while the run builds) is the queue's to count.
+                    foreach (var (failedNumber, failedIsland, error) in failedHere)
+                        Log.LogWarning($"Island {failedIsland.Id} (number {failedNumber} of the {Islands.Count} built) failed while its roads were built; every island failed, so the generation fails and publishes nothing. Cause: {error.GetBaseException().Message}\n{error}");
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failedHere[0].error).Throw();
+                }
+                Log.LogInfo(admission.Describe(Workers));
+            });
+
+        /// <summary>
+        /// The island in place <paramref name="number"/> of <see cref="Islands"/>, one the run left for later
+        /// (<see cref="Later"/>), built on this thread after the run's first network (staged generation's background run,
+        /// StagedIslands), or beside the run's own islands as they are built (a staged first load's starting area), stopped by
+        /// <paramref name="stop"/> (its attempt's): the one island body (<see cref="BuildIsland"/>), its number and pitch share
+        /// the whole list's, nothing of the run started afresh, inside the background's windows and memory admission
+        /// (<see cref="LaterWindows"/>), which every island built at once shares (as many as the background budget holds). It
+        /// claims a row of the staged queue's own (StagedIslands.Activity, shown after the run's) and is none of the run's finished islands, and the
+        /// run's islands keep their own windows, admission, workers and priority (RoadParallel.OnBackgroundThread). Its pricing takes the workers
+        /// its share of the budget gives (RoadParallel.PricingWorkers, never fewer than two where the budget can flex, so its
+        /// pricers never change mid-search); its prices are the serial ones whatever the worker count.
+        /// </summary>
+        internal void BuildLater(int number, System.Threading.CancellationToken stop, CheckpointStore.Kept? resume = null)
+        {
+            Routed.TryRemove(number, out _);
+            GenerationMemory.IslandAdmission admission = m_later.Enter(World);
+            try
+            {
+                // Its stop wakes it where it waits for memory (the admission), as a run's cancel wakes its islands.
+                using (stop.Register(admission.Wake))
+                    BuildIsland(number, PitchShares()[number], admission, stop, resume, background: true);
+            }
+            finally { m_later.Exit(); }
+        }
+
+        /// <summary>The background's windows (<see cref="BuildWindows"/>) and memory admission, opened by the first island left
+        /// for later that starts and closed by the last one of those being built at once to end, on its own thread
+        /// (<see cref="BuildLater"/>): islands built at once read one opening, as a run's islands do.</summary>
+        private sealed class LaterWindows
+        {
+            private readonly object _gate = new();
+            private int _building;
+            private BuildWindows? _open;
+
+            internal GenerationMemory.IslandAdmission Enter(WorldGenerator world)
+            {
+                lock (_gate)
+                {
+                    if (_building++ == 0)
+                    {
+                        try { _open = BuildWindows.Open(world); }
+                        catch { _building--; throw; }
+                    }
+                    // What a run's windows held while it built beside these (its layouts laid ahead, its admission's place) is
+                    // taken once the run has closed them.
+                    else _open!.TakeOverFromTheRun();
+                    RoadParallel.IslandStarts();
+                    return _open!.Admission;
+                }
+            }
+
+            internal void Exit()
+            {
+                lock (_gate)
+                {
+                    if (--_building > 0)
+                    {
+                        RoadParallel.IslandDone();
+                        RoadStairRuns.LayoutsAhead.Wake();
+                        return;
+                    }
+                    BuildWindows? open = _open;
+                    _open = null;
+                    // None is being built: an island whose start was stopped before it counted itself done counts no more.
+                    RoadParallel.Islands(0);
+                    open?.Close();
+                }
+            }
+        }
+
+        private readonly LaterWindows m_later = new();
+
+        /// <summary>
+        /// <paramref name="islands"/> islands built on up to <paramref name="workers"/> workers, in the order and with the pitch
+        /// shares <paramref name="plan"/> gives, with the windows every island's build reads opened round them and closed by the
+        /// run that opened them (<see cref="BuildWindows"/>), and one memory admission; <paramref name="after"/> once every island
+        /// has ended, inside them. A run's island building (<see cref="Compute"/>).
+        /// </summary>
+        private void Run(int islands, int workers, Func<WorldGenerator, (int[] order, float[] pitchShares)> plan,
+            Action<GenerationMemory.IslandAdmission> after)
         {
             // One island at a time to whichever worker is free, in the islands' chosen order (RoadNetworkSelection.Islands:
             // most eligible destinations first). The default partitioning hands each worker a run of islands up front, so
             // a long island could wait behind another on its worker while others stood idle.
             // The last island's stair ladders laid ahead on the workers no other island takes any more (RoadStairRuns.LayoutsAhead).
-            RoadParallel.Islands(Islands.Count);
-            // While the workers run, the game's river weight is read without its shared cache (RiverWeightReads).
-            // Each window is opened inside the try and closed by the run that opened it, each close on its own: a throw in
-            // one leaves no other open, and a cancelled run that ends after the next one starts closes none of the next's.
-            WorldGenerator world = World;
-            bool riversOpened = false;
-            RoadStairRuns.LayoutsAhead.Opening? ahead = null;
-            BiomeBlendedHeight.CornerGrid? corners = null;
-            BiomeBlendedHeight.HeightsWindow? heights = null;
-            bool tablesOpened = false;
+            RoadParallel.Islands(islands);
+            BuildWindows open = BuildWindows.Open(World);
             try
             {
-            // The generation's memo tables keep the blocks they let go of for the next table until every worker has stopped (GenerationTables).
-            GenerationTables.Begin();
-            tablesOpened = true;
-            // Each thread laying ahead keeps its own layouts' ground and search sets.
-            ahead = RoadStairRuns.LayoutsAhead.Start();
-            riversOpened = RiverWeightReads.Begin(world);
-            corners = BiomeBlendedHeight.CornerGrid.Begin(world);
-            heights = BiomeBlendedHeight.BeginHeights(world);
-            // Started in StartOrder; each island keeps its number in the chosen order, which is its tag (CrossIslandReads).
-            int[] order = StartOrder(world);
-            // Each island's share of the world's pitch budget, by its chosen destinations (RoadPitches.Shares, BeginIsland),
-            // fixed before any island starts so it does not depend on which finishes first.
-            float[] pitchShares = RoadPitches.Shares(Rules, Islands.Select(i => i.Locations.Count).ToList());
-            // Each island starts only when the machine's available memory holds it (GenerationMemory.IslandAdmission); the workers
-            // cap how many build at once. A cancelled generation wakes the islands waiting to start.
-            var admission = new GenerationMemory.IslandAdmission(GenerationMemory.AvailableBytes, line => Log.LogInfo(line));
-            // The last island's layouts laid ahead start through the same admission (TryEnterAhead).
-            GenerationMemory.IslandAdmission.Running = admission;
+            var (order, pitchShares) = plan(World);
+            GenerationMemory.IslandAdmission admission = open.Admission;
+            // The islands left for later are weighed and the shares fixed (plan): a staged queue may start them beside these
+            // once every one of these is let start (StagedIslands.MayStartAnother).
+            m_runIslands = order.Length;
+            RunAdmission = admission;
             using (Cancellation.Register(admission.Wake))
             System.Threading.Tasks.Parallel.ForEach(
                 System.Collections.Concurrent.Partitioner.Create(order, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering),
-                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Workers, CancellationToken = Cancellation },
-                (number, state) =>
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = Cancellation },
+                (number, state) => BuildIsland(number, pitchShares[number], admission, Cancellation));
+            after(admission);
+            }
+            finally { open.Close(); }
+        }
+
+        /// <summary>
+        /// The windows every island's build reads, opened round islands being built and closed by who opened them: the game's
+        /// river weight read without its shared cache (RiverWeightReads), the generation's memo tables keeping the blocks they let
+        /// go of until every worker has stopped (GenerationTables), the stair layouts laid ahead on spare workers
+        /// (RoadStairRuns.LayoutsAhead), the blended heights' corner grid and height memo; and the islands' memory admission
+        /// (GenerationMemory.IslandAdmission: each island starts only when the machine's available memory holds it; the workers
+        /// cap how many build at once; the last island's layouts laid ahead start through it too). Each window is opened inside
+        /// the try and closed on its own: a throw in one leaves no other open, and a cancelled run that ends after the next one
+        /// starts closes none of the next's.
+        /// </summary>
+        private sealed class BuildWindows
+        {
+            private readonly WorldGenerator _world;
+            private bool _tables, _rivers;
+            private RoadStairRuns.LayoutsAhead.Opening? _ahead;
+            private BiomeBlendedHeight.CornerGrid? _corners;
+            private BiomeBlendedHeight.HeightsWindow? _heights;
+            internal readonly GenerationMemory.IslandAdmission Admission = new(GenerationMemory.AvailableBytes, line => Log.LogInfo(line));
+
+            private BuildWindows(WorldGenerator world) { _world = world; }
+
+            internal static BuildWindows Open(WorldGenerator world)
+            {
+                var open = new BuildWindows(world);
+                try
                 {
-                    IslandWork island = Islands[number];
-                    Cancellation.ThrowIfCancellationRequested();
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
-                    RoadIslandActivity.Token? token = null;
-                    // Let start by the memory available right before the try whose finally lets the next one start (Leave).
-                    admission.Enter((int)number + 1, Cancellation);
-                    try
-                    {
-                    token=Activity?.Claim((int)number+1,island.Locations.Count);
-                    IslandActivity=token;
-                    CrossIslandReads.Current = (int)number + 1;
-                    RoadPitches.BeginIsland((int)number + 1, pitchShares[number]);
-                    if(Finder!=null) Finder.Activity=token;
-                    m_islandRoads = 0;
-                    if (SearchStats.Enabled) SearchStats.ResetThread();
-                    GenerateIslandRoads(island.Island, island.Locations, Rules, island.Spawn, island.Radius,
-                        (kept, tried, count) => SelectReplacements(island.Island, island.Candidates, kept, tried, count, Rules));
-                    Cancellation.ThrowIfCancellationRequested();
-                    CountDestinationsReached(island.Island, island.Locations, Rules);
-                    Finished.Enqueue((SearchStats.Enabled
-                        ? $"island {number + 1} (id {island.Island.Id}): {m_islandRoads} road(s) from {island.Locations.Count} destination(s) " +
-                          $"in {clock.Elapsed.TotalSeconds:F0}s ({SearchStats.BriefThread()}); so far {SearchStats.Brief()}"
-                        : $"island {number + 1}: {m_islandRoads} road(s) from {island.Locations.Count} destination(s) in {clock.Elapsed.TotalSeconds:F0}s", false));
-                    }
-                    catch (Exception error) when (WholeWorld && error is not OperationCanceledException && !Cancellation.IsCancellationRequested)
-                    {
-                        // A whole world's island that fails ends alone: the others build on, and nothing it laid stays in the
-                        // network they publish (LeaveOutFailedIslands, as the generation completes).
-                        FailedIslands.Enqueue(((int)number + 1, island.Island, error));
-                        Finished.Enqueue(($"island {number + 1} (id {island.Island.Id}): failed after {clock.Elapsed.TotalSeconds:F0}s, its roads left out ({error.GetBaseException().Message})", true));
-                    }
-                    finally
-                    {
-                        if (ExistingFinder is RoadPathfinder ef) ef.Activity = null; IslandActivity = null; CrossIslandReads.Current = 0; token?.Finish();
-                        RoadStairRuns.LayoutsAhead.Drop();
-                        LetGoOfIsland((int)number + 1);
-                        admission.Leave();
-                        RoadParallel.IslandDone();
-                        RoadStairRuns.LayoutsAhead.Wake();
-                    }
-                });
-            // No island left to publish: the generation fails as one island set's does, and nothing is published.
-            if (Islands.Count > 0 && FailedIslands.Count == Islands.Count && FailedIslands.TryPeek(out var first))
-            {
-                // Each island's own fault said, not only the first one's that ends the generation.
-                foreach (var (failedNumber, failedIsland, error) in FailedIslands.OrderBy(f => f.number))
-                    Log.LogWarning($"Island {failedIsland.Id} (number {failedNumber} of the {Islands.Count} built) failed while its roads were built; every island failed, so the generation fails and publishes nothing. Cause: {error.GetBaseException().Message}\n{error}");
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first.error).Throw();
+                    GenerationTables.Begin();
+                    open._tables = true;
+                    // Each thread laying ahead keeps its own layouts' ground and search sets.
+                    open._ahead = RoadStairRuns.LayoutsAhead.Start();
+                    open._rivers = RiverWeightReads.Begin(world);
+                    open._corners = BiomeBlendedHeight.CornerGrid.Begin(world);
+                    open._heights = BiomeBlendedHeight.BeginHeights(world);
+                    // The last island's layouts laid ahead start through the same admission (TryEnterAhead): a run's, or the
+                    // background's while no run's is open (a run's islands keep theirs while background islands start beside them).
+                    if (!RoadParallel.OnBackgroundThread || GenerationMemory.IslandAdmission.Running == null)
+                        GenerationMemory.IslandAdmission.Running = open.Admission;
+                    return open;
+                }
+                catch { open.Close(); throw; }
             }
-            Log.LogInfo(admission.Describe(Workers));
-            }
-            finally
+
+            /// <summary>Background windows opened while a run's were open (a staged first load's starting area): its layouts laid ahead
+            /// and the admission the last island's layouts and a tight memory's reclaim go through were the run's. Once the run has
+            /// closed its windows they are taken here, on a background island's thread as it starts. Under LaterWindows' gate.</summary>
+            internal void TakeOverFromTheRun()
             {
-                try { RoadStairRuns.LayoutsAhead.Stop(ahead); }
+                if (_ahead == null) _ahead = RoadStairRuns.LayoutsAhead.Start();
+                if (GenerationMemory.IslandAdmission.Running == null) GenerationMemory.IslandAdmission.Running = Admission;
+            }
+
+            internal void Close()
+            {
+                try { RoadStairRuns.LayoutsAhead.Stop(_ahead); }
                 finally
                 {
-                    GenerationMemory.IslandAdmission.Running = null;
+                    if (ReferenceEquals(GenerationMemory.IslandAdmission.Running, Admission)) GenerationMemory.IslandAdmission.Running = null;
                     // Only once the island workers (Parallel.ForEach waits for every running island) and the layouts laid
                     // ahead (Stop joins them) have stopped: no table is asked or let go of on another thread after it.
-                    try { if (tablesOpened) Log.LogDebug(GenerationTables.End()); }
+                    try { if (_tables) Log.LogDebug(GenerationTables.End()); }
                     finally
                     {
-                        try { if (riversOpened) RiverWeightReads.End(world); }
+                        try { if (_rivers) RiverWeightReads.End(_world); }
                         finally
                         {
-                            try { BiomeBlendedHeight.CornerGrid.End(corners); }
-                            finally { BiomeBlendedHeight.EndHeights(heights); }
+                            try { BiomeBlendedHeight.CornerGrid.End(_corners); }
+                            finally { BiomeBlendedHeight.EndHeights(_heights); }
                         }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// The island in place <paramref name="number"/> of <see cref="Islands"/> (its tag <paramref name="number"/> + 1,
+        /// CrossIslandReads) built on this thread, its share of the pitch budget <paramref name="pitchShare"/> (<see cref="Plan"/>),
+        /// started through <paramref name="admission"/> and stopped by <paramref name="stop"/> (the run's, or a background island's
+        /// attempt's): the one body every island of a run is built by (<see cref="Compute"/>, one
+        /// to each worker), and the entry an island built after its run's first network takes, under the same preparation. It
+        /// starts nothing afresh (ResetGenerationState and PrepareSteps run once a run, never per island) and lets go only of
+        /// what is its own as it ends (<see cref="LetGoOfIsland"/>, its admission), so the islands built before it keep their
+        /// records, their arrivals among them. A whole world's island that fails is noted (<see cref="FailedIslands"/>) and ends
+        /// alone; any other fault, and a cancellation, is thrown to the caller. With <paramref name="resume"/> (a background
+        /// island's checkpoint after a load) its routing builds on from there (<see cref="BuildsOn"/>), not from its start.
+        /// A <paramref name="background"/> island (one left for later, BuildLater) claims a row of the staged queue's own
+        /// (StagedIslands.Activity) and is none of the run's <see cref="Finished"/> (the run's panel counts the run's islands
+        /// alone): its end is said in the log.
+        /// </summary>
+        internal void BuildIsland(int number, float pitchShare, GenerationMemory.IslandAdmission admission, System.Threading.CancellationToken stop,
+            CheckpointStore.Kept? resume = null, bool background = false)
+        {
+            IslandWork island = Islands[number];
+            // An island left for later routes on its own copy (Destinations): a cancel or a fault leaves the run's list as chosen.
+            List<(string name, Vector3 position, float radius)> locations = Destinations(number);
+            stop.ThrowIfCancellationRequested();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            RoadIslandActivity.Token? token = null;
+            void Ended(string detail, bool failed)
+            {
+                if (background) Log.LogDebug($"Staged {detail}");
+                else Finished.Enqueue((detail, failed));
+            }
+            // Let start by the memory available right before the try whose finally lets the next one start (Leave).
+            admission.Enter((int)number + 1, stop);
+            try
+            {
+            token=background ? StagedIslands.Activity?.TryClaim((int)number+1,locations.Count) : Activity?.Claim((int)number+1,locations.Count);
+            IslandActivity=token;
+#if ROADS_TESTS
+            IslandBuildsForTests?.Invoke(number + 1, background);
+#endif
+            CrossIslandReads.Current = (int)number + 1;
+            RoadPitches.BeginIsland((int)number + 1, pitchShare);
+            if(Finder!=null) Finder.Activity=token;
+            m_islandRoads = 0;
+            if (SearchStats.Enabled) SearchStats.ResetThread();
+            IslandRoute? from = resume == null ? null : BuildsOn((int)number + 1, resume, Rules);
+            GenerateIslandRoads(island.Island, locations, Rules, island.Spawn, island.Radius,
+                (kept, tried, count) => SelectReplacements(island.Island, island.Candidates, kept, tried, count, Rules), from);
+            stop.ThrowIfCancellationRequested();
+            CountDestinationsReached(island.Island, locations, Rules);
+            // An island left for later routed on its own copy: what it ended with (its replacements too) is published with it, and
+            // only then (TakeRouted, its publish).
+            if (!ReferenceEquals(locations, island.Locations)) Routed[number] = locations;
+            Ended(SearchStats.Enabled
+                ? $"island {number + 1} (id {island.Island.Id}): {m_islandRoads} road(s) from {locations.Count} destination(s) " +
+                  $"in {clock.Elapsed.TotalSeconds:F0}s ({SearchStats.BriefThread()}); so far {SearchStats.Brief()}"
+                : $"island {number + 1}: {m_islandRoads} road(s) from {locations.Count} destination(s) in {clock.Elapsed.TotalSeconds:F0}s", false);
+            }
+            catch (Exception error) when (WholeWorld && error is not OperationCanceledException && !stop.IsCancellationRequested)
+            {
+                // A whole world's island that fails ends alone: the others build on, and nothing it laid stays in the
+                // network they publish (LeaveOutFailedIslands, as the generation completes).
+                FailedIslands.Enqueue(((int)number + 1, island.Island, error));
+                Ended($"island {number + 1} (id {island.Island.Id}): failed after {clock.Elapsed.TotalSeconds:F0}s, its roads left out ({error.GetBaseException().Message})", true);
+            }
+            finally
+            {
+                if (ExistingFinder is RoadPathfinder ef) ef.Activity = null; IslandActivity = null; CrossIslandReads.Current = 0; token?.Finish();
+                RoadStairRuns.LayoutsAhead.Drop();
+                LetGoOfIsland((int)number + 1, reclaims: !stop.IsCancellationRequested);
+                admission.Leave();
+                if (!background) RoadParallel.IslandDone();
+                RoadStairRuns.LayoutsAhead.Wake();
+            }
+        }
+
+        /// <summary>Hidden island <paramref name="tag"/> as checkpoint <paramref name="resume"/> left it (a background island built on
+        /// after a load, StagedIslands.StartLater): its share of the stores read back (IslandImage.Restore) and its
+        /// routing (IslandRoute.Decode), which its routing resumes from. Either failing, for any reason (cut, of another codec,
+        /// the stores already holding it, or a fault part way through the read), is said and ends the attempt as a stop does
+        /// (CheckpointWriter.Refused): what it read back is forgotten with it and the island is built from its start by its next
+        /// attempt, never left failed with half an image read back.</summary>
+        internal static IslandRoute BuildsOn(int tag, CheckpointStore.Kept resume, RoadRules rules)
+        {
+            try
+            {
+                IslandRoute route = IslandRoute.Decode(resume.Route);
+                IslandImage.Restore(tag, resume.Image, rules);
+                Log.LogInfo($"Staged island {tag} builds on from its checkpoint {resume.Number}");
+                return route;
+            }
+            catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
+            {
+                bool unread = e is System.IO.InvalidDataException or System.IO.EndOfStreamException or InvalidOperationException;
+                Log.LogWarning($"Staged island {tag} is built from its start: its checkpoint {resume.Number} cannot be built on ({e.Message})" +
+                    (unread ? "" : $"\n{e}"));
+                throw new CheckpointWriter.Refused(tag, e);
             }
         }
 
@@ -2686,13 +3062,85 @@ public static partial class RoadNetworkGenerator
             var weight = new (int mistlands, int steep)[Islands.Count];
             System.Threading.Tasks.Parallel.For(0, Islands.Count,
                 new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Workers, CancellationToken = Cancellation },
-                i => weight[i] = StartSteepness(Islands[i].Island, world));
-            // A stable sort: equal islands stay in the chosen order.
-            return order
-                .OrderByDescending(i => weight[i].mistlands > 0 ? 1 : 0)
-                .ThenByDescending(i => weight[i].steep)
-                .ThenBy(i => i)
-                .ToArray();
+                i => weight[i] = Later.Contains(i) ? default : StartSteepness(Islands[i].Island, world));
+            return SlowestFirst(order, i => weight[i]).ToArray();
+        }
+
+        /// <summary><paramref name="places"/> slowest to build first, by what can be read of an island before it is built: its
+        /// Mistlands and steep land (<paramref name="weight"/>, <see cref="StartSteepness"/>): Mistlands islands first, by their
+        /// steep cells, then the rest by their steep cells, ties by place (the chosen order). The one owner of "which island takes
+        /// longest": the order an all-first run's workers start islands in (<see cref="StartOrder"/>) and the order a staged queue
+        /// builds the islands it left for later (StagedIslands.Next: the long tail starts early). A stable order:
+        /// islands of equal weight stay in the chosen order.</summary>
+        internal static IEnumerable<int> SlowestFirst(IEnumerable<int> places, Func<int, (int mistlands, int steep)> weight) => places
+            .OrderByDescending(i => weight(i).mistlands > 0 ? 1 : 0)
+            .ThenByDescending(i => weight(i).steep)
+            .ThenBy(i => i);
+
+        /// <summary>The weight <see cref="SlowestFirst"/> orders the island in place <paramref name="place"/> by
+        /// (<see cref="StartSteepness"/>), read once a run: the islands left for later are weighed on the run's workers before
+        /// any island is built (<see cref="WeighLater"/>), a resumed queue's in its preparation; a place not weighed yet is
+        /// weighed here, on the caller's thread.</summary>
+        internal (int mistlands, int steep) Slowness(int place) => m_slowness.GetOrAdd(place, p => StartSteepness(Islands[p].Island, World));
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (int mistlands, int steep)> m_slowness = new();
+
+        /// <summary>Whether the island in place <paramref name="place"/> was weighed already (<see cref="Slowness"/>).</summary>
+        internal bool Weighed(int place) => m_slowness.ContainsKey(place);
+
+        /// <summary>Every island left for later (<see cref="Later"/>) weighed (<see cref="Slowness"/>) off the main thread, on up to
+        /// the run's workers, as the first load's islands start (<see cref="Plan"/>): the staged queue orders them by it without
+        /// reading the world on the game's frames. Nothing where none waits (flag off).</summary>
+        internal void WeighLater()
+        {
+            if (Later.Count == 0) return;
+            System.Threading.Tasks.Parallel.ForEach(Later.OrderBy(i => i).ToArray(),
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Workers), CancellationToken = Cancellation },
+                place => Slowness(place));
+        }
+
+        /// <summary>What <see cref="Compute"/> builds: the places in <see cref="Islands"/> it starts, in <see cref="StartOrder"/>
+        /// with <see cref="Later"/> left out, and every chosen island's share of the world's pitch budget by its chosen
+        /// destinations (RoadPitches.Shares, BeginIsland), by place. Both come from the whole chosen list whatever waits: an
+        /// island's number (its place + 1, its tag, CrossIslandReads) and its share are the same built now or later, and the
+        /// shares are fixed before any island starts, so they do not depend on which finishes first.</summary>
+        internal (int[] order, float[] pitchShares) Plan(WorldGenerator world)
+        {
+            WeighLater();
+            return (StartOrder(world).Where(i => !Later.Contains(i)).ToArray(), PitchShares());
+        }
+
+        /// <summary>Every chosen island's share of the world's pitch budget by its chosen destinations, by place (<see cref="Plan"/>):
+        /// worked out once, from the destinations as chosen, before any island is built, and fixed for the run from then on
+        /// (<see cref="SavedPitchShares"/>), so an island built later (staged generation) gets the share it gets built first,
+        /// whatever replacements the islands built before it added to their lists; a resumed queue's, as saved.</summary>
+        internal float[] PitchShares() => SavedPitchShares ??= RoadPitches.Shares(Rules, Islands.Select(i => i.Locations.Count).ToList());
+
+        /// <summary>The run's fixed pitch shares (<see cref="PitchShares"/>): set at their first use, or by a resumed staged queue's
+        /// record (StagedQueueRecord, <see cref="BeginStagedResume"/>), whose chosen list is not built again.</summary>
+        internal float[]? SavedPitchShares;
+
+        /// <summary>The destinations island <paramref name="number"/> is routed on (<see cref="BuildIsland"/>): an island left for
+        /// later (staged generation, <see cref="Later"/>) gets its own copy, so replacements a cancelled or failed attempt added
+        /// never become its chosen destinations (nor are saved as them, StagedIslands.Record) and its next attempt starts from the
+        /// list as chosen; what a whole build ended with is its list from its publish (<see cref="TakeRouted"/>); every other island routes on the run's list, as it always has.</summary>
+        internal List<(string name, Vector3 position, float radius)> Destinations(int number) =>
+            Later.Contains(number) ? new List<(string name, Vector3 position, float radius)>(Islands[number].Locations) : Islands[number].Locations;
+
+        /// <summary>The destinations each island left for later ended its build with (<see cref="BuildIsland"/> on its own copy,
+        /// <see cref="Destinations"/>): its chosen ones and the replacements its routing added, by place. Set as its work ends
+        /// whole, never by a cancelled or failed attempt.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<(string name, Vector3 position, float radius)>> Routed = new();
+
+        /// <summary>Island <paramref name="number"/> published (RoadNetworkGenerator.PublishStagedIsland, once it joined the network,
+        /// main thread): its destinations become those it routed on (<see cref="Routed"/>), as a whole world's island's are its
+        /// list with its replacements, so the run's list (<see cref="AllSelected"/>) is the one an all-first build ends with.
+        /// Nothing where its build ended with nothing new.</summary>
+        internal void TakeRouted(int number)
+        {
+            if (!Routed.TryRemove(number, out var routed)) return;
+            Islands[number].Locations.Clear();
+            Islands[number].Locations.AddRange(routed);
         }
     }
 
@@ -2802,7 +3250,8 @@ public static partial class RoadNetworkGenerator
                     kv => $"{(kv.Key.Item1 == RoadSpatialGrid.BendStage.Least ? "least arcs" : "corners kept")} after '{kv.Key.Item2}' {kv.Value}")));
         if (RoadSwitchbacks.JunctionRadius(work.Rules) > 0f)
             Log.LogDebug($"  Junction fillets (a road's end carried onto the road it joins, its inside corners filled to a {RoadSwitchbacks.JunctionRadius(work.Rules):F0} m curve): {m_junctionFills} junction(s)");
-        LogStairEnds(rules);
+        // A staged run's network is whole only once its queue is empty: the survey is said then (StagedIslands.Tick).
+        if (!StagedIslands.Holds) LogStairEnds(rules);
         Log.LogDebug($"  Staircase start pads (the road levelled where a staircase starts at its end, RoadEndRing.PadUnder): {RoadStairRuns.PadsAtFeet} at feet, {RoadStairRuns.PadsAtTops} at tops; not laid: "
             + (RoadStairRuns.PadsRefused.IsEmpty ? "none" : string.Join(", ", System.Linq.Enumerable.Select(System.Linq.Enumerable.OrderBy(RoadStairRuns.PadsRefused, kv => kv.Key, StringComparer.Ordinal), kv => $"{kv.Key} {kv.Value}")))
             + $"; roads refused for a start pad dug away by its own staircase's cuts (RoadEndRing.DugAway): {PadsDugAwayRefused}");
@@ -2890,17 +3339,133 @@ public static partial class RoadNetworkGenerator
         SortRecordsCanonical();
         RoadSpatialGrid.FinalizeRoadNetwork();
         
-        NetworkCutoff.UseNewNetwork();
+        // A staged queue's islands plan on round the same zones (NetworkCutoff.PlanStaged), those being built beside the run too.
+        NetworkCutoff.UseNewNetwork(keepsPlanning: StagedIslands.Holds);
         RoadNetworkPersistence.NetworkGenerated(work.Rules);
         m_roadsGenerated = true;
         m_networkDirty = true;
         work.Published = true;
-        ReleasePathfinders();
-        // The fills' record is read by the islands' stitches alone (RoadJunctionFillet.LetGo): not kept past them.
-        RoadJunctionFillet.Reset();
+        // A staged queue that took the prepared session (StagedIslands.Take) keeps its searches for the islands left for later,
+        // and the fills' record, which those islands' stitches read (RoadJunctionFillet.LetGo). Otherwise neither outlives the stitches.
+        if (!StagedIslands.Holds)
+        {
+            ReleasePathfinders();
+            RoadJunctionFillet.Reset();
+        }
         
         RoadNetworkPersistence.EnsureMetadataInstance();
     }
+
+    /// <summary>
+    /// Island <paramref name="tag"/> of <paramref name="work"/>, built hidden while the game played (staged generation,
+    /// StagedIslands), published in one main-thread step as an append to the network, never as a new network:
+    /// what can fail is done while it is still hidden, as its worker saw the network (CrossIslandReads.On): its staircases
+    /// settled on the finished ground alone (<see cref="DropBuriedPieces"/>) and the zones its structures reach read; then
+    /// everything it staged joins the published stores (the folds, in their one order), it is shown, its structures enter the
+    /// plans, the records are put in their canonical order as a run's end puts them, and it joins the grid as one append
+    /// (RoadSpatialGrid.AppendIsland: one version, the bake and the clearing owing its zones alone). The network is saved in
+    /// full from then on, the loaded zones it is owed are written, and the peers are sent it once when the version moved.
+    /// Not UseNewNetwork, not NetworkGenerated, not ReleasePathfinders: the queue's session goes on (StagedIslands.Release).
+    /// A fault is treated as a run's end treats one (RoadLifecycleManager.Tick's catch): before the island joins the grid,
+    /// everything of it is forgotten by its tag and its land (<paramref name="onLand"/>, <see cref="ForgetStagedIsland"/>, what
+    /// the folds joined too) and the fault is returned for the queue to count the island failed (StagedIslands.Finish); once it
+    /// joined, it is kept (the loaded zones may already hold its terrain and bridges), the fault said, and what it skipped
+    /// tried once more (<see cref="Owed"/>): the peers still sent it, the loaded zones still given its terrain and bridges. Never thrown: the publish runs from the queue's frame and from the save's seam alike. Null when published.
+    /// </summary>
+    internal static Exception? PublishStagedIsland(GenerationWork work, int tag, Func<Vector2, bool> onLand)
+    {
+        if (!CrossIslandReads.IsHidden(tag)) return new InvalidOperationException($"island {tag} is not hidden: only an island built out of sight is published so");
+        RoadRules rules = work.Rules;
+        bool folding = false, joined = false, appended = false, sent = false, applying = false;
+        try
+        {
+#if ROADS_TESTS
+            StagedPublishStepForTests?.Invoke("hidden");
+#endif
+            var reach = CrossIslandReads.On(tag, () =>
+            {
+                DropBuriedPieces(rules, tag);
+                var zones = new HashSet<Vector2s>();
+                ManualRoads.StructureZones(StairStructures.Runs.Where(r => r.Island == tag),
+                    CrossingsSnapshot().Where(c => c.Island == tag), rules, zones);
+                return zones;
+            });
+            folding = true;
+            RoadSpatialGrid.FoldStaged(tag);
+            FoldStagedStarts(tag);
+            StairStructures.FoldStaged(tag);
+#if ROADS_TESTS
+            StagedPublishStepForTests?.Invoke("folding");
+#endif
+            PlacedLocations.FoldStaged(tag);
+            FoldStagedDoors(tag);
+            WalkOn.FoldStaged(tag);
+            FoldStagedReached(tag);
+            FoldStagedEntryStairs(tag);
+            FoldStagedCounts(tag);
+            CrossIslandReads.Show(tag);
+            StructurePlans.IslandShown(tag);
+#if ROADS_TESTS
+            StagedPublishStepForTests?.Invoke("shown");
+#endif
+            StairStructures.SortCanonical();
+            SortRecordsCanonical();
+            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            joined = true;
+            m_networkDirty = true;
+            work.TakeRouted(tag - 1);
+            if (appended) RoadNetworkSync.Publish();
+            sent = true;
+#if ROADS_TESTS
+            StagedPublishStepForTests?.Invoke("joined");
+#endif
+            applying = true;
+            ApplyGeneratedNetworkToLoadedZones(rules);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (!joined)
+            {
+                StagedIslands.Forget(tag, onLand, folding);
+                return error;
+            }
+            // Joined, it stays: its append is the network's version and saved bytes (forgetting it now would make a network
+            // that is no append, rebaking every zone, and leave terrain a partial write stamped without its roads). Its zones
+            // are owed still: a terrain write is owed by network version (RoadTerrainModifier.WriteAsked), and the bake's append
+            // branch queues the island's zones (ServerTerrainBake, RoadSpatialGrid.ZonesChangedSince).
+            Log.LogError($"Staged island {tag} was published and kept, but a later step failed (what it skipped is tried once more; the bake writes its terrain): {error}");
+            // What the fault skipped is still owed and tried once more, each on its own: the peers' one send, and the loaded
+            // zones' terrain and bridges (ApplyGeneratedNetworkToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
+            // never spawn again while they stay loaded and which the bake leaves to it). Both lay nothing twice.
+            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.Publish);
+            if (!applying) Owed(tag, "the loaded zones", () => ApplyGeneratedNetworkToLoadedZones(rules));
+        }
+        Log.LogInfo($"Staged island {tag} (id {work.Islands[tag - 1].Island.Id}) published" +
+            (appended ? $": road network {RoadSpatialGrid.RoadNetworkVersion}, append {RoadSpatialGrid.AppendCount}" : " with no roads"));
+        return null;
+    }
+
+    /// <summary>A step of staged island <paramref name="tag"/>'s publish that a fault after it joined skipped (<see cref="PublishStagedIsland"/>),
+    /// tried once more; a fault of its own said, never thrown.</summary>
+    private static void Owed(int tag, string what, Action step)
+    {
+        try { step(); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Log.LogError($"Staged island {tag}: {what} failed again after its publish (road_bake writes its terrain; its bridges spawn when those zones load again): {error}");
+        }
+    }
+
+#if ROADS_TESTS
+    /// <summary>Called at each step of a staged island's publish ("hidden", "folding", "shown", "joined") and as one is forgotten
+    /// ("forgetting", StagedIslands.Forget): a test's fault there.</summary>
+    internal static Action<string>? StagedPublishStepForTests;
+    /// <summary>Run on an island's worker as it starts building island <c>number</c> (admitted, its row claimed,
+    /// GenerationWork.BuildIsland), and whether it is built in the background: a test holds the island there.</summary>
+    internal static Action<int, bool>? IslandBuildsForTests;
+    /// <summary>The summary's road and staircase counts: a test that its counts are taken back.</summary>
+    internal static (int roads, int stairRuns) SummaryCountsForTests => (m_roadsGeneratedCount, m_stairRuns);
+#endif
 
     /// <summary>Drop the generation's pathfinders and the terrain grid they shared
     /// (<see cref="SharedTerrain"/>): kept, a world's grid held tens of MB for the
@@ -2928,8 +3493,10 @@ public static partial class RoadNetworkGenerator
     /// The bodies it made and kept (StairKeepOut.ForgetIsland: structures, deck models, leaving sets, each keyed by the island) and
     /// its ends' priced ways (StructureEnds.ForgetIslandPriced, the island in every key). The generation tables' pooled blocks
     /// (GenerationTables.IslandBuilt): freed to the operating system now, a running island's tables renting new ones as they need.
+    /// A memory that runs tight is reclaimed for the islands waiting to start (IslandAdmission.ReclaimIfTight), except after a
+    /// stop (<paramref name="reclaims"/> false): a blocking collection would only lengthen the stop.
     /// </summary>
-    private static void LetGoOfIsland(int island)
+    private static void LetGoOfIsland(int island, bool reclaims)
     {
         StructureEnds.ForgetIslandGates(island);
         StructureEnds.ForgetIslandPriced(island);
@@ -2943,7 +3510,7 @@ public static partial class RoadNetworkGenerator
             old.FoldTerrainMemoCounters();
             finders.Value = null;
         }
-        GenerationMemory.IslandAdmission.Running?.ReclaimIfTight();
+        if (reclaims) GenerationMemory.IslandAdmission.Running?.ReclaimIfTight();
     }
 
     /// <summary>A worker's reusable generation scratch. Registered only when allocated, cleared after every worker drains.</summary>
@@ -3004,12 +3571,24 @@ public static partial class RoadNetworkGenerator
         }
     }
 
+    /// <summary>A run's end, on the main thread: the game's lookups opened again (the seal, LocationLevelling.Unseal), and the
+    /// workers' prepared session let go of (<see cref="ReleaseWorkerSnapshot"/>) unless a staged queue holds it for the islands
+    /// its run left for later (StagedIslands.Take), which lets go of it once (StagedIslands.Release).</summary>
     internal static void ReleaseGenerationResources()
     {
         LocationLevelling.Unseal();
+        if (!StagedIslands.Holds) ReleaseWorkerSnapshot();
+    }
+
+    /// <summary>What a run's workers read and nothing else does: its world, record and searches with the terrain they share,
+    /// its locations not placed, its scratch, the junction fills as committed (read by the islands' stitches alone). Let go of once, at the run's end or at its staged queue's
+    /// (<see cref="ReleaseGenerationResources"/>).</summary>
+    internal static void ReleaseWorkerSnapshot()
+    {
         PlacedLocations.ForgetNotPlaced();
         ReleasePathfinders();
         RoadStairRuns.ClearPlanningGround();
+        RoadJunctionFillet.Reset();
         GenerationScratch.ReleaseAll();
         s_worldGround = null;
         m_generationWorld = null;
@@ -3050,45 +3629,68 @@ public static partial class RoadNetworkGenerator
     /// <see cref="m_roadsRefusedForGrade"/>, <see cref="m_roadsWithNoRoute"/>, <see cref="m_refusalReasons"/>), by its number
     /// (<see cref="CrossIslandReads.Me"/>), so a failed island's are taken back with its roads (<see cref="TakeBackCounts"/>); and so
     /// the debug summary's tallies of what it laid (<see cref="m_stairRuns"/>, <see cref="m_viaductsLaid"/>, <see cref="m_deckFlights"/>,
-    /// <see cref="m_bridgeDeckFlights"/>): a failed island's staircases, viaducts and flights are left out with its roads.</summary>
+    /// <see cref="m_bridgeDeckFlights"/>): a failed island's staircases, viaducts and flights are left out with its roads. Its
+    /// destinations (<see cref="m_destinationsSelected"/>, <see cref="m_destinationsConnected"/>, <see cref="m_destinationsNotPlaced"/>)
+    /// and arrivals off level (<see cref="m_reachedOffLevel"/>, <see cref="m_behindRidge"/>) stay counted as chosen. The worker
+    /// of an island hidden while it builds (CrossIslandReads.Hide) counts into its tally alone (<see cref="CountsShown"/>): the
+    /// summary's counters take all of it at its show (<see cref="FoldStagedCounts"/>) and none of it when it is forgotten.</summary>
     private sealed class IslandTally
     {
         internal int Roads, RefusedForGrade, NoRoute;
         internal int StairRuns, ViaductsLaid, DeckFlights, BridgeDeckFlights;
+        internal int Selected, Connected, NotPlaced, ReachedOffLevel, BehindRidge;
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Reasons = new();
+        /// <summary>Its counts in one fixed order (<see cref="CountFields"/> of them), for its checkpoint (WriteIslandRecords).</summary>
+        internal int[] Counts
+        {
+            get => new[] { Roads, RefusedForGrade, NoRoute, StairRuns, ViaductsLaid, DeckFlights, BridgeDeckFlights, Selected, Connected, NotPlaced, ReachedOffLevel, BehindRidge };
+            set
+            {
+                (Roads, RefusedForGrade, NoRoute, StairRuns, ViaductsLaid, DeckFlights) = (value[0], value[1], value[2], value[3], value[4], value[5]);
+                (BridgeDeckFlights, Selected, Connected, NotPlaced, ReachedOffLevel, BehindRidge) = (value[6], value[7], value[8], value[9], value[10], value[11]);
+            }
+        }
+        internal const int CountFields = 12;
     }
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, IslandTally> s_islandTallies = new();
     private static IslandTally? Tally => CrossIslandReads.Me is int me && me > 0 && me != CrossIslandReads.Kept ? s_islandTallies.GetOrAdd(me, _ => new IslandTally()) : null;
+
+    /// <summary>Whether a count on this thread reaches the summary's counters now: everywhere but on the worker of an island
+    /// hidden while it builds, whose counts wait in its tally (<see cref="FoldStagedCounts"/>).</summary>
+    private static bool CountsShown => !CrossIslandReads.IsHidden(CrossIslandReads.Tag);
+
 
     /// <summary>A road refused when built, for <paramref name="why"/> (<see cref="m_refusalReasons"/>), or only counted as
     /// refused (<see cref="m_roadsRefusedForGrade"/>) without one: the one count of a refusal, an island worker's tallied.</summary>
     private static void CountRefusal(string? why)
     {
         if (why != null) CountReason(why);
-        System.Threading.Interlocked.Increment(ref m_roadsRefusedForGrade);
+        if (CountsShown) System.Threading.Interlocked.Increment(ref m_roadsRefusedForGrade);
         if (Tally is IslandTally t) System.Threading.Interlocked.Increment(ref t.RefusedForGrade);
     }
 
     /// <summary>A refusal's reason counted (<see cref="m_refusalReasons"/>), an island worker's tallied.</summary>
     private static void CountReason(string why)
     {
-        m_refusalReasons.AddOrUpdate(why, 1, (_, n) => n + 1);
+        if (CountsShown) m_refusalReasons.AddOrUpdate(why, 1, (_, n) => n + 1);
         Tally?.Reasons.AddOrUpdate(why, 1, (_, n) => n + 1);
     }
 
     /// <summary>A road that found no route (<see cref="m_roadsWithNoRoute"/>), an island worker's tallied.</summary>
     private static void CountNoRoute()
     {
-        System.Threading.Interlocked.Increment(ref m_roadsWithNoRoute);
+        if (CountsShown) System.Threading.Interlocked.Increment(ref m_roadsWithNoRoute);
         if (Tally is IslandTally t) System.Threading.Interlocked.Increment(ref t.NoRoute);
     }
 
     /// <summary>A failed island's counts taken back from the summary's (<see cref="LeaveOutFailedIslands"/>): its roads are
-    /// left out, so the summary counts the roads and refusals of the islands published. Main thread, every worker stopped.</summary>
+    /// left out, so the summary counts the roads and refusals of the islands published. An island still hidden
+    /// (<see cref="ForgetStagedIsland"/>) gave the summary nothing: its tally goes, nothing is taken back. Main thread, every
+    /// worker stopped.</summary>
     private static void TakeBackCounts(int island)
     {
-        if (!s_islandTallies.TryRemove(island, out IslandTally? t)) return;
-        lock (m_recordGate) m_roadsGeneratedCount -= t.Roads;
+        if (!s_islandTallies.TryRemove(island, out IslandTally? t) || CrossIslandReads.IsHidden(island)) return;
+        lock (m_recordGate) { m_roadsGeneratedCount -= t.Roads; s_roadNumbers -= t.Roads; }
         System.Threading.Interlocked.Add(ref m_roadsRefusedForGrade, -t.RefusedForGrade);
         System.Threading.Interlocked.Add(ref m_roadsWithNoRoute, -t.NoRoute);
         System.Threading.Interlocked.Add(ref m_stairRuns, -t.StairRuns);
@@ -3097,6 +3699,28 @@ public static partial class RoadNetworkGenerator
         System.Threading.Interlocked.Add(ref m_bridgeDeckFlights, -t.BridgeDeckFlights);
         foreach (var reason in t.Reasons)
             if (m_refusalReasons.AddOrUpdate(reason.Key, 0, (_, had) => had - reason.Value) <= 0) m_refusalReasons.TryRemove(reason.Key, out _);
+    }
+
+    /// <summary>A hidden island's counts join the summary's at its show (<see cref="CountsShown"/>): all it counted, once; its
+    /// tally kept, as a shown island's is, so a publish failing after it takes them back (<see cref="TakeBackCounts"/>).
+    /// Main thread, its worker drained, before CrossIslandReads.Show.</summary>
+    internal static void FoldStagedCounts(int tag)
+    {
+        if (!CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not hidden: its counts reached the summary as it counted them");
+        if (!s_islandTallies.TryGetValue(tag, out IslandTally? t)) return;
+        lock (m_recordGate) m_roadsGeneratedCount += t.Roads;
+        System.Threading.Interlocked.Add(ref m_roadsRefusedForGrade, t.RefusedForGrade);
+        System.Threading.Interlocked.Add(ref m_roadsWithNoRoute, t.NoRoute);
+        System.Threading.Interlocked.Add(ref m_stairRuns, t.StairRuns);
+        System.Threading.Interlocked.Add(ref m_viaductsLaid, t.ViaductsLaid);
+        System.Threading.Interlocked.Add(ref m_deckFlights, t.DeckFlights);
+        System.Threading.Interlocked.Add(ref m_bridgeDeckFlights, t.BridgeDeckFlights);
+        System.Threading.Interlocked.Add(ref m_destinationsSelected, t.Selected);
+        System.Threading.Interlocked.Add(ref m_destinationsConnected, t.Connected);
+        System.Threading.Interlocked.Add(ref m_destinationsNotPlaced, t.NotPlaced);
+        System.Threading.Interlocked.Add(ref m_reachedOffLevel, t.ReachedOffLevel);
+        System.Threading.Interlocked.Add(ref m_behindRidge, t.BehindRidge);
+        foreach (var reason in t.Reasons) m_refusalReasons.AddOrUpdate(reason.Key, reason.Value, (_, had) => had + reason.Value);
     }
 
     /// <summary>PROCEDURALROADS_ROADS_LOG: say where each road was refused for crossing or running beside
@@ -4156,6 +4780,8 @@ public static partial class RoadNetworkGenerator
             return true;
         }
 
+        // Stored from here on: on an island built with checkpoints, the commit permit first (CheckpointWriter).
+        CheckpointWriter.BeforeStoring();
 #if ROADS_TESTS
         BeforeRoadStorage?.Invoke();
         RoadChecked?.Invoke(written!);
@@ -4309,13 +4935,13 @@ public static partial class RoadNetworkGenerator
         foreach (var (c, end, flight, run) in DeckFlightRuns(crossings, own))
         {
             JoinNetwork(run, flight.Plan, flight.Kit, atLocation: false, rules);
-            System.Threading.Interlocked.Increment(ref m_deckFlights);
+            if (CountsShown) System.Threading.Interlocked.Increment(ref m_deckFlights);
             IslandTally? flightsBy = Tally;
             if (flightsBy != null) System.Threading.Interlocked.Increment(ref flightsBy.DeckFlights);
             bool offABridge = !BridgeStructures.IsViaduct(c, GenerationWorld!, rules);
             if (offABridge)
             {
-                System.Threading.Interlocked.Increment(ref m_bridgeDeckFlights);
+                if (CountsShown) System.Threading.Interlocked.Increment(ref m_bridgeDeckFlights);
                 if (flightsBy != null) System.Threading.Interlocked.Increment(ref flightsBy.BridgeDeckFlights);
             }
             Log.LogDebug(FormattableString.Invariant(
@@ -4355,7 +4981,8 @@ public static partial class RoadNetworkGenerator
         lock (m_recordGate)
         {
             m_roadCrossings.AddRange(crossings);
-            roadNumber = ++m_roadsGeneratedCount;
+            roadNumber = ++s_roadNumbers;
+            if (CountsShown) m_roadsGeneratedCount++;
             if (Tally is IslandTally tally) tally.Roads++;
         }
         IslandNetworkChanged();
@@ -4366,7 +4993,7 @@ public static partial class RoadNetworkGenerator
         if (path.Count > 0)
         {
             string pinLabel = label ?? $"Road {roadNumber}";
-            lock (m_recordGate) { m_roadStartPoints.Add((path[0], pinLabel)); m_startTags[(path[0], pinLabel)] = CrossIslandReads.Tag; }
+            RecordStart(path[0], pinLabel);
         }
 #if ROADS_TESTS
         AfterStoringRoad?.Invoke();
@@ -8123,7 +8750,7 @@ public static partial class RoadNetworkGenerator
         RoadStairRuns.Laid(run, plan, kit);
         if (RoadsLog)
         {
-            System.Threading.Interlocked.Increment(ref m_stairRuns);
+            if (CountsShown) System.Threading.Interlocked.Increment(ref m_stairRuns);
             if (Tally is IslandTally laidBy) System.Threading.Interlocked.Increment(ref laidBy.StairRuns);
             t_stairRunsLaidHere++;
             // One line per end as laid, read on the ground its layout was decided on (StairEnds, the one end reader): an approach
@@ -8139,7 +8766,7 @@ public static partial class RoadNetworkGenerator
     /// and a line for each end with no way off it or not verified. The one invariant every gate reads ("ends: N ok, M miss,
     /// K gap"; beside it "U not verified", a foot whose road is not known, StairEnds.OntoItsRoad); and
     /// beside it the network's twin ways into locations ("twins: N").</summary>
-    private static void LogStairEnds(RoadRules rules)
+    internal static void LogStairEnds(RoadRules rules)
     {
         var world = GenerationWorld;
         var (lines, ok, miss, gap, unverified, unfinished) = StairEnds.AuditAll(run => StairEnds.GroundOf(world, rules), rules);
@@ -8876,14 +9503,15 @@ public static partial class RoadNetworkGenerator
         {
             if (c.Shared) continue;
             bool viaduct = IsViaduct(c, rules);
+            int tag = DvergrViaduct.KeepClearTag(c);
             if (viaduct) DvergrViaduct.MarkLaid(c);
             else if (!MeetsTheRoad(c, rules)) continue;
             var (near, far) = BridgeStructures.Ends(c, GenerationWorld, rules);
             float half = BridgeStructures.DeckHalfWidth(c, GenerationWorld, rules);
             BridgeStructures.UnderDeck? under = unders[c] = BridgeStructures.UnderDeckOf(c, GenerationWorld, rules);
             lock (m_laidDecks) m_laidDecks.Add(new LaidDeck(near, far, BridgeStructures.DeckHeight(c, GenerationWorld, rules), half, c.Center,
-                c.Width * 0.5f + half + 4f, CrossIslandReads.Tag, viaduct, c.Kind, c, under));
-            StairKeepOut.PartsChanged(CrossIslandReads.Tag);
+                c.Width * 0.5f + half + 4f, tag, viaduct, c.Kind, c, under));
+            StairKeepOut.PartsChanged(tag);
             IslandNetworkChanged();
         }
         // The cells under every deck (the search asks the one rule there, BridgeStructures.PassUnder, of every kit).
@@ -8903,7 +9531,7 @@ public static partial class RoadNetworkGenerator
         foreach (var c in crossings)
         {
             if (!c.ValleyJump || c.Shared) continue;
-            System.Threading.Interlocked.Increment(ref m_viaductsLaid);
+            if (CountsShown) System.Threading.Interlocked.Increment(ref m_viaductsLaid);
             if (Tally is IslandTally laidBy) System.Threading.Interlocked.Increment(ref laidBy.ViaductsLaid);
             if (RoadsLog) Log.LogInfo($"[VIADUCT] road {label ?? "(unlabelled)"}: {DvergrViaduct.Describe(c, GenerationWorld, rules)}");
         }
@@ -9621,14 +10249,15 @@ public static partial class RoadNetworkGenerator
     /// levelling, the roads' earthwork and the staircases' cuts): columns carried down where it lies lower than their layout
     /// read, then pieces wholly under it not placed, which the game breaks once it weighs them and drops their resources
     /// (<see cref="BuriedPieces"/>).
-    /// Once, after every island is built.
+    /// Once, after every island is built; with <paramref name="island"/>, that island's alone (a staged island's publish, run
+    /// as its worker saw the network: CrossIslandReads.On).
     /// </summary>
-    private static void DropBuriedPieces(RoadRules rules)
+    private static void DropBuriedPieces(RoadRules rules, int? island = null)
     {
         WorldGenerator? world = WorldGenerator.instance;
         if (world == null || StairStructures.Runs.Count == 0) return;
         var byPrefab = RoadsLog ? new SortedDictionary<string, int>(StringComparer.Ordinal) : null;
-        int dropped = StairStructures.SettleOnFinishedGround(StructureGround.Vertices(world, rules), byPrefab);
+        int dropped = StairStructures.SettleOnFinishedGround(StructureGround.Vertices(world, rules), byPrefab, island);
         if (byPrefab != null)
             Log.LogInfo($"  Staircases on the finished ground: pieces wholly under it, not placed: {dropped}; pieces the search left with nothing within reach to hold them: {StairLayout.SupportRefusals}" +
                 (byPrefab.Count == 0 ? "" : " (" + string.Join(", ", byPrefab.Select(kv => $"{kv.Value} {kv.Key}")) + ")"));
@@ -10090,10 +10719,79 @@ public static partial class RoadNetworkGenerator
     internal static int EntryStairsPerLocation => RoadRules.Ambient.EntryStairsPerLocation;
     /// <summary>Staircases onto placed locations' landings laid out this generation (tests).</summary>
     internal static int EntryStairLayouts;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<((float, float) location, int entrance), int> m_entryStairsTried = new();
-    /// <summary>Staircases onto placed locations' landings that could not be laid, by location, start and height:
-    /// read and written by the island worker that owns the location (TryGetValue and the indexer only).</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(((float, float) location, int entrance) target, int x, int z, int h, bool onTop), string> m_entryStairsFailed = new();
+    /// <summary>How many starts' staircases onto each placed location's landing could not be laid (<see cref="EntryStairsPerLocation"/>
+    /// spent), by location: the entrance staircase budget. Like <see cref="m_entryStairsFailed"/> it is the island's own (only the
+    /// island worker that owns the location reads and writes it), so it is kept as every other share of a staged island is
+    /// (StagedMap): apart while the island is hidden, in its checkpoint (IslandImage: a resumed island spends the budget its build
+    /// had spent, never a fresh one), forgotten with its attempt (<see cref="ForgetNetworkOn"/>: its next attempt from its start
+    /// spends a fresh one, as a build of it alone does), folded at its show (<see cref="FoldStagedEntryStairs"/>). With nothing
+    /// hidden (every run but a staged one) it is the published map alone, written as it always was.</summary>
+    private static readonly StagedMap<((float, float) location, int entrance), int> m_entryStairsTried = new();
+    /// <summary>Staircases onto placed locations' landings that could not be laid, by location, start and height, and why:
+    /// read and written by the island worker that owns the location; kept as <see cref="m_entryStairsTried"/> is.</summary>
+    private static readonly StagedMap<(((float, float) location, int entrance) target, int x, int z, int h, bool onTop), string> m_entryStairsFailed = new();
+
+    /// <summary>The staircase from the start <paramref name="key"/> names onto its landing could not be laid, for
+    /// <paramref name="why"/>: not laid out again from that start, and one more of the landing's
+    /// <see cref="EntryStairsPerLocation"/> starts spent (<paramref name="triedBefore"/> spent before it).</summary>
+    private static void EntryStairsNotLaid((((float, float) location, int entrance) target, int x, int z, int h, bool onTop) key, string why, int triedBefore)
+    {
+        m_entryStairsFailed.Set(key, why);
+        m_entryStairsTried.Set(key.target, triedBefore + 1);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s entrance staircase memo and budget (<see cref="m_entryStairsFailed"/>,
+    /// <see cref="m_entryStairsTried"/>), for its checkpoint (IslandImage, <see cref="WriteIslandRecords"/>) and the line its show
+    /// logs: each key it wrote, in key order.</summary>
+    private static void WriteEntryStairs(System.IO.BinaryWriter w, int tag)
+    {
+        m_entryStairsTried.WriteStaged(tag, w, Comparer<((float, float) location, int entrance)>.Default.Compare, WriteEntrance, (bw, v) => bw.Write(v));
+        m_entryStairsFailed.WriteStaged(tag, w, Comparer<(((float, float) location, int entrance) target, int x, int z, int h, bool onTop)>.Default.Compare,
+            (bw, k) => { WriteEntrance(bw, k.target); bw.Write(k.x); bw.Write(k.z); bw.Write(k.h); bw.Write(k.onTop); }, (bw, v) => bw.Write(v));
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s entrance staircase memo and budget read back (<see cref="WriteEntryStairs"/>)
+    /// where it has none: on the island's thread (IslandImage.Restore, <see cref="ReadIslandRecords"/>).</summary>
+    private static void ReadEntryStairs(System.IO.BinaryReader r, int tag)
+    {
+        m_entryStairsTried.ReadStaged(tag, r, 13, ReadEntrance, br => br.ReadInt32());
+        m_entryStairsFailed.ReadStaged(tag, r, 26, br => (ReadEntrance(br), br.ReadInt32(), br.ReadInt32(), br.ReadInt32(), br.ReadBoolean()), br => br.ReadString());
+    }
+
+    private static void WriteEntrance(System.IO.BinaryWriter w, ((float, float) location, int entrance) e) { w.Write(e.location.Item1); w.Write(e.location.Item2); w.Write(e.entrance); }
+    private static ((float, float) location, int entrance) ReadEntrance(System.IO.BinaryReader r) => ((r.ReadSingle(), r.ReadSingle()), r.ReadInt32());
+
+    /// <summary>Hidden island <paramref name="tag"/>'s entrance staircase memo and budget join the published ones at its show
+    /// (PublishStagedIsland, main thread), said once with a digest of what it held (its starts not laid out again, its landings
+    /// with starts spent): two builds of an island, one resumed from its checkpoint, publish the same digest when they spent the
+    /// same budget.</summary>
+    internal static void FoldStagedEntryStairs(int tag)
+    {
+        int failed = m_entryStairsFailed.StagedCount(tag), tried = m_entryStairsTried.StagedCount(tag);
+        long digest;
+        using (var stream = new System.IO.MemoryStream())
+        {
+            using (var w = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) WriteEntryStairs(w, tag);
+            digest = CheckpointCodec.Fnv(stream.ToArray(), (int)stream.Length);
+        }
+        m_entryStairsTried.Fold(tag);
+        m_entryStairsFailed.Fold(tag);
+        Log.LogDebug(FormattableString.Invariant($"Staged island {tag}: {failed} entrance staircase start(s) not laid out again, {tried} landing(s) with starts spent (entrance memo {digest:x16})"));
+    }
+
+#if ROADS_TESTS
+    /// <summary>A staircase onto a landing noted as not laid from a start, as a generation's search notes it (tests).</summary>
+    internal static void EntryStairsNotLaidForTests((((float, float) location, int entrance) target, int x, int z, int h, bool onTop) key, string why)
+    {
+        m_entryStairsTried.TryGetValue(key.target, out int tried);
+        EntryStairsNotLaid(key, why, tried);
+    }
+
+    /// <summary>What this thread's island reads of the memo for a start (tests): why its staircase is not laid out again (null:
+    /// it may be), and how many of its landing's starts were spent.</summary>
+    internal static (string? failed, int tried) EntryStairsMemoForTests((((float, float) location, int entrance) target, int x, int z, int h, bool onTop) key) =>
+        (m_entryStairsFailed.TryGetValue(key, out string? why) ? why : null, m_entryStairsTried.TryGetValue(key.target, out int tried) ? tried : 0);
+#endif
 
     /// <summary>How far from where a road ends a placed location's landing may be for the road to be carried on
     /// onto it: from the ring round a Dvergr entrance (41 m out, its landing 24 m) anywhere but its back. A
@@ -10343,8 +11041,7 @@ public static partial class RoadNetworkGenerator
                     out noStairs, rules, r.RockRadius, RoadLocationProtection.KeepsGround, r.Rocks, r.KeepSmallRocks, r.Root, top, placed: target);
             if (span == null)
             {
-                m_entryStairsFailed[failedKey] = noStairs;
-                m_entryStairsTried[failedKey.Item1] = triedHere + 1;
+                EntryStairsNotLaid(failedKey, noStairs, triedHere);
             }
         }
         // One climbing less than a player's height is not built (RoadStairRuns.ClimbsUnderAPlayer), from the road's end or carried
@@ -10360,8 +11057,7 @@ public static partial class RoadNetworkGenerator
         if (underAPlayer)
         {
             noStairs = FormattableString.Invariant($"{RoadStairRuns.UnderAPlayerRefusal}, its road's end at ({end.x:F1}, {end.y:F1}) not on the landing");
-            m_entryStairsFailed[failedKey] = noStairs;
-            m_entryStairsTried[failedKey.Item1] = triedHere + 1;
+            EntryStairsNotLaid(failedKey, noStairs, triedHere);
         }
         if (span != null)
         {
@@ -10375,16 +11071,14 @@ public static partial class RoadNetworkGenerator
             if (conflict == "" && placedLocation.BesideAMouth(target, LocationEndOf(span.Plan, end)) is string beside)
             {
                 conflict = beside;
-                m_entryStairsFailed[failedKey] = beside;
-                m_entryStairsTried[failedKey.Item1] = triedHere + 1;
+                EntryStairsNotLaid(failedKey, beside, triedHere);
             }
             // Laid out and clear of the location, but meeting the network as the rules forbid: as a failed layout, not laid
             // out again from this start, and counted toward the location's EntryStairsPerLocation.
             if (conflict == "" && meets(null, span) is string stairsMeet)
             {
                 conflict = stairsMeet;
-                m_entryStairsFailed[failedKey] = stairsMeet;
-                m_entryStairsTried[failedKey.Item1] = triedHere + 1;
+                EntryStairsNotLaid(failedKey, stairsMeet, triedHere);
             }
             if (conflict == "")
             {
@@ -10438,8 +11132,7 @@ public static partial class RoadNetworkGenerator
                     if (heldHeights != null) for (int i = 0; i < heldHeights.Count; i++) endPiece.Heights[i] = heldHeights[i];
                     (endPiece.Grades, endPiece.Landed, endPiece.StairAtStart, endPiece.StairAtEnd) = held;
                     conflict = FormattableString.Invariant($"{noWayOff} at ({offAt.x:F1}, {offAt.y:F1})");
-                    m_entryStairsFailed[failedKey] = conflict;
-                    m_entryStairsTried[failedKey.Item1] = triedHere + 1;
+                    EntryStairsNotLaid(failedKey, conflict, triedHere);
                     System.Threading.Interlocked.Increment(ref EntryStairsEndsRefused);
                 }
                 else
@@ -10779,7 +11472,7 @@ public static partial class RoadNetworkGenerator
         List<(string name, Vector3 position, float radius)> islandLocations,
         RoadRules rules, Vector3? overrideStart = null,
         float overrideStartRadius = 0f,
-        Replacer? replace = null)
+        Replacer? replace = null, IslandRoute? resume = null)
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
         if (islandLocations.Count == 0) return;
@@ -10791,7 +11484,7 @@ public static partial class RoadNetworkGenerator
         Log.LogDebug($"Island {island.Id}: {islandLocations.Count} locations");
         
         IslandActivity?.Stage("Connecting");
-        GenerateRoutedRoads(startPos, startRadius, islandLocations, rules, replace, island.Id);
+        GenerateRoutedRoads(startPos, startRadius, islandLocations, rules, replace, island.Id, resume);
     }
 
     #endregion
@@ -10806,8 +11499,12 @@ public static partial class RoadNetworkGenerator
     /// main thread. Throws, having logged why, when the footprint index could
     /// not be built (PrepareAndSeal returns false instead). The caller must
     /// Unseal() in a finally.
+    /// With <paramref name="seal"/> false (a staged queue prepared again during play, <see cref="BeginStagedResume"/>) nothing is
+    /// sealed, though the caches of the preparation before still go (LocationLevelling.Prepared): the game's own lookups go on
+    /// meanwhile, and its island's workers read sealed on their own threads
+    /// (StagedIslands.WorksOnThisThread).
     /// </summary>
-    private static IEnumerable<bool> PrepareAndSealSteps(RoadPreparation preparation)
+    private static IEnumerable<bool> PrepareAndSealSteps(RoadPreparation preparation, bool seal = true)
     {
         if(LocationLevelling.PrimeIncremental!=null && (LocationLevelling.CanPrimeIncrementally?.Invoke() ?? true))
             foreach(var step in RoadPreparation.Own(LocationLevelling.PrimeIncremental(preparation))) yield return step;
@@ -10825,7 +11522,8 @@ public static partial class RoadNetworkGenerator
             throw new InvalidOperationException("Road location preparation failed; no network was published.");
         }
         preparation.BeginStage("Finishing road preparation"); yield return true;
-        LocationLevelling.Seal();
+        if (seal) LocationLevelling.Seal();
+        else LocationLevelling.Prepared();
     }
 
     /// <summary>A search outside generation handed to a worker (ManualRoads.BeginSearch): the generation's own preparation
@@ -10834,7 +11532,7 @@ public static partial class RoadNetworkGenerator
     /// dictionary write off the main thread, as for a generation's island workers. Undone by <see cref="UnsealAfterSearch"/>.</summary>
     internal static void PrepareAndSealForSearch()
     {
-        using var preparation = new RoadPreparation(PrepareAndSealSteps);
+        using var preparation = new RoadPreparation(p => PrepareAndSealSteps(p));
         try { preparation.Drain(); }
         catch { LocationLevelling.Unseal(); throw; }
     }
@@ -10872,6 +11570,20 @@ public static partial class RoadNetworkGenerator
     /// </summary>
     private static void ResetGenerationState(WorldGenerator world, RoadRules rules)
     {
+        UseRunSearches(world, rules);
+        ResetGenerationCounters();
+        ResetDoors();
+        ResetReverseLeg();
+        EntranceArrivals.Reset();
+        RoadLocationProtection.Reset();
+        LocationWaysIn.Reset();
+    }
+
+    /// <summary>A run's world, record and searches (the main thread's and one per worker): the part of
+    /// <see cref="ResetGenerationState"/> a staged queue resumed on a loaded network takes alone (<see cref="BeginStagedResume"/>),
+    /// whose published islands' records the rest of that reset would wipe.</summary>
+    private static void UseRunSearches(WorldGenerator world, RoadRules rules)
+    {
         m_generationRules = rules;
         m_generationWorld = world;
         float clearance = RoadLocationProtection.Clearance(RoadConstants.RoadWidth);
@@ -10879,12 +11591,6 @@ public static partial class RoadNetworkGenerator
         m_threadPathfinders?.Dispose();
         s_newThreadFinder = () => NewFinder(world, clearance, rules);
         m_threadPathfinders = new System.Threading.ThreadLocal<RoadPathfinder?>(s_newThreadFinder, true);
-        ResetGenerationCounters();
-        ResetDoors();
-        ResetReverseLeg();
-        EntranceArrivals.Reset();
-        RoadLocationProtection.Reset();
-        LocationWaysIn.Reset();
     }
 
     /// <summary>One [DRESSCLIP] line for each distinct clip of a railing or parapet piece of a structure
@@ -10916,7 +11622,7 @@ public static partial class RoadNetworkGenerator
         m_reachedOffLevel = 0;
         m_behindRidge = 0;
         m_carriedToEdge = 0;
-        m_roadsGeneratedCount = 0;
+        m_roadsGeneratedCount = s_roadNumbers = 0;
         m_roadsRefusedForGrade = 0;
         m_refusalReasons.Clear();
         s_islandTallies.Clear();
@@ -10975,6 +11681,9 @@ public static partial class RoadNetworkGenerator
 
     internal static void ResetData()
     {
+        // A staged island being built is drained before anything here is cleared, and the staged session ends with the network
+        // it builds on (a terminal end: unload, a new run, a fault), its prepared session let go of.
+        StagedIslands.End();
         ResetGenerationCounters();
         ResetDoors();
         ResetReverseLeg();
@@ -10992,7 +11701,7 @@ public static partial class RoadNetworkGenerator
         ReleasePathfinders();
         RoadLocationProtection.Reset();
         m_roadStartPoints.Clear();
-        lock (m_recordGate) m_startTags.Clear();
+        lock (m_recordGate) { m_startTags.Clear(); m_stagedStarts.Clear(); }
         m_roadCrossings.Clear();
         StairStructures.Reset();
         WalkOn.Reset();
@@ -11117,7 +11826,7 @@ public static partial class RoadNetworkGenerator
             Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
             return;
         }
-        RoadNetworkPersistence.SaveGlobalRoadData(m_roadStartPoints, m_roadCrossings, StructurePlans.SpawnedZones);
+        RoadNetworkPersistence.SaveGlobalRoadData(GetRoadStartPoints(), CrossingsSnapshot(), StructurePlans.SpawnedZones);
     }
 
     /// <summary>
@@ -11132,7 +11841,7 @@ public static partial class RoadNetworkGenerator
         if (!RoadLifecycleManager.WritesTheNetwork)
             return;
         // The crossings too once a kit was chosen (whether they may be rewritten is the persistence's to say).
-        RoadNetworkPersistence.SaveBridgeZones(StructurePlans.SpawnedZones, m_kitsChosen ? m_roadCrossings : null);
+        RoadNetworkPersistence.SaveBridgeZones(StructurePlans.SpawnedZones, m_kitsChosen ? CrossingsSnapshot() : null);
     }
 
     /// <summary>Whether a crossing's kit was chosen this session (<see cref="ChooseKitsAsBuilt"/>): the crossings are saved
@@ -11148,7 +11857,7 @@ public static partial class RoadNetworkGenerator
     {
         if (WorldGenerator.instance is not WorldGenerator world) return;
         lock (m_recordGate)
-            if (BridgeStructures.ChooseKits(pieces, world, m_roadCrossings, rules)) m_kitsChosen = true;
+            if (BridgeStructures.ChooseKits(pieces, world, Visible(m_roadCrossings, CrossIslandReads.Capture()), rules)) m_kitsChosen = true;
     }
 
     /// <summary>The natural ground locations placed before their roads are made ready on (<see cref="PlacedLocations.Prepare"/>), at
@@ -11193,8 +11902,9 @@ public static partial class RoadNetworkGenerator
     internal static List<(string name, byte[] bytes)> SentRecords()
     {
         var records = new List<(string name, byte[] bytes)>();
+        var starts = GetRoadStartPoints();
         foreach (var (name, key) in RoadNetworkPersistence.SentRecords)
-            if (RoadNetworkPersistence.CurrentRecord(key, m_roadStartPoints) is byte[] bytes) records.Add((name, bytes));
+            if (RoadNetworkPersistence.CurrentRecord(key, starts) is byte[] bytes) records.Add((name, bytes));
         return records;
     }
 
@@ -11235,10 +11945,30 @@ public static partial class RoadNetworkGenerator
     {
         // Zones whose pieces stand keep them, whatever layout made them.
         StructurePlans.MarkSpawned(bridgeZones);
-        // What later roads (a manual one) keep clear of the saved viaducts, as the session that laid them did: their
-        // ends and clearance, their decks and the cells under them.
+        KeepClearOfReadViaducts(rules);
+    }
+
+    /// <summary>What later roads (a manual one, an island built after) keep clear of the read network's viaducts, as the session
+    /// that laid them did: their ends and clearance, their decks and the cells under them, measured again under the reader's tag
+    /// (<see cref="UseReadStructures"/>; a resumed staged queue's kept network, <see cref="KeepLoadedNetworkApart"/>).</summary>
+    private static void KeepClearOfReadViaducts(RoadRules rules)
+    {
         ForgetViaducts();
         KeepClearOfViaducts(m_roadCrossings, rules);
+    }
+
+    /// <summary>
+    /// A loaded network kept apart from the islands a resumed staged queue builds on it: every record of it tagged
+    /// <see cref="CrossIslandReads.Kept"/> by the one forgetting (<see cref="ForgetNetworkOn"/>, nothing taken) and its viaducts'
+    /// keep-clear measured again under that tag, as an island set built again keeps the rest (<see cref="KeepNetworkOff"/>). A
+    /// load leaves its records untagged, which every island worker reads; tagged, they are another island's work to the
+    /// resumed islands, as the published islands were to them in the session that began the queue. Main thread, no worker running.
+    /// </summary>
+    private static void KeepLoadedNetworkApart(RoadRules rules)
+    {
+        ForgetNetworkOn(_ => false, _ => false, _ => false, CrossIslandReads.Kept);
+        RoadSpatialGrid.ResumeLaying();
+        CrossIslandReads.On(CrossIslandReads.Kept, () => { KeepClearOfReadViaducts(rules); return true; });
     }
 
     /// <summary>
@@ -11321,14 +12051,51 @@ public static partial class RoadNetworkGenerator
             foreach (var s in gone) m_startTags.Remove(s);
             starts = m_roadStartPoints.RemoveAll(gone.Contains);
             if (retag != null) m_startTags.Clear();
+            foreach (int hidden in m_stagedStarts.Keys.Where(byTag).ToList()) m_stagedStarts.Remove(hidden);
         }
         ForgetReachedOn(locationsOn, everyStandOff: retag != null);
+        m_offLevel.Forget(byTag);
+        m_customLocations.Forget(byTag);
+        m_standOffRadius.Forget(byTag);
+        m_entryStairsFailed.Forget(byTag);
+        m_entryStairsTried.Forget(byTag);
+        PlacedLocations.ForgetStaged(byTag);
+        foreach (int hidden in s_stagedDoors.Keys) if (byTag(hidden)) s_stagedDoors.TryRemove(hidden, out _);
         RoadPitches.ForgetOn(byTag, Takes, retag);
         RoadJunctionFillet.ForgetOn(byTag, Takes, retag);
         int stairs = StairStructures.ForgetOn(byTag, Takes, retag);
         WalkOn.ForgetOn(locationsOn);
+        WalkOn.ForgetStaged(byTag);
+        LocationWaysIn.ForgetStaged(byTag);
         StructureAppendQueue.Forget(StructureAppendQueue.Zones.Where(zone => locationsOn(new Vector2(ZoneSystem.GetZonePos(zone).x, ZoneSystem.GetZonePos(zone).z))).ToList());
         return (points, starts, crossings, stairs);
+    }
+
+    /// <summary>
+    /// An island hidden while it builds (CrossIslandReads.Hide), forgotten by its tag and its land (<paramref name="onLand"/>):
+    /// a background island cancelled or failed. Everything it committed leaves every store by the one forgetting
+    /// (<see cref="ForgetNetworkOn"/> by tag alone), and what it staged for its show is dropped, its counts too (<see cref="TakeBackCounts"/>); the published network is left
+    /// as it was. With <paramref name="folded"/>, its publish (<see cref="PublishStagedIsland"/>) had begun joining it to the
+    /// published stores and failed before it joined the grid, shown or not: what the folds made untagged or merged goes as a
+    /// failed island's does (<see cref="LeaveOutFailedIslands"/>: its landings and ways in, by its land), its counts are taken
+    /// back, and the held ground and the structure plans are made again from what is left. Main thread, its worker drained,
+    /// before CrossIslandReads.Discard.
+    /// </summary>
+    internal static void ForgetStagedIsland(int tag, Func<Vector2, bool> onLand, bool folded = false)
+    {
+        if (!folded && !CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not hidden: only an island built out of sight is forgotten so");
+        ForgetNetworkOn(t => t == tag, _ => false, onLand, null);
+        TakeBackCounts(tag);
+        // What later roads keep clear of: its viaducts and decks alone go, the rest as they are (no whole rebuild, no public
+        // revision: its parts were its own, StairKeepOut.PartsChanged).
+        DvergrViaduct.ForgetIsland(tag);
+        lock (m_laidDecks) m_laidDecks.RemoveAll(d => d.Island == tag);
+        StairKeepOut.PartsChanged(tag);
+        if (!folded) return;
+        LocationWaysIn.ForgetOn(onLand);
+        PlacedLocations.ForgetLandedOn(onLand);
+        StructureGround.Rebuild();
+        StructurePlans.InvalidatePlans();
     }
 
     /// <summary>
@@ -11341,8 +12108,13 @@ public static partial class RoadNetworkGenerator
     /// </summary>
     private static void LeaveOutFailedIslands(GenerationWork work, RoadRules rules)
     {
-        if (work.FailedIslands.IsEmpty) return;
-        var failed = work.FailedIslands.OrderBy(f => f.number).ToList();
+        // The run's islands alone: one left for later that failed while the run built (a staged first load's queue builds them
+        // beside it) is the queue's (StagedIslands.Finish).
+        var failed = work.FailedIslands.Where(f => !work.Later.Contains(f.number - 1)).OrderBy(f => f.number).ToList();
+        if (failed.Count == 0) return;
+        // Forgetting replaces whole the stores the islands built beside the run write (ForgetNetworkOn): those are let go of
+        // first, kept waiting with their checkpoints, and started again once the network is published.
+        StagedIslands.Drain();
         Func<Vector2, bool> on = OnAny(failed.Select(f => f.island).ToList());
         var tags = new HashSet<int>(failed.Select(f => f.number));
         var (points, starts, crossings, stairs) = ForgetNetworkOn(tags.Contains, _ => false, on, null);
@@ -11354,14 +12126,22 @@ public static partial class RoadNetworkGenerator
         var lines = new List<string>();
         foreach (var (number, island, error) in failed)
         {
-            Vector2 at = island.Cells.Count > 0 ? island.CellToWorld(island.Cells[0]) : island.Center;
-            lines.Add($"Island {island.Id} (number {number} of the {work.Islands.Count} built) failed while its roads were built and has no roads; the other islands' roads are kept. " +
-                FormattableString.Invariant($"While none of its zones is explored, road_regen_islands {at.x:F0} {at.y:F0} builds it again. ") +
-                $"Cause: {error.GetBaseException().Message}");
+            lines.Add(FailedIslandLine(work, number, island, error));
             Log.LogWarning(lines[lines.Count - 1] + $"\n{error}");
         }
         work.FailedText = string.Join("\n", lines);
         Log.LogInfo($"Left out {failed.Count} failed island(s): dropped {points} stored record(s), {starts} road(s), {crossings} crossing(s), {stairs} staircase(s) on them");
+    }
+
+    /// <summary>What is said of island <paramref name="island"/> (number <paramref name="number"/> in the chosen order) that failed
+    /// while its roads were built: it has no roads, the others are kept, and where road_regen_islands builds it again. A run's
+    /// failed islands (<see cref="LeaveOutFailedIslands"/>) and one staged generation built after it alike.</summary>
+    internal static string FailedIslandLine(GenerationWork work, int number, Island island, Exception error)
+    {
+        Vector2 at = island.Cells.Count > 0 ? island.CellToWorld(island.Cells[0]) : island.Center;
+        return $"Island {island.Id} (number {number} of the {work.Islands.Count} built) failed while its roads were built and has no roads; the other islands' roads are kept. " +
+            FormattableString.Invariant($"While none of its zones is explored, road_regen_islands {at.x:F0} {at.y:F0} builds it again. ") +
+            $"Cause: {error.GetBaseException().Message}";
     }
 
     /// <summary>

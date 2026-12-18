@@ -763,6 +763,9 @@ internal sealed class StairKeepOut
     internal static void PartsChanged(int tag)
     {
         System.Threading.Interlocked.Increment(ref s_islandChanges.GetOrAdd(tag, _ => new System.Runtime.CompilerServices.StrongBox<long>()).Value);
+        // An island hidden while it builds changes its own parts only: the reads off a worker see none of it until its show
+        // (StructurePlans.IslandShown), when the public revision moves once.
+        if (CrossIslandReads.IsHidden(tag)) return;
         System.Threading.Interlocked.Increment(ref s_partsChanges);
     }
 

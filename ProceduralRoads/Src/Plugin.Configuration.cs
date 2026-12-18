@@ -4,6 +4,13 @@ namespace ProceduralRoads
 {
     public partial class ProceduralRoadsPlugin
     {
+        /// <summary>An On/Off entry of the .cfg (Analytics.Enabled, Roads.StagedGeneration).</summary>
+        public enum Toggle
+        {
+            On = 1,
+            Off = 0
+        }
+
         public static ConfigEntry<Heightmap.Biome> ExcludedDestinationBiomes = null!;
         public static ConfigEntry<int> IslandRoadPercentage = null!;
         public static ConfigEntry<int> WorldDestinationBudget = null!;
@@ -11,6 +18,8 @@ namespace ProceduralRoads
         public static ConfigEntry<string> CustomLocations = null!;
         public static ConfigEntry<string> RequiredLocations = null!;
         public static ConfigEntry<WeatheredStructures> WeatheredStructures = null!;
+        public static ConfigEntry<Toggle> StagedGeneration = null!;
+        public static ConfigEntry<int> StagedFirstLoadRadius = null!;
 
         /// <summary>When a generation entry takes effect, said in each one's description (the one home of that sentence).</summary>
         private const string NextGeneration = " Takes effect the next time roads are generated: a new world's first load, " +
@@ -80,7 +89,34 @@ namespace ProceduralRoads
                 "Takes effect the next time a world's roads are generated (a new world's first load, or road_generate), and is " +
                 "saved with them: a world that already has roads keeps the wear it was generated with, for structures not built " +
                 "yet, islands rebuilt by road_regen_islands and roads added by the manual road commands alike." + ServerValue);
+
+            StagedGeneration = config.Bind("Roads", "StagedGeneration", RoadRules.Default.StagedGeneration ? Toggle.On : Toggle.Off,
+                "On: a new world's first load builds the roads of the starter island and the islands within " +
+                "StagedFirstLoadRadius of the spawn, then lets players in while every other island's roads are built in the " +
+                "background (the same roads as Off, only built later). Off: every island's roads are built under the loading " +
+                "screen, before play. " +
+                "This applies to dedicated servers, where it is Off by default; a world hosted from the game (single player, or a " +
+                "player hosting) always works as On, with Play now on the loading screen (waiting there builds every island " +
+                "first). A first load that builds through land explored before (ExistingWorldFirstLoadRoads IncludeExplored) " +
+                "builds every island first either way. " +
+                "While islands are being built, road_generate and road_regen_islands are refused, and the manual road commands " +
+                "work only on islands already built; road_staged says what is left. " +
+                "A world saved, quit or crashed with islands still waiting finishes them in the background when it loads again, " +
+                "whatever this says; a game or mod update starts the islands that were in progress again." + FirstLoadOnly + ServerValue);
+
+            StagedFirstLoadRadius = config.Bind("Roads", "StagedFirstLoadRadius", (int)RoadRules.Default.StagedFirstLoadRadius,
+                new ConfigDescription("Used by every hosted world's first load and with StagedGeneration On on a dedicated server: how far from the spawn, in metres, an island's nearest " +
+                    "land may be for its roads to be built on the first load, before play. The starter island is always built " +
+                    "then; 0 builds it alone. Larger: more islands ready when you arrive, a longer first load. Smaller: a quicker " +
+                    "first load, more islands built in the background." + FirstLoadOnly + ServerValue,
+                    new AcceptableValueRange<int>(0, 20000)));
         }
+
+        /// <summary>When the staged-generation entries take effect, said in each one's description (the one home of that
+        /// sentence): they shape only a world's first network, and a world whose islands are still being built finishes them
+        /// with the values it started with.</summary>
+        private const string FirstLoadOnly = " Read when a world's roads are first built (a new world's first load). A world " +
+            "whose islands are still being built finishes them with the values it started with.";
 
         /// <summary>The .cfg's generation entries put on <paramref name="rules"/>: the one reader of their values, called only through
         /// <see cref="RoadRules.FromConfig"/> (a game entry, on the main thread). An entry not bound (the unit suite) leaves its
@@ -94,6 +130,8 @@ namespace ProceduralRoads
             CustomLocations = CustomLocations != null ? LocationNames.Parse(CustomLocations.Value) : rules.CustomLocations,
             RequiredLocations = RequiredLocations != null ? LocationNames.Parse(RequiredLocations.Value) : rules.RequiredLocations,
             Weathered = WeatheredStructures != null ? WeatheredStructures.Value : rules.Weathered,
+            StagedGeneration = StagedGeneration != null ? StagedGeneration.Value == Toggle.On : rules.StagedGeneration,
+            StagedFirstLoadRadius = StagedFirstLoadRadius != null ? StagedFirstLoadRadius.Value : rules.StagedFirstLoadRadius,
         };
 
         /// <summary>The 1.x settings 2.0 removed: a 1.x player's .cfg still holds them, and BepInEx writes a key no entry binds back

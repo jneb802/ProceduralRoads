@@ -44,6 +44,15 @@ public static class StructurePlans
         s_spawnedZones.Clear();
     }
 
+    /// <summary>Island <paramref name="tag"/> was shown (CrossIslandReads.Show, a staged island's publish): its structures, which
+    /// its worker never let into the plans or the parts' public revision, enter both once. Main thread.</summary>
+    internal static void IslandShown(int tag)
+    {
+        if (CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is still hidden");
+        StairKeepOut.PartsChanged(tag);
+        InvalidatePlans();
+    }
+
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
     public static void InvalidatePlans()
     {

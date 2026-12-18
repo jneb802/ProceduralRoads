@@ -29,7 +29,7 @@ public static class ConsoleCommands
     private static List<Minimap.PinData> s_modPins = new();
     private static List<GameObject> s_debugMarkers = new();
 
-    private static bool GenerationBusy(Terminal.ConsoleEventArgs args)
+    internal static bool GenerationBusy(Terminal.ConsoleEventArgs args)
     {
         if (!RoadLifecycleManager.IsGenerating) return false;
         args.Context.AddString("Road generation is in progress; use road_progress.");
@@ -72,6 +72,8 @@ public static class ConsoleCommands
             var p = RoadLifecycleManager.Progress;
             args.Context.AddString($"Road progress: run={p.RunId} phase={p.Phase} completed={p.Completed} total={p.Total} elapsed={p.ElapsedSeconds:F1}s frame={Time.frameCount}");
         });
+        new Terminal.ConsoleCommand("road_staged", "Staged generation's queue: islands left, the island being built, failures",
+            args => args.Context.AddString(StagedIslands.Status));
         new Terminal.ConsoleCommand("road_topology", "[all] Show the road topology this peer answers other mods from (the server's copy on a client)", args =>
         {
             RoadTopology? t = RoadTopologyService.Current;

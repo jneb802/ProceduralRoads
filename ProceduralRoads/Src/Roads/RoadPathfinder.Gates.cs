@@ -241,6 +241,7 @@ public partial class RoadPathfinder
     /// (<paramref name="offer"/>: OfferGates, or <paramref name="offerFromStair"/> for a stair-entered viaduct) where its near end is met.</summary>
     private void RunDeferred(GatedCrossing x, Action<GatedCrossing, bool> offer, Action<GatedCrossing, Vector2i> offerFromStair)
     {
+        RoadLifecycleManager.ThrowIfCancellationRequested();
         if (x.PendingViaduct is var (stairAt, byStairHere, atStart))
         {
             StructureEnds.CrossingGates? gates = LineGates(x.FromBank, x.ToBank);

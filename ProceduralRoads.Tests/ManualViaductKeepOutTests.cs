@@ -154,4 +154,54 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         Assert.Equal("passes under a viaduct's deck", RoadNetworkGenerator.BuiltRoadRefusal(under, new List<RoadCrossing>(), out Vector2 at, TestRecord.Current));
         Assert.True(Vector2.Distance(at, UnderTheWestEnd(viaduct).Points[1]) <= 20.5f, $"refused at {at}");
     }
+
+    /// <summary>A viaduct an island hidden while it builds lays (CrossIslandReads.Hide) is kept clear of on that island's
+    /// worker but in no keep-clear read off a worker, through both clearance asks (TooClose, IsTooClose) and the cells under
+    /// it (Standing, DecksOver), until it is shown; a list the caller names (others) carries no island and still clashes. The
+    /// records made again on the main thread (KeepClearOfViaducts after ResetStanding) keep it hidden, never shown early.</summary>
+    [Fact]
+    public void AHiddenIslandsViaductIsKeptClearOfOnlyByItsOwnWorkerUntilItsShow()
+    {
+        const int hidden = 3;
+        var across = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
+        RoadCrossing viaduct = Assert.Single(across.NewCrossings, c => c.ValleyJump);
+        Vector2 aside = new(0f, 8f), a = viaduct.FromBank + aside, b = viaduct.ToBank + aside;
+        int cx = Mathf.RoundToInt(viaduct.Center.x / RoadPathfinder.CellSize), cz = Mathf.RoundToInt(viaduct.Center.y / RoadPathfinder.CellSize);
+        var named = new[] { (viaduct.FromBank, viaduct.ToBank) };
+        void Seen(bool seen)
+        {
+            Assert.Equal(seen, DvergrViaduct.TooClose(a, b) != null);
+            Assert.Equal(seen, DvergrViaduct.IsTooClose(a, b));
+            Assert.Equal(seen, DvergrViaduct.Standing(cx, cz));
+            DvergrViaduct.DecksOver(cx, cz, out bool closed);
+            Assert.Equal(seen, closed);
+            Assert.NotNull(DvergrViaduct.TooClose(a, b, named));
+        }
+        void Lay() { DvergrViaduct.MarkLaid(viaduct); DvergrViaduct.MarkStanding(viaduct, (BridgeStructures.UnderDeck?)null); }
+        void OnWorker(Action act) { CrossIslandReads.Current = hidden; try { act(); } finally { CrossIslandReads.Current = 0; } }
+        try
+        {
+            Seen(false);
+            CrossIslandReads.Hide(hidden);
+            viaduct.Island = hidden;
+            OnWorker(Lay);
+            OnWorker(() => Seen(true));
+            Seen(false);
+
+            DvergrViaduct.ResetStanding();
+            Lay();
+            Seen(false);
+            OnWorker(() => Seen(true));
+
+            // Forgotten with its island (a discard): gone for its own worker too, then laid again.
+            DvergrViaduct.ForgetIsland(hidden);
+            OnWorker(() => Seen(false));
+            Seen(false);
+            Lay();
+
+            CrossIslandReads.Show(hidden);
+            Seen(true);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
 }

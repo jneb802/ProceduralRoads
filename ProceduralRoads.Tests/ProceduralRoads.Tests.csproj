@@ -127,6 +127,13 @@
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Machine.cs" Link="ModSrc/GenerationMemory.Machine.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkRouting.cs" Link="ModSrc/RoadNetworkRouting.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkRouting.Stitch.cs" Link="ModSrc/RoadNetworkRouting.Stitch.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkRouting.Continuation.cs" Link="ModSrc/RoadNetworkRouting.Continuation.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/CheckpointCodec.cs" Link="ModSrc/CheckpointCodec.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/IslandImage.cs" Link="ModSrc/IslandImage.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/CheckpointStore.cs" Link="ModSrc/CheckpointStore.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/CheckpointWriter.cs" Link="ModSrc/CheckpointWriter.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Image.cs" Link="ModSrc/RoadSpatialGrid.Image.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Image.cs" Link="ModSrc/RoadNetworkGenerator.Image.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadDoors.cs" Link="ModSrc/RoadDoors.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadWayIn.cs" Link="ModSrc/RoadWayIn.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Finished.cs" Link="ModSrc/RoadNetworkGenerator.Finished.cs"/>
@@ -199,6 +206,8 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadClearAreaManager.cs" Link="ModSrc/RoadClearAreaManager.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkCutoff.cs" Link="ModSrc/NetworkCutoff.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/IslandRegenPlan.cs" Link="ModSrc/IslandRegenPlan.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StagedIslands.cs" Link="ModSrc/StagedIslands.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StagedLogout.cs" Link="ModSrc/StagedLogout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkGround.cs" Link="ModSrc/NetworkGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ExistingWorldFirstLoad.cs" Link="ModSrc/ExistingWorldFirstLoad.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/TerrainFingerprint.cs" Link="ModSrc/TerrainFingerprint.cs"/>

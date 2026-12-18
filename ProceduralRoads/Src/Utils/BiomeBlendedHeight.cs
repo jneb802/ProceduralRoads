@@ -100,33 +100,45 @@ public static class BiomeBlendedHeight
     /// <summary>Counts the openings and closings: a thread's memo from before the last is forgotten.</summary>
     private static int s_heightsEpoch;
 
-    /// <summary>One opening of the height memo (<see cref="BeginHeights"/>): its world. Only the run that opened it closes it (<see cref="EndHeights"/>).</summary>
+    /// <summary>One opening of the height memo (<see cref="BeginHeights"/>): its world, and how many openers share it (a staged
+    /// first load's run and the islands built in the background beside it). It closes when the last of them ends (<see cref="EndHeights"/>).</summary>
     internal sealed class HeightsWindow
     {
         internal readonly WorldGenerator? World;
+        internal int Users = 1;
         internal HeightsWindow(WorldGenerator? world) { World = world; }
     }
+    private static readonly object s_heightsGate = new();
 
     /// <summary>A generation's workers start building in <paramref name="world"/> (RoadNetworkGenerator.GenerationWork.Compute,
-    /// beside RiverWeightReads): from now on each thread keeps the heights it reads there (<see cref="Heights"/>), read afresh.
-    /// The window this opened, for
-    /// <see cref="EndHeights"/>: it replaces any window open now (a cancelled run still ending).</summary>
+    /// beside RiverWeightReads): from now on each thread keeps the heights it reads there (<see cref="Heights"/>). The window
+    /// open on the same world is shared (its memo kept: a height is a fact of the world); one on another world is replaced (a
+    /// cancelled run still ending), heights then read afresh. The window this joined or opened, for <see cref="EndHeights"/>.</summary>
     internal static HeightsWindow BeginHeights(WorldGenerator world)
     {
-        var window = new HeightsWindow(world);
-        System.Threading.Interlocked.Increment(ref s_heightsEpoch);
-        System.Threading.Volatile.Write(ref s_heightsWindow, window);
-        return window;
+        lock (s_heightsGate)
+        {
+            HeightsWindow? open = s_heightsWindow;
+            if (open != null && ReferenceEquals(open.World, world)) { open.Users++; return open; }
+            var window = new HeightsWindow(world);
+            System.Threading.Interlocked.Increment(ref s_heightsEpoch);
+            System.Threading.Volatile.Write(ref s_heightsWindow, window);
+            return window;
+        }
     }
 
-    /// <summary>The workers that opened <paramref name="opened"/> have ended: if it is still the open window, heights are read
-    /// from the world again and each thread's memo is forgotten at its next read. A window another run opened since (a
-    /// cancelled run that ends after the next one starts) is left open: a run closes only what it opened.</summary>
+    /// <summary>One opener of <paramref name="opened"/> has ended: once none is left, if it is still the open window, heights are
+    /// read from the world again and each thread's memo is forgotten at its next read. A window opened since on another world
+    /// (a cancelled run that ends after the next one starts) is left open: an opener closes only what it opened.</summary>
     internal static void EndHeights(HeightsWindow? opened)
     {
         if (opened == null) return;
-        if (!ReferenceEquals(System.Threading.Interlocked.CompareExchange(ref s_heightsWindow, null, opened), opened)) return;
-        System.Threading.Interlocked.Increment(ref s_heightsEpoch);
+        lock (s_heightsGate)
+        {
+            if (--opened.Users > 0) return;
+            if (!ReferenceEquals(System.Threading.Interlocked.CompareExchange(ref s_heightsWindow, null, opened), opened)) return;
+            System.Threading.Interlocked.Increment(ref s_heightsEpoch);
+        }
     }
 
     /// <summary>
@@ -395,25 +407,38 @@ public static class BiomeBlendedHeight
         private readonly WorldGenerator m_world;
         private readonly int[] m_biome = new int[Side * Side];
         private static CornerGrid? s_grid;
+        private static readonly object s_gridGate = new();
+        /// <summary>How many openers share this grid (a staged first load's run and the islands built beside it).</summary>
+        private int m_users = 1;
         private CornerGrid(WorldGenerator world) { m_world = world; }
 
-        /// <summary>A generation's workers start building in <paramref name="world"/>: its corners are held from now on, read
-        /// afresh. The grid this opened, for <see cref="End"/> (it replaces any grid open now: a cancelled run still ending);
-        /// none for no world.</summary>
+        /// <summary>A generation's workers start building in <paramref name="world"/>: its corners are held from now on. The grid open
+        /// on the same world is shared (its corners are facts of the world); one on another world is replaced (a cancelled run
+        /// still ending), the corners read afresh. The grid this joined or opened, for <see cref="End"/>; none for no world.</summary>
         internal static CornerGrid? Begin(WorldGenerator world)
         {
             if (world == null) return null;
-            var grid = new CornerGrid(world);
-            System.Threading.Volatile.Write(ref s_grid, grid);
-            return grid;
+            lock (s_gridGate)
+            {
+                CornerGrid? open = s_grid;
+                if (open != null && ReferenceEquals(open.m_world, world)) { open.m_users++; return open; }
+                var grid = new CornerGrid(world);
+                System.Threading.Volatile.Write(ref s_grid, grid);
+                return grid;
+            }
         }
 
-        /// <summary>The workers that opened <paramref name="opened"/> have ended: if it is still the open grid, the corners are
-        /// read from the generator again and the grid let go. A grid another run opened since is left open: a run closes only
-        /// what it opened.</summary>
+        /// <summary>One opener of <paramref name="opened"/> has ended: once none is left, if it is still the open grid, the corners
+        /// are read from the generator again and the grid let go. A grid opened since on another world is left open: an opener
+        /// closes only what it opened.</summary>
         internal static void End(CornerGrid? opened)
         {
-            if (opened != null) System.Threading.Interlocked.CompareExchange(ref s_grid, null, opened);
+            if (opened == null) return;
+            lock (s_gridGate)
+            {
+                if (--opened.m_users > 0) return;
+                System.Threading.Interlocked.CompareExchange(ref s_grid, null, opened);
+            }
         }
 
         /// <summary>The open grid of <paramref name="world"/>, or none.</summary>

@@ -494,7 +494,7 @@ public class CorridorSnapTests
     {
         // Measured: a raised pool, a wade and a 38 m bridge ran 6 m beside a 53 m bridge; piece
         // by piece no bank matched, end to end both did.
-        var registry = (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+        var registry = RoadNetworkGenerator.CrossingRegistry;
         using var scope = new ValheimWorldScope().WithWorld(new Terrace());
         try
         {

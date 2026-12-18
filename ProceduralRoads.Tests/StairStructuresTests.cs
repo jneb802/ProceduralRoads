@@ -205,4 +205,200 @@ public class StairStructuresTests : IDisposable
         Assert.Contains(second, over!);
         Assert.DoesNotContain(first, over!);
     }
+
+    /// <summary>A staircase an island hidden while it builds adds is in no read of the runs off a worker (the runs, the save,
+    /// the dressing pass) while its own worker reads it; settling that island alone on the finished ground settles its runs
+    /// and leaves a published run, its pieces and its ground as they were.</summary>
+    [Fact]
+    public void AHiddenIslandsStaircaseIsUnseenOffAWorkerAndSettledAlone()
+    {
+        const int hidden = 4;
+        try
+        {
+            StairRun a = Flight();
+            StairStructures.Add(a);
+            StairStructures.Settle(a, (x, z) => Ground(x, z));
+            byte[] savedA = StairStructures.Serialize();
+            Assert.NotEmpty(a.Ground);
+            var groundA = a.Ground.ToList();
+            var piecesA = a.Pieces.Select(p => (p.Kind, p.Prefab, p.Position)).ToList();
+
+            CrossIslandReads.Hide(hidden);
+            StairPlan plan = StairLayout.Build(new Vector2(30, 0), new Vector2(30, 40), (x, z) => 0.5f * z);
+            Assert.True(plan.Reached, plan.Reason);
+            StairRun b = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, plan);
+            CrossIslandReads.Current = hidden;
+            try { StairStructures.Add(b); }
+            finally { CrossIslandReads.Current = 0; }
+
+            Assert.Same(a, Assert.Single(StairStructures.Runs));
+            Assert.Equal(savedA, StairStructures.Serialize());
+            Assert.Equal(1, StairStructures.DressAll(WorldGenerator.instance!).dressed);
+            Assert.Equal(2, CrossIslandReads.On(hidden, () => StairStructures.Runs).Count);
+
+            CrossIslandReads.On(hidden, () => StairStructures.SettleOnFinishedGround((x, z) => 0.5f * z, null, hidden));
+            Assert.NotEmpty(b.Ground);
+            Assert.Equal(groundA, a.Ground);
+            Assert.Equal(piecesA, a.Pieces.Select(p => (p.Kind, p.Prefab, p.Position)).ToList());
+            Assert.Equal(savedA, StairStructures.Serialize());
+
+            CrossIslandReads.Show(hidden);
+            Assert.Equal(2, StairStructures.Runs.Count);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>A hidden island's staircase over a published one's vertex with a lower walk, its road climbing the same cell,
+    /// takes nothing from the published indexes: off a worker the cut floor, the climbed cell and the held ground are the
+    /// published ones; its own worker reads its lower floor and its cell. Shown, they join as its add would have written them;
+    /// forgotten, the published results stand as they were, with no gap.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenIslandsStaircaseTakesNothingFromThePublishedIndexes(bool show)
+    {
+        const int hidden = 6;
+        try
+        {
+            StairRun a = Flight();
+            StairStructures.Add(a);
+            Vector3 step = a.Pieces.First(p => p.Kind == StructurePieceKind.StairStep).Position;
+            var vertex = new Vector2(Mathf.Round(step.x), Mathf.Round(step.z));
+            float floorA = StairStructures.CutFloor(vertex);
+            Assert.True(floorA > float.NegativeInfinity);
+            var climbed = new Vector2(step.x, step.z);
+            int cx = Mathf.RoundToInt(climbed.x / RoadPathfinder.CellSize), cz = Mathf.RoundToInt(climbed.y / RoadPathfinder.CellSize);
+            StairStructures.MarkLaid(new[] { climbed });
+
+            CrossIslandReads.Hide(hidden);
+            StairRun b = Flight();
+            foreach (StructurePiece p in b.Pieces) p.Position += new Vector3(0f, -5f, 0f);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                StairStructures.Add(b);
+                StairStructures.MarkLaid(new[] { climbed });
+                StairStructures.Settle(b, (x, z) => Ground(x, z) - 5f);
+            }
+            finally { CrossIslandReads.Current = 0; }
+
+            Assert.Equal(floorA, StairStructures.CutFloor(vertex));
+            Assert.True(StairStructures.OnLaidStair(cx, cz));
+            Assert.Null(StructureGround.Held(vertex));
+            Assert.True(CrossIslandReads.On(hidden, () => StairStructures.CutFloor(vertex)) < floorA - 4f);
+            Assert.True(CrossIslandReads.On(hidden, () => StairStructures.OnLaidStair(cx, cz)));
+
+            if (show)
+            {
+                StairStructures.FoldStaged(hidden);
+                CrossIslandReads.Show(hidden);
+                Assert.True(StairStructures.CutFloor(vertex) < floorA - 4f);
+                Assert.NotNull(StructureGround.Held(vertex));
+            }
+            else
+            {
+                StairStructures.ForgetOn(t => t == hidden, _ => false, null);
+                CrossIslandReads.Discard(hidden);
+                StairStructures.FoldStaged(hidden);
+                Assert.Equal(floorA, StairStructures.CutFloor(vertex));
+                Assert.True(StairStructures.OnLaidStair(cx, cz));
+                Assert.Null(StructureGround.Held(vertex));
+                Assert.Same(a, Assert.Single(StairStructures.Runs));
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); StructureGround.Rebuild(); }
+    }
+
+    /// <summary>
+    /// The publish's race (RoadNetworkGenerator.PublishStagedIsland: StairStructures.FoldStaged, then CrossIslandReads.Show):
+    /// between island a's fold and its show, island b, still building, swaps one of its own staircases (a landing cut back,
+    /// RoadStairRuns.LayLanding -> StairStructures.Swap), which makes the walk floor again. A's floors, already folded into the
+    /// published floor, stay there: off a worker, once a is shown, the cut under its staircase is held at its walk. Before, the
+    /// remake sorted a's runs by "is a hidden" (still true until its show) and put its floors back apart, where nothing folds them
+    /// again: the cut floor under a's published staircase read negative infinity. B's own floors stay its own.
+    /// </summary>
+    [Fact]
+    public void AnotherIslandsStaircaseSwappedAsAnIslandPublishesLeavesTheFoldedWalkFloorPublished()
+    {
+        const int a = 7, b = 8;
+        try
+        {
+            CrossIslandReads.Hide(a);
+            CrossIslandReads.Hide(b);
+            StairRun runA = Flight();
+            StairPlan planB = StairLayout.Build(new Vector2(30, 0), new Vector2(30, 40), (x, z) => 0.5f * z);
+            Assert.True(planB.Reached, planB.Reason);
+            StairRun runB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, planB);
+            CrossIslandReads.On(a, () => { StairStructures.Add(runA); return 0; });
+            CrossIslandReads.On(b, () => { StairStructures.Add(runB); return 0; });
+            Vector3 stepA = runA.Pieces.First(p => p.Kind == StructurePieceKind.StairStep).Position;
+            Vector3 stepB = runB.Pieces.First(p => p.Kind == StructurePieceKind.StairStep).Position;
+            var vertexA = new Vector2(Mathf.Round(stepA.x), Mathf.Round(stepA.z));
+            var vertexB = new Vector2(Mathf.Round(stepB.x), Mathf.Round(stepB.z));
+            float floorA = CrossIslandReads.On(a, () => StairStructures.CutFloor(vertexA));
+            float floorB = CrossIslandReads.On(b, () => StairStructures.CutFloor(vertexB));
+            Assert.True(floorA > float.NegativeInfinity && floorB > float.NegativeInfinity);
+
+            StairStructures.FoldStaged(a);
+            // Island b's worker swaps its own staircase between a's fold and a's show.
+            StairRun trimmedB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, planB);
+            Assert.True(CrossIslandReads.On(b, () => StairStructures.Swap(runB, trimmedB)));
+            CrossIslandReads.Show(a);
+
+            Assert.Equal(floorA, StairStructures.CutFloor(vertexA));
+            Assert.Equal(floorB, CrossIslandReads.On(b, () => StairStructures.CutFloor(vertexB)));
+            Assert.Equal(float.NegativeInfinity, StairStructures.CutFloor(vertexB));
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>A hidden island's staircases read back from its checkpoint (StairStructures.ReadIsland) whose record is refused
+    /// part way (a later run of another island) leave nothing behind: no run and no laid plan of a run read before the refusal
+    /// (RoadStairRuns.ReadLaid used to lay each plan as it was read). And a drained island's runs, forgotten by its tag, are no
+    /// longer laid this generation either.</summary>
+    [Fact]
+    public void AStaircaseImageRefusedPartWayLeavesNoLaidPlanAndADrainedIslandsPlansGoWithIt()
+    {
+        const int tag = 5;
+        try
+        {
+            CrossIslandReads.Hide(tag);
+            StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
+            Assert.True(plan.Reached, plan.Reason);
+            byte[] Image(int secondIsland)
+            {
+                using var stream = new MemoryStream();
+                using (var w = new BinaryWriter(stream))
+                {
+                    w.Write(2);
+                    StairRun first = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+                    first.Island = tag;
+                    CheckpointCodec.WriteFields(w, first);
+                    w.Write(true);
+                    CheckpointCodec.WriteFields(w, plan);
+                    CheckpointCodec.WriteFields(w, StairKit.Stone);
+                    StairRun second = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, plan);
+                    second.Island = secondIsland;
+                    CheckpointCodec.WriteFields(w, second);
+                    w.Write(false);
+                    w.Write(0);
+                }
+                return stream.ToArray();
+            }
+            int laid = RoadStairRuns.LaidCountForTests;
+
+            var refused = new BinaryReader(new MemoryStream(Image(secondIsland: tag + 1)));
+            Assert.Throws<InvalidDataException>(() => CrossIslandReads.On(tag, () => { StairStructures.ReadIsland(refused, tag, RoadRules.OfNetwork); return 0; }));
+            Assert.Equal(laid, RoadStairRuns.LaidCountForTests);
+            Assert.Empty(CrossIslandReads.On(tag, () => StairStructures.Runs));
+
+            var read = new BinaryReader(new MemoryStream(Image(secondIsland: tag)));
+            CrossIslandReads.On(tag, () => { StairStructures.ReadIsland(read, tag, RoadRules.OfNetwork); return 0; });
+            Assert.Equal(2, CrossIslandReads.On(tag, () => StairStructures.Runs).Count);
+            Assert.Equal(laid + 1, RoadStairRuns.LaidCountForTests);
+            StairStructures.ForgetOn(t => t == tag, _ => false, null);
+            Assert.Equal(laid, RoadStairRuns.LaidCountForTests);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
 }

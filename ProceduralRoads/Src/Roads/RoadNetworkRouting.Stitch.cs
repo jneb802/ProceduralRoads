@@ -245,39 +245,47 @@ public static partial class RoadNetworkGenerator
     /// <see cref="StitchMaxGap"/> in deterministic Kruskal MST order, and runs budgeted multi-source multi-target A*
     /// (<see cref="RoadPathfinder.FindPathToNetwork(IReadOnlyList{ValueTuple{Vector2, float}}, float, Func{bool}, IReadOnlyList{Vector2}?, Func{Vector2, bool}?, Vector2?, int?)"/>)
     /// from well-spaced level frontier junctions on the smaller component toward the larger component, committing winners
-    /// through <see cref="GenerateRoad"/> (<c>fromNetwork: true</c>).
+    /// through <see cref="GenerateRoad"/> (<c>fromNetwork: true</c>). From where <paramref name="state"/> stands, where given (an
+    /// island's routing, <see cref="IslandRoute"/>): the network as the stitch first read it, its next pair and its unions;
+    /// <paramref name="stepped"/> after each pair.
     /// </summary>
     internal static int StitchComponents(RoadPathfinder finder, WorldGenerator? world, Vector3? start, float radius,
-        IReadOnlyList<(string name, Vector3 position, float radius)> locations, List<Vector2> hints, int islandId, RoadRules rules)
+        IReadOnlyList<(string name, Vector3 position, float radius)> locations, List<Vector2> hints, int islandId, RoadRules rules,
+        Stitching? state = null, Action? stepped = null)
     {
         if (world == null || !RoadSpatialGrid.IsInitialized) return 0;
-        List<RoadTopology.SourcePoint> points = RoadSpatialGrid.SnapshotVisibleRoadPoints();
-        if (points.Count < 2) return 0;
-
-        List<RoadCrossing> crossings = CrossingsSnapshot();
-        IReadOnlyList<StairRun> runs = StairStructures.Runs;
-        var links = new List<RoadTopology.SourceLink>(crossings.Count + runs.Count);
-        var structureSpans = new List<(Vector2 a, Vector2 b)>(crossings.Count + runs.Count);
-        foreach (RoadCrossing c in crossings)
+        var st = state ?? new Stitching();
+        if (st.Points == null)
         {
-            if (c.Invalid) continue;
-            links.Add((c.FromBank, c.ToBank));
-            structureSpans.Add((c.FromBank, c.ToBank));
+            st.Points = RoadSpatialGrid.SnapshotVisibleRoadPoints();
+            if (st.Points.Count < 2) return 0;
+            List<RoadCrossing> crossings = CrossingsSnapshot();
+            IReadOnlyList<StairRun> runs = StairStructures.Runs;
+            foreach (RoadCrossing c in crossings)
+            {
+                if (c.Invalid) continue;
+                st.Links.Add((c.FromBank, c.ToBank));
+                st.Spans.Add((c.FromBank, c.ToBank));
+            }
+            foreach (StairRun run in runs)
+            {
+                st.Links.Add(TopologyLink(run));
+                st.Spans.Add((run.From, run.To));
+            }
+            if (start is Vector3 s && radius > 0f)
+                st.Yards.Add((new Vector2(s.x, s.z), radius));
+            for (int i = 0; i < locations.Count; i++)
+            {
+                if (locations[i].radius <= 0f) continue;
+                st.Yards.Add((new Vector2(locations[i].position.x, locations[i].position.z), locations[i].radius));
+            }
         }
-        foreach (StairRun run in runs)
-        {
-            links.Add(TopologyLink(run));
-            structureSpans.Add((run.From, run.To));
-        }
-
-        var sourceLocations = new List<RoadTopology.SourceLocation>(locations.Count + 1);
-        if (start is Vector3 s && radius > 0f)
-            sourceLocations.Add(Yard(new Vector2(s.x, s.z), radius));
-        for (int i = 0; i < locations.Count; i++)
-        {
-            if (locations[i].radius <= 0f) continue;
-            sourceLocations.Add(Yard(new Vector2(locations[i].position.x, locations[i].position.z), locations[i].radius));
-        }
+        else if (st.Points.Count < 2) return 0;
+        List<RoadTopology.SourcePoint> points = st.Points;
+        var links = st.Links;
+        var structureSpans = st.Spans;
+        var sourceLocations = new List<RoadTopology.SourceLocation>(st.Yards.Count);
+        foreach (var (centre, yardRadius) in st.Yards) sourceLocations.Add(Yard(centre, yardRadius));
 
         RoadTopology.ComponentMap map = RoadTopology.BuildComponents(RoadRide.Reach, points, links, sourceLocations);
         if (map.Components <= 1) return 0;
@@ -341,8 +349,17 @@ public static partial class RoadNetworkGenerator
             return x.b.CompareTo(y.b);
         });
 
-        int[] compParent = new int[compTotal];
-        for (int c = 0; c < compTotal; c++) compParent[c] = c;
+        // The unions so far (a resumed stitch's), else each component its own.
+        if (st.Parent != null && st.Parent.Length != compTotal)
+            throw new System.IO.InvalidDataException($"stitch unions over {st.Parent.Length} components, the network it read has {compTotal}");
+        if (st.Parent == null)
+        {
+            st.Parent = new int[compTotal];
+            for (int c = 0; c < compTotal; c++) st.Parent[c] = c;
+            st.Size = compSize;
+        }
+        int[] compParent = st.Parent;
+        compSize = st.Size!;
         int FindRoot(int c)
         {
             while (compParent[c] != c) { compParent[c] = compParent[compParent[c]]; c = compParent[c]; }
@@ -478,13 +495,19 @@ public static partial class RoadNetworkGenerator
         // Ring ends already trimmed back to a junction this stitch (TrimSecondWaysIn).
         var trimmedEnds = new HashSet<(int road, bool atStart)>();
         int iterBudget = Math.Min(StitchIterations, finder.MaxIterations);
-        int pairsTried = 0, stitched = 0;
-        for (int pIdx = 0; pIdx < pairs.Count && pairsTried < StitchMaxPairsPerIsland; pIdx++)
+        while (st.Pair < pairs.Count && st.PairsTried < StitchMaxPairsPerIsland)
+        {
+            TryPair(st.Pair++);
+            stepped?.Invoke();
+        }
+        return st.Stitched;
+
+        void TryPair(int pIdx)
         {
             RoadLifecycleManager.ThrowIfCancellationRequested();
             var (a, b, gapSq) = pairs[pIdx];
             int ra = FindRoot(a), rb = FindRoot(b);
-            if (ra == rb) continue;
+            if (ra == rb) return;
 
             // Search from smaller component toward larger component (tie-break: lower root ID).
             int srcRoot = compSize[ra] < compSize[rb] || (compSize[ra] == compSize[rb] && ra < rb) ? ra : rb;
@@ -494,12 +517,12 @@ public static partial class RoadNetworkGenerator
             {
                 (srcRoot, dstRoot) = (dstRoot, srcRoot);
                 starts = SelectFrontier(srcRoot, dstRoot);
-                if (starts.Count == 0) continue;
+                if (starts.Count == 0) return;
             }
             List<Vector2> hintsDst = SelectHints(dstRoot);
-            if (hintsDst.Count == 0) continue;
+            if (hintsDst.Count == 0) return;
 
-            pairsTried++;
+            st.PairsTried++;
             System.Threading.Interlocked.Increment(ref m_componentStitchAttempts);
             var triedEnds = new List<Vector2>();
             bool OnSrc(Vector2 q) => map.ComponentOf(q, RoadRide.Reach) is int c && c >= 0 && FindRoot(c) == srcRoot;
@@ -556,7 +579,7 @@ public static partial class RoadNetworkGenerator
                 if (built)
                 {
                     UnionRoot(srcRoot, dstRoot);
-                    stitched++;
+                    st.Stitched++;
                     System.Threading.Interlocked.Increment(ref m_componentsStitched);
                     Log.LogInfo(FormattableString.Invariant(
                         $"[STITCH] island {islandId}: connected C{srcRoot} -> C{dstRoot} from ({depart.x:F1}, {depart.y:F1}) to ({end.x:F1}, {end.y:F1}) (gap {Mathf.Sqrt(gapSq):F0} m, try {attempt + 1})"));
@@ -595,6 +618,5 @@ public static partial class RoadNetworkGenerator
                 }
             }
         }
-        return stitched;
     }
 }

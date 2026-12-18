@@ -18,7 +18,7 @@ public partial class LocationsFirstTests
     {
         PlacedLocation cave = Cave();
         var inside = new Vector2(3f, 2f);
-        Func<int, int, float> Predictor() => RoadTerrainModifier.FinishedGround((x, z) => _world.GetHeight(x, z));
+        Func<int, int, float> Predictor() => RoadTerrainModifier.FinishedGround((x, z) => _world.GetHeight(x, z), TestRecord.Current);
         // Not on the preload list: not known, to the writer and the predictor alike.
         Assert.Null(PlacedLocations.GroundAt(inside));
         Assert.True(float.IsNaN(Predictor()(3, 2)));
@@ -38,8 +38,7 @@ public partial class LocationsFirstTests
 
     /// <summary>A location placed first whose levelling leaves it no landing (no flat, no smoothing) still publishes the ground
     /// it leaves: knowing its ground and having a landing are two facts. Held on a Location with no measured entrance: one with an
-    /// entrance (the frost cave) always has a landing, its entrance's (roads aim at measured entrances, the owner's decision of
-    /// 16 Nov 2026: "I think we should explore trying to aim for the entrances. We can fall back if needed if we can't";
+    /// entrance (the frost cave) always has a landing, its entrance's (roads aim at measured entrances and fall back where they cannot reach them;
     /// PlacedLocations.FlatFor), and publishes its ground as well.</summary>
     [Fact]
     public void APlacedLocationWithNoLandingStillPublishesItsGround()
@@ -50,7 +49,7 @@ public partial class LocationsFirstTests
             Ops = new List<LevelOp> { new LevelOp(0f, 0f, 0f, 0f, false, 0f, 0f) }, X0 = -60, Z0 = -60, W = 121, H = 121,
         };
         PlacedLocations.Remember(record);
-        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z), TestRecord.Current);
         Assert.False(PlacedLocations.TryGetReady(record.Centre, out _));
         float expected = PlacedLocationGround.Sampler(record.Ground((x, z) => _world.GetHeight(x, z)), record.X0, record.Z0, record.W, record.H)(3f, 2f);
         Assert.Equal(expected, PlacedLocations.GroundAt(new Vector2(3f, 2f)));
@@ -58,7 +57,7 @@ public partial class LocationsFirstTests
         PlacedLocations.Reset();
         record.Prefab = "MountainCave02";
         PlacedLocations.Remember(record);
-        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => _world.GetHeight(x, z), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(record.Centre, out PlacedLocation landed));
         Assert.NotEmpty(landed.Entrances);
         Assert.Equal(expected, PlacedLocations.GroundAt(new Vector2(3f, 2f)));
@@ -120,16 +119,19 @@ public partial class LocationsFirstTests
         FormattableString.Invariant($"{p.Prefab}({p.Position.x:F1},{p.Position.y:F1},{p.Position.z:F1})")));
 
     /// <summary>A road's staircase up to a placed location's raised landing climbs onto it, and no walked piece of it stands
-    /// under the ground the location leaves (beyond an approach's cover). On the natural ground it stayed at the road's level,
-    /// 6 m down inside the landing.</summary>
+    /// under the ground the location leaves (beyond an approach's cover): the ground the terrain writer leaves to the location
+    /// (RoadLocationProtection.KeepsGround, the one line: the ground under its own pieces and kept rocks). Elsewhere in its
+    /// footprint a staircase's own cut may take it into the landing (earthwork near a Location, never under its pieces).
+    /// On the natural ground it stayed at the road's level, 6 m down inside the landing.</summary>
     [Fact]
     public void AStaircaseOntoAPlacedLocationsRaisedLandingIsNotBuriedInIt()
     {
         List<StructurePiece> walked = OntoTheRaisedLanding().Pieces.FindAll(p => p.Kind != StructurePieceKind.StairSupport);
         Assert.Equal(56f, walked.Max(RoadStairRuns.Surface), 0);
         var buried = walked.FindAll(p =>
-            (PlacedLocations.GroundAt(new Vector2(p.Position.x, p.Position.z)) ?? 50f) - RoadStairRuns.Surface(p) > StairCover.ApproachRefusal);
-        Assert.True(buried.Count == 0, "under the landing: " + Said(buried));
+            (PlacedLocations.GroundAt(new Vector2(p.Position.x, p.Position.z)) ?? 50f) - RoadStairRuns.Surface(p) > StairCover.ApproachRefusal
+            && RoadLocationProtection.KeepsGround(new Vector2(p.Position.x, p.Position.z)));
+        Assert.True(buried.Count == 0, "under the ground the landing keeps: " + Said(buried));
     }
 
     /// <summary>A staircase's kit chooses its supports on the ground as locations will leave it (StairStructures.Dresser): the
@@ -147,8 +149,7 @@ public partial class LocationsFirstTests
 
     /// <summary>A staircase onto a placed location's raised landing dresses the same whether its first zone is built in the
     /// session that generated the network or after the world is saved and loaded again: the locations placed before their roads
-    /// are saved with the network and made ready again as it loads. Before, a load forgot them: the staircase's supports
-    /// were chosen on the natural ground under the landing, and the finished ground in the location's footprint was unknown.</summary>
+    /// are saved with the network and made ready again as it loads.</summary>
     [Fact]
     public void AStaircaseOntoAPlacedLocationDressesTheSameAfterAReload()
     {
@@ -158,14 +159,14 @@ public partial class LocationsFirstTests
         RoadSpatialGrid.FinalizeRoadNetwork();
         // As a generation makes it ready (RoadNetworkGenerator's preparation), from the record its placing remembered.
         PlacedLocations.Remember(RaisedLanding().Record);
-        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, _world));
+        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, _world), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(new Vector2(0f, 0f), out PlacedLocation location));
         Vector2 from = new(-30f, 0f), to = new(-8f, 0f);
         StairPlan plan = StairLayout.Build(from, to, location.Ground, RoadStairRuns.Width, StairKit.Stone, maxBuried: StairCover.ApproachSearch);
         Assert.True(plan.Reached, plan.Reason);
         StairRun run = StairRun.FromPlan(from, to, RoadStairRuns.Width, plan, StairKit.Stone);
         StairStructures.Add(run);
-        StairStructures.Settle(run, StructureGround.Vertices(_world));
+        StairStructures.Settle(run, StructureGround.Vertices(_world, TestRecord.Current));
         string sameSession = Said(StairStructures.Dresser(run, _world));
 
         RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2, string)>(), new List<RoadCrossing>(), new HashSet<Vector2s>());
@@ -180,8 +181,7 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>A saved network that fails to read part way is not a network: what was read is forgotten, the locations placed
-    /// before their roads and their hidden icons with the rest. Kept, the locations stayed ready for roads that were not there and
-    /// their icons stayed off the map.</summary>
+    /// before their roads with the rest. Kept, the locations stayed ready for roads that were not there.</summary>
     [Fact]
     public void ANetworkThatCannotBeReadForgetsTheLocationsItHadRead()
     {
@@ -190,24 +190,19 @@ public partial class LocationsFirstTests
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(100f, 100f), new(108f, 100f), new(116f, 100f) }, new List<float> { 50f, 50f, 50f }, 4f);
         RoadSpatialGrid.FinalizeRoadNetwork();
         PlacedLocations.Remember(RaisedLanding().Record);
-        HiddenLocationIcons.Hide(new Vector3(0f, 56f, 0f));
         RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2, string)>(), new List<RoadCrossing>(), new HashSet<Vector2s>());
         RoadNetworkGenerator.Reset();
         PlacedLocations.Reset();
-        HiddenLocationIcons.Reset();
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
         try
         {
-            // The load's report of what it read throws, after the locations and icons were read.
+            // The load's report of what it read throws, after the locations were read.
             BepInEx.Logging.ManualLogSource.ThrowOnNextInfo = true;
             Assert.False(RoadNetworkGenerator.TryLoadGlobalRoadData());
         }
         finally { BepInEx.Logging.ManualLogSource.ThrowOnNextInfo = false; }
-        bool hidden = HiddenLocationIcons.IsHidden(new Vector3(0f, 56f, 0f));
-        HiddenLocationIcons.Reset();
         Assert.True(RoadNetworkPersistence.LastLoadUnreadable);
         Assert.Equal(0, PlacedLocations.Count);
         Assert.Equal(0, PlacedLocations.ReadyCount);
-        Assert.False(hidden);
     }
 }

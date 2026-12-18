@@ -34,7 +34,7 @@ public class CrossingRegistryTests
         }
         try
         {
-            RoadNetworkGenerator.SnapToExistingCrossings(Candidates());
+            RoadNetworkGenerator.SnapToExistingCrossings(Candidates(), RoadRules.Plain);
             Assert.Equal(existing.FromBank, candidate.FromBank);
             Assert.Equal(existing.ToBank, candidate.ToBank);
         }

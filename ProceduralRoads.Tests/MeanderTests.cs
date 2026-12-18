@@ -62,9 +62,9 @@ public class MeanderTests
         var level = new System.Collections.Generic.List<float> { 0f, 0f, 0f };
         var north = new System.Collections.Generic.List<UnityEngine.Vector2> { new(0, 0), new(10, 3), new(20, 0) };
         // Swayed 3 m north onto ground 3 m higher: a 3 m cut the plain road does not have.
-        Assert.False(RoadWiggle.NoMoreEarth(Plan(north, level), RoadWiggle.EarthOf(Plan(plain, level), ground), ground));
+        Assert.False(RoadWiggle.NoMoreEarth(Plan(north, level), RoadWiggle.EarthOf(Plan(plain, level), ground, TestRecord.Current), ground, TestRecord.Current));
         var slight = new System.Collections.Generic.List<UnityEngine.Vector2> { new(0, 0), new(10, 0.4f), new(20, 0) };
-        Assert.True(RoadWiggle.NoMoreEarth(Plan(slight, level), RoadWiggle.EarthOf(Plan(plain, level), ground), ground));
+        Assert.True(RoadWiggle.NoMoreEarth(Plan(slight, level), RoadWiggle.EarthOf(Plan(plain, level), ground, TestRecord.Current), ground, TestRecord.Current));
     }
 
     [Fact]
@@ -77,9 +77,9 @@ public class MeanderTests
         var plain = new System.Collections.Generic.List<UnityEngine.Vector2> { new(0, 0), new(10, 9), new(20, 0), new(30, 0) };
         var swayed = new System.Collections.Generic.List<UnityEngine.Vector2> { new(0, 0), new(10, 8.5f), new(20, 8.5f), new(30, 0) };
         var level = new System.Collections.Generic.List<float> { 0f, 0f, 0f, 0f };
-        RoadNetworkGenerator.Earthwork plainEarth = RoadWiggle.EarthOf(Plan(plain, level), ground);
-        Assert.False(RoadWiggle.NoMoreEarth(Plan(swayed, level), plainEarth, ground));
-        Assert.Empty(RoadWiggle.MoreEarthAt(Plan(swayed, level), plainEarth, ground));
+        RoadNetworkGenerator.Earthwork plainEarth = RoadWiggle.EarthOf(Plan(plain, level), ground, TestRecord.Current);
+        Assert.False(RoadWiggle.NoMoreEarth(Plan(swayed, level), plainEarth, ground, TestRecord.Current));
+        Assert.Empty(RoadWiggle.MoreEarthAt(Plan(swayed, level), plainEarth, ground, TestRecord.Current));
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class MeanderTests
     private static System.Collections.Generic.List<UnityEngine.Vector2> Swayed(System.Func<UnityEngine.Vector2, float> ground)
     {
         System.Collections.Generic.List<UnityEngine.Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(Straight(-150f, 150f), ground, _ => false, _ => Heightmap.Biome.Meadows, 4f));
+        swayed = RoadWiggle.Apply(Straight(-150f, 150f), ground, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
         return swayed;
     }
 
@@ -137,21 +137,21 @@ public class MeanderTests
         var flat = Plan(line, line.ConvertAll(_ => 40f));
         var filled = Plan(line, line.ConvertAll(p => p.x > 30f && p.x < 50f ? 42f : 40f));
         static float Ground(UnityEngine.Vector2 q) => 40f;
-        Assert.False(RoadWiggle.NoMoreEarth(new[] { flat, filled }, new[] { flat, flat }, Ground));
-        Assert.True(RoadWiggle.NoMoreEarth(new[] { flat, flat }, new[] { flat, filled }, Ground));
-        Assert.True(RoadWiggle.NoMoreEarth(new[] { flat }, new[] { flat }, Ground));
+        Assert.False(RoadWiggle.NoMoreEarth(new[] { flat, filled }, new[] { flat, flat }, Ground, TestRecord.Current));
+        Assert.True(RoadWiggle.NoMoreEarth(new[] { flat, flat }, new[] { flat, filled }, Ground, TestRecord.Current));
+        Assert.True(RoadWiggle.NoMoreEarth(new[] { flat }, new[] { flat }, Ground, TestRecord.Current));
     }
 
     /// <summary>A swamp road through shallows rising gently to one side: a waded point sways onto the drier side as on dry
-    /// ground, and never toward the deeper side, where it keeps its line (RoadWiggle.Apply: never onto wetter ground). Before,
-    /// a waded point never swayed at all, so a swamp road ran dead straight through its shallows.</summary>
+    /// ground, and never toward the deeper side, where it keeps its line (RoadWiggle.Apply: never onto wetter ground), so a swamp
+    /// road does not run dead straight through its shallows.</summary>
     [Fact]
     public void AWadedPointSwaysOntoDrierGroundAndNeverWetter()
     {
         static float Shallows(UnityEngine.Vector2 q) => 29f + 0.05f * q.y;
         static bool Wet(UnityEngine.Vector2 q) => !RoadWater.BuiltDry(Shallows(q));
         System.Collections.Generic.List<UnityEngine.Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(Straight(-150f, 150f), Shallows, Wet, _ => Heightmap.Biome.Swamp, 4f));
+        swayed = RoadWiggle.Apply(Straight(-150f, 150f), Shallows, Wet, _ => Heightmap.Biome.Swamp, 4f, RoadRules.Default.Sway);
         Assert.All(swayed, q => Assert.True(Shallows(q) >= Shallows(new UnityEngine.Vector2(q.x, 0f)) - 1e-4f, $"{q} swayed into deeper water"));
         Assert.Contains(swayed, q => q.y > 1f);
         Assert.DoesNotContain(swayed, q => q.y < -1e-3f);
@@ -198,16 +198,14 @@ public class MeanderTests
     [Fact]
     public void OnARoadTheShortSwingsAreHalvedAndTheLongOnesUnchanged()
     {
-        // In game (1474,2574): a road swinging 5-9 m out and back every 25 m or so,
-        // a bit too wavy: the sway kept, its amplitude about halved. The same 1.2 km road,
-        // swayed as before (every swing full size) and now: each swing's peak, by the swing's length.
+        // A road swinging 5-9 m out and back every 25 m or so (as at (1474,2574)) is a bit
+        // too wavy at full size: the sway kept, its amplitude about halved. The same 1.2 km road,
+        // swayed at full size and at the shipped share: each swing's peak, by the swing's length.
         System.Collections.Generic.List<UnityEngine.Vector2> Sway(float share, float x0)
         {
-            float was = RoadWiggle.ShortWaveShare;
-            RoadWiggle.ShortWaveShare = share;
             System.Collections.Generic.List<UnityEngine.Vector2> swayed = null!;
-            try { PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(Straight(x0, x0 + 1200f), _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f)); }
-            finally { RoadWiggle.ShortWaveShare = was; }
+            // The game's rules with the share under test (read by RoadWiggle.ShortWaveShare, which no record reaches), put back after.
+            using (Valheim.Testing.StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Default with { ShortWaveShare = share })) { swayed = RoadWiggle.Apply(Straight(x0, x0 + 1200f), _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway); }
             return swayed;
         }
         // No protected location from another test may take a swayed point back onto the plain line (KeepClearOfLocations):
@@ -269,7 +267,7 @@ public class MeanderTests
         // Out round it: down the hill, onto ground about as high as the hill's line there.
         Assert.True(round[at].y < plain[at].y - 3f, $"at the spur {round[at].y:F2} m, on the plain hill {plain[at].y:F2} m");
         Assert.InRange(spur(round[at]) - hill(plain[at]), -1f, 1f);
-        float amplitude = System.Convert.ToSingle(PlainRoads.ModDefaults["sway"]);
+        float amplitude = RoadRules.Default.Sway;
         foreach (var p in round) Assert.InRange(p.y, -amplitude - 0.01f, amplitude + 0.01f);
     }
 
@@ -284,10 +282,9 @@ public class MeanderTests
         RoadSpatialGrid.Clear();
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
                 RoadSpatialGrid.SwayKept = RoadSpatialGrid.SwayRefused = RoadSpatialGrid.SwayMoreEarth = 0;
-                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, terrainHeight: ground);
+                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, RoadRules.Default, terrainHeight: ground);
                 Assert.NotNull(plan);
                 Assert.Equal(1, RoadSpatialGrid.SwayKept);
                 Assert.Equal(0, RoadSpatialGrid.SwayMoreEarth);
@@ -296,9 +293,9 @@ public class MeanderTests
                 Assert.True(furthest > 3f, $"the road stayed within {furthest:F2} m of the straight line");
                 RoadSpatialGrid.SuppressWiggle = true;
                 RoadSpatialGrid.PlannedPath? straight;
-                try { straight = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, terrainHeight: ground); }
+                try { straight = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, RoadRules.Default, terrainHeight: ground); }
                 finally { RoadSpatialGrid.SuppressWiggle = false; }
-                Assert.True(RoadWiggle.NoMoreEarth(plan, RoadWiggle.EarthOf(straight!, ground), ground));
+                Assert.True(RoadWiggle.NoMoreEarth(plan, RoadWiggle.EarthOf(straight!, ground, RoadRules.Default), ground, RoadRules.Default));
                 // Over every 20 m the swayed road climbs within the cap.
                 for (int i = 0, j = 0; i < plan.Points.Count; i++)
                 {
@@ -308,7 +305,7 @@ public class MeanderTests
                     float grade = UnityEngine.Mathf.Abs(plan.Heights[j] - plan.Heights[i]) / run;
                     Assert.True(grade <= RoadGrade.Configured + 0.01f, $"{grade:F3} over 20 m from point {i}");
                 }
-            });
+            }
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -331,10 +328,9 @@ public class MeanderTests
         RoadSpatialGrid.Clear();
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
                 RoadSpatialGrid.SwayKept = RoadSpatialGrid.SwayKeptHeld = RoadSpatialGrid.SwayRefused = RoadSpatialGrid.SwayMoreEarth = 0;
-                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, terrainHeight: ground);
+                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, RoadRules.Default, terrainHeight: ground);
                 Assert.NotNull(plan);
                 Assert.Equal(1, RoadSpatialGrid.SwayKept);
                 Assert.Equal(1, RoadSpatialGrid.SwayKeptHeld);
@@ -347,7 +343,7 @@ public class MeanderTests
                 }
                 Assert.True(near < 1f, $"beside the knoll the road is {near:F2} m off its plain line");
                 Assert.True(away > 3f, $"away from the knoll the road stayed within {away:F2} m of its plain line");
-            });
+            }
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -369,10 +365,9 @@ public class MeanderTests
         RoadSpatialGrid.Clear();
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
                 RoadSpatialGrid.SwayKept = RoadSpatialGrid.SwayKeptHeld = RoadSpatialGrid.SwayRefused = RoadSpatialGrid.SwayMoreEarth = 0;
-                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, terrainHeight: ground);
+                var plan = RoadSpatialGrid.PlanRoadPath(Straight(-150f, 150f), 4f, world, RoadRules.Default, terrainHeight: ground);
                 Assert.NotNull(plan);
                 Assert.Equal(1, RoadSpatialGrid.SwayKept);
                 Assert.Equal(1, RoadSpatialGrid.SwayKeptHeld);
@@ -380,7 +375,7 @@ public class MeanderTests
                 foreach (var p in plan!.Points)
                     if (UnityEngine.Mathf.Abs(p.x - spot.x) < 6f) near = UnityEngine.Mathf.Max(near, UnityEngine.Mathf.Abs(p.y));
                 Assert.True(near < UnityEngine.Mathf.Abs(spot.y) - 1f, $"beside the wall the road is {near:F2} m off its plain line");
-            });
+            }
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -409,9 +404,8 @@ public class MeanderTests
         RoadSpatialGrid.HeldPoints = feet;
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
-                var plan = RoadSpatialGrid.PlanRoadPath(road, 4f, world, terrainHeight: _ => 60f);
+                var plan = RoadSpatialGrid.PlanRoadPath(road, 4f, world, RoadRules.Default, terrainHeight: _ => 60f);
                 Assert.NotNull(plan);
                 foreach (var f in feet)
                 {
@@ -429,7 +423,7 @@ public class MeanderTests
                 }
                 Assert.True(near < 0.5f, $"round the held points the road is {near:F2} m off its plain line");
                 Assert.True(away > 3f, $"away from the held points the road stayed within {away:F2} m of its plain line");
-            });
+            }
         }
         finally { RoadSpatialGrid.HeldPoints = null; RoadSpatialGrid.Clear(); }
     }
@@ -448,7 +442,7 @@ public class MeanderTests
     /// <summary>The sway never moves a dry point onto a river's core, whatever the ground's height there: the wet test the
     /// network's sway reads (RoadSpatialGrid's, RoadWater.BuiltDry) is wet on a river's core at any height, so a point onto
     /// ground as high or higher is still a dry point moved into water. A river's core beside the road on level ground: the
-    /// road keeps its line where the sway would reach it, and sways as before where nothing beside it is wet.</summary>
+    /// road keeps its line where the sway would reach it, and sways where nothing beside it is wet.</summary>
     [Fact]
     public void TheSwayNeverMovesADryPointOntoARiversCore()
     {
@@ -456,8 +450,8 @@ public class MeanderTests
         {
             System.Collections.Generic.List<UnityEngine.Vector2> swayed = null!;
             System.Func<UnityEngine.Vector2, float> ground = _ => 60f;
-            PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(Straight(-150f, 150f), ground,
-                q => !RoadWater.BuiltDry(ground(q), river(q)), _ => Heightmap.Biome.Meadows, 4f));
+            swayed = RoadWiggle.Apply(Straight(-150f, 150f), ground,
+                q => !RoadWater.BuiltDry(ground(q), river(q)), _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
             return swayed;
         }
         float Furthest(System.Collections.Generic.List<UnityEngine.Vector2> line) => line.ConvertAll(q => UnityEngine.Mathf.Abs(q.y)).Max();
@@ -483,8 +477,7 @@ public class MeanderTests
 
     /// <summary>A swaying Meadows road crossing into the Mountains (no sway there), both ways: its sideways offset fades out
     /// over <see cref="RoadWiggle.ShareFade"/> before the border, as after a shared stretch, never more than the same road's
-    /// all-Meadows sway. Before, the biome factor was read at each point alone and the road jogged sideways by its whole
-    /// offset within one 12 m resample step at the border.</summary>
+    /// all-Meadows sway, never jogging sideways by its whole offset within one 12 m resample step at the border.</summary>
     [Fact]
     public void ARoadSwayingIntoTheMountainsFadesOutBeforeTheBorderInsteadOfJogging()
     {
@@ -499,12 +492,11 @@ public class MeanderTests
                 float border = x0 + 25f * RoadWiggle.Spacing;
                 bool Mountains(UnityEngine.Vector2 q) => into ? q.x >= border - 0.01f : q.x <= border + 0.01f;
                 System.Collections.Generic.List<UnityEngine.Vector2> meadows = null!, crossing = null!;
-                PlainRoads.WithModDefaults(() =>
                 {
-                    meadows = RoadWiggle.Apply(Straight(x0, x0 + 600f), _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f);
+                    meadows = RoadWiggle.Apply(Straight(x0, x0 + 600f), _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
                     crossing = RoadWiggle.Apply(Straight(x0, x0 + 600f), _ => 60f, _ => false,
-                        q => Mountains(q) ? Heightmap.Biome.Mountain : Heightmap.Biome.Meadows, 4f);
-                });
+                        q => Mountains(q) ? Heightmap.Biome.Mountain : Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
+                }
                 Assert.Equal(meadows.Count, crossing.Count);
                 for (int i = 0; i < crossing.Count; i++)
                 {

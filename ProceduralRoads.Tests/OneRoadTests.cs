@@ -9,10 +9,10 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// One road where two ride along each other (RoadRide). In zone (81,43) a road came along another
-/// over its ford's footbridge and was stored a second time, 0.3-1.3 m beside the deck, levelled at 30.5
-/// through the shallows under it; and its points along the other road's approach were stored again on top of it. There is a single owner for the double road
-/// bit, and bridges/fords/stairs along the way do not trip it up.
+/// One road where two ride along each other (RoadRide). A road that comes along another
+/// over its ford's footbridge is not stored a second time beside the deck, nor are its points along the other road's
+/// approach stored again on top of it. One owner judges a doubled road, and bridges, fords and stairs along the way do not
+/// trip it up.
 /// </summary>
 [Collection("RoadStatics")]
 public class OneRoadTests
@@ -53,7 +53,7 @@ public class OneRoadTests
 
     private static IEnumerable<float> Metres(float from, float to) { for (float x = from; x <= to + 1e-3f; x += 1f) yield return x; }
 
-    private static List<RoadCrossing> Registry => (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+    private static List<RoadCrossing> Registry => RoadNetworkGenerator.CrossingRegistry;
 
     /// <summary>Road A as found: along the x axis at 31, its ford's footbridge from x -5 to 5 (no road there,
     /// the structure replaces it), the crossing registered.</summary>
@@ -94,8 +94,8 @@ public class OneRoadTests
         {
             LayRoadAWithItsSpan();
             var b = new List<RoadSpatialGrid.PlannedPath> { RoadBOverTheSpan() };
-            Assert.Null(RoadNetworkGenerator.MeetingRefusal(b, out _));
-            // Under the deck, B was 4-5 m from the nearest stored point of A (its banks): no road; now the deck's line is.
+            Assert.Null(RoadNetworkGenerator.MeetingRefusal(b, out _, TestRecord.Current));
+            // Under the deck, 4-5 m from A's banks, the deck's line is A's road.
             Assert.False(RoadSpatialGrid.TryGetRoadWithin(new Vector2(0f, 1.2f), 4.5f, out _));
             var under = new Vector2(0f, 1.2f);
             Assert.True(RoadRide.Around(new[] { under }, 2f).Nearest(under, 2f, out RoadRide.Hit onDeck));
@@ -108,19 +108,18 @@ public class OneRoadTests
         });
     }
 
-    /// <summary>The snap onto the network moved a waypoint near A's footbridge to A's nearest stored point, a bank: the road
-    /// between its waypoints then ran on its own line beside the deck. It snaps onto the deck's line now.</summary>
+    /// <summary>A waypoint near A's footbridge snaps onto the deck's line, not onto A's nearest stored point on a bank, so the
+    /// road between its waypoints does not run on its own line beside the deck.</summary>
     [Fact]
     public void AWaypointBesideASpanSnapsOntoTheDeckNotABank()
     {
         With(() =>
         {
             LayRoadAWithItsSpan();
-            using var overrides = StaticOverride.Keep(() => RoadNetworkGenerator.CorridorSnap).AndKeep(() => RoadNetworkGenerator.RoadSnap);
-            RoadNetworkGenerator.CorridorSnap = 0f;
-            RoadNetworkGenerator.RoadSnap = 6f;
+            var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 0f };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             var path = new List<Vector2> { new(-40f, 10f), new(-20f, 2f), new(1f, 2f), new(20f, 2f), new(40f, 10f) };
-            var snapped = RoadNetworkGenerator.SnapToNetwork(path)!;
+            var snapped = RoadNetworkGenerator.SnapToNetwork(path, rules)!;
             Assert.Contains(snapped, p => Vector2.Distance(p, new Vector2(1f, 0f)) < 0.01f);
         });
     }
@@ -193,15 +192,14 @@ public class OneRoadTests
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
-            .SetValue(null, new RoadPathfinder(world) { Fords = true, Bridges = true });
-        RoadCrossingDetector.SetFordStyleWeights(0f, 0f, 1f);
+            .SetValue(null, new RoadPathfinder(world, RoadRules.Plain.Fords(0f, 0f, 1f)) { Fords = true, Bridges = true });
         var pieces = new List<(string? label, RoadSpatialGrid.PlannedPath plan)>();
         RoadNetworkGenerator.PieceCommitted = (p, l) => pieces.Add((l, p));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "A"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "A"));
             float a = pieces.Sum(p => p.plan.TotalLength);
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -1.2f), 0f, new Vector2(80f, -1.2f), 0f, 4f, "B"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -1.2f), 0f, new Vector2(80f, -1.2f), 0f, 4f, TestRecord.Current, "B"));
             var span = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(FordStyle.Span, span.Style);
             float b = pieces.Where(p => p.label == "B").Sum(p => p.plan.TotalLength);
@@ -212,7 +210,6 @@ public class OneRoadTests
             RoadNetworkGenerator.PieceCommitted = null;
             typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
             RoadNetworkGenerator.Reset();
-            RoadCrossingDetector.SetFordStyleWeights(1f, 1f, 1f);
         }
     }
 
@@ -235,9 +232,7 @@ public class OneRoadTests
 
     /// <summary>A road coming onto another at a slant that closes in more and more slowly (a slope's sway: RoadSeedE offline,
     /// (-3261.7, -2496.3), heading the trunk's way only 1.8 m off it, then 1.0 m off it 6 m on) keeps its road on into the trunk as far as it
-    /// still closes in, and the commit's guard takes that mouth for what it is, not for a second road along the first.
-    /// Before, the two read the mouth by different rules: the road kept it as far as it came closer (to 1.04 m off), the
-    /// guard only where it had come in from a metre further off than it ended, and threw on the road the generator built.</summary>
+    /// still closes in, and the commit's guard takes that mouth for what it is, not for a second road along the first.</summary>
     [Fact]
     public void AMouthClosingInSlowlyIsTheRoadsOwnToTheGuardToo()
     {

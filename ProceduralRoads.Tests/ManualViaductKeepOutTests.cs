@@ -12,7 +12,7 @@ namespace ProceduralRoads.Tests;
 /// in the session that built it and after a reload alike: the cells under it (DvergrViaduct.Standing), its ends and
 /// clearance (DvergrViaduct.TooClose) and its deck (RoadNetworkGenerator.UnderALaidDeck, asked of a manual road through
 /// RoadNetworkGenerator.BuiltRoadRefusal). A road up the valley floor to the middle of the deck, where its middle pier
-/// stands, is refused; without the keep-out it was built into the pier.
+/// stands, is refused rather than built into the pier.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class ManualViaductKeepOutTests : IDisposable
@@ -25,7 +25,7 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         _scope = new ValheimWorldScope().WithWorld(_world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.Reset(); NetworkCutoff.Forget();
         RoadNetworkGenerator.MarkLocationsReady();
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth; RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         RoadNetworkGenerator.ConfigureFinders(f => { f.Stairs = true; f.Viaducts = true; f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
     }
@@ -47,10 +47,10 @@ public sealed class ManualViaductKeepOutTests : IDisposable
     [InlineData(true)]
     public void ARoadUpTheValleyFloorStopsShortOfTheManualViaduct(bool reload)
     {
-        var across = ManualRoads.Prepare(new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
+        var across = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
         RoadCrossing viaduct = Assert.Single(across.NewCrossings, c => c.ValleyJump);
-        ManualRoads.Commit(across);
-        Assert.Contains(BridgeStructures.Solve(viaduct, _world, _world.GetSeed()),
+        ManualRoads.Commit(across, TestRecord.Current);
+        Assert.Contains(BridgeStructures.Solve(viaduct, _world, _world.GetSeed(), TestRecord.Current),
             p => p.Kind == StructurePieceKind.ViaductPier && (new Vector2(p.Position.x, p.Position.z) - viaduct.Center).magnitude < 4f);
         if (reload)
         {
@@ -64,16 +64,16 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         int appended = RoadSpatialGrid.AppendCount;
 
         var refused = Assert.Throws<InvalidOperationException>(() =>
-            ManualRoads.Prepare(new[] { middle + new Vector2(0, -60), middle + new Vector2(0, -2) }, false, new[] { Everywhere() }));
+            ManualRoads.Prepare(RoadRules.Plain, new[] { middle + new Vector2(0, -60), middle + new Vector2(0, -2) }, false, new[] { Everywhere() }));
         Assert.DoesNotContain("not loaded", refused.Message);
         Assert.Equal(appended, RoadSpatialGrid.AppendCount);
     }
 
     private RoadCrossing LayTheManualViaduct()
     {
-        var across = ManualRoads.Prepare(new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
+        var across = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
         RoadCrossing viaduct = Assert.Single(across.NewCrossings, c => c.ValleyJump);
-        ManualRoads.Commit(across);
+        ManualRoads.Commit(across, TestRecord.Current);
         return viaduct;
     }
 
@@ -89,7 +89,7 @@ public sealed class ManualViaductKeepOutTests : IDisposable
     /// under-deck test lays it).</summary>
     private RoadSpatialGrid.PlannedPath UnderTheWestEnd(RoadCrossing viaduct)
     {
-        var (near, _) = DvergrViaduct.Ends(viaduct, _world);
+        var (near, _) = DvergrViaduct.Ends(viaduct, _world, TestRecord.Current);
         Vector2 under = near.Edge + near.Up * 1f;
         float h = _world.Top - 3f;
         return new RoadSpatialGrid.PlannedPath(new List<Vector2> { under + new Vector2(0f, -20f), under, under + new Vector2(0f, 20f) },
@@ -111,7 +111,7 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         (string? tooClose, string? generation, string? manual) Verdicts() => (
             DvergrViaduct.TooClose(viaduct.FromBank + aside, viaduct.ToBank + aside),
             RoadNetworkGenerator.UnderALaidDeck(under, out _),
-            RoadNetworkGenerator.BuiltRoadRefusal(under, new List<RoadCrossing>(), out _));
+            RoadNetworkGenerator.BuiltRoadRefusal(under, new List<RoadCrossing>(), out _, TestRecord.Current));
 
         var before = Verdicts();
         Assert.Contains("back to back", before.tooClose ?? "none");
@@ -126,7 +126,7 @@ public sealed class ManualViaductKeepOutTests : IDisposable
     /// <summary>The control: a manual road up to the viaduct's west bank, joining the road there outside the deck, is never
     /// refused for the deck's keep-clear, before and after a reload alike. Its end's levelling there changes the ground the
     /// viaduct's west end stands on, so it is refused for that instead (RoadNetworkGenerator.UnderAPlannedStructure: no later
-    /// road changes the ground under another road's structure); once it was built.</summary>
+    /// road changes the ground under another road's structure).</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -134,11 +134,11 @@ public sealed class ManualViaductKeepOutTests : IDisposable
     {
         RoadCrossing viaduct = LayTheManualViaduct();
         if (reload) Reload();
-        var (near, _) = DvergrViaduct.Ends(viaduct, _world);
+        var (near, _) = DvergrViaduct.Ends(viaduct, _world, TestRecord.Current);
         // On the road 2 m short of the deck's west end: within the deck's keep-clear reach.
         Vector2 bank = near.Meet - near.Up * 2f;
         var refused = Assert.Throws<InvalidOperationException>(() =>
-            ManualRoads.Prepare(new[] { bank + new Vector2(0f, -60f), bank }, false, new[] { Everywhere() }));
+            ManualRoads.Prepare(RoadRules.Plain, new[] { bank + new Vector2(0f, -60f), bank }, false, new[] { Everywhere() }));
         Assert.Contains(RoadNetworkGenerator.GroundUnderAStructure + ": the viaduct", refused.Message);
         Assert.DoesNotContain("passes under a viaduct's deck", refused.Message);
     }
@@ -151,7 +151,57 @@ public sealed class ManualViaductKeepOutTests : IDisposable
     {
         RoadCrossing viaduct = LayTheManualViaduct();
         var under = new List<RoadSpatialGrid.PlannedPath> { UnderTheWestEnd(viaduct) };
-        Assert.Equal("passes under a viaduct's deck", RoadNetworkGenerator.BuiltRoadRefusal(under, new List<RoadCrossing>(), out Vector2 at));
+        Assert.Equal("passes under a viaduct's deck", RoadNetworkGenerator.BuiltRoadRefusal(under, new List<RoadCrossing>(), out Vector2 at, TestRecord.Current));
         Assert.True(Vector2.Distance(at, UnderTheWestEnd(viaduct).Points[1]) <= 20.5f, $"refused at {at}");
+    }
+
+    /// <summary>A viaduct an island hidden while it builds lays (CrossIslandReads.Hide) is kept clear of on that island's
+    /// worker but in no keep-clear read off a worker, through both clearance asks (TooClose, IsTooClose) and the cells under
+    /// it (Standing, DecksOver), until it is shown; a list the caller names (others) carries no island and still clashes. The
+    /// records made again on the main thread (KeepClearOfViaducts after ResetStanding) keep it hidden, never shown early.</summary>
+    [Fact]
+    public void AHiddenIslandsViaductIsKeptClearOfOnlyByItsOwnWorkerUntilItsShow()
+    {
+        const int hidden = 3;
+        var across = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100, 0), new Vector2(100, 0) }, false, new[] { Everywhere() });
+        RoadCrossing viaduct = Assert.Single(across.NewCrossings, c => c.ValleyJump);
+        Vector2 aside = new(0f, 8f), a = viaduct.FromBank + aside, b = viaduct.ToBank + aside;
+        int cx = Mathf.RoundToInt(viaduct.Center.x / RoadPathfinder.CellSize), cz = Mathf.RoundToInt(viaduct.Center.y / RoadPathfinder.CellSize);
+        var named = new[] { (viaduct.FromBank, viaduct.ToBank) };
+        void Seen(bool seen)
+        {
+            Assert.Equal(seen, DvergrViaduct.TooClose(a, b) != null);
+            Assert.Equal(seen, DvergrViaduct.IsTooClose(a, b));
+            Assert.Equal(seen, DvergrViaduct.Standing(cx, cz));
+            DvergrViaduct.DecksOver(cx, cz, out bool closed);
+            Assert.Equal(seen, closed);
+            Assert.NotNull(DvergrViaduct.TooClose(a, b, named));
+        }
+        void Lay() { DvergrViaduct.MarkLaid(viaduct); DvergrViaduct.MarkStanding(viaduct, (BridgeStructures.UnderDeck?)null); }
+        void OnWorker(Action act) { CrossIslandReads.Current = hidden; try { act(); } finally { CrossIslandReads.Current = 0; } }
+        try
+        {
+            Seen(false);
+            CrossIslandReads.Hide(hidden);
+            viaduct.Island = hidden;
+            OnWorker(Lay);
+            OnWorker(() => Seen(true));
+            Seen(false);
+
+            DvergrViaduct.ResetStanding();
+            Lay();
+            Seen(false);
+            OnWorker(() => Seen(true));
+
+            // Forgotten with its island (a discard): gone for its own worker too, then laid again.
+            DvergrViaduct.ForgetIsland(hidden);
+            OnWorker(() => Seen(false));
+            Seen(false);
+            Lay();
+
+            CrossIslandReads.Show(hidden);
+            Seen(true);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }
 }

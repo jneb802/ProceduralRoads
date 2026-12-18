@@ -76,35 +76,35 @@ public sealed class BridgeEndPaintTests : IDisposable
     }
 
     /// <summary>
-    /// A wooden bridge over a wide river, its east bank 1 m over the west, so both its ends are low over the road
-    /// (StructureEnds.Low) and each has its one step: past each stairs' foot the stored road (under the bottom
+    /// A wooden bridge over a river between banks whose tops are too narrow for the road to meet the deck flush on them
+    /// (ManualRoadPipelineTests.LowBanks, as its short-flight tests read it; at the 4 m width the wide river's planned ends are
+    /// met flush, no step), so its ends are met by a short flight down: past each stairs' foot the stored road (under the bottom
     /// step at the foot's height) is all unpainted, and every point before the foot is painted; the ground under the deck is
-    /// cut to its underside (BridgeStructures.GroundUnderDeck). Written to the terrain, the ground under the stairs is levelled
-    /// and unpainted beyond the paint blend of the foot, and the road before the foot is painted.
+    /// cut to its underside (BridgeStructures.GroundUnderDeck). Written to the terrain, the ground under the stairs is levelled;
+    /// beyond the paint blend of the foot it takes no road paint, only the paint under an end step that stands on it
+    /// (RoadTerrainModifier.PaintUnderWalks); the road before the foot is painted.
     /// </summary>
     [Fact]
     public void PaintStopsAtAWoodenBridgesStairsFoot()
     {
         // The bridge ends walked to the water, as the mod lays them: the ground under a deck's end is levelled.
-        using var toWater = StaticOverride.Keep(() => RoadCrossingDetector.ToWater);
-        RoadCrossingDetector.ToWater = true;
-        var world = new BridgeTests.WideRiverWorld { EastRise = 1f };
+        var rules = RoadRules.Plain with { BridgeEndsToWater = true };
+        var world = new ManualRoadPipelineTests.LowBanks();
         _scope.WithWorld(world);
-        RoadCrossingDetector.SetFordStyleWeights(1f, 1f, 1f);
-        SetPathfinder(new RoadPathfinder(world) { Fords = true, Bridges = true });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-200f, -40f), 0f, new Vector2(200f, 40f), 0f, 4f, "across the river"),
+        SetPathfinder(new RoadPathfinder(world, rules) { Fords = true, Bridges = true });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-200f, -40f), 0f, new Vector2(200f, 40f), 0f, 4f, TestRecord.Current, "across the river"),
             RoadSpatialGrid.LastRefusal);
         RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.Kind == CrossingKind.Bridge);
-        Assert.False(DvergrViaduct.Applies(c, world));
-        var (near, far) = BridgeStructures.Ends(c, world);
+        Assert.False(DvergrViaduct.Applies(c, world, TestRecord.Current));
+        var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
         int stepped = 0;
-        float depth = BridgeStructures.DeckDepth(c, world);
+        float depth = BridgeStructures.DeckDepth(c, world, TestRecord.Current);
         foreach (var (end, which) in new[] { (near, "near"), (far, "far") })
         {
-            if (end.Steps == 0) continue;
+            if (end.WaySteps <= 0) continue;
             stepped++;
             Vector2 across = new(-end.Up.y, end.Up.x);
-            float stairs = StairLayout.PieceRun * end.Steps;
+            float stairs = StairLayout.PieceRun * end.WaySteps;
             int underStairs = 0, before = 0;
             foreach (var rp in RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(end.Meet.x, 0f, end.Meet.y), stairs + 12f))
             {
@@ -136,6 +136,7 @@ public sealed class BridgeEndPaintTests : IDisposable
             RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, tc);
             var paintingPoints = RoadSpatialGrid.GetRoadPointsInZone(zone)
                 .Where(p => !p.cutOnly && !p.unpainted && !p.mound).ToList();
+            List<StairSupport.Walk> walks = StructurePlans.LaidWalksNear(zone);
             Vector3 origin = hm.transform.position;
             bool Cell(Vector2 at, out int index)
             {
@@ -155,7 +156,15 @@ public sealed class BridgeEndPaintTests : IDisposable
                     bool asksForPaint = paintingPoints.Any(p => Mathf.Max(
                         RoadProfile.PaintStrength(Vector2.Distance(vertex, p.p), p.w),
                         RoadProfile.PaintStrength(Vector2.Distance(vertex + new Vector2(0.5f, 0.5f), p.p), p.w)) > 0f);
-                    Assert.Equal(asksForPaint, tc.m_modifiedPaint[i]);
+                    // The ground an end step stands on is painted too (RoadTerrainModifier.PaintUnderWalks: the game's grass
+                    // is kept off a laid walking piece's ground, a bridge's end steps included); a step held off it is not.
+                    Vector2 middle = vertex + new Vector2(0.5f, 0.5f);
+                    float ground = BiomeBlendedHeight.GetBlendedHeight(vertex.x, vertex.y, WorldGenerator.instance)
+                        + (tc.m_modifiedHeight[i] ? tc.m_levelDelta[i] + tc.m_smoothDelta[i] : 0f);
+                    var over = walks.Where(w => InsideWalk(w, middle)).ToList();
+                    bool nearLimit = over.Any(w => Mathf.Abs(ground - (w.Underside - RoadTerrainModifier.PaintBelow)) < 0.05f);
+                    bool underStep = over.Any(w => ground >= w.Underside - RoadTerrainModifier.PaintBelow);
+                    if (!nearLimit) Assert.Equal(asksForPaint || underStep, tc.m_modifiedPaint[i]);
                     Assert.True(tc.m_modifiedHeight[i], $"{which} end: not levelled {along:F1} m past the stairs' foot {end.Meet}");
                 }
             Assert.True(checkedPast > 0, $"{which} end: no cell past the foot in zone {zone}");
@@ -163,6 +172,13 @@ public sealed class BridgeEndPaintTests : IDisposable
                 Assert.True(tc.m_modifiedPaint[foot], $"{which} end: the road 3 m before the stairs' foot is not painted");
         }
         Assert.True(stepped > 0, "neither end has stairs");
+    }
+
+    private static bool InsideWalk(StairSupport.Walk walk, Vector2 p)
+    {
+        Vector2 off = p - walk.Back;
+        float on = Vector2.Dot(off, walk.Dir), side = Vector2.Dot(off, walk.Right);
+        return on >= 0f && on <= walk.Depth && Mathf.Abs(side) <= walk.Across / 2f;
     }
 
     /// <summary>
@@ -175,11 +191,11 @@ public sealed class BridgeEndPaintTests : IDisposable
     {
         var level = new DvergrViaductEndStairTests.StepValley { Depth = _ => 18f };
         _scope.WithWorld(level);
-        SetPathfinder(new RoadPathfinder(level) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, "level"), RoadSpatialGrid.LastRefusal);
+        SetPathfinder(new RoadPathfinder(level, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, -50f), 0f, new Vector3(110f, 0f, 50f), 0f, 4f, TestRecord.Current, "level"), RoadSpatialGrid.LastRefusal);
         RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.ValleyJump);
-        var (vn, vf) = BridgeStructures.Ends(viaduct, level);
-        Assert.Equal((0, 0), (vn.Steps, vf.Steps));
+        var (vn, vf) = BridgeStructures.Ends(viaduct, level, TestRecord.Current);
+        Assert.Equal((0, 0), (vn.WaySteps, vf.WaySteps));
         foreach (var (end, which) in new[] { (vn, "near"), (vf, "far") })
         {
             var around = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(end.Meet.x, 0f, end.Meet.y), 6f).Where(rp => rp.IsRoad).ToList();
@@ -202,10 +218,7 @@ public sealed class BridgeEndPaintTests : IDisposable
     /// <summary>
     /// A road arriving at a deck met level, its points in the order it was laid (towards the deck, every 0.5 m, as the
     /// paint pass meets them), run on under the deck's end at its height: the ground is painted (cleared of grass, paved
-    /// over half) at the deck's edge and on under its end. Before, the road under the deck's end was unpainted and the
-    /// paint pass, which then painted one point of every 1.5 m it reached, left the edge
-    /// painted only by a point up to 1.5 m before it: at one bridge the paint faded out 1-2 m short of the planks, grass
-    /// over the road's end and up through the deck.
+    /// over half) at the deck's edge and on under its end.
     /// </summary>
     [Fact]
     public void ARoadArrivingAtADeckMetLevelIsPaintedToAndUnderItsEnd()
@@ -231,6 +244,142 @@ public sealed class BridgeEndPaintTests : IDisposable
             int i = Index(x, z);
             float paved = tc.m_modifiedPaint[i] ? tc.m_paintMask[i].b : 0f;
             Assert.True(paved >= 0.5f, $"paved {paved:F2} at ({x}, {z}), {-x} m past the deck's edge");
+        }
+    }
+
+    /// <summary>A 4 m stone_floor_2x2 stair top landing met slightly off-centre by a turning road (as at (774, 230, 2032)): threshold paint meets cleanly across the full 4 m entrance mouth without leaving an unpainted gap
+    /// on the far slab, while leaving vertices outside the 4 m width and deeper under the landing/steps unpaved.</summary>
+    [Fact]
+    public void AStairTopLandingMetOffCentreByATurningRoadGetsFullWidthThresholdPaint()
+    {
+        using var scope = new ValheimWorldScope();
+        using var plain = PlainEarthworks.Apply();
+        scope.WithWorld(new SyntheticWorld { HasRiver = false, HasMountain = false });
+        StairStructures.Reset();
+        StructurePlans.Reset();
+        try
+        {
+            var zone = new Vector2s(0, 0);
+            Heightmap hm = scope.RegisterHeightmap(zone, Width);
+            TerrainComp tc = hm.m_terrainComp!;
+            float ground = BiomeBlendedHeight.GetBlendedHeight(0f, 0f, WorldGenerator.instance);
+
+            // Two 2x2 stone_floor_2x2 slabs forming a 4 m wide landing (x in [-2, 2], z in [0, 2]), exit edge at z = 0 facing -z (yaw 180),
+            // backed by two stone_stair steps at z in [2, 4] climbing toward -z (yaw 0 -> heading 180).
+            float floorY = ground - StairKit.Stone.FloorTop;
+            var run = new StairRun { From = new Vector2(0f, 4f), To = new Vector2(0f, 0f), Width = 4f, Kit = StairKit.Stone };
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Stair, Position = new Vector3(-1f, ground - 1f, 3f), YawDegrees = 0f, Kind = StructurePieceKind.StairStep, Staircase = run });
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Stair, Position = new Vector3(1f, ground - 1f, 3f), YawDegrees = 0f, Kind = StructurePieceKind.StairStep, Staircase = run });
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Floor, Position = new Vector3(-1f, floorY, 1f), YawDegrees = 180f, Kind = StructurePieceKind.StairFloor, Staircase = run });
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Floor, Position = new Vector3(1f, floorY, 1f), YawDegrees = 180f, Kind = StructurePieceKind.StairFloor, Staircase = run });
+            StairStructures.Add(run);
+
+            // Road turns away toward -x, stopping at (-1.5, -0.5): right slab mouth (+1, 0) and (+2, 0) are > PaintEdge (1.7 m) away from the road point.
+            var points = new List<RoadSpatialGrid.RoadPoint>();
+            for (float x = -12f; x <= -1.5f; x += 0.5f)
+                points.Add(new RoadSpatialGrid.RoadPoint(new Vector2(x, -0.5f), 4f, ground));
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, points, hm, tc);
+
+            // Full 4 m entrance mouth across both slabs (x = -2..2 at z = 0 and z = -1) must be solidly paved.
+            foreach (int x in new[] { -2, -1, 0, 1, 2 })
+            {
+                int iEdge = Index(x, 0);
+                int iOut = Index(x, -1);
+                Assert.True(tc.m_modifiedPaint[iEdge] && tc.m_paintMask[iEdge].b >= 0.5f,
+                    $"expected full-width paved paint at mouth ({x}, 0), got b={tc.m_paintMask[iEdge].b:F2}");
+                Assert.True(tc.m_modifiedPaint[iOut] && tc.m_paintMask[iOut].b >= 0.5f,
+                    $"expected full-width paved paint at apron ({x}, -1), got b={tc.m_paintMask[iOut].b:F2}");
+            }
+            // Outside the 4 m width stays unpaved; deeper under the landing/steps stays unpaved (natural clear-vegetation only).
+            Assert.False(tc.m_modifiedPaint[Index(4, 0)], "must not paint outside the 4 m entrance width");
+            Assert.Equal(0f, tc.m_paintMask[Index(1, 2)].b);
+            Assert.Equal(0f, tc.m_paintMask[Index(1, 3)].b);
+        }
+        finally
+        {
+            StairStructures.Reset();
+            StructurePlans.Reset();
+        }
+    }
+
+    /// <summary>An unmet staircase entrance with no painted road meeting it receives no threshold cobblestone paint.</summary>
+    [Fact]
+    public void AnUnmetStairEntranceGetsNoThresholdPaint()
+    {
+        using var scope = new ValheimWorldScope();
+        using var plain = PlainEarthworks.Apply();
+        scope.WithWorld(new SyntheticWorld { HasRiver = false, HasMountain = false });
+        StairStructures.Reset();
+        StructurePlans.Reset();
+        try
+        {
+            var zone = new Vector2s(0, 0);
+            Heightmap hm = scope.RegisterHeightmap(zone, Width);
+            TerrainComp tc = hm.m_terrainComp!;
+            float ground = BiomeBlendedHeight.GetBlendedHeight(0f, 0f, WorldGenerator.instance);
+            float floorY = ground - StairKit.Stone.FloorTop;
+            var run = new StairRun { From = new Vector2(0f, 4f), To = new Vector2(0f, 0f), Width = 4f, Kit = StairKit.Stone };
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Floor, Position = new Vector3(-1f, floorY, 1f), YawDegrees = 180f, Kind = StructurePieceKind.StairFloor, Staircase = run });
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Floor, Position = new Vector3(1f, floorY, 1f), YawDegrees = 180f, Kind = StructurePieceKind.StairFloor, Staircase = run });
+            StairStructures.Add(run);
+
+            // Road far away at z = -15: does not meet the entrance.
+            var points = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(0f, -15f), 4f, ground) };
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, points, hm, tc);
+
+            Assert.Equal(0f, tc.m_paintMask[Index(0, -1)].b);
+            Assert.Equal(0f, tc.m_paintMask[Index(1, -1)].b);
+        }
+        finally
+        {
+            StairStructures.Reset();
+            StructurePlans.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A 4 m bare-stair top met off-centre on one lane by a road veering toward the side
+    /// propagates threshold paint across its collinear sibling lane so BOTH lanes exit onto paved cobble instead of half snow.
+    /// </summary>
+    [Fact]
+    public void WideBareStairTopPropagatesThresholdPaintAcrossBothSiblingLanes()
+    {
+        using var scope = new ValheimWorldScope();
+        using var plain = PlainEarthworks.Apply();
+        scope.WithWorld(new SyntheticWorld { HasRiver = false, HasMountain = false });
+        StairStructures.Reset();
+        StructurePlans.Reset();
+        try
+        {
+            var zone = new Vector2s(0, 0);
+            Heightmap hm = scope.RegisterHeightmap(zone, Width);
+            TerrainComp tc = hm.m_terrainComp!;
+            float ground = BiomeBlendedHeight.GetBlendedHeight(0f, 0f, WorldGenerator.instance);
+
+            // Two 2 m stone_stair lanes side by side climbing toward -z (yaw 0 -> heading 180), top exit edge at z = 0, height = ground.
+            var run = new StairRun { From = new Vector2(0f, 2f), To = new Vector2(0f, 0f), Width = 4f, Kit = StairKit.Stone };
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Stair, Position = new Vector3(1f, ground - 1f, 1f), YawDegrees = 0f, Kind = StructurePieceKind.StairStep, Staircase = run });
+            run.Pieces.Add(new StructurePiece { Prefab = StairKit.Stone.Stair, Position = new Vector3(-1f, ground - 1f, 1f), YawDegrees = 0f, Kind = StructurePieceKind.StairStep, Staircase = run });
+            StairStructures.Add(run);
+
+            // Road meets ONLY the east lane (+1, 0) from x = +3.5 (beyond sideMeet = 3.5 of the west lane at x = -1!).
+            var points = new List<RoadSpatialGrid.RoadPoint>();
+            for (float x = 3.5f; x <= 12f; x += 0.5f)
+                points.Add(new RoadSpatialGrid.RoadPoint(new Vector2(x, -1f), 4f, ground));
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, points, hm, tc);
+
+            // Both lanes (x = -2..2 at z = 0 and z = -1) receive full-width paved threshold paint!
+            foreach (int x in new[] { -2, -1, 0, 1, 2 })
+            {
+                int iOut = Index(x, -1);
+                Assert.True(tc.m_modifiedPaint[iOut] && tc.m_paintMask[iOut].b >= 0.5f,
+                    $"expected paved threshold at ({x}, -1), got b={tc.m_paintMask[iOut].b:F2}");
+            }
+        }
+        finally
+        {
+            StairStructures.Reset();
+            StructurePlans.Reset();
         }
     }
 }

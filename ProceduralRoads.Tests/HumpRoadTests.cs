@@ -21,11 +21,11 @@ public sealed class HumpRoadTests : IDisposable
 
     public HumpRoadTests() => RoadNetworkGenerator.Reset();
 
-    private readonly IDisposable _cap = StaticOverride.Keep(() => RoadNetworkGenerator.EarthworkCap);
+    private IDisposable? _earthwork;
 
     public void Dispose()
     {
-        _cap.Dispose();
+        _earthwork?.Dispose();
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
         _scope.Dispose();
@@ -41,6 +41,7 @@ public sealed class HumpRoadTests : IDisposable
     {
         private readonly (float z, float h)[] m_profile;
         public HumpWorld(params (float z, float h)[] profile) => m_profile = profile;
+        public Heightmap.Biome Biome = Heightmap.Biome.Mistlands;
 
         public override float GetHeight(float wx, float wy)
         {
@@ -52,7 +53,7 @@ public sealed class HumpRoadTests : IDisposable
             return m_profile[m_profile.Length - 1].h;
         }
 
-        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mistlands;
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Biome;
         public override int GetSeed() => 77;
     }
 
@@ -61,15 +62,16 @@ public sealed class HumpRoadTests : IDisposable
     private RoadNetworkGenerator.RoadPlan PlanOver(HumpWorld world, float top, float foot)
     {
         _scope.WithWorld(world);
-        // The mod's earthwork cap (the suite runs with it off, PlainRoads).
-        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-        var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        // The mod's earthwork cap (the suite runs with it off, RoadRules.Plain).
+        _earthwork?.Dispose();
+        _earthwork = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
+        var finder = new RoadPathfinder(world, RoadRules.Ambient) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
         var path = new List<Vector2>();
         for (float z = -24f; z <= 48f; z += RoadPathfinder.CellSize) path.Add(new Vector2(0f, z));
         for (float z = 0f; z < top; z += RoadPathfinder.CellSize) finder.LastStairSteps.Add((new Vector2(0f, z), new Vector2(0f, z + RoadPathfinder.CellSize)));
         for (float z = top; z < foot; z += RoadPathfinder.CellSize) finder.LastStairSteps.Add((new Vector2(0f, z), new Vector2(0f, z + RoadPathfinder.CellSize)));
-        return RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, path[path.Count - 1], 0f, false, false, true, true, 4f);
+        return RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, path[path.Count - 1], 0f, false, false, true, true, 4f, TestRecord.Current);
     }
 
     /// <summary>The knoll's ground on the straight line between the two road ends, 24 m apart (every 4 m: 32.5, 34, 36, 35.5,
@@ -89,7 +91,7 @@ public sealed class HumpRoadTests : IDisposable
         var points = planned.Plans!.SelectMany(p => p.Points.Select((q, i) => (q, h: p.Heights[i]))).ToList();
         var top = points.OrderBy(t => Mathf.Abs(t.q.y - 8f)).First();
         Assert.True(top.h < 46f - 0.5f, FormattableString.Invariant($"the road at the hump's top stands at {top.h:F2}"));
-        Assert.Equal(0, RoadNetworkGenerator.PastTerrainLimit(planned.Plans!, RoadNetworkGenerator.EarthworkCap, new List<Vector2>()));
+        Assert.Equal(0, RoadNetworkGenerator.PastTerrainLimit(planned.Plans!, RoadRules.Ambient.EarthworkCap, new List<Vector2>()));
         // Within the grade cap the planner holds every road to.
         for (int i = 1; i < points.Count; i++)
         {
@@ -112,21 +114,31 @@ public sealed class HumpRoadTests : IDisposable
         Assert.Equal(0, RoadStairRuns.BackTracksJoined + RoadStairRuns.BackTracksMerged + RoadStairRuns.BackTracksRefused);
     }
     /// <summary>A hump 7.9 m high whose top is 14 m long, its sides a metre each: the road straight across it is within the
-    /// earthwork and grade caps, but runs 12 m in a trench 5 m deep (RoadRidges). It stays stairs.</summary>
-    [Fact]
-    public void AHumpWhoseRoadRunsInATrenchStaysStairs()
+    /// earthwork and grade caps, but runs 12 m in a trench 5 m deep (RoadRidges). Outside the Mistlands it stays stairs; in the
+    /// Mistlands a trench that deep and short is allowed (RoadRules.MistlandsTrenchDepth), so
+    /// the hump is levelled as road.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHumpWhoseRoadRunsInATrenchStaysStairsOutsideTheMistlands(bool mistlands)
     {
-        var world = new HumpWorld((2f, 42.5f), (3f, 50.4f), (17f, 50.4f), (18f, 42.5f));
+        var world = new HumpWorld((2f, 42.5f), (3f, 50.4f), (17f, 50.4f), (18f, 42.5f)) { Biome = mistlands ? Heightmap.Biome.Mistlands : Heightmap.Biome.Meadows };
         var straight = new List<Vector2>();
         for (float z = -24f; z <= 48f; z += 1f) straight.Add(new Vector2(0f, z));
         _scope.WithWorld(world);
-        var road = RoadSpatialGrid.PlanRoadPath(straight, 4f, world);
+        var road = RoadSpatialGrid.PlanRoadPath(straight, 4f, world, RoadRules.Ambient);
         Assert.NotNull(road);
         Assert.Equal(0, RoadNetworkGenerator.PastTerrainLimit(new List<RoadSpatialGrid.PlannedPath> { road! }, RoadNetworkGenerator.DefaultEarthworkCap, new List<Vector2>()));
         var trench = Assert.Single(RoadRidges.Find(road!.Points, road.Heights, q => BiomeBlendedHeight.GetBlendedHeight(q.x, q.y, world)));
         Assert.Equal(RoadRidges.Kind.Trench, trench.Kind);
 
         var planned = PlanOver(world, top: 8f, foot: 24f);
+        if (mistlands)
+        {
+            Assert.Equal(1, RoadNetworkGenerator.HumpsLevelled);
+            Assert.Empty(planned.Stairs);
+            return;
+        }
         Assert.Equal(0, RoadNetworkGenerator.HumpsLevelled);
         Assert.True(planned.Stop == RoadNetworkGenerator.PlanStop.Staircase || planned.Stairs.Count > 0,
             $"laid as road: {planned.Stop}, {planned.Stairs.Count} staircase(s)");

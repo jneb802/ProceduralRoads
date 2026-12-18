@@ -81,8 +81,8 @@ public sealed class ShipGapTests : IDisposable
         // ... and a deck over the ship needs no gap, but its piers still stand clear of the hull's way.
         Assert.Equal((0f, Hull), Ships.NavigationGapWidth(Ships.Longship.Top, Ships.Longship.Top + 1f));
         // The viaduct's in whole modules, an odd number of them: 10 m under the yard, 14 m at it.
-        Assert.Equal(10f, DvergrViaduct.NavigationGap(Hull), 4);
-        Assert.Equal(14f, DvergrViaduct.NavigationGap(Yard), 4);
+        Assert.Equal(10f, DvergrViaduct.NavigationGap(new BridgeLayout.ShipWay(0f, Hull, Hull)), 4);
+        Assert.Equal(14f, DvergrViaduct.NavigationGap(new BridgeLayout.ShipWay(0f, Yard, Yard)), 4);
         // The wooden kit keeps its clearance each side of the ship's way.
         var (c, w) = Make(new Channel());
         BridgeLayout.ShipWay way = BridgeLayout.NavigationGap(c, w)!.Value;
@@ -117,20 +117,20 @@ public sealed class ShipGapTests : IDisposable
         Assert.False(BridgeLayout.IsFreeSpan(c, w));
         // The wooden kit: nothing in the gap, ruined or not; the complete bridge fills it.
         for (int s = 1; s <= 10; s++)
-            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s), p => BridgeLayout.InNavigationGap(river, Along(c, p)));
-        Assert.Contains(BridgeStructures.SolveComplete(c, w, 1), p => p.Kind == StructurePieceKind.Deck && Mathf.Abs(Along(c, p) - RiverAlong) < 2f);
+            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s, TestRecord.Current), p => BridgeLayout.InNavigationGap(river, Along(c, p)));
+        Assert.Contains(BridgeStructures.SolveComplete(c, w, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Deck && Mathf.Abs(Along(c, p) - RiverAlong) < 2f);
     }
 
     [Fact]
     public void OverARiverTheDvergrWoodBridgeOpensWholeBaysOverTheShipsWay()
     {
         var (c, w) = Make(new Channel { Biome = Heightmap.Biome.Mistlands });
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
         Assert.NotNull(DvergrWoodBridge.NavigationBays(c, w));
         for (int s = 1; s <= 10; s++)
-            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, w, s), p => p.Kind != StructurePieceKind.Debris && DvergrWoodBridge.InNavigationGap(c, w, Along(c, p)));
+            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, w, s, TestRecord.Current), p => p.Kind != StructurePieceKind.Debris && DvergrWoodBridge.InNavigationGap(c, w, Along(c, p)));
         Assert.True(DvergrWoodBridge.InNavigationGap(c, w, RiverAlong));
-        Assert.Contains(DvergrWoodBridge.Solve(c, w, 1), p => p.Prefab == DvergrWoodBridge.Pile && Mathf.Abs(Along(c, p) - c.Along(c.FairwayCenter)) < DvergrWoodBridge.BentSpacing * 0.5f);
+        Assert.Contains(DvergrWoodBridge.Solve(c, w, 1, TestRecord.Current), p => p.Prefab == DvergrWoodBridge.Pile && Mathf.Abs(Along(c, p) - c.Along(c.FairwayCenter)) < DvergrWoodBridge.BentSpacing * 0.5f);
     }
 
     /// <summary>A viaduct over a river, its deck <paramref name="bank"/> high (the water at 30 m) over a bed at <paramref name="bed"/>.</summary>
@@ -143,11 +143,11 @@ public sealed class ShipGapTests : IDisposable
     public void OverARiverTheViaductsGapIsTheShipsWayAtItsDeckInModules(float bank, float open)
     {
         var (c, w) = Viaduct(bank);
-        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w, TestRecord.Current));
         BridgeLayout.ShipWay way = DvergrViaduct.ShipWayUnder(c, w)!.Value;
-        Assert.Equal(open, DvergrViaduct.NavigationGap(way.DeckWidth), 3);
+        Assert.Equal(open, DvergrViaduct.NavigationGap(way), 3);
         Assert.Equal(RiverAlong, way.Centre, 1);
-        List<StructurePiece> complete = DvergrViaduct.SolveComplete(c, w, 1);
+        List<StructurePiece> complete = DvergrViaduct.SolveComplete(c, w, 1, TestRecord.Current);
         var floors = complete.Where(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor).Select(p => Along(c, p)).ToList();
         float nearEdge = floors.Where(a => a < RiverAlong).Max() + 1f, farEdge = floors.Where(a => a > RiverAlong).Min() - 1f;
         Assert.Equal(open, farEdge - nearEdge, 1);
@@ -160,16 +160,16 @@ public sealed class ShipGapTests : IDisposable
         // The viaduct's iron floors 11 m and more over the water: no navigation bay in its deck, which is whole, but the
         // bay's piers (+- 16 m), so no pier piece under the ship's top reaches the hull's 9.8 m way.
         var (c, w) = Viaduct(43f, bed: 24f);
-        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w));
-        Assert.True(DvergrViaduct.DeckHeight(c, w) - DvergrViaduct.FloorDrop - c.WaterLevel >= Ships.Longship.Top);
+        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w, TestRecord.Current));
+        Assert.True(DvergrViaduct.DeckHeight(c, w, TestRecord.Current) - DvergrViaduct.FloorDrop - c.WaterLevel >= Ships.Longship.Top);
         Assert.False(DvergrViaduct.HasNavigationBay(c, w));
         BridgeLayout.ShipWay way = DvergrViaduct.ShipWayUnder(c, w)!.Value;
         Assert.Equal(0f, way.DeckWidth);
         Assert.Equal(Ships.NarrowestWay, way.PierWidth, 3);
-        Assert.Contains(DvergrViaduct.PierAlongs(c, w), a => Mathf.Abs(a - (way.Centre - DvergrViaduct.NavigationBay * 0.5f)) < 1e-3f);
-        Assert.DoesNotContain(DvergrViaduct.SolveComplete(c, w, 1), p => p.Kind == StructurePieceKind.ViaductPier
+        Assert.Contains(DvergrViaduct.PierAlongs(c, w, TestRecord.Current), a => Mathf.Abs(a - DvergrViaduct.BayPiers(way).near) < 1e-3f);
+        Assert.DoesNotContain(DvergrViaduct.SolveComplete(c, w, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.ViaductPier
             && Mathf.Abs(Along(c, p) - way.Centre) < way.PierWidth * 0.5f && p.Position.y < c.WaterLevel + Ships.Longship.Top);
-        var floors = DvergrViaduct.SolveComplete(c, w, 1).Where(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor)
+        var floors = DvergrViaduct.SolveComplete(c, w, 1, TestRecord.Current).Where(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor)
             .Select(p => Mathf.Round(Along(c, p) * 2f) / 2f).Distinct().OrderBy(a => a).ToList();
         for (int i = 1; i < floors.Count; i++)
             Assert.Equal(DvergrViaduct.Module, floors[i] - floors[i - 1], 3);
@@ -184,14 +184,14 @@ public sealed class ShipGapTests : IDisposable
         Assert.False(BridgeLayout.InNavigationGap(wc, ww, wood.Centre));
         foreach (BridgeLayout.RailedKit kit in new[] { BridgeLayout.Rail, BridgeLayout.Braced })
         {
-            var complete = BridgeLayout.SolveRailedComplete(wc, ww, 1, kit);
+            var complete = BridgeLayout.SolveRailedComplete(wc, ww, 1, kit, TestRecord.Current);
             Assert.DoesNotContain(complete, p => p.Prefab == BridgeLayout.PostPrefab && p.Kind == StructurePieceKind.Post && BridgeLayout.InPierOpening(wood, Along(wc, p)));
             Assert.Contains(complete, p => p.Kind == StructurePieceKind.Deck && Mathf.Abs(Along(wc, p) - wood.Centre) < 1.5f);
             for (int s = 1; s <= 10; s++)
-                Assert.DoesNotContain(BridgeLayout.SolveRailed(wc, ww, s, kit), p => p.Prefab == BridgeLayout.PostPrefab && p.Kind == StructurePieceKind.Post && BridgeLayout.InPierOpening(wood, Along(wc, p)));
+                Assert.DoesNotContain(BridgeLayout.SolveRailed(wc, ww, s, kit, TestRecord.Current), p => p.Prefab == BridgeLayout.PostPrefab && p.Kind == StructurePieceKind.Post && BridgeLayout.InPierOpening(wood, Along(wc, p)));
         }
-        Assert.All(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }, kit => Assert.True(BridgeStructures.CheckSupport(wc, ww, kit).Breaks));
-        Assert.Null(BridgeStructures.KitFor(wc, ww));
+        Assert.All(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }, kit => Assert.True(BridgeStructures.CheckSupport(wc, ww, kit, TestRecord.Current).Breaks));
+        Assert.Null(BridgeStructures.KitFor(wc, ww, TestRecord.Current));
 
         // The Dvergr wood bridge as high: whole bays of its grid without bents, their deck carried over.
         var (dc, dw) = Make(new Channel { Bank = 43.5f, Biome = Heightmap.Biome.Mistlands }); // its stringers hang 1.3 m under the planks
@@ -199,16 +199,27 @@ public sealed class ShipGapTests : IDisposable
         Assert.False(deckOpen);
         float[] bents = DvergrWoodBridge.BentAlongs(BridgeLayout.BuiltLength(dc.Width));
         float bay = bents[1] - bents[0];
-        Assert.True(count * bay - DvergrWoodBridge.PileWidth >= Ships.NarrowestWay + 2f * BridgeLayout.FairwayClearance);
-        Assert.True((count - 1) * bay - DvergrWoodBridge.PileWidth < Ships.NarrowestWay + 2f * BridgeLayout.FairwayClearance);
-        foreach (var pieces in new[] { DvergrWoodBridge.SolveComplete(dc, dw, 1), DvergrWoodBridge.Solve(dc, dw, 1) })
+        // Holds the ship's way where it lies (every kit's open bays by position): the hull's way and its clearance each side
+        // of its centre between the two bents, less half a pile each; no run of one bay fewer does.
+        float deckH = BridgeLayout.WoodDeckHeight(dc, dw);
+        BridgeLayout.ShipWay dway = BridgeLayout.NavigationChannel(dc, dw, deckH - DvergrWoodBridge.DeckDepth, deckH, BridgeStructures.Kit.DvergrWood)!.Value;
+        Assert.Equal(Ships.NarrowestWay, dway.PierWidth, 3);
+        float pile = DvergrWoodBridge.PileWidth * 0.5f, clear = Ships.NarrowestWay * 0.5f + BridgeLayout.FairwayClearance;
+        Assert.True(first * bay + pile <= dway.Centre - clear && (first + count) * bay - pile >= dway.Centre + clear);
+        for (int a = 0; a + count - 1 < bents.Length; a++)
+            Assert.False(BridgeLayout.HoldsTheWay(dway, a * bay, (a + count - 1) * bay, pile));
+        // Their deck is carried over the opening where its bents either side stand within a free span of each other
+        // (BridgeLayout.RunCarried, as every run without a bent); a way held by position that takes more is left open.
+        bool carried = BridgeLayout.RunCarried(bents, first + 1, first + count - 1);
+        foreach (var pieces in new[] { DvergrWoodBridge.SolveComplete(dc, dw, 1, TestRecord.Current), DvergrWoodBridge.Solve(dc, dw, 1, TestRecord.Current) })
         {
             Assert.DoesNotContain(pieces, p => p.Prefab == DvergrWoodBridge.Pile && Along(dc, p) > bents[first] + 0.01f && Along(dc, p) < bents[first + count] - 0.01f);
-            Assert.Contains(pieces, p => p.Kind == StructurePieceKind.Beam && Along(dc, p) > bents[first] && Along(dc, p) < bents[first + count]);
+            Assert.Equal(carried, pieces.Any(p => p.Kind == StructurePieceKind.Beam && Along(dc, p) > bents[first] && Along(dc, p) < bents[first + count]));
         }
-        int planks = DvergrWoodBridge.SolveComplete(dc, dw, 1)
+        int planks = DvergrWoodBridge.SolveComplete(dc, dw, 1, TestRecord.Current)
             .Count(p => p.Kind == StructurePieceKind.Deck && Along(dc, p) > bents[first] && Along(dc, p) < bents[first + count]);
-        Assert.InRange(planks, Mathf.FloorToInt(count * bay) - 1, Mathf.CeilToInt(count * bay));
+        if (carried) Assert.InRange(planks, Mathf.FloorToInt(count * bay) - 1, Mathf.CeilToInt(count * bay));
+        else Assert.Equal(0, planks);
         Assert.False(DvergrWoodBridge.InNavigationGap(dc, dw, bents[first] + count * bay * 0.5f));
     }
 
@@ -231,7 +242,7 @@ public sealed class ShipGapTests : IDisposable
         Assert.InRange(mid, RiverAlong - 2.5f + half, RiverAlong + 2f + half);
         // Every kit leaves it there.
         for (int s = 1; s <= 5; s++)
-            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s), p => BridgeLayout.InNavigationGap(river, Along(c, p)));
+            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s, TestRecord.Current), p => BridgeLayout.InNavigationGap(river, Along(c, p)));
     }
 
     /// <summary>
@@ -290,7 +301,7 @@ public sealed class ShipGapTests : IDisposable
         var w = new Channel { BedHalf = 46f, RiverLine = 14f, Biome = Heightmap.Biome.Mistlands };
         _scope.WithWorld(w);
         RoadCrossing c = RoadCrossing.Between(new Vector2(-47.6f, 0f), new Vector2(47.6f, 0f), 26f, new Vector2(-30f, 0f), 60f, CrossingKind.Bridge);
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
         Assert.False(BridgeLayout.IsFreeSpan(c, w));
         float deck = BridgeLayout.WoodDeckHeight(c, w);
         BridgeLayout.ShipWay way = BridgeLayout.NavigationChannel(c, w, deck - DvergrWoodBridge.DeckDepth, deck, BridgeStructures.Kit.DvergrWood)!.Value;
@@ -321,7 +332,7 @@ public sealed class ShipGapTests : IDisposable
         float mid = (bents[first] + bents[first + count]) * 0.5f;
         for (int s = 1; s <= 10; s++)
         {
-            var pieces = DvergrWoodBridge.Solve(c, w, s).Where(p => p.Kind != StructurePieceKind.Debris).ToList();
+            var pieces = DvergrWoodBridge.Solve(c, w, s, TestRecord.Current).Where(p => p.Kind != StructurePieceKind.Debris).ToList();
             // Every pile on the grid ...
             Assert.All(pieces.Where(p => p.Prefab == DvergrWoodBridge.Pile && Along(c, p) > -0.01f && Along(c, p) < length + 0.01f),
                 p => Assert.Contains(bents, b => Mathf.Abs(b - Along(c, p)) < 1e-2f));
@@ -362,7 +373,7 @@ public sealed class ShipGapTests : IDisposable
         for (int s = 1; s <= 10; s++)
         {
             // Over the near bank's first 21 m the deck runs: a plank missing now and then, never a bay's worth.
-            var planks = DvergrWoodBridge.Solve(c, w, s).Where(p => p.Kind == StructurePieceKind.Deck).Select(p => Along(c, p))
+            var planks = DvergrWoodBridge.Solve(c, w, s, TestRecord.Current).Where(p => p.Kind == StructurePieceKind.Deck).Select(p => Along(c, p))
                 .Where(a => a < 21f).OrderBy(a => a).ToList();
             Assert.True(planks.Count > 0 && planks.First() < 1f && planks.Last() > 21f - DvergrWoodBridge.BentSpacing, $"seed {s}: deck {planks.FirstOrDefault():F1}..{planks.LastOrDefault():F1}");
             for (int i = 1; i < planks.Count; i++)
@@ -388,8 +399,8 @@ public sealed class ShipGapTests : IDisposable
         Assert.Equal(c.Width * 0.5f, lake.Value.Centre, 1);
         Assert.False(BridgeLayout.IsFreeSpan(c, w));
         for (int s = 1; s <= 10; s++)
-            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s), p => BridgeLayout.InNavigationGap(lake, Along(c, p)));
-        Assert.Contains(BridgeStructures.SolveComplete(c, w, 1), p => p.Kind == StructurePieceKind.Deck && BridgeLayout.InNavigationGap(lake, Along(c, p)));
+            Assert.DoesNotContain(BridgeStructures.Solve(c, w, s, TestRecord.Current), p => BridgeLayout.InNavigationGap(lake, Along(c, p)));
+        Assert.Contains(BridgeStructures.SolveComplete(c, w, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Deck && BridgeLayout.InNavigationGap(lake, Along(c, p)));
     }
 
     /// <summary>
@@ -404,7 +415,7 @@ public sealed class ShipGapTests : IDisposable
         _scope.WithWorld(w);
         RoadCrossing c = RoadCrossing.Between(new Vector2(-60.5f, 0f), new Vector2(60.5f, 0f), 27f, new Vector2(0f, 0f), 119f, CrossingKind.Bridge);
         Assert.Equal(121f, c.Width, 3);
-        Assert.True(BridgeLayout.StoneFits(c, w), "the stone kit fits, its opening over the ship's way");
+        Assert.True(BridgeLayout.StoneFits(c, w, TestRecord.Current), "the stone kit fits, its opening over the ship's way");
         BridgeLayout.ShipWay stone = BridgeLayout.StoneShipWay(c, w)!.Value;
         Assert.True(stone.DeckWidth > 0f);
         Assert.Equal(c.Width * 0.5f, stone.Centre, 1);
@@ -414,7 +425,7 @@ public sealed class ShipGapTests : IDisposable
             c.Kit = kit;
             for (int s = 1; s <= 5; s++)
             {
-                var plan = BridgeStructures.Solve(c, w, s);
+                var plan = BridgeStructures.Solve(c, w, s, TestRecord.Current);
                 Assert.NotEmpty(plan);
                 if (kit == BridgeStructures.Kit.Stone)
                     Assert.DoesNotContain(plan, p => BridgeLayout.InStoneNavigationGap(c, w, Along(c, p)));
@@ -429,10 +440,10 @@ public sealed class ShipGapTests : IDisposable
     public void OverADeepLakeTheDvergrWoodBridgeOpensWholeBays()
     {
         var (c, w) = Make(new Channel { RiverLine = null, Biome = Heightmap.Biome.Mistlands });
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
         Assert.NotNull(DvergrWoodBridge.NavigationBays(c, w));
         for (int s = 1; s <= 10; s++)
-            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, w, s), p => p.Kind != StructurePieceKind.Debris && DvergrWoodBridge.InNavigationGap(c, w, Along(c, p)));
+            Assert.DoesNotContain(DvergrWoodBridge.Solve(c, w, s, TestRecord.Current), p => p.Kind != StructurePieceKind.Debris && DvergrWoodBridge.InNavigationGap(c, w, Along(c, p)));
     }
 
     [Fact]
@@ -440,10 +451,31 @@ public sealed class ShipGapTests : IDisposable
     {
         // The river viaduct's deck at the yard's height (the yard's 13.2 m way, in 7 modules: 14 m), the river taken away.
         var (c, w) = Make(new Channel { RiverLine = null, Bank = 40f, Bed = _ => 20f, Biome = Heightmap.Biome.Mistlands });
-        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrViaduct, BridgeStructures.KitFor(c, w, TestRecord.Current));
         Assert.True(DvergrViaduct.HasNavigationBay(c, w));
         BridgeLayout.ShipWay way = DvergrViaduct.ShipWayUnder(c, w)!.Value;
-        Assert.Equal(14f, DvergrViaduct.NavigationGap(way.DeckWidth), 3);
+        Assert.Equal(14f, DvergrViaduct.NavigationGap(way), 3);
+    }
+
+    [Theory]
+    [InlineData(31.37f, 9.8f, 9.8f)]   // a deck under the yard: the hull's way (Ships.NavigationGapWidth)
+    [InlineData(31.37f, 13.2f, 13.2f)] // a deck at the yard's height: the yard's way
+    [InlineData(57.9f, 0f, 9.8f)]      // a deck the ship passes under: the hull's way between the piers
+    public void TheViaductsNavigationBayIsEveryKitsOpenBaysTwoVanillaBaysCentredOnTheWay(float centre, float deck, float piers)
+    {
+        // The viaduct's bay piers are the opening every kit's grid leaves over the ship's way (BridgeLayout.OpenBays), on its
+        // vanilla bays clear of its corbels either side; its grid hangs on the way, so the run is centred on it: two bays, 32 m.
+        var way = new BridgeLayout.ShipWay(centre, deck, piers);
+        var (near, far) = DvergrViaduct.BayPiers(way);
+        Assert.Equal(BridgeLayout.OpenBays(way, DvergrViaduct.PierSpacing, DvergrViaduct.CorbelReach), (near, far));
+        Assert.Equal(centre - 16f, near, 4);
+        Assert.Equal(centre + 16f, far, 4);
+        // Both forms hold the way by position (BridgeLayout.HoldsTheWay, every kit's rule): the hung run, and a grid fixed from
+        // the deck's near end, which takes a third bay where the way does not sit mid-run (57.9 m: bays 32-80 m).
+        Assert.True(BridgeLayout.HoldsTheWay(way, near, far, DvergrViaduct.CorbelReach));
+        var (first, count) = BridgeLayout.OpenBays(way, DvergrViaduct.PierSpacing, 8, DvergrViaduct.CorbelReach);
+        Assert.True(BridgeLayout.HoldsTheWay(way, first * DvergrViaduct.PierSpacing, (first + count) * DvergrViaduct.PierSpacing, DvergrViaduct.CorbelReach));
+        Assert.Equal(centre > 50f ? 3 : 2, count);
     }
 
     // ---------------------------------------------------- shallow water off a river
@@ -462,7 +494,7 @@ public sealed class ShipGapTests : IDisposable
         Assert.False(BridgeLayout.InNavigationGap(c, w, c.Width * 0.5f));
         Assert.False(BridgeLayout.IsFreeSpan(c, w));
         // Every station over the water stands in the complete layout's place in some ruin: nothing is kept open.
-        var posts = Enumerable.Range(1, 40).SelectMany(s => BridgeStructures.Solve(c, w, s))
+        var posts = Enumerable.Range(1, 40).SelectMany(s => BridgeStructures.Solve(c, w, s, TestRecord.Current))
             .Where(p => p.Kind == StructurePieceKind.Post).Select(p => Mathf.Round(Along(c, p))).Distinct().ToList();
         Assert.Contains(posts, a => Mathf.Abs(a - c.Width * 0.5f) <= 1f);
         var (dc, dw) = Make(new Channel { RiverLine = null, Bed = Bed, Biome = Heightmap.Biome.Mistlands });
@@ -485,5 +517,71 @@ public sealed class ShipGapTests : IDisposable
         var (_, _, fairway) = ((float, Vector2, float))profile.Invoke(null, new object[] { c.FromBank, c.ToBank, (WorldGenerator)w })!;
         Assert.Equal(afloat, fairway > 0f);
         Assert.Equal(afloat, BridgeLayout.NavigationGap(c, w).HasValue);
+    }
+
+    /// <summary>
+    /// Every kit's open bays hold the ship's way where it lies (boat lane): the way kept
+    /// free of piers and the <see cref="BridgeLayout.FairwayClearance"/> each side of its centre lie between the two supports
+    /// either side of the opening, less what reaches past each into it, for the railed kits (2 m and 4 m bays, half a pole),
+    /// the Dvergr wood bridge (its bents, half a pile; with its deck open, a stringer's overhang), the Dvergr viaduct (its
+    /// bay piers, the corbels) and the stone kit (its piers and 4 or 6 m openings, the half arches the ship passes): one
+    /// rule, <see cref="BridgeLayout.OpenBays(BridgeLayout.ShipWay, IReadOnlyList{ValueTuple{float, float}}, float, Func{float, float, bool}?)"/>
+    /// through <see cref="BridgeLayout.HoldsTheWay"/>, read here by plain arithmetic over ways anywhere along the deck.
+    /// </summary>
+    [Fact]
+    public void EveryKitsOpenBaysHoldTheShipsWayByPosition()
+    {
+        float beamReach = Mathf.Max(DvergrWoodBridge.PileWidth * 0.5f, (DvergrWoodBridge.BeamLength - 4.5f) * 0.5f);
+        var grids = new (string kit, float bay, float reach)[]
+        {
+            ("WoodRail", BridgeLayout.BayLength(BridgeLayout.Rail), BridgeLayout.PoleWidth * 0.5f),
+            ("WoodBraced", BridgeLayout.BayLength(BridgeLayout.Braced), BridgeLayout.PoleWidth * 0.5f),
+            ("DvergrWood", 4.5f, DvergrWoodBridge.PileWidth * 0.5f),
+            ("DvergrWood deck open", 4.5f, beamReach),
+        };
+        void Holds(string kit, BridgeLayout.ShipWay way, float near, float far, float reach)
+        {
+            float clear = way.PierWidth * 0.5f + BridgeLayout.FairwayClearance;
+            Assert.True(near + reach <= way.Centre - clear && far - reach >= way.Centre + clear,
+                $"{kit}: supports at {near:F2} and {far:F2} m (reach {reach:F2}) stand in the way {way.Centre:F2} +- {clear:F2} m");
+        }
+        foreach (float piers in new[] { Ships.NarrowestWay, 13.2f })
+        {
+            foreach (var (kit, bay, reach) in grids)
+                for (int bays = 8; bays <= 20; bays += 3)
+                    for (float centre = 12f; centre < bays * bay - 12f; centre += 0.37f)
+                    {
+                        var way = new BridgeLayout.ShipWay(centre, piers, piers);
+                        var (first, count) = BridgeLayout.OpenBays(way, bay, bays, reach);
+                        Holds(kit, way, first * bay, (first + count) * bay, reach);
+                    }
+            for (float centre = 20f; centre < 80f; centre += 0.37f)
+            {
+                var way = new BridgeLayout.ShipWay(centre, piers, piers);
+                var (near, far) = DvergrViaduct.BayPiers(way);
+                Holds("DvergrViaduct", way, near, far, DvergrViaduct.CorbelReach);
+            }
+            // The stone kit's grid, its openings from pier face to pier face, the half arches read by the ship's pass.
+            var layout = BridgeLayout.StoneBays(30)!;
+            var openings = new List<(float from, float to)>();
+            for (int j = 0; j < layout.Length; j++)
+            {
+                if (layout[j] == BridgeLayout.StoneBay.Pier) continue;
+                int k = j;
+                while (k + 1 < layout.Length && layout[k + 1] != BridgeLayout.StoneBay.Pier) k++;
+                openings.Add((j * BridgeLayout.DeckSpan, (k + 1) * BridgeLayout.DeckSpan));
+                j = k;
+            }
+            int stone = 0;
+            for (float centre = 14f; centre < 46f; centre += 0.37f)
+            {
+                var way = new BridgeLayout.ShipWay(centre, piers, piers);
+                if (BridgeLayout.OpenBays(way, openings, 0f, (from, to) => BridgeLayout.StoneGapHoldsShip(way, from, to, 2f)) is not (int a, int n))
+                    continue;
+                stone++;
+                Holds("Stone", way, openings[a].from, openings[a + n - 1].to, 0f);
+            }
+            Assert.True(stone > 0);
+        }
     }
 }

@@ -9,14 +9,10 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// From review: a forced regeneration in a world whose roads came from the
-/// save appended to that network instead of replacing it.
+/// A forced regeneration in a world whose roads came from the save replaces that network rather than appending to it.
 ///
-/// The reset before a forced regeneration asked whether roads were GENERATED
-/// this session. A world loaded from a save has roads without having generated
-/// them, so the reset was skipped and the new network was laid on top of the
-/// old one: the spatial grid kept both sets of points, and the serialized
-/// network the world then stored held both.
+/// The reset before a forced regeneration covers a world whose roads were loaded from its save, not only one that generated
+/// them this session: without it the spatial grid and the stored network would hold both sets of points.
 /// </summary>
 public class RegenerateAfterLoadTests : System.IDisposable
 {
@@ -93,7 +89,7 @@ public class RegenerateAfterLoadTests : System.IDisposable
         try
         {
             // What a generation on this world produces with nothing loaded.
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             Assert.True(RoadNetworkGenerator.RoadsGenerated, "the control generation did not run");
             int fromClean = RoadSpatialGrid.TotalRoadPoints;
             Assert.True(fromClean > 0, "the control generation built no road, so this test proves nothing");
@@ -110,7 +106,7 @@ public class RegenerateAfterLoadTests : System.IDisposable
             Assert.True(loaded > 0);
             Assert.True(HoldsASavedPoint(), "the saved network did not load, so this test proves nothing");
 
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
 
             Assert.True(RoadNetworkGenerator.RoadsGenerated, "the regeneration did not run");
             Assert.False(HoldsASavedPoint(),
@@ -128,7 +124,7 @@ public class RegenerateAfterLoadTests : System.IDisposable
         SetUp();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             byte[]? fromClean = RoadSpatialGrid.SerializeAllRoadPoints();
             Assert.NotNull(fromClean);
 
@@ -137,7 +133,7 @@ public class RegenerateAfterLoadTests : System.IDisposable
             RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
             SetPrivateFlag("m_roadsGenerated", false);
 
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
 
             byte[]? after = RoadSpatialGrid.SerializeAllRoadPoints();
             Assert.NotNull(after);
@@ -163,13 +159,8 @@ public class RegenerateAfterLoadTests : System.IDisposable
             int loaded = RoadSpatialGrid.TotalRoadPoints;
             byte[] before = RoadSpatialGrid.SerializeAllRoadPoints()!;
             int hashBefore = RoadSpatialGrid.RoadNetworkVersion;
-            using (StaticOverride.Keep(() => RoadNetworkGenerator.NetworkOptions))
             {
-                RoadNetworkGenerator.NetworkOptions = new RoadNetworkOptions
-                {
-                    ExcludedBiomes = Heightmap.Biome.Meadows
-                };
-                RoadNetworkGenerator.GenerateRoads();
+                RoadNetworkGenerator.GenerateRoads(RoadRules.Plain with { ExcludedBiomes = Heightmap.Biome.Meadows });
                 Assert.Equal(before, RoadSpatialGrid.SerializeAllRoadPoints());
                 Assert.Equal(hashBefore, RoadSpatialGrid.RoadNetworkVersion);
             }

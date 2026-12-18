@@ -47,4 +47,27 @@ public class RockRadiusPlacedFirstTests
         Assert.StartsWith("in the location's rock (", why);
         Assert.Contains("only the radius", why);
     }
+
+    /// <summary>A laid approach refused in the location's rock says what it hit, as the shape reads it (RoadStairRuns.InItsRock):
+    /// only the radius or a built piece (a boulder of its body is kept off by its margin, none for a laid centre); its supports are not asked. StoneTowerRuins05_leet's tops are
+    /// refused "in the location's rock" and nothing more, 3.5 m off the tower's corner with no rock within 8 m: only the radius.</summary>
+    [Fact]
+    public void AnApproachRefusedInTheRockSaysWhatItHit()
+    {
+        static StairPlan Laid(Vector2 at, StairPieceKind kind = StairPieceKind.Stair)
+        {
+            var plan = new StairPlan { Reached = true };
+            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = "stone_stair", Position = new Vector3(Centre.x, 0f, Centre.y + 40f) });
+            plan.Pieces.Add(new StairPiece { Kind = kind, Prefab = "stone_stair", Position = new Vector3(at.x, 0f, at.y) });
+            return plan;
+        }
+        Vector2 inRadius = Centre + new Vector2(-7f, -24f); // 25 m out: inside the radius with no margin, clear of every piece
+        string radius = RoadStairRuns.InItsRock(Laid(inRadius), Tower(placedFirst: false));
+        Assert.StartsWith("in the location's rock (", radius);
+        Assert.Contains("only the radius", radius);
+        Assert.Equal("", RoadStairRuns.InItsRock(Laid(inRadius), Tower(placedFirst: true)));
+        Vector2 byTheWall = Centre + new Vector2(0f, -23f);
+        Assert.Contains("built pieces", RoadStairRuns.InItsRock(Laid(byTheWall), Tower(placedFirst: true)));
+        Assert.Equal("", RoadStairRuns.InItsRock(Laid(byTheWall, StairPieceKind.Support), Tower(placedFirst: true)));
+    }
 }

@@ -21,13 +21,13 @@ public sealed class ForeignOwnerAppendTests : IDisposable
     }
     private const long OtherPeer = 99;
     private readonly ValheimWorldScope _world = new ValheimWorldScope().WithWorld(new FlatWorld()).WithZdos().WithZoneSystem().WithScene().AsServer();
-    private readonly StaticOverride _plain = PlainEarthworks.Apply().And(() => RoadTerrainModifier.BatterPerMetre, 0f);
+    private readonly StaticOverride _plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f });
 
     public ForeignOwnerAppendTests()
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         RoadNetworkGenerator.MarkLocationsReady(); RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade; RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
     }
     public void Dispose() { RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); _plain.Dispose(); _world.Dispose(); }
 
@@ -49,7 +49,7 @@ public sealed class ForeignOwnerAppendTests : IDisposable
     public void AZoneAnotherPeerOwnsIsLeftAloneStaysOwedAcrossARestartAndIsWrittenOnceReleased()
     {
         // A base road elsewhere, so the append is an addition to a loaded network.
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { new Vector2(-200, -200), new Vector2(-120, -200) }, false, new[] { Group() }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-200, -200), new Vector2(-120, -200) }, false, new[] { Group() }), TestRecord.Current);
         var zone = new Vector2s(1, 0);
         var hm = _world.RegisterHeightmap(zone); var compiler = hm.m_terrainComp!;
         compiler.m_nview.GetZDO().SetOwner(OtherPeer);
@@ -57,7 +57,7 @@ public sealed class ForeignOwnerAppendTests : IDisposable
         var before = TerrainSnapshot.Of(compiler);
 
         // The append runs east-west through zone (1,0), whose centre is x = 64.
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { new Vector2(20, 0), new Vector2(110, 0) }, false, new[] { Group() }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(20, 0), new Vector2(110, 0) }, false, new[] { Group() }), TestRecord.Current);
         Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsInZone(zone));
         RoadTerrainModifier.ApplyAdditionsToLoadedZones();
         RoadTerrainModifier.SweepUnstamped();

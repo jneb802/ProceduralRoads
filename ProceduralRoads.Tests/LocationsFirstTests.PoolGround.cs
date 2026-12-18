@@ -12,7 +12,7 @@ namespace ProceduralRoads.Tests;
 /// reads (RoadNetworkGenerator.GroundBeforeRoads): the pool ends where the Location's levelled ground comes out of the water, and
 /// the landing is its bank.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The crypt of <see cref="FordCryptGround"/> with its levelled ground published, and its landing.</summary>
     private (PlacedLocation crypt, Vector2 landing) CryptInItsPool()
@@ -24,7 +24,7 @@ public partial class LocationsFirstTests
         crypt.Shape = door;
         crypt.Entrances = new[] { door };
         PlacedLocations.Ready(crypt);
-        Vector2 end = RoadLocationEntry.WayInEnd(door, new Vector2(0f, -40f), PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth));
+        Vector2 end = RoadLocationEntry.WayInEnd(door, new Vector2(0f, -40f), PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
         return (crypt, end);
     }
 
@@ -49,7 +49,7 @@ public partial class LocationsFirstTests
         Assert.False(RoadWater.Wet(crypt.Ground(landing.x, landing.y)), "the landing's levelled ground is out of the water");
         float landingR = Vector2.Distance(landing, crypt.Centre);
 
-        List<RoadCrossing> found = RoadCrossingDetector.Detect(LineToTheLanding(landing), world, bridges: true);
+        List<RoadCrossing> found = RoadCrossingDetector.Detect(LineToTheLanding(landing), world, RoadRules.Plain, bridges: true);
 
         RoadCrossing pool = Assert.Single(found, c => c.Shallow);
         // The pool runs from its far shore (26.2 m out) in to where the levelled ground comes out of the water (11.5 m out): on the
@@ -71,7 +71,7 @@ public partial class LocationsFirstTests
     {
         (PlacedLocation crypt, Vector2 landing) = CryptInItsPool();
         WorldGenerator world = RoadNetworkGenerator.GenerationWorld;
-        var memo = new RoadTerrainSamples(world);
+        var memo = new RoadTerrainSamples(world, RoadRules.Plain);
         Vector2i cell = new(0, -1);
         Vector2 centre = RoadPathfinder.CellCentre(cell);
         foreach (Vector2 p in new[] { landing, new Vector2(0f, -10f), new Vector2(0.37f, -11.2f), centre })

@@ -31,7 +31,8 @@ public class StairHumpTests
     {
         StairPlan plan = Climb(0.8f, 3f);
         Assert.True(plan.Reached, plan.Reason);
-        Assert.All(plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair), p => Assert.Equal(0f, p.Position.x, 2));
+        // Straight up the line: each stair row's middle on it, its two lanes a piece's half-width either side.
+        Assert.All(plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair), p => Assert.Equal(StairLayout.PieceRun / 2f, Mathf.Abs(p.Position.x), 2));
         Assert.InRange(plan.MaxCut, 0.5f, StairCover.RoadStaircase + StairLayout.CutBelowSurface + 0.05f);
     }
 }

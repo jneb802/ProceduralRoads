@@ -22,7 +22,8 @@ namespace ProceduralRoads;
 /// win. A road that joins another ends on a level landing
 /// (<see cref="JunctionLanding"/>). The fields are settable for tests.
 ///
-/// The one exception to the cap is the last resort (<see cref="AsLastResort{T}"/>): a road the normal flow refused for a climb
+/// The one exception to the cap, and the one written exception to "reject, never protect" (50 % for up to 8 m, the 1 km per-world budget; <see cref="RoadConstants.DefaultMaxRoadGrade"/> names it), is the last resort
+/// (<see cref="AsLastResort{T}"/>): a road the normal flow refused for a climb
 /// too steep for its rests is planned once more, through the same planner and refusal flow, and there such a climb may take
 /// ONE pitch: up to <see cref="PitchLength"/> metres at up to <see cref="PitchGrade"/>, between two of its rests, every rest
 /// kept. Pitches are budgeted per world (<see cref="PitchBudget"/>, shared between islands by their destinations:
@@ -31,28 +32,26 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadPitches
 {
-    /// <summary>Off, a climb is held to the road's cap alone. Settable for tests.</summary>
-    internal static bool Enabled = true;
-    /// <summary>Climbing above this pays <see cref="PitchOverWeight"/> per metre per unit of grade over it.</summary>
-    internal static float Sustained = 0.30f;
-    internal static float EaseEveryMin = 12f;
-    internal static float EaseEveryMax = 25f;
-    internal static float EaseMin = 4f;
-    internal static float EaseMax = 8f;
-    internal static float EaseGrade = 0.09f;
+    /// <summary>How often a climb rests and how long a rest is, as set (RoadRules.EaseEveryMin, EaseEveryMax, EaseMin, EaseMax, the
+    /// config's: one value for the planner's eases and the stair layer's rests, StairLayout.RestFloors).</summary>
+    internal static float EaseEveryMin => RoadRules.Ambient.EaseEveryMin;
+    internal static float EaseEveryMax => RoadRules.Ambient.EaseEveryMax;
+    internal static float EaseMin => RoadRules.Ambient.EaseMin;
+    internal static float EaseMax => RoadRules.Ambient.EaseMax;
+    internal const float EaseGrade = 0.09f;
     /// <summary>A run whose grade over <see cref="Window"/> metres stays above this is a climb.</summary>
-    internal static float MinGrade = 0.12f;
-    internal static float PitchOverWeight = 5f;
+    internal const float MinGrade = 0.12f;
     internal const float Window = 20f;
 
-    /// <summary>A last-resort pitch's steepest grade (the old pitch rule's).</summary>
-    internal static float PitchGrade = 0.5f;
-    /// <summary>A last-resort pitch's longest run (the old pitch rule's <c>PitchLength</c>).</summary>
-    internal static float PitchLength = 8f;
-    /// <summary>The metres of pitch a whole world may store (under 1 km per world).</summary>
-    internal static float PitchBudget = 1000f;
+    /// <summary>A last-resort pitch's steepest grade.</summary>
+    internal const float PitchGrade = 0.5f;
+    /// <summary>A last-resort pitch's longest run (<c>PitchLength</c>).</summary>
+    internal static float PitchLength => RoadRules.Ambient.PitchLength;
+    /// <summary>The metres of pitch a whole world may store (under 1 km per world), as set (RoadRules.PitchBudget, the config's:
+    /// one world ledger judges generated, manual and loaded pitches together).</summary>
+    internal static float PitchBudget => RoadRules.Ambient.PitchBudget;
     /// <summary>The least distance between any two pitches of an island's network.</summary>
-    internal static float PitchSpacing = 200f;
+    internal const float PitchSpacing = 200f;
     /// <summary>Why a road is refused whose pitches would take its island past its share of the world's pitch budget.</summary>
     internal const string PitchBudgetRefusal = "grade: a pitch past the world's pitch budget";
     /// <summary>Why a road is refused with a pitch nearer than <see cref="PitchSpacing"/> to another.</summary>
@@ -65,8 +64,6 @@ public static class RoadPitches
     /// <summary>On while a road is planned as the last resort on this thread (<see cref="AsLastResort{T}"/>): a climb too
     /// steep for its rests may take one pitch.</summary>
     internal static bool LastResort => t_lastResort > 0;
-    /// <summary>What the last resort running on this thread is for (a structure's end, a destination), for the log.</summary>
-    internal static string? LastResortFor => t_lastResortFor;
     /// <summary>Climbs found too steep for their rests on this thread outside the last resort: a road's flow compares it
     /// before and after to know whether the last resort may help it.</summary>
     internal static int RestsRefusals => t_restsRefusals;
@@ -100,21 +97,49 @@ public static class RoadPitches
         lock (s_stored) s_stored.Clear();
     }
 
+    /// <summary>The stored pitches of an island tag <paramref name="byTag"/> picks, or with their middle where <paramref name="byPlace"/>
+    /// picks, are gone (RoadNetworkGenerator.ForgetNetworkOn); the rest tagged <paramref name="tag"/> (a kept network's, no part
+    /// of the shares of the islands built again), or keeping theirs without one.</summary>
+    internal static void ForgetOn(System.Func<int, bool> byTag, System.Func<Vector2, bool> byPlace, int? tag)
+    {
+        lock (s_stored)
+        {
+            var kept = s_stored.FindAll(s => !byTag(s.island) && !byPlace(s.pitch.Middle));
+            s_stored.Clear();
+            foreach (var (island, pitch, what) in kept) s_stored.Add((tag ?? island, pitch, what));
+        }
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s pitches in the order it stored them (its spend), each with what its last resort
+    /// was for, for its checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag)
+    {
+        List<(Pitch pitch, string? what)> mine;
+        lock (s_stored) mine = s_stored.FindAll(s => s.island == tag).ConvertAll(s => (s.pitch, s.what));
+        CheckpointCodec.WriteRecords(w, mine);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s pitches read back (<see cref="WriteIsland"/>) where it has none, after the
+    /// ledger's others as it records them.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        var mine = CheckpointCodec.ReadRecords<(Pitch pitch, string? what)>(r);
+        lock (s_stored)
+        {
+            if (s_stored.Exists(s => s.island == tag)) throw new System.InvalidOperationException($"island {tag} already has pitches");
+            foreach (var (pitch, what) in mine) s_stored.Add((tag, pitch, what));
+        }
+    }
+
     /// <summary>The points of the last climb on this thread too steep for its rests (<see cref="PlacePitches"/>), for the
     /// planner's refusal (RoadSpatialGrid.RefusedAt).</summary>
     [System.ThreadStatic] internal static List<Vector2>? t_tooSteepForRests;
     internal static List<Vector2>? LastTooSteepForRests => t_tooSteepForRests;
 
     /// <summary>The price of one search step over the sustained grade.</summary>
-    public static float OverSustainedPrice(float slope, float distance) =>
-        Enabled && PitchOverWeight > 0f && slope > Sustained ? PitchOverWeight * (slope - Sustained) * distance : 0f;
+    public static float OverSustainedPrice(RoadRules rules, float slope, float distance) =>
+        rules.Pitches && rules.PitchOverWeight > 0f && slope > rules.PitchSustained ? rules.PitchOverWeight * (slope - rules.PitchSustained) * distance : 0f;
 
-    /// <summary>
-    /// The last metres of a road that joins another road are a level landing
-    /// at the joined road's height, so the two meet level instead of one
-    /// arriving tilted. The landing counts as an ease.
-    /// </summary>
-    internal static float JunctionLanding = 6f;
     public const float JunctionLandingGrade = 0.05f;
 
     /// <summary>
@@ -125,11 +150,134 @@ public static class RoadPitches
     /// where its last 6 m rise 0.3 m. No edge is allowed past the cap, beside the landing or anywhere.
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
-    public static float ClimbToFoot(float run, float cap)
+    public static float ClimbToFoot(RoadRules rules, float run, float cap)
     {
-        if (JunctionLanding <= 0f || !RoadGrade.Capped(cap)) return cap * run;
-        float landing = Mathf.Min(run, JunctionLanding);
+        if (rules.JunctionLanding <= 0f || !RoadGrade.Capped(cap)) return cap * run;
+        float landing = Mathf.Min(run, rules.JunctionLanding);
         return JunctionLandingGrade * landing + cap * (run - landing);
+    }
+
+    /// <summary>
+    /// The most a road climbs (or descends) over its first <paramref name="run"/> metres out of an end held at a structure's
+    /// end (RoadSpatialGrid.StructureEndsHeld, RoadEndpointRamp.BaseHeightAtCap), laid as this owner lays every climb
+    /// (<see cref="PlacePitches"/>): at <paramref name="cap"/>, with a rest at the ease grade after each stretch at the cap,
+    /// spaced as closely and as long as the schedule lays them (<see cref="EaseEveryMin"/>, <see cref="EaseMax"/>), and in the
+    /// last resort (<see cref="LastResort"/>) one pitch (<see cref="PitchGrade"/>, at most <see cref="PitchLength"/>) between
+    /// its first two rests. With no rests laid (RoadRules.Pitches off, the cap not capped), <paramref name="cap"/> all the way.
+    /// A climb out of a cut or off a raised end built so keeps its rests, as every other climb does, rather than climbing bare
+    /// at the cap and being refused as too steep for them.
+    /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
+    /// </summary>
+    public static float ClimbOutOfEnd(RoadRules rules, float run, float cap)
+    {
+        run = Mathf.Max(0f, run);
+        float every = rules.EaseEveryMin, ease = rules.EaseMax;
+        if (!rules.Pitches || !Capped(cap) || every <= 0f || ease <= 0f) return cap * run;
+        float rest = Mathf.Min(EaseGrade, cap), period = every + ease;
+        int whole = Mathf.FloorToInt(run / period);
+        float left = run - whole * period;
+        float climb = whole * (every * cap + ease * rest) + Mathf.Min(left, every) * cap + Mathf.Max(0f, left - every) * rest;
+        if (LastResort && PitchGrade > cap && rules.PitchLength > 0f)
+            climb += (PitchGrade - cap) * Mathf.Clamp(run - period, 0f, Mathf.Min(rules.PitchLength, every));
+        return climb;
+    }
+
+    /// <summary>The landing length a structure end uses: <see cref="RoadRules.JunctionLanding"/> when set, else
+    /// <see cref="RoadRules.Default"/>'s (6 m), so a structure end always lands at <see cref="JunctionLandingGrade"/> even
+    /// under plain test rules where road-to-road junction landings are off.</summary>
+    internal static float StructureLanding(RoadRules rules) =>
+        rules.JunctionLanding > 0f ? rules.JunctionLanding : RoadRules.Default.JunctionLanding;
+
+    /// <summary>
+    /// The most a road climbs (or descends) over its first <paramref name="run"/> metres out of a landed structure end:
+    /// <see cref="StructureLanding"/> at <see cref="JunctionLandingGrade"/>, then <see cref="ClimbOutOfEnd"/> (cap
+    /// with its rests, and in the last resort its one pitch). Used before <see cref="AcceptLanding"/> / <see cref="LandEnd"/>
+    /// and in <see cref="LandEnvelope"/> so a cut or fill out of a structure end leaves room for its landing and rests.
+    /// </summary>
+    internal static float ClimbOutOfLanding(RoadRules rules, float run, float cap)
+    {
+        run = Mathf.Max(0f, run);
+        float len = StructureLanding(rules);
+        float landing = len > 0f && Capped(cap) ? Mathf.Min(run, len) : 0f;
+        return landing * JunctionLandingGrade + ClimbOutOfEnd(rules, run - landing, cap);
+    }
+
+    [System.ThreadStatic] private static List<Vector2>? t_envPts;
+    [System.ThreadStatic] private static List<float>? t_envHeights;
+
+    /// <summary>
+    /// The one landing envelope for a single structure end in the end rule (RoadStairRuns.Land): <paramref name="points"/>
+    /// standing on ground <paramref name="heights"/>, meeting the structure at its start (<paramref name="atStart"/>) or end
+    /// at <paramref name="height"/>, with floor <paramref name="floor"/>. Clamps each point outward to
+    /// <see cref="ClimbOutOfLanding"/> (6 m at 5 %, then cap with rests) without altering natural terrain beyond the landing
+    /// that already lies within reach, and limits the edges inside <see cref="RoadRules.JunctionLanding"/> to
+    /// <see cref="JunctionLandingGrade"/> via <see cref="RoadGrade.Limit"/> (no <see cref="PlacePitches"/> over raw ground).
+    /// Returns false only if the landing prefix itself cannot be limited within <see cref="JunctionLandingGrade"/>.
+    /// </summary>
+    internal static bool LandEnvelope(RoadRules rules, IReadOnlyList<Vector2> points, IReadOnlyList<float> heights,
+        bool atStart, float height, float floor, float cap, float[] raised)
+    {
+        int n = Mathf.Min(points.Count, heights.Count);
+        if (n == 0) return false;
+        int startIdx = atStart ? 0 : n - 1, step = atStart ? 1 : -1;
+        raised[startIdx] = height;
+        if (n == 1) return true;
+        float landing = Capped(cap) ? StructureLanding(rules) : 0f;
+        float along = 0f;
+        int kLanding = 0;
+        for (int k = 1; k < n; k++)
+        {
+            int prev = startIdx + (k - 1) * step, cur = startIdx + k * step;
+            float prevAlong = along;
+            along += Vector2.Distance(points[prev], points[cur]);
+            bool inLanding = landing > 0f && prevAlong < landing - 1e-3f;
+            float maxClimb = inLanding ? along * JunctionLandingGrade : ClimbOutOfLanding(rules, along, cap);
+            if (inLanding) kLanding = k;
+            float h = heights[cur];
+            float clamped = Mathf.Clamp(h, height - maxClimb, height + maxClimb);
+            raised[cur] = clamped != h ? Mathf.Max(clamped, floor) : h;
+        }
+        if (kLanding >= 1 && landing > 0f)
+        {
+            var pts = t_envPts ??= new List<Vector2>(16);
+            var hs = t_envHeights ??= new List<float>(16);
+            pts.Clear(); hs.Clear();
+            for (int k = 0; k <= kLanding; k++)
+            {
+                int idx = startIdx + k * step;
+                pts.Add(points[idx]);
+                hs.Add(raised[idx]);
+            }
+            if (!RoadGrade.Limit(pts, hs, JunctionLandingGrade)) return false;
+            for (int k = 0; k <= kLanding; k++)
+            {
+                int idx = startIdx + k * step;
+                raised[idx] = hs[k] != heights[idx] ? Mathf.Max(hs[k], floor) : hs[k];
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The landing round a place inside a road, where it meets a standing staircase's foot cut back to a row
+    /// (RoadStairRuns.Fill, asked by RoadStairRuns.LandingOnto): of the road's first <paramref name="count"/> points, each
+    /// <paramref name="along"/> it and standing at <paramref name="heights"/>, those on the landing (<paramref name="landing"/>) at
+    /// <paramref name="height"/>, and every other held within reach of it as a road is of a staircase's foot
+    /// (<see cref="ClimbToFoot"/>: its level landing, then the cap), by its distance along the road to the nearest landing point,
+    /// on both sides. Into <paramref name="raised"/>. A road's end at a structure lands by <see cref="LandEnvelope"/> or
+    /// <see cref="LandEnd"/>.
+    /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
+    /// </summary>
+    internal static void LandAround(RoadRules rules, IReadOnlyList<float> heights, float[] along, int count, List<int> landing, float height, float[] raised)
+    {
+        float grade = RoadGrade.Configured;
+        for (int i = 0; i < count; i++)
+        {
+            float d = float.PositiveInfinity;
+            foreach (int k in landing) d = Mathf.Min(d, FloatBits.Abs(along[i] - along[k]));
+            float reach = ClimbToFoot(rules, d, grade);
+            raised[i] = Mathf.Clamp(heights[i], height - reach, height + reach);
+        }
     }
 
     /// <summary>Hold the edges of a joined end's landing to the landing grade: the <paramref name="length"/> metres that
@@ -209,43 +357,16 @@ public static class RoadPitches
     /// room for that landing within the cap is refused (BRIEF-RULES 17).
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
-    internal static Landing AcceptLanding(IReadOnlyList<Vector2> points, List<float> heights, (bool start, bool end) required,
+    internal static Landing AcceptLanding(RoadRules rules, IReadOnlyList<Vector2> points, List<float> heights, (bool start, bool end) required,
         (bool start, bool end) feet, IReadOnlyList<float>? planned, float cap, IReadOnlyList<float>? ground,
         IReadOnlyList<bool>? held, out float[]? grades, out (bool start, bool end) landed, bool placed = false,
-        IReadOnlyList<bool>? shared = null)
+        IReadOnlyList<bool>? shared = null, float startFrom = 0f, float endFrom = 0f,
+        float? startLanding = null, float? endLanding = null)
     {
         int n = Mathf.Min(points.Count, heights.Count);
         // A try whose climb cannot keep its rests within the cap (PlacePitches): that try is refused, never limited without them.
         bool restless = false;
         bool Shared(int i) => shared != null && i < shared.Count && shared[i];
-        float[]? Profile(bool atStart, bool atEnd)
-        {
-            float[]? g = null;
-            if (planned != null) { g = new float[planned.Count]; for (int i = 0; i < g.Length; i++) g[i] = planned[i]; }
-            // A landing already on the schedule the road was accepted under (placed) stands where it was laid; only a new one
-            // is added. A joined end's landing begins where the road leaves the stretch it shares with the road it meets.
-            bool newStart = atStart && !(placed && required.start), newEnd = atEnd && !(placed && required.end);
-            if (JunctionLanding > 0f && (newStart || newEnd))
-                g = ApplyJunctionLanding(points, g, cap, newStart, newEnd, JunctionLanding,
-                    required.start ? SharedRun(points, shared, atStart: true) : 0f, required.end ? SharedRun(points, shared, atStart: false) : 0f);
-            if (Enabled && !placed)
-            {
-                // Place the pitches on the profile the road will actually have at the cap, not on
-                // the ground-following one: a climb over 50 % ground is spread to the cap by the
-                // limiter, so judging its room on the raw rise dropped eases that fit.
-                var capped = new List<float>(heights);
-                var basis = RoadGrade.Limit(points, capped, cap, g) ? capped : heights;
-                var steep = new List<Vector2>();
-                g = PlacePitches(points, basis, cap, g, ground: ground, tooSteep: steep) ?? g;
-                if (steep.Count > 0) { restless = true; t_tooSteepForRests = steep; return null; }
-            }
-            // An edge on a met road's own surface (both its ends on it) is that road's, built on its own schedule: neither
-            // this road's landing nor its rest, so no limit of this road's is kept on it.
-            if (g != null && shared != null)
-                for (int i = 1; i < g.Length && i < n; i++)
-                    if (Shared(i - 1) && Shared(i)) g[i] = cap;
-            return g;
-        }
         bool HeldAt(int i) => held != null && i < held.Count && held[i];
         bool Limited(List<float> trial, float[]? g)
         {
@@ -278,6 +399,41 @@ public static class RoadPitches
             }
             return true;
         }
+        float[]? Profile(bool atStart, bool atEnd)
+        {
+            float[]? g = null;
+            if (planned != null) { g = new float[planned.Count]; for (int i = 0; i < g.Length; i++) g[i] = planned[i]; }
+            // A landing already on the schedule the road was accepted under (placed) stands where it was laid; only a new one
+            // is added. A joined end's landing begins where the road leaves the stretch it shares with the road it meets.
+            bool newStart = atStart && !(placed && required.start), newEnd = atEnd && !(placed && required.end);
+            float sLen = startLanding ?? rules.JunctionLanding, eLen = endLanding ?? rules.JunctionLanding;
+            float sFrom = Mathf.Max(startFrom, required.start ? SharedRun(points, shared, atStart: true) : 0f);
+            float eFrom = Mathf.Max(endFrom, required.end ? SharedRun(points, shared, atStart: false) : 0f);
+            if (newStart && sLen > 0f && newEnd && eLen > 0f && sLen == eLen)
+                g = ApplyJunctionLanding(points, g, cap, true, true, sLen, sFrom, eFrom);
+            else
+            {
+                if (newStart && sLen > 0f) g = ApplyJunctionLanding(points, g, cap, true, false, sLen, sFrom, 0f);
+                if (newEnd && eLen > 0f) g = ApplyJunctionLanding(points, g, cap, false, true, eLen, 0f, eFrom);
+            }
+            if (rules.Pitches && !placed)
+            {
+                // Place the pitches on the profile the road will actually have at the cap, not on
+                // the ground-following one: a climb over 50 % ground is spread to the cap by the
+                // limiter, so judging its room on the raw rise dropped eases that fit.
+                var capped = new List<float>(heights);
+                var basis = Limited(capped, g) ? capped : heights;
+                var steep = new List<Vector2>();
+                g = PlacePitches(points, basis, cap, g, ground: ground, tooSteep: steep, rules: rules) ?? g;
+                if (steep.Count > 0) { restless = true; t_tooSteepForRests = steep; return null; }
+            }
+            // An edge on a met road's own surface (both its ends on it) is that road's, built on its own schedule: neither
+            // this road's landing nor its rest, so no limit of this road's is kept on it.
+            if (g != null && shared != null)
+                for (int i = 1; i < g.Length && i < n; i++)
+                    if (Shared(i - 1) && Shared(i)) g[i] = cap;
+            return g;
+        }
         // One try: every end that must land, a staircase's foot included, lands, with every rest kept, or the road is refused.
         grades = null;
         landed = default;
@@ -286,8 +442,9 @@ public static class RoadPitches
         if (restless) return Landing.TooSteepForRests;
         var trial = new List<float>(heights);
         // A failed limit leaves the profile as it was (RoadGrade.Limit).
+        float sLen = startLanding ?? rules.JunctionLanding, eLen = endLanding ?? rules.JunctionLanding;
         if (!Limited(trial, g))
-            return JunctionLanding > 0f && (feet.start && !required.start || feet.end && !required.end) ? Landing.NoFootLanding : Landing.TooSteep;
+            return ((feet.start && !required.start && sLen > 0f) || (feet.end && !required.end && eLen > 0f)) ? Landing.NoFootLanding : Landing.TooSteep;
         for (int i = 0; i < heights.Count; i++) heights[i] = trial[i];
         grades = g;
         landed = (keepStart, keepEnd);
@@ -296,7 +453,7 @@ public static class RoadPitches
 
     /// <summary>
     /// A road already planned ending on the level landing a join ends on (<see cref="JunctionLanding"/>) at its start or its
-    /// end, where a staircase is laid from it once the road is planned (RoadNetworkGenerator.LocationApproaches, PlanEntryFrom):
+    /// end, where a staircase is laid from it once the road is planned (RoadNetworkGenerator.PlanEntryFrom):
     /// judged by the one acceptance (<see cref="AcceptLanding"/>) on the schedule the road was accepted under
     /// (<paramref name="schedule"/>, RoadSpatialGrid.PlannedPath.Grades: its turn landings, its pitches and eases, and the
     /// landings it already lands, <paramref name="landings"/>; null for the cap on every edge), with its held points, that
@@ -309,18 +466,37 @@ public static class RoadPitches
     /// read as permission.
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
-    public static bool LandEnd(IReadOnlyList<Vector2> points, IList<float> heights, bool atStart, float cap,
+    public static bool LandEnd(RoadRules rules, IReadOnlyList<Vector2> points, IList<float> heights, bool atStart, float cap,
         out List<float>? grades, out (bool start, bool end) landed, IReadOnlyList<float>? schedule = null,
         IReadOnlyList<bool>? held = null, (bool start, bool end) landings = default)
     {
         grades = schedule == null ? null : new List<float>(schedule);
         landed = landings;
         int n = Mathf.Min(points.Count, heights.Count);
-        if (JunctionLanding <= 0f || n < 2 || !RoadGrade.Capped(cap)) return true;
+        if (rules.JunctionLanding <= 0f || n < 2 || !RoadGrade.Capped(cap)) return true;
+        return LandEnd(rules, points, heights, atStart, !atStart, cap, null, out grades, out landed, schedule, held, landings, placed: true);
+    }
+
+    /// <summary>
+    /// <see cref="LandEnd(RoadRules, IReadOnlyList{Vector2}, IList{float}, bool, float, out List{float}?, out ValueTuple{bool, bool}, IReadOnlyList{float}?, IReadOnlyList{bool}?, ValueTuple{bool, bool})"/>
+    /// landing either or both ends (<paramref name="atStart"/>, <paramref name="atEnd"/>) through <see cref="AcceptLanding"/>,
+    /// placing pitches and rests on <paramref name="ground"/> when <paramref name="placed"/> is false, or keeping
+    /// <paramref name="schedule"/> when true.
+    /// </summary>
+    internal static bool LandEnd(RoadRules rules, IReadOnlyList<Vector2> points, IList<float> heights, bool atStart, bool atEnd, float cap,
+        IReadOnlyList<float>? ground, out List<float>? grades, out (bool start, bool end) landed,
+        IReadOnlyList<float>? schedule = null, IReadOnlyList<bool>? held = null, (bool start, bool end) landings = default,
+        bool placed = true, float startFrom = 0f, float endFrom = 0f, float? landingLength = null, IReadOnlyList<bool>? shared = null)
+    {
+        grades = schedule == null ? null : new List<float>(schedule);
+        landed = landings;
+        int n = Mathf.Min(points.Count, heights.Count);
+        if (n < 2 || !RoadGrade.Capped(cap)) return true;
         var trial = new List<float>(n);
         for (int i = 0; i < n; i++) trial.Add(heights[i]);
-        Landing verdict = AcceptLanding(points, trial, landings, (atStart && !landings.start, !atStart && !landings.end), schedule, cap,
-            null, held, out float[]? kept, out var keptEnds, placed: true);
+        Landing verdict = AcceptLanding(rules, points, trial, landings, (atStart && !landings.start, atEnd && !landings.end), schedule, cap,
+            ground, held, out float[]? kept, out var keptEnds, placed: placed, shared: shared, startFrom: startFrom, endFrom: endFrom,
+            startLanding: landingLength, endLanding: landingLength);
         if (verdict != Landing.Landed) return false;
         for (int i = 0; i < n; i++) heights[i] = trial[i];
         grades = kept == null ? null : new List<float>(kept);
@@ -332,13 +508,13 @@ public static class RoadPitches
     /// Whether a road leaves its level landing at its start or its end (<paramref name="atStart"/>, <paramref name="atEnd"/>):
     /// <see cref="LeavesItsLandingAround"/> at either end.
     /// </summary>
-    public static bool LeavesItsLanding(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, bool atStart, bool atEnd, float grade)
+    public static bool LeavesItsLanding(RoadRules rules, IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, bool atStart, bool atEnd, float grade)
     {
         int n = Mathf.Min(points.Count, heights.Count);
         if (n < 2) return false;
         float total = 0f;
         for (int i = 1; i < n; i++) total += Vector2.Distance(points[i - 1], points[i]);
-        return atStart && LeavesItsLandingAround(points, heights, 0f, grade) || atEnd && LeavesItsLandingAround(points, heights, total, grade);
+        return atStart && LeavesItsLandingAround(rules, points, heights, 0f, grade) || atEnd && LeavesItsLandingAround(rules, points, heights, total, grade);
     }
 
     /// <summary>
@@ -349,7 +525,7 @@ public static class RoadPitches
     /// landing laid round a foot on a standing flight (RoadStairRuns.Fill). The one reading of a foot's level landing on a
     /// finished road.
     /// </summary>
-    public static bool LeavesItsLandingAround(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, float at, float grade)
+    public static bool LeavesItsLandingAround(RoadRules rules, IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, float at, float grade)
     {
         int n = Mathf.Min(points.Count, heights.Count);
         if (n < 2 || !RoadGrade.Capped(grade)) return false;
@@ -358,7 +534,7 @@ public static class RoadPitches
         {
             float before = along, run = Vector2.Distance(points[i - 1], points[i]);
             along += run;
-            bool near = Mathf.Min(FloatBits.Abs(along - at), FloatBits.Abs(before - at)) < JunctionLanding;
+            bool near = Mathf.Min(FloatBits.Abs(along - at), FloatBits.Abs(before - at)) < rules.JunctionLanding;
             if (near && run > 1e-4f && FloatBits.Abs(heights[i] - heights[i - 1]) / run > grade + 1e-3f) return true;
         }
         return false;
@@ -376,10 +552,11 @@ public static class RoadPitches
     public static float[]? PlacePitches(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, float cap, float[]? edgeGrades,
         float? everyMin = null, float? everyMax = null,
         float? easeMin = null, float? easeMax = null, float? easeGrade = null, float? minGrade = null,
-        IReadOnlyList<float>? ground = null, List<Vector2>? tooSteep = null)
+        IReadOnlyList<float>? ground = null, List<Vector2>? tooSteep = null, RoadRules? rules = null)
     {
-        float eMin = everyMin ?? EaseEveryMin, eMax = everyMax ?? EaseEveryMax;
-        float lMin = easeMin ?? EaseMin, lMax = easeMax ?? EaseMax, eg = easeGrade ?? EaseGrade, climbing = minGrade ?? MinGrade;
+        RoadRules active = rules ?? RoadRules.Ambient;
+        float eMin = everyMin ?? active.EaseEveryMin, eMax = everyMax ?? active.EaseEveryMax;
+        float lMin = easeMin ?? active.EaseMin, lMax = easeMax ?? active.EaseMax, eg = easeGrade ?? EaseGrade, climbing = minGrade ?? MinGrade;
         int n = Mathf.Min(points.Count, heights.Count);
         if (n < 3 || cap <= 0f) return null;
         var s = new float[n];
@@ -457,7 +634,7 @@ public static class RoadPitches
             {
                 // The last resort (AsLastResort): one pitch between two of its rests, if that makes its height; else, and
                 // outside the last resort, the climb is too steep for its rests.
-                if (LastResort) pitch = OnePitch(s, a, b, All(), ground ?? heights, rise, Room(), cap, eg);
+                if (LastResort) pitch = OnePitch(s, a, b, All(), ground ?? heights, rise, Room(), cap, eg, active.PitchLength);
                 if (pitch == null)
                 {
                     System.Threading.Interlocked.Increment(ref s_climbsTooSteepForRests);
@@ -494,9 +671,9 @@ public static class RoadPitches
     /// <paramref name="ground"/> is steepest over that length (the first such place on a tie), its edges at up to
     /// <see cref="PitchGrade"/>; null where none lies between two rests or the climb cannot make <paramref name="rise"/> even so.</summary>
     private static (float from, float to)? OnePitch(float[] s, int a, int b, List<(float from, float to)> eases,
-        IReadOnlyList<float> ground, float rise, float room, float cap, float ease)
+        IReadOnlyList<float> ground, float rise, float room, float cap, float ease, float pitchLength)
     {
-        if (!Capped(cap) || PitchGrade <= cap || PitchLength <= 0f) return null;
+        if (!Capped(cap) || PitchGrade <= cap || pitchLength <= 0f) return null;
         var rests = new List<(float from, float to)>(eases);
         rests.Sort((x, y) => x.from.CompareTo(y.from));
         (float from, float to)? best = null;
@@ -505,7 +682,7 @@ public static class RoadPitches
         {
             float gapFrom = rests[k].to, gapTo = rests[k + 1].from;
             if (gapTo - gapFrom < 1f) continue;
-            float len = Mathf.Min(PitchLength, gapTo - gapFrom);
+            float len = Mathf.Min(pitchLength, gapTo - gapFrom);
             for (float c = gapFrom; c + len <= gapTo + 1e-3f; c += 1f)
             {
                 int i0 = FindIndex(s, c, a, b), i1 = FindIndex(s, c + len, a, b);
@@ -527,7 +704,7 @@ public static class RoadPitches
 
     /// <summary>The cap to hand the grade limiter and the judge with these edge limits: the steepest last-resort pitch among
     /// them (<see cref="PitchGrade"/> at most), else <paramref name="cap"/>. Only a last-resort pitch (<see cref="OnePitch"/>)
-    /// sets an edge's limit above the cap, so a road planned without one is limited and judged at the cap as before.</summary>
+    /// sets an edge's limit above the cap, so a road planned without one is limited and judged at the cap.</summary>
     public static float LimitCap(float cap, IReadOnlyList<float>? edgeGrades)
     {
         if (edgeGrades == null || !Capped(cap)) return cap;
@@ -586,16 +763,20 @@ public static class RoadPitches
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, float> s_shares = new();
 
     /// <summary>Each island's share of the world's pitch budget, by its chosen destinations (<paramref name="destinations"/>,
-    /// in the islands' order): <see cref="PitchBudget"/> times its destinations over all the islands'. The shares sum to the
-    /// budget. Fixed before any island starts (RoadNetworkGenerator.GenerationWork), so they do not depend on which finishes first.</summary>
-    internal static float[] Shares(IReadOnlyList<int> destinations)
+    /// in the islands' order): <paramref name="rules"/>' <see cref="RoadRules.PitchBudget"/> times its destinations over all
+    /// the islands'. The shares sum to the budget. Fixed before any island starts (RoadNetworkGenerator.GenerationWork), so
+    /// they do not depend on which finishes first.</summary>
+    internal static float[] Shares(RoadRules rules, IReadOnlyList<int> destinations)
     {
         int all = 0;
         foreach (int d in destinations) all += d;
         var shares = new float[destinations.Count];
-        for (int i = 0; i < shares.Length; i++) shares[i] = all > 0 ? PitchBudget * destinations[i] / all : 0f;
+        for (int i = 0; i < shares.Length; i++) shares[i] = all > 0 ? rules.PitchBudget * destinations[i] / all : 0f;
         return shares;
     }
+
+    /// <summary><see cref="Shares(RoadRules, IReadOnlyList{int})"/> with <see cref="RoadRules.Ambient"/>.</summary>
+    internal static float[] Shares(IReadOnlyList<int> destinations) => Shares(RoadRules.Ambient, destinations);
 
     /// <summary>Island worker <paramref name="island"/>'s share of the world's pitch budget, set before its roads are planned
     /// (<see cref="Shares"/>). Each island's roads are planned in one order on one worker and islands are separate networks
@@ -605,11 +786,11 @@ public static class RoadPitches
     /// <summary>What this thread's road is judged against: the pitches it sees (<see cref="CrossIslandReads.Sees(int, int)"/>:
     /// an island worker its own island's and untagged ones, everything off an island worker) and the metres it may store in
     /// all: an island worker its share (<see cref="BeginIsland"/>); off an island worker (a manual road, a test) the
-    /// world's whole budget, against every pitch the world stores, generated, appended and loaded alike.</summary>
-    private static (float share, float used, List<Pitch> seen) Ledger()
+    /// world's whole budget (<paramref name="rules"/>), against every pitch the world stores, generated, appended and loaded alike.</summary>
+    private static (float share, float used, List<Pitch> seen) Ledger(RoadRules rules)
     {
         int me = CrossIslandReads.Me;
-        float share = me > 0 && s_shares.TryGetValue(me, out float mine) ? mine : PitchBudget;
+        float share = me > 0 && s_shares.TryGetValue(me, out float mine) ? mine : rules.PitchBudget;
         float used = 0f;
         var seen = new List<Pitch>();
         lock (s_stored)
@@ -623,12 +804,12 @@ public static class RoadPitches
     /// <see cref="Ledger"/>, and no two pitches it sees, theirs among them, lie nearer than <see cref="PitchSpacing"/>. Asked by
     /// the one list of a road's refusals (RoadNetworkGenerator.RoadRefusal), which keeps <paramref name="pitches"/> for the
     /// road's commit to record (<see cref="Record"/>).</summary>
-    internal static string? PitchRefusal(IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap, out Vector2 at, out List<Pitch> pitches)
+    internal static string? PitchRefusal(RoadRules rules, IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap, out Vector2 at, out List<Pitch> pitches)
     {
         at = default;
         pitches = PitchesOf(pieces, cap);
         if (pitches.Count == 0) return null;
-        var (share, used, seen) = Ledger();
+        var (share, used, seen) = Ledger(rules);
         for (int k = 0; k < pitches.Count; k++)
         {
             Pitch p = pitches[k];
@@ -641,9 +822,13 @@ public static class RoadPitches
         return null;
     }
 
-    /// <summary><see cref="PitchRefusal(IEnumerable{RoadSpatialGrid.PlannedPath}, float, out Vector2, out List{Pitch})"/>, its pitches not kept.</summary>
+    /// <summary><see cref="PitchRefusal(RoadRules, IEnumerable{RoadSpatialGrid.PlannedPath}, float, out Vector2, out List{Pitch})"/> with <see cref="RoadRules.Ambient"/>.</summary>
+    internal static string? PitchRefusal(IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap, out Vector2 at, out List<Pitch> pitches) =>
+        PitchRefusal(RoadRules.Ambient, pieces, cap, out at, out pitches);
+
+    /// <summary><see cref="PitchRefusal(RoadRules, IEnumerable{RoadSpatialGrid.PlannedPath}, float, out Vector2, out List{Pitch})"/>, its pitches not kept.</summary>
     internal static string? PitchRefusal(IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap, out Vector2 at) =>
-        PitchRefusal(pieces, cap, out at, out _);
+        PitchRefusal(RoadRules.Ambient, pieces, cap, out at, out _);
 
     private static float Apart(Pitch a, Pitch b)
     {
@@ -663,22 +848,34 @@ public static class RoadPitches
         return pitches;
     }
 
+    /// <summary>The pitches <see cref="Record(IReadOnlyList{Pitch})"/> recorded taken back out of the ledger: a manual road refused
+    /// after its points went in (RoadNetworkGenerator.AppendManualRoad).</summary>
+    internal static void TakeBack(IReadOnlyList<Pitch> recorded)
+    {
+        if (recorded.Count == 0) return;
+        var gone = new HashSet<Pitch>(recorded);
+        lock (s_stored) s_stored.RemoveAll(s => gone.Contains(s.pitch));
+    }
+
     /// <summary>The pitches of these pieces (<see cref="PitchesOf"/>) recorded (<see cref="Record(IReadOnlyList{Pitch})"/>).</summary>
     internal static IReadOnlyList<Pitch> Record(IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap) => Record(PitchesOf(pieces, cap));
 
     private const int PitchesFormat = 1;
 
-    /// <summary>The world's pitches as a save keeps them (RoadNetworkPersistence): each one's length, steepest grade and points.</summary>
+    /// <summary>The world's pitches as a save keeps them (RoadNetworkPersistence): each one's length, steepest grade and points;
+    /// an island hidden while it builds (CrossIslandReads) is neither saved nor sent, nor counted in <see cref="Stored"/>.</summary>
     internal static byte[] Serialize()
     {
         using var ms = new System.IO.MemoryStream();
         using (var writer = new System.IO.BinaryWriter(ms))
         {
             writer.Write(PitchesFormat);
+            CrossIslandReads.View view = CrossIslandReads.Capture();
             lock (s_stored)
             {
-                writer.Write(s_stored.Count);
-                foreach (var (_, p, _) in s_stored)
+                var saved = s_stored.FindAll(s => view.SeesAll || view.Sees(s.island));
+                writer.Write(saved.Count);
+                foreach (var (_, p, _) in saved)
                 {
                     writer.Write(p.Length);
                     writer.Write(p.Steepest);
@@ -722,11 +919,14 @@ public static class RoadPitches
     /// <summary>Every pitch the world stores (count, metres, longest), for the generation summary.</summary>
     internal static (int count, float metres, float longest) Stored()
     {
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         lock (s_stored)
         {
             float metres = 0f, longest = 0f;
-            foreach (var (_, p, _) in s_stored) { metres += p.Length; longest = Mathf.Max(longest, p.Length); }
-            return (s_stored.Count, metres, longest);
+            int count = 0;
+            foreach (var (island, p, _) in s_stored)
+                if (view.SeesAll || view.Sees(island)) { count++; metres += p.Length; longest = Mathf.Max(longest, p.Length); }
+            return (count, metres, longest);
         }
     }
 

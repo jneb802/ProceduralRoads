@@ -20,7 +20,7 @@ public static partial class PlacedLocationReader
     /// owner of the read area.
     /// </summary>
     public static float ReadHalf(Vector2 centre, float rockRadius) =>
-        Mathf.Max(RoadNetworkGenerator.DoorRing(centre, rockRadius, RoadNetworkGenerator.RoadWidth, placed: true),
+        Mathf.Max(RoadNetworkGenerator.DoorRing(centre, rockRadius, RoadConstants.RoadWidth, placed: true),
             PlacedLocationShape.LeadRoundRing(rockRadius, PlacedLocationShape.Walker.Stairs(RoadStairRuns.FillerReach))) + Margin;
 
     private static readonly int ProxyHash = "LocationProxy".GetStableHashCode();

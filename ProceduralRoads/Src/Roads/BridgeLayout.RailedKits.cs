@@ -6,13 +6,13 @@ namespace ProceduralRoads;
 /// <summary>
 /// The railed wooden kits, the wooden bridges outside the Mistlands: bridges and fords' spans laid as a hand-built wood
 /// bridge was, in vanilla wood pieces on the hammer's yaw grid, level, each on its neighbours' snap points. Pure logic. The
-/// deck height, its length, the navigation gap and both stair runs are the wooden kits' shared rules
-/// (<see cref="WoodDeckHeight"/>, <see cref="BuiltLength"/>, <see cref="NavigationGap"/>, <see cref="LayEndStairs"/>), which the
-/// Dvergr wood kit's and the stone kit's ends share too. Which crossings get one is <see cref="BridgeStructures.KitFor"/>'s choice.
+/// deck height, its length and the navigation gap are the wooden kits' shared rules (<see cref="WoodDeckHeight"/>,
+/// <see cref="BuiltLength"/>, <see cref="NavigationGap"/>); a short end's steps are no kit's but the deck flight's
+/// (StructureEnds.ShortFlight, a staircase in the crossing's flight kit). Which crossings get one is <see cref="BridgeStructures.KitFor"/>'s choice.
 ///
 /// <para>A ford's span is the same kit on the footbridge's deck (<see cref="SpanDeckHeight"/>, a metre over the higher
 /// bank): no navigation gap and no free span (a ford has neither), its columns short ones down to the ford's bed, its ends
-/// the stair runs from that deck, usually a step.</para>
+/// met by deck flights from that deck, usually a step.</para>
 ///
 /// <para>In the bridge's own frame (along the deck from the near bank, across it, height), with the stations every
 /// <see cref="DeckSpan"/>:</para>
@@ -28,10 +28,6 @@ namespace ProceduralRoads;
 /// <item><b>braces</b> (<see cref="Braced"/> only): one <see cref="BracePrefab"/> in every bay each side, from a column's
 /// foot of the tier (<see cref="BraceRise"/> under the deck) up to the stringer, rising from the even stations so the row
 /// zig-zags between the columns; the two end braces lean from the bank columns into the banks;</item>
-/// <item><b>ends</b>: the stairs as the road meets the end (<see cref="LayEndStairs"/>), two abreast, each step with a <see cref="StairRailPrefab"/>
-/// stringer at its outer edge and a handrail over it each side, on a railing post at every step's joint as on the deck
-/// (every <see cref="StairLayout.PieceRun"/>), the last one (the newel) at the foot; a step over the ground stands on columns under its
-/// edges at its low joint.</item>
 /// </list>
 /// <para><b>Runs without a column</b>: none stands in the open bays over a river, under a free span (<see cref="IsFreeSpan"/>)
 /// but at its banks, or where it would stand over <see cref="RailedMaxColumn"/>. The deck is carried over such a run from
@@ -141,7 +137,7 @@ public static partial class BridgeLayout
     /// column reaches the levelled road rather than stopping on the bank the road cuts away, and a piece under a landing the
     /// road raises is left out as buried.
     /// </summary>
-    private static System.Func<Vector2, float> RailedGround(WorldGenerator world) => StructureGround.At(world);
+    private static System.Func<Vector2, float> RailedGround(WorldGenerator world, RoadRules rules) => StructureGround.At(world, rules);
 
     /// <summary>The crossings a railed kit is laid on: a bridge, and a ford laid as a span (its footbridge, the same kit on
     /// a lower deck, <see cref="SpanDeckHeight"/>). A wading or raised ford is road.</summary>
@@ -181,19 +177,19 @@ public static partial class BridgeLayout
         kits[Mathf.Min(kits.Count - 1, Mathf.FloorToInt(new Ruin(worldSeed, crossing).Roll(0, Ruin.Centre, RoleKit) * kits.Count))];
 
     /// <summary>The railed bridge as it stands, ruined (the game's plan).</summary>
-    public static List<StructurePiece> SolveRailed(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit) =>
-        SolveRailed(crossing, world, worldSeed, kit, ruin: true, openGap: true);
+    public static List<StructurePiece> SolveRailed(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit, RoadRules rules) =>
+        SolveRailed(crossing, world, worldSeed, kit, ruin: true, openGap: true, rules);
 
     /// <summary>The kit whole (<see cref="StructureWear"/>: bridges not weathered): nothing missing, its gap over a ship's way still
     /// open for boats.</summary>
-    internal static List<StructurePiece> SolveRailedWhole(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit) =>
-        SolveRailed(crossing, world, worldSeed, kit, ruin: false, openGap: true);
+    internal static List<StructurePiece> SolveRailedWhole(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit, RoadRules rules) =>
+        SolveRailed(crossing, world, worldSeed, kit, ruin: false, openGap: true, rules);
 
     /// <summary>The railed bridge with nothing missing, the navigation gap filled in: what a player can repair it to.</summary>
-    internal static List<StructurePiece> SolveRailedComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit) =>
-        SolveRailed(crossing, world, worldSeed, kit, ruin: false, openGap: false);
+    internal static List<StructurePiece> SolveRailedComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit, RoadRules rules) =>
+        SolveRailed(crossing, world, worldSeed, kit, ruin: false, openGap: false, rules);
 
-    private static List<StructurePiece> SolveRailed(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit, bool ruin, bool openGap)
+    private static List<StructurePiece> SolveRailed(RoadCrossing crossing, WorldGenerator world, int worldSeed, RailedKit kit, bool ruin, bool openGap, RoadRules rules)
     {
         var pieces = new List<StructurePiece>();
         if (!Railed(crossing) || world == null || crossing.Width < DeckSpan)
@@ -208,8 +204,8 @@ public static partial class BridgeLayout
         // The open bays over a river (none over a ford or under a free span), stations strictly between their columns.
         (int first, int count, bool deck)? gap = RailedNavigationBays(crossing, world, kit);
         bool deckGap = gap is (_, _, true);
-        var (nearEnd, farEnd) = StructureEnds.Of(crossing, world);
-        System.Func<Vector2, float> groundAt = RailedGround(world);
+        var (nearEnd, farEnd) = StructureEnds.Of(crossing, world, rules);
+        System.Func<Vector2, float> groundAt = RailedGround(world, rules);
         float Ground(Vector2 p) => groundAt(p);
         // The same ground at its whole-metre vertices, the game's terrain mesh: what burial reads (BuriedPieces.Buried).
         System.Func<int, int, float> vertex = (x, z) => groundAt(new Vector2(x, z));
@@ -405,7 +401,7 @@ public static partial class BridgeLayout
                 if (!post[i, k]) continue;
                 int s = k == 0 ? Ruin.Left : Ruin.Right;
                 Vector2 p = pos[i] + side * (s * DeckHalfWidth);
-                AddPiece(pieces, StructurePieceKind.Post, RailPostPrefab, p, deckH + RailHeight * 0.5f, along90, r.Health(i, s, RoleRailHealth, 1));
+                AddPiece(pieces, StructurePieceKind.Post, RailPostPrefab, p, deckH + RailHeight * 0.5f, along90, r.Health(i, s, RoleRailHealth, 1), railing: true);
             }
 
         // The plates: lost at the profile's deck share, never over a bank's bay; now and then a bay open from side to side
@@ -457,91 +453,21 @@ public static partial class BridgeLayout
                 if (!BuriedPieces.Buried(BeamPrefab, new Vector3(at.x, deckH, at.y), along90, vertex))
                     AddPiece(pieces, StructurePieceKind.Beam, BeamPrefab, at, deckH, along90, r.Health(j, s, Ruin.RoleBeamHealth));
                 if (rail[j, k])
-                    AddPiece(pieces, StructurePieceKind.Beam, BeamPrefab, c + off, deckH + RailHeight, along90, r.Health(j, s, RoleRailHealth));
+                    AddPiece(pieces, StructurePieceKind.Beam, BeamPrefab, c + off, deckH + RailHeight, along90, r.Health(j, s, RoleRailHealth), railing: true);
             }
         }
 
-        // Both ends as the road meets them: the stairs laid (LayEndStairs), railed down every step, a newel at their foot;
-        // none where the road meets the end level, the rails ending on the deck's end posts.
-        EmitRailedEnd(pieces, groundAt, nearEnd, side, along90, r, 0);
-        EmitRailedEnd(pieces, groundAt, farEnd, side, along90, r, last + 1);
-        // Its end stairs wholly in the ground left out where the bridge stands without them (the one owner), before it is ruined.
-        LeaveOutBuried(pieces, groundAt, crossing, world, p => p.Kind == StructurePieceKind.Stair);
+        // What stood on its end steps, judged on the end flights that lay them now (the one support owner).
+        HeldOnTheEndFlights(pieces, crossing, world, rules);
         if (ruin) r.ApplyLocationDamage(pieces);   // vanilla's Location.m_applyRandomDamage, as every kit's ruin
         return pieces;
     }
 
-    /// <summary>
-    /// One end: its stairs as the road meets it (<see cref="LayEndStairs"/>), and each side of it, a stringer
-    /// (<see cref="StairRailPrefab"/>) along every step's outer edge, a handrail <see cref="RailHeight"/> over it, and a
-    /// railing post (<see cref="RailPostPrefab"/>) at every joint down the run, where one step's stringer and handrail meet
-    /// the next's, every <see cref="StairLayout.PieceRun"/> as the deck's every <see cref="DeckSpan"/>; the last is the newel at the foot
-    /// under the last handrail. A step whose middle stands over the ground (<see cref="EmitSteps"/>'s test) is carried on a
-    /// column of <see cref="PostPrefab"/> poles under each edge at its low joint, down to the ground as the deck's are. A
-    /// stringer, handrail or post wholly in the ground is left out. All on <paramref name="ground"/>, the finished ground
-    /// (<see cref="RailedGround"/>): a step on the road's landing needs no column.
-    /// With no stairs laid the end is the deck's, its rails ending on the deck's end posts.
-    /// </summary>
-    private static void EmitRailedEnd(List<StructurePiece> pieces, System.Func<Vector2, float> ground, StructureEnds.End end, Vector2 side,
-        float postYaw, Ruin r, int bayKey)
-    {
-        int steps = LayEndStairs(pieces, ground, end, side, r, bayKey, carry: false);
-        // The ground's mesh, which burial reads (BuriedPieces.Buried).
-        System.Func<int, int, float> vertex = (x, z) => ground(new Vector2(x, z));
-        Vector2 anchor = end.Edge, inward = end.Up;
-        float deckH = end.Height;
-        float railYaw = YawDegrees(inward) - 90f;   // its local x from its low snap (outward) to its high one
-        for (int k = 0; k < steps; k++)
-        {
-            Vector2 c = StructureEnds.StepCentre(anchor, inward, k);
-            float foot = StructureEnds.StepFoot(deckH, k);
-            // A step over the ground (the stair run's test, either lane's middle) stands on a column under each edge at its
-            // low joint, as the deck does on its stations.
-            bool carried = false;
-            foreach (int lane in new[] { Ruin.Left, Ruin.Right })
-            {
-                Vector2 p = c + side * (lane * LaneOffset);
-                float g = ground(p);
-                carried |= SupportGraph.Against(g, g, foot, foot) == SupportGraph.Terrain.Over;
-            }
-            foreach (int s in new[] { Ruin.Left, Ruin.Right })
-            {
-                Vector2 off = side * (s * DeckHalfWidth);
-                Vector2 low = c - inward * StairHalfRun + off;
-                if (carried)
-                    EmitColumn(pieces, low, ground(low), foot, postYaw,
-                        r.Health(bayKey, s, Ruin.RolePostHealth, k + 1), toFoot: true);
-                for (int tier = 0; tier < 2; tier++)
-                {
-                    float y = foot + tier * RailHeight;
-                    Vector2 at = c + off;
-                    if (BuriedPieces.Buried(StairRailPrefab, new Vector3(at.x, y, at.y), railYaw, vertex)) continue;
-                    // Its origin over the middle of the step, at its low snap's height.
-                    AddPiece(pieces, StructurePieceKind.Beam, StairRailPrefab, at, y, railYaw,
-                        r.Health(bayKey, s, tier == 0 ? Ruin.RoleBeamHealth : RoleRailHealth, k + 1));
-                }
-            }
-        }
-        // The deck's railing post stands at the top joint; one at each joint below it, the newel at the foot; none wholly in
-        // the ground (BuriedPieces.Buried, on the ground's mesh).
-        for (int k = 1; k <= steps; k++)
-        {
-            Vector2 at = StructureEnds.StepJoint(anchor, inward, k);
-            float bottom = deckH - k * StairLayout.PieceRise;
-            bool newel = k == steps;
-            foreach (int s in new[] { Ruin.Left, Ruin.Right })
-            {
-                Vector2 p = at + side * (s * DeckHalfWidth);
-                if (BuriedPieces.Buried(RailPostPrefab, new Vector3(p.x, bottom + RailHeight * 0.5f, p.y), postYaw, vertex)) continue;
-                AddPiece(pieces, StructurePieceKind.Post, RailPostPrefab, p, bottom + RailHeight * 0.5f, postYaw,
-                    newel ? r.Health(bayKey, s, RoleRailHealth, 0) : r.Health(bayKey, s, RoleRailPost, k));
-            }
-        }
-    }
-
-    private static void AddPiece(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, Vector2 at, float height, float yaw, float health) =>
+    private static void AddPiece(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, Vector2 at, float height, float yaw, float health,
+        bool railing = false) =>
         pieces.Add(new StructurePiece
         {
+            Railing = railing,
             Kind = kind,
             Prefab = prefab,
             Position = new Vector3(at.x, height, at.y),

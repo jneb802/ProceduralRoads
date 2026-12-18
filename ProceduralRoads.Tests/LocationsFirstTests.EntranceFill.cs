@@ -14,12 +14,13 @@ public partial class LocationsFirstTests
 {
     /// <summary>A Dvergr guard tower (its entrance 13.5 m out of its front, toward the road's start at (0, 120)) whose levelling
     /// raises a pad <paramref name="pad"/> over a hillside that rises <paramref name="slope"/> toward it: inside 16 m the pad, out
-    /// to 16 + pad / <paramref name="batter"/> its batter down to the hillside. <paramref name="pieces"/>: its own built pieces.</summary>
-    private PlacedLocation TowerOnAPad(float slope, float pad, float batter, IReadOnlyList<LocationRock>? pieces)
+    /// to 16 + pad / <paramref name="batter"/> its batter down to the hillside. <paramref name="pieces"/>: its own built pieces.
+    /// <paramref name="apron"/>: where over 0, the hillside is level that far out from the batter's foot (<see cref="PadApron"/>).</summary>
+    private PlacedLocation TowerOnAPad(float slope, float pad, float batter, IReadOnlyList<LocationRock>? pieces, float apron = 0f)
     {
         const string tower = "Mistlands_GuardTower1_ruined_new";
         var world = new MoundWorld { Biome = Heightmap.Biome.Mistlands };
-        float Hill(float x, float z) => 50f + slope * (120f - Mathf.Max(16f, new Vector2(x, z).magnitude));
+        float Hill(float x, float z) => 50f + slope * (120f - Mathf.Max(apron > 0f ? 16f + pad / batter + apron : 16f, new Vector2(x, z).magnitude));
         world.Ground = (x, z) => Hill(x, z) + Mathf.Clamp(pad - batter * (new Vector2(x, z).magnitude - 16f), 0f, pad);
         _scope.WithWorld(world);
         RoadNetworkGenerator.Reset();
@@ -31,6 +32,7 @@ public partial class LocationsFirstTests
             Prefab = tower, Centre = new Vector2(0f, 0f), Yaw = 0f, Root = world.Ground(0f, 0f), RockRadius = 0f,
             Ops = flat, X0 = -60, Z0 = -60, W = 121, H = 121,
         };
+        record.Rocks.Add(Piece(record.Centre, record.Root, record.Root + 10f)); // the tower itself, seen from a passing road
         Func<float, float, float> ground = world.Ground;
         PlacedLocationShape fallback = PlacedLocationShape.Of(record.Centre, record.Yaw, PlacedLocationShape.DoorFlat, 0f, pieces, ground, false, record.Root, tower, bodyKnown: true);
         PlacedLocationShape entrance = PlacedLocationShape.Of(record.Centre, record.Yaw, PlacedLocationShape.DoorFlat, 0f, pieces, ground, false, record.Root,
@@ -38,7 +40,7 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = entrance, Fallback = fallback, Entrances = new[] { entrance } };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         return location;
     }
 
@@ -56,6 +58,12 @@ public partial class LocationsFirstTests
     /// fits.</summary>
     private const float PadSlope = 0.2f, PadHeight = 5f, PadBatter = 2f;
 
+    /// <summary>The level ground before the batter's foot where a road to the tower's staircase arrives: the mod's level landing
+    /// (RoadRules.Default.JunctionLanding) and the road's width beyond it, the disc its
+    /// staircase's start pad levels at its end (RoadEndRing.PadUnder). On the bare 0.2 hillside the road would climb into the pad (0.50 m under it 1.1 m away, a step no one walks
+    /// up: RoadNetworkGenerator.WalkStep reads the pads) and be refused (reject, never protect).</summary>
+    private static float PadApron => RoadRules.Default.JunctionLanding + 4f;
+
     private static float OnThePad(float x, float z) => 50f + PadSlope * (120f - Mathf.Max(16f, new Vector2(x, z).magnitude)) + PadHeight;
 
     private static LocationRock Piece(Vector2 at, float ground) =>
@@ -64,7 +72,7 @@ public partial class LocationsFirstTests
     private static bool ToTheTower(PlacedLocation tower, out string state)
     {
         EntranceArrivals.Reset();
-        bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower");
+        bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower");
         state = FormattableString.Invariant(
             $"built {built}, landed {PlacedLocations.Landed(tower.Centre)}, staircases {StairStructures.Runs.Count}; last refusal {RoadSpatialGrid.LastRefusal}; {EntranceState()}");
         return built;
@@ -75,7 +83,7 @@ public partial class LocationsFirstTests
     private static void PiecesGroundKept(PlacedLocation tower)
     {
         WorldGenerator world = WorldGenerator.instance!;
-        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world));
+        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
         int read = 0;
         foreach (LocationRock piece in tower.Shape.Body)
             foreach (var (x, z) in RoadNetworkGenerator.PieceVertices(piece, tower.Ground))
@@ -89,17 +97,17 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>
-    /// The same tower with a piece on the way in, 2.25 m off the road's line (clear of it by the entrance's clearance), on the pad's
+    /// The same tower, on its apron (<see cref="PadApron"/>), with a piece on the way in, 2.25 m off the road's line (clear of it by the entrance's clearance), on the pad's
     /// batter where a way on works the ground: whatever way the arrival takes (a staircase onto the entrance, else the fallback
     /// landing), the piece's ground is as the tower left it.
     /// </summary>
     [Fact]
     public void AnArrivalBesideAPieceOnTheWayInLeavesItsGroundAsTheLocationLeftIt()
     {
-        PlacedLocation probe = TowerOnAPad(PadSlope, PadHeight, PadBatter, null);
+        PlacedLocation probe = TowerOnAPad(PadSlope, PadHeight, PadBatter, null, PadApron);
         var at = new Vector2(2f, 13f);
         var pieces = new[] { Piece(at, probe.Ground(at.x, at.y)) };
-        PlacedLocation tower = TowerOnAPad(PadSlope, PadHeight, PadBatter, pieces);
+        PlacedLocation tower = TowerOnAPad(PadSlope, PadHeight, PadBatter, pieces, PadApron);
         ToTheTower(tower, out string state);
         Assert.True(PlacedLocations.Landed(tower.Centre), state);
         Assert.True(StairStructures.Runs.Count == 1 || state.Contains("(-1, "), state);
@@ -124,7 +132,7 @@ public partial class LocationsFirstTests
         var points = new List<Vector2> { new(-0.25f, 4f), new(-0.25f, 8f), new(-0.25f, 12f), new(-0.25f, 15f) };
         var entry = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => OnThePad(p.x, p.y) + roadOver), points.ConvertAll(_ => default(RoadPointDebugInfo)),
             4f, 11f, false) { Locations = new RoadLocationProtection.Targets(null, tower.Centre) };
-        string? why = RoadNetworkGenerator.UnderALocationsPieces(entry, out _);
+        string? why = RoadNetworkGenerator.UnderALocationsPieces(entry, out _, TestRecord.Current);
         Assert.True((why != null) == refused, FormattableString.Invariant($"{roadOver:F2} over, the piece {pieceOver:F2} up: {why ?? "allowed"}"));
     }
 
@@ -142,8 +150,8 @@ public partial class LocationsFirstTests
             new(points, points.ConvertAll(p => OnThePad(p.x, p.y) + 0.3f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 11f, false)
             { Locations = new RoadLocationProtection.Targets(null, tower.Centre) };
         PlacedLocation withRock = TowerOnAPad(PadSlope, PadHeight, PadBatter, new[] { rock });
-        Assert.Null(RoadNetworkGenerator.UnderALocationsPieces(Entry(withRock), out _));
+        Assert.Null(RoadNetworkGenerator.UnderALocationsPieces(Entry(withRock), out _, TestRecord.Current));
         PlacedLocation withPiece = TowerOnAPad(PadSlope, PadHeight, PadBatter, new[] { Piece(at, OnThePad(at.x, at.y)) });
-        Assert.NotNull(RoadNetworkGenerator.UnderALocationsPieces(Entry(withPiece), out _));
+        Assert.NotNull(RoadNetworkGenerator.UnderALocationsPieces(Entry(withPiece), out _, TestRecord.Current));
     }
 }

@@ -24,7 +24,7 @@ public class OneGroundSourceTests
     /// files included, fails until it is listed here.</summary>
     private static readonly Dictionary<string, (int getHeight, int getBiomeHeight)> Allowed = new()
     {
-        ["Utils/BiomeBlendedHeight.cs"] = (1, 9),
+        ["Utils/BiomeBlendedHeight.cs"] = (0, 5),
         ["Roads/NaturalGround.cs"] = (1, 0),
     };
 

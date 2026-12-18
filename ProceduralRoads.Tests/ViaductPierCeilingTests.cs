@@ -8,7 +8,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// The Dvergr viaduct's pier ceiling (DvergrViaduct.PierCeiling): 26 m (the owner's number), over a valley and over a ship's
+/// The Dvergr viaduct's pier ceiling (DvergrViaduct.PierCeiling): 26 m, over a valley and over a ship's
 /// way alike; the game's support rule (DvergrViaduct.Solve, SupportGraph) judges every pier under it,
 /// and a viaduct with a piece carrying its deck under the margin (DvergrViaduct.HoldMargin) is refused, never laid.
 /// </summary>
@@ -32,47 +32,53 @@ public sealed class ViaductPierCeilingTests : IDisposable
     /// <summary>A dry valley whose floor stands <paramref name="depth"/> under its 80 m flats, 16 m wide, its faces of 2.</summary>
     private static DvergrViaductTests.MistValley Valley(float depth) => new() { Top = 80f, Depth = depth, FloorHalf = 8f, Face = 2f };
 
+    /// <summary><see cref="Valley"/> outside the Mistlands, where no rock stands under a pier (RoadRules.PierRock: the Mistlands
+    /// override alone lays one, DvergrViaduct.RocksFor): the support rule alone holds its piers, as a sweep of the margin needs.</summary>
+    private static DvergrViaductTests.MistValley BareValley(float depth) => new() { Top = 80f, Depth = depth, FloorHalf = 8f, Face = 2f, Biome = Heightmap.Biome.Plains };
+
     /// <summary>The weakest share of its least (ViaductSupport.Held.Share) of the pieces of <paramref name="laid"/> the
-    /// support rule may not leave out (every one but an ornament, DvergrViaduct.IsOrnament).</summary>
-    private static (float share, string prefab) WeakestCarrying(RoadCrossing c, WorldGenerator world, List<StructurePiece> laid)
+    /// support rule may not leave out (every one but an ornament, DvergrViaduct.IsOrnament), on the ground the solve grounds
+    /// them on: the finished ground with the rocks it laid under its piers (the report's, DvergrViaduct.RocksFor; the
+    /// Mistlands' rock feet).</summary>
+    private static (float share, string prefab) WeakestCarrying(RoadCrossing c, WorldGenerator world, List<StructurePiece> laid,
+        DvergrViaduct.HoldReport report)
     {
         var weakest = (share: float.PositiveInfinity, prefab: "");
-        foreach (ViaductSupport.Held h in ViaductSupport.Of(c, world, laid))
+        var grounding = new ViaductSupport.Grounding(new DvergrViaduct.PierRocks(report.Rocks).Over(StructureGround.Vertices(world, TestRecord.Current)));
+        foreach (ViaductSupport.Held h in ViaductSupport.Of(grounding, laid))
             if (!float.IsNaN(h.Support) && !DvergrViaduct.IsOrnament(h.Piece) && h.Share < weakest.share) weakest = (h.Share, h.Piece.Prefab);
         return weakest;
     }
 
     /// <summary>A valley jump on piers of 25 to 26 m (the search's own probe, DvergrViaduct.ValleyCrossing) is a viaduct, and
     /// the support rule holds every piece of it, whole and ruined, at the margin: the corbel band's top course rests on
-    /// the pier's iron plates (DvergrViaduct.CorbelBand). Before, its outer blocks fell under black marble's least at 26 m
-    /// (1.15 of it at 24 m), and the ceiling was 22 m.</summary>
+    /// the pier's iron plates (DvergrViaduct.CorbelBand), so its outer blocks hold at 26 m.</summary>
     [Fact]
     public void AValleyViaductOnTwentySixMetrePiersHoldsEveryCarryingPieceAtTheMargin()
     {
         Assert.Equal(26f, DvergrViaduct.PierCeiling);
         var world = Valley(26f);
         _scope.WithWorld(world);
-        RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), world, out string why);
+        RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), world, out string why, TestRecord.Current);
         Assert.True(c != null, why);
-        float tallest = DvergrViaduct.TallestPier(c!, world);
+        float tallest = DvergrViaduct.TallestPier(c!, world, TestRecord.Current);
         Assert.InRange(tallest, 25f, DvergrViaduct.PierCeiling);
-        Assert.Empty(DvergrViaduct.Mounds(c!, world));
+        Assert.Empty(DvergrViaduct.Mounds(c!, world, TestRecord.Current));
         foreach (bool ruin in new[] { false, true })
         {
-            List<StructurePiece> laid = DvergrViaduct.Solve(c!, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report, say: false);
+            List<StructurePiece> laid = DvergrViaduct.Solve(c!, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
             Assert.True(laid.Count > 0, $"ruin {ruin}: refused, {report.Unheld.Count} carrying piece(s) under the margin");
             Assert.Empty(report.Unheld);
-            var (share, prefab) = WeakestCarrying(c!, world, laid);
+            var (share, prefab) = WeakestCarrying(c!, world, laid, report);
             Assert.True(share >= DvergrViaduct.HoldMargin, $"ruin {ruin}, piers {tallest:F1} m: {prefab} at {share:F2} of its least");
         }
     }
 
     /// <summary>A ship's way (DvergrViaduct.ShipWayUnder: its 32 m navigation bay, the pier on the way's line left out) has
     /// the one ceiling, 26 m, as a valley: a river viaduct on piers of 24 and 26 m needs no mound, is offered
-    /// (DvergrViaduct.Refusal) and is laid, whole and ruined, with every carrying piece at the margin or more (the shares
-    /// of owners-20261109/cand13/shipway-shares.tsv: 18 to 27 m laid), and the check before its road is stored
-    /// (DvergrViaduct.Refuses) agrees. Before, the ceiling over a ship's way was 22 m and a 24 m river viaduct stood
-    /// on mounds.</summary>
+    /// (DvergrViaduct.Refusal) and is laid, whole and ruined, with every carrying piece at the margin or more (18 to 27 m
+    /// laid), and the check before its road is stored
+    /// (DvergrViaduct.Refuses) agrees. Its bay, beyond what piers this tall carry, is left open over the modules they do not carry (StandsOf).</summary>
     [Theory]
     [InlineData(24f)]
     [InlineData(26f)]
@@ -84,23 +90,35 @@ public sealed class ViaductPierCeilingTests : IDisposable
         Assert.NotNull(DvergrViaduct.ShipWayUnder(c, river));
         BridgeLayout.ShipWay way = DvergrViaduct.ShipWayUnder(c, river)!.Value;
         // The navigation bay: the pier on the way's line left out, its piers half a bay either side of it.
-        Assert.Contains(DvergrViaduct.PierAlongs(c, river), a => Mathf.Abs(a - (way.Centre - DvergrViaduct.NavigationBay * 0.5f)) < 1e-3f);
-        Assert.Contains(DvergrViaduct.PierAlongs(c, river), a => Mathf.Abs(a - (way.Centre + DvergrViaduct.NavigationBay * 0.5f)) < 1e-3f);
-        float tallest = DvergrViaduct.TallestPier(c, river);
+        Assert.Contains(DvergrViaduct.PierAlongs(c, river, TestRecord.Current), a => Mathf.Abs(a - DvergrViaduct.BayPiers(way).near) < 1e-3f);
+        Assert.Contains(DvergrViaduct.PierAlongs(c, river, TestRecord.Current), a => Mathf.Abs(a - DvergrViaduct.BayPiers(way).far) < 1e-3f);
+        float tallest = DvergrViaduct.TallestPier(c, river, TestRecord.Current);
         Assert.InRange(tallest, pier - 1.5f, DvergrViaduct.PierCeiling);
-        Assert.Null(DvergrViaduct.Refusal(c, river));
-        // Under the one ceiling a ship's way needs no mound (before, its 22 m ceiling raised a 24 m river viaduct's piers on mounds).
-        Assert.Empty(DvergrViaduct.Mounds(c, river));
+        Assert.Null(DvergrViaduct.Refusal(c, river, TestRecord.Current));
+        // Under the one ceiling a ship's way needs no mound.
+        Assert.Empty(DvergrViaduct.Mounds(c, river, TestRecord.Current));
+        // Its deck stands over the ship, but piers this tall carry its 32 m bay even on a mound and a rock (DvergrViaduct.Stand)
+        // no further than a few modules: the deck is left open over the modules they do not carry, in whole modules centred on
+        // the way, as the wooden and stone kits open whole bays.
+        DvergrViaduct.PierStands stands = DvergrViaduct.StandsOf(c, river, DvergrViaduct.DeckHeight(c, river, TestRecord.Current), earth: true, TestRecord.Current)!;
+        Assert.True(stands.Open);
+        Assert.True(stands.Gap > 0f);
+        Assert.Equal(1, Mathf.RoundToInt(stands.Gap / DvergrViaduct.Module) % 2);
+        Assert.All(stands.Stands, s => Assert.False(s.Raised));
+        var floors = DvergrViaduct.SolveComplete(c, river, river.GetSeed(), TestRecord.Current)
+            .Where(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor).Select(p => c.Along(new Vector2(p.Position.x, p.Position.z))).ToList();
+        Assert.DoesNotContain(floors, a => Mathf.Abs(a - way.Centre) < stands.Gap * 0.5f - 0.01f);
+        Assert.Contains(floors, a => Mathf.Abs(Mathf.Abs(a - way.Centre) - (stands.Gap * 0.5f + DvergrViaduct.Module * 0.5f)) < 0.05f);
         foreach (bool ruin in new[] { false, true })
         {
-            List<StructurePiece> laid = DvergrViaduct.Solve(c, river, river.GetSeed(), ruin, out DvergrViaduct.HoldReport report, say: false);
+            List<StructurePiece> laid = DvergrViaduct.Solve(c, river, river.GetSeed(), ruin, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
             Assert.True(laid.Count > 0, $"ruin {ruin}, piers {tallest:F1} m: refused, {report.Unheld.Count} carrying piece(s) under the margin");
             Assert.Empty(report.Unheld);
-            var (share, prefab) = WeakestCarrying(c, river, laid);
+            var (share, prefab) = WeakestCarrying(c, river, laid, report);
             Assert.True(share >= DvergrViaduct.HoldMargin, $"ruin {ruin}, piers {tallest:F1} m: {prefab} at {share:F2} of its least");
         }
-        // The check before a road is stored asks the solve as the bridges are worn (StructureWear.Bridges).
-        Assert.False(DvergrViaduct.Refuses(c, river, river.GetSeed()), $"a river viaduct on {tallest:F1} m piers is refused");
+        // The check before a road is stored asks the solve as the bridges are worn (StructureWear.Bridges, from its record).
+        Assert.False(DvergrViaduct.Refuses(c, river, river.GetSeed(), TestRecord.Current), $"a river viaduct on {tallest:F1} m piers is refused");
     }
 
     /// <summary>Viaducts over valleys from 20 m to 34 m deep, laid as they stand (DvergrViaduct.Solve asks no ceiling, as for
@@ -113,12 +131,12 @@ public sealed class ViaductPierCeilingTests : IDisposable
         int laidCount = 0, underNotBroken = 0;
         for (float depth = 20f; depth <= 34f; depth += 1f)
         {
-            var world = Valley(depth);
+            var world = BareValley(depth);
             _scope.WithWorld(world);
             RoadCrossing c = RoadCrossing.Between(new Vector2(-32f, 0f), new Vector2(32f, 0f), 80f - depth, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
             c.ValleyJump = true;
-            List<StructurePiece> laid = DvergrViaduct.Solve(c, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report, say: false);
-            string at = FormattableString.Invariant($"{depth} m deep, piers {DvergrViaduct.TallestPier(c, world):F1} m");
+            List<StructurePiece> laid = DvergrViaduct.Solve(c, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
+            string at = FormattableString.Invariant($"{depth} m deep, piers {DvergrViaduct.TallestPier(c, world, TestRecord.Current):F1} m");
             if (laid.Count == 0)
             {
                 Assert.True(report.Unheld.Count > 0, $"{at}: nothing laid and nothing under the margin");
@@ -127,7 +145,7 @@ public sealed class ViaductPierCeilingTests : IDisposable
             }
             laidCount++;
             Assert.Empty(report.Unheld);
-            var (share, prefab) = WeakestCarrying(c, world, laid);
+            var (share, prefab) = WeakestCarrying(c, world, laid, report);
             Assert.True(share >= DvergrViaduct.HoldMargin, $"{at}: laid with {prefab} at {share:F2} of its least");
         }
         Assert.True(laidCount > 0, "the sweep should lay some");
@@ -144,16 +162,16 @@ public sealed class ViaductPierCeilingTests : IDisposable
         int refusedUnbroken = 0;
         for (float depth = 20f; depth <= 34f; depth += 1f)
         {
-            var world = Valley(depth);
+            var world = BareValley(depth);
             _scope.WithWorld(world);
             RoadCrossing c = RoadCrossing.Between(new Vector2(-32f, 0f), new Vector2(32f, 0f), 80f - depth, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
             c.ValleyJump = true;
             c.Kit = BridgeStructures.Kit.DvergrViaduct;
-            bool solveRefuses = DvergrViaduct.Solve(c, world, world.GetSeed(), StructureWear.Bridges, out DvergrViaduct.HoldReport report, say: false).Count == 0
+            bool solveRefuses = DvergrViaduct.Solve(c, world, world.GetSeed(), StructureWear.Bridges(TestRecord.Current), out DvergrViaduct.HoldReport report, TestRecord.Current, say: false).Count == 0
                 && report.Unheld.Count > 0;
-            string at = FormattableString.Invariant($"{depth} m deep, piers {DvergrViaduct.TallestPier(c, world):F1} m");
-            Assert.True(solveRefuses == DvergrViaduct.Refuses(c, world, world.GetSeed()), $"{at}: Refuses disagrees with the solve ({solveRefuses})");
-            Assert.True(solveRefuses == BridgeStructures.BuiltInNoKit(c, world), $"{at}: BuiltInNoKit disagrees with the solve ({solveRefuses})");
+            string at = FormattableString.Invariant($"{depth} m deep, piers {DvergrViaduct.TallestPier(c, world, TestRecord.Current):F1} m");
+            Assert.True(solveRefuses == DvergrViaduct.Refuses(c, world, world.GetSeed(), TestRecord.Current), $"{at}: Refuses disagrees with the solve ({solveRefuses})");
+            Assert.True(solveRefuses == BridgeStructures.BuiltInNoKit(c, world, TestRecord.Current), $"{at}: BuiltInNoKit disagrees with the solve ({solveRefuses})");
             if (solveRefuses && report.Falling.Count == 0) refusedUnbroken++;
         }
         Assert.True(refusedUnbroken > 0, "the sweep should refuse, before its road is stored, a viaduct under the margin with nothing broken");
@@ -184,10 +202,10 @@ public sealed class ViaductPierCeilingTests : IDisposable
         {
             var world = Valley(depth);
             _scope.WithWorld(world);
-            RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), world, out string why);
+            RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), world, out string why, TestRecord.Current);
             Assert.True(c != null, why);
-            float deck = DvergrViaduct.DeckHeight(c!, world);
-            List<StructurePiece> laid = DvergrViaduct.Solve(c!, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report, say: false);
+            float deck = DvergrViaduct.DeckHeight(c!, world, TestRecord.Current);
+            List<StructurePiece> laid = DvergrViaduct.Solve(c!, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report, TestRecord.Current, say: false);
             Assert.NotEmpty(laid);
             var plates = laid.Where(p => p.Kind == StructurePieceKind.ViaductPier && p.Prefab == DvergrViaduct.Floor).ToList();
             Assert.NotEmpty(plates);

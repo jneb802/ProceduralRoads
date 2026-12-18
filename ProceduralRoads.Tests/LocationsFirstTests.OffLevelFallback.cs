@@ -13,12 +13,12 @@ namespace ProceduralRoads.Tests;
 /// boss's entrance only on its own landing. Replaces "the Mistlands need no height" and "only the Mountains need it"
 /// (a try).
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
 {
     /// <summary>The island's planner, as a generation runs it: a start 120 m north and the one location at the origin.</summary>
     private static void Routed(string name, float radius) =>
         RoadNetworkGenerator.GenerateRoutedRoads(new Vector3(0f, 0f, 120f), 0f,
-            new List<(string name, Vector3 position, float radius)> { (name, Vector3.zero, radius) });
+            new List<(string name, Vector3 position, float radius)> { (name, Vector3.zero, radius) }, TestRecord.Current);
 
     /// <summary>Height is needed at every location (<see cref="RoadNetworkGenerator.HeightNeeded"/>), the Mistlands too, until a
     /// location's second attempt runs without it.</summary>
@@ -49,11 +49,11 @@ public partial class LocationsFirstTests
         try
         {
             Assert.True(Vector2.Distance(landing, new Vector2(0f, 26f)) > RoadNetworkGenerator.LandingReach, "the road is on the landing");
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             bool attempted = false;
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("MountainCave02", Vector3.zero, 10f, () => attempted = true));
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("MountainCave02", Vector3.zero, 10f, () => attempted = true, TestRecord.Current));
             Assert.Equal(biome == Heightmap.Biome.BlackForest, attempted);
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             Assert.True(RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
@@ -76,19 +76,102 @@ public partial class LocationsFirstTests
         RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - below;
-        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadNetworkGenerator.RoadWidth);
+        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, below) / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
-            Assert.Equal(reached, RoadNetworkGenerator.ReachOffLevel(name, Vector3.zero, 10f, () => false));
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
+            Assert.Equal(reached, RoadNetworkGenerator.ReachOffLevel(name, Vector3.zero, 10f, () => false, TestRecord.Current));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             Assert.Equal(reached ? 1 : 0, RoadNetworkGenerator.ReachedOffLevelCount);
             if (reached) Assert.True(z >= ring + Mathf.Max(0f, below) / RoadGrade.Configured);
         }
         finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
+    }
+
+    /// <summary>The fallback on the worker of an island hidden while it builds (CrossIslandReads.Hide) keeps every arrival write to
+    /// it (StagedMap): while its second attempt runs, and after it, reached or not, a reader off the worker reads the location as
+    /// needing height and the saved arrival identities and their revision as before; the worker reads its own. At its show the
+    /// reached location joins the published state (RoadNetworkGenerator.FoldStagedReached); a refusal leaves only the custom
+    /// location it noted, as a run with nothing hidden does. Its count of locations reached off level waits in its tally too: the
+    /// summary counts it once at its show (RoadNetworkGenerator.FoldStagedCounts) and never when the island is forgotten.</summary>
+    [Theory]
+    [InlineData(8f, true, true, true)]
+    [InlineData(8f, true, true, false)]
+    [InlineData(11.5f, false, false, true)]
+    public void AHiddenIslandsFallbackChangesNoArrivalTheGameReadsUntilItsShow(float below, bool atStandOff, bool reached, bool shown)
+    {
+        const int hidden = 3;
+        _world.Biome = Heightmap.Biome.Mountain;
+        PlacedLocation cave = OnAPlateau();
+        RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
+        Vector2 landing = cave.Shape.Landing, centre = new(0f, 0f);
+        float under = cave.Ground(landing.x, landing.y) - below;
+        float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
+        float z = atStandOff ? ring + below / RoadGrade.Configured : ring + 2f;
+        var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        var saved = RoadNetworkGenerator.ReachedLocations();
+        long revision = RoadNetworkGenerator.ReachedLocationsRevision;
+        int offLevel = RoadNetworkGenerator.ReachedOffLevelCount;
+        void TheGameReadsNoChange(bool sameRevision = true)
+        {
+            // Read off the worker, on a thread of its own, as the game and a save would (a task's Result can run it inline on
+            // this thread, the worker's).
+            (bool needed, (Vector2 centre, bool offLevel, bool custom)[] read, long now, int count) = (false, null!, 0, 0);
+            var reader = new System.Threading.Thread(() => (needed, read, now, count) = (RoadNetworkGenerator.HeightNeeded(centre),
+                RoadNetworkGenerator.ReachedLocations(), RoadNetworkGenerator.ReachedLocationsRevision, RoadNetworkGenerator.ReachedOffLevelCount));
+            reader.Start();
+            reader.Join();
+            Assert.True(needed);
+            Assert.Equal(saved, read);
+            if (sameRevision) Assert.Equal(revision, now);
+            Assert.Equal(offLevel, count);
+        }
+        try
+        {
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            bool fell;
+            try
+            {
+                fell = RoadNetworkGenerator.ReachOffLevel("MwlFixtureCave", Vector3.zero, 10f, () =>
+                {
+                    Assert.False(RoadNetworkGenerator.HeightNeeded(centre));
+                    TheGameReadsNoChange();
+                    return false;
+                }, TestRecord.Current);
+                Assert.Equal(!reached, RoadNetworkGenerator.HeightNeeded(centre));
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.Equal(reached, fell);
+            TheGameReadsNoChange();
+
+            if (!shown)
+            {
+                RoadNetworkGenerator.ForgetStagedIsland(hidden, _ => false);
+                CrossIslandReads.Discard(hidden);
+                // Forgetting it took no published arrival (ForgetNetworkOn): the arrivals and their revision as they were.
+                TheGameReadsNoChange();
+                return;
+            }
+            RoadNetworkGenerator.FoldStagedReached(hidden);
+            RoadNetworkGenerator.FoldStagedCounts(hidden);
+            CrossIslandReads.Show(hidden);
+            Assert.Equal(!reached, RoadNetworkGenerator.HeightNeeded(centre));
+            Assert.Equal(offLevel + (reached ? 1 : 0), RoadNetworkGenerator.ReachedOffLevelCount);
+            // The custom location the fallback noted is published either way, as a run with nothing hidden keeps it.
+            Assert.NotEqual(revision, RoadNetworkGenerator.ReachedLocationsRevision);
+            Assert.Equal(new[] { (centre, reached, true) }, RoadNetworkGenerator.ReachedLocations().Where(l => l.centre == centre));
+            // Its publish failing after the show forgets it by its land too: the arrival goes, with a new revision.
+            long shownRevision = RoadNetworkGenerator.ReachedLocationsRevision;
+            RoadNetworkGenerator.ForgetStagedIsland(hidden, p => p.sqrMagnitude < 1f, folded: true);
+            Assert.DoesNotContain(RoadNetworkGenerator.ReachedLocations(), l => l.centre == centre);
+            Assert.NotEqual(shownRevision, RoadNetworkGenerator.ReachedLocationsRevision);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
     }
 
     /// <summary>A Black Forest location a road arrives level with (onto its landing) is reached at height, by its first attempt:
@@ -103,21 +186,22 @@ public partial class LocationsFirstTests
         PlacedLocation cave = Cave();
         PlacedLocations.Ready(cave);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? CaveFloor : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
         Routed("MountainCave02", 10f);
 
         Assert.True(PlacedLocations.Landed(cave.Centre));
-        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
         Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         Assert.True(RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
     }
 
     /// <summary>A plateau ten metres over its ring: where no road climbs onto its landing a staircase does, in every biome (the arrival
     /// ladder's stairs before an end kept at its ring, RoadNetworkGenerator.ApproachStairsAt), and the Location is landed and reached
-    /// level, never off level.</summary>
+    /// level, never off level. Out of the Mountains every biome takes the one branch (ApproachStairsAt): the Mistlands row here,
+    /// the Plains in APlacedLocationNoRoadClimbsGetsAStaircaseOntoItsLandingInEveryBiome; the Black Forest row was a third generation
+    /// of that branch and is gone.</summary>
     [Theory]
-    [InlineData(Heightmap.Biome.BlackForest)]
     [InlineData(Heightmap.Biome.Mistlands)]
     public void APlateauNoRoadClimbsIsReachedByAStaircaseInEveryBiome(Heightmap.Biome biome)
     {
@@ -128,7 +212,7 @@ public partial class LocationsFirstTests
 
         Assert.True(PlacedLocations.Landed(cave.Centre));
         Assert.Single(StairStructures.Runs);
-        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
         Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         Assert.True(RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
     }
@@ -147,12 +231,12 @@ public partial class LocationsFirstTests
         PlacedLocation crypt = Crypt("Crypt4", Crypt4Ops, 90f, 18f);
         PlacedLocations.Ready(crypt);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Crypt4Ops : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
         Routed("Crypt4", 18f);
 
         Assert.True(PlacedLocations.Landed(crypt.Centre));
-        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 18f));
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
         Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
 
         // The same crypt with only a road 8 m under its door's landing, 4 m from it: not reached, and no fallback.
@@ -168,11 +252,11 @@ public partial class LocationsFirstTests
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
             bool attempted = false;
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("Crypt4", Vector3.zero, 18f, () => attempted = true));
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("Crypt4", Vector3.zero, 18f, () => attempted = true, TestRecord.Current));
             Assert.False(attempted);
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -194,7 +278,7 @@ public partial class LocationsFirstTests
         LocationLevelling.Source = null;
         const float ground = 50f;
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? ground + above : null;
-        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadNetworkGenerator.RoadWidth);
+        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, above) / RoadGrade.Configured : 12.5f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
@@ -202,7 +286,7 @@ public partial class LocationsFirstTests
         {
             Assert.True(12.5f <= ring + RoadNetworkGenerator.ReachPastEdge, "12.5 m out is past the ring's reach");
             Assert.True(RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, name));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current, name));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
         finally
@@ -234,19 +318,19 @@ public partial class LocationsFirstTests
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? 80f : null;
         try
         {
-            RoadNetworkGenerator.NoteCustomLocation("MwlFixtureFort", Vector3.zero);
+            RoadNetworkGenerator.NoteCustomLocation("MwlFixtureFort", Vector3.zero, TestRecord.Current);
             var centre = new Vector2(0f, 0f);
-            float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadNetworkGenerator.RoadWidth);
+            float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
             var path = new List<Vector2>();
             for (int i = 0; i <= 60; i++) path.Add(new Vector2(0f, -4f * i));
             Vector2 crossing = RoadNetworkGenerator.RingCrossing(path, centre, ring, true);
             Assert.True(crossing.y < -ring + 0.01f && crossing.y > -ring - 4.01f, $"crossing {crossing}");
-            float south = RoadNetworkGenerator.OffLevelStandOff(centre, 10f, crossing);
+            float south = RoadNetworkGenerator.OffLevelStandOff(centre, 10f, crossing, TestRecord.Current);
             float want = (80f - 30f) / RoadGrade.Configured;
             Assert.InRange(south, want - 0.01f, want + RoadNetworkGenerator.ReachPastEdge);
-            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(centre, 10f, new Vector2(0f, 40f)));
+            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(centre, 10f, new Vector2(0f, 40f), TestRecord.Current));
             // The search's own first point, the centre, gives no bearing: the stand-off read there is the north's, 0.
-            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(centre, 10f, path[0]));
+            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(centre, 10f, path[0], TestRecord.Current));
         }
         finally
         {
@@ -280,9 +364,9 @@ public partial class LocationsFirstTests
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? 50f + above : null;
         try
         {
-            RoadNetworkGenerator.NoteCustomLocation("MwlFixtureFort", Vector3.zero);
+            RoadNetworkGenerator.NoteCustomLocation("MwlFixtureFort", Vector3.zero, TestRecord.Current);
             var centre = new Vector2(0f, 0f);
-            check(centre, RoadNetworkGenerator.KeepOutEdge(centre, 8f, RoadNetworkGenerator.RoadWidth));
+            check(centre, RoadNetworkGenerator.KeepOutEdge(centre, 8f, RoadConstants.RoadWidth));
         }
         finally
         {
@@ -301,14 +385,14 @@ public partial class LocationsFirstTests
         OnAFort(new StandOffGround(), 21f, (centre, ring) =>
         {
             Assert.True(21f / RoadGrade.Configured > RoadNetworkGenerator.StandOffPastRing, "the grade's stand-off is past 30 m");
-            float out1 = RoadNetworkGenerator.OffLevelStandOff(centre, 8f, new Vector2(0f, -ring - 2f));
+            float out1 = RoadNetworkGenerator.OffLevelStandOff(centre, 8f, new Vector2(0f, -ring - 2f), TestRecord.Current);
             Assert.Equal(RoadNetworkGenerator.StandOffPastRing, out1, 2);
             foreach (var (z, reached) in new[] { (ring + out1, true), (ring + 21f / RoadGrade.Configured, true), (ring + 10f, false) })
             {
                 // A short stretch across the bearing, so none of it strays past 30 m.
                 var points = new List<Vector2> { new(-1f, -z), new(0f, -z), new(1f, -z) };
                 RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
-                Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
+                Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, TestRecord.Current, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
                 RoadSpatialGrid.Clear();
             }
         });
@@ -319,11 +403,11 @@ public partial class LocationsFirstTests
     [Fact]
     public void ACustomLocationWhoseStandOffIsUnderWaterStandsOffAtTheGrade()
     {
-        float edge = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 8f, RoadNetworkGenerator.RoadWidth);
+        float edge = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 8f, RoadConstants.RoadWidth);
         var world = new StandOffGround(edge + RoadNetworkGenerator.StandOffPastRing - 2f * RoadNetworkGenerator.ReachPastEdge, edge + RoadNetworkGenerator.StandOffPastRing + 6f);
         OnAFort(world, 21f, (centre, ring) =>
         {
-            float out1 = RoadNetworkGenerator.OffLevelStandOff(centre, 8f, new Vector2(0f, -ring - 2f));
+            float out1 = RoadNetworkGenerator.OffLevelStandOff(centre, 8f, new Vector2(0f, -ring - 2f), TestRecord.Current);
             float want = 21f / RoadGrade.Configured;
             Assert.InRange(out1, want - 0.01f, want + RoadNetworkGenerator.ReachPastEdge);
         });
@@ -335,7 +419,7 @@ public partial class LocationsFirstTests
     [Fact]
     public void NetworkAtTheMwlStandOffReachesOnlyWhereTheTrimWouldEndARoad()
     {
-        float edge = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 8f, RoadNetworkGenerator.RoadWidth);
+        float edge = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 8f, RoadConstants.RoadWidth);
         var world = new StandOffGround(edge + RoadNetworkGenerator.StandOffPastRing - 2f * RoadNetworkGenerator.ReachPastEdge, edge + RoadNetworkGenerator.StandOffPastRing + 6f);
         OnAFort(world, 21f, (centre, ring) =>
         {
@@ -343,7 +427,7 @@ public partial class LocationsFirstTests
             {
                 var points = new List<Vector2> { new(-1f, -z), new(0f, -z), new(1f, -z) };
                 RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
-                Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
+                Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, TestRecord.Current, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
                 RoadSpatialGrid.Clear();
             }
         });
@@ -378,7 +462,7 @@ public partial class LocationsFirstTests
         {
             // A vanilla location: one not noted as a custom location.
             Vector2 at = custom ? centre : new Vector2(300f, 0f);
-            float out1 = RoadNetworkGenerator.OffLevelStandOff(at, 8f, at + new Vector2(0f, -ring - 2f));
+            float out1 = RoadNetworkGenerator.OffLevelStandOff(at, 8f, at + new Vector2(0f, -ring - 2f), TestRecord.Current);
             float want = custom ? Mathf.Max(0f, above) / RoadGrade.Configured : 0f;
             Assert.True(want < RoadNetworkGenerator.StandOffPastRing);
             Assert.InRange(out1, want - 0.01f, want + RoadNetworkGenerator.ReachPastEdge);
@@ -399,11 +483,11 @@ public partial class LocationsFirstTests
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
-            Assert.False(RoadNetworkGenerator.ReachOffLevel("MwlFixtureCave", Vector3.zero, 10f, () => false));
-            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
+            Assert.False(RoadNetworkGenerator.ReachOffLevel("MwlFixtureCave", Vector3.zero, 10f, () => false, TestRecord.Current));
+            Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             PlacedLocations.MarkLanded(cave.Centre);
-            Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
         }
         finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
     }
@@ -425,7 +509,7 @@ public partial class LocationsFirstTests
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? ground + 8f : null;
         var centre = new Vector2(0f, 0f);
         var start = new Vector2(0f, 120f);
-        float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadNetworkGenerator.RoadWidth);
+        float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
         try
         {
             (string refusal, string why)? refused = null;
@@ -433,18 +517,18 @@ public partial class LocationsFirstTests
             bool reached = RoadNetworkGenerator.ReachOffLevel("MwlFixtureFort", Vector3.zero, 10f, () =>
             {
                 Assert.False(RoadNetworkGenerator.HeightNeeded(centre));
-                float z = ring + RoadNetworkGenerator.OffLevelStandOff(centre, 10f, start);
+                float z = ring + RoadNetworkGenerator.OffLevelStandOff(centre, 10f, start, TestRecord.Current);
                 Assert.InRange(z, ring + 8f / RoadGrade.Configured, ring + 8f / RoadGrade.Configured + RoadNetworkGenerator.ReachPastEdge);
                 var points = new List<Vector2> { start, new(0f, (start.y + z) / 2f), new(0f, z) };
                 var plan = new RoadSpatialGrid.PlannedPath(points, new List<float> { ground, ground, ground + held },
                     points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false);
                 refused = RoadNetworkGenerator.EndNotLevel(points, new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadStairSpan>(),
-                    new List<RoadStairSpan>(), start, 0f, centre, 10f, false, true);
+                    start, 0f, centre, 10f, false, true, TestRecord.Current);
                 if (refused != null) return false;
                 RoadSpatialGrid.Commit(plan);
                 committed = true;
                 return true;
-            });
+            }, TestRecord.Current);
             Assert.Equal(served, refused == null);
             if (!served) Assert.Equal(RoadNetworkGenerator.NotLevelRefusal, refused!.Value.refusal);
             Assert.Equal(served, reached);

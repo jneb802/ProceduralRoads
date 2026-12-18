@@ -12,7 +12,7 @@ namespace ProceduralRoads;
 /// geometry, never a centre radius or a bounding box. Driven by
 /// <see cref="RoadRockClearing"/>.
 /// </summary>
-public static class RoadRockProbe
+public static partial class RoadRockProbe
 {
     /// <summary>
     /// The automatic pass round <paramref name="centre"/>, the one owner of its options: applied, outside location areas, the
@@ -22,9 +22,9 @@ public static class RoadRockProbe
     /// both run it. <paramref name="deferCarves"/> and <paramref name="clearedCount"/>: as <see cref="Run"/>.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
-    public static List<string> RunPass(Vector3 centre, float radius, List<PendingCarve>? deferCarves, out int clearedCount) =>
+    public static List<string> RunPass(Vector3 centre, float radius, List<PendingCarve>? deferCarves, out int clearedCount, RoadRules rules) =>
         Run(centre, radius, mist: RoadRockPolicy.PassClearsMistlandsRocks, cliffs: RoadRockPolicy.PassClearsMistlandsCliffs,
-            deferCarves, out clearedCount);
+            deferCarves, out clearedCount, rules);
 
     private static HashSet<string>? s_natural;
     private static (ZoneSystem? zs, int count, bool mist, bool cliffs) s_naturalKey;
@@ -77,11 +77,11 @@ public static class RoadRockProbe
     /// <paramref name="clearedCount"/> then counts the rocks removed whole only.
     /// </summary>
     public static List<string> Run(Vector3 centre, float radius, bool mist, bool cliffs,
-        List<PendingCarve>? deferCarves, out int clearedCount)
+        List<PendingCarve>? deferCarves, out int clearedCount, RoadRules rules)
     {
         clearedCount = 0;
         long passStarted = RoadRockStats.Now;
-        try { return RunTimed(centre, radius, mist, cliffs, deferCarves, out clearedCount); }
+        try { return RunTimed(centre, radius, mist, cliffs, deferCarves, out clearedCount, rules); }
         finally { RoadRockStats.EndPass(passStarted); }
     }
 
@@ -91,7 +91,14 @@ public static class RoadRockProbe
     {
         public readonly GameObject Root;
         public readonly string Line;
-        public PendingCarve(GameObject root, string line) { Root = root; Line = line; }
+        /// <summary>The rock stands in a Location's area (RoadRockHit.InLocationArea): for the carve (RoadRockCarve.Carve).</summary>
+        public readonly bool InLocationArea;
+        /// <summary>A viaduct pier's rock (RoadRockHit.Structure): carved, never removed whole.</summary>
+        public readonly bool Structure;
+        /// <summary>Its far side reaches a zone explored before the network (RoadRockHit.FarSideInOldLand): carved, never removed whole.</summary>
+        public readonly bool FarSideInOldLand;
+        public PendingCarve(GameObject root, string line, bool inLocationArea = false, bool structure = false, bool farSideInOldLand = false)
+        { Root = root; Line = line; InLocationArea = inLocationArea; Structure = structure; FarSideInOldLand = farSideInOldLand; }
     }
 
     /// <summary>What became of a carve applied after its pass.</summary>
@@ -102,13 +109,13 @@ public static class RoadRockProbe
     /// resets and destroys an instance whose sector left the area, between frames, never inside a carve), or passed to
     /// another peer: then it is skipped, untouched, and its zone is looked at again.
     /// </summary>
-    public static DeferredOutcome CarveDeferred(PendingCarve pending)
+    public static DeferredOutcome CarveDeferred(PendingCarve pending, RoadRules rules)
     {
         GameObject root = pending.Root;
         if (root == null || !root.activeInHierarchy) return DeferredOutcome.Skipped;
         var view = root.GetComponent<ZNetView>();
         if (view == null || !view.IsValid() || !view.IsOwner()) return DeferredOutcome.Skipped;
-        var (carved, removed, refused) = CarveOne(root, pending.Line, null);
+        var (carved, removed, refused) = CarveOne(root, pending.Line, null, rules, pending.InLocationArea, pending.Structure, pending.FarSideInOldLand);
         return carved > 0 ? DeferredOutcome.Carved : removed > 0 ? DeferredOutcome.RemovedWhole :
             refused ? DeferredOutcome.Skipped : DeferredOutcome.Kept;
     }
@@ -130,11 +137,12 @@ public static class RoadRockProbe
     }
 
     private static List<string> RunTimed(Vector3 centre, float radius, bool mist, bool cliffs,
-        List<PendingCarve>? deferCarves, out int clearedCount)
+        List<PendingCarve>? deferCarves, out int clearedCount, RoadRules rules)
     {
         clearedCount = 0;
         LastGroundMisses = 0;
         LastNotOwner = 0;
+        LastUnowned = 0;
         var lines = new List<string>();
         if (!RoadSpatialGrid.IsInitialized || ZoneSystem.instance == null || ZNetScene.instance == null)
         { lines.Add("Error: world or road network not available"); return lines; }
@@ -158,7 +166,7 @@ public static class RoadRockProbe
             }
         }
 
-        string outcome = Apply(hits, onDeck, deferCarves, centre, radius, lines, out clearedCount);
+        string outcome = Apply(hits, onDeck, deferCarves, centre, radius, lines, out clearedCount, rules);
         string reach = (LastGroundMisses > 0 ? $", {LastGroundMisses} on ground not known yet skipped" : "") +
             (otherZone.Count > 0 ? $"; {otherZone.Count} object(s) of other zones passed over" : "");
         lines.Insert(0, System.FormattableString.Invariant(
@@ -184,17 +192,20 @@ public static class RoadRockProbe
         // a frost cave's approach was left whole over its steps (MountainCave02 -2560,1536:
         // rocks not part of the prefab are fair game to clear).
         if (location == null) return false;
-        // A boulder of the world's in the location's footprint, not one of its parts: as on any road.
-        bool? part = LocationPrefabLevelling.IsPart(Utils.GetPrefabName(location.gameObject), location.transform.position, location.transform.rotation, at);
-        if (part == false) return false;
-        string kind = part == true ? "one of its parts" : "its parts not known";
-        // The box planning reads (a location's rocks saved with it, PlacedLocationReader.LocationRocks), of this rock as it stands, and
-        // the one rule planning asks of it (LocationRock.KeptAt): the same size, the same middle.
         var view = root.GetComponent<ZNetView>();
         var zdo = view != null && view.IsValid() ? view.GetZDO() : null;
         // Its prefab as the rock pass names it (RoadRockCarve.Prefab, from its ZDO): a fractured rock's object is renamed.
         GameObject? prefab = RoadRockCarve.Prefab(root, view);
         if (prefab == null) return false;
+        // A boulder of the world's in the location's footprint, not one of its parts (of its own prefab, where one stands): as on any
+        // road. Asked as the bake asks it, at the location's saved placement, its prefab replayed once a session where its parts are
+        // not known yet (a network loaded, not planned, this session); kept as before only where the prefab cannot be read.
+        bool? part = PlacedLocationReader.PartOfPlaced(Utils.GetPrefabName(location.gameObject), location.transform.position, at,
+            prefab.name.GetStableHashCode());
+        if (part == false) return false;
+        string kind = part == true ? "one of its parts" : "its parts not readable";
+        // The box planning reads (a location's rocks saved with it, PlacedLocationReader.LocationRocks), of this rock as it stands, and
+        // the one rule planning asks of it (LocationRock.KeptAt): the same size, the same middle.
         LocationRock box = LocationRock.Of(at, root.transform.rotation, (zdo != null ? PlacedLocationReader.SavedScale(zdo) : null) ?? Vector3.one,
             PlacedLocationReader.LocalBox(prefab), prefab.name);
         var centre = new Vector2(location.transform.position.x, location.transform.position.z);
@@ -211,19 +222,67 @@ public static class RoadRockProbe
     /// their owner.</summary>
     internal static int LastNotOwner;
 
-    /// <summary>
-    /// Which objects stand in one clearance box, each judged once (into
-    /// <paramref name="hits"/>) by the clearing policy. Returns the objects the
-    /// box touched, judged now or before, so a caller can note where.
-    /// <paramref name="keepLocationRocks"/>: the box is an approach to a location (a staircase to its
-    /// landing, a road onto it), and a rock in a location area is the location's own: kept, whatever
-    /// another box decided.
-    /// </summary>
-    private static List<GameObject> Judge(RockClearance box, bool mist, bool cliffs,
-        HashSet<string> natural, Dictionary<GameObject, RoadRockHit> hits, HashSet<GameObject> otherZone, bool keepLocationRocks = false)
+    /// <summary>Objects the last run kept because nobody owns them (owner 0: outside every player's active area,
+    /// RoadRockPolicy.Unowned): the zone waits for the player's zone to change.</summary>
+    internal static int LastUnowned;
+
+    private static Collider[] s_column = new Collider[64];
+    private static readonly List<Collider> s_onEitherGround = new List<Collider>();
+    private static int s_stakeMask;
+    private static ZNetScene? s_stakeMaskScene;
+
+    /// <summary>The layers a Location's snapping stakes (LocationRock.ClearedOnEitherGround) stand on, read from the game's own
+    /// prefabs once per scene: the column query (<see cref="SnappedStakesIn"/>) asks only those.</summary>
+    private static int StakeMask
     {
-        var touchedHere = new List<GameObject>();
-        long t = RoadRockStats.Now;
+        get
+        {
+            if (s_stakeMaskScene == ZNetScene.instance) return s_stakeMask;
+            int mask = 0;
+            foreach (GameObject prefab in ZNetScene.instance.m_prefabs)
+            {
+                if (prefab == null || !LocationRock.ClearedOnEitherGround(prefab.name, prefab.GetComponent<SnapToGround>() != null)) continue;
+                foreach (Collider part in prefab.GetComponentsInChildren<Collider>(true)) mask |= 1 << part.gameObject.layer;
+            }
+            s_stakeMaskScene = ZNetScene.instance;
+            return s_stakeMask = mask & CandidateMask;
+        }
+    }
+
+    /// <summary>The colliders of a Location's snapping stakes (LocationRock.ClearedOnEitherGround: a SnapToGround on the object,
+    /// the stakes' prefab name) in <paramref name="column"/>, a box's footprint between the levelled and the unlevelled ground (<see cref="RockClearance.Column"/>).
+    /// Reused between calls.</summary>
+    private static List<Collider> SnappedStakesIn(RockClearance column)
+    {
+        s_onEitherGround.Clear();
+        int mask = StakeMask;
+        if (mask == 0) return s_onEitherGround;
+        int count = Physics.OverlapBoxNonAlloc(column.Centre, column.Half, s_column, column.Turn, mask, QueryTriggerInteraction.Ignore);
+        if (count == s_column.Length)
+        {
+            s_column = Physics.OverlapBox(column.Centre, column.Half, column.Turn, mask, QueryTriggerInteraction.Ignore);
+            count = s_column.Length;
+        }
+        for (int c = 0; c < count; c++)
+        {
+            Collider collider = s_column[c];
+            if (collider == null) continue;
+            var view = collider.GetComponentInParent<ZNetView>();
+            if (view == null || !LocationRock.ClearedOnEitherGround(RoadRockCarve.PrefabName(view.gameObject, view),
+                    view.GetComponent<SnapToGround>() != null)) continue;
+            s_onEitherGround.Add(collider);
+        }
+        return s_onEitherGround;
+    }
+
+    private static readonly List<Collider> s_inBox = new List<Collider>();
+    private static readonly List<Collider> s_candidates = new List<Collider>();
+
+    /// <summary>The colliders in <paramref name="box"/> on the candidate layers (<paramref name="stakesOnly"/> false), or a
+    /// Location's snapping stakes in it (true: <see cref="SnappedStakesIn"/>, asked of a box's column). Reused between calls.</summary>
+    private static List<Collider> Query(RockClearance box, bool stakesOnly)
+    {
+        if (stakesOnly) return SnappedStakesIn(box);
         int count = Physics.OverlapBoxNonAlloc(box.Centre, box.Half, s_overlap, box.Turn, CandidateMask, QueryTriggerInteraction.Ignore);
         if (count == s_overlap.Length)
         {
@@ -231,12 +290,35 @@ public static class RoadRockProbe
             s_overlap = Physics.OverlapBox(box.Centre, box.Half, box.Turn, CandidateMask, QueryTriggerInteraction.Ignore);
             count = s_overlap.Length;
         }
+        s_inBox.Clear();
+        for (int c = 0; c < count; c++) s_inBox.Add(s_overlap[c]);
+        return s_inBox;
+    }
+    private static readonly System.Func<RockClearance, bool, List<Collider>> s_query = Query;
+    private static readonly RockClearances.GroundsAt s_grounds = PlacedLocations.GroundsAt;
+
+    /// <summary>
+    /// Which objects stand in one clearance box, each judged once (into
+    /// <paramref name="hits"/>) by the clearing policy. Returns the objects the
+    /// box touched, judged now or before, so a caller can note where.
+    /// <paramref name="keepLocationRocks"/>: the box is an approach to a location (a staircase to its
+    /// landing, a road onto it), and a rock in a location area is the location's own: kept, whatever
+    /// another box decided. A Location's snapping stakes are looked for in its footprint between the levelled and the unlevelled ground
+    /// (<see cref="SnappedStakesIn"/>).
+    /// </summary>
+    private static List<GameObject> Judge(RockClearance box, bool mist, bool cliffs,
+        HashSet<string> natural, Dictionary<GameObject, RoadRockHit> hits, HashSet<GameObject> otherZone, bool keepLocationRocks = false)
+    {
+        var touchedHere = new List<GameObject>();
+        long t = RoadRockStats.Now;
+        // The box's own colliders, and a Location's snapping stakes in its column (Candidates).
+        Candidates(box, s_grounds, s_query, s_candidates);
         RoadRockStats.QueryTicks += RoadRockStats.Now - t;
         RoadRockStats.Queries++;
-        RoadRockStats.Colliders += count;
-        for (int c = 0; c < count; c++)
+        RoadRockStats.Colliders += s_inBox.Count;
+        for (int c = 0; c < s_candidates.Count; c++)
         {
-            var collider = s_overlap[c];
+            var collider = s_candidates[c];
             if (collider == null || collider.GetComponentInParent<Heightmap>() != null) continue;
             // The object a player would call "the rock": the nearest
             // ancestor with a network view, else the collider's root.
@@ -254,48 +336,59 @@ public static class RoadRockProbe
                 hits[root] = before.Revisited(keepLocationRocks, root, s_keptOnApproachWhy);
                 continue;
             }
-            // A rock any of whose body is in a zone explored before the road network is left
-            // whole, even when a neighbouring zone's pass reaches it, and its root is over the border.
+            // A rock rooted in a zone explored before the road network is left whole, even when a neighbouring zone's pass
+            // reaches it; one rooted in a new zone whose far side reaches such a zone is its root zone's: carved, never
+            // removed whole, nothing of it taken there (RoadRockPolicy.OldLandOf).
             Bounds body = new Bounds(root.transform.position, Vector3.zero);
             foreach (var part in root.GetComponentsInChildren<Collider>()) body.Encapsulate(part.bounds);
-            if (!RoadRockPolicy.MayTouch(body.min, body.max))
-            {
-                hits[root] = new RoadRockHit(root.name, "keep: zone explored before the road network", 0f, false);
-                continue;
-            }
-            long judging = RoadRockStats.Now;
-            RoadRockStats.Judged++;
-            // A fractured rock's GameObject is renamed by MineRock5.Awake
-            // ("___MineRock5 m_meshFilter"), so read the prefab from the ZDO.
-            string name = RoadRockCarve.PrefabName(root, view);
-            // Two kinds of protection, kept apart: an object that BELONGS to a
-            // location is never touched; an object merely standing inside a
-            // location's protected area is kept unless the road is carved through it.
-            bool locationChild = root.GetComponentInParent<Location>() != null;
-            bool inLocationArea = false;
-            float size = RoadRockCarve.SurvivingSize(root);
-            foreach (var part in root.GetComponentsInChildren<Collider>())
-            {
-                var b = part.bounds;
-                if (RoadLocationProtection.BlocksSegment(new Vector2(b.center.x, b.center.z), new Vector2(b.center.x, b.center.z),
-                        new Vector2(b.extents.x, b.extents.z).magnitude, default)) inLocationArea = true;
-            }
-            // A Location's stakes (LocationRock.ClearedForAWay) count as a player's piece only where a player placed them.
-            Piece? built = root.GetComponentInParent<Piece>();
-            bool stakes = LocationRock.ClearedForAWay(name);
-            bool piece = built != null && (!stakes || built.IsPlacedByPlayer());
-            // Carving takes only what stands in the road's clearance, so a
-            // location's protected area does not stop it: otherwise a 73 m boulder
-            // was kept whole for one edge in an area, and chunks were left in
-            // a road's last metres at a location. Parts of a location are still
-            // never touched.
-            string? keptOnApproach = inLocationArea && keepLocationRocks && !stakes ? KeptOnApproachWhy(root) : null;
-            hits[root] = RoadRockHit.Judged(name, size, RoadRockPolicy.PolicyNames(name, RoadRockCarve.FracturedFrom()),
-                natural, mist, cliffs, locationChild, inLocationArea, keptOnApproach,
-                piece, view != null, view != null && view.IsValid(), view != null && view.IsOwner());
-            RoadRockStats.JudgeTicks += RoadRockStats.Now - judging;
+            RoadRockPolicy.OldLand oldLand = RoadRockPolicy.OldLandOf(root.transform.position, body.min, body.max);
+            hits[root] = RoadRockHit.ByOldLand(oldLand, root.name,
+                () => RoadRockPolicy.IsClearableRock(RoadRockCarve.PrefabName(root, view), RoadRockCarve.FracturedFrom()),
+                () => JudgeOne(root, view, mist, cliffs, natural, keepLocationRocks));
         }
         return touchedHere;
+    }
+
+    /// <summary>One rock, the first time a box meets it, by the clearing rules (<see cref="RoadRockHit.Judged"/>).</summary>
+    private static RoadRockHit JudgeOne(GameObject root, ZNetView? view, bool mist, bool cliffs, HashSet<string> natural, bool keepLocationRocks)
+    {
+        long judging = RoadRockStats.Now;
+        RoadRockStats.Judged++;
+        // A fractured rock's GameObject is renamed by MineRock5.Awake
+        // ("___MineRock5 m_meshFilter"), so read the prefab from the ZDO.
+        string name = RoadRockCarve.PrefabName(root, view);
+        // Two kinds of protection, kept apart: an object that BELONGS to a
+        // location is never touched; an object merely standing inside a
+        // location's protected area is kept unless the road is carved through it.
+        bool locationChild = root.GetComponentInParent<Location>() != null;
+        bool inLocationArea = false;
+        float size = RoadRockCarve.SurvivingSize(root);
+        foreach (var part in root.GetComponentsInChildren<Collider>())
+        {
+            var b = part.bounds;
+            if (RoadLocationProtection.BlocksSegment(new Vector2(b.center.x, b.center.z), new Vector2(b.center.x, b.center.z),
+                    new Vector2(b.extents.x, b.extents.z).magnitude, default)) inLocationArea = true;
+        }
+        // A Location's stakes (LocationRock.ClearedForAWay) count as a player's piece only where a player placed them.
+        Piece? built = root.GetComponentInParent<Piece>();
+        bool stakes = LocationRock.ClearedForAWay(name);
+        bool piece = built != null && (!stakes || built.IsPlacedByPlayer());
+        IReadOnlyList<string> policyNames = RoadRockPolicy.PolicyNames(name, RoadRockCarve.FracturedFrom());
+        // The network's own rock (a viaduct pier's): a structure piece's marker on a rock, no Piece; its
+        // fractured copy, once carved, too (the marker carried over, RoadRockCarve.Carve).
+        bool structure = RoadRockPolicy.IsStructureRock(policyNames, built != null,
+            view != null && view.IsValid() && view.GetZDO().GetInt(StructurePlans.MarkerHash) == 1);
+        // Carving takes only what stands in the road's clearance, so a
+        // location's protected area does not stop it: otherwise a 73 m boulder
+        // was kept whole for one edge in an area, and chunks were left in
+        // a road's last metres at a location. Parts of a location are still
+        // never touched.
+        string? keptOnApproach = inLocationArea && keepLocationRocks && !stakes ? KeptOnApproachWhy(root) : null;
+        RoadRockHit hit = RoadRockHit.Judged(name, size, policyNames,
+            natural, mist, cliffs, locationChild, inLocationArea, keptOnApproach,
+            piece, view != null, view != null && view.IsValid(), view != null && view.IsOwner(), structure);
+        RoadRockStats.JudgeTicks += RoadRockStats.Now - judging;
+        return hit;
     }
 
     /// <summary>
@@ -304,7 +397,7 @@ public static class RoadRockProbe
     /// before and after. Returns the summary's outcome clause.
     /// </summary>
     private static string Apply(Dictionary<GameObject, RoadRockHit> hits, HashSet<GameObject> onDeck,
-        List<PendingCarve>? deferCarves, Vector3 centre, float radius, List<string> lines, out int clearedCount)
+        List<PendingCarve>? deferCarves, Vector3 centre, float radius, List<string> lines, out int clearedCount, RoadRules rules)
     {
         int cleared = 0, carved = 0, deferred = 0;
         // Drops are counted over the probe's reach plus the largest rock seen,
@@ -317,22 +410,29 @@ public static class RoadRockProbe
             RoadRockHit hit = kv.Value;
             bool deck = onDeck.Contains(kv.Key) && hit.DeckTakes;
             string line = System.FormattableString.Invariant(
-                $"  {hit.Name} at ({p.x:F1},{p.y:F1},{p.z:F1}) size {hit.Size:F1} m -> {(deck ? "through a deck: remove whole" : hit.Verdict)}");
-            if (hit.Kind == RoadRockHitKind.KeepNotOwner) LastNotOwner++;
+                $"  {hit.Name} at ({p.x:F1},{p.y:F1},{p.z:F1}) size {hit.Size:F1} m -> {(!deck ? hit.Verdict : hit.FarSideInOldLand ? "through a deck: carve; " + RoadRockPolicy.FarSideNote : "through a deck: remove whole")}");
+            if (hit.Kind == RoadRockHitKind.KeepNotOwner)
+            {
+                // Nobody's (owner 0, outside the active area) is not another peer's: the zone waits for the player's zone.
+                ZNetView? keptView = kv.Key.GetComponent<ZNetView>();
+                ZDO? zdo = keptView != null && keptView.IsValid() ? keptView.GetZDO() : null;
+                if (zdo != null && RoadRockPolicy.Unowned(zdo.GetOwner())) LastUnowned++;
+                else LastNotOwner++;
+            }
             switch (RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, onDeck.Contains(kv.Key), hit.Size,
-                        kv.Key.GetComponent<ZNetView>() != null, hit.LocationStakes))
+                        kv.Key.GetComponent<ZNetView>() != null, hit.LocationStakes, hit.Structure, hit.FarSideInOldLand))
             {
                 case RoadRockPolicy.Taking.Carve:
                     if (deferCarves != null)
                     {
                         // Carved over the next frames (a carve is ~18 ms of the main thread): no carve below this
                         // pass sees another's result, and none needs to (each takes only its own rock's chunks).
-                        deferCarves.Add(new PendingCarve(kv.Key, line));
+                        deferCarves.Add(new PendingCarve(kv.Key, line, hit.InLocationArea, hit.Structure, hit.FarSideInOldLand));
                         lines.Add(line + "; carve: over the next frames");
                         deferred++;
                         continue;
                     }
-                    var (c, r, refused) = CarveOne(kv.Key, line, lines);
+                    var (c, r, refused) = CarveOne(kv.Key, line, lines, rules, hit.InLocationArea, hit.Structure, hit.FarSideInOldLand);
                     carved += c;
                     cleared += r;
                     if (refused) LastNotOwner++;
@@ -366,11 +466,14 @@ public static class RoadRockProbe
 
     /// <summary>Carve one rock (<see cref="RoadRockCarve.Carve"/>), or remove it whole when it has no chunks to carve; logs
     /// what changed. A carve refused because another peer owns the rock leaves it as it is (<c>refused</c>: its zone is
-    /// looked at again), never removed whole. Returns (carved, removed whole, refused).</summary>
-    private static (int carved, int removed, bool refused) CarveOne(GameObject root, string line, List<string>? lines)
+    /// looked at again), never removed whole; so is one with no chunks to carve that is a viaduct pier's
+    /// (<paramref name="structure"/>) or reaches a zone explored before the network (<paramref name="farSideInOldLand"/>,
+    /// RoadRockPolicy.OldLand.FarSide). Returns (carved, removed whole, refused).</summary>
+    private static (int carved, int removed, bool refused) CarveOne(GameObject root, string line, List<string>? lines, RoadRules rules, bool inLocationArea = false,
+        bool structure = false, bool farSideInOldLand = false)
     {
         long carving = RoadRockStats.Now;
-        var r = RoadRockCarve.Carve(root);
+        var r = RoadRockCarve.Carve(root, rules, inLocationArea);
         RoadRockStats.CarveTicks += RoadRockStats.Now - carving;
         if (r.outcome == RoadRockCarve.Outcome.Refused)
         {
@@ -382,7 +485,7 @@ public static class RoadRockProbe
         if (r.outcome != RoadRockCarve.Outcome.NotCarvable)
         {
             line += System.FormattableString.Invariant(
-                $"; carve: {r.outcome}, {r.onRoad} of {r.chunks} chunks in the road (mean {r.chunkSize:F1} m) + {r.unsupported} cut off{(r.swapped ? ", swapped for the fractured copy" : "")}{(r.note.Length > 0 ? " (" + r.note + ")" : "")}");
+                $"; carve: {r.outcome}, {r.onRoad} of {r.chunks} chunks in the road (mean {r.chunkSize:F1} m) + {r.unsupported} cut off{(r.inOldLand > 0 ? $", {r.inOldLand} left in a zone explored before the road network" : "")}{(r.swapped ? ", swapped for the fractured copy" : "")}{(r.note.Length > 0 ? " (" + r.note + ")" : "")}");
             lines?.Add(line);
             // A rock the pass looked at and left alone is logged once: the
             // automatic pass revisits every loaded zone, and logging it
@@ -393,6 +496,14 @@ public static class RoadRockProbe
             if (r.outcome == RoadRockCarve.Outcome.Untouched) return (0, 0, false);
             RoadRockStats.Carved++;
             return (1, 0, false);
+        }
+        // A viaduct pier's rock, or one reaching explored land, is never removed whole (RoadRockPolicy.KeptWhenNotCarvable).
+        if (RoadRockPolicy.KeptWhenNotCarvable(structure, farSideInOldLand) is string kept)
+        {
+            line += $"; carve: not carvable ({r.note}), kept: {kept}";
+            LogOnce("Road rocks:" + line);
+            lines?.Add(line);
+            return (0, 0, false);
         }
         line += $"; carve: not carvable ({r.note}), removed whole";
         return (0, RemoveWhole(root, line, lines), false);
@@ -505,5 +616,5 @@ public static class RoadRockProbe
 
     // Every rock actually changed goes to the BepInEx log: the automatic
     // clearing has no console.
-    private static void Log(string line) => ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line);
+    private static void Log(string line) => ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(line);
 }

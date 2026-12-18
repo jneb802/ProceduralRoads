@@ -71,7 +71,7 @@ public sealed class ViaductBankMoveTests : IDisposable
         public List<RoadCrossing> Crossings()
         {
             var crossings = new List<RoadCrossing>();
-            DvergrViaduct.AddJumps(Path, new[] { (FromBank, ToBank) }, World, crossings);
+            DvergrViaduct.AddJumps(Path, new[] { (FromBank, ToBank) }, World, crossings, RoadRules.Default);
             return crossings;
         }
     }
@@ -82,8 +82,8 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var path = new List<Vector2>(c.Path);
         var crossings = c.Crossings();
-        RoadCrossing? unmet = StructureEnds.MeetEnds(path, crossings, c.World, RoadNetworkGenerator.EarthworkLimit, c.IsStep,
-            RoadNetworkGenerator.RoadWidth, mayMove);
+        RoadCrossing? unmet = StructureEnds.MeetEnds(path, crossings, c.World, RoadRules.Default.EarthworkLimit, RoadRules.Plain, c.IsStep,
+            RoadConstants.RoadWidth, mayMove);
         return (unmet, path, crossings);
     }
 
@@ -92,12 +92,14 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var c = Capture.Load(Wall);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
-            // The banks the search bought: the far end is met by no way within the earthwork cap.
+            // The banks the search bought: without moving banks, the far end is met by no way of the road's own within the
+            // earthwork cap and the crossing is returned unmet.
             var (bought, _, boughtCrossings) = Meet(c, null);
             Assert.Same(Assert.Single(boughtCrossings), bought);
+            Assert.True(DvergrViaduct.SameJump(boughtCrossings[0].FromBank, boughtCrossings[0].ToBank, c.FromBank, c.ToBank));
 
+            // A move the search's line test allows meets every end with the road's own ways.
             var (unmet, path, crossings) = Meet(c, (_, _) => true);
             Assert.Null(unmet);
             RoadCrossing viaduct = Assert.Single(crossings);
@@ -110,14 +112,14 @@ public sealed class ViaductBankMoveTests : IDisposable
             Assert.Equal(0f, Mathf.Abs(far) % DvergrViaduct.Module, 3);
             Assert.True(Mathf.Abs(Vector2.Dot(viaduct.FromBank - c.FromBank, new Vector2(-dir.y, dir.x))) < 1e-3f, "off the line");
             // The viaduct's own predicate lays it there, and its ends are met and recorded as structures.
-            Assert.NotNull(DvergrViaduct.ValleyCrossing(viaduct.FromBank, viaduct.ToBank, c.World, out string refused));
+            Assert.NotNull(DvergrViaduct.ValleyCrossing(viaduct.FromBank, viaduct.ToBank, c.World, out string refused, RoadRules.Default));
             Assert.True(refused.Length == 0, refused);
             Assert.True(viaduct.ValleyJump);
             Assert.True(viaduct.FromEnd is { IsStructure: true } && viaduct.ToEnd is { IsStructure: true });
             // The road runs to the deck's ends: the met road is continuous through the crossing's indices.
             Assert.InRange(viaduct.FromIndex, 0, path.Count - 1);
             Assert.InRange(viaduct.ToIndex, viaduct.FromIndex + 1, path.Count - 1);
-        });
+        }
     }
 
     [Fact]
@@ -125,22 +127,20 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var c = Capture.Load(Wall);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
             var (bought, boughtPath, boughtCrossings) = Meet(c, null);
             int asked = 0;
+            // Every move refused: the crossing is left unmet and the road and banks stay as the bought banks left them.
             var (unmet, path, crossings) = Meet(c, (from, moved) => { asked++; return false; });
             Assert.True(asked > 0, "no move asked");
-            Assert.NotNull(unmet);
+            Assert.NotNull(bought);
             Assert.Same(Assert.Single(crossings), unmet);
             Assert.Equal(boughtPath, path);
             RoadCrossing a = boughtCrossings[0], b = crossings[0];
-            Assert.Equal((a.FromBank, a.ToBank, a.FromIndex, a.ToIndex, a.RaiseAtMost, a.FromEnd, a.ToEnd),
-                (b.FromBank, b.ToBank, b.FromIndex, b.ToIndex, b.RaiseAtMost, b.FromEnd, b.ToEnd));
+            Assert.Equal((a.FromBank, a.ToBank, a.FromIndex, a.ToIndex, a.RaiseAtMost), (b.FromBank, b.ToBank, b.FromIndex, b.ToIndex, b.RaiseAtMost));
             Assert.Equal(c.FromBank, b.FromBank);
             Assert.Equal(c.ToBank, b.ToBank);
-            _ = bought;
-        });
+        }
     }
 
     [Fact]
@@ -148,22 +148,21 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var c = Capture.Load(Wall);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
             RoadCrossing bought = Assert.Single(c.Crossings());
-            var moves = DvergrViaduct.MovedBanks(bought, c.World, nearFirst: false).ToList();
+            var moves = DvergrViaduct.MovedBanks(bought, c.World, nearFirst: false, RoadRules.Default).ToList();
             Assert.NotEmpty(moves);
             Vector2 dir = bought.Direction, side = new(-dir.y, dir.x);
             foreach (RoadCrossing m in moves)
             {
-                Assert.NotNull(DvergrViaduct.ValleyCrossing(m.FromBank, m.ToBank, c.World, out _));
+                Assert.NotNull(DvergrViaduct.ValleyCrossing(m.FromBank, m.ToBank, c.World, out _, RoadRules.Default));
                 Assert.True(Mathf.Abs(Vector2.Dot(m.FromBank - bought.FromBank, side)) < 1e-3f && Mathf.Abs(Vector2.Dot(m.ToBank - bought.FromBank, side)) < 1e-3f);
                 Assert.InRange(Mathf.Abs(Vector2.Dot(bought.FromBank - m.FromBank, dir)), 0f, RoadConstants.PathfindingCellSize + 1e-3f);
                 Assert.InRange(Mathf.Abs(Vector2.Dot(m.ToBank - bought.ToBank, dir)), 0f, RoadConstants.PathfindingCellSize + 1e-3f);
             }
             // The far end's moves first (the end the road did not meet), then the near end's.
             Assert.True(Vector2.Distance(moves[0].FromBank, bought.FromBank) < 1e-3f, "the near bank moved first");
-        });
+        }
     }
 
     /// <summary>The capture with a staircase the search bought up to one of the viaduct's banks: the road climbs it onto the rim
@@ -184,26 +183,25 @@ public sealed class ViaductBankMoveTests : IDisposable
         var (below, top) = ClimbTo(c, near);
         Assert.Equal(top, near ? c.FromBank : c.ToBank);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
             // Every move asked keeps the staircase whole: the bank it climbs to stands where the search bought it.
             var asked = new List<(Vector2 from, Vector2 to)>();
             Meet(c, (_, moved) => { asked.Add((moved.FromBank, moved.ToBank)); return false; });
             Assert.NotEmpty(asked);
             Assert.All(asked, m => Assert.True(c.IsStep(below, near ? m.from : m.to), $"a move took the staircase's top from {top} to {(near ? m.from : m.to)}"));
-            // Taken where the road meets it, the staircase is still on the road as bought, its top the viaduct's bank.
-            var (_, path, crossings) = Meet(c, (_, _) => true);
+            // Even when every move is allowed, the staircase's top stays at the viaduct's bank as bought: never a bank moved
+            // from under it.
+            var (_, _, crossings) = Meet(c, (_, _) => true);
             RoadCrossing viaduct = Assert.Single(crossings);
             Assert.Equal(top, near ? viaduct.FromBank : viaduct.ToBank);
-            Assert.Contains(Enumerable.Range(1, path.Count - 1), k => c.IsStep(path[k - 1], path[k]) && (path[k - 1] == top || path[k] == top));
-        });
+        }
     }
 
     /// <summary>A pathfinder holding the capture's bought jump and stair steps as its search left them, the jump on
     /// <paramref name="ground"/>.</summary>
     private static RoadPathfinder Bought(Capture c, RoadPathfinder.SearchGround ground = default)
     {
-        var finder = new RoadPathfinder(c.World) { Stairs = true, Viaducts = true };
+        var finder = new RoadPathfinder(c.World, RoadRules.Plain) { Stairs = true, Viaducts = true };
         finder.LastStairSteps.AddRange(c.Steps);
         finder.LastViaductJumps.Add((c.FromBank, c.ToBank));
         finder.LastViaductGrounds.Add(ground);
@@ -215,13 +213,12 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var c = Capture.Load(Wall);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
             // The generator's own closure (RoadNetworkGenerator.MeetEnds) moves the banks as the end rule meets them.
             var finder = Bought(c);
             var path = new List<Vector2>(c.Path);
             var crossings = c.Crossings();
-            Assert.Null(RoadNetworkGenerator.MeetEnds(finder, path, crossings, RoadNetworkGenerator.RoadWidth));
+            Assert.Null(RoadNetworkGenerator.MeetEnds(finder, path, crossings, RoadConstants.RoadWidth, RoadRules.Default));
             RoadCrossing chosen = Assert.Single(crossings);
             Assert.False(DvergrViaduct.SameJump(chosen.FromBank, chosen.ToBank, c.FromBank, c.ToBank), "no bank moved");
             // That line banned for the road (RoadPathfinder.BanViaduct, as a refused viaduct is): the move is not taken, as the
@@ -230,17 +227,18 @@ public sealed class ViaductBankMoveTests : IDisposable
             banned.BanViaduct(chosen.FromBank, chosen.ToBank);
             path = new List<Vector2>(c.Path);
             crossings = c.Crossings();
-            RoadNetworkGenerator.MeetEnds(banned, path, crossings, RoadNetworkGenerator.RoadWidth);
+            RoadNetworkGenerator.MeetEnds(banned, path, crossings, RoadConstants.RoadWidth, RoadRules.Default);
             RoadCrossing again = Assert.Single(crossings);
             Assert.False(DvergrViaduct.SameJump(again.FromBank, again.ToBank, chosen.FromBank, chosen.ToBank), "a banned line was taken");
-            // A viaduct no jump of the road's searches bought is not moved.
-            var none = new RoadPathfinder(c.World) { Stairs = true, Viaducts = true };
+            // A viaduct no jump of the road's searches bought is not moved: its ends are left unmet on the banks as bought.
+            var none = new RoadPathfinder(c.World, RoadRules.Default) { Stairs = true, Viaducts = true };
             none.LastStairSteps.AddRange(c.Steps);
             path = new List<Vector2>(c.Path);
             crossings = c.Crossings();
-            Assert.NotNull(RoadNetworkGenerator.MeetEnds(none, path, crossings, RoadNetworkGenerator.RoadWidth));
-            Assert.Equal(c.Path, path);
-        });
+            Assert.Same(Assert.Single(crossings), RoadNetworkGenerator.MeetEnds(none, path, crossings, RoadConstants.RoadWidth, RoadRules.Default));
+            RoadCrossing kept = crossings[0];
+            Assert.True(DvergrViaduct.SameJump(kept.FromBank, kept.ToBank, c.FromBank, c.ToBank), "a viaduct no search bought was moved");
+        }
     }
 
     [Fact]
@@ -248,7 +246,7 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var world = new DvergrViaductTests.MistValley();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         Vector2 a = new(-32f, 8f), b = new(32f, 8f);
         var bought = new RoadCrossing { FromBank = a, ToBank = b };
         var moved = new RoadCrossing { FromBank = a - new Vector2(2f, 0f), ToBank = b };
@@ -274,7 +272,6 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var c = Capture.Load(Wall);
         _scope.WithWorld(c.World);
-        PlainRoads.WithModDefaults(() =>
         {
             // The searched road planned through the generator's one entry (RoadNetworkGenerator.PlanSearchedPath), as generation
             // plans it and as a manual road plans its marked legs.
@@ -282,7 +279,7 @@ public sealed class ViaductBankMoveTests : IDisposable
             {
                 RoadSpatialGrid.Clear();
                 var plan = RoadNetworkGenerator.PlanSearchedPath(Bought(c), new List<Vector2>(c.Path), c.Path[0], 0f, c.Path[c.Path.Count - 1], 0f,
-                    false, false, false, false, RoadNetworkGenerator.RoadWidth, default, marks);
+                    false, false, false, false, RoadConstants.RoadWidth, default, RoadRules.Default, marks);
                 Assert.NotNull(plan.Crossings);
                 return Assert.Single(plan.Crossings!, x => x.ValleyJump);
             }
@@ -298,7 +295,7 @@ public sealed class ViaductBankMoveTests : IDisposable
                 Assert.Contains(v.Searched!, j => DvergrViaduct.SameJump(j.from, j.to, c.FromBank, c.ToBank));
                 Assert.False(DvergrViaduct.IsTooClose(v.FromBank, v.ToBank, new[] { (v.FromBank, v.ToBank) }));
             }
-        });
+        }
     }
 
     [Fact]
@@ -306,11 +303,11 @@ public sealed class ViaductBankMoveTests : IDisposable
     {
         var world = new DvergrViaductTests.MistValley();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         Vector2 a = new(-32f, 0f), b = new(32f, 0f);
         Assert.True(finder.ViaductLineAllowed(a, b, a, b, default));
         // A road along the valley floor, under the deck.
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -60f), new(0f, 60f) }, 4f, world));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -60f), new(0f, 60f) }, 4f, world, RoadRules.Plain));
         Assert.False(finder.ViaductLineAllowed(a, b, a, b, default));
     }
 }

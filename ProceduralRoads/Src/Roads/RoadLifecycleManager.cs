@@ -36,11 +36,11 @@ public static partial class RoadLifecycleManager
         m_worldDataLoaded = false;
         ChoicePending = false;
         m_includedNote = null;
+        EndWaiting(null);
         RoadNetworkGenerator.Reset();
-        // This world's placed locations and the map icons they hide: another world's are not its. Kept through
-        // a regeneration: the locations stay placed, and nothing places them again to hide them.
+        // This world's placed locations: another world's are not its. Kept through
+        // a regeneration: the locations placed stay the world's.
         PlacedLocations.Reset();
-        HiddenLocationIcons.Reset();
         NetworkCutoff.Forget(zoneSystem);
         RoadClearAreaManager.ClearCache();
         RoadTerrainModifier.ResetForWorld();
@@ -91,7 +91,7 @@ public static partial class RoadLifecycleManager
 
     /// <summary>Whether this peer may hold a road network: only the server (or the hosting player). A client, whatever it
     /// can see of the world, loads, generates and writes no road. The one check every way a network is made asks: the load
-    /// decision, the spawn fallback, road_generate and road_regen_island.</summary>
+    /// decision, the spawn fallback, road_generate and road_regen_islands.</summary>
     internal static bool HoldsTheNetwork => ZNet.instance != null && ZNet.instance.IsServer();
 
     /// <summary>Whether this peer has a road network to read: the server's own (generated, loaded or added to), or on a modded
@@ -141,7 +141,13 @@ public static partial class RoadLifecycleManager
         {
             RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Loaded roads from global persistence");
+            // A network an older version made loads as it is, with no question and nothing upgraded: the host and the log are
+            // told so once, here (a load runs once per world: HasNetwork from now on).
+            if (!RoadNetworkPersistence.AllowsNetworkChanges) TellOlderVersionNetwork();
             RoadNetworkSync.Publish();
+            // A staged queue the save left unfinished always resumes (whatever the flag, hosted or
+            // dedicated; the flag decides only whether a new first load stages), straight into play: its first network is published.
+            StagedIslands.Resume();
             return;
         }
 
@@ -169,13 +175,24 @@ public static partial class RoadLifecycleManager
         Carry(decision);
     }
 
+    /// <summary>The once-per-load word on a network an older version made (RoadNetworkPersistence.OlderVersionNetworkText): the
+    /// log, where a dedicated server's operator reads it, and the host's screen (ExistingWorldFirstLoad.Tell).</summary>
+    private static void TellOlderVersionNetwork()
+    {
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(RoadNetworkPersistence.OlderVersionNetworkText);
+        ExistingWorldFirstLoad.Tell?.Invoke(RoadNetworkPersistence.OlderVersionNetworkText);
+    }
+
     /// <summary>Whether the loading screen is asking what an explored world's first road network does (ExistingWorldFirstLoad).</summary>
     public static bool ChoicePending { get; private set; }
 
     /// <summary>Whether the world is held (respawn, the server's zone streaming; in the world, the host's player): while a
-    /// generation runs (at load, or in the world: the spawn fallback, road_generate, road_regen_island), or while the host
-    /// is asked about an explored world's first network. The one owner of terrain settled, and whether the world is held (docs/OWNERS.md).</summary>
-    internal static bool HoldsTheWorld => IsGenerating || ChoicePending;
+    /// generation runs (at load, or in the world: the spawn fallback, road_generate, road_regen_islands), or while the host
+    /// is asked about an explored world's first network, or while a manual road's search runs (ManualRoads.Busy: road_connect,
+    /// road_path, road_mark build, searched beside the game), or while the host waits to play on a hosted staged first load's
+    /// starting area (<see cref="WaitingToPlay"/>: Play now; the saves, the server bake and the queue go on meanwhile). The one
+    /// owner of terrain settled, and whether the world is held (docs/OWNERS.md).</summary>
+    internal static bool HoldsTheWorld => IsGenerating || WaitingToPlay || ChoicePending || ManualRoads.Busy;
 
     /// <summary>What the players are told once a network over the explored land is built (ExistingWorldFirstLoad.KeptNote).</summary>
     private static string? m_includedNote;
@@ -209,6 +226,7 @@ public static partial class RoadLifecycleManager
     /// <summary>Do what the first load decided.</summary>
     private static void Carry(ExistingWorldFirstLoad.Decision decision)
     {
+        NetworkCutoff.Next cutoff = NetworkCutoff.Next.Nothing;
         var log = ProceduralRoadsPlugin.ProceduralRoadsLogger;
         switch (decision)
         {
@@ -220,7 +238,7 @@ public static partial class RoadLifecycleManager
                 return;
             case ExistingWorldFirstLoad.Decision.IncludeExplored:
                 // Before anything is written: the game's own backup of the world as it is on disk.
-                if (!IncludeExploredLand(null, saveFirst: false, out string? backup, out int kept))
+                if (!IncludeExploredLand(null, saveFirst: false, out string? backup, out int kept, out cutoff))
                 {
                     const string refused = "The world could not be backed up, so roads are built only in land explored from now on.";
                     log.LogError($"Existing world: {refused}");
@@ -240,24 +258,26 @@ public static partial class RoadLifecycleManager
         // network existed): behind the loading screen, or with the player already in the world (the spawn fallback)
         // under the same panel, the world held still as road_generate holds it. Placing waits for frames, so no
         // generation in the game is synchronous.
-        BeginInitialGeneration();
+        BeginInitialGeneration(cutoff);
     }
 
     /// <summary>
     /// The next network is built through the explored land (ExistingWorldRoads.IncludeExplored), for the first load's
-    /// answer and for road_generate and road_regen_island alike: the world backed up first (saved first when
+    /// answer and for road_generate and road_regen_islands alike: the world backed up first (saved first when
     /// <paramref name="saveFirst"/>: a command's world has a session since its last save), then the explored zones players
     /// built in or dug kept (ExistingWorldFirstLoad.PlayerMarkedZones; <paramref name="kept"/> counts them), and for one
     /// <paramref name="island"/> every explored zone off it too, which the command builds nothing in
-    /// (NetworkCutoff.IncludeExplored). With nothing explored there is nothing to back up or keep. False when the world
+    /// (<paramref name="next"/>, NetworkCutoff.Next.IncludeExplored). With nothing explored there is nothing to back up or keep
+    /// (NetworkCutoff.Next.Nothing). False when the world
     /// could not be saved or backed up: then nothing is changed.
     /// </summary>
-    internal static bool IncludeExploredLand(Island? island, bool saveFirst, out string? backup, out int kept)
+    internal static bool IncludeExploredLand(Island? island, bool saveFirst, out string? backup, out int kept, out NetworkCutoff.Next next)
     {
         backup = null;
         kept = 0;
+        next = NetworkCutoff.Next.Nothing;
         HashSet<Vector2s> explored = NetworkCutoff.Explored;
-        if (explored.Count == 0) { NetworkCutoff.IncludeExplored(null); return true; }
+        if (explored.Count == 0) return true;
         if (saveFirst && ExistingWorldFirstLoad.SaveNow?.Invoke() != true) return false;
         backup = ExistingWorldFirstLoad.Backup?.Invoke();
         if (backup == null) return false;
@@ -269,7 +289,7 @@ public static partial class RoadLifecycleManager
             foreach (Vector2s zone in explored)
                 if (!on.Contains(zone)) keep.Add(zone);
         }
-        NetworkCutoff.IncludeExplored(keep);
+        next = NetworkCutoff.Next.IncludeExplored(keep);
         return true;
     }
 
@@ -297,12 +317,14 @@ public static partial class RoadLifecycleManager
     }
 
     /// <summary>
-    /// Called before world save. Persists global road data.
+    /// Called before world save. Persists global road data, and a staged queue's record (StagedIslands.BeforeSave).
     /// </summary>
     public static void OnPrepareSave()
     {
         // A client never saves a network: one it received is the server's.
         if (IsGenerating || !HoldsTheNetwork) return;
+        // A staged queue's island in flight published or drained first, and the queue's record saved.
+        StagedIslands.BeforeSave();
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();

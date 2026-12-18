@@ -6,8 +6,8 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The railing a staircase's kit lays over its walking pieces at first build (one owner), from a hand-built railing
-/// prototype of 31 Oct 2026: the wooden bridges' rail pieces (<see cref="BridgeLayout.RailPostPrefab"/>,
+/// The railing a staircase's kit lays over its walking pieces at first build (one owner), after a hand-built railing
+/// prototype: the wooden bridges' rail pieces (<see cref="BridgeLayout.RailPostPrefab"/>,
 /// <see cref="BridgeLayout.StairRailPrefab"/>), on both sides always, whatever holds the stair up.
 /// <list type="bullet">
 /// <item>a flight: on each side edge a post at every joint, a 1 m post standing on the step's low corner, and two sloped
@@ -34,8 +34,8 @@ namespace ProceduralRoads;
 /// closed by the flights' rails run on over it (<see cref="CloseWedges"/>), from the corners of the pieces either side of
 /// it whether their own sides are railed or not (a floor the road comes onto); where a switchback's two legs' rails cross on
 /// the line they share, one <see cref="CrossedRailPrefab"/> stands for both (<see cref="Cross"/>).
-/// <para>A black marble viaduct's end stairs are railed by the same rules in a stepped black marble parapet
-/// (<see cref="LayParapet"/>): only the pieces differ.</para>
+/// <para>A black marble viaduct's bank (<see cref="LayBankParapet"/>) and all black marble staircases (<see cref="StairKit.BlackMarble"/>,
+/// read from kit data by <see cref="Lay"/>) are railed in a stepped black marble parapet instead of wooden posts and rails.</para>
 /// </summary>
 public static class StairRailing
 {
@@ -50,15 +50,22 @@ public static class StairRailing
     /// (<see cref="StairStructures.MetAtEnds"/>): walked on across, never railed here.</param>
     /// <param name="steps">The blocks filling the staircase's sideways steps (<see cref="StepBlocks"/>), laid with its walking
     /// pieces: read with the staircase for burial, not walked by its railing (its steps are railed as the floors leave them).</param>
+    /// <param name="buried">Its walking pieces left out buried (BuriedPieces.Omit, <see cref="StairKit.Dress"/>): the ground
+    /// where they were is walked on across from the piece kept beside them (<see cref="Railed"/>): a 4 m row's lane left out in
+    /// a bank leaves no edge down the staircase's middle, no rail nor post there.</param>
     public static List<StructurePiece> Lay(StairKit kit, IReadOnlyList<StructurePiece> walking, IReadOnlyList<StairEnd> ends,
         Func<int, int, float> finished, IReadOnlyList<StructurePiece>? supports = null, IReadOnlyList<StructurePiece>? beside = null,
-        IReadOnlyCollection<StructurePiece>? steps = null)
+        IReadOnlyCollection<StructurePiece>? steps = null, float width = StairWidth.TwoStairsMetres,
+        IReadOnlyList<StructurePiece>? buried = null)
     {
-        var (walks, railed, own, flanks) = WalksOf(kit, walking.Where(p => steps == null || !steps.Contains(p)), beside);
+        // A kit laid bare (StairKit.Railed: the Dvergr wood kit) has none.
+        if (!kit.Railed) return new List<StructurePiece>();
+        var (walks, railed, own, flanks) = WalksOf(kit, walking.Where(p => steps == null || !steps.Contains(p)), beside, width);
         // The staircase its railing stands with, for the one burial omission (BuriedPieces.Omit): its walking pieces and supports.
         var structure = new List<StructurePiece>(walking);
         if (supports != null) structure.AddRange(supports);
-        return Lay(kit, walks, railed, own, ends, finished, supports, null, structure, flanks: flanks);
+        return Lay(kit, walks, railed, own, ends, finished, supports, structure, flanks: flanks, width: width,
+            buried: buried?.Select(p => StairSupport.WalkOf(p, kit)).OfType<StairSupport.Walk>().ToList());
     }
 
     /// <summary>
@@ -68,22 +75,25 @@ public static class StairRailing
     /// and held as any filler is. The step's rails are laid with the railing (<see cref="Lay"/>, given these as its steps).
     /// </summary>
     public static List<StructurePiece> StepBlocks(StairKit kit, IReadOnlyList<StructurePiece> walking, IReadOnlyList<StairEnd> ends,
-        Func<int, int, float> finished, IReadOnlyList<StructurePiece>? beside = null)
+        Func<int, int, float> finished, IReadOnlyList<StructurePiece>? beside = null, float width = StairWidth.TwoStairsMetres)
     {
-        var (walks, railed, own, _) = WalksOf(kit, walking, beside);
-        return Lay(kit, walks, railed, own, ends, finished, null, null, null, blocks: true);
+        var (walks, railed, own, _) = WalksOf(kit, walking, beside, width);
+        return Lay(kit, walks, railed, own, ends, finished, null, null, blocks: true);
     }
 
     /// <summary>The walks of a staircase's walking pieces (railed but its fillers) and, after them (from own on), those of
     /// the staircases met end to end with it, walked but railed by their own.</summary>
     private static (List<StairSupport.Walk> walks, List<bool> railed, int own, HashSet<int> flanks) WalksOf(StairKit kit,
-        IEnumerable<StructurePiece> walking, IReadOnlyList<StructurePiece>? beside)
+        IEnumerable<StructurePiece> walking, IReadOnlyList<StructurePiece>? beside, float width)
     {
         // Every walking piece closes the edges it touches, a turn's wedge filler too; fillers get no rail of their own.
         var walks = new List<StairSupport.Walk>();
         var railed = new List<bool>();
         foreach (StructurePiece piece in walking)
             if (StairSupport.WalkOf(piece, kit) is StairSupport.Walk w) { walks.Add(w); railed.Add(piece.Kind != StructurePieceKind.StairFiller); }
+        // A staircase wider than a stair: its lanes' stairs side by side are one flight, railed on its two outer sides only
+        // (the walk goes on across the line between them), as a viaduct's two-lane deck flight is.
+        JoinLanes(walks, railed, width);
         // Another staircase's pieces after its own (from own on): walked, railed by their own staircase.
         int own = walks.Count;
         // Of those, the stairs and floors (not a turn's fillers): a wedge between the two staircases is closed from their corners.
@@ -98,60 +108,44 @@ public static class StairRailing
         return (walks, railed, own, flanks);
     }
 
-    /// <summary>
-    /// The railing down a structure's end stairs in black marble (after a hand-built example on
-    /// a river viaduct's west end at (4356.5, -4992)): a Dvergr viaduct's (DvergrViaduct, its steps
-    /// laid by <see cref="BridgeLayout.LayEndStairs"/>). A stepped parapet (<see cref="Parapet"/>) in place of the
-    /// staircases' wooden posts and rails, railed by the staircases' own rules, which this one owner keeps for both
-    /// (<see cref="Railed"/>, <see cref="InTheGround"/>): apart from the material it behaves like the other railings
-    /// where it meets the road. The flight is railed on both sides right down to the road, which comes onto its
-    /// foot; an end step in the ground has none, and on up from it while the next is in the ground too; a piece wholly in
-    /// the ground is left out. None where the road meets the end level (no steps).
-    /// The one owner of railings and parapets (docs/OWNERS.md).
-    /// </summary>
-    /// <param name="end">The end as the road meets it (StructureEnds.Of), its <see cref="StructureEnds.End.Steps"/> the
-    /// steps laid down from its edge.</param>
-    /// <param name="across">The steps' width across the flight: two 2 m lanes on a viaduct.</param>
-    /// <param name="finished">The finished ground at a whole-metre vertex.</param>
-    public static List<StructurePiece> LayParapet(StructureEnds.End end, float across, Func<int, int, float> finished)
+    /// <summary>A wide staircase's rows of stairs (<see cref="StairLanes.Rows"/>) each one walk across its lanes
+    /// (<see cref="StairLanes.Joined"/>): one flight, railed on its outer sides only. Its floors stay a walk each: the edge two
+    /// floors share is walked on across already (<see cref="Open"/>).</summary>
+    private static void JoinLanes(List<StairSupport.Walk> walks, List<bool> railed, float width)
     {
-        if (!end.IsSet || end.Steps <= 0) return new List<StructurePiece>();
-        // One walk a step, the lanes as one flight: step k from the top, its foot k + 1 rises under the edge.
-        float heading = StairLayout.Wrap(BridgeLayout.YawDegrees(end.Up));
-        var walks = new List<StairSupport.Walk>();
-        var railed = new List<bool>();
-        for (int k = 0; k < end.Steps; k++)
+        List<List<int>> rows = StairLanes.Rows(walks, width, i => railed[i] && walks[i].Stair);
+        if (rows.Count == 0) return;
+        var inRow = new Dictionary<int, List<int>>();
+        foreach (List<int> row in rows) foreach (int i in row) inRow[i] = row;
+        var joined = new List<StairSupport.Walk>();
+        var joinedRailed = new List<bool>();
+        var done = new HashSet<List<int>>();
+        for (int i = 0; i < walks.Count; i++)
         {
-            walks.Add(new StairSupport.Walk(StructureEnds.StepJoint(end.Edge, end.Up, k + 1), heading, StairLayout.PieceRun, across,
-                StructureEnds.StepBase(end.Height, k), true, 0f));
-            railed.Add(true);
+            if (!inRow.TryGetValue(i, out List<int>? row)) { joined.Add(walks[i]); joinedRailed.Add(railed[i]); continue; }
+            if (!done.Add(row)) continue;
+            joined.Add(StairLanes.Joined(walks, row));
+            joinedRailed.Add(true);
         }
-        // The road meets the flight at its foot.
-        var ends = new[] { new StairEnd(end.Meet, end.Meet, false) };
-        return Lay(StairKit.BlackMarble, walks, railed, walks.Count, ends, finished, null, new ParapetCourses(end.Height));
+        walks.Clear(); walks.AddRange(joined);
+        railed.Clear(); railed.AddRange(joinedRailed);
     }
 
-    /// <summary>A stepped parapet's courses: its supports are laid in the 2 m courses of the walking surface at
-    /// <see cref="Top"/> (a viaduct's deck).</summary>
-    private sealed class ParapetCourses
-    {
-        public readonly float Top;
-        public ParapetCourses(float top) { Top = top; }
-    }
-
-    /// <summary>The railing of <paramref name="walks"/>: the staircases' wooden posts and rails, or with
-    /// <paramref name="parapet"/> a structure's end stairs' black marble parapet (<see cref="LayParapet"/>), which has
-    /// stairs only. Those from <paramref name="own"/> on are another staircase's met end to end, walked on across, never
+    /// <summary>The railing of <paramref name="walks"/>: wooden posts and rails or a stepped black marble parapet, as
+    /// <paramref name="kit"/>'s <see cref="StairKit.Railing"/> says. Those from <paramref name="own"/> on are another staircase's met end to end, walked on across, never
     /// railed here. With <paramref name="blocks"/>, only the blocks its sideways steps are filled with (<see cref="StepBlocks"/>);
     /// else its railing, its steps railed but not filled.</summary>
     private static List<StructurePiece> Lay(StairKit kit, List<StairSupport.Walk> walks, List<bool> railed, int own, IReadOnlyList<StairEnd> ends,
-        Func<int, int, float> finished, IReadOnlyList<StructurePiece>? supports, ParapetCourses? parapet, IReadOnlyList<StructurePiece>? structure = null,
-        bool blocks = false, IReadOnlyCollection<int>? flanks = null)
+        Func<int, int, float> finished, IReadOnlyList<StructurePiece>? supports, IReadOnlyList<StructurePiece>? structure = null,
+        bool blocks = false, IReadOnlyCollection<int>? flanks = null, float width = StairWidth.TwoStairsMetres,
+        IReadOnlyList<StairSupport.Walk>? buried = null)
     {
+        bool parapet = !blocks && kit.Railing == StairKit.RailingKind.Parapet;
         var laid = new List<StructurePiece>();
         var posts = new Dictionary<(int, int, int), Spot>();
         var sloped = new List<(StructurePiece rail, float rank)>();
-        Ways ways = WaysOn(walks, railed, own, ends, kit, finished);
+        Ways ways = WaysOn(walks, railed, own, ends, kit, finished, width);
+        if (buried != null) ways.Buried.AddRange(buried);
         for (int i = 0; i < walks.Count; i++)
         {
             if (!railed[i]) continue;
@@ -163,26 +157,29 @@ public static class StairRailing
                 {
                     float middle = w.Underside + StairLayout.StepMiddle;
                     if (!Railed(walks, ways, i, w.At(0f, side * half), w.At(w.Depth, side * half), w.Right * side, middle)) continue;
-                    if (parapet != null) { Parapet(laid, w, side, parapet.Top, finished); continue; }
+                    if (parapet)
+                    {
+                        Parapet(laid, w, side, finished, kit: kit, cap: NeedsTopCap(walks, i, w, side, kit));
+                        continue;
+                    }
                     foreach (bool front in new[] { false, true })
                     {
                         var (at, bottom) = Corner(w, side, front, kit);
                         Post(posts, i, at, bottom, w.Heading, middle);
                     }
-                    // Its origin over the middle of the step at its low end's height, its local x up the flight (the bridges' end
-                    // stairs, BridgeLayout.EmitRailedEnd): the handrail a metre over the walking line, the lower rail on it.
+                    // Its origin over the middle of the step at its low end's height, its local x up the flight:
+                    // the handrail a metre over the walking line, the lower rail on it.
                     for (int tier = 0; tier < 2; tier++)
                     {
                         float low = w.Underside + tier * BridgeLayout.RailHeight;
-                        if (Rail(laid, BridgeLayout.StairRailPrefab, w.At(w.Depth / 2f, side * half), low, StairLayout.Wrap(w.Heading - 90f),
-                            finished) is StructurePiece rail)
+                        if (Rail(laid, BridgeLayout.StairRailPrefab, w.At(w.Depth / 2f, side * half), low, StairLayout.Wrap(w.Heading - 90f)) is StructurePiece rail)
                             sloped.Add((rail, w.Underside));
                     }
                 }
                 continue;
             }
-            if (parapet != null) continue;   // a parapet's flights have no floor (LayParapet)
             float surface = w.Surface(0f, kit);
+            var fullRailed = parapet ? new bool[4] : null;
             for (int e = 0; e < 4; e++)
             {
                 // Its four edges: right, front, left, back; each by its middle, the way out across it, and its run.
@@ -193,9 +190,13 @@ public static class StairRailing
                     if (Overlapped(walks, railed, i, edge - along * (run / 2f), edge + along * (run / 2f), outward, surface) is var (from, to)
                         && Railed(walks, ways, i, from, to, outward, surface))
                     {
-                        Post(posts, i, from, surface, w.Heading, surface);
-                        Post(posts, i, to, surface, w.Heading, surface);
-                        Level(laid, ShortRailPrefab, from, to, surface, finished);
+                        if (parapet) ParapetRun(laid, from, to, outward, surface, finished, kit);
+                        else
+                        {
+                            Post(posts, i, from, surface, w.Heading, surface);
+                            Post(posts, i, to, surface, w.Heading, surface);
+                            Level(laid, ShortRailPrefab, from, to, surface);
+                        }
                     }
                     // The walk goes on across the edge's middle, but past a stretch at either end nothing is walked onto: two
                     // floors met out of line (set aside or turned), whose outer sides stand apart. That stretch is railed post to
@@ -204,20 +205,27 @@ public static class StairRailing
                         foreach (var (end, bare) in Exposed(walks, i, edge - along * (run / 2f), edge + along * (run / 2f), outward, surface))
                         {
                             if (!Railed(walks, ways, i, end, bare, outward, surface)) continue;
-                            Post(posts, i, end, surface, w.Heading, surface);
+                            if (!parapet) Post(posts, i, end, surface, w.Heading, surface);
                             // A sideways step between two floors in line (a clipped join set aside more than a joint): railed
                             // across it from corner to corner, its wedge filled, no post at its inner corner.
                             if (Step(walks, kit, i, end, bare, surface) is var (partner, corner, owns))
                             {
                                 if (!owns) continue;
-                                if (partner < own) Post(posts, partner, corner, surface, walks[partner].Heading, surface);
-                                FillStep(laid, kit, end, corner, bare, surface, finished, blocks);
+                                if (!parapet && partner < own) Post(posts, partner, corner, surface, walks[partner].Heading, surface);
+                                FillStep(laid, kit, end, corner, bare, surface, blocks, finished);
                                 continue;
                             }
-                            // Where the other floor's edge is railed to the same crossing (RunsInto), its post stands for both.
-                            Post(posts, i, NearPost(posts, bare, surface) ?? bare, surface, w.Heading, surface);
                             float span = Vector2.Distance(end, bare);
-                            if (span > Joint) Level(laid, ClosingRail(span), end, bare, surface, finished);
+                            if (parapet)
+                            {
+                                if (span > Joint) ParapetRun(laid, end, bare, outward, surface, finished, kit);
+                            }
+                            else
+                            {
+                                // Where the other floor's edge is railed to the same crossing (RunsInto), its post stands for both.
+                                Post(posts, i, NearPost(posts, bare, surface) ?? bare, surface, w.Heading, surface);
+                                if (span > Joint) Level(laid, ClosingRail(span), end, bare, surface);
+                            }
                         }
                     continue;
                 }
@@ -226,26 +234,54 @@ public static class StairRailing
                 if (RunsInto(walks, railed, own, i, edge - along * (run / 2f), edge + along * (run / 2f), surface) is var (clear, meets))
                 {
                     if (Vector2.Distance(clear, meets) < StairLayout.EndReach) continue;
-                    Post(posts, i, clear, surface, w.Heading, surface);
-                    Post(posts, i, meets, surface, w.Heading, surface);
-                    Level(laid, ClosingRail(Vector2.Distance(clear, meets)), clear, meets, surface, finished);
+                    if (parapet) ParapetRun(laid, clear, meets, outward, surface, finished, kit);
+                    else
+                    {
+                        Post(posts, i, clear, surface, w.Heading, surface);
+                        Post(posts, i, meets, surface, w.Heading, surface);
+                        Level(laid, ClosingRail(Vector2.Distance(clear, meets)), clear, meets, surface);
+                    }
                     continue;
                 }
-                Post(posts, i, edge - along * (run / 2f), surface, w.Heading, surface);
-                Post(posts, i, edge + along * (run / 2f), surface, w.Heading, surface);
-                for (int tier = 0; tier < 2; tier++)
-                    Rail(laid, LevelRailPrefab, edge, surface + tier * BridgeLayout.RailHeight, StairLayout.Wrap(edgeHeading - 90f), finished);
+                if (parapet)
+                {
+                    ParapetRun(laid, edge - along * (run / 2f), edge + along * (run / 2f), outward, surface, finished, kit);
+                    fullRailed![e] = true;
+                }
+                else
+                {
+                    Post(posts, i, edge - along * (run / 2f), surface, w.Heading, surface);
+                    Post(posts, i, edge + along * (run / 2f), surface, w.Heading, surface);
+                    for (int tier = 0; tier < 2; tier++)
+                        Rail(laid, LevelRailPrefab, edge, surface + tier * BridgeLayout.RailHeight, StairLayout.Wrap(edgeHeading - 90f));
+                }
+            }
+            if (fullRailed != null)
+            {
+                // Close each convex 90-degree outer corner where two perpendicular edges of this floor are both parapet-railed.
+                Vector2 centre = w.At(w.Depth / 2f, 0f);
+                for (int e = 0; e < 4; e++)
+                {
+                    int next = (e + 1) % 4;
+                    if (!fullRailed[e] || !fullRailed[next]) continue;
+                    Vector2 o1 = EdgeFrame(w, e).outward, o2 = EdgeFrame(w, next).outward;
+                    float r1 = e % 2 == 0 ? w.Across / 2f : w.Depth / 2f, r2 = next % 2 == 0 ? w.Across / 2f : w.Depth / 2f;
+                    Vector2 corner = centre + o1 * r1 + o2 * r2;
+                    ParapetColumn(laid, corner + (o1 + o2) * ParapetHalf, surface, w.Heading, finished, kit);
+                }
             }
         }
         if (blocks) return laid.FindAll(p => p.Kind == StructurePieceKind.StairFiller);
-        CloseWedges(laid, walks, railed, own, posts, kit, finished, flanks);
-        foreach (Spot post in posts.Values)
-        {
-            var position = new Vector3(post.At.x, post.Bottom + BridgeLayout.RailHeight * 0.5f, post.At.y);
-            if (supports != null && InASupport(post, supports)) continue;
-            laid.Add(new StructurePiece { Kind = StructurePieceKind.Post, Prefab = BridgeLayout.RailPostPrefab,
-                Position = position, YawDegrees = post.Yaw });
-        }
+        CloseWedges(laid, walks, railed, own, posts, kit, ends, ways, flanks, width, finished);
+        if (parapet) TrimParapetsInWalk(laid, walks, kit);
+        if (!parapet)
+            foreach (Spot post in posts.Values)
+            {
+                var position = new Vector3(post.At.x, post.Bottom + BridgeLayout.RailHeight * 0.5f, post.At.y);
+                if (supports != null && InASupport(post, supports)) continue;
+                laid.Add(new StructurePiece { Kind = StructurePieceKind.Post, Prefab = BridgeLayout.RailPostPrefab,
+                    Position = position, YawDegrees = post.Yaw, Railing = true });
+            }
         // A rail or post wholly in the finished ground left out where the staircase stands without it (BuriedPieces.Omit, the
         // one owner, as the staircase's own walking pieces and supports are): read with the staircase by the support rule,
         // a buried post a rail rests on is kept. Before the crossed rails are made: a rail left out crosses none.
@@ -263,7 +299,7 @@ public static class StairRailing
     }
 
     /// <summary>A stepped parapet's piece over each step: 2 x 2 x 1, its top 1 m deep at its high end, its face sloping 2 m
-    /// down over the 1 m to its low end (the rip's collider), origin at its middle.</summary>
+    /// down over the 1 m to its low end (the prefab's collider), origin at its middle.</summary>
     public const string ParapetPrefab = "blackmarble_base_1";
 
     /// <summary>The cap on a stepped parapet's piece: a 1 m cube.</summary>
@@ -272,83 +308,303 @@ public static class StairRailing
     /// <summary>A course under a parapet: a 2 x 2 x 2 block, and a 2 x 1 x 1 to bring it to the courses.</summary>
     public const string ParapetCoursePrefab = DvergrViaduct.Block, ParapetHalfCoursePrefab = "blackmarble_2x1x1";
 
+    /// <summary>Whether <paramref name="prefab"/> is a black marble parapet piece (slope, cap, course or half-course):
+    /// weathering (<see cref="StairWear.Weather"/>) may drop top-only parapet pieces that carry nothing above them,
+    /// while keeping load-bearing lower parapet courses.</summary>
+    internal static bool IsParapet(string prefab) =>
+        prefab == ParapetPrefab || prefab == ParapetCapPrefab || prefab == ParapetCoursePrefab || prefab == ParapetHalfCoursePrefab;
+
+    /// <summary>Remove masonry parapet pieces that intrude into any walked piece's walking/headroom space
+    /// (<see cref="ParapetInWalk"/>). Where a 2 m tall sloping <see cref="ParapetPrefab"/> is blocked only in its upper metre
+    /// by an adjacent higher turn/flight (leaving its lower metre flush with the stair's top clear of every walk), step it down
+    /// to a 1 m <see cref="ParapetHalfCoursePrefab"/> at the same underside so the stair's edge stays closed without intruding
+    /// into the upper walk or dropping below the stair's underside.
+    /// The same step down, the one owner of it, where the upper metre is held by another leg's sloping piece turned back on it
+    /// (<see cref="UnderATurnedBackSlope"/>): in the metre between the legs of a parapet kit's spaced 180
+    /// (StairLayout.SpacedSwitchbacks), beside the landing, the lower leg's last stair's inner piece and the upper
+    /// leg's first stand there a rise apart; the upper one stands whole (its walk needs its height), the lower one is stepped
+    /// down, the two one wall from the lower stair's underside to the upper one's top. A level block wholly inside a course so
+    /// stepped (the half row's edge block across the gap) is then left out. Side by side, each leg's inner piece stands in the
+    /// other's lane and is left out by the walk rule first: no piece is stepped under a turned-back one there.</summary>
+    private static void TrimParapetsInWalk(List<StructurePiece> laid, List<StairSupport.Walk> walks, StairKit kit)
+    {
+        string slope = kit.ParapetSlope ?? ParapetPrefab;
+        string low = kit.ParapetHalfCourse ?? ParapetHalfCoursePrefab;
+        string cap = kit.ParapetCap ?? ParapetCapPrefab;
+        var inWalk = new bool[laid.Count];
+        var standing = new List<StructurePiece>();
+        for (int i = 0; i < laid.Count; i++)
+        {
+            inWalk[i] = ParapetInWalk(walks, kit, laid[i]);
+            if (!inWalk[i] && laid[i].Prefab == slope) standing.Add(laid[i]);
+        }
+        List<StructurePiece>? underTurnedBack = null;
+        for (int i = laid.Count - 1; i >= 0; i--)
+        {
+            StructurePiece p = laid[i];
+            bool under = !inWalk[i] && p.Prefab == slope && UnderATurnedBackSlope(p, standing);
+            if (!inWalk[i] && !under) continue;
+            if (p.Prefab == slope)
+            {
+                var curb = new StructurePiece
+                {
+                    Kind = p.Kind, Prefab = low, Railing = p.Railing,
+                    Position = new Vector3(p.Position.x, p.Position.y - 0.5f, p.Position.z),
+                    YawDegrees = p.YawDegrees,
+                };
+                if (!ParapetInWalk(walks, kit, curb))
+                {
+                    laid[i] = curb;
+                    if (under) (underTurnedBack ??= new List<StructurePiece>()).Add(curb);
+                    continue;
+                }
+            }
+            laid.RemoveAt(i);
+        }
+#if ROADS_TESTS
+        SteppedUnderTurnedBackForTests += underTurnedBack?.Count ?? 0;
+#endif
+        if (underTurnedBack == null) return;
+        laid.RemoveAll(p => (p.Prefab == low || p.Prefab == cap) && !underTurnedBack.Contains(p) && underTurnedBack.Any(o => BlockInside(p, o)));
+    }
+
+#if ROADS_TESTS
+    /// <summary>Tests: the sloping pieces <see cref="TrimParapetsInWalk"/> has stepped down under a turned-back one, counted on.</summary>
+    [ThreadStatic] internal static int SteppedUnderTurnedBackForTests;
+#endif
+
+    /// <summary>Whether another leg's sloping piece of <paramref name="standing"/> (one no walk takes) stands over sloping piece
+    /// <paramref name="a"/>'s upper metre, turned back on it: facing the other way, the two pieces' 2 m along their flights and
+    /// 1 m across overlapping in plan (the piece's local x runs down its flight: <see cref="Parapet"/>), and it a rise or less
+    /// higher (each 2 m tall).</summary>
+    private static bool UnderATurnedBackSlope(StructurePiece a, List<StructurePiece> standing)
+    {
+        foreach (StructurePiece b in standing)
+        {
+            if (b.Position.y <= a.Position.y + 0.01f || b.Position.y - a.Position.y > 2f - 0.05f) continue;
+            if (FloatBits.Abs(FloatBits.Abs(RailingCatalogue.Delta(a.YawDegrees, b.YawDegrees)) - 180f) > 1f) continue;
+            Vector2 d = new(b.Position.x - a.Position.x, b.Position.z - a.Position.z);
+            if (FloatBits.Abs(Vector2.Dot(d, StairLayout.Right(a.YawDegrees))) <= StairLayout.PieceRun - 0.05f
+                && FloatBits.Abs(Vector2.Dot(d, StairLayout.Forward(a.YawDegrees))) <= 2f * ParapetHalf - 0.05f) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether level block <paramref name="inner"/> lies wholly inside level block <paramref name="outer"/> (their
+    /// measured bounds, turned by their yaws; a hair's tolerance).</summary>
+    private static bool BlockInside(StructurePiece inner, StructurePiece outer)
+    {
+        if (!BuriedPieces.BoundsOf(inner.Prefab, out Vector3 imin, out Vector3 imax) || !BuriedPieces.BoundsOf(outer.Prefab, out Vector3 omin, out Vector3 omax))
+            return false;
+        const float hair = 0.02f;
+        if (inner.Position.y + imin.y < outer.Position.y + omin.y - hair || inner.Position.y + imax.y > outer.Position.y + omax.y + hair) return false;
+        Vector2 iRight = StairLayout.Right(inner.YawDegrees), iFwd = StairLayout.Forward(inner.YawDegrees);
+        Vector2 oRight = StairLayout.Right(outer.YawDegrees), oFwd = StairLayout.Forward(outer.YawDegrees);
+        Vector2 oc = new(outer.Position.x, outer.Position.z), ic = new(inner.Position.x, inner.Position.z);
+        foreach (float x in new[] { imin.x, imax.x })
+            foreach (float z in new[] { imin.z, imax.z })
+            {
+                Vector2 at = ic + iRight * x + iFwd * z - oc;
+                float ox = Vector2.Dot(at, oRight), oz = Vector2.Dot(at, oFwd);
+                if (ox < omin.x - hair || ox > omax.x + hair || oz < omin.z - hair || oz > omax.z + hair) return false;
+            }
+        return true;
+    }
+
+    /// <summary>Whether a masonry parapet block or course intrudes into any walked piece's walking/headroom space (for
+    /// example on a tight 180-degree switchback where an upper flight's 1 m thick inner parapet or its courses would overhang
+    /// into the lower flight's lane).</summary>
+    private static bool ParapetInWalk(List<StairSupport.Walk> walks, StairKit kit, StructurePiece piece)
+    {
+        if (!BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max)) return false;
+        float pMinY = piece.Position.y + min.y, pMaxY = piece.Position.y + max.y;
+        Vector2 center = new(piece.Position.x, piece.Position.z);
+        Vector2 right = StairLayout.Right(piece.YawDegrees), forward = StairLayout.Forward(piece.YawDegrees);
+        float hx = Mathf.Max(0f, (max.x - min.x) * 0.5f - 0.15f);
+        float hz = Mathf.Max(0f, (max.z - min.z) * 0.5f - 0.15f);
+        Vector2[] samples =
+        {
+            center,
+            center + right * hx + forward * hz,
+            center + right * hx - forward * hz,
+            center - right * hx + forward * hz,
+            center - right * hx - forward * hz,
+        };
+        foreach (StairSupport.Walk w in walks)
+        {
+            foreach (Vector2 at in samples)
+            {
+                float along = Vector2.Dot(at - w.Back, w.Dir), across = Vector2.Dot(at - w.Back, w.Right);
+                if (along < 0.15f || along > w.Depth - 0.15f || FloatBits.Abs(across) > w.Across / 2f - 0.15f) continue;
+                float surface = w.Surface(along, kit);
+                if (pMaxY > surface + 0.05f && pMinY < RockClearances.Top(surface)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Whether stair <paramref name="w"/>'s parapet on <paramref name="side"/> lays its <see cref="TopCap"/>: yes
+    /// when another stair climbs on past its top or nothing stands past it; no when the cap would stand inside a walked piece
+    /// (a turn leaving across this side) or when a floor/filler/deck stands immediately past its top on this side (covered by
+    /// the floor's parapet, the turn's wedge parapet, or the viaduct's <see cref="LayBankParapet"/> corner cap).</summary>
+    private static bool NeedsTopCap(List<StairSupport.Walk> walks, int self, StairSupport.Walk w, int side, StairKit kit)
+    {
+        float topY = w.Underside + StairLayout.PieceRise;
+        float half = w.Across / 2f;
+        Vector2 capAt = w.At(w.Depth + ParapetHalf, side * (half + ParapetHalf));
+        for (int j = 0; j < walks.Count; j++)
+        {
+            if (j == self) continue;
+            StairSupport.Walk o = walks[j];
+            float oLow = o.Underside, oHigh = o.Stair ? o.Underside + StairLayout.PieceRise : o.Surface(0f, kit);
+            if (oHigh >= topY - 0.3f && oLow <= topY + BridgeLayout.RailHeight + 0.3f && Covers(o, capAt, 0.05f))
+                return false;
+        }
+        Vector2 ahead = w.At(w.Depth + StairLayout.EndReach, side * (half - ParapetHalf));
+        for (int j = 0; j < walks.Count; j++)
+            if (j != self && !walks[j].Stair && WalkedOn(walks[j], ahead, topY)) return false;
+        return true;
+    }
+
+    /// <summary>A level black marble parapet along an open floor or turn-wedge edge from <paramref name="a"/> to
+    /// <paramref name="b"/> (with <paramref name="outward"/> pointing away from the walk) at walking height
+    /// <paramref name="surface"/>: 1 m thick blocks (<see cref="ParapetHalfCoursePrefab"/>, or <see cref="ParapetCapPrefab"/>
+    /// for a short remainder up to 1 m) standing a metre over the walking surface just outside the edge (flush with
+    /// <see cref="Parapet"/>'s side), with a single beside-floor block flush with the floor's underside so
+    /// <see cref="StairSupport"/>'s cornices and walls beneath remain exposed. No posts.</summary>
+    private static void ParapetRun(List<StructurePiece> laid, Vector2 a, Vector2 b, Vector2 outward, float surface,
+        Func<int, int, float> finished, StairKit kit)
+    {
+        float length = Vector2.Distance(a, b);
+        if (length < 0.05f) return;
+        Vector2 dir = (b - a) * (1f / length);
+        float yaw = StairLayout.Wrap(Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg - 90f);
+        float unit = StairLayout.PieceRun;
+        int whole = Mathf.FloorToInt((length + 0.05f) / unit);
+        for (int k = 0; k < whole; k++)
+            ParapetBlock(laid, a + dir * (unit * (k + 0.5f)), outward, surface, yaw, finished, kit);
+        float rest = length - unit * whole;
+        if (rest > 1.05f)
+            ParapetBlock(laid, b - dir * (unit * 0.5f), outward, surface, yaw, finished, kit);
+        else if (rest > 0.05f)
+            ParapetColumn(laid, b - dir * (rest * 0.5f) + outward * ParapetHalf, surface, yaw, finished, kit);
+    }
+
+    /// <summary>One 2 m level parapet block at <paramref name="edge"/> (shifted <see cref="ParapetHalf"/> along
+    /// <paramref name="outward"/> so it never intrudes on the walk), a metre tall over <paramref name="surface"/>, plus one
+    /// beside-floor block flush with the floor's underside (never dropping courses below the floor into
+    /// <see cref="StairSupport"/>'s cornice/wall zone).</summary>
+    private static void ParapetBlock(List<StructurePiece> laid, Vector2 edge, Vector2 outward, float surface, float yaw,
+        Func<int, int, float> finished, StairKit kit)
+    {
+        string halfCourse = kit.ParapetHalfCourse ?? ParapetHalfCoursePrefab;
+        Vector2 strip = edge + outward * ParapetHalf;
+        Place(laid, halfCourse, strip, surface + 0.5f, yaw);
+        Vector2 along = StairLayout.Right(yaw), across = StairLayout.Forward(yaw);
+        var (su, sv, sy) = DvergrViaduct.Extents(halfCourse);
+        float low = BuriedPieces.RangeOver(new[]
+        {
+            strip - along * su - across * sv, strip + along * su - across * sv,
+            strip + along * su + across * sv, strip - along * su + across * sv,
+        }, finished).lowest;
+        if (surface > low - StairSupport.Bury)
+            Place(laid, halfCourse, strip, surface - sy, yaw);
+    }
+
+    /// <summary>A 1 m x 1 m parapet cap (<see cref="ParapetCapPrefab"/>) centred at <paramref name="strip"/>, standing a
+    /// metre over <paramref name="surface"/> plus one beside-floor block flush with the floor's underside (closes a convex
+    /// corner notch or a short floor-edge remainder without dropping support courses into <see cref="StairSupport"/>'s
+    /// cornice/wall zone).</summary>
+    private static void ParapetColumn(List<StructurePiece> laid, Vector2 strip, float surface, float yaw,
+        Func<int, int, float> finished, StairKit kit)
+    {
+        string cap = kit.ParapetCap ?? ParapetCapPrefab;
+        Place(laid, cap, strip, surface + 0.5f, yaw);
+        Vector2 along = StairLayout.Right(yaw), across = StairLayout.Forward(yaw);
+        var (su, sv, sy) = DvergrViaduct.Extents(cap);
+        float low = BuriedPieces.RangeOver(new[]
+        {
+            strip - along * su - across * sv, strip + along * su - across * sv,
+            strip + along * su + across * sv, strip - along * su + across * sv,
+        }, finished).lowest;
+        if (surface > low - StairSupport.Bury)
+            Place(laid, cap, strip, surface - sy, yaw);
+    }
+
+    /// <summary>The outward unit normal perpendicular to edge direction <paramref name="along"/> at corner <paramref name="at"/>,
+    /// pointing away from <paramref name="walk"/>'s middle.</summary>
+    private static Vector2 OutwardOf(StairSupport.Walk walk, Vector2 at, Vector2 along)
+    {
+        Vector2 perp = new Vector2(along.y, -along.x).normalized;
+        return Vector2.Dot(perp, at - walk.At(walk.Depth / 2f, 0f)) >= 0f ? perp : -perp;
+    }
+
+    /// <summary>Where the two offset lines (each <see cref="ParapetHalf"/> outside its edge, normals <paramref name="o1"/> and
+    /// <paramref name="o2"/>) meet at a convex corner; null where the edges are nearly collinear or anti-parallel.</summary>
+    private static Vector2? MitreOffset(Vector2 o1, Vector2 o2)
+    {
+        float dot = Vector2.Dot(o1, o2);
+        float denom = 1f + dot;
+        return denom > 0.1f && dot < 0.999f ? (o1 + o2) * (ParapetHalf / denom) : null;
+    }
+
     /// <summary>
     /// One side of a step's parapet, as built by hand (a river viaduct's west end): a
     /// <see cref="ParapetPrefab"/> beside the step, 1 m thick just outside its edge, its foot at the step's, its origin over
     /// the step's middle half a metre over the tread there, its slope down the flight; a <see cref="ParapetCapPrefab"/>
     /// on from its high end, half a metre up the flight past the step's top, under the next step's piece's slope (on the
-    /// top step, on the deck), so the parapet climbs a metre a step with them. Where the step's edge has nothing to stand
-    /// on (its foot not sunk <see cref="StairSupport.Bury"/> into the lowest finished ground under the walk's edge beside it,
-    /// as <see cref="Courses"/> reads it), black marble under it down to the ground in the 2 m courses of <paramref name="top"/>: a
-    /// <see cref="ParapetHalfCoursePrefab"/> under the parapet where its foot stands between two, then
-    /// <see cref="ParapetCoursePrefab"/>s under the step's edge and the parapet both, until one stands on the ground (as
-    /// the stairs' columns, BridgeLayout.LayEndStairs). A piece wholly in the ground is left out.
+    /// top step, on the deck), so the parapet climbs a metre a step with them.
+    /// <para>On a staircase (<paramref name="onBank"/> false), <see cref="StairSupport"/> owns the staircase's supports
+    /// (cornices or walls), so no vertical courses are dropped below the step's underside; on a viaduct bank
+    /// (<paramref name="onBank"/> true, <see cref="LayBankParapet"/>), <see cref="Courses"/> carries
+    /// <see cref="ParapetHalfCoursePrefab"/> down to the bank beside the road.</para>
+    /// A piece wholly in the ground is left out.
     /// </summary>
-    private static void Parapet(List<StructurePiece> laid, StairSupport.Walk w, int side, float top, Func<int, int, float> finished,
-        bool onBank = false)
+    private static void Parapet(List<StructurePiece> laid, StairSupport.Walk w, int side, Func<int, int, float> finished,
+        bool onBank = false, StairKit? kit = null, bool cap = true)
     {
         float half = w.Across / 2f, yaw = StairLayout.Wrap(w.Heading + 90f);   // the piece's local +x down the flight
         Vector2 strip = w.At(w.Depth / 2f, side * (half + ParapetHalf));
-        Place(laid, ParapetPrefab, strip, w.Underside + 1f, yaw, finished);
-        Place(laid, ParapetCapPrefab, w.At(w.Depth + ParapetHalf, side * (half + ParapetHalf)), w.Underside + StairLayout.PieceRise + 0.5f, yaw, finished);
-        Courses(laid, strip, w.At(w.Depth / 2f, side * half), w.Underside, top, yaw, finished, onBank);
+        Place(laid, kit?.ParapetSlope ?? ParapetPrefab, strip, w.Underside + 1f, yaw);
+        if (cap) TopCap(laid, w, side, kit);
+        if (onBank) Courses(laid, strip, w.Underside, yaw, finished, kit);
     }
 
-    /// <summary>The black marble under a parapet's piece whose foot is at <paramref name="bottom"/>, down to the finished ground
-    /// in the 2 m courses of <paramref name="top"/>: a <see cref="ParapetHalfCoursePrefab"/> under <paramref name="strip"/>
-    /// (the parapet's middle) where the foot stands between two, then <see cref="ParapetCoursePrefab"/>s under
-    /// <paramref name="edge"/> (the walk's edge beside it), by the staircases' walls' rule for a foundation (StairSupport's
-    /// walls, one owner): on until the lowest is sunk <see cref="StairSupport.Bury"/> into the lowest finished ground under the
-    /// column (<see cref="BuriedPieces.RangeOver"/>, a 2 x 2 course's footprint at <paramref name="edge"/>), so none stands
-    /// over a gap on a bank falling away across it (in game: two blocks added by hand under a viaduct's bank parapet at
-    /// (9082, 126)); none where that ground is not known. On a bank (<paramref name="onBank"/>, a viaduct's parapet run on past its edge) the course is
-    /// instead the <see cref="ParapetHalfCoursePrefab"/> alone, a metre at a time, under <paramref name="strip"/> only, so none reaches over the road. A course wholly in the ground is left out (<see cref="Place"/>).</summary>
-    private static void Courses(List<StructurePiece> laid, Vector2 strip, Vector2 edge, float bottom, float top, float yaw,
-        Func<int, int, float> finished, bool onBank = false)
+    /// <summary>A step's parapet cap (<see cref="ParapetCapPrefab"/>): on from the parapet piece's high end, half a metre up the
+    /// flight past the step's top, beside the walk's edge on <paramref name="side"/>; on the top step, on the deck.</summary>
+    private static void TopCap(List<StructurePiece> laid, StairSupport.Walk w, int side, StairKit? kit = null) =>
+        Place(laid, kit?.ParapetCap ?? ParapetCapPrefab, w.At(w.Depth + ParapetHalf, side * (w.Across / 2f + ParapetHalf)), w.Underside + StairLayout.PieceRise + 0.5f,
+            StairLayout.Wrap(w.Heading + 90f));
+
+    /// <summary>The black marble under a viaduct bank parapet's piece (<see cref="LayBankParapet"/>) whose foot is at
+    /// <paramref name="bottom"/>, down to the finished ground: <see cref="ParapetHalfCoursePrefab"/> alone, a metre at a time,
+    /// under <paramref name="strip"/> only (beside the road, so none reaches over the road's surface),
+    /// on until the lowest is sunk <see cref="StairSupport.Bury"/> into the lowest finished ground under the column
+    /// (<see cref="BuriedPieces.RangeOver"/>), none where that ground is not known.</summary>
+    private static void Courses(List<StructurePiece> laid, Vector2 strip, float bottom, float yaw,
+        Func<int, int, float> finished, StairKit? kit = null)
     {
+        string halfCourse = kit?.ParapetHalfCourse ?? ParapetHalfCoursePrefab;
         Vector2 along = StairLayout.Right(yaw), across = StairLayout.Forward(yaw);   // the piece's local x and z
-        if (onBank)
+        var (su, sv, sy) = DvergrViaduct.Extents(halfCourse);
+        float low = BuriedPieces.RangeOver(new[]
         {
-            // On the bank the parapet stands beside the road, so its black marble stays off the road's surface (the owner, 5 Nov
-            // 2026: a 2 x 2 x 2 under the walk's edge left a gap in the road): ParapetHalfCoursePrefab, 2 m long and 1 m
-            // thick, laid along the parapet's line under its middle, a course a metre on down to the ground by the same rule.
-            var (su, sv, sy) = DvergrViaduct.Extents(ParapetHalfCoursePrefab);
-            float low = BuriedPieces.RangeOver(new[]
-            {
-                strip - along * su - across * sv, strip + along * su - across * sv,
-                strip + along * su + across * sv, strip - along * su + across * sv,
-            }, finished).lowest;
-            for (int n = 0; bottom > low - StairSupport.Bury && n < MaxParapetCourses; n++)
-            {
-                Place(laid, ParapetHalfCoursePrefab, strip, bottom - sy, yaw, finished);
-                bottom -= 2f * sy;
-            }
-            return;
-        }
-        var (hu, hv, _) = DvergrViaduct.Extents(ParapetCoursePrefab);
-        float ground = BuriedPieces.RangeOver(new[]
-        {
-            edge - along * hu - across * hv, edge + along * hu - across * hv,
-            edge + along * hu + across * hv, edge - along * hu + across * hv,
+            strip - along * su - across * sv, strip + along * su - across * sv,
+            strip + along * su + across * sv, strip - along * su + across * sv,
         }, finished).lowest;
-        for (int n = 0; bottom > ground - StairSupport.Bury && n < MaxParapetCourses; n++)
+        if (bottom - (low - StairSupport.Bury) > StairSupport.MostStraightCourses) return;
+        for (int n = 0; bottom > low - StairSupport.Bury && n < MaxParapetCourses; n++)
         {
-            if (Mathf.RoundToInt(top - bottom) % 2 != 0)
-            {
-                Place(laid, ParapetHalfCoursePrefab, strip, bottom - 0.5f, yaw, finished);
-                bottom -= 1f;
-                continue;
-            }
-            Place(laid, ParapetCoursePrefab, edge, bottom - 1f, yaw, finished);
-            bottom -= 2f;
+            // What the parapet stands on, not the parapet (StructurePiece.Railing).
+            Place(laid, halfCourse, strip, bottom - sy, yaw, railing: false);
+            bottom -= 2f * sy;
         }
     }
 
     /// <summary>
     /// The parapet a structure's end without stairs runs on past its edge onto the bank, on both sides, whatever the bank
     /// beside the road does (after a hand-built example at a river viaduct's east end, (4443.2, -4992), railed over the
-    /// drop on both sides; and the owner's word on it, 5 Nov 2026: one side alone "could look uneven", so both, unless it
-    /// gets in the way): the parapet the end's first step down would have (<see cref="Parapet"/>), a module
+    /// drop on both sides, since one side alone looks uneven, unless it gets in the way): the parapet the end's first step down would have (<see cref="Parapet"/>), a module
     /// (<see cref="StairLayout.PieceRun"/>) further out, its courses from its own foot, as built by hand (a
     /// <see cref="ParapetCapPrefab"/> half a metre past the first module, a <see cref="ParapetPrefab"/> over the next sloping
     /// down onto the bank, black marble under it to the ground); and under the first module's edge, the deck's course carried
@@ -360,9 +616,12 @@ public static class StairRailing
     /// <param name="end">The end as the road meets it (StructureEnds.Of); nothing unless it has no steps.</param>
     /// <param name="across">The walk's width: two 2 m lanes on a viaduct.</param>
     /// <param name="finished">The finished ground at a whole-metre vertex.</param>
+    /// <param name="flight">The end is met by a flight off the deck (StructureEnds.Flight), its own railing down its
+    /// sides: on each side only the cap the end stairs' parapet stands on the deck beside their top step
+    /// (<see cref="TopCap"/>), on the deck's corner past the flight's side.</param>
     /// <returns>Each side: the way out across it and its pieces (none wholly in the ground).</returns>
     public static List<(Vector2 outward, List<StructurePiece> pieces)> LayBankParapet(StructureEnds.End end, float across,
-        Func<int, int, float> finished)
+        Func<int, int, float> finished, bool flight = false)
     {
         var sides = new List<(Vector2, List<StructurePiece>)>();
         if (!end.IsSet || end.Steps != 0) return sides;
@@ -373,12 +632,20 @@ public static class StairRailing
         var step = new StairSupport.Walk(StructureEnds.StepJoint(end.Edge, end.Up, 2), heading, StairLayout.PieceRun, across,
             StructureEnds.StepBase(end.Height, 0), true, 0f);
         float yaw = StairLayout.Wrap(heading + 90f), half = across / 2f;
+        // The flight's top step as a parapet's step 0, its cap on the deck past its top.
+        var top = new StairSupport.Walk(StructureEnds.StepJoint(end.Edge, end.Up, 1), heading, StairLayout.PieceRun, across,
+            StructureEnds.StepBase(end.Height, 0), true, 0f);
         foreach (int side in new[] { -1, 1 })
         {
             var laid = new List<StructurePiece>();
-            Courses(laid, bank.At(bank.Depth / 2f, side * (half + ParapetHalf)), bank.At(bank.Depth / 2f, side * half), end.Height,
-                end.Height, yaw, finished, onBank: true);
-            Parapet(laid, step, side, step.Underside, finished, onBank: true);
+            if (flight)
+            {
+                TopCap(laid, top, side);
+                sides.Add((bank.Right * side, laid));
+                continue;
+            }
+            Courses(laid, bank.At(bank.Depth / 2f, side * (half + ParapetHalf)), end.Height, yaw, finished);
+            Parapet(laid, step, side, finished, onBank: true);
             sides.Add((bank.Right * side, laid));
         }
         return sides;
@@ -392,10 +659,10 @@ public static class StairRailing
 
     /// <summary>A piece of the parapet laid; one wholly in the ground is left out with the rest of the viaduct's where it
     /// stands without it (DvergrViaduct.LeaveOutBuried, BuriedPieces.Omit, the one owner).</summary>
-    private static void Place(List<StructurePiece> laid, string prefab, Vector2 at, float y, float yaw, Func<int, int, float> finished)
+    private static void Place(List<StructurePiece> laid, string prefab, Vector2 at, float y, float yaw, bool railing = true)
     {
         var position = new Vector3(at.x, y, at.y);
-        laid.Add(new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = prefab, Position = position, YawDegrees = yaw });
+        laid.Add(new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = prefab, Position = position, YawDegrees = yaw, Railing = railing });
     }
 
     /// <summary>What the staircase's ends leave unrailed: pieces with no rail at all (<see cref="Bare"/>), and the floors what
@@ -403,6 +670,9 @@ public static class StairRailing
     private sealed class Ways
     {
         public readonly HashSet<int> Bare = new();
+        /// <summary>The walks of its pieces left out buried (StairKit.Dress): an edge onto one is walked on across, the ground
+        /// there at its walking height (<see cref="Railed"/>).</summary>
+        public readonly List<StairSupport.Walk> Buried = new();
         /// <summary>Floors at an end the road or the location's landing takes the walk over from, the floors that end meets: open on
         /// every edge at walking height (within <see cref="LedgeDrop"/>), railed only over the ledge, one rule for a road's end
         /// and a location's (in game: a black marble staircase's top at -5380.9,5364.4 where the road carries on, bare; a cave's
@@ -418,6 +688,27 @@ public static class StairRailing
         /// <summary>The exit of each floor at an end (<see cref="Road"/>, <see cref="Out"/>) that has one, the way out across
         /// it (<see cref="Exit"/>). Left open, always (<see cref="TakenOver"/>).</summary>
         public readonly Dictionary<int, Vector2> Exits = new();
+        /// <summary>The floors of a wide staircase's end row (<see cref="EndRows"/>), each with the one way its walk may leave by
+        /// (StairEnds.StraightOnOnly): straight on, or across a whole side of a square end landing, never a single row's side but
+        /// where the road's surface is level with it just past that side, or it faces the way in (<see cref="TakenOver"/>).</summary>
+        public readonly Dictionary<int, Vector2> StraightOn = new();
+        /// <summary>The floors of a location's landing at a staircase's end (<see cref="AtEnd"/>), each with the way out across its edge
+        /// facing the point the staircase comes into there (StairEnd.Into, the Location's way in): left open, always, ledge or no
+        /// ledge (<see cref="TakenOver"/>; e.g. a stone approach's top landing onto MountainCave02 at -3009.8,138.07,-1786.5
+        /// is left open across its side facing the cave's entrance, the way in).</summary>
+        public readonly Dictionary<int, Vector2> Into = new();
+        /// <summary>The point the staircase comes into at the end each floor of <see cref="Into"/> stands at (StairEnd.Into), read
+        /// again from a wide staircase's end row's middle for the row's one way in (<see cref="EndRows"/>).</summary>
+        public readonly Dictionary<int, Vector2> IntoAt = new();
+        /// <summary>The floors of a wide staircase's end row whose straight on is railed (<see cref="EndRows"/>): the row does not
+        /// land there, its walk leaves by the way in across a side at walking height, the ground past its front known. Each with
+        /// the row's way straight on (<see cref="TakenOver"/>).</summary>
+        public readonly Dictionary<int, Vector2> RailFront = new();
+        /// <summary>End floors sitting flush with the ground, level with it past their far edge and at walking height beside
+        /// both sides (<see cref="FlushAllRound"/>), each with the way its walk leaves by: their sides left open, no railing
+        /// (<see cref="TakenOver"/>; e.g. a 4 m stone staircase's top at 5445.0,119.4,-6136.8 lands flat with no drop-off on
+        /// either side, so its last 2 m are not railed). The end row alone, a foot's as a top's; never the rows behind it.</summary>
+        public readonly Dictionary<int, Vector2> Flush = new();
         public Func<int, int, float> Finished = (x, z) => float.NaN;
         public StairKit? Kit;
     }
@@ -425,13 +716,14 @@ public static class StairRailing
     /// <summary>The <see cref="Ways"/> of a staircase with these <paramref name="ends"/>: at each end, a road's or a location's, the
     /// floors it meets taken over by it (<see cref="AtEnd"/>); and the end steps in the ground bare (<see cref="InTheGround"/>).</summary>
     private static Ways WaysOn(List<StairSupport.Walk> walks, List<bool> railed, int own, IReadOnlyList<StairEnd> ends, StairKit kit,
-        Func<int, int, float> finished)
+        Func<int, int, float> finished, float width = StairWidth.TwoStairsMetres)
     {
         var ways = new Ways { Finished = finished, Kit = kit };
         var joined = new HashSet<int>();
         foreach (StairEnd end in ends)
         {
             HashSet<int> at = AtEnd(walks, railed, own, end, kit, out HashSet<int> met);
+            if (end.Into is Vector2 into && !at.Any(i => MeetsAnother(walks, own, i, kit))) FacingIn(walks, at, into, ways);
             // The landing a staircase met there end to end carries the walk on from (the 2x2 connector with a flight on each
             // side; two floors at the top of two staircases, the second one's top stair onto the first; a ridge's row of floors
             // between them): the road comes onto none of its floors from any side, and takes nothing over there. Else the road
@@ -448,7 +740,201 @@ public static class StairRailing
             if (railed[i] && !walks[i].Stair && WalkOut(walks, railed, own, i, kit) is List<Vector2> leaves) ways.Out[i] = leaves;
         foreach (int i in ways.Road.Concat(ways.Out.Keys).Distinct())
             if (Exit(walks, i, kit, finished) is Vector2 exit) ways.Exits[i] = exit;
+        if (StairEnds.StraightOnOnly(width)) EndRows(walks, railed, own, kit, finished, width, ways);
         return ways;
+    }
+
+    /// <summary>
+    /// A staircase wider than a stair ends straight on across its whole width (StairEnds.StraightOnOnly: a 4 m staircase always
+    /// ends in a 4 m straight railing opening, never open across one lane's far edge and the other's side). An end row (StairLanes: its floors side by side, one
+    /// walk) is a row of floors the walk comes onto across one edge alone, straight along it: it leaves straight on across
+    /// the opposite edge, every lane's (<see cref="Ways.StraightOn"/>), and nowhere else but a side the road's surface meets level
+    /// with it, or facing the Location's way in (<see cref="TakenOver"/>). Its floors' exit is that edge where
+    /// it lands as one floor the row's width (StairEnds.Exit at the row's width, its ground built dry); else none, and the
+    /// road or location's landing takes the walk over across it alone, at walking height (<see cref="TakenOver"/>). A row the
+    /// walk comes onto across a side, or across both ends (a landing within a flight), is no end row.
+    /// </summary>
+    private static void EndRows(List<StairSupport.Walk> walks, List<bool> railed, int own, StairKit kit, Func<int, int, float> finished,
+        float width, Ways ways)
+    {
+        List<List<int>> rows = StairLanes.Rows(walks, width, i => i < own && railed[i] && !walks[i].Stair);
+        foreach (List<int> row in rows)
+        {
+            StairSupport.Walk joined = StairLanes.Joined(walks, row);
+            // The edges the walk comes on across, lane by lane: an edge between two lanes is the row's own walk, not one.
+            var came = new List<Vector2>();
+            for (int k = 0; k < row.Count; k++)
+            {
+                StairSupport.Walk w = walks[row[k]];
+                for (int e = 0; e < 4; e++)
+                {
+                    (Vector2 a, Vector2 b, Vector2 outward) = EdgeOf(w, e);
+                    float side = Vector2.Dot(outward, joined.Right);
+                    if (side > 0.99f && k < row.Count - 1 || side < -0.99f && k > 0) continue;
+                    if (Open(walks, row[k], a + outward * StairLayout.EndReach, b + outward * StairLayout.EndReach, w.Surface(0f, kit), outward)
+                        && !came.Exists(c => Vector2.Dot(c, outward) > 0.99f)) came.Add(outward);
+                }
+            }
+            if (came.Count != 1 || FloatBits.Abs(Vector2.Dot(came[0], joined.Dir)) < 0.99f) continue;
+            Vector2 straight = -came[0];
+            float surface = joined.Surface(0f, kit);
+            // One way in for the row (FacingIn's reading from the row's middle): its lanes never split it.
+            Vector2? rowInto = null;
+            foreach (int i in row)
+                if (ways.IntoAt.TryGetValue(i, out Vector2 intoAt))
+                {
+                    rowInto = Facing(joined, intoAt);
+                    foreach (int j in row)
+                        if (rowInto is Vector2 one) ways.Into[j] = one;
+                        else ways.Into.Remove(j);
+                    break;
+                }
+            if (FlushAllRound(joined, straight, surface, finished)) foreach (int i in row) ways.Flush[i] = straight;
+            Vector2 edge = Vector2.Dot(straight, joined.Dir) > 0f ? joined.Back : joined.Back + joined.Dir * joined.Depth;
+            float Ground(float x, float z) => BuriedPieces.MeshHeight(x, z, finished);
+            bool Dry(float a, float b) => (float.IsNaN(a) || RoadWater.BuiltDry(surface - a)) && (float.IsNaN(b) || RoadWater.BuiltDry(surface - b));
+            bool lands = StairEnds.Exit(StairEnds.FloorDrops(edge, straight, surface, joined.Across, Ground), also: Dry, width: joined.Across)
+                == StairEnds.FloorEdge.Front;
+            // The end landing's rows behind it, level with it and as wide, back to the flight: walked through, their sides railed
+            // as the end row's are (otherwise, where the road takes the walk over, a square's first row would be left open on
+            // both sides).
+            var landing = new List<int>();
+            for (var (at, from) = (row, joined); RowBehind(walks, rows, at, from, straight, kit) is List<int> next; )
+            {
+                if (next.Exists(landing.Contains)) break;
+                landing.AddRange(next);
+                (at, from) = (next, StairLanes.Joined(walks, next));
+            }
+            foreach (int i in landing) if (!ways.StraightOn.ContainsKey(i)) ways.StraightOn[i] = straight;
+            // A square end landing (StairEnds.SquareEndDepth: this row and the rows behind it, as many rows as lanes, level, as
+            // wide): its far edge, else a whole side as long as it is wide, the first that lands (StairEnds.Exit at the square's
+            // depth), a side walked on across (another walk past an outer lane) no opening.
+            int rowsBehind = StairWidth.Of(joined.Across).SquareRows - 1;
+            if (!lands && SquareBehind(walks, rows, row, joined, straight, kit, rowsBehind) is List<int> behind)
+            {
+                var square = new List<int>(row);
+                square.AddRange(behind);
+                Vector2 middle = joined.At(joined.Depth / 2f, 0f) - straight * (rowsBehind * joined.Depth / 2f);
+                Vector2 right = new Vector2(straight.y, -straight.x);
+                bool SideWalked(StairEnds.FloorEdge e)
+                {
+                    if (e == StairEnds.FloorEdge.Front) return false;
+                    Vector2 side = e == StairEnds.FloorEdge.Right ? right : -right;
+                    float outer = square.Max(i => Vector2.Dot(walks[i].At(walks[i].Depth / 2f, 0f) - middle, side));
+                    foreach (int i in square)
+                    {
+                        StairSupport.Walk w = walks[i];
+                        if (Vector2.Dot(w.At(w.Depth / 2f, 0f) - middle, side) < outer - 0.01f) continue;
+                        for (int e2 = 0; e2 < 4; e2++)
+                        {
+                            (Vector2 a, Vector2 b, Vector2 outward) = EdgeOf(w, e2);
+                            if (Vector2.Dot(outward, side) > 0.99f
+                                && Open(walks, i, a + outward * StairLayout.EndReach, b + outward * StairLayout.EndReach, w.Surface(0f, kit), outward)) return true;
+                        }
+                    }
+                    return false;
+                }
+                float squareDepth = StairEnds.SquareEndDepth(joined.Across);
+                StairEnds.FloorEdge exit = StairEnds.Exit(StairEnds.FloorDrops(edge - straight * (rowsBehind * joined.Depth), straight, surface, joined.Across,
+                    Ground, squareDepth), SideWalked, also: Dry, width: joined.Across, depth: squareDepth);
+                if (exit != StairEnds.FloorEdge.None)
+                {
+                    Vector2 way = exit == StairEnds.FloorEdge.Front ? straight : exit == StairEnds.FloorEdge.Right ? right : -right;
+                    foreach (int i in square) { ways.StraightOn[i] = way; ways.Exits[i] = way; }
+                    foreach (int i in landing) if (!square.Contains(i)) ways.StraightOn[i] = way;
+                    continue;
+                }
+            }
+            foreach (int i in row)
+            {
+                ways.StraightOn[i] = straight;
+                if (lands) ways.Exits[i] = straight;
+                else ways.Exits.Remove(i);
+            }
+            // Its front, not landing, is no way off where the walk leaves by the way in across a side of the row instead, that
+            // side at walking height (within LedgeDrop, read as AtWalkingHeight reads an edge): railed across the whole row, the
+            // ground past the front known (unknown ground leaves the walk open). Never where the way in is straight on or behind
+            // the row, nor where its side stands over the ledge: then the front is the only way off, left as the landing's.
+            // Every edge of the final top that is not the walk-off and drops past the step gets railing (e.g. a cave's approach
+            // ending on its 4x4 pad, the first floor that arrives, is walked off the pad's side toward the cave, 0.15 m over the
+            // ground, and its front end, straight on over a 0.7-2.3 m drop at -9279.6,-1229.5, is railed).
+            if (!lands && rowInto is Vector2 inSide && FloatBits.Abs(Vector2.Dot(inSide, straight)) < 0.01f
+                && !(Drop(surface, OutPast(joined, inSide), finished) > LedgeDrop) && !float.IsNaN(Drop(surface, OutPast(joined, straight), finished)))
+                foreach (int i in row) ways.RailFront[i] = straight;
+        }
+    }
+
+    /// <summary>Half a metre out past the middle of the edge of walk <paramref name="w"/> the way out across which is
+    /// <paramref name="way"/>: where an edge's ground is read (<see cref="AtWalkingHeight"/>).</summary>
+    private static Vector2 OutPast(StairSupport.Walk w, Vector2 way) =>
+        w.At(w.Depth / 2f, 0f) + way * ((FloatBits.Abs(Vector2.Dot(way, w.Dir)) > 0.5f ? w.Depth / 2f : w.Across / 2f) + 0.5f);
+
+    /// <summary>The <paramref name="rowsBehind"/> rows of floors behind end row <paramref name="row"/> (its joined walk
+    /// <paramref name="joined"/>, left <paramref name="straight"/> on) that make it a square end landing with them
+    /// (StairEnds.SquareEndDepth), each behind the one before (<see cref="RowBehind"/>); null where there are not as many or
+    /// they are not together as deep as they are wide.</summary>
+    private static List<int>? SquareBehind(List<StairSupport.Walk> walks, List<List<int>> rows, List<int> row, StairSupport.Walk joined,
+        Vector2 straight, StairKit kit, int rowsBehind)
+    {
+        if (rowsBehind < 1 || (rowsBehind + 1) * joined.Depth < joined.Across - 1e-3f) return null;
+        var behind = new List<int>();
+        var (at, from) = (row, joined);
+        for (int k = 0; k < rowsBehind; k++)
+        {
+            if (RowBehind(walks, rows, at, from, straight, kit) is not List<int> next) return null;
+            behind.AddRange(next);
+            (at, from) = (next, StairLanes.Joined(walks, next));
+        }
+        return behind;
+    }
+
+    /// <summary>The row of floors behind row <paramref name="row"/> (its joined walk <paramref name="joined"/>, left
+    /// <paramref name="straight"/> on): of the rows, one as wide, level with it, one heading, a row's depth back along the walk;
+    /// null where there is none.</summary>
+    private static List<int>? RowBehind(List<StairSupport.Walk> walks, List<List<int>> rows, List<int> row, StairSupport.Walk joined,
+        Vector2 straight, StairKit kit)
+    {
+        Vector2 centre = joined.At(joined.Depth / 2f, 0f);
+        foreach (List<int> other in rows)
+        {
+            if (ReferenceEquals(other, row)) continue;
+            StairSupport.Walk o = StairLanes.Joined(walks, other);
+            if (FloatBits.Abs(o.Across - joined.Across) > 0.01f || FloatBits.Abs(o.Depth - joined.Depth) > 0.01f
+                || FloatBits.Abs(Vector2.Dot(o.Dir, joined.Dir)) < 0.999f || FloatBits.Abs(o.Surface(0f, kit) - joined.Surface(0f, kit)) > 0.01f) continue;
+            if (Vector2.Distance(o.At(o.Depth / 2f, 0f), centre - straight * joined.Depth) < 0.01f) return other;
+        }
+        return null;
+    }
+
+    /// <summary>Of the floors <paramref name="at"/> a location's landing at a staircase's end, each one's edge facing
+    /// <paramref name="into"/> (the point the staircase comes into there, StairEnd.Into), the way out across it within 45 degrees
+    /// of the way to that point from the floor's middle (<see cref="Facing"/>), into <see cref="Ways.Into"/>. None for a floor that
+    /// point is on. A wide staircase's end row reads it again from the row's middle, one for the row (<see cref="EndRows"/>).</summary>
+    private static void FacingIn(List<StairSupport.Walk> walks, HashSet<int> at, Vector2 into, Ways ways)
+    {
+        foreach (int i in at)
+        {
+            ways.IntoAt[i] = into;
+            if (Facing(walks[i], into) is Vector2 best) ways.Into[i] = best;
+        }
+    }
+
+    /// <summary>The way out across the edge of walk <paramref name="w"/> facing <paramref name="into"/>, within 45 degrees of the
+    /// way to it from the walk's middle; null where none is, or that point is on it.</summary>
+    private static Vector2? Facing(StairSupport.Walk w, Vector2 into)
+    {
+        Vector2 toward = into - w.At(w.Depth / 2f, 0f);
+        if (toward.sqrMagnitude < 0.01f) return null;
+        toward.Normalize();
+        Vector2? best = null;
+        float most = 0.7f;
+        for (int e = 0; e < 4; e++)
+        {
+            Vector2 outward = EdgeOf(w, e).outward;
+            float d = Vector2.Dot(outward, toward);
+            if (d >= most) { most = d; best = outward; }
+        }
+        return best;
     }
 
     /// <summary>The exit of floor <paramref name="i"/> on the finished ground, the way out across it: the one rule's choice
@@ -488,9 +974,28 @@ public static class StairRailing
     /// (<see cref="TakenOver"/>).
     /// The one owner of railings and parapets (docs/OWNERS.md).
     /// </summary>
+    /// <summary>Whether the edge <paramref name="a"/> to <paramref name="b"/> of walk <paramref name="self"/> (its walking height
+    /// <paramref name="height"/> at its middle) gives onto its own pieces left out buried all along it: each of its quarters
+    /// and its middle, a step out, walked on by one of <paramref name="buried"/> at the edge's own height there.</summary>
+    private static bool OntoBuried(StairSupport.Walk self, List<StairSupport.Walk> buried, Vector2 a, Vector2 b, Vector2 outward, float height)
+    {
+        float climbs = self.Stair ? StairLayout.PieceRise : 0f;
+        foreach (float t in new[] { 0.25f, 0.5f, 0.75f })
+        {
+            Vector2 p = Vector2.Lerp(a, b, t) + outward * StairLayout.EndReach;
+            float h = height + (t - 0.5f) * climbs;
+            if (!buried.Exists(w => WalkedOn(w, p, h))) return false;
+        }
+        return true;
+    }
+
     private static bool Railed(List<StairSupport.Walk> walks, Ways ways, int i, Vector2 a, Vector2 b, Vector2 outward, float height)
     {
         if (ways.Bare.Contains(i)) return false;
+        // Onto a lane of its own left out buried (a 4 m row's in a bank): walked on across onto the ground there, at its height,
+        // along the whole edge (its quarters and middle, a stair's edge climbing with it); one buried only partly beside it (a
+        // wedge's filler) leaves the edge railed.
+        if (ways.Buried.Count > 0 && OntoBuried(walks[i], ways.Buried, a, b, outward, height)) return false;
         if (Open(walks, i, a + outward * StairLayout.EndReach, b + outward * StairLayout.EndReach, height, outward)) return false;
         return !TakenOver(walks, ways, i, (a + b) * 0.5f, outward);
     }
@@ -500,30 +1005,73 @@ public static class StairRailing
     /// middle is <paramref name="middle"/>, the way out across it <paramref name="outward"/>: where the staircase ends.
     /// <list type="bullet">
     /// <item>The floor's exit (<see cref="Ways.Exits"/>: a free edge with both corners within a step of the finished ground,
-    /// StairEnds.EdgeLands, the one rule of whether a floor lands), always (in game: an approach's top floor at 5704.6,3590.9,
+    /// StairEnds.EdgeIn, the one rule of whether a floor lands), always (in game: an approach's top floor at 5704.6,3590.9,
     /// level on its right side, the ground falling away on its left and past its far edge, is walked off its right side).</item>
     /// <item>The road or the location's landing, on a floor its end meets (<see cref="Ways.Road"/>): on every edge but one over
     /// the ledge, the ground half a metre out more than <see cref="LedgeDrop"/> under it (in game: the top floor at
     /// -9341.6,-792.2, laid on past the road's end over a drop, railed by hand on both its sides).</item>
     /// <item>The ground straight on off a floor the walk ends on (<see cref="WalkOut"/>) with no exit (its ground not read),
     /// judged from the walk itself, not from where the end was recorded, where the ground there stands at walking height (in game: the top floor of an approach to
-    /// a stone tower at -1930.0,6720.0, laid on past the end recorded at the last stair's top, was railed across the way off
-    /// it onto the landing as well as on its sides).</item>
+    /// a stone tower at -1930.0,6720.0, laid on past the end recorded at the last stair's top, is left open onto the landing
+    /// and railed on its sides).</item>
     /// </list>
     /// </summary>
     private static bool TakenOver(List<StairSupport.Walk> walks, Ways ways, int i, Vector2 middle, Vector2 outward)
     {
         if (walks[i].Stair) return false;
-        // The floor's exit (StairEnds.EdgeLands, the one rule of whether a floor lands): open, whatever else is read.
+        // The way into the location its landing is (Ways.Into): open, whatever else is read, a wide staircase's end row's side too
+        // (the side facing the Location's way in wins over straight on).
+        if (ways.Into.TryGetValue(i, out Vector2 into) && Vector2.Dot(into, outward) > 0.99f) return true;
+        // An end floor flush with the ground (Ways.Flush): its sides open, nothing beside them to fall off, no railing intruding.
+        if (ways.Flush.TryGetValue(i, out Vector2 flushOut) && FloatBits.Abs(Vector2.Dot(flushOut, outward)) < 0.01f) return true;
+        // A wide staircase's end row is left straight on alone (EndRows), never across a side but where its painted road comes
+        // on across it at walking height: a floor its end meets (Ways.Road), not over a ledge (AtWalkingHeight), with a painted
+        // road's surface level with it just past that side (StairEnds.RoadLevelPast; never an unpainted start pad levelled under
+        // the staircase's own top row). Ground level with it that is not the road leaves the side railed.
+        if (ways.StraightOn.TryGetValue(i, out Vector2 straight) && Vector2.Dot(straight, outward) <= 0.99f)
+            return ways.Road.Contains(i) && AtWalkingHeight(walks, ways, i, middle, outward)
+                && StairEnds.RoadLevelPast(middle + outward * StairLayout.EndReach, walks[i].Surface(0f, ways.Kit!));
+        // The floor's exit (StairEnds.EdgeIn, the one rule of whether a floor lands): open, whatever else is read.
         bool hasExit = ways.Exits.TryGetValue(i, out Vector2 exit);
         if (hasExit && Vector2.Dot(exit, outward) > 0.99f) return true;
-        float drop = Drop(walks[i].Surface(0f, ways.Kit!), middle + outward * 0.5f, ways.Finished);
-        // One rule both ways: over the ledge only where the ground is known to drop past it; ground not known (NaN: a location
-        // placed after the staircase, a run with no expected location) leaves the walk open, as at a road's end.
-        if (drop > LedgeDrop) return false;
+        // A wide staircase's end row whose front does not land, walked off by the way in across a side of it at walking height
+        // (EndRows, Ways.RailFront): its straight on, railed across the whole row.
+        if (ways.RailFront.TryGetValue(i, out Vector2 front) && Vector2.Dot(front, outward) > 0.99f) return false;
+        if (!AtWalkingHeight(walks, ways, i, middle, outward)) return false;
         // Where the road or the location's landing takes the walk over, every edge at walking height; where the walk ends on the
         // floor, its exit alone, and straight on only where it has none (the ground there not read, or a floor not landing).
         return ways.Road.Contains(i) || !hasExit && ways.Out.TryGetValue(i, out List<Vector2>? leaves) && leaves.Exists(o => Vector2.Dot(o, outward) > 0.99f);
+    }
+
+    /// <summary>Whether the ground just past the edge of floor <paramref name="i"/> whose middle is <paramref name="middle"/> (the way
+    /// out across it <paramref name="outward"/>) stands at walking height: not over the ledge (<see cref="LedgeDrop"/>). One rule
+    /// both ways: over the ledge only where the ground is known to drop past it; ground not known (NaN: a location placed after
+    /// the staircase, a run with no expected location) leaves the walk open, as at a road's end.</summary>
+    private static bool AtWalkingHeight(List<StairSupport.Walk> walks, Ways ways, int i, Vector2 middle, Vector2 outward) =>
+        !(Drop(walks[i].Surface(0f, ways.Kit!), middle + outward * 0.5f, ways.Finished) > LedgeDrop);
+
+    /// <summary>Whether an end floor (or an end row, <paramref name="w"/> its joined walk) whose walk leaves by
+    /// <paramref name="leaves"/> sits flush with the finished ground: past its far edge (half a metre out, a quarter in from
+    /// either side) the ground known and within a step of its walking surface (StairLayout.Walkable), and beside both its
+    /// sides (half a metre out, a quarter and three quarters along them) the ground known and at walking height, not over the
+    /// ledge (<see cref="LedgeDrop"/>, however far over the floor), nothing beside it to fall off; all of it built dry
+    /// (RoadWater.BuiltDry, as the end row's exit is read). Its sides are then left unrailed (<see cref="Ways.Flush"/>; in game:
+    /// a 4 m stone staircase's top row at -9293.1,161.2,-1210.9, level with the ground past it and on one side, 0.34 m over it
+    /// on the other, unrailed; the row behind it, 0.85 m over the ground on that side, railed with the flight).</summary>
+    private static bool FlushAllRound(StairSupport.Walk w, Vector2 leaves, float surface, Func<int, int, float> finished)
+    {
+        bool along = FloatBits.Abs(Vector2.Dot(leaves, w.Dir)) > 0.99f;
+        float deep = along ? w.Depth : w.Across, wide = along ? w.Across : w.Depth;
+        Vector2 centre = w.At(w.Depth / 2f, 0f), right = new Vector2(leaves.y, -leaves.x);
+        bool Known(float d) => !float.IsNaN(d) && RoadWater.BuiltDry(surface - d);
+        bool Flush(Vector2 p) => Drop(surface, p, finished) is float d && Known(d) && StairLayout.Walkable(d, 0f);
+        bool Beside(Vector2 p) => Drop(surface, p, finished) is float d && Known(d) && !(d > LedgeDrop);
+        foreach (float side in new[] { -1f, 1f })
+            foreach (float t in new[] { -0.25f, 0.25f })
+                if (!Beside(centre + right * (side * (wide / 2f + 0.5f)) + leaves * (t * deep))
+                    || !Flush(centre + leaves * (deep / 2f + 0.5f) + right * (side * wide / 4f)))
+                    return false;
+        return true;
     }
 
     /// <summary>How far the finished ground just outside a floor's edge may stand under its walking surface and the walk still
@@ -634,9 +1182,13 @@ public static class StairRailing
     /// MountainCave02 approach: the first stair at -3005.2,110.5,-1748.6, the ground 111.44 over it, had its rails in the
     /// snow). The railing starts at the first step standing clear. An end step is one nothing walked carries on from, at
     /// its foot or its top; it is in the ground where the finished ground at its middle stands at or over its walking
-    /// surface there. A step resting on the ground, its underside at the ground, stands clear: a flight laid down a slope
-    /// to the road is railed right down (in game: a last flight, at -9224.4,62.3,-792.9, stood bare on
-    /// both sides from its foot to its turn, railed by hand).
+    /// surface there (its tread buried) and the ground just beside it on both sides (half a metre out from each side's middle,
+    /// as <see cref="AtWalkingHeight"/> reads a floor's edge) at or over its underside (no drop beside it). A step resting on
+    /// the ground, its underside at the ground, stands clear: a flight laid down a slope to the road is railed right down (in
+    /// game: a last flight at -9224.4,62.3,-792.9 is railed on both sides from its foot to its turn). So
+    /// does a step over the road's ramp where the ground falls away beside it: the ramp reaching up to its tread is not the
+    /// step standing in the ground (in game: two short deck flights off a Mistlands viaduct at -7660,-4692, the road's ramp
+    /// levelled up under them, and a 2-rise deck flight's sunk foot over a drop on one side at -8232,-1732, are parapeted).
     /// </summary>
     private static HashSet<int> InTheGround(List<StairSupport.Walk> walks, List<bool> railed, Func<int, int, float> finished)
     {
@@ -652,6 +1204,8 @@ public static class StairRailing
             StairSupport.Walk w = walks[i];
             Vector2 middle = w.At(w.Depth / 2f, 0f);
             if (bare.Contains(i) || !(BuriedPieces.MeshHeight(middle.x, middle.y, finished) >= w.Underside + StairLayout.StepMiddle - 0.01f)) continue;
+            // A drop beside it, on either side (edges 0 and 2, its right and left): it stands clear of the ground there.
+            if (DropBeside(w, 0) || DropBeside(w, 2)) continue;
             bare.Add(i);
             // The next step on, across either end.
             foreach (bool top in new[] { false, true })
@@ -660,6 +1214,12 @@ public static class StairRailing
                         ends.Enqueue(j);
         }
         return bare;
+
+        bool DropBeside(StairSupport.Walk w, int e)
+        {
+            (Vector2 a, Vector2 b, Vector2 outward) = EdgeOf(w, e);
+            return Drop(w.Underside, (a + b) * 0.5f + outward * 0.5f, finished) > 0.01f;
+        }
     }
 
     /// <summary>A post's spot: where, the height it stands on, its yaw and the rank of the piece that gave it, and every
@@ -675,17 +1235,12 @@ public static class StairRailing
     public const string ShortRailPrefab = "wood_beam_1";
 
     /// <summary>A turn's wedge filler leaves the railing open at the outer corner, between the outer front corner of the flight
-    /// below it and the outer back corner of the one above (0.8 m at 22.5°, 1.5 m at 45°, 2.2 m at 67.5°). Closed as in
-    /// The hand-built railing prototype (its 22.5° turns): the lower flight's outer rail runs straight
-    /// on 1 m over the wedge (a <see cref="ShortRailPrefab"/> at the joint's height and one a metre over, as a landing's two)
-    /// to a post, which the upper flight's rail starts from in place of its own corner post. Where that would run onto
-    /// another walked piece (a switchback's other leg), the upper flight's rail runs 1 m back instead. Wider turns (no
-    /// example yet): both run on 1 m, a 1 m rail between their ends where they still stand apart. A square turn (90°, its
-    /// wedge a 2 x 2 filler, 2.8 m across): both run on to the clean corner, where the lower flight's outer side carried
-    /// straight on meets the upper's carried back, a level rail each and a post there (in game: railed by hand round the
-    /// corner at -9253.1,-803.7, which stood open on its outside). Whatever still stands apart, a single run's end and the
-    /// other flight's corner (one run stopped by a walked piece at its heights), is closed post to post. A switchback's join
-    /// (a turn wider than square) is closed post to post where its two corners stand a joint or more apart.
+    /// below it and the outer back corner of the one above (0.8 m at 22.5°, 1.5 m at 45°, 2.2 m at 67.5° a stair wide). Closed:
+    /// at a turn up to square, both flights' outer sides run on to the clean corner, where the lower
+    /// flight's outer side carried straight on meets the upper's carried back, a level rail each and a post there (in game:
+    /// railed by hand round the corner at -9253.1,-803.7, which stood open on its outside); a turn wider than square, or one
+    /// whose corner no run on reaches, closed post to post round its fillers (<see cref="CloseRound"/>). A switchback's join
+    /// (its legs turned round) is closed post to post where its two corners stand a joint or more apart.
     /// <para>The wedge is closed from the corners of the pieces either side of it whether or not those pieces' own sides are
     /// railed there: a floor the road takes the walk over from (<see cref="TakenOver"/>), its sides bare at walking height,
     /// still gives the wedge's run its corner, and gets its post where a run starts or ends on it (in game: a black marble
@@ -699,8 +1254,11 @@ public static class StairRailing
     /// corner stands for the lower flight's front (in game: the outside of such a square turn at -9387.3,-1427.7 stood open
     /// over the pit).</para></summary>
     private static void CloseWedges(List<StructurePiece> laid, List<StairSupport.Walk> walks, List<bool> railed, int own,
-        Dictionary<(int, int, int), Spot> posts, StairKit kit, Func<int, int, float> finished, IReadOnlyCollection<int>? flanks = null)
+        Dictionary<(int, int, int), Spot> posts, StairKit kit, IReadOnlyList<StairEnd> ends, Ways ways, IReadOnlyCollection<int>? flanks = null,
+        float width = StairWidth.TwoStairsMetres, Func<int, int, float>? finished = null)
     {
+        bool parapet = kit.Railing == StairKit.RailingKind.Parapet;
+        Func<int, int, float> ground = finished ?? ((_, _) => float.NaN);
         // The corners the wedges are closed from: the posts laid, and every other corner of a railed piece of this staircase
         // where a post would stand had its side been railed, a post only once a run uses it; and the corners of the stairs and
         // floors of a staircase met end to end (flanks), whose own railing posts them.
@@ -717,18 +1275,21 @@ public static class StairRailing
             foreach (var (at, bottom) in Corners(w, kit))
             {
                 var key = Key(at, bottom);
-                if (posts.ContainsKey(key)) continue;
-                if (i >= own && !spare.Contains(key)) theirs.Add(key);
-                else if (i < own) theirs.Remove(key);
-                if (spare.Add(key)) spots[key] = new Spot { At = at, Bottom = bottom, Yaw = w.Heading, Rank = w.Stair ? middle : surface };
+                if (!posts.ContainsKey(key))
+                {
+                    if (i >= own && !spare.Contains(key)) theirs.Add(key);
+                    else if (i < own) theirs.Remove(key);
+                    if (spare.Add(key)) spots[key] = new Spot { At = at, Bottom = bottom, Yaw = w.Heading, Rank = w.Stair ? middle : surface };
+                }
                 if (!spots[key].Owners.Contains(i)) spots[key].Owners.Add(i);
             }
         }
         var used = new HashSet<(int, int, int)>();
         var keys = spots.Keys.ToList();
-        var dropped = new HashSet<(int, int, int)>();
         var added = new List<Spot>();
         var done = new HashSet<(int, int)>();
+        // The rails CloseRound laid, by their ends' spots: two pairs of corners round the same fillers lay each once.
+        var rounded = new HashSet<((int, int, int), (int, int, int))>();
         for (int f = 0; f < own; f++)
         {
             if (railed[f]) continue;
@@ -746,16 +1307,26 @@ public static class StairRailing
                 // across its edge at p) and back (out of the upper across its edge at q). Two staircases met at a pit's bottom
                 // (RoadStairRuns.JoinHigh) are both walked down to the wedge: the other staircase's last stair stands with its
                 // foot's corner at p, walked out of across its foot.
+                float scale = width / StairLayout.PieceRun;
                 int below = Owner(p, o => FloatBits.Abs(Along(walks[o], p.At) - walks[o].Depth) < 0.05f);
                 int above = Owner(q, o => FloatBits.Abs(Along(walks[o], q.At)) < 0.05f);
                 bool down = below < 0;
                 if (down) below = Owner(p, o => o >= own && FloatBits.Abs(Along(walks[o], p.At)) < 0.05f);
+                // S-turn off a square landing's side (e.g. 90 left then 22.5 right):
+                // the wedge's outer corner on the square is its near corner (Along == 0); if no stair arrives at p
+                // (e.g. start landing), still find that floor so the side-exit run below can close the wedge.
+                bool sideFloor = false;
+                if (below < 0)
+                {
+                    below = Owner(p, o => !walks[o].Stair && FloatBits.Abs(Along(walks[o], p.At)) < 0.05f);
+                    if (below >= 0) { down = false; sideFloor = true; }
+                }
                 float gap = Vector2.Distance(p.At, q.At);
                 Vector2 mid = (p.At + q.At) * 0.5f;
                 Vector2 on = below < 0 ? default : down ? walks[below].Dir * -1f : walks[below].Dir;
                 Vector2 back = above < 0 ? default : walks[above].Dir * -1f;
                 float turn = below < 0 || above < 0 ? 0f
-                    : down ? Apart(StairLayout.Wrap(walks[below].Heading + 180f), walks[above].Heading) : Apart(walks[below].Heading, walks[above].Heading);
+                    : down ? Geometry2D.YawApart(StairLayout.Wrap(walks[below].Heading + 180f), walks[above].Heading) : Geometry2D.YawApart(walks[below].Heading, walks[above].Heading);
                 bool square = FloatBits.Abs(turn - 90f) < SameHeading;
                 // Two pieces in line have no turn, so no wedge between them: a jog's floor two back and the next flight stand in line
                 // across the jog's own floors (their edges are railed by the edge pass, not closed across the walk).
@@ -764,86 +1335,285 @@ public static class StairRailing
                 // passing over or under the turn (in game: run on under the upper leg at -1858.5,261.7,6889.9 and back over
                 // the lower leg at -1858.0,240.7,6911.4; the wedge at -6894.6,-3680.4 over a lower leg).
                 float lo = p.Bottom - 0.3f, hi = p.Bottom + BridgeLayout.RailHeight + 0.3f;
-                if (below < 0 || above < 0 || gap < 0.3f || gap > (square ? 2.9f : 2.4f) || !Covers(filler, mid, 0.25f)
+                if (below < 0 || above < 0 || gap < 0.3f || gap > (square ? 2.9f : 2.4f) * scale || !Covers(filler, mid, 0.25f)
                     || Walked(walks, solid, mid, 0.05f, kit, lo, hi) || !done.Add((Math.Min(a, b), Math.Max(a, b)))) continue;
-                if (turn > 91f)
+                // Small turns, or a stair turned off a square's side over 90.
+                if (turn < 179f)
                 {
-                    // A switchback's join (its legs turned more than square): the lower leg's top corner and the upper leg's
-                    // back corner a joint or more apart beside the join's filler, closed post to post by a handrail, and a
-                    // lower rail where it has air under it (in game: at -1868.8,249.7,6898.8, its lower rail
-                    // left out, which would have lain on the join's filler).
-                    if (gap > Joint && gap <= 1.25f)
+                    // Wide: both flights' outer sides run on to the clean corner, where the lower's carried on meets the
+                    // upper's carried back, in level rails and a post there, at any small turn as at a square one.
+                    Vector2 runOn = on, runBack = back;
+                    int lowerIndex = below;
+                    bool sideExit = false;
+                    // A wide turn wider than square (or an S-turn off a square's side) whose corner no run on reaches is closed
+                    // post to post round the fillers' outer corners (CloseRound) instead of left bare.
+                    void Round()
                     {
-                        Level(laid, ShortRailPrefab, p.At, q.At, p.Bottom, finished, !Floored(walks, kit, mid, p.Bottom));
-                        used.Add(keys[a]); used.Add(keys[b]);
+                        if ((turn > 91f || sideExit)
+                            && CloseRound(laid, added, walks, railed, own, kit, ends, ways, p, q, walks[above].Heading, lo, hi, rounded, ground))
+                        {
+                            used.Add(keys[a]); used.Add(keys[b]);
+                        }
                     }
-                    continue;
-                }
-                if (gap > 2.4f)
-                {
-                    Vector2 corner = p.At + on * Vector2.Dot(q.At - p.At, on);
-                    if (Walked(walks, solid, (p.At + corner) * 0.5f, -0.05f, kit, lo, hi) || Walked(walks, solid, (q.At + corner) * 0.5f, -0.05f, kit, lo, hi)) continue;
-                    Level(laid, LevelRailPrefab, p.At, corner, p.Bottom, finished);
-                    Level(laid, LevelRailPrefab, q.At, corner, p.Bottom, finished);
-                    added.Add(new Spot { At = corner, Bottom = p.Bottom, Yaw = walks[above].Heading, Rank = Mathf.Max(p.Rank, q.Rank) });
+                    // Both runs set off outward, off the walk (a corner inside a square or on a lane line is no corner of the wedge):
+                    // every walked piece, a filler's included, stops a run.
+                    List<bool> any = walks.ConvertAll(_ => true);
+                    // A run with the walk on both its sides lies across it (between two rows or lanes): no edge of the walk.
+                    bool Across(Vector2 from, Vector2 dir)
+                    {
+                        Vector2 m = from + dir * 0.5f, side = new(-dir.y, dir.x);
+                        return Walked(walks, any, m + side * 0.15f, -0.05f, kit, lo, hi) && Walked(walks, any, m - side * 0.15f, -0.05f, kit, lo, hi);
+                    }
+                    if (turn > 91f)
+                    {
+                        // Off a square's side: from the square's far corner along its far edge carried on (the 90's side's line), to
+                        // the turned stair's foot edge carried back; never from a stair's top.
+                        StairSupport.Walk lower = walks[below];
+                        if (lower.Stair) { Round(); continue; }
+                        runOn = lower.Right * (Vector2.Dot(p.At - lower.At(lower.Depth / 2f, 0f), lower.Right) < 0f ? -1f : 1f);
+                    }
+                    else if (sideFloor || Walked(walks, any, p.At + runOn * 0.3f, -0.05f, kit, lo, hi) || Across(p.At, runOn))
+                    {
+                        // S-turn off a square landing's side: p is the arriving stair's front corner AND
+                        // the square floor's near corner, so Dir runs onto/across the square floor and its filler; run along the
+                        // floor's side exit instead.
+                        int floorOwner = sideFloor ? below : Owner(p, o => !walks[o].Stair && FloatBits.Abs(Along(walks[o], p.At)) < 0.05f);
+                        if (floorOwner >= 0)
+                        {
+                            StairSupport.Walk floor = walks[floorOwner];
+                            float sideSign = Vector2.Dot(p.At - floor.At(floor.Depth / 2f, 0f), floor.Right) < 0f ? -1f : 1f;
+                            if (Geometry2D.YawApart(StairLayout.Wrap(floor.Heading + 90f * sideSign), walks[above].Heading) >= SameHeading)
+                            {
+                                runOn = floor.Right * sideSign;
+                                lowerIndex = floorOwner;
+                                sideExit = true;
+                            }
+                        }
+                    }
+                    if (Walked(walks, any, p.At + runOn * 0.3f, -0.05f, kit, lo, hi) || Walked(walks, any, q.At + runBack * 0.3f, -0.05f, kit, lo, hi)
+                        || Across(p.At, runOn) || Across(q.At, runBack)) { Round(); continue; }
+                    if (!Mitre(p.At, runOn, q.At, runBack, out Vector2 meet)) { Round(); continue; }
+                    // Along the walk's edge, never over any walked piece, a filler's included.
+                    if (Walked(walks, any, (p.At + meet) * 0.5f, -0.05f, kit, lo, hi) || Walked(walks, any, (q.At + meet) * 0.5f, -0.05f, kit, lo, hi))
+                    {
+                        Round();
+                        continue;
+                    }
+                    if (parapet)
+                    {
+                        Vector2 o1 = OutwardOf(walks[lowerIndex], p.At, runOn), o2 = OutwardOf(walks[above], q.At, runBack);
+                        bool r1 = !FacesRoadMouth(p.At, meet, o1, p.Bottom, ends, ways);
+                        bool r2 = !FacesRoadMouth(q.At, meet, o2, p.Bottom, ends, ways);
+                        if (r1) ParapetRun(laid, p.At, meet, o1, p.Bottom, ground, kit);
+                        if (r2) ParapetRun(laid, q.At, meet, o2, p.Bottom, ground, kit);
+                        if (r1 && r2 && MitreOffset(o1, o2) is Vector2 off)
+                            ParapetColumn(laid, meet + off, p.Bottom, walks[above].Heading, ground, kit);
+                    }
+                    else
+                    {
+                        LevelRun(laid, p.At, meet, p.Bottom);
+                        LevelRun(laid, q.At, meet, p.Bottom);
+                        added.Add(new Spot { At = meet, Bottom = p.Bottom, Yaw = walks[above].Heading, Rank = Mathf.Max(p.Rank, q.Rank) });
+                    }
                     used.Add(keys[a]); used.Add(keys[b]);
                     continue;
                 }
-                bool lowerRuns = !Walked(walks, solid, p.At + on, -0.05f, kit, lo, hi);
-                bool upperRuns = !lowerRuns || gap > 1.25f;
-                Spot? lowerEnd = null, upperEnd = null;
-                if (lowerRuns) lowerEnd = RunOn(laid, added, p, on, walks[below].Heading, finished);
-                if (upperRuns && !Walked(walks, solid, q.At + back, -0.05f, kit, lo, hi)) upperEnd = RunOn(laid, added, q, back, walks[above].Heading, finished);
-                // A short turn's single run ends by the other flight's corner: its post stands in for that corner's.
-                // What still stands apart, the two runs' ends or a run's end and the other flight's corner, is closed by a rail
-                // from post to post; within a joint's reach the single run's post stands in for that corner's.
-                Vector2 from = lowerEnd?.At ?? p.At, to = upperEnd?.At ?? q.At;
-                float apart = Vector2.Distance(from, to);
-                if (lowerEnd != null) used.Add(keys[a]);
-                if (upperEnd != null) used.Add(keys[b]);
-                if (apart <= Joint)
+                // A switchback's join (its legs turned round): the lower leg's top corner and the upper leg's
+                // back corner a joint or more apart beside the join's filler, closed post to post by a handrail, and a
+                // lower rail where it has air under it (in game: at -1868.8,249.7,6898.8, its lower rail
+                // left out, which would have lain on the join's filler).
+                if (gap > Joint && gap <= 1.25f)
                 {
-                    if (lowerEnd != null && upperEnd == null) dropped.Add(keys[b]);
-                    if (upperEnd != null && lowerEnd == null) dropped.Add(keys[a]);
-                }
-                else if ((lowerEnd != null || upperEnd != null) && apart <= 2.25f && !Walked(walks, solid, (from + to) * 0.5f, -0.05f, kit, lo, hi))
-                {
-                    Level(laid, ClosingRail(apart), from, to, p.Bottom, finished, !Floored(walks, kit, (from + to) * 0.5f, p.Bottom));
+                    if (parapet)
+                    {
+                        Vector2 d = q.At - p.At, outDir = new Vector2(d.y, -d.x).normalized;
+                        if (Vector2.Dot(outDir, mid - centre) < 0f) outDir = -outDir;
+                        if (!FacesRoadMouth(p.At, q.At, outDir, p.Bottom, ends, ways))
+                            ParapetRun(laid, p.At, q.At, outDir, p.Bottom, ground, kit);
+                    }
+                    else Level(laid, ShortRailPrefab, p.At, q.At, p.Bottom, !Floored(walks, kit, mid, p.Bottom));
                     used.Add(keys[a]); used.Add(keys[b]);
                 }
             }
         }
+        if (parapet) return;
         // A spare corner a run starts or ends on gets its post; the other staircase's corners are its own railing's.
         foreach (var key in used) if (spare.Contains(key) && !theirs.Contains(key)) posts[key] = spots[key];
-        foreach (var key in dropped) posts.Remove(key);
         foreach (Spot spot in added) posts[Key(spot.At, spot.Bottom)] = spot;
     }
 
-    /// <summary>A flight's outer rail run on 1 m from its corner <paramref name="from"/> along <paramref name="dir"/>, at both a
-    /// landing's heights, to a post square to the flight; that post.</summary>
-    private static Spot RunOn(List<StructurePiece> laid, List<Spot> added, Spot from, Vector2 dir, float heading, Func<int, int, float> finished)
+    /// <summary>
+    /// A wide staircase's turn wider than square that no run on closes (<see cref="CloseWedges"/>: the lower flight a stair
+    /// whose top meets the turn, or a run on that would start on the turn's fillers, or no clean corner off the walk), closed
+    /// post to post round its fillers' outer corners, from <paramref name="p"/> to <paramref name="q"/> (in game: a 4 m flight
+    /// off a viaduct's deck turning 157.5 degrees, a square and 67.5 more, on fillers alone at (5662.1, 51.3, 3254.3), its outer
+    /// side bare 4.4 m across). The way round is the fillers' outer hull: from <paramref name="p"/>, each next corner the one with
+    /// every other corner of the turn's fillers on the walk's side of the line to it (one way round or the other), on to
+    /// <paramref name="q"/>; taken only where every stretch is an edge of the walk, the walk on its inner side and nothing walked
+    /// just past it at the rails' heights (<paramref name="lo"/> to <paramref name="hi"/>), so no rail runs across the way on.
+    /// Each stretch is closed by level rails: one (<see cref="ClosingRail"/>) where it is no longer than the longest rail
+    /// (<see cref="RailLength"/>), else a run of them (<see cref="LevelRun"/>), the lower ones left out where it would lie on a walked piece
+    /// (<see cref="Floored"/>, as a switchback's join), a post at each corner of the way round (<paramref name="p"/> and
+    /// <paramref name="q"/> the flights' own). The turn's fillers: those at the corners' height whose middle is within a piece's
+    /// run of the reach between the corners. False where no way round is an edge of the walk: nothing laid.
+    /// </summary>
+    private static bool CloseRound(List<StructurePiece> laid, List<Spot> added, List<StairSupport.Walk> walks, List<bool> railed, int own,
+        StairKit kit, IReadOnlyList<StairEnd> ends, Ways ways, Spot p, Spot q, float heading, float lo, float hi,
+        HashSet<((int, int, int), (int, int, int))> rounded, Func<int, int, float>? finished = null)
     {
-        var end = new Spot { At = from.At + dir, Bottom = from.Bottom, Yaw = heading, Rank = from.Rank };
-        Level(laid, ShortRailPrefab, from.At, end.At, from.Bottom, finished);
-        added.Add(end);
-        return end;
+        bool parapet = kit.Railing == StairKit.RailingKind.Parapet;
+        Func<int, int, float> ground = finished ?? ((_, _) => float.NaN);
+        Vector2 mid = (p.At + q.At) * 0.5f;
+        float reach = Vector2.Distance(p.At, q.At) / 2f + StairLayout.PieceRun;
+        var corners = new List<Vector2> { q.At };
+        for (int f = 0; f < own; f++)
+        {
+            if (railed[f]) continue;
+            StairSupport.Walk w = walks[f];
+            if (FloatBits.Abs(w.Surface(0f, kit) - p.Bottom) > 0.05f || Vector2.Distance(w.At(w.Depth / 2f, 0f), mid) > reach) continue;
+            foreach (var (at, _) in Corners(w, kit)) corners.Add(at);
+        }
+        var everything = walks.ConvertAll(_ => true);
+        foreach (float way in new[] { 1f, -1f })
+        {
+            // From p, the corner with no other on its outer side (way: which hand the walk is on), on until q.
+            var path = new List<Vector2> { p.At };
+            Vector2 at = p.At;
+            bool reached = false;
+            for (int step = 0; step < corners.Count && !reached; step++)
+            {
+                Vector2? best = null;
+                foreach (Vector2 c in corners)
+                {
+                    if (Vector2.Distance(c, at) < 0.05f) continue;
+                    if (best == null) { best = c; continue; }
+                    Vector2 d = best.Value - at, e = c - at;
+                    float cross = way * (d.x * e.y - d.y * e.x);
+                    if (cross > 1e-3f || (cross > -1e-3f && e.sqrMagnitude > d.sqrMagnitude)) best = c;
+                }
+                if (best == null) break;
+                at = best.Value;
+                reached = Vector2.Distance(at, q.At) < 0.05f;
+                path.Add(reached ? q.At : at);
+            }
+            if (!reached) continue;
+            // Every stretch an edge of the walk: nothing walked just outside it, the walk (a filler's too) just inside.
+            bool edge = true;
+            for (int k = 0; k + 1 < path.Count && edge; k++)
+            {
+                Vector2 u = path[k], v = path[k + 1], d = v - u;
+                if (d.magnitude < 0.05f) continue;
+                Vector2 outward = new Vector2(d.y, -d.x).normalized * -way;
+                bool inside = false;
+                foreach (float t in new[] { 0.25f, 0.5f, 0.75f })
+                {
+                    Vector2 m = u + d * t;
+                    if (Walked(walks, everything, m + outward * 0.15f, -0.05f, kit, lo, hi)) { edge = false; break; }
+                    inside |= Walked(walks, everything, m - outward * 0.15f, -0.05f, kit, lo, hi);
+                }
+                edge &= inside;
+            }
+            if (!edge) continue;
+            bool any = false;
+            Vector2? prevOut = null;
+            for (int k = 0; k + 1 < path.Count; k++)
+            {
+                Vector2 u = path[k], v = path[k + 1];
+                float length = Vector2.Distance(u, v);
+                if (length < 0.05f) continue;
+                var ku = Key(u, p.Bottom); var kv = Key(v, p.Bottom);
+                if (!rounded.Add(First(u, v) ? (ku, kv) : (kv, ku))) continue;
+                if (parapet)
+                {
+                    Vector2 d = v - u;
+                    Vector2 outward = new Vector2(d.y, -d.x).normalized * -way;
+                    if (FacesRoadMouth(u, v, outward, p.Bottom, ends, ways)) { prevOut = null; continue; }
+                    if (prevOut is Vector2 prev && MitreOffset(prev, outward) is Vector2 off)
+                        ParapetColumn(laid, u + off, p.Bottom, heading, ground, kit);
+                    ParapetRun(laid, u, v, outward, p.Bottom, ground, kit);
+                    prevOut = outward;
+                }
+                else
+                {
+                    bool lower = !Floored(walks, kit, (u + v) * 0.5f, p.Bottom);
+                    if (length <= RailLength(LevelRailPrefab)) Level(laid, ClosingRail(length), u, v, p.Bottom, lower);
+                    else LevelRun(laid, u, v, p.Bottom, lower);
+                    if (k + 1 < path.Count - 1)
+                        added.Add(new Spot { At = v, Bottom = p.Bottom, Yaw = heading, Rank = Mathf.Max(p.Rank, q.Rank) });
+                }
+                any = true;
+            }
+            return any;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a wedge-closing edge from <paramref name="u"/> to <paramref name="v"/> (outward normal
+    /// <paramref name="outward"/>, at walking surface <paramref name="height"/>) faces directly into an arriving road's mouth
+    /// at walking height (no parapet block is laid across a road-to-stair mouth).</summary>
+    private static bool FacesRoadMouth(Vector2 u, Vector2 v, Vector2 outward, float height, IReadOnlyList<StairEnd> ends, Ways ways)
+    {
+        Vector2 mid = (u + v) * 0.5f;
+        if (Drop(height, mid + outward * 0.5f, ways.Finished) > LedgeDrop) return false;
+        if (StairEnds.RoadLevelPast(mid + outward * StairLayout.EndReach, height)) return true;
+        foreach (StairEnd end in ends)
+        {
+            if (end.AtLocation) continue;
+            float reach = new RoadEndRing(end.Meet, 0f, 0f).Radius + RoadEndRing.Delta + 0.5f;
+            Vector2 toEnd = end.Meet - mid;
+            float dist = toEnd.magnitude;
+            if (dist > reach) continue;
+            if (dist > 0.05f && Vector2.Dot(outward, toEnd * (1f / dist)) <= 0.3f) continue;
+            if (Drop(height, end.Meet, ways.Finished) > LedgeDrop) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Where the line from <paramref name="p"/> along <paramref name="on"/> meets the one from <paramref name="q"/> along
+    /// <paramref name="back"/>, both ahead (false where they do not: parallel, or behind either).</summary>
+    private static bool Mitre(Vector2 p, Vector2 on, Vector2 q, Vector2 back, out Vector2 meet)
+    {
+        meet = default;
+        float det = on.x * back.y - on.y * back.x;
+        if (FloatBits.Abs(det) < 1e-4f) return false;
+        Vector2 d = q - p;
+        float t = (d.x * back.y - d.y * back.x) / det, s = (d.x * on.y - d.y * on.x) / det;
+        if (t < -0.01f || s < -0.01f) return false;
+        meet = p + on * t;
+        return true;
+    }
+
+    /// <summary>Level rails from <paramref name="a"/> to <paramref name="b"/>, any length, at both a landing's heights: 2 m rails
+    /// from <paramref name="a"/>, the rest a rail ending on <paramref name="b"/>: 1 m up to a metre left, else 2 m (lying back along
+    /// the last, or past <paramref name="a"/> along the flight's own rail). Without <paramref name="lower"/>, the handrails alone.</summary>
+    private static void LevelRun(List<StructurePiece> laid, Vector2 a, Vector2 b, float bottom, bool lower = true)
+    {
+        float length = Vector2.Distance(a, b);
+        if (length < 0.05f) return;
+        Vector2 dir = (b - a) * (1f / length);
+        int whole = Mathf.FloorToInt((length + 0.05f) / 2f);
+        for (int k = 0; k < whole; k++) Level(laid, LevelRailPrefab, a + dir * (2f * k), a + dir * (2f * k + 2f), bottom, lower);
+        // What is left after the whole rails: a 1 m rail ending on b, or a 2 m one ending on b and lying back along the last
+        // where more than a metre is left (by hand, at a 4 m 45 degree turn's corner: two 2 m rails meeting at it, 1.66 m each).
+        float rest = length - 2f * whole;
+        if (rest > 1.05f) Level(laid, LevelRailPrefab, b - dir * 2f, b, bottom, lower);
+        else if (rest > 0.05f) Level(laid, ShortRailPrefab, b - dir, b, bottom, lower);
     }
 
     /// <summary>A level rail from <paramref name="a"/> to <paramref name="b"/> at <paramref name="bottom"/> and a metre over it.</summary>
-    private static void Level(List<StructurePiece> laid, string prefab, Vector2 a, Vector2 b, float bottom, Func<int, int, float> finished,
-        bool lower = true)
+    private static void Level(List<StructurePiece> laid, string prefab, Vector2 a, Vector2 b, float bottom, bool lower = true)
     {
         Vector2 d = b - a;
         float yaw = StairLayout.Wrap(Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg - 90f);
         for (int tier = lower ? 0 : 1; tier < 2; tier++)
         {
             float y = bottom + tier * BridgeLayout.RailHeight;
-            Rail(laid, prefab, (a + b) * 0.5f, y, yaw, finished);
+            Rail(laid, prefab, (a + b) * 0.5f, y, yaw);
         }
     }
 
     /// <summary>How far apart two headings are, 0 to 180 degrees.</summary>
-    private static float Apart(float a, float b) => FloatBits.Abs(StairLayout.Wrap(a - b + 180f) - 180f);
 
     private static int Owner(Spot spot, Func<int, bool> match)
     {
@@ -954,8 +1724,8 @@ public static class StairRailing
 
     /// <summary>Whether floor <paramref name="i"/> is a rest the walk passes through between two of its own flights: across two
     /// of its edges it steps onto a stair of this staircase (those before <paramref name="own"/>). Recorded at a road's path
-    /// point, a road staircase's end can fall on such a rest when its top was carried on past it (in game: the rest between two
-    /// flights at 1536.2,-6072.0, its top at 1539.0,-6073.2, stood open along both its sides).</summary>
+    /// point, a road staircase's end can fall on such a rest when its top is carried on past it (in game: the rest between two
+    /// flights at 1536.2,-6072.0, its top at 1539.0,-6073.2, is railed along both its sides).</summary>
     private static bool PassedThrough(List<StairSupport.Walk> walks, int own, int i, StairKit kit)
     {
         StairSupport.Walk w = walks[i];
@@ -1014,7 +1784,7 @@ public static class StairRailing
     /// jogged 45 degrees, each pivoting on the outer corner it shares with the last, overlaps the last on the inside of the
     /// jog, and the inner edges of the two run on into each other, their far quarter just past the other's edge. The walk
     /// goes on across the overlap, not across those edges: each is railed from its clear corner a metre on, a
-    /// <see cref="ShortRailPrefab"/> to a post, as a flight's rail is run on over a turn's wedge (<see cref="RunOn"/>) (in
+    /// <see cref="ShortRailPrefab"/> to a post, (in
     /// game: railed by hand on the inside of two such jogs at 1592.7,6930.4 and 1597.0,6925.3, which stood open over the
     /// bank and over a 3 m drop, and of a black marble turn floor jogged off a flight's top at 8871.5,-92.5). Null for any other edge: one another piece covers past it without overlapping this one
     /// (a flight or a floor met edge to edge, a turn's filler), or whose clear corner is covered too.
@@ -1124,7 +1894,7 @@ public static class StairRailing
     /// the inner corner, a rail pair across from this leg's corner to the other's on the build grid, and the wedge between
     /// filled with the kit's 1 m block (<see cref="FillStep"/>). One of the two floors lays them (<paramref name="owns"/>): the longer
     /// leg's, a tie the corner first by x then z, whichever staircase is dressed, so two staircases met there lay it once.
-    /// Null for any other stretch (railed post to post as before): floors turned off each other, a step a joint or less aside,
+    /// Null for any other stretch (railed post to post): floors turned off each other, a step a joint or less aside,
     /// or one wider than a block and a rail close, or a kit with no such block.
     /// </summary>
     /// <returns>The other floor, its leg's corner, and whether this floor lays the step.</returns>
@@ -1136,7 +1906,7 @@ public static class StairRailing
         {
             StairSupport.Walk o = walks[j];
             // In line: turned a whole number of quarter turns off this one (a floor is square), level, walked within half a post of the inner end.
-            float turn = Apart(walks[self].Heading, o.Heading) % 90f;
+            float turn = Geometry2D.YawApart(walks[self].Heading, o.Heading) % 90f;
             if (j == self || o.Stair || Mathf.Min(turn, 90f - turn) >= SameHeading || !WalkedOn(o, bare, surface, PostHalf)) continue;
             for (int e = 0; e < 4; e++)
             {
@@ -1171,24 +1941,29 @@ public static class StairRailing
     /// <see cref="StairKit.Fillers"/>; none where it has none), level with the floors as a turn's fillers are, at that
     /// heading, its outer face's corner on the shorter leg's corner and the face running on toward the other.
     /// </summary>
-    private static void FillStep(List<StructurePiece> laid, StairKit kit, Vector2 end, Vector2 corner, Vector2 inner, float surface,
-        Func<int, int, float> finished, bool block)
+    private static void FillStep(List<StructurePiece> laid, StairKit kit, Vector2 end, Vector2 corner, Vector2 inner, float surface, bool block,
+        Func<int, int, float>? finished = null)
     {
         Vector2 d = end - corner, middle = (end + corner) * 0.5f;
-        float heading = Mathf.Round(Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg / StairLayout.HeadingStep) * StairLayout.HeadingStep;
+        float heading = StairLayout.SnapHeading(Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg);
         float yaw = StairLayout.Wrap(heading - 90f);
         Vector2 along = StairLayout.Forward(heading), outward = StairLayout.Right(heading);
-        string rail = ClosingRail(d.magnitude);
-        float railHalf = RailLength(rail) / 2f;
-        Vector2 railAt = 2f * railHalf <= d.magnitude ? end - along * railHalf : middle;
+        if (Vector2.Dot(middle - inner, outward) < 0f) outward = -outward;
         if (!block)
         {
+            if (kit.Railing == StairKit.RailingKind.Parapet)
+            {
+                ParapetRun(laid, corner, end, outward, surface, finished ?? ((_, _) => float.NaN), kit);
+                return;
+            }
+            string rail = ClosingRail(d.magnitude);
+            float railHalf = RailLength(rail) / 2f;
+            Vector2 railAt = 2f * railHalf <= d.magnitude ? end - along * railHalf : middle;
             for (int tier = 0; tier < 2; tier++)
-                Rail(laid, rail, railAt, surface + tier * BridgeLayout.RailHeight, yaw, finished);
+                Rail(laid, rail, railAt, surface + tier * BridgeLayout.RailHeight, yaw);
             return;
         }
         if (StepBlock(kit) is not FillerKind flat) return;
-        if (Vector2.Dot(middle - inner, outward) < 0f) outward = -outward;
         Vector2 at = corner + along * (flat.Depth / 2f) - outward * (flat.Across / 2f);
         laid.Add(new StructurePiece
         {
@@ -1269,12 +2044,19 @@ public static class StairRailing
     /// (<see cref="LaysShared"/>). Where that one lays none (buried, in a support), this one's stands.</summary>
     internal static void LeaveShared(List<StructurePiece> mine, IReadOnlyList<StructurePiece> theirs)
     {
-        static (Vector2 at, float bottom) SpotOf(StructurePiece post) =>
-            (new Vector2(post.Position.x, post.Position.z), post.Position.y - BridgeLayout.RailHeight * 0.5f);
         var posts = theirs.Where(p => p.Kind == StructurePieceKind.Post).Select(SpotOf).ToList();
         mine.RemoveAll(p => p.Kind == StructurePieceKind.Post && SpotOf(p) is var (at, bottom)
             && posts.Exists(q => OneSpot(q.at, q.bottom, at, bottom)));
     }
+
+    /// <summary>Whether two railing posts stand at one spot, one standing for both (<see cref="LeaveShared"/>'s reading): the
+    /// log of a clip (NetworkGround.ClipLines) says such a post once, whichever staircase's dressing it was read in.</summary>
+    internal static bool OnePost(StructurePiece a, StructurePiece b) =>
+        SpotOf(a) is var (aAt, aBottom) && SpotOf(b) is var (bAt, bBottom) && OneSpot(aAt, aBottom, bAt, bBottom);
+
+    /// <summary>A post's spot: where it stands and its foot.</summary>
+    private static (Vector2 at, float bottom) SpotOf(StructurePiece post) =>
+        (new Vector2(post.Position.x, post.Position.z), post.Position.y - BridgeLayout.RailHeight * 0.5f);
 
     /// <summary>The level rail closing a span post to post: the 1 m rail up to a joint and a quarter, the 2 m one past it.</summary>
     private static string ClosingRail(float span) => span <= 1.25f ? ShortRailPrefab : LevelRailPrefab;
@@ -1293,8 +2075,8 @@ public static class StairRailing
     }
 
     /// <summary>Whether a walk at <paramref name="height"/> carries on onto <paramref name="w"/> at <paramref name="p"/> (the
-    /// one test, for every edge read): <see cref="StairEnds.Walks"/>, the stair-end rule, its walking surface within
-    /// <see cref="StairLayout.TopFloorBand"/>. A floor beside a higher or lower piece is railed, as against a wall. The one owner of is this edge walked across (rails, stair ends) (docs/OWNERS.md).</summary>
+    /// one test, for every edge read): <see cref="StairEnds.Walks"/>, the stair-end rule, its walking surface a walker's step
+    /// away (<see cref="StairLayout.Walkable"/>). A floor beside a higher or lower piece is railed, as against a wall. The one owner of is this edge walked across (rails, stair ends) (docs/OWNERS.md).</summary>
     private static bool WalkedOn(StairSupport.Walk w, Vector2 p, float height, float margin = 0.05f) =>
         StairEnds.Walks(w.Back, w.Dir, w.Right, w.Depth, w.Across, w.Walking(0f), w.Stair, p, height, margin);
 
@@ -1332,9 +2114,9 @@ public static class StairRailing
     /// wholly in the ground is left out with the staircase's where it stands without it (<see cref="Lay"/>, BuriedPieces.Omit,
     /// the one owner: a lower rail along a step resting on a slope lies half out of it, and is laid, as laid by hand down a
     /// last flight).</summary>
-    private static StructurePiece Rail(List<StructurePiece> laid, string prefab, Vector2 at, float y, float yaw, Func<int, int, float> finished)
+    private static StructurePiece Rail(List<StructurePiece> laid, string prefab, Vector2 at, float y, float yaw)
     {
-        var rail = new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = prefab, Position = new Vector3(at.x, y, at.y), YawDegrees = yaw };
+        var rail = new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = prefab, Position = new Vector3(at.x, y, at.y), YawDegrees = yaw, Railing = true };
         laid.Add(rail);
         return rail;
     }
@@ -1352,11 +2134,11 @@ public static class StairRailing
             var (x, xRank) = sloped[a];
             var (y, yRank) = sloped[b];
             if (gone.Contains(x) || gone.Contains(y) || Vector3.Distance(x.Position, y.Position) > 0.05f
-                || Apart(x.YawDegrees, y.YawDegrees) < 179f) continue;
+                || Geometry2D.YawApart(x.YawDegrees, y.YawDegrees) < 179f) continue;
             gone.Add(x);
             gone.Add(y);
             StructurePiece upper = yRank > xRank ? y : x;
-            laid.Add(new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = CrossedRailPrefab, Position = upper.Position, YawDegrees = upper.YawDegrees });
+            laid.Add(new StructurePiece { Kind = StructurePieceKind.Beam, Prefab = CrossedRailPrefab, Position = upper.Position, YawDegrees = upper.YawDegrees, Railing = true });
         }
         laid.RemoveAll(gone.Contains);
     }

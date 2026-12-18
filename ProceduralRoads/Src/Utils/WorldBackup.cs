@@ -3,7 +3,7 @@ using System;
 namespace ProceduralRoads;
 
 /// <summary>The game's own world backup, made before a road network is written into explored land (the first load's
-/// answer, or road_generate and road_regen_island told IncludeExplored).</summary>
+/// answer, or road_generate and road_regen_islands told IncludeExplored).</summary>
 internal static class WorldBackup
 {
     /// <summary>

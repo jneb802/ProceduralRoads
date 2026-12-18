@@ -12,6 +12,41 @@ public static class ManualRoads
     private static List<Island>? islands;
     private static int worldEpoch;
     public static bool Busy { get; private set; }
+
+    /// <summary>Whether a manual road's work may start now: no other manual road's (<see cref="Busy"/>), no generation running,
+    /// and no staged queue building or preparing an island now (StagedIslands.ManualRoadRefusal: between its islands a manual road
+    /// on a finished island may be made; the island it is on and the land it reaches are asked by its search and
+    /// its commit).
+    /// The one owner of a manual road's admission: its search, its planning, its commit and an append another command makes
+    /// (<see cref="AppendHeld"/>) all ask it.</summary>
+    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && StagedIslands.ManualRoadRefusal == null;
+
+    /// <summary>Refuses a manual road's work that may not start now (<see cref="Admits"/>); while a staged queue builds or prepares
+    /// an island, with its text (StagedIslands.ManualRoadRefusal).</summary>
+    private static void Admit()
+    {
+        if (Admits) return;
+        throw new InvalidOperationException(Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
+    }
+
+    /// <summary>An append to the network (<paramref name="append"/>: RoadNetworkGenerator.AppendManualRoad) made with the guard held
+    /// (<see cref="Busy"/>), and the network published to the clients once it ends, whether it was laid or refused. Asks
+    /// <see cref="Admits"/> first. What a command that appends outside a manual road's plan (the stair gallery) calls.</summary>
+    internal static List<Vector2s> AppendHeld(Func<List<Vector2s>> append)
+    {
+        Admit();
+        // An append outside a manual road's plan (the stair gallery) has no island or reach to ask: none while a staged queue holds.
+        if (StagedIslands.Refusal is string queued) throw new InvalidOperationException(queued);
+        return Held(append);
+    }
+
+    /// <summary><see cref="AppendHeld"/> once admitted (<see cref="Commit"/> asks before its own checks).</summary>
+    private static List<Vector2s> Held(Func<List<Vector2s>> append)
+    {
+        Busy = true;
+        try { return append(); }
+        finally { Busy = false; RoadNetworkSync.Publish(); }
+    }
     public static ManualRoadDraft Draft(string actor)
     {
         if (!drafts.TryGetValue(actor, out var draft)) drafts.Add(actor, draft = new ManualRoadDraft());
@@ -19,9 +54,220 @@ public static class ManualRoads
     }
     public static void Reset()
     {
-        drafts.Clear(); islands = null; worldEpoch++; Busy = false; s_confirm = null; s_locationConfirm = null;
-        ManualRoadCommands.ResetPending();
+        drafts.Clear(); islands = null; worldEpoch++; s_confirm = null; s_locationConfirm = null;
+        // A search still out on a worker is stopped and waited for, as a generation's workers are when the world goes
+        // (RoadLifecycleManager.CancelAndDrain): what it reads (sealed for it) is cleared after this, never under it. Its
+        // result is not said.
+        if (s_search is { } running)
+        {
+            s_search = null;
+            s_cancel?.Cancel();
+            try { running.task.Wait(); } catch (AggregateException) { }
+        }
+        // The world is going: its players are not told the planning ended.
+        if (s_cancel != null) EndSearch(tell: false); else Busy = false;
+        s_planning = null;
         StructureAppendQueue.Reset();
+    }
+
+    // ---- The search off the main thread (ManualRoadCommands: road_connect, road_path, road_mark build) ----
+
+    /// <summary>A manual road's search out on a worker (<see cref="RunOffMainThread"/>), with what is said of its result on the
+    /// main thread (<see cref="Tick"/>); null when none is.</summary>
+    private static (System.Threading.Tasks.Task<Plan> task, Action<Plan?, Exception?> done)? s_search;
+    private static System.Threading.CancellationTokenSource? s_cancel;
+
+    /// <summary>What a second manual road command is told while a search runs.</summary>
+    internal const string SearchBusy = "A manual road search is already running. Wait for its result line, or road_mark cancel stops it.";
+    /// <summary>What road_mark cancel says when a search was running.</summary>
+    internal const string CancelAsked = "Stopping the manual road search; its result line follows.";
+    /// <summary>A search stopped by road_mark cancel (or a world going): its one result line.</summary>
+    internal const string CancelledSaid = "Road not added: the search was cancelled.";
+
+    /// <summary>A manual road command's start: the guard taken (<see cref="Busy"/>, which also holds the world:
+    /// RoadLifecycleManager.HoldsTheWorld), every refusal before the search made and its inputs read on this thread
+    /// (<see cref="Ask"/>). Hand the request to <see cref="SearchFor"/> (any thread), then call <see cref="EndSearch"/> on the
+    /// main thread before its result is committed or said. <paramref name="budget"/>: the command's budget
+    /// (ManualRoadCommands.TakeBudget), null for the default (<see cref="SearchRules"/>). The players are told the planning started
+    /// (<see cref="TellPlayers"/>); <paramref name="console"/> (the command's console) and they hear how far it got every
+    /// <see cref="StillPlanningEvery"/> while it runs (<see cref="Tick"/>).</summary>
+    internal static Request BeginSearch(RoadRules rules, IReadOnlyList<Vector2> points, bool connect, bool force, Location? fromLocation,
+        int? budget = null, Action<string>? console = null)
+    {
+        Admit();
+        Busy = true;
+        bool prepared = false;
+        try
+        {
+            Request request = Ask(SearchRules(rules, budget), points, connect, null, force, fromLocation);
+            // What the search reads is prepared here and sealed, as it is before a generation's workers start.
+            RoadNetworkGenerator.PrepareAndSealForSearch();
+            prepared = true;
+            s_cancel = new System.Threading.CancellationTokenSource();
+            s_planning = new Planning(request, console);
+            Tell(PlanningStartedSaid(request.Budget));
+            return request;
+        }
+        catch
+        {
+            if (prepared) EndSearch(tell: false);
+            else Busy = false;
+            throw;
+        }
+    }
+
+    /// <summary>The search of a request from <see cref="BeginSearch"/>, on the thread that calls it, in the heights window a
+    /// generation's workers search in (BiomeBlendedHeight.BeginHeights).</summary>
+    internal static Plan SearchFor(Request request)
+    {
+        BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(request.World);
+        try { return RoadNetworkGenerator.GenerationScratch.ForManualSearch(() => Search(request)); }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
+    }
+
+    /// <summary>The search has handed back its result (main thread): the guard and the world's hold are let go, and the players
+    /// told the planning ended (<paramref name="tell"/>; not as the world goes). True when it was asked to stop (road_mark cancel, a
+    /// world going): its plan, if it finished one, is not built.</summary>
+    internal static bool EndSearch(bool tell = true)
+    {
+        bool cancelled = s_cancel?.IsCancellationRequested == true;
+        RoadNetworkGenerator.UnsealAfterSearch();
+        Busy = false;
+        s_cancel?.Dispose(); s_cancel = null;
+        if (s_planning != null && tell) Tell(PlanningEndedSaid);
+        s_planning = null;
+        return cancelled;
+    }
+
+    // ---- A manual road's budget ----
+
+    /// <summary>
+    /// The record a manual road is searched with: <paramref name="rules"/> with its road search's budget the command's
+    /// <paramref name="budget"/>, or <see cref="RoadRules.ManualPathfindingMaxIterations"/> where it names none; the staircases'
+    /// allowances (<see cref="RoadRules.StairLegExpansions"/>, StairTotalExpansions, StairStall, and a way onto a landing's
+    /// EntryTotalExpansions, EntryStall) scaled with it, by the share the budget is of the default. One budget raises both: the
+    /// one home of what a command's budget changes. With no budget given, the staircases' allowances are as generation's.
+    /// </summary>
+    internal static RoadRules SearchRules(RoadRules rules, int? budget)
+    {
+        int steps = budget ?? rules.ManualPathfindingMaxIterations;
+        if (budget == null) return rules with { PathfindingMaxIterations = steps };
+        int Scaled(int allowance) => (int)Math.Max(1L, Math.Min(int.MaxValue, (long)allowance * steps / rules.ManualPathfindingMaxIterations));
+        return rules with
+        {
+            PathfindingMaxIterations = steps,
+            StairLegExpansions = Scaled(rules.StairLegExpansions), StairTotalExpansions = Scaled(rules.StairTotalExpansions),
+            StairStall = Scaled(rules.StairStall), EntryTotalExpansions = Scaled(rules.EntryTotalExpansions), EntryStall = Scaled(rules.EntryStall),
+        };
+    }
+
+    /// <summary>What a refused manual road adds where the search that ended its refusal ran out of its budget, read from that
+    /// search's own result where the refusal is said (<see cref="Search"/>): the road's search (RoadPathfinder.LastSearchRanOut,
+    /// RoadNetworkGenerator.RoadCapture.RanOut), or, with <paramref name="stairs"/>, the staircase layout its lay ended on
+    /// (RoadNetworkGenerator.RoadPlan.StairsOutOfBudget). A refusal for any other reason adds nothing.</summary>
+    internal static string BudgetSaid(int budget, bool stairs) =>
+        (stairs ? $"The staircase's search ran out of its allowance, which the budget of {Steps(budget)} search steps sets. "
+            : $"The road's search ran out of its budget of {Steps(budget)} search steps. ")
+        + $"Run the same command again with a bigger budget: add budget <steps> with more than {budget.ToString(System.Globalization.CultureInfo.InvariantCulture)}. "
+        + "A bigger budget may take longer, with the world held meanwhile.";
+
+    // ---- What the players are told while a manual road is planned ----
+
+    /// <summary>Tells every player a line (ConsoleCommands.ShowToPlayers: one message to every peer, the host's own too); unset
+    /// (the unit suite) nothing is sent. Sent only at a real event: the planning started, every <see cref="StillPlanningEvery"/>
+    /// while it runs (the one cadence), and its end (<see cref="Tell"/>).</summary>
+    internal static Action<string>? TellPlayers;
+
+    /// <summary><see cref="TellPlayers"/>, a failure to send logged and never the search's: the guard and the hold are let go as ever.</summary>
+    private static void Tell(string line)
+    {
+        try { TellPlayers?.Invoke(line); }
+        catch (Exception e) when (!(e is OutOfMemoryException)) { ProceduralRoadsPlugin.ProceduralRoadsLogger?.LogWarning($"Manual road: players could not be told \"{line}\": {e.Message}"); }
+    }
+
+    /// <summary>How often players and the command's console hear how far a manual road's planning got.</summary>
+    internal static readonly TimeSpan StillPlanningEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>The planning running now: its request (the budget, and its finder's steps so far), the command's console, and when
+    /// it is next said how far it got (set at the first <see cref="Tick"/> after it began).</summary>
+    private sealed class Planning
+    {
+        public readonly Request Request;
+        public readonly Action<string>? Console;
+        public double? Next;
+        public Planning(Request request, Action<string>? console) { Request = request; Console = console; }
+    }
+    private static Planning? s_planning;
+
+    /// <summary>What players are told as a manual road's planning starts.</summary>
+    internal static string PlanningStartedSaid(int budget) =>
+        $"A road is being planned (budget {Steps(budget)} search steps). The world holds still until it ends.";
+
+    /// <summary>What players are told as a manual road's planning ends, whatever it found (its result is the command's console's).</summary>
+    internal const string PlanningEndedSaid = "Road planning ended. The world goes on.";
+
+    /// <summary>The "still planning" line: the road search's steps so far of its budget (the search running now: a connect tries
+    /// one road after another, each on the whole budget).</summary>
+    internal static string StillPlanningSaid(int steps, int budget) =>
+        $"Still planning a road: {Steps(Math.Min(steps, budget))} / {Steps(budget)} search steps.";
+
+    /// <summary>A count of search steps as the owner writes it: thousands apart by a space (18 400).</summary>
+    internal static string Steps(int n) =>
+        n.ToString("#,0", new System.Globalization.NumberFormatInfo { NumberGroupSeparator = " ", NumberGroupSizes = new[] { 3 } });
+
+    private static readonly System.Diagnostics.Stopwatch s_clock = System.Diagnostics.Stopwatch.StartNew();
+
+    /// <summary>Why a plan is not built when the world or the network changed after it was planned (<see cref="Commit"/>): a
+    /// manual road's search runs beside the game, so this is said in full.</summary>
+    internal const string NetworkMovedSaid = "the world or its road network changed while this road was planned (another road was added or the network replaced). Run the same command again to plan it on the network as it is now.";
+
+    /// <summary>road_mark cancel: asks the running search to stop (its search loops ask RoadLifecycleManager.ThrowIfCancellationRequested);
+    /// false when none runs.</summary>
+    internal static bool CancelSearch()
+    {
+        if (s_cancel == null) return false;
+        s_cancel.Cancel();
+        return true;
+    }
+
+    /// <summary>Throws on a worker whose manual road search was asked to stop (RoadLifecycleManager.ThrowIfCancellationRequested).</summary>
+    internal static void ThrowIfCancelled() => s_cancel?.Token.ThrowIfCancellationRequested();
+
+    /// <summary>The game's runner (ManualRoadCommands.OffMainThread): the search on a worker, its result handed to
+    /// <paramref name="done"/> on the main thread by <see cref="Tick"/>.</summary>
+    internal static void RunOffMainThread(Func<Plan> search, Action<Plan?, Exception?> done)
+    {
+        if (s_search != null) throw new InvalidOperationException(SearchBusy);
+        // TaskScheduler.Default: the search never needs a Unity continuation to end (as the generation's workers).
+        var task = System.Threading.Tasks.Task.Factory.StartNew(search, System.Threading.CancellationToken.None,
+            System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default);
+        s_search = (task, done);
+    }
+
+    /// <summary>Each frame (the plugin's Update, beside RoadLifecycleManager.Tick): a finished search's result said on the main
+    /// thread; while it runs, how far it got, every <see cref="StillPlanningEvery"/>.</summary>
+    internal static void Tick() => Tick(s_clock.Elapsed.TotalSeconds);
+
+    /// <summary><see cref="Tick()"/> at <paramref name="now"/> (seconds on one clock).</summary>
+    internal static void Tick(double now)
+    {
+        if (s_search is not { } running) return;
+        if (!running.task.IsCompleted)
+        {
+            if (s_planning is not { } planning) return;
+            double every = StillPlanningEvery.TotalSeconds;
+            if (planning.Next is not double next) { planning.Next = now + every; return; }
+            if (now < next) return;
+            // One line per period gone, however late the frame (a period skipped is not said twice).
+            planning.Next = next + every * Math.Floor((now - next) / every + 1);
+            string said = StillPlanningSaid(planning.Request.StepsSoFar, planning.Request.Budget);
+            planning.Console?.Invoke(said);
+            Tell(said);
+            return;
+        }
+        s_search = null;
+        Exception? thrown = running.task.Exception?.GetBaseException() ?? (running.task.IsCanceled ? new OperationCanceledException() : null);
+        running.done(thrown == null ? running.task.Result : null, thrown);
     }
 
     public sealed class Plan
@@ -85,7 +331,7 @@ public static class ManualRoads
 
     /// <summary>The one confirm: true when <paramref name="key"/> (the same actor, operation and subject) was asked within
     /// <see cref="ConfirmWindow"/> before, and forgets it; else remembers it and answers false. Also asked by
-    /// road_generate and road_regen_island (<see cref="RoadLifecycleManager.BeginForOperator"/>).</summary>
+    /// road_generate and road_regen_islands (<see cref="RoadLifecycleManager.BeginForOperator"/>).</summary>
     internal static bool ConfirmAgain(string key, DateTime now)
     {
         if (s_confirm is { } pending && pending.key == key && now <= pending.until) { s_confirm = null; return true; }
@@ -94,12 +340,25 @@ public static class ManualRoads
     }
 
     /// <summary>Whether a command's words end in force (the last word): the one reading of it, for the manual roads and
-    /// road_generate and road_regen_island.</summary>
+    /// road_generate and road_regen_islands.</summary>
     internal static bool EndsInForce(IReadOnlyList<string> words) => words.Count > 0 && words[words.Count - 1] == "force";
 
     /// <summary>The road island at <paramref name="p"/>, as the manual roads read the islands (detected once per world), or
-    /// null: what road_regen_island's confirm is keyed on.</summary>
-    internal static Island? IslandAt(Vector3 p) => (islands ??= IslandDetector.DetectRoadIslands()).FirstOrDefault(i => i.ContainsPoint(p));
+    /// null: what road_regen_islands's confirm is keyed on.</summary>
+    internal static Island? IslandAt(RoadRules rules, Vector3 p) => Islands(rules).FirstOrDefault(i => i.ContainsPoint(p));
+
+    /// <summary>The islands as the manual roads read them, detected once per world and scan (RoadRules.IslandScanToLand: a scan to
+    /// the land finds the same islands, but a list is kept only for the scan that made it).</summary>
+    internal static List<Island> Islands(RoadRules rules)
+    {
+        if (islands == null || islandsToLand != rules.IslandScanToLand)
+        {
+            islands = IslandDetector.DetectRoadIslands(rules);
+            islandsToLand = rules.IslandScanToLand;
+        }
+        return islands;
+    }
+    private static bool islandsToLand;
 
     private static (string key, DateTime until)? s_locationConfirm;
 
@@ -133,9 +392,9 @@ public static class ManualRoads
     /// so: LocationPrefabLevelling.TwoLocations). The location is carried by its footprint's
     /// centre from here on (its identity, RoadLocationProtection.Footprint.Is).
     /// </summary>
-    internal static Location? LocationAt(Vector2 point)
+    internal static Location? LocationAt(Vector2 point, RoadRules rules)
     {
-        float clearance = RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth);
+        float clearance = RoadLocationProtection.Clearance(RoadConstants.RoadWidth);
         if (!RoadLocationProtection.BlocksSegment(point, point, clearance, default)) return null;
         string outside = $"Waypoint {point} is inside a protected POI or its road clearance. Mark a point outside its edge.";
         if (!RoadLocationProtection.NearestFootprint(point, clearance, out RoadLocationProtection.Footprint footprint))
@@ -146,28 +405,52 @@ public static class ManualRoads
         if (instance.m_location?.m_prefab == null) throw new ArgumentException(outside);
         var zoneLocation = instance.m_location;
         var location = new Location(zoneLocation.m_prefab.name, footprint.Centre, zoneLocation.m_exteriorRadius);
-        if (PlacedLocations.PlayerDecides(location.Name, zoneLocation.m_unique, zoneLocation.m_iconPlaced, zoneLocation.m_iconAlways))
+        if (PlacedLocations.PlayerDecides(location.Name, zoneLocation.m_unique, zoneLocation.m_iconPlaced, zoneLocation.m_iconAlways, rules))
             throw new ArgumentException($"{location} is a location the game leaves for players to find: no road leads to it. Mark a point outside its edge.");
         if (PlacedLocations.NotPlacedWhy(location.Centre) is string why)
             throw new ArgumentException($"{location} is given no road: its landing is not known ({why}). Mark a point outside its edge.");
         return location;
     }
 
-    /// <summary>What the operator is told as road_connect starts its search.</summary>
-    internal static string ConnectStarting(Vector2 at) => FormattableString.Invariant(
-        $"Trying to build a road from {at.x:F0}, {at.y:F0} to the network \u2013 this may take some time and the game may pause while we search.");
+    /// <summary>
+    /// Whether the island at <paramref name="at"/> has no road network yet: none in memory, or none of the network's roads
+    /// (RoadNetworkGenerator.JoinTargets, what road_connect joins) on that island (<see cref="IslandAt"/>). False off any island
+    /// (the command refuses that with its own reason). The one home of the no-network check every manual command asks
+    /// before any search (<see cref="NoNetworkSaid"/>).
+    /// </summary>
+    internal static bool NoNetworkOn(RoadRules rules, Vector2 at)
+    {
+        if (!RoadLifecycleManager.HasNetwork || RoadSpatialGrid.StoredPointRecords == 0) return true;
+        Island? island = IslandAt(rules, new Vector3(at.x, 0f, at.y));
+        return island != null && RoadNetworkGenerator.JoinTargets(p => island.ContainsPoint(p.x, p.y)).Count == 0;
+    }
+
+    /// <summary>What every manual command says where <see cref="NoNetworkOn"/>: road_connect (<paramref name="connect"/>) has
+    /// nothing to join there and is refused; road_path and road_mark build go on, their road starting the island's network.</summary>
+    internal static string NoNetworkSaid(bool connect) => connect
+        ? "No road network on this island yet, so road_connect has nothing here to join. road_path or road_mark build makes a road that starts one; road_regen_islands generates the island's roads."
+        : "No road network on this island yet: this road starts one. road_regen_islands generates the island's roads instead.";
+
+    /// <summary>What the operator is told as a manual road's search starts (<paramref name="connect"/>: road_connect from its point;
+    /// else road_path and road_mark build through their marks).</summary>
+    internal static string SearchStarting(IReadOnlyList<Vector2> points, bool connect) => (connect
+        ? FormattableString.Invariant($"Trying to build a road from {points[0].x:F0}, {points[0].y:F0} to the network.")
+        : $"Searching for a road through {points.Count} mark(s).")
+        + " This may take some time; the game goes on, but the world holds still until the search ends. road_mark cancel stops it.";
 
     /// <summary>road_connect's one line where no road was planned: the main reason and where, with how many roads were
     /// tried and why each was refused (RoadNetworkGenerator.RoadCapture), and where any was refused for writing into zones
     /// players changed (<paramref name="protectedZones"/>, RoadNetworkGenerator.RoadCapture.Protected), those zones and how
     /// to build into them (<see cref="ProtectedZonesSaid"/>).</summary>
+    /// <paramref name="ranOut"/> and <paramref name="budget"/>: the refusals (by index) whose search ran out of that budget
+    /// (RoadNetworkGenerator.RoadCapture.RanOut); where the main reason said is one of them, <see cref="BudgetSaid"/> follows.</summary>
     internal static string ConnectRefusal(Vector2 from, IReadOnlyList<(string why, Vector2? at)> refused,
-        IReadOnlyCollection<Vector2s>? protectedZones = null)
+        IReadOnlyCollection<Vector2s>? protectedZones = null, IReadOnlyCollection<int>? ranOut = null, int budget = 0)
     {
         string Said(string why) => why.StartsWith("refused: ", StringComparison.Ordinal) ? why.Substring("refused: ".Length) : why;
         var text = FormattableString.Invariant($"no road could be planned from {from.x:F0}, {from.y:F0} to the network");
         if (refused.Count == 0) return text + " within the routing limits. Nothing added.";
-        var reasons = refused.GroupBy(r => Said(r.why)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
+        var reasons = refused.Select((r, i) => (r.why, r.at, i)).GroupBy(r => Said(r.why)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
         var main = reasons[0];
         text += ": " + main.Key;
         if (main.Select(r => r.at).FirstOrDefault(a => a.HasValue) is Vector2 where) text += FormattableString.Invariant($" at ({where.x:F0}, {where.y:F0})");
@@ -175,7 +458,9 @@ public static class ManualRoads
             text += $". Tried {refused.Count} roads: " + string.Join(", ", reasons.Select(g => g.Count() > 1 ? $"{g.Key} ({g.Count()})" : g.Key));
         text += ".";
         if (protectedZones != null && protectedZones.Count > 0) text += " " + ProtectedZonesSaid(protectedZones);
-        return text + " Nothing added.";
+        text += " Nothing added.";
+        if (ranOut != null && main.Any(r => ranOut.Contains(r.i))) text += " " + BudgetSaid(budget, stairs: false);
+        return text;
     }
 
     /// <summary>What the operator is told of a road refused for writing into zones players changed
@@ -214,19 +499,35 @@ public static class ManualRoads
     /// raises reach, and each zone its new staircases and bridges put pieces in.
     /// </summary>
     internal static HashSet<Vector2s> ZonesReached(IReadOnlyList<RoadSpatialGrid.PlannedPath> paths, List<RoadCrossing> crossings,
-        IReadOnlyList<RoadStairSpan>? stairs = null) =>
-        ZonesReached(RoadNetworkGenerator.AppendOf(paths, crossings, stairs ?? Array.Empty<RoadStairSpan>()), crossings);
+        RoadRules rules, IReadOnlyList<RoadStairSpan>? stairs = null) =>
+        ZonesReached(RoadNetworkGenerator.AppendOf(paths, crossings, stairs ?? Array.Empty<RoadStairSpan>(), rules), crossings, rules);
 
-    internal static HashSet<Vector2s> ZonesReached(RoadNetworkGenerator.ManualAppend append, IEnumerable<RoadCrossing> crossings)
+    internal static HashSet<Vector2s> ZonesReached(RoadNetworkGenerator.ManualAppend append, IEnumerable<RoadCrossing> crossings, RoadRules rules)
     {
         if (append.Zones != null) return append.Zones;
         var zones = new HashSet<Vector2s>();
         void Reach(Vector2 p, float width) => ReachedBy(p, width, zones);
         // A cut-only point as far as its cut and batter reach (RoadTerrainModifier.CutReach).
         void ReachBy(Vector2 p, float reach) => NetworkCutoff.ZonesOver(p - new Vector2(reach, reach), p + new Vector2(reach, reach), zones);
-        // Its staircases and bridges by their pieces' bodies (StructurePlans.ZonesOf, as they are held back by), a staircase's
-        // walking boxes by their boxes.
-        foreach (StairRun run in append.Runs.Select(r => r.run))
+        StructureZones(append.Runs.Select(r => r.run), crossings, rules, zones);
+        foreach (RoadSpatialGrid.PlannedPath path in append.WithFills.Concat(append.IntoLocation))
+            for (int i = 0; i < path.Points.Count; i++)
+                Reach(path.Points[i], path.WidthAt(i));
+        foreach (Vector3 cut in append.StairCuts) ReachBy(new Vector2(cut.x, cut.z), RoadTerrainModifier.StairCutReach + RoadTerrainModifier.CutGatherPad);
+        foreach (Vector3 cut in append.Ground.Cuts) Reach(new Vector2(cut.x, cut.z), RoadNetworkGenerator.CrossingGround.CutWidth);
+        foreach (var (at, _) in append.Ground.Raised) Reach(at.p, at.w);
+        // Read once: the plan's guard and the commit's admission ask the same append.
+        append.Zones = zones;
+        return zones;
+    }
+
+    /// <summary>The zones <paramref name="runs"/> and the bridges of <paramref name="crossings"/> reach, into
+    /// <paramref name="zones"/>: their pieces' bodies (StructurePlans.ZonesOf, as they are held back by) and a staircase's walking
+    /// boxes by their boxes. A manual road's structures (<see cref="ZonesReached"/>) and an island staged generation publishes
+    /// (RoadNetworkGenerator.PublishStagedIsland, its append's committed scope) alike.</summary>
+    internal static void StructureZones(IEnumerable<StairRun> runs, IEnumerable<RoadCrossing> crossings, RoadRules rules, HashSet<Vector2s> zones)
+    {
+        foreach (StairRun run in runs)
         {
             zones.UnionWith(StructurePlans.ZonesOf(run.Pieces, debris: true));
             foreach (StairClearance box in run.Clearances)
@@ -236,20 +537,10 @@ public static class ManualRoads
                 NetworkCutoff.ZonesOver(c - half, c + half, zones);
             }
         }
-        foreach (RoadSpatialGrid.PlannedPath path in append.WithFills.Concat(append.IntoLocation))
-            for (int i = 0; i < path.Points.Count; i++)
-                Reach(path.Points[i], path.WidthAt(i));
-        foreach (Vector3 cut in append.StairCuts) ReachBy(new Vector2(cut.x, cut.z), RoadTerrainModifier.StairCutReach + RoadTerrainModifier.CutGatherPad);
-        foreach (Vector3 cut in append.Ground.Cuts) Reach(new Vector2(cut.x, cut.z), RoadNetworkGenerator.CrossingGround.CutWidth);
-        foreach (Vector3 cut in append.Ground.StairCuts) ReachBy(new Vector2(cut.x, cut.z), RoadTerrainModifier.StairCutReach + RoadTerrainModifier.CutGatherPad);
-        foreach (var (at, _) in append.Ground.Raised) Reach(at.p, at.w);
         var world = WorldGenerator.instance;
         if (world != null)
             foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(crossings.ToList()))
-                zones.UnionWith(StructurePlans.ZonesOf(BridgeStructures.PiecesOf(crossing, world, world.GetSeed()), debris: true));
-        // Read once: the plan's guard and the commit's admission ask the same append.
-        append.Zones = zones;
-        return zones;
+                zones.UnionWith(StructurePlans.ZonesOf(BridgeStructures.PiecesOf(crossing, world, world.GetSeed(), rules), debris: true));
     }
 
     /// <summary>The zones a road point stored <paramref name="width"/> wide writes, into <paramref name="zones"/>: as far as a zone
@@ -273,16 +564,21 @@ public static class ManualRoads
     /// (RoadNetworkGenerator.JoinTo), with every search again it makes; from <paramref name="fromLocation"/>, the location the
     /// point is in (<see cref="LocationAt"/>), as the generator joins that location.
     /// </summary>
-    public static Plan Prepare(IReadOnlyList<Vector2> points, bool connect,
-        IReadOnlyList<Island>? knownIslands = null, bool force = false) => Prepare(points, connect, knownIslands, force, null);
+    public static Plan Prepare(RoadRules rules, IReadOnlyList<Vector2> points, bool connect,
+        IReadOnlyList<Island>? knownIslands = null, bool force = false) => Prepare(rules, points, connect, knownIslands, force, null);
 
-    internal static Plan Prepare(IReadOnlyList<Vector2> points, bool connect,
+    internal static Plan Prepare(RoadRules rules, IReadOnlyList<Vector2> points, bool connect,
         IReadOnlyList<Island>? knownIslands, bool force, Location? fromLocation)
     {
-        if (Busy || RoadNetworkGenerator.IsGenerating) throw new InvalidOperationException("Road generation is busy.");
+        Admit();
         Busy = true;
-        try { return PrepareCore(points, connect, knownIslands, force, fromLocation); }
-        finally { Busy = false; }
+        // Planned in the same heights window and memo as a generation's workers (BiomeBlendedHeight.BeginHeights, the one owner
+        // of the natural ground heights a thread read): a rendered-ground read takes its triangle's vertices, and a vertex
+        // neighbouring reads share is read from the world once, not again each time (no generation runs meanwhile: Busy).
+        WorldGenerator? world = WorldGenerator.instance;
+        BiomeBlendedHeight.HeightsWindow? heights = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
+        try { return PrepareCore(rules, points, connect, knownIslands, force, fromLocation); }
+        finally { BiomeBlendedHeight.EndHeights(heights); Busy = false; }
     }
 
     /// <summary>
@@ -300,8 +596,7 @@ public static class ManualRoads
             throw new InvalidOperationException("This world's saved road network could not be read, so no road is added to it. " +
                 "Use a build that reads it, or road_generate to replace it on purpose.");
         if (!RoadNetworkPersistence.AllowsNetworkChanges)
-            throw new InvalidOperationException("This world's roads were saved by ProceduralRoads 1.4 or earlier. " +
-                "Adding a road would make them unreadable to that version, so roads cannot be added to this world.");
+            throw new InvalidOperationException(RoadNetworkPersistence.OlderVersionNetworkText);
         // A record kept unread (RoadNetworkPersistence.ReadOrKeep) is written back as it was: what a road added to it would be lost.
         string kept = string.Join(", ", RoadNetworkPersistence.KeptRecords);
         if (kept.Length > 0)
@@ -312,33 +607,77 @@ public static class ManualRoads
                 "stopped), so no road is added over it. It loads again on the next spawn or world load, or road_generate replaces it.");
     }
 
-    private static Plan PrepareCore(IReadOnlyList<Vector2> points, bool connect, IReadOnlyList<Island>? knownIslands, bool force, Location? fromLocation)
+    private static Plan PrepareCore(RoadRules rules, IReadOnlyList<Vector2> points, bool connect, IReadOnlyList<Island>? knownIslands, bool force, Location? fromLocation) =>
+        Search(Ask(SearchRules(rules, null), points, connect, knownIslands, force, fromLocation));
+
+    /// <summary>A manual road's search as asked (<see cref="Ask"/>): its inputs read from game objects (the save's state, ZDOs, the
+    /// islands) on the main thread before the search, so the search (<see cref="Search"/>) reads only the world generator and the network.</summary>
+    internal sealed class Request
     {
-        RefuseOnReleasedNetwork();
+        /// <summary>The record it is searched with (<see cref="SearchRules"/>: its budget in it).</summary>
+        internal RoadRules Rules = null!;
+        /// <summary>Its road search's budget, in search steps (<see cref="RoadRules.PathfindingMaxIterations"/> of <see cref="Rules"/>).</summary>
+        internal int Budget => Rules.PathfindingMaxIterations;
+        /// <summary>Its road search, once it began (on its worker); read on the main thread for how far it got.</summary>
+        internal volatile RoadPathfinder? Finder;
+        /// <summary>The steps its road search has taken so far (RoadPathfinder.StepsSoFar), any thread.</summary>
+        internal int StepsSoFar => Finder?.StepsSoFar ?? 0;
+        internal IReadOnlyList<Vector2> Points = null!;
+        internal bool Connect, Force;
+        internal Location? FromLocation;
+        internal WorldGenerator World = null!;
+        internal Island Island = null!;
+        /// <summary>The zones players changed (PlayerChanges.Zones), and of them the ones the search goes round.</summary>
+        internal HashSet<Vector2s> Changed = null!, Avoided = null!;
+        /// <summary>The plan as asked: the world and network version it is planned on, its ends.</summary>
+        internal Plan Plan = null!;
+    }
+
+    /// <summary>The world generator, once the world and its locations are loaded; refused before then.</summary>
+    private static WorldGenerator LoadedWorld()
+    {
         var world = WorldGenerator.instance;
         if (world == null || !RoadNetworkGenerator.IsLocationsReady)
             throw new InvalidOperationException("Wait for the world and its locations to finish loading.");
+        return world;
+    }
+
+    /// <summary>
+    /// The one home of a waypoint's own refusals (inside a protected POI or its road clearance, under water): read by every
+    /// manual road before its search (<see cref="Ask"/>) and by road_mark add as the mark is made (<see cref="RefuseMark"/>),
+    /// so a bad mark is refused where it is made, not at road_mark build. A road from a location
+    /// (<paramref name="fromLocation"/>) has its point in that location (LocationAt): it leaves from it, as the generator's does.
+    /// </summary>
+    private static void RefuseWaypoint(WorldGenerator world, Vector2 point, bool fromLocation)
+    {
+        if (!fromLocation && RoadLocationProtection.BlocksSegment(point, point, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), default))
+            throw new ArgumentException($"Waypoint {point} is inside a protected POI or its road clearance. Mark a point outside its edge.");
+        if (!RoadWater.OnLand(world, point))
+            throw new ArgumentException($"Waypoint {point} is under water; mark usable ground instead.");
+    }
+
+    /// <summary>road_mark add's refusals of its point (<see cref="RefuseWaypoint"/>), as the mark is made.</summary>
+    internal static void RefuseMark(Vector2 point) => RefuseWaypoint(LoadedWorld(), point, fromLocation: false);
+
+    /// <summary>A manual road's refusals before its search and the inputs the search reads from the game (main thread).</summary>
+    private static Request Ask(RoadRules rules, IReadOnlyList<Vector2> points, bool connect, IReadOnlyList<Island>? knownIslands, bool force, Location? fromLocation)
+    {
+        RefuseOnReleasedNetwork();
+        var world = LoadedWorld();
         if (connect)
         {
             if (points.Count != 1 || !RoadConstants.InWorld(points[0])) throw new ArgumentException("Connect needs one valid X,Z position.");
             if (!RoadLifecycleManager.HasNetwork || RoadSpatialGrid.StoredPointRecords == 0)
-                throw new InvalidOperationException("No road network exists on this island.");
+                throw new InvalidOperationException(NoNetworkSaid(connect: true));
         }
         else ManualRoadDraft.Validate(points);
-        float width = RoadNetworkGenerator.RoadWidth;
-        foreach (var point in points)
-        {
-            // From a location, its point is in it (LocationAt): the road leaves from the location, as the generator's does.
-            if (fromLocation == null && RoadLocationProtection.BlocksSegment(point, point, RoadLocationProtection.Clearance(width), default))
-                throw new ArgumentException($"Waypoint {point} is inside a protected POI or its road clearance. Mark a point outside its edge.");
-            if (!RoadWater.OnLand(world, point))
-                throw new ArgumentException($"Waypoint {point} is under water; mark usable ground instead.");
-        }
-        var groups = knownIslands ?? (islands ??= IslandDetector.DetectRoadIslands());
+        foreach (var point in points) RefuseWaypoint(world, point, fromLocation != null);
+        var groups = knownIslands ?? Islands(rules);
         var island = groups.FirstOrDefault(i => i.ContainsPoint(points[0].x, points[0].y));
         if (island == null) throw new InvalidOperationException("No road island was detected at the first waypoint.");
         bool OnIsland(Vector2 p) => island.ContainsPoint(p.x, p.y);
         if (points.Any(p => !OnIsland(p))) throw new ArgumentException("All waypoints must be on the same island.");
+        if (StagedIslands.ManualRoadRefusalOn(points[0]) is string waiting) throw new InvalidOperationException(waiting);
         var plan = new Plan { Epoch = worldEpoch, Version = RoadSpatialGrid.RoadNetworkVersion, Start = points[0], Forced = force,
             End = points[points.Count - 1], From = fromLocation };
         // Where the network left a zone as it is, a terrain compiler there is a player's; elsewhere it is the roads'.
@@ -348,17 +687,30 @@ public static class ManualRoads
         var avoided = new HashSet<Vector2s>(changed);
         avoided.ExceptWith(asked);
         if (force) avoided.Clear();
-        using IDisposable avoiding = NetworkCutoff.AvoidWhilePlanning(avoided, RoadSpatialGrid.ZoneReach(width));
+        return new Request { Rules = rules, Points = points, Connect = connect, Force = force, FromLocation = fromLocation, World = world,
+            Island = island, Changed = changed, Avoided = avoided, Plan = plan };
+    }
+
+    /// <summary>A manual road's search, planning and check (the generator's, as one road), from its <see cref="Request"/> alone.</summary>
+    private static Plan Search(Request request)
+    {
+        var (rules, points, connect, force, fromLocation, world, island, changed, plan) =
+            (request.Rules, request.Points, request.Connect, request.Force, request.FromLocation, request.World, request.Island, request.Changed, request.Plan);
+        float width = RoadConstants.RoadWidth;
+        bool OnIsland(Vector2 p) => island.ContainsPoint(p.x, p.y);
+        using IDisposable avoiding = NetworkCutoff.AvoidWhilePlanning(request.Avoided, RoadSpatialGrid.ZoneReach(width));
         // The generator's search, as it searches for one road: it may buy stair steps and Mistlands viaducts; only where
         // the route comes from (the marks, or the network to connect to) is the operator's.
-        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(width));
+        // Searched on the manual budget, its record's (SearchRules: the command's budget, or RoadRules.ManualPathfindingMaxIterations).
+        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(width), rules);
+        request.Finder = finder;
         List<RoadStairSpan> stairs;
         // What it writes, as the one list of refusals read it (RoadNetworkGenerator.RoadRefusal): what it stores.
         RoadNetworkGenerator.WrittenRoad written;
         if (connect)
         {
             var targets = RoadNetworkGenerator.JoinTargets(OnIsland);
-            if (targets.Count == 0) throw new InvalidOperationException("No road network exists on this island.");
+            if (targets.Count == 0) throw new InvalidOperationException(NoNetworkSaid(connect: true));
             // Sample hints bound heuristic cost. The success predicate checks ALL
             // actual road points and filters them by island, not just the hints.
             int stride = Math.Max(1, targets.Count / 128);
@@ -369,15 +721,15 @@ public static class ManualRoads
             Vector2 centre = fromLocation?.Centre ?? points[0];
             float radius = fromLocation?.Radius ?? 0f;
             Func<bool>? served = fromLocation == null ? null
-                : () => RoadNetworkGenerator.Reached(new Vector3(centre.x, 0f, centre.y), radius, fromLocation.Name);
+                : () => RoadNetworkGenerator.Reached(new Vector3(centre.x, 0f, centre.y), radius, rules, fromLocation.Name);
             var capture = new RoadNetworkGenerator.RoadCapture();
             bool joined;
             using (RoadNetworkGenerator.PlanningWith(finder, capture))
                 joined = RoadNetworkGenerator.JoinTo(finder, from, hints, fromLocation?.Name ?? "road_connect", new Vector3(centre.x, 0f, centre.y),
-                    radius, OnIsland, served, null);
+                    radius, OnIsland, served, null, rules);
             if (joined && capture.Road == null) { plan.AlreadyConnected = true; return plan; }
             if (!joined || capture.Road is not RoadNetworkGenerator.PlannedRoad road)
-                throw new InvalidOperationException(ConnectRefusal(from, capture.Refusals, capture.Protected));
+                throw new InvalidOperationException(ConnectRefusal(from, capture.Refusals, capture.Protected, capture.RanOut, request.Budget));
             plan.Refused = capture.Refusals;
             plan.WaysIn = road.WaysIn;
             plan.End = road.EndCenter;
@@ -397,7 +749,8 @@ public static class ManualRoads
             {
                 var leg = finder.FindPath(points[i - 1], points[i]);
                 if (leg == null || leg.Count < 2)
-                    throw new InvalidOperationException($"Leg {i} ({points[i - 1]} → {points[i]}) has no usable route within the routing limits. Nothing added.");
+                    throw new InvalidOperationException($"Leg {i} ({points[i - 1]} → {points[i]}) has no usable route within the routing limits. Nothing added."
+                        + (finder.LastSearchRanOut ? " " + BudgetSaid(request.Budget, stairs: false) : ""));
                 boughtSteps.AddRange(finder.LastStairSteps); boughtJumps.AddRange(finder.LastViaductJumps); boughtGrounds.AddRange(finder.LastViaductGrounds);
                 if (path.Count > 0) leg.RemoveAt(0);
                 path.AddRange(leg);
@@ -411,42 +764,48 @@ public static class ManualRoads
             // profile, and its marks kept to), then its refusals of the road as planned: a marked road has no other route,
             // so it is refused with the reason.
             LocationLevelling.BeginRoad();
-            var steps = new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps);
-            var jumps = new List<(Vector2 from, Vector2 to)>(finder.LastViaductJumps);
+            List<(Vector2 from, Vector2 to)> steps = null!, jumps = null!;
             (RoadNetworkGenerator.RoadPlan planned, RoadNetworkGenerator.Refusal? refused, RoadNetworkGenerator.WrittenRoad? written) Check(RoadNetworkGenerator.RoadPlan p)
             {
                 if (p.Stop != RoadNetworkGenerator.PlanStop.Planned || p.Plans == null) return (p, null, null);
                 // The one list of refusals of a road as planned (RoadNetworkGenerator.RoadRefusal), as generation and an approach
                 // trial ask it: the zones it goes round are the players' it was not asked into (none with force).
                 var refusal = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Path = p.Path, Plans = p.Plans, Crossings = p.Crossings, Stairs = p.Stairs },
-                    out RoadNetworkGenerator.WrittenRoad? w);
+                    out RoadNetworkGenerator.WrittenRoad? w, rules);
                 return (p, refusal, w);
             }
             var check = Check(RoadNetworkGenerator.PlanSearchedPath(finder, path, path[0], 0f, path[path.Count - 1], 0f,
-                false, false, false, false, width, default, points));
+                false, false, false, false, width, default, rules, points));
+            // The steps and jumps as the road was planned on (its steps moved with the network snap, PlanSearchedPath).
+            steps = new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps);
+            jumps = new List<(Vector2 from, Vector2 to)>(finder.LastViaductJumps);
             // Refused by the one list with a foot kept on a raised landing: this road laid once more, those feet with their stair
             // added, and checked again, as generation's commit does (RoadNetworkGenerator.WithStairsAdded).
-            if (check.refused != null && RoadNetworkGenerator.NeedsStairsAdded(check.planned.Stairs, check.refused)
-                && check.planned.LayAgain is Func<IReadOnlyCollection<Vector2>, RoadNetworkGenerator.RoadPlan> layAgain)
-                check = RoadNetworkGenerator.WithStairsAdded(check.planned.Stairs, check.planned.StairsAddedAt, set =>
+            Func<IReadOnlyCollection<Vector2>, RoadNetworkGenerator.RoadPlan>? layAgain = check.planned.LayAgain;
+            var (relaid, laidAgain) = RoadNetworkGenerator.WithStairsAdded<(RoadNetworkGenerator.RoadPlan planned, RoadNetworkGenerator.Refusal? refused,
+                RoadNetworkGenerator.WrittenRoad? written)>(check.planned.Stairs, check.planned.StairsAddedAt, layAgain == null ? null : set =>
                 {
                     finder.LastStairSteps.Clear(); finder.LastStairSteps.AddRange(steps);
                     finder.LastViaductJumps.Clear(); finder.LastViaductJumps.AddRange(jumps);
                     finder.LastViaductGrounds.Clear(); finder.LastViaductGrounds.AddRange(boughtGrounds);
                     return Check(layAgain(set));
                 }, c => c.refused != null || c.planned.Plans == null, RoadNetworkGenerator.StairsAddedAt.Manual, check.refused);
+            if (relaid) check = laidAgain;
             var (planned, refusedHere, checkedWrite) = check;
             switch (planned.Stop)
             {
                 case RoadNetworkGenerator.PlanStop.Staircase:
-                    throw new InvalidOperationException("A staircase the road needs could not be laid. Move a mark. Nothing added.");
+                    throw new InvalidOperationException("A staircase the road needs could not be laid. Move a mark. Nothing added."
+                        + (planned.StairsOutOfBudget ? " " + BudgetSaid(request.Budget, stairs: true) : ""));
                 case RoadNetworkGenerator.PlanStop.Preparation:
                     throw new InvalidOperationException("A location near the road was not prepared for roads; try again once the world has loaded. Nothing added.");
                 case RoadNetworkGenerator.PlanStop.NothingBetween:
                     throw new InvalidOperationException("There is no road to lay between the marks. Nothing added.");
             }
             _ = planned.Plans
-                ?? throw new InvalidOperationException($"The complete road cannot be built ({RoadSpatialGrid.LastRefusal ?? "grade, turn-space, water or POI limits"}). Nothing added.");
+                ?? throw new InvalidOperationException($"The complete road cannot be built ({RoadSpatialGrid.LastRefusal ?? "grade, turn-space, water or POI limits"})"
+                    + (RoadSpatialGrid.SaidAt is Vector2 refusedAt ? FormattableString.Invariant($" at ({refusedAt.x:F0}, {refusedAt.y:F0})") : "")
+                    + ". Nothing added.");
             stairs = planned.Stairs;
             if (refusedHere is RoadNetworkGenerator.Refusal refused)
             {
@@ -464,22 +823,23 @@ public static class ManualRoads
         plan.Stairs = stairs.FindAll(st => !st.Existing);
         plan.Append = written.Footprint;
         // A zone players changed is written only where the operator asked (or forced).
-        var reached = new HashSet<Vector2s>(ZonesReached(plan.Append, plan.Crossings));
+        var reached = new HashSet<Vector2s>(ZonesReached(plan.Append, plan.Crossings, rules));
         reached.IntersectWith(changed);
         plan.PlayerZones = reached.OrderBy(z => z.x).ThenBy(z => z.y).ToList();
         return plan;
     }
 
-    public static void Commit(Plan plan)
+    public static void Commit(Plan plan, RoadRules rules)
     {
-        if (Busy || RoadNetworkGenerator.IsGenerating) throw new InvalidOperationException("Road generation is busy.");
+        Admit();
         if (plan.Epoch != worldEpoch || plan.Version != RoadSpatialGrid.RoadNetworkVersion)
-            throw new InvalidOperationException("The world or road network changed; plan the road again.");
+            throw new InvalidOperationException(NetworkMovedSaid);
         if (plan.AlreadyConnected) return;
+        if (StagedIslands.ManualRoadRefusalReaching(ZonesReached(plan.Append!, plan.Crossings, rules)) is string reaching)
+            throw new InvalidOperationException(reaching);
         if (plan.From != null) ForgetLocation();
-        Busy = true;
-        try { plan.ExploredZonesWritten = RoadNetworkGenerator.AppendManualRoad(plan.Paths, plan.Crossings, plan.Stairs, plan.Start, plan.Version, plan.Append); }
-        finally { Busy = false; RoadNetworkSync.Publish(); }
+        plan.ExploredZonesWritten = Held(() =>
+            RoadNetworkGenerator.AppendManualRoad(plan.Paths, plan.Crossings, plan.Stairs, plan.Start, plan.Version, rules, plan.Append));
         // Its arrivals as road are ways into their locations from now on, as a generated road's (its approaches are, as laid).
         foreach (var (location, way) in plan.WaysIn) LocationWaysIn.Record(location, way);
     }
@@ -513,6 +873,13 @@ public static partial class RoadNetworkGenerator
         /// <summary>Its last-resort pitches as the one list of refusals judged them (RoadNetworkGenerator.RoadRefusal,
         /// RoadPitches.PitchRefusal): recorded in the world's ledger as it is stored, generated or manual alike (RoadPitches.Record).</summary>
         public IReadOnlyList<RoadPitches.Pitch> Pitches = System.Array.Empty<RoadPitches.Pitch>();
+        /// <summary>Its structures' railing and parapet clips as the one list of refusals passed them
+        /// (StairsRefusal, RoadNetworkGenerator.WithNoKit): kept for the log as generation stores it (NetworkGround.Keep), never
+        /// for a road refused.</summary>
+        public readonly List<NetworkGround.Clipped> Clipped = new();
+        /// <summary>Its crossings' clips by the kit and wear each may be laid in, as RoadNetworkGenerator.InAnotherLocation read
+        /// them, for RoadNetworkGenerator.WithNoKit to keep the one its kit lays (NetworkGround.ClipsLaid).</summary>
+        public readonly Dictionary<RoadCrossing, List<NetworkGround.KitClips>> CrossingClips = new();
         /// <summary>The zones it writes, once read (ManualRoads.ZonesReached).</summary>
         public HashSet<Vector2s>? Zones;
         /// <summary>The landing generation's road lands on a staircase's flight with (RoadStairRuns.LayLanding): the cuts it takes
@@ -554,20 +921,19 @@ public static partial class RoadNetworkGenerator
                 ends.IntoLocation.AddRange(owned);
                 ends.CarriedRoads.Add(owned);
             }
-            ends.Stairs.AddRange(road.Approaches);
             return ends;
         }
     }
 
     internal static ManualAppend AppendOf(IReadOnlyList<RoadSpatialGrid.PlannedPath> paths, List<RoadCrossing> crossings,
-        IReadOnlyList<RoadStairSpan> stairs, LocationEnds? ends = null)
+        IReadOnlyList<RoadStairSpan> stairs, RoadRules rules, LocationEnds? ends = null)
     {
         var own = new List<RoadStairSpan>(stairs);
         if (ends != null) own.AddRange(ends.Stairs);
         var lines = new List<RoadRidges.AtEnd>();
-        var fills = RoadJunctionFillet.For(paths, WorldGenerator.instance, crossings, own, null, lines);
-        var pads = RoadStairRuns.StartPads(paths, own, WorldGenerator.instance, null, true, null, null, lines);
-        ManualAppend append = Footprint(paths, stairs, ends, GroundOf(crossings), fills, pads);
+        var fills = RoadJunctionFillet.For(paths, WorldGenerator.instance, crossings, own, null, lines, rules);
+        var pads = RoadStairRuns.StartPads(paths, own, WorldGenerator.instance, null, true, null, null, rules, lines);
+        ManualAppend append = Footprint(paths, stairs, ends, GroundOf(crossings, rules), fills, pads);
         append.AtEnds.AddRange(lines);
         return append;
     }
@@ -617,13 +983,14 @@ public static partial class RoadNetworkGenerator
         if (atLocations == null) return;
         foreach (RoadStairSpan stair in atLocations)
         {
-            append.Runs.Add((RunOf(stair.FromPoint, stair.ToPoint, stair.Plan, stair.Kit, atLocation: true, expectedLocation: stair.ExpectedLocation, span: stair, roads: roads), stair.Plan, stair.Kit));
+            append.Runs.Add((RunOf(stair.FromPoint, stair.ToPoint, stair.Plan, stair.Kit, atLocation: true, span: stair, roads: roads), stair.Plan, stair.Kit));
             append.StairCuts.AddRange(CutsOf(stair.Plan, atLocation: true));
+            append.WithFills.AddRange(FillsOf(stair.Plan));
         }
     }
 
     /// <summary>
-    /// Why a road may not be stored for one of its staircases, and where; null when it may (decision 6p, docs/OWNERS.md, a
+    /// Why a road may not be stored for one of its staircases, and where; null when it may (docs/OWNERS.md, a
     /// structure's final support): each staircase it lays, as the one assembly of what it writes lays them
     /// (<paramref name="written"/>, <see cref="Written"/>: its own and those at its locations), read by its kit's support
     /// response before anything of the road is (<see cref="StairStructures.Refusal"/>), on the ground as it will stand once
@@ -636,133 +1003,271 @@ public static partial class RoadNetworkGenerator
     /// walking pieces (a bug under the preload-list rule: it would lay nothing at its build) refuses its road too, said as an
     /// error naming the staircase, the location and the zone (StairStructures.UnknownGroundRefusal); nothing waits for it.
     /// </summary>
-    internal static string? StairsRefusal(ManualAppend written, out Vector2 at)
+    internal static string? StairsRefusal(ManualAppend written, out Vector2 at, RoadRules rules,
+        IReadOnlyList<(StairRun run, StairPlan plan)>? deckFlights = null,
+        IReadOnlyList<RoadSpatialGrid.PlannedPath>? ownRoads = null)
     {
         at = default;
-        if (written.Runs.Count == 0) return null;
-        using System.IDisposable stored = AsWritten(written);
-        foreach (var (run, _, _) in written.Runs)
-            if (StairStructures.Refusal(run, GenerationWorld, out at) is string why)
+        bool hasDeckFlights = deckFlights is { Count: > 0 };
+        if (written.Runs.Count == 0 && !hasDeckFlights) return null;
+        var allRuns = new List<StairRun>(written.Runs.Count + (deckFlights?.Count ?? 0));
+        foreach (var (run, _, _) in written.Runs) allRuns.Add(run);
+        if (hasDeckFlights)
+            foreach (var (run, _) in deckFlights!) allRuns.Add(run);
+        using System.IDisposable stored = AsWritten(written, deckFlights);
+        foreach (StairRun run in allRuns)
+        {
+            var clips = new List<NetworkGround.Clip>();
+            if (StairStructures.Refusal(run, GenerationWorld, out at, rules, allRuns, ownRoads, clips) is string why)
             {
                 if (why.StartsWith(StairStructures.UnknownGroundRefusal, StringComparison.Ordinal))
                     Log.LogError(FormattableString.Invariant(
                         $"[STAIRS] a road refused for its staircase ({run.From.x:F1}, {run.From.y:F1}) -> ({run.To.x:F1}, {run.To.y:F1}): {why}; a structure stands only in a location on the preload list"));
                 return why;
             }
+            // Its railing's and parapet's clips, kept for the log if its road is stored.
+            if (clips.Count > 0) written.Clipped.Add(new NetworkGround.Clipped(NetworkGround.ClipName(run), clips));
+        }
         at = default;
         return null;
     }
 
+#if ROADS_TESTS
+    /// <summary>Run as a manual road's structures are built, the road in the network (<see cref="AppendManualRoad"/>): a test
+    /// faults the build there.</summary>
+    internal static Action? ManualStructuresBuiltForTests;
+    /// <summary>Run as a manual road's last record is written, its structures saved and added (<see cref="AppendManualRoad"/>):
+    /// a test faults it there.</summary>
+    internal static Action? ManualRoadRecordedForTests;
+#endif
 
-    /// <summary>Returns the zones explored before the network that the road is built through (see NetworkCutoff.Admit).</summary>
+    /// <summary>Returns the zones explored before the network that the road is built through (see NetworkCutoff.Admit). Its
+    /// structures are built and its records written as it goes in (RoadSpatialGrid.CommitAppend's built): a throw there refuses
+    /// it whole, every record put back (<see cref="ManualUndo"/>).</summary>
     internal static List<Vector2s> AppendManualRoad(IReadOnlyList<RoadSpatialGrid.PlannedPath> paths,
         List<RoadCrossing> crossings, IReadOnlyList<RoadStairSpan> stairs, Vector2 start, int expectedVersion,
-        ManualAppend? planned = null)
+        RoadRules rules, ManualAppend? planned = null)
     {
         if (IsGenerating) throw new InvalidOperationException("Road generation is busy.");
         ManualRoads.RefuseOnReleasedNetwork();
         // The road and its earthwork, as one append (AppendOf). Its staircases are laid as the generator lays them, settled
         // on the ground their cuts and the roads leave (BuriedPieces).
-        ManualAppend append = planned ?? AppendOf(paths, crossings, stairs);
+        ManualAppend append = planned ?? AppendOf(paths, crossings, stairs, rules);
+        // Its decks' flights (DeckFlightRuns) join the network as a generated road's do (JoinNetwork): their cuts, and their runs
+        // settled and built with its staircases'.
+        foreach (var (_, _, flight, run) in DeckFlightRuns(crossings, paths))
+        {
+            append.Runs.Add((run, flight.Plan, flight.Kit));
+            append.StairCuts.AddRange(flight.Plan.Cuts);
+        }
+        // Direct callers such as the stair gallery bypass RoadRefusal. Flight cuts
+        // are already in StairCuts here. Reject the entire batch before admitting zones.
+        if (WorldEdgeRefusal(append, Array.Empty<(StairRun, StairPlan)>()) is Refusal outside)
+            throw new InvalidOperationException(FormattableString.Invariant($"{outside.Reason} at ({outside.At.x}, {outside.At.y})"));
         // A plan's append was read by its checks, its mounds unsaid (RoadNetworkGenerator.Written): said as it is stored.
         if (planned != null && WorldGenerator.instance is WorldGenerator sayingWorld) planned.Ground.SayMounds(sayingWorld);
         var runs = append.Runs;
         // An explicit manual road is built in full, explored zones included, its own bridges' and staircases' pieces
         // there too (StructurePlacement.SpawnAppend asks NetworkCutoff.Excludes). A zone it makes writable builds no
         // other structure for it (StructureAppendQueue.Prepare).
-        List<Vector2s> explored = NetworkCutoff.Admit(ManualRoads.ZonesReached(append, crossings));
+        List<Vector2s> explored = NetworkCutoff.Admit(ManualRoads.ZonesReached(append, crossings, rules));
+        // The road goes in whole or not at all (RoadSpatialGrid.CommitAppend's built): once its points are in, before its
+        // publication is announced, every structure it builds is built and every record of it written; a throw anywhere there
+        // takes the append back (the grid, RoadSpatialGrid.TakeBack) and every record written since through its own owner
+        // (ManualUndo), and refuses the road: never a road stored without its bridges, staircases or records.
+        // Its structures, its bridges' and its staircases', on the ground as it stands with the road in the network and every
+        // one of its staircases' walks flooring its cuts (StairStructures.CutFloor, the walks not added yet), as their checks
+        // read it (StairsRefusal, AsWritten) and as a generated road's structures' first builds read it: solved, settled and
+        // dressed first, then saved with those pieces.
+        ManualUndo? undo = null;
+        List<StructurePiece> released = new();
+        HashSet<Vector2s>? walkedZones = null;
+        void BuildAndRecord(float committed)
+        {
+            ManualUndo taken = ManualUndo.Take(runs, append.Arrivals.Select(a => a.location.Centre));
+            undo = taken;
+            var sites = new List<(RoadCrossing site, List<StructurePiece> pieces)>();
+            var dressed = new List<List<StructurePiece>>();
+            using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
+            {
+                sites.AddRange(StructureAppendQueue.Solved(crossings, rules));
+                if (runs.Count > 0 && WorldGenerator.instance is WorldGenerator settling)
+                {
+                    Func<int, int, float> finished = StructureGround.Vertices(settling, rules);
+                    foreach (var (run, _, _) in runs) StairStructures.Settle(run, finished);
+                }
+                foreach (var (run, _, _) in runs) dressed.Add(StairStructures.PiecesOf(run, GenerationWorld));
+                foreach (RoadCrossing c in crossings) BridgeStructures.DecideKind(c, GenerationWorld, rules);
+#if ROADS_TESTS
+                ManualStructuresBuiltForTests?.Invoke();
+#endif
+            }
+            // Its pitches in the world's ledger, as its refusals judged them: later roads, manual or generated, keep to the
+            // budget and spacing with them (RoadPitches.Record), and a save keeps them.
+            taken.Pitches = RoadPitches.Record(append.Pitches);
+            foreach (RoadPitches.Pitch p in taken.Pitches)
+                Log.LogInfo(FormattableString.Invariant(
+                    $"[PITCH] manual road {RoadSpatialGrid.AppendCount}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1})"));
+            string label = $"Manual road {RoadSpatialGrid.AppendCount}";
+            foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) RoadOwners.Record(label, "manual road", path.Points);
+            foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) RoadOwners.Record(label, "manual road into its location", path.Points);
+            // The road as stored, in travel order, with its fills' and pads' stretches along its line, for the ridge judge of a later
+            // road that meets it (RoadSpatialGrid.JoinedAt) and the offline gate.
+            RoadSpatialGrid.RecordLaid(RoadRidges.WithEnds(InTravelOrder(new List<RoadSpatialGrid.PlannedPath>(paths), append.IntoLocation), append.AtEnds), label, manual: true, committed);
+            using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
+            {
+                // Every structure the append builds is saved, with the ground it stands on, on that same ground (the bridges' and
+                // staircases' as built above, released ones' as their plans have them).
+                Dictionary<Vector2s, List<StructurePiece>> bridgeAdditions = StructureAppendQueue.Prepare(sites, rules);
+                // A structure held back by the zones this road opens, and by no other (StructurePlans.ReleasedBy), is built whole now:
+                // saved as its first zone's build saves it, its kit chosen, its pieces owed through the queue to the zones built while
+                // it was held back (a zone not generated yet lays them with its plan). Never half of it.
+                released = StructurePlans.ReleasedBy(explored);
+                if (released.Count > 0 && WorldGenerator.instance is WorldGenerator releasedWorld)
+                {
+                    StructureSites.KeepFirstBuilt(released, releasedWorld);
+                    ChooseKitsAsBuilt(released, rules);
+                    StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(released));
+                }
+                StructureAppendQueue.Enqueue(bridgeAdditions);
+                for (int i = 0; i < runs.Count; i++)
+                {
+                    var (run, plan, kit) = runs[i];
+                    // The pieces of zones already spawned are owed through the append queue, as a manual road's bridges are.
+                    // Its kit's pieces as dressed above saved, as a generated staircase's are as its first zone is built.
+                    StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(StairStructures.Build(run, GenerationWorld, rules, dressed[i])));
+                    AddToNetwork(run, plan, kit, rules);
+                }
+                // Each way onto a landing laid as generation lays it (LandedAsBuilt: landed and its arrival recorded, from its entry's own
+                // record, only where the network as built reaches that landing).
+                foreach (var (location, arrival, end) in append.Arrivals) LandedAsBuilt(location, arrival, end, null);
+                lock (m_recordGate) m_roadCrossings.AddRange(crossings);
+                // Its bridges are built now, through the append queue: their kits are chosen with them.
+                ChooseKitsAsBuilt(bridgeAdditions.Values.SelectMany(pieces => pieces), rules);
+                // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier.
+                LayViaducts(crossings, label, rules);
+            }
+            lock (m_recordGate) m_roadStartPoints.Add((start, label));
+            StructurePlans.InvalidatePlans();
+            RoadClearAreaManager.ClearCache();
+            // Its structures in the plans: the zones their walks reach as generation reads them (StructurePlans.ZonesWithWalks,
+            // the full bake's reach limited to them; a neighbour of a deck or a stair, a tree there reaching over it) are owed
+            // their clearing (VegetationClearing.Reached, once the road is published).
+            if (WorldGenerator.instance is WorldGenerator walked && (crossings.Count > 0 || runs.Count > 0 || released.Count > 0))
+            {
+                var pieces = new List<StructurePiece>(released);
+                foreach (RoadCrossing c in BridgeLayout.DistinctSites(crossings))
+                    pieces.AddRange(BridgeStructures.PiecesOf(c, walked, walked.GetSeed(), rules));
+                walkedZones = new HashSet<Vector2s>(StructurePlans.ZonesWithWalks(pieces,
+                    runs.Select(r => r.run).Where(run => BuiltStairs.Of(run) != null)));
+            }
+#if ROADS_TESTS
+            ManualRoadRecordedForTests?.Invoke();
+#endif
+        }
         try
         {
             RoadNetworkPersistence.EnsureMetadataInstance();
-            // All or none: the road, its fills and pads, its cuts and the other roads it raises.
             // Published with the zones it owes work, its structures' included (ManualRoads.ZonesReached): the bake and the
             // clearing record take its scope from there (RoadSpatialGrid.ZonesChangedSince).
             RoadSpatialGrid.CommitAppend(append.WithFills, expectedVersion, intoLocationPlans: append.IntoLocation,
                 cuts: new (IReadOnlyList<Vector3>, float)[]
                 {
-                    (append.StairCuts, StairLayout.CutWidth), (append.Ground.StairCuts, StairLayout.CutWidth), (append.Ground.Cuts, CrossingGround.CutWidth),
+                    (append.StairCuts, StairLayout.CutWidth), (append.Ground.Cuts, CrossingGround.CutWidth),
                 },
-                raised: append.Ground.Raised, reached: ManualRoads.ZonesReached(append, crossings));
-            // In the network from here on: saved with the world even if a step below throws.
-            m_networkDirty = true;
-            // Its pitches in the world's ledger, as its refusals judged them: later roads, manual or generated, keep to the
-            // budget and spacing with them (RoadPitches.Record), and a save keeps them.
-            foreach (RoadPitches.Pitch p in RoadPitches.Record(append.Pitches))
-                Log.LogInfo(FormattableString.Invariant(
-                    $"[PITCH] manual road {RoadSpatialGrid.AppendCount}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1})"));
+                raised: append.Ground.Raised, reached: ManualRoads.ZonesReached(append, crossings, rules), built: BuildAndRecord);
         }
         catch
         {
             NetworkCutoff.Readmit(explored);
+            undo?.PutBack(crossings.Count > 0, rules);
             throw;
         }
+        m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
         if (explored.Count > 0)
             Log.LogWarning(ManualRoads.ExploredZonesWarning(explored));
-        // The bridges' pieces once the road is in the network: they are laid on the ground its levelling leaves
-        // (StructureGround), as the plans read them from now on.
-        // Every structure the append builds, and every ground it saves, its bridges', released ones' and its staircases', on
-        // the ground as it stands with every one of its staircases in the network: their walks floor its cuts
-        // (StairStructures.CutFloor, with the walks not added yet), as their checks read it (StairsRefusal, AsWritten) and as a
-        // generated road's structures' first builds read it.
-        string label = $"Manual road {RoadSpatialGrid.AppendCount}";
-        foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) RoadOwners.Record(label, "manual road", path.Points);
-        foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) RoadOwners.Record(label, "manual road into its location", path.Points);
-        // The road as stored, in travel order, with its fills' and pads' stretches along its line, for the ridge judge of a later
-        // road that meets it (RoadSpatialGrid.JoinedAt) and the offline gate.
-        RoadSpatialGrid.RecordLaid(RoadRidges.WithEnds(InTravelOrder(new List<RoadSpatialGrid.PlannedPath>(paths), append.IntoLocation), append.AtEnds), label);
-        List<StructurePiece> released;
-        using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
-        {
-            Dictionary<Vector2s, List<StructurePiece>> bridgeAdditions = StructureAppendQueue.Prepare(crossings);
-            // A structure held back by the zones this road opens, and by no other (StructurePlans.ReleasedBy), is built whole now:
-            // saved as its first zone's build saves it, its kit chosen, its pieces owed through the queue to the zones built while
-            // it was held back (a zone not generated yet lays them with its plan). Never half of it.
-            released = StructurePlans.ReleasedBy(explored);
-            if (released.Count > 0 && WorldGenerator.instance is WorldGenerator releasedWorld)
-            {
-                StructureSites.KeepFirstBuilt(released, releasedWorld);
-                ChooseKitsAsBuilt(released);
-                StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(released));
-            }
-            // Its staircases settled and built on the ground as it stands with every one of them in the network.
-            if (runs.Count > 0 && WorldGenerator.instance is WorldGenerator world)
-            {
-                Func<int, int, float> finished = StructureGround.Vertices(world);
-                foreach (var (run, _, _) in runs) StairStructures.Settle(run, finished);
-            }
-            StructureAppendQueue.Enqueue(bridgeAdditions);
-            foreach (var (run, plan, kit) in runs)
-            {
-                // The pieces of zones already spawned are owed through the append queue, as a manual road's bridges are.
-                // Its kit's pieces laid now and saved, as a generated staircase's are as its first zone is built.
-                StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(StairStructures.Build(run, GenerationWorld)));
-                AddToNetwork(run, plan, kit);
-            }
-            // Each way onto a landing laid as generation lays it (LandedAsBuilt: landed and its arrival recorded, from its entry's own
-            // record, only where the network as built reaches that landing).
-            foreach (var (location, arrival, end) in append.Arrivals) LandedAsBuilt(location, arrival, end, null);
-            foreach (RoadCrossing c in crossings) BridgeStructures.DecideKind(c, GenerationWorld);
-            m_roadCrossings.AddRange(crossings);
-            // Its bridges are built now, through the append queue: their kits are chosen with them.
-            ChooseKitsAsBuilt(bridgeAdditions.Values.SelectMany(pieces => pieces));
-            // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier.
-            LayViaducts(crossings, label);
-        }
-        m_roadStartPoints.Add((start, label));
-        m_networkDirty = true; // Saved in full; a loaded network stays loaded.
-        StructurePlans.InvalidatePlans();
-        RoadClearAreaManager.ClearCache();
-        // Its structures in the plans: the zones their walks reach as generation reads them (StructurePlans.ZonesWithWalks,
-        // the full bake's reach limited to them; a neighbour of a deck or a stair, a tree there reaching over it) are owed
-        // their clearing (VegetationClearing.Reached).
-        if (WorldGenerator.instance is WorldGenerator walked && (crossings.Count > 0 || runs.Count > 0 || released.Count > 0))
-        {
-            var pieces = new List<StructurePiece>(released);
-            foreach (RoadCrossing c in BridgeLayout.DistinctSites(crossings))
-                pieces.AddRange(BridgeStructures.PiecesOf(c, walked, walked.GetSeed()));
-            VegetationClearing.Reached(StructurePlans.ZonesWithWalks(pieces,
-                runs.Select(r => r.run).Where(run => BuiltStairs.Of(run) != null)));
-        }
+        if (walkedZones != null) VegetationClearing.Reached(walkedZones);
         return explored;
+    }
+
+    /// <summary>
+    /// Every record a manual road writes as it goes in (<see cref="AppendManualRoad"/>), as it stood before, to put back through
+    /// each record's own owner if the road is refused after its points went in: its crossings and start, the kits chosen on the
+    /// network's crossings, the laid roads' record, the owners' record, its pitches, the structures saved (built bridges and
+    /// staircases, theirs and the ones it released), the pieces owed, its staircases in the network and laid, the locations it
+    /// landed on and their walk-on corridors, the viaducts kept clear of, the viaduct reports said, and the ground held. The
+    /// grid itself is put back by its owner (RoadSpatialGrid.TakeBack). Main thread, nothing else writing.
+    /// </summary>
+    private sealed class ManualUndo
+    {
+        private int m_crossings, m_starts, m_owners, m_walkOn;
+        private bool m_kitsChosenBefore;
+        private List<(RoadCrossing crossing, BridgeStructures.Kit? kit)> m_kits = null!;
+        private RoadSpatialGrid.LaidMark m_laid;
+        internal IReadOnlyList<RoadPitches.Pitch> Pitches = Array.Empty<RoadPitches.Pitch>();
+        private HashSet<BuiltBridge> m_bridges = null!;
+        private HashSet<BuiltStair> m_stairs = null!;
+        private Dictionary<Vector2s, List<StructurePiece>> m_owed = null!;
+        private List<StairRun> m_runs = null!;
+        private RoadStairRuns.Laying m_laying = null!;
+        private List<Vector2> m_unlanded = null!;
+        private HashSet<(Vector2, Vector2, bool)> m_said = null!;
+
+        internal static ManualUndo Take(List<(StairRun run, StairPlan plan, StairKit kit)> runs, IEnumerable<Vector2> landing)
+        {
+            var u = new ManualUndo();
+            lock (m_recordGate)
+            {
+                u.m_crossings = m_roadCrossings.Count;
+                u.m_starts = m_roadStartPoints.Count;
+                u.m_kits = m_roadCrossings.Select(c => (c, c.Kit)).ToList();
+            }
+            u.m_kitsChosenBefore = m_kitsChosen;
+            u.m_laid = RoadSpatialGrid.LaidNow();
+            u.m_owners = RoadOwners.Count;
+            u.m_bridges = new HashSet<BuiltBridge>(BuiltBridges.Sites);
+            u.m_stairs = new HashSet<BuiltStair>(BuiltStairs.Sites);
+            u.m_owed = StructureAppendQueue.Owed();
+            u.m_runs = runs.Select(r => r.run).ToList();
+            u.m_laying = RoadStairRuns.BeforeLaying(runs.Select(r => (r.run, r.plan)));
+            u.m_unlanded = landing.Where(centre => !PlacedLocations.Landed(centre)).ToList();
+            u.m_walkOn = WalkOn.Count;
+            u.m_said = DvergrViaduct.Said();
+            return u;
+        }
+
+        /// <summary>Every record put back as it was (<paramref name="viaducts"/>: the road had crossings, so what later roads keep
+        /// clear of is made again from the crossings left, as when islands are left out).</summary>
+        internal void PutBack(bool viaducts, RoadRules rules)
+        {
+            lock (m_recordGate)
+            {
+                if (m_roadCrossings.Count > m_crossings) m_roadCrossings.RemoveRange(m_crossings, m_roadCrossings.Count - m_crossings);
+                if (m_roadStartPoints.Count > m_starts) m_roadStartPoints.RemoveRange(m_starts, m_roadStartPoints.Count - m_starts);
+                foreach (var (crossing, kit) in m_kits) crossing.Kit = kit;
+            }
+            m_kitsChosen = m_kitsChosenBefore;
+            RoadSpatialGrid.TakeBackLaid(m_laid);
+            RoadOwners.TakeBack(m_owners);
+            RoadPitches.TakeBack(Pitches);
+            BuiltBridges.Store.Forget(BuiltBridges.Sites.Where(s => !m_bridges.Contains(s)).ToList());
+            BuiltStairs.Store.Forget(BuiltStairs.Sites.Where(s => !m_stairs.Contains(s)).ToList());
+            StructureAppendQueue.PutBack(m_owed);
+            StairStructures.Forget(m_runs);
+            RoadStairRuns.Unlay(m_laying);
+            var unlanded = new HashSet<Vector2>(m_unlanded);
+            PlacedLocations.ForgetLandedOn(unlanded.Contains);
+            WalkOn.TakeBack(m_walkOn);
+            if (viaducts)
+            {
+                ForgetViaducts();
+                KeepClearOfViaducts(m_roadCrossings, rules);
+            }
+            DvergrViaduct.ForgetSaidSince(m_said);
+            StructureGround.Rebuild();
+            StructurePlans.InvalidatePlans();
+            RoadClearAreaManager.ClearCache();
+            IslandNetworkChanged();
+        }
     }
 }

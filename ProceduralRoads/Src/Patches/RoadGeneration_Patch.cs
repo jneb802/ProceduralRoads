@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_island's), or the host is
+/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_islands's), or the host is
 /// asked about an explored world's first network: hold respawn (and, ZoneSystem_Patch, the server's zone streaming), show
 /// the generation panel, free the pointer for it, and drain the generation before the world shuts down. In the world the
 /// host's player is held where it stands (no input, no autorun) and is not hurt, so it never walks into land the held
@@ -26,9 +26,7 @@ internal static class RoadGeneration_Patch
     /// </summary>
     internal static string? WhyTheWorldCannotHold()
     {
-        int others = ZNet.instance != null ? ZNet.instance.GetPeers().Count : 0;
-        if (others > 0)
-            return $"{others} other player(s) are connected. While roads are built the server makes no new land, so theirs would stay bare: build roads with no one else connected.";
+        if (JoinHold.ConnectedPlayerRefusal() is string refusal) return refusal;
         Player? player = Player.m_localPlayer;
         if (player == null) return null;
         if (player.IsDead()) return "Respawn first: roads are built with you standing in the world.";
@@ -39,9 +37,10 @@ internal static class RoadGeneration_Patch
         return null;
     }
 
-    /// <summary>The local player while a generation holds the world: takes no movement or action input.</summary>
+    /// <summary>The local player while a generation holds the world, or the host waits to play (Play now, the spawn fallback's
+    /// case), or the game leaving waits for road work to stop (StagedLogout): takes no movement or action input.</summary>
     private static bool Held(Character? character) =>
-        RoadLifecycleManager.IsGenerating && character != null && ReferenceEquals(character, Player.m_localPlayer);
+        (RoadLifecycleManager.HoldsForGeneration || StagedLogout.Waiting) && character != null && ReferenceEquals(character, Player.m_localPlayer);
 
     [HarmonyPatch(typeof(PlayerController), "TakeInput")]
     [HarmonyPostfix]
@@ -108,6 +107,28 @@ internal static class RoadGeneration_Patch
         return false;
     }
 
+    // A logout or quit while road work runs off the main thread waits for it to stop with its frames going on (StagedLogout),
+    // the menu closed and the player held, then goes on.
+    [HarmonyPatch(typeof(Game), nameof(Game.ContinueLogout))]
+    [HarmonyPrefix]
+    private static bool LogoutWaitsForRoadWork(Game __instance, bool save, bool shouldExit, bool changeToStartScene)
+    {
+        if (!save && !shouldExit) return true;
+        return !Waits(() => { if (__instance != null && !__instance.IsShuttingDown()) __instance.ContinueLogout(save, shouldExit, changeToStartScene); }, quits: false);
+    }
+
+    [HarmonyPatch(typeof(Menu), nameof(Menu.QuitGame))]
+    [HarmonyPrefix]
+    private static bool QuitWaitsForRoadWork(Menu __instance) =>
+        !Waits(() => { if (__instance != null) __instance.QuitGame(); }, quits: true);
+
+    private static bool Waits(System.Action leave, bool quits)
+    {
+        if (!StagedLogout.Waits(leave, quits)) return false;
+        if (Menu.instance != null && Menu.IsVisible()) Menu.instance.Hide();
+        return true;
+    }
+
     // Shutdown destroys ZNetScene before ZoneSystem.OnDestroy. Drain while the world's managed terrain and caches still exist.
     [HarmonyPatch(typeof(Game), "Shutdown")]
     [HarmonyPrefix]
@@ -137,7 +158,7 @@ internal static class RoadGeneration_Patch
             return false;
         }
         ExistingWorldChoicePanel.Clear();
-        if (!RoadLifecycleManager.IsGenerating)
+        if (!RoadLifecycleManager.HoldsForGeneration)
         {
             RoadGenerationPanel.Clear();
             return !ServerTerrainBake.HoldsFirstSpawn || !ShowBake(__instance, ref ___m_progressIndicatorShown);

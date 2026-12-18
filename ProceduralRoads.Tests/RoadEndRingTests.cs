@@ -9,7 +9,7 @@ namespace ProceduralRoads.Tests;
 /// The ring at a road's end (RoadEndRing), the one owner of where a staircase meets its road there: a circle
 /// 0.5 m in from the road's edge round the road's end, the arc back along the road cut out with a clear lane, a staircase
 /// starting anywhere on the rest, straight on preferred. Its geometry and keep-out directly; laid flights from a dead end, a
-/// through road, and down from a road's end; and the crossing cases first written for the test it replaced
+/// through road, and down from a road's end; and the crossing cases
 /// (RoadStairRuns.CrossesItsRoad), on a laid staircase's shape over six worlds (RoadSeedA -7999.9,-2358.6: its road arriving
 /// heading 251 to its end, the flight climbing north from the road's middle).
 /// </summary>
@@ -47,7 +47,7 @@ public class RoadEndRingTests
         var points = Enumerable.Range(0, 13).Select(k => end - StairLayout.Forward(travel) * (12 - k)).ToList();
         if (atStart) points.Reverse();
         return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, 12f, true);
+            RoadConstants.RoadWidth, 12f, true);
     }
 
     // ---- Geometry ----
@@ -92,7 +92,7 @@ public class RoadEndRingTests
 
     /// <summary>The starts are priced by their turn off the road's travel, linear in angle (no straight/turned split), and by
     /// how far off square they leave the circle: the cheapest is straight on from the front; a quarter turn from the side
-    /// costs 8; every start keeps its own first piece out.</summary>
+    /// costs 8; every start keeps its own first piece out and meets the circle by its middle or, a 4 m row, by an outer lane.</summary>
     [Fact]
     public void StartsArePricedByTheirTurnOffTheRoadStraightOnFirst()
     {
@@ -108,7 +108,8 @@ public class RoadEndRingTests
         foreach (RoadEndRing.Start s in starts)
         {
             Assert.False(ring.ArcCut(s.Arc));
-            Assert.True(Mathf.Abs(Vector2.Distance(s.At, ring.Centre) - ring.Radius) < 0.001f);
+            float lane = RoadEndRing.LaneAside(RoadStairRuns.Width);
+            Assert.Contains(new[] { 0f, lane, -lane }, o => Mathf.Abs(Vector2.Distance(s.At - StairLayout.Right(s.Heading) * o, ring.Centre) - ring.Radius) < 0.001f);
             foreach (Vector2 p in RoadEndRing.Footprint(s.At, s.Heading, RoadStairRuns.Width, StairLayout.PieceRun))
                 Assert.False(ring.KeptOut(p), $"start {s.Heading} at {s.Arc}: {p} kept out");
         }
@@ -171,11 +172,58 @@ public class RoadEndRingTests
             Assert.True(ring.Allows(s.At, s.Heading, RoadStairRuns.Width), $"start {s.Heading} at {s.Arc} not allowed");
             Assert.False(ring.Allows(s.At, further, RoadStairRuns.Width), $"{further} at {s.Arc}, 67.5 off square, allowed");
         }
-        // From the ring's side (arc 90, square is 90): 22.5 off square is taken, 67.5 off is not.
+        // From the ring's side (arc 90, square is 90): 22.5 off square is taken (back up beside the road, the 4 m row meeting
+        // the circle by its inner lane), 67.5 off is not, from its middle or either lane.
         Vector2 side = ring.ArcPoint(90f);
-        Assert.True(ring.Allows(side, 90f + 22.5f, RoadStairRuns.Width));
-        Assert.False(ring.Allows(side, 90f + 67.5f, RoadStairRuns.Width));
-        Assert.False(ring.Allows(side, 90f - 67.5f, RoadStairRuns.Width));
+        RoadEndRing.Start back = starts.Find(s => Mathf.Abs(s.Arc - 90f) < 0.01f && s.Heading == 112.5f);
+        Assert.True(back.Price > 0f, "no start back up beside the road from the ring's side");
+        Assert.True(ring.Allows(back.At, 90f + 22.5f, RoadStairRuns.Width));
+        float lane = RoadEndRing.LaneAside(RoadStairRuns.Width);
+        foreach (float heading in new[] { 90f + 67.5f, 90f - 67.5f })
+            foreach (float o in new[] { 0f, lane, -lane })
+                Assert.False(ring.Allows(side + StairLayout.Right(heading) * o, heading, RoadStairRuns.Width), $"{heading} from the side, {o} aside, allowed");
+    }
+
+    /// <summary>
+    /// A 4 m row setting off back up beside its road (112.5 off the road's travel, from the ring's side) meets the circle by
+    /// its inner lane: its middle stood on the circle would put its inner back corner on the road's own lane (0.73 m across,
+    /// 1.85 m behind the end). Its inner lane's back edge stands on the circle, the row's middle a lane's half (1 m) further out, every walked sample out of the circle and the lane. A start
+    /// whose middle fits keeps its middle on the circle.
+    /// </summary>
+    [Fact]
+    public void AFourMetreRowSettingOffBackBesideItsRoadMeetsTheRingByItsInnerLane()
+    {
+        var ring = new RoadEndRing(new Vector2(0f, 0f), 0f, 10f);
+        Vector2 on = ring.ArcPoint(90f);
+        Assert.False(ring.Allows(on, 112.5f, RoadStairRuns.Width), "the row's middle on the circle stands in the lane");
+        RoadEndRing.Start back = ring.Starts(RoadStairRuns.Width).Find(s => Mathf.Abs(s.Arc - 90f) < 0.01f && s.Heading == 112.5f);
+        Vector2 middle = on - StairLayout.Right(112.5f) * RoadEndRing.LaneAside(RoadStairRuns.Width);
+        Assert.True(Vector2.Distance(back.At, middle) < 0.01f, $"set off from {back.At}, not {middle}");
+        Assert.Equal(ring.Price(112.5f, 90f), back.Price, 3);
+        foreach (Vector2 p in RoadEndRing.Footprint(back.At, 112.5f, RoadStairRuns.Width, StairLayout.PieceRun))
+            Assert.False(ring.KeptOut(p), $"{p} in the circle or the lane");
+        // Straight on from the ring's front, the middle fits: on the circle.
+        RoadEndRing.Start front = ring.Starts(RoadStairRuns.Width).Find(s => s.Arc == 0f && s.Heading == 0f);
+        Assert.True(Vector2.Distance(front.At, ring.ArcPoint(0f)) < 0.01f);
+    }
+
+    /// <summary>A searched-down foot's or a top's road end is found by the same rule (RoadStairRuns.RoadEndPast): the row
+    /// heading back up beside its road (the case above, its middle at the 4 m start's), the road behind it: a ring whose circle
+    /// meets the row's middle allows none of its centres, and the one found meets it by its inner lane.</summary>
+    [Fact]
+    public void AnEndsRoadEndMeetsAFourMetreRowByItsLaneWhereItsMiddleFitsNoRing()
+    {
+        float heading = 112.5f, outward = heading + 180f;
+        Vector2 at = new Vector2(0f, 0f) + StairLayout.Forward(90f) * 1.5f - StairLayout.Right(heading) * RoadEndRing.LaneAside(RoadStairRuns.Width);
+        Vector2 road = new(0f, -10f);
+        var plan = new StairPlan { Reached = true };
+        for (int k = -2; k <= 2; k++)
+        {
+            Vector2 c = at + StairLayout.Forward(outward + k * StairLayout.HeadingStep) * 1.5f;
+            Assert.False(new RoadEndRing(c, StairLayout.Bearing(road, c), 10f).Allows(at, heading, RoadStairRuns.Width), $"middle ring at {c}");
+        }
+        Vector2 centre = RoadStairRuns.RoadEndPast(plan, at, outward, road, 10f, top: false);
+        Assert.True(new RoadEndRing(centre, StairLayout.Bearing(road, centre), 10f).Allows(at, heading, RoadStairRuns.Width), $"ring at {centre}");
     }
 
     /// <summary>
@@ -231,7 +279,7 @@ public class RoadEndRingTests
         Assert.NotNull(cheapest);
         Assert.True(Vector2.Distance(cheapest.Value, got) < 0.01f, $"took {got}, the ring's cheapest allowed is {cheapest}");
         Assert.True(new RoadEndRing(got, StairLayout.Bearing(road, got), height).Allows(at, heading, RoadStairRuns.Width));
-        // Never turned past the ring's own most skew toward the road (the old 67.5 degree turn).
+        // Never turned past the ring's own most skew toward the road (never a 67.5 degree turn).
         Assert.True(Mathf.Abs(RoadEndRing.Turn(StairLayout.Bearing(at, got), outward)) <= RoadEndRing.MostSkew + 0.01f);
     }
 
@@ -293,17 +341,18 @@ public class RoadEndRingTests
         Assert.True(Mathf.Abs(RoadEndRing.Turn(StairLayout.Wrap(plan.EndHeading + 180f), 0f)) <= 22.51f, $"goes down on {plan.EndHeading + 180f}");
     }
 
-    /// <summary>Changed (decision 6j, its precise fallback): an arrival on the ring is the start's own target
-    /// (RoadEndRing.Allows), not a band round the circle. From a foot 24 m out the straight flight's top floor ends half a
-    /// metre past the circle, which the band took (its exit 2 m from the road's end); now the top arrives only where a start
-    /// would set off, on the circle, or the flight is not laid.</summary>
+    /// <summary>An arrival on the ring is the start's own target (RoadEndRing.Allows), not a band round the circle. From a
+    /// foot 24 m out the straight flight's top floor ends half a metre past the circle (its exit 2 m from the road's end),
+    /// which a band would take; the top arrives only where a start
+    /// would set off, on the circle, or the flight is not laid. Judged with the staircase's own width (a 4 m row may meet the
+    /// circle by an outer lane, as a start does).</summary>
     [Fact]
     public void AnArrivalOffTheCircleIsNotTakenWhereAStartWouldNotBe()
     {
         var ring = new RoadEndRing(new Vector2(0f, 0f), 0f, 12f);
         StairPlan plan = DownFrom(24f, ring);
         var exit = new Vector2(plan.End.x, plan.End.z);
-        Assert.True(!plan.Reached || ring.Allows(exit, StairLayout.Wrap(plan.EndHeading + 180f), StairLayout.PieceRun),
+        Assert.True(!plan.Reached || ring.Allows(exit, StairLayout.Wrap(plan.EndHeading + 180f), RoadStairRuns.Width),
             $"arrived {exit.magnitude:F2} m from the road's end (the circle {ring.Radius:F2}) on {plan.EndHeading}");
         // The start's own test, at the exit the band took: refused there.
         Assert.False(ring.Allows(new Vector2(0f, 2f), 0f, StairLayout.PieceRun));
@@ -328,7 +377,7 @@ public class RoadEndRingTests
         Assert.False(cutBack.Intrudes(from, out string piece), piece);
     }
 
-    // ---- The crossing cases of the test it replaced ----
+    // ---- The crossing cases ----
 
     /// <summary>A flight turned off the road's middle crosses it.</summary>
     [Fact]
@@ -345,8 +394,8 @@ public class RoadEndRingTests
         Assert.False(ring.Intrudes(Flight(ring.ArcPoint(turn), 0f), out string piece), piece);
     }
 
-    /// <summary>Changed: a flight carrying on along the road from the road's middle stands inside the ring (the old rule let a
-    /// straight-on flight start in the road's middle); from the ring's front it does not.</summary>
+    /// <summary>A flight carrying on along the road from the road's middle stands inside the ring (a straight-on flight never
+    /// starts in the road's middle); from the ring's front it does not.</summary>
     [Fact]
     public void AFlightCarryingOnAlongTheRoadSetsOffFromTheRingsFront()
     {
@@ -358,12 +407,15 @@ public class RoadEndRingTests
 
     /// <summary>Changed: beside the road's end, setting off 22.5 degrees back toward the road's line, a flight meets that line
     /// metres past a dead end's end, where there is no road: it does not cross. On a through road, whose lane goes
-    /// on past the end, it does.</summary>
+    /// on past the end, it does. A 4 m flight: two lanes side by side, the row's side on the road's edge (its inner lane where
+    /// a one-lane flight beside the road stood).</summary>
     [Fact]
     public void AFlightBesideTheRoadHeadingInCrossesOnlyAThroughRoad()
     {
-        Vector2 beside = End + StairLayout.Right(Travel) * (RoadNetworkGenerator.RoadWidth / 2f + RoadStairRuns.Width / 2f);
-        StairPlan plan = Flight(beside, Travel - 22.5f);
+        Vector2 beside = End + StairLayout.Right(Travel) * (RoadConstants.RoadWidth / 2f + RoadStairRuns.Width / 2f);
+        Vector2 lane = StairLayout.Right(Travel - 22.5f) * RoadEndRing.LaneAside(RoadStairRuns.Width);
+        StairPlan plan = Flight(beside - lane, Travel - 22.5f);
+        plan.Pieces.AddRange(Flight(beside + lane, Travel - 22.5f).Pieces.Skip(1));
         Assert.False(new RoadEndRing(End, Travel, Height).Intrudes(plan, out string piece), piece);
         Assert.True(new RoadEndRing(End, Travel, Height, through: true).Intrudes(plan));
     }
@@ -375,7 +427,7 @@ public class RoadEndRingTests
     {
         const float travel = 26.6f;
         Vector2 end = new(0f, 0f);
-        Vector2 beside = end + StairLayout.Right(travel) * (RoadNetworkGenerator.RoadWidth / 2f + RoadStairRuns.Width / 2f);
+        Vector2 beside = end + StairLayout.Right(travel) * (RoadConstants.RoadWidth / 2f + RoadStairRuns.Width / 2f);
         Assert.False(new RoadEndRing(end, travel, 36f).Intrudes(Flight(beside, 8.2f, 36f), out string piece), piece);
     }
 
@@ -395,8 +447,8 @@ public class RoadEndRingTests
         Assert.Null(RoadStairRuns.SpanAcrossItsRoad(span, new[] { RoadTo(new Vector2(-7990f, -2340f), 260f, 36f) }));
     }
 
-    /// <summary>Changed: a piece whose middle stands on the road's line at its end is inside the ring, wherever it turns (the
-    /// old rule judged which side of the line it stood); the step sunk under a foot, under the road's level on purpose, is not
+    /// <summary>A piece whose middle stands on the road's line at its end is inside the ring, wherever it turns (not judged
+    /// by which side of the line it stands); the step sunk under a foot, under the road's level on purpose, is not
     /// judged.</summary>
     [Fact]
     public void APieceAtTheRoadsEndIsInsideTheRingButTheSunkStepIsNot()
@@ -441,7 +493,7 @@ public class RoadEndRingTests
         var path = new List<Vector2> { end - StairLayout.Forward(89f) * 8f, end };
         var points = Enumerable.Range(0, 13).Select(k => end - StairLayout.Forward(138f) * (12 - k)).ToList();
         var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 119.1f), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, 12f, true);
+            RoadConstants.RoadWidth, 12f, true);
         float planned = RoadStairRuns.ArrivingTravel(path, piece, end, false);
         Assert.InRange(planned, 137f, 139f);
         StairPlan plan = Pieces(false, (3488.6f, 118.1f, -5761.1f, 225f), (3490.1f, 119.1f, -5759.6f, 225f), (3491.5f, 120.1f, -5758.2f, 225f));
@@ -449,7 +501,7 @@ public class RoadEndRingTests
         Assert.True(new RoadEndRing(end, planned, 119.1f).Intrudes(plan), "by the road as planned");
         // Where the planned road does not reach the end (it ends on a staircase), the search's path.
         var short_ = new RoadSpatialGrid.PlannedPath(points.Take(10).ToList(), Enumerable.Repeat(119.1f, 10).ToList(),
-            Enumerable.Repeat(default(RoadPointDebugInfo), 10).ToList(), RoadNetworkGenerator.RoadWidth, 9f, true);
+            Enumerable.Repeat(default(RoadPointDebugInfo), 10).ToList(), RoadConstants.RoadWidth, 9f, true);
         Assert.Equal(RoadStairRuns.ArrivingTravel(path, end, false), RoadStairRuns.ArrivingTravel(path, short_, end, false));
     }
 

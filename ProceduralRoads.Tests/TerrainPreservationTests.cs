@@ -21,7 +21,7 @@ public sealed class TerrainPreservationTests : IDisposable
     private const float Width = 4f;
     private static readonly PlaneTerrain CrossSlope = new(64f, 0f, 0.25f); // rises 0.25 m per metre north, across an east-west road
     private readonly ValheimWorldScope _world = new ValheimWorldScope().WithTerrain(CrossSlope).WithZdos().WithZoneSystem();
-    private readonly StaticOverride _plain = PlainEarthworks.Apply().And(() => RoadTerrainModifier.BatterPerMetre, 0f);
+    private readonly StaticOverride _plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f });
 
     public TerrainPreservationTests() { RoadTerrainModifier.ResetForWorld(); RoadSpatialGrid.Clear(); }
     public void Dispose() { RoadTerrainModifier.ResetForWorld(); RoadSpatialGrid.Clear(); _plain.Dispose(); _world.Dispose(); }
@@ -40,7 +40,7 @@ public sealed class TerrainPreservationTests : IDisposable
     {
         var path = new List<Vector2>();
         for (float x = fromX; x <= toX; x += 8f) path.Add(new Vector2(x, 0f));
-        Assert.True(RoadSpatialGrid.AddRoadPath(path, Width, WorldGenerator.instance!));
+        Assert.True(RoadSpatialGrid.AddRoadPath(path, Width, WorldGenerator.instance!, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 

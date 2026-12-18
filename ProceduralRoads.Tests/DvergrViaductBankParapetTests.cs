@@ -20,7 +20,7 @@ namespace ProceduralRoads.Tests;
 public sealed class DvergrViaductBankParapetTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    private readonly float _raisedShare = DvergrViaduct.RaisedShare;
+    private readonly RoadRules? _config = RoadRules.AmbientForTests;
 
     public DvergrViaductBankParapetTests()
     {
@@ -30,7 +30,7 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
 
     public void Dispose()
     {
-        DvergrViaduct.RaisedShare = _raisedShare;
+        RoadRules.AmbientForTests = _config;
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         _scope.Dispose();
@@ -52,8 +52,8 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
         : z > -4990 ? (x <= 4445 ? 42f : 42.5f)
         : (x <= 4445 ? 42.5f : 44f);
 
-    /// <summary>The railing the owner added, read in game (cli_zdos_at): prefab, centre, and the yaw where it shows. The black marble
-    /// under it, blackmarble_2x2x2s, is now the long piece beside the road, not over it (<see cref="TheSupportsAreTheLongPieceOffTheRoad"/>).</summary>
+    /// <summary>A railing added by hand, read in game: prefab, centre, and the yaw where it shows. The black marble under it,
+    /// blackmarble_2x2x2s in the hand-built one, is laid as the long piece beside the road, not over it (<see cref="TheSupportsAreTheLongPieceOffTheRoad"/>).</summary>
     private static readonly (string prefab, Vector3 at, float? yaw)[] HandBuilt =
     {
         ("blackmarble_arch", new(4443.222f, 47.063f, -4994.5f), 180f),
@@ -145,8 +145,7 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
 
     /// <summary>
     /// The supports under a bank parapet are the long black marble piece (<see cref="StairRailing.ParapetHalfCoursePrefab"/>,
-    /// 2 m along the parapet, 1 m thick, 1 m tall), never a 2 x 2 x 2 (the owner, 5 Nov 2026: those left a gap in the road
-    /// surface): none is the cube, each stands in the parapet's own strip, its road-side face no nearer the deck's middle than
+    /// 2 m along the parapet, 1 m thick, 1 m tall), never a 2 x 2 x 2 (which would leave a gap in the road surface): none is the cube, each stands in the parapet's own strip, its road-side face no nearer the deck's middle than
     /// the road's edge (<see cref="BridgeLayout.DeckHalfWidth"/>), the first flush with the road under the cap, and each
     /// column reaches the ground, its lowest sunk <see cref="StairSupport.Bury"/> into the lowest ground under it.
     /// </summary>
@@ -284,11 +283,11 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
 
     private RoadCrossing At(NotchedValley world)
     {
-        DvergrViaduct.RaisedShare = 0f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ViaductRaiseShare = 0f };
         _scope.WithWorld(world);
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why)!;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why, TestRecord.Current)!;
         Assert.True(c != null, why);
-        var (near, far) = DvergrViaduct.Ends(c, world);
+        var (near, far) = DvergrViaduct.Ends(c, world, TestRecord.Current);
         Assert.Equal((0, 0), (near.Steps, far.Steps));
         return c;
     }
@@ -300,10 +299,10 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
     {
         var world = new NotchedValley { Notch = 4f };
         RoadCrossing c = At(world);
-        var (near, far) = DvergrViaduct.Ends(c, world);
+        var (near, far) = DvergrViaduct.Ends(c, world, TestRecord.Current);
         foreach (bool ruin in new[] { false, true })
         {
-            List<StructurePiece> pieces = DvergrViaduct.Solve(c, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report);
+            List<StructurePiece> pieces = DvergrViaduct.Solve(c, world, world.GetSeed(), ruin, out DvergrViaduct.HoldReport report, TestRecord.Current);
             Assert.DoesNotContain(report.DroppedPieces, p => p.Prefab != DvergrViaduct.Arch && IsBank(p));
             foreach (StructureEnds.End end in new[] { near, far })
             {
@@ -318,7 +317,7 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
                     Assert.Equal(180f, Apart(endArch.YawDegrees, lastArch.YawDegrees), 1);
                 }
             }
-            foreach (ViaductSupport.Held h in ViaductSupport.Of(c, world, pieces).Where(h => IsBank(h.Piece)))
+            foreach (ViaductSupport.Held h in ViaductSupport.Of(world, pieces, TestRecord.Current).Where(h => IsBank(h.Piece)))
                 Assert.True(h.Share >= DvergrViaduct.HoldMargin, FormattableString.Invariant(
                     $"{(ruin ? "ruined" : "whole")}: {h.Piece.Prefab} at {h.Piece.Position} holds {h.Share:F2} of its least"));
         }
@@ -332,10 +331,10 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
     {
         var world = new NotchedValley { Notch = 40f };
         RoadCrossing c = At(world);
-        var (near, far) = DvergrViaduct.Ends(c, world);
-        List<StructurePiece> pieces = DvergrViaduct.Solve(c, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report);
+        var (near, far) = DvergrViaduct.Ends(c, world, TestRecord.Current);
+        List<StructurePiece> pieces = DvergrViaduct.Solve(c, world, world.GetSeed(), false, out DvergrViaduct.HoldReport report, TestRecord.Current);
         Assert.True(!pieces.Any(p => p.Prefab == StairRailing.ParapetPrefab || p.Prefab == StairRailing.ParapetCapPrefab),
-            string.Join("; ", ViaductSupport.Of(c, world, pieces).Where(h => IsBank(h.Piece) && h.Piece.Prefab != DvergrViaduct.Arch).Select(h => FormattableString.Invariant($"{h.Piece.Prefab} {h.Piece.Position} {h.Share:F2}"))));
+            string.Join("; ", ViaductSupport.Of(world, pieces, TestRecord.Current).Where(h => IsBank(h.Piece) && h.Piece.Prefab != DvergrViaduct.Arch).Select(h => FormattableString.Invariant($"{h.Piece.Prefab} {h.Piece.Position} {h.Share:F2}"))));
         Assert.Contains(report.DroppedPieces, p => p.Prefab == StairRailing.ParapetPrefab);
         Assert.True(report.Dropped.TryGetValue(StairRailing.ParapetPrefab, out int bases) && bases == 4, Say(report.DroppedPieces));
         // Nothing of the bank parapet past either deck end stands.
@@ -384,7 +383,7 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
         int whole = straight[0].Count;
 
         // The road a little under the deck's surface on the turn, within a foot's landing.
-        RoadSpatialGrid.CommitLevelled(road, road.Select(q => q.x < -0.5f ? 30f - 0.1f : 30f).ToList(), RoadConstants.DefaultRoadWidth);
+        RoadSpatialGrid.CommitLevelled(road, road.Select(q => q.x < -0.5f ? 30f - 0.1f : 30f).ToList(), RoadConstants.RoadWidth);
         var off = new List<StructurePiece>();
         List<List<StructurePiece>> sides = DvergrViaduct.BankParapet(end, ground, dir, side, 90f, BridgeLayout.YawDegrees(dir), off);
         Assert.Equal(2, sides.Count);
@@ -394,8 +393,8 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
         Assert.Contains(inside, p => p.Prefab == DvergrViaduct.Arch);
         Assert.Contains(inside, p => p.Prefab == StairRailing.ParapetCapPrefab);
         Assert.Equal(baseTaken, !inside.Exists(p => p.Prefab == StairRailing.ParapetPrefab));
-        // The course carried on under the arch and cap, its top flush with the road, under the turn's inside edge: kept (the
-        // owner's base at (9054, 54.6, 126) in game).
+        // The course carried on under the arch and cap, its top flush with the road, under the turn's inside edge: kept (as the
+        // base built by hand at (9054, 54.6, 126) in game).
         Assert.Contains(inside, p => p.Prefab == StairRailing.ParapetHalfCoursePrefab && Flat(p, end.Edge - end.Up + side * 2.5f)
             && Mathf.Abs(p.Position.y + DvergrViaduct.Extents(p.Prefab).y - end.Height) < 0.01f);
         Assert.Equal(baseTaken, off.Exists(p => p.Prefab == StairRailing.ParapetPrefab));
@@ -420,7 +419,7 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
     {
         var road = new List<Vector2>();
         for (float x = -10f; x <= 10f; x += 1f) road.Add(new Vector2(x, 0f));
-        RoadSpatialGrid.CommitLevelled(road, road.Select(_ => 30f).ToList(), RoadConstants.DefaultRoadWidth);
+        RoadSpatialGrid.CommitLevelled(road, road.Select(_ => 30f).ToList(), RoadConstants.RoadWidth);
         // An unknown prefab is a unit box (half 0.5): its underside is `above` over the surface.
         var piece = new StructurePiece { Prefab = "unit", Position = new Vector3(0f, 30f + above + 0.5f, 0f) };
         Assert.Equal(onTheRoad, DvergrViaduct.OnTheRoad(piece, new Vector2(1f, 0f), new Vector2(0f, 1f)));
@@ -469,6 +468,43 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
             for (float v = -hv; v <= hv + 1e-3f; v += 0.5f)
                 hi = Mathf.Max(hi, BuriedPieces.MeshHeight(p.Position.x + u, p.Position.z + v, EastEndGround));
         return hi >= p.Position.y - hy - SupportGraph.Reach;
+    }
+
+    // ------------------------------------------------------------ an end met by a flight off the deck
+
+    /// <summary>A 45 m viaduct's NW end at (5663.7, 3248.3) as laid in game: its deck (course top 52.26) heading NW, the end
+    /// met by a 4 m flight off the deck (no end stairs), the deck's course 6 m across (three blocks at -2, 0, 2 across, its
+    /// arches at 2.5) under the flight's 4 m.</summary>
+    private static readonly Vector2 FlightDir = new Vector2(-1f, 1f).normalized, FlightSide = new Vector2(-1f, -1f).normalized;
+
+    private static StructureEnds.End FlightEnd(int steps = 0) =>
+        new(new Vector2(5663.737f, 3248.263f), -FlightDir, 52.26f, steps,
+            flight: steps == 0 ? new DeckFlight(new Vector2(5689.1f, 3262.2f), new Vector2(-1f, 0f), 43.26f, new StairPlan(), StairKit.BlackMarble) : null);
+
+    /// <summary>The ground there: falling away under the end to 46.</summary>
+    private static float FlightGround(Vector2 p) => 46f;
+
+    /// <summary>The deck's end corners beside the flight's top (across 2 to 3 each side, the last metre of the end module) stood
+    /// open, a 2 m drop onto the flight's lower leg on one side and 5.8 m to the ground on the other: each is closed by the
+    /// cap the end stairs' parapet stands on the deck beside their top step, on the deck, and nothing past the edge (no arch
+    /// over it, which would stand into the flight's top posts; no bank parapet).</summary>
+    [Fact]
+    public void AFlightOffTheDeckHasTheDecksCornersBesideItClosed()
+    {
+        StructureEnds.End end = FlightEnd();
+        List<List<StructurePiece>> sides = DvergrViaduct.BankParapet(end, FlightGround, FlightDir, FlightSide, 90f, BridgeLayout.YawDegrees(FlightDir));
+        Assert.Equal(2, sides.Count);
+        List<StructurePiece> laid = sides.SelectMany(s => s).ToList();
+        Assert.True(laid.Count == 2 && laid.All(p => p.Prefab == StairRailing.ParapetCapPrefab), $"laid: {Say(laid)}");
+        Vector2 across = new(-FlightSide.x, -FlightSide.y);
+        foreach (int side in new[] { -1, 1 })
+        {
+            // Centred on the corner: half a metre back from the edge, 2.5 out (the arches' line), standing on the deck.
+            Vector2 want = end.Edge + end.Up * 0.5f + across * (side * 2.5f);
+            Assert.True(laid.Count(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), want) < 0.01f
+                && Mathf.Abs(p.Position.y - (end.Height + 0.5f)) < 0.01f) == 1, $"no cap at {want}; laid: {Say(laid)}");
+        }
+        Assert.All(laid, p => Assert.Equal(StructurePieceKind.ViaductParapet, p.Kind));
     }
 
     private static float Apart(float a, float b) => Mathf.Abs(StairLayout.Wrap(a - b + 180f) - 180f);

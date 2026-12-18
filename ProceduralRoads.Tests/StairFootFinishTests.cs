@@ -12,8 +12,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A staircase's own foot with no road past it (RoadStairRuns.Lay: finished onto nothing) is finished by the end rule onto the
 /// ground past it, in the order a top is (StairLayout.FinishFoot: landing first, then a stair down, bare last), and the end
-/// audit reads it finished (assistant-written, 11 Nov 2026). Before, such a foot was left bare where its rule chose a stair
-/// down, and the audit counted it unfinished.
+/// audit reads it finished, never left bare where its rule chooses a stair down.
 /// </summary>
 [Collection("StairLayout")]
 public class StairFootFinishTests : IDisposable
@@ -83,40 +82,27 @@ public class StairFootFinishTests : IDisposable
 
     /// <summary>
     /// A road staircase set off at its road's first point on a side slope (offline, Fixtures/stair-foot-no-road-bank.txt): its
-    /// foot's left corner 1.5 m under a bank, its right 0.65 m over the ground falling away: the rule's stair down. Laid bare,
-    /// the audit reads it a gap. Finished by the end rule, landing first: a floor at the foot's height out from it, cut
-    /// into the bank, its far corners within a step: the audit reads it finished, with a way off. A stair on down in its place
-    /// (into the bank, its low edge met at a side) is laid only where the floor is not, before the floor then a stair down.
+    /// foot's corners on either side of a bank, read at 4 m as the step back's case and the short's (the corners disagree).
+    /// Laid bare, the audit reads it a gap. Its case's own rows (the step back's, more floors
+    /// on out from it) end short of the bank: past them it climbs 1.35 m within the room beyond (one
+    /// road width beyond the exit, the floors laid past counting, at no more than the road's grade over it), so no finish has a way
+    /// off and the foot is left unfinished (its road refused, <see cref="AFootNoFinishFitsRefusesItsRoad"/>). The step back's floors are not
+    /// laid as its finish here; a foot finished by its case's rows onto room beyond
+    /// is pinned by BackToBackFinishTests.AFootWhereBothFinishesFitIsFinishedBackToBack.
     /// </summary>
     [Fact]
-    public void AFootWithNoRoadPastItIsFinishedByTheEndRuleLandingFirst()
+    public void AFootWithNoRoadPastItOnABankHasNoFinishWithRoomBeyond()
     {
         var (plan, world) = Load();
         _scope.WithWorld(world);
         Func<float, float, float> ground = (x, z) => RoadStairRuns.GroundAt(x, z, world);
-        StairEnds.End bare = RoadStairRuns.FootEnd(plan, Finished(plan, world))!;
-        // Bare, it is not finished: no way off it by the one rule (a floor laid off it would not land; read at either corner,
-        // it was walked off at the one but unfinished).
-        Assert.True(bare.Rule == StairEnds.Case.Reverse && bare.Verdict == StairEnds.Verdict.Gap, "laid bare: " + StairEnds.Line(bare));
+        Assert.Equal(StairEnds.Case.StepBack, StairLayout.FootCases(plan, ground, RoadStairRuns.Width)[0]);
+        StairEnds.End bare = RoadStairRuns.FootEnd(plan, Finished(plan, world), TestRecord.Current)!;
+        Assert.True(bare.Verdict == StairEnds.Verdict.Gap, "laid bare: " + StairEnds.Line(bare));
 
-        StairPlan alone = plan.Copy(deepPieces: true);
         var path = new List<Vector2> { new(plan.Foot!.Value.x, plan.Foot.Value.z), new(plan.End.x, plan.End.z) };
-        Vector3? foot = RoadStairRuns.FinishFootOntoNothing(plan, path, 0, 1, world, new List<RoadStairSpan>(), null);
-        Assert.True(foot != null, "not finished: " + StairEnds.Line(bare));
-        StairEnds.End end = RoadStairRuns.FootEnd(plan, Finished(plan, world))!;
-        Assert.True(end.Verdict == StairEnds.Verdict.Ok && StairEnds.Unfinished(end) == null, StairEnds.Line(end));
-        Assert.True(end.FloorsPast == 1 && end.StairsPast == 0, "not its landing: " + StairEnds.Line(end));
-        Assert.True(RoadStairRuns.FootFinished(plan, ground));
-        // Once finished, never again (the plan is cached as laid, finished).
-        Assert.Null(RoadStairRuns.FinishFootOntoNothing(plan, path, 0, 1, world, new List<RoadStairSpan>(), null));
-
-        // No floor kept: the stair down in place, its new low edge the foot.
-        StairLayout.FootFinish down = StairLayout.FinishFoot(alone, ground, RoadStairRuns.Width, _ => true,
-            p => p.Pieces.First(q => q.Kind != StairPieceKind.Support).Kind == StairPieceKind.Stair && RoadStairRuns.FootFinished(p, ground));
-        Assert.Equal(StairLayout.FootFinish.DownInPlace, down);
-        StairEnds.End stair = RoadStairRuns.FootEnd(alone, Finished(alone, world))!;
-        Assert.True(stair.Verdict == StairEnds.Verdict.Ok && StairEnds.Unfinished(stair) == null, StairEnds.Line(stair));
-        Assert.True(stair.Edge!.Value.y < plan.Foot!.Value.y - 0.5f, StairEnds.Line(stair));
+        Assert.Null(RoadStairRuns.FinishFootOntoNothing(plan, path, 0, 1, world, new List<RoadStairSpan>(), null, TestRecord.Current, null));
+        Assert.False(RoadStairRuns.FootFinished(plan, ground, TestRecord.Current));
     }
     /// <summary>The run a plan's road would store (as the end reader reads a foot, RoadStairRuns.FootEnd).</summary>
     private static StairRun RunOf(StairPlan plan)
@@ -128,12 +114,13 @@ public class StairFootFinishTests : IDisposable
     }
 
     /// <summary>
-    /// A foot no finish fits refuses its road (the owner, 12 Nov 2026: refuse and reroute, as a top it cannot finish; not left
+    /// A foot no finish fits refuses its road (refuse and reroute, as a top it cannot finish; not left
     /// for the end audit). The captured foot with no road past it, laid bare, has no way off by the one floor-lands rule (a
     /// floor laid off it would not land; read at either corner, it was a way off but unfinished): the one finished-connection
     /// verdict every path asks of a road (RoadStairRuns.ConnectionRefusal, from generation's commit and from a planned road's
     /// check, BuiltRoadRefusal, for marked manual roads and approach trials) refuses it, on the finished ground the end audit
-    /// reads; finished by the end rule, it passes.
+    /// reads. No finish of it has room beyond (<see cref="AFootWithNoRoadPastItOnABankHasNoFinishWithRoomBeyond"/>):
+    /// still refused after the finisher tried.
     /// </summary>
     [Fact]
     public void AFootNoFinishFitsRefusesItsRoad()
@@ -143,11 +130,11 @@ public class StairFootFinishTests : IDisposable
         var span = new RoadStairSpan { Plan = plan, NoRoadAtFoot = true };
         var roads = new List<RoadSpatialGrid.PlannedPath>();
         Assert.Equal(RoadStairRuns.NoWayOffItsEnd, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out Vector2 at,
-            new List<StairRun> { RunOf(plan) }, _ => Finished(plan, world)));
+            TestRecord.Current, new List<StairRun> { RunOf(plan) }, _ => Finished(plan, world)));
         Assert.True(Vector2.Distance(at, new Vector2(plan.Foot!.Value.x, plan.Foot.Value.z)) < 3f, $"refused at {at}");
 
         var path = new List<Vector2> { new(plan.Foot!.Value.x, plan.Foot.Value.z), new(plan.End.x, plan.End.z) };
-        Assert.NotNull(RoadStairRuns.FinishFootOntoNothing(plan, path, 0, 1, world, new List<RoadStairSpan>(), null));
-        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, new List<StairRun> { RunOf(plan) }, _ => Finished(plan, world)));
+        Assert.Null(RoadStairRuns.FinishFootOntoNothing(plan, path, 0, 1, world, new List<RoadStairSpan>(), null, TestRecord.Current, null));
+        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current, new List<StairRun> { RunOf(plan) }, _ => Finished(plan, world)));
     }
 }

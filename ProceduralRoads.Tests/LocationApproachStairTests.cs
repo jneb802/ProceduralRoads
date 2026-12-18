@@ -75,91 +75,21 @@ public class LocationApproachStairTests : IDisposable
         _scope.Dispose();
     }
 
+    /// <summary>The location at the origin made ready as a predicted Location is (PlacedLocations.Predicted: the one record
+    /// builder, PlacedLocationReader.Record, no rocks, not turned), its ground the one preparation's
+    /// (PlacedLocations.Prepare, PrepareOne): the one placed approach owner then lays its way in, never onto it unready.</summary>
+    private static void ReadyAtOrigin(IReadOnlyList<LevelOp> ops, string prefab = "MountainWell1")
+    {
+        WorldGenerator world = WorldGenerator.instance!;
+        float root = LocationLevelling.CentreHeight(new Vector2(0f, 0f), world);
+        PlacedLocations.Remember(PlacedLocationReader.Record(new Vector2(0f, 0f), prefab, 0f, root, ops, (_, _, _) => new List<LocationRock>()));
+        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z), TestRecord.Current);
+        Assert.True(PlacedLocations.TryGetReady(new Vector2(0f, 0f), out _), "not made ready");
+    }
+
     private static void SetPathfinder(RoadPathfinder? pathfinder) =>
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
             .SetValue(null, pathfinder);
-
-    private RoadStairSpan? Lay(Vector2 end, IReadOnlyList<LevelOp>? ops, out string why)
-    {
-        var path = new List<Vector2> { end + new Vector2(-30f, 0f), end };
-        return RoadStairRuns.LayLocationApproach(end, _world.GetHeight(end.x, end.y), StairLayout.Bearing(path[0], end),
-            new Vector2(0f, 0f), 52f, ops, false, path, 1, new List<RoadStairSpan>(), _world, out why);
-    }
-
-    /// <summary>
-    /// An approach trial counts nothing a road's approach counts (RoadStairRuns.LayLocationApproach with tally false, as
-    /// RoadNetworkGenerator.TrialBuilds lays them): laid for a trial, the approach up to the apron leaves the road's counts
-    /// (its layouts, aims buried, laid beside their aim, facing reruns, laid not facing in, location checks across its road) as
-    /// they were, and is counted among the trials' layouts; laid for a road, it is counted among the road's.
-    /// </summary>
-    [Fact]
-    public void AnApproachLaidForATrialCountsNothingOfARoads()
-    {
-        Vector2 end = new(-24f, 0f);
-        var path = new List<Vector2> { end + new Vector2(-30f, 0f), end };
-        RoadStairSpan? Laid(bool tally) => RoadStairRuns.LayLocationApproach(end, _world.GetHeight(end.x, end.y), StairLayout.Bearing(path[0], end),
-            new Vector2(0f, 0f), 52f, Apron, false, path, 1, new List<RoadStairSpan>(), _world, out _, tally);
-        (int, int, int, int, int, int) Roads() => (RoadStairRuns.ApproachLayouts, RoadStairRuns.AimsBuried, RoadStairRuns.LaidBesideTheirAim,
-            RoadStairRuns.ApproachFacingReruns, RoadStairRuns.ApproachesNotFacingIn, RoadStairRuns.LocationChecksAcross);
-        var before = Roads();
-        int trials = RoadStairRuns.TrialApproachLayouts;
-        Assert.NotNull(Laid(tally: false));
-        Assert.Equal(before, Roads());
-        Assert.True(RoadStairRuns.TrialApproachLayouts > trials, "no trial layout counted");
-        Assert.NotNull(Laid(tally: true));
-        Assert.True(RoadStairRuns.ApproachLayouts > before.Item1, "no road layout counted");
-    }
-
-    [Fact]
-    public void ARoadEndBelowALocationsApronGetsAStaircaseUpToIt()
-    {
-        RoadStairSpan? span = Lay(new Vector2(-24f, 0f), Apron, out string why);
-
-        Assert.True(span != null, why);
-        StairPlan plan = span!.Plan;
-        Assert.False(plan.Reversed);
-        Assert.Equal(new Vector2(-24f, 0f), span.FromPoint);
-        // It ends on the apron, at the apron's height, just inside its edge.
-        Assert.InRange(plan.End.y, 52f - StairLayout.ReachHeight, 52f + StairLayout.ReachHeight);
-        float reached = new Vector2(plan.End.x, plan.End.z).magnitude;
-        // At its edge: no further onto the apron than its lip, and short of it by no more than the step off its top
-        // (StairLayout.ProudReach): a walker stepping straight off its middle lands on the flat. It ends 0.25 m short of the
-        // edge, where it was 5 cm onto the flat when a piece's burial was read at its inside only: that layout buried a turn's
-        // filler 0.78 m and a stair 0.47 m at their edges (StairLayout.Cover).
-        Assert.InRange(reached, LevelRadius - RoadStairRuns.LipReach, LevelRadius + StairLayout.ProudReach);
-        Assert.True(StairLayout.Terminal(plan) is { } exit && plan.End.y - _world.GetHeight(exit.Edge.x + exit.Direction.x * StairLayout.ProudReach,
-            exit.Edge.z + exit.Direction.y * StairLayout.ProudReach) <= StairLayout.StepUp, "its top stands over a drop");
-        // Nothing walked far onto the apron.
-        foreach (StairPiece piece in plan.Pieces.Where(p => p.Kind != StairPieceKind.Support))
-            Assert.True(new Vector2(piece.Position.x, piece.Position.z).magnitude >= LevelRadius - RoadStairRuns.LipReach,
-                $"{piece.Kind} at {piece.Position}");
-        float buried = RoadStairRuns.Cover(plan, (x, z) => _world.GetHeight(x, z));
-        Assert.True(buried <= StairCover.ApproachRefusal, $"buried {buried:F2} m");
-    }
-
-    [Fact]
-    public void ARoadEndAboveTheApronGetsAStaircaseDownToIt()
-    {
-        // The same location, sunk into the ground: the road arrives above it, 25 m out (from 24 m the top arrived on the road's
-        // end's ring only within the search's old band round the circle; an arrival is the start's precise target now,
-        // RoadEndRing.Allows, decision 6j).
-        var sunk = new[] { new LevelOp(0f, 0f, -12f, LevelRadius, false) };
-        var world = new SunkWorld();
-        _scope.WithWorld(world);
-        var end = new Vector2(-25f, 0f);
-        var path = new List<Vector2> { end + new Vector2(-30f, 0f), end };
-        RoadStairSpan? span = RoadStairRuns.LayLocationApproach(end, world.GetHeight(end.x, end.y), StairLayout.Bearing(path[0], end),
-            new Vector2(0f, 0f), 52f, sunk, false, path, 1, new List<RoadStairSpan>(), world, out string why);
-
-        Assert.True(span != null, why);
-        // Laid from the pit floor up: its top, with the landing the road meets, at the road's end.
-        Assert.True(span!.Plan.Reversed);
-        Assert.InRange(Vector2.Distance(span.FromPoint, end), 0f, StairLayout.ReachRadius + StairLayout.PieceRun);
-        Assert.InRange(span.FromHeight, 52f - StairLayout.ReachHeight, 52f + StairLayout.ReachHeight);
-        Assert.Equal(40f, span.ToHeight, 2);
-        float bottom = span.Plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair).Min(p => p.Position.y);
-        Assert.InRange(bottom, 40f - 2f * StairLayout.PieceRise, 40f);
-    }
 
     /// <summary>52 m flat, falling at 1.2 inside 22 m to a pit floor of 40 m; the location's centre stands at 52.</summary>
     private sealed class SunkWorld : WorldGenerator
@@ -172,21 +102,6 @@ public class LocationApproachStairTests : IDisposable
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override int GetSeed() => 77;
-    }
-
-    [Fact]
-    public void NoStaircaseWithoutAKnownApronOrWhereTheRoadIsAlreadyLevelWithIt()
-    {
-        Assert.Null(Lay(new Vector2(-24f, 0f), null, out string why));
-        Assert.Equal("no levelling known", why);
-        // Two levels: no single apron to aim for.
-        Assert.Null(Lay(new Vector2(-24f, 0f), new[] { Apron[0], new LevelOp(0f, 0f, 3f, 6f, false) }, out why));
-        Assert.Equal("no single flat level", why);
-        // An apron at the road's own height.
-        Assert.Null(Lay(new Vector2(-24f, 0f), new[] { new LevelOp(0f, 0f, -12f, LevelRadius, false) }, out why));
-        Assert.Equal("level enough", why);
-        Assert.Null(Lay(new Vector2(-70f, 0f), Apron, out why));
-        Assert.Equal("too far", why);
     }
 
     /// <summary>
@@ -211,27 +126,10 @@ public class LocationApproachStairTests : IDisposable
         }
         float Ground(float x, float z) => _world.GetHeight(x, z);
         var none = new List<RoadStairSpan>();
-        Assert.Equal(RoadStairRuns.AcrossItsRoad, RoadStairRuns.LocationConflict(plan, new Vector2(0f, 0f), path, 1, Ground, _world, none, null, 90f, 38.5f));
-        Assert.Equal(RoadStairRuns.AcrossItsRoad, RoadStairRuns.LocationConflict(plan, new Vector2(0f, 0f), path, 1, Ground, _world, none, null, 90f));
-        Assert.Equal("", RoadStairRuns.LocationConflict(ringed, new Vector2(0f, 0f), path, 1, Ground, _world, none, null, 90f, 38.5f));
-        Assert.Equal("", RoadStairRuns.LocationConflict(ringed, new Vector2(0f, 0f), path, 1, Ground, _world, none, null, 90f));
-    }
-
-    [Fact]
-    public void ItMayCrossItsOwnLocationsFootprintButNoOther()
-    {
-        // Another location's footprint over the face the staircase must climb.
-        RoadLocationProtection.Set(new[]
-        {
-            new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint),
-            new RoadLocationProtection.Footprint(new Vector2(-17f, 0f), 4f),
-            new RoadLocationProtection.Footprint(new Vector2(-17f, 6f), 4f),
-            new RoadLocationProtection.Footprint(new Vector2(-17f, -6f), 4f),
-            new RoadLocationProtection.Footprint(new Vector2(-12f, 12f), 5f),
-            new RoadLocationProtection.Footprint(new Vector2(-12f, -12f), 5f),
-        });
-        Assert.Null(Lay(new Vector2(-24f, 0f), Apron, out string why));
-        Assert.StartsWith("another location at (", why);
+        Assert.Equal(RoadStairRuns.AcrossItsRoad, RoadStairRuns.LocationConflict(plan, new Vector2(0f, 0f), path, 1, Ground, _world, none, TestRecord.Current, null, 90f, 38.5f));
+        Assert.Equal(RoadStairRuns.AcrossItsRoad, RoadStairRuns.LocationConflict(plan, new Vector2(0f, 0f), path, 1, Ground, _world, none, TestRecord.Current, null, 90f));
+        Assert.Equal("", RoadStairRuns.LocationConflict(ringed, new Vector2(0f, 0f), path, 1, Ground, _world, none, TestRecord.Current, null, 90f, 38.5f));
+        Assert.Equal("", RoadStairRuns.LocationConflict(ringed, new Vector2(0f, 0f), path, 1, Ground, _world, none, TestRecord.Current, null, 90f));
     }
 
     /// <summary>The ground a location the game places after its roads is expected to leave is the game's own build,
@@ -276,9 +174,10 @@ public class LocationApproachStairTests : IDisposable
     public void AGeneratedRoadToTheLocationClimbsTheLastStretchOnStairs()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        ReadyAtOrigin(Apron);
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the apron"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
 
         StairRun run = Assert.Single(StairStructures.Runs);
         float top = run.Pieces.Where(p => p.Kind != StructurePieceKind.StairSupport).Max(p => p.Position.y);
@@ -295,9 +194,10 @@ public class LocationApproachStairTests : IDisposable
     public void AGeneratedRoadsApproachStartsOnALevelPad()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        ReadyAtOrigin(Apron);
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the apron"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
 
         StairRun run = Assert.Single(StairStructures.Runs);
         var foot = new Vector3(run.From.x, 0f, run.From.y);
@@ -345,32 +245,23 @@ public class LocationApproachStairTests : IDisposable
         };
         // Its own cave ground, not the lattice: in the footprint the lattice reads the location this class preloads at the origin
         // (the apron's), which is not this cave.
-        return RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, RoadStairRuns.LayoutGround.Own(CaveGround), (x, z) => Heightmap.Biome.Mountain, 77, out why, rock);
+        return RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, RoadStairRuns.LayoutGround.Own(CaveGround), (x, z) => Heightmap.Biome.Mountain, 77, out why, TestRecord.Current, rock, RoadLocationProtection.KeepsGround);
     }
 
     /// <summary>A way onto a landing whose legs ask what holds up their pieces of the answers its other legs gave on its ground
-    /// (StairSupport.Answers, kept while the generation keeps memory for speed) is the way laid choosing every piece afresh,
-    /// field for field; some of its legs' pieces were answered, not chosen again.</summary>
+    /// (StairSupport.Answers) is laid, the same again; some of its legs' pieces were answered, not chosen again.</summary>
     [Fact]
-    public void AnApproachsLegsLaidOnItsAnswersAreThoseChosenAfresh()
+    public void AnApproachsLegsAreLaidOnItsAnswers()
     {
-        bool low = GenerationMemory.Low;
-        try
-        {
-            GenerationMemory.Low = true;
-            RoadStairRuns.ResetCache();
-            long before = StairSupport.AnswersReused;
-            RoadStairSpan? afresh = PlanAtCave(new Vector2(24f, 0f), out string why);
-            Assert.True(afresh != null, why);
-            Assert.Equal(before, StairSupport.AnswersReused);
-            GenerationMemory.Low = false;
-            RoadStairRuns.ResetCache();
-            RoadStairSpan? answered = PlanAtCave(new Vector2(24f, 0f), out why);
-            var differences = StairRowLayTests.Differences(afresh, answered);
-            Assert.True(differences.Count == 0, string.Join("; ", differences));
-            Assert.True(StairSupport.AnswersReused > before, "no leg of the approach was answered");
-        }
-        finally { GenerationMemory.Low = low; }
+        RoadStairRuns.ResetCache();
+        long before = StairSupport.AnswersReused;
+        RoadStairSpan? answered = PlanAtCave(new Vector2(24f, 0f), out string why);
+        Assert.True(answered != null, why);
+        Assert.True(StairSupport.AnswersReused > before, "no leg of the approach was answered");
+        RoadStairRuns.ResetCache();
+        RoadStairSpan? again = PlanAtCave(new Vector2(24f, 0f), out why);
+        var differences = StairRowLayTests.Differences(answered, again);
+        Assert.True(differences.Count == 0, string.Join("; ", differences));
     }
 
     /// <summary>An approach laid out up the face another approach of the same location climbs (a way in it has, LocationWaysIn) is
@@ -380,9 +271,8 @@ public class LocationApproachStairTests : IDisposable
     [Fact]
     public void AnApproachUpTheFaceAnotherClimbsIsRefusedAtItsAim()
     {
-        using var corridor = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
-        RoadNetworkGenerator.RoadSnap = 6f;
-        RoadNetworkGenerator.CorridorSnap = 14f;
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         StairStructures.Reset();
         LocationWaysIn.Reset();
         var end = new Vector2(24f, 0f);
@@ -395,34 +285,18 @@ public class LocationApproachStairTests : IDisposable
         beside.End = first.Plan.End + new Vector3(0f, 0f, 6f);
         StairRun twin = StairRun.FromPlan(first.FromPoint + new Vector2(0f, 6f), first.ToPoint + new Vector2(0f, 6f), RoadStairRuns.Width, beside);
         twin.KeepsLocationRocks = true;
-        twin.ExpectedLocation = (new Vector2(0f, 0f), 50f);
         StairStructures.Add(twin);
         try
         {
             // The first layout is the twin's way in: the rule holds it.
-            Assert.True(RoadStairRuns.DuplicatesAWayIn(first.Plan, new Vector2(0f, 0f)));
+            Assert.True(RoadStairRuns.DuplicatesAWayIn(first.Plan, new Vector2(0f, 0f), TestRecord.Current));
 
             RoadStairSpan? second = PlanAtCave(end, out why);
 
             if (second == null) Assert.Contains(RoadStairRuns.BesideAnApproach, why);
-            else Assert.False(RoadStairRuns.DuplicatesAWayIn(second.Plan, new Vector2(0f, 0f)), "laid as the twin's way in");
+            else Assert.False(RoadStairRuns.DuplicatesAWayIn(second.Plan, new Vector2(0f, 0f), TestRecord.Current), "laid as the twin's way in");
         }
         finally { StairStructures.Reset(); }
-    }
-
-    [Fact]
-    public void AnOffCentreFloorWaitsForTheLocationToBePlaced()
-    {
-        var world = new HillsideWorld();
-        _scope.WithWorld(world);
-        var end = new Vector2(24f, 0f);
-        var path = new List<Vector2> { new Vector2(54f, 0f), end };
-        Assert.Null(RoadStairRuns.LayLocationApproach(end, world.GetHeight(end.x, end.y), 270f, new Vector2(0f, 0f), 50f, CaveFloor, true,
-            path, 1, new List<RoadStairSpan>(), world, out string why));
-        Assert.Equal(RoadStairRuns.NotPlacedBeforeItsRoad, why);
-        Assert.Null(RoadStairRuns.LayLocationApproach(end, world.GetHeight(end.x, end.y), 270f, new Vector2(0f, 0f), 50f, CaveFloor, false,
-            path, 1, new List<RoadStairSpan>(), world, out why));
-        Assert.Equal("flat off its centre, turned at random", why);
     }
 
     [Fact]
@@ -437,7 +311,7 @@ public class LocationApproachStairTests : IDisposable
         };
         PlacedLocationShape shape = PlacedLocationShape.Of(request.Centre, 90f, CaveFloor[0], 0f, null, CaveGround, prefab: prefab);
         RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, RoadStairRuns.LayoutGround.Own(CaveGround), (x, z) => Heightmap.Biome.Mountain, 77,
-            out string why, placed: shape);
+            out string why, TestRecord.Current, inFootprint: RoadLocationProtection.KeepsGround, placed: shape);
 
         Assert.True(span != null, why);
         Vector2 top = new Vector2(span!.Plan.End.x, span.Plan.End.z);
@@ -459,7 +333,7 @@ public class LocationApproachStairTests : IDisposable
         Vector2 top = new Vector2(plan.End.x, plan.End.z);
         Assert.InRange(Vector2.Distance(top, landing), 0f, RoadStairRuns.LedgeReach + RoadStairRuns.FinishReach);
         Assert.InRange(plan.End.y, CaveGround(top.x, top.y) - StairLayout.ReachHeight, CaveGround(top.x, top.y) + StairLayout.ReachHeight);
-        float buried = RoadStairRuns.Cover(plan, CaveGround);
+        float buried = RoadStairRuns.Cover(plan, CaveGround, RoadLocationProtection.KeepsGround);
         Assert.True(buried <= StairCover.ApproachRefusal, $"buried {buried:F2} m");
         // Never down in the entrance: no piece within the floor's smoothing.
         foreach (StairPiece piece in plan.Pieces.Where(p => p.Kind != StairPieceKind.Support))
@@ -521,8 +395,8 @@ public class LocationApproachStairTests : IDisposable
         var road = new List<Vector2> { foot + new Vector2(0f, -40f), foot + new Vector2(0f, -20f), roadEnd };
         var centre = roadEnd + new Vector2(0f, 60f);
 
-        Assert.Equal("on another staircase", RoadStairRuns.LocationConflict(on, centre, road, road.Count - 1, Slope, _world, new[] { laid }));
-        Assert.Equal("", RoadStairRuns.LocationConflict(on, centre, road, road.Count - 1, Slope, _world, new[] { laid }, meet: roadEnd));
+        Assert.Equal("on another staircase", RoadStairRuns.LocationConflict(on, centre, road, road.Count - 1, Slope, _world, new[] { laid }, TestRecord.Current));
+        Assert.Equal("", RoadStairRuns.LocationConflict(on, centre, road, road.Count - 1, Slope, _world, new[] { laid }, TestRecord.Current, meet: roadEnd));
     }
 
     /// <summary>The top row of a laid staircase is read back off its pieces: its far edge, the
@@ -540,14 +414,14 @@ public class LocationApproachStairTests : IDisposable
         StairRun run = StairRun.FromPlan(foot, new Vector2(plan.End.x, plan.End.z), RoadStairRuns.Width, plan);
         var end = new Vector2(plan.End.x, plan.End.z);
 
-        StairContinuation? top = RoadStairRuns.TopAt(end, plan.End.y, run.Pieces);
+        StairContinuation? top = RoadStairRuns.TopAt(end, plan.End.y, run.Pieces, run.Width);
 
         Assert.True(top.HasValue);
         Assert.True(Vector2.Distance(top!.Value.Edge, end) < 0.05f, $"edge {top.Value.Edge}, end {end}");
         Assert.Equal(plan.End.y, top.Value.Height, 3);
         Assert.Equal(plan.EndHeading, top.Value.Heading, 3);
         Assert.Equal(topLandings > 0 ? StairPieceKind.Landing : StairPieceKind.Stair, top.Value.Kind);
-        Assert.Null(RoadStairRuns.TopAt(foot, Slope(foot.x, foot.y), run.Pieces));
+        Assert.Null(RoadStairRuns.TopAt(foot, Slope(foot.x, foot.y), run.Pieces, run.Width));
     }
 
     /// <summary>A cave's approach from the top of the staircase its road ends on carries on from that
@@ -570,7 +444,7 @@ public class LocationApproachStairTests : IDisposable
         var row = new StairContinuation(end, 270f, height, StairPieceKind.Stair);
 
         RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, RoadStairRuns.LayoutGround.Own(CaveGround), (x, z) => Heightmap.Biome.Mountain, 77,
-            out string why, onStairs: row);
+            out string why, TestRecord.Current, inFootprint: RoadLocationProtection.KeepsGround, onStairs: row);
 
         Assert.True(span != null, why);
         StairPlan plan = span!.Plan;
@@ -578,11 +452,16 @@ public class LocationApproachStairTests : IDisposable
         // No sunk foot: nothing walked below the row it carries on from.
         foreach (StairPiece piece in plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair))
             Assert.True(piece.Position.y >= height - 0.01f, $"{piece.Kind} at {piece.Position} under the row at {height:F2}");
+        var firstRow = plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair || p.Kind == StairPieceKind.Landing).Take(StairLayout.Lanes(plan.Width)).ToList();
+        StairPiece first = firstRow[0];
+        // A floor row carried on from a placed stair row may turn up to MaxJoinTurnSteps (90 degrees, pivoting on the inside
+        // corner with its wedge filled, StairLayout.MaxJoinTurnSteps); a stair row turns up to MaxStairTurnSteps (67.5 degrees).
+        int maxTurn = first.Kind == StairPieceKind.Landing ? StairLayout.MaxJoinTurnSteps : StairLayout.MaxStairTurnSteps;
         float turned = Mathf.Abs(StairLayout.Wrap(plan.StartHeading - row.Heading + 180f) - 180f);
-        Assert.True(turned <= StairLayout.MaxStairTurnSteps * StairLayout.HeadingStep + 0.01f, $"sets off at {plan.StartHeading}");
-        StairPiece first = plan.Pieces.First(p => p.Kind == StairPieceKind.Stair || p.Kind == StairPieceKind.Landing);
+        Assert.True(turned <= maxTurn * StairLayout.HeadingStep + 0.01f, $"sets off at {plan.StartHeading} ({first.Kind})");
         float heading = first.Kind == StairPieceKind.Stair ? StairLayout.Wrap(first.YawDegrees + 180f) : first.YawDegrees;
-        Vector2 back = new Vector2(first.Position.x, first.Position.z) - StairLayout.Forward(heading) * (StairLayout.PieceRun / 2f);
+        Vector2 rowMid = new(firstRow.Average(p => p.Position.x), firstRow.Average(p => p.Position.z));
+        Vector2 back = rowMid - StairLayout.Forward(heading) * (StairLayout.PieceRun / 2f);
         if (turned < 0.01f)
             Assert.True(Vector2.Distance(back, end) < 0.05f, $"first piece starts at {back}, the row's edge is {end}");
         else
@@ -614,7 +493,7 @@ public class LocationApproachStairTests : IDisposable
         var row = new StairContinuation(end, 270f, height, StairPieceKind.Stair);
 
         RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, RoadStairRuns.LayoutGround.Own(Ground), (x, z) => Heightmap.Biome.Mountain, 77,
-            out string why, onStairs: row);
+            out string why, TestRecord.Current, inFootprint: RoadLocationProtection.KeepsGround, onStairs: row);
 
         Assert.True(span != null, why);
         foreach (StairPiece piece in span!.Plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair))
@@ -623,24 +502,26 @@ public class LocationApproachStairTests : IDisposable
 
     /// <summary>A location a staircase reaches is reached, with no road near it: the network counts its
     /// staircases (MountainCave02 -2560,1536: its staircase's top 38.8 m out, the nearest road
-    /// 52 m, counted unreached). Its top (42 m) is level with the location's ground at its edge on its side (42.4 m).</summary>
+    /// 52 m, counted unreached). Its top (about 43 m) is level with the location's ground at its edge on its side (42.4 m). The 4 m
+    /// staircase is laid to 28 m out: its top row's walked pieces stand a lane off its axis and a piece's half back from its
+    /// end, and laid to 30 m its nearest would stand 32.2 m out, past the location's reach (32 m).</summary>
     [Fact]
     public void ALocationAStaircaseReachesIsServedByTheNetwork()
     {
         float Slope(float x, float z) => 30f + 0.4f * (x + 60f);
-        StairPlan plan = StairLayout.Build(new Vector2(-60f, 0f), new Vector2(-30f, 0f), Slope);
+        StairPlan plan = StairLayout.Build(new Vector2(-60f, 0f), new Vector2(-28f, 0f), Slope);
         Assert.True(plan.Reached, plan.Reason);
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
 
-        StairStructures.Add(StairRun.FromPlan(new Vector2(-60f, 0f), new Vector2(-30f, 0f), 2f, plan));
+        StairStructures.Add(StairRun.FromPlan(new Vector2(-60f, 0f), new Vector2(-28f, 0f), RoadStairRuns.Width, plan));
 
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
     }
 
     /// <summary>A road's end not level with its location (<see cref="RoadNetworkGenerator.ReachRise"/>), over or under it,
-    /// does not reach the location unless an approach staircase was laid from it onto the location (a road does not end
-    /// below or above these locations). Before, only an end more than 20 m under was refused: a 100 m staircase ended
-    /// 45 m under Hildir's cave.</summary>
+    /// does not reach the location unless a staircase it ends on is level with it (a road does not end
+    /// below or above these locations), however little under (never, say, a 100 m staircase ending 45 m under Hildir's
+    /// cave).</summary>
     [Fact]
     public void ARoadEndNotLevelWithItsLocationDoesNotReachItWithoutAnApproach()
     {
@@ -648,17 +529,15 @@ public class LocationApproachStairTests : IDisposable
         var endNotLevel = typeof(RoadNetworkGenerator).GetMethod("EndNotLevel", BindingFlags.NonPublic | BindingFlags.Static)!;
         var path = new List<Vector2>();
         for (int x = -120; x <= -24; x += 8) path.Add(new Vector2(x, 0f));
-        RoadSpatialGrid.PlannedPath plan = RoadSpatialGrid.PlanRoadPath(path, 4f, _world, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
+        RoadSpatialGrid.PlannedPath plan = RoadSpatialGrid.PlanRoadPath(path, 4f, _world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
         Assert.NotNull(plan);
-        string? Why(List<RoadStairSpan> stairs, List<RoadStairSpan>? approaches = null) => ((string refusal, string why)?)endNotLevel.Invoke(null, new object[] {
-            path, new List<RoadSpatialGrid.PlannedPath> { plan }, stairs, approaches ?? new List<RoadStairSpan>(), path[0], 0f, new Vector2(0f, 0f), 10f, false, true, true })
+        string? Why(List<RoadStairSpan> stairs) => ((string refusal, string why)?)endNotLevel.Invoke(null, new object[] {
+            path, new List<RoadSpatialGrid.PlannedPath> { plan }, stairs, path[0], 0f, new Vector2(0f, 0f), 10f, false, true, TestRecord.Current, true })
             is (_, string why) ? why : null;
         RoadStairSpan EndsOn(float height) => new() { FromIndex = path.Count - 3, ToIndex = path.Count - 1, FromPoint = path[path.Count - 3],
             FromHeight = 5f, ToPoint = path[path.Count - 1], ToHeight = height };
         // The platform is at 52 m; the road ends on the ground at 40 m, 12 m under it (20 m was allowed before).
         Assert.Contains("ends 12.0 m under its location", Why(new List<RoadStairSpan>()));
-        // An approach staircase laid from that end onto the location: reached by it.
-        Assert.Null(Why(new List<RoadStairSpan>(), new List<RoadStairSpan> { new() { FromIndex = path.Count - 1, ToIndex = path.Count - 1 } }));
         // The road ends on a staircase's top: within a step of the platform, two metres over it, 45 m under it.
         Assert.Null(Why(new List<RoadStairSpan> { EndsOn(52f + RoadNetworkGenerator.ReachRise) }));
         Assert.Contains("ends 2.0 m over its location", Why(new List<RoadStairSpan> { EndsOn(54f) }));
@@ -670,8 +549,8 @@ public class LocationApproachStairTests : IDisposable
     }
 
     /// <summary>A road whose end stands under its location and from which no approach can be laid is refused, and the location
-    /// left unreached: there is no last-resort road for it any more (it was built ending under its location, and the location
-    /// counted reached by it).</summary>
+    /// left unreached: no last-resort road is built ending under its location, and the location is not counted reached by
+    /// one.</summary>
     [Fact]
     public void ARoadEndingUnderItsLocationWithNoApproachIsRefused()
     {
@@ -680,16 +559,16 @@ public class LocationApproachStairTests : IDisposable
         LocationLevelling.Source = c => c.magnitude < 0.5f ? raised : null;
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
-        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the apron"));
+        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
         Assert.Equal(RoadNetworkGenerator.NotLevelRefusal, RoadSpatialGrid.LastRefusal);
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
     }
 
     /// <summary>Outside the Mountains (<see cref="RoadNetworkGenerator.ApproachStairsAt"/>) no approach staircase is laid, and a
     /// road that only comes close is not enough: one ending well under its platform is refused, and the location is
-    /// not reached. Before, it was kept and counted the location reached.</summary>
+    /// not reached.</summary>
     [Fact]
     public void ARoadEndingUnderItsLocationOutsideTheMountainsIsRefusedToo()
     {
@@ -698,15 +577,15 @@ public class LocationApproachStairTests : IDisposable
         LocationLevelling.Source = c => c.magnitude < 0.5f ? raised : null;
         RoadNetworkGenerator.Reset();
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
         // Refused before any search: none of its doors on the ground round it is level with its platform, and nothing can
         // climb to it outside the Mountains (RoadNetworkGenerator.NoLevelDoor).
-        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the apron"));
+        Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
         Assert.Equal(RoadNetworkGenerator.NoLevelDoorRefusal, RoadSpatialGrid.LastRefusal);
 
         Assert.Empty(StairStructures.Runs);
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
     }
 
     /// <summary>A location on a platform raised 15 m over the apron, no staircase searched, so no road can arrive level with it,
@@ -722,13 +601,13 @@ public class LocationApproachStairTests : IDisposable
         LocationLevelling.Source = c => c.magnitude < 0.5f ? raised : null;
         RoadNetworkGenerator.Reset();
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
         RoadNetworkGenerator.GenerateRoutedRoads(new Vector3(-120f, 0f, 0f), 0f,
-            new List<(string name, Vector3 position, float radius)> { ("TrollCave02", Vector3.zero, 10f) });
+            new List<(string name, Vector3 position, float radius)> { ("TrollCave02", Vector3.zero, 10f) }, TestRecord.Current);
 
         Assert.Empty(StairStructures.Runs);
-        Assert.Equal(reached, RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.Equal(reached, RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
         Assert.Equal(reached ? 1 : 0, RoadNetworkGenerator.ReachedOffLevelCount);
         Assert.Equal(!reached, RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
         Assert.Equal(reached, RoadSpatialGrid.GetRoadPointsNearPosition(Vector3.zero, 40f).Any(p => p.IsRoad));
@@ -746,16 +625,19 @@ public class LocationApproachStairTests : IDisposable
             _world.Biome = biome;
             RoadNetworkGenerator.Reset();
             RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
-            SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the apron");
+            PlacedLocations.Reset();
+            // Made ready from its predicted ground only where it is predictable: approach stairs are laid onto it (the Mountains).
+            if (PlacedLocations.Predictable(new Vector2(0f, 0f), "MountainWell1", 52f, Apron, TestRecord.Current)) ReadyAtOrigin(Apron);
+            SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron");
             if (biome != Heightmap.Biome.Mountain)
             {
                 Assert.False(built, $"{biome}: a road ending under the location was kept");
-                Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f), $"{biome}: reached");
+                Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), $"{biome}: reached");
                 return null;
             }
             Assert.True(built, $"{biome}: last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
-            Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f), $"{biome}: not reached");
+            Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), $"{biome}: not reached");
             return StairStructures.Runs.Count == 0 ? null
                 : StairStructures.Runs.SelectMany(r => r.Pieces).Where(p => p.Kind != StructurePieceKind.StairSupport).Max(p => p.Position.y);
         }
@@ -773,27 +655,25 @@ public class LocationApproachStairTests : IDisposable
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
         RoadSpatialGrid.PlannedPath Road(float z, float height)
         {
-            RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, z), new(-26f, z) }, 4f, _world)!;
+            RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, z), new(-26f, z) }, 4f, _world, RoadRules.Plain)!;
             for (int i = 0; i < road.Heights.Count; i++) road.Heights[i] = height;
             return road;
         }
         RoadSpatialGrid.Commit(Road(0f, 27f));
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
         RoadSpatialGrid.Commit(Road(4f, 50f));
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
         RoadSpatialGrid.Commit(Road(-4f, 60f));
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
         RoadSpatialGrid.Commit(Road(6f, 52f - 1.4f));
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f));
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current));
     }
     /// <summary>A location with no levelled flat (a Mountain cabin only smooths the ground round it) is reached only by network
-    /// level with its ground at its edge on the network's side (RoadNetworkGenerator.ArrivalHeight), placed first or not. Before,
-    /// with no single flat its height was not known and any road within reach counted it reached: AbandonedLogCabin04's
-    /// (-1867,7101) ended 14 m out and 10 m under it, "connected", its ground at its edge on that side 4.7 m over the
-    /// road. Here the cabin's edge is its apron's (12 m), at 52 m; the road below the face, at 40 m. That cabin now has a measured
+    /// level with its ground at its edge on the network's side (RoadNetworkGenerator.ArrivalHeight), placed first or not, never
+    /// by any road within reach (as AbandonedLogCabin04 at (-1867,7101) with a road ending 14 m out and 10 m under it, its
+    /// ground at its edge on that side 4.7 m over the road). Here the cabin's edge is its apron's (12 m), at 52 m; the road below the face, at 40 m. That cabin has a measured
     /// entrance, and a Location with one has its entrance's flat to land on (PlacedLocations.FlatFor; roads aim at measured
-    /// entrances, the owner's decision of 16 Nov 2026: "I think we should explore trying to aim for the entrances. We can fall back
-    /// if needed if we can't"), so the rule is held on the cabin's levelling under a Location with no entrance.</summary>
+    /// entrances, falling back where they cannot), so the rule is held on the cabin's levelling under a Location with no entrance.</summary>
     [Fact]
     public void ALocationWithNoFlatIsReachedOnlyLevelWithItsGroundAtItsEdge()
     {
@@ -803,13 +683,13 @@ public class LocationApproachStairTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint, LevelRadius) });
         RoadSpatialGrid.PlannedPath Road(float z, float height)
         {
-            RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, z), new(-17f, z) }, 4f, _world, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
+            RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, z), new(-17f, z) }, 4f, _world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
             for (int i = 0; i < road.Heights.Count; i++) road.Heights[i] = height;
             return road;
         }
         RoadSpatialGrid.Commit(Road(0f, 40f));
         Assert.Equal(52f, RoadNetworkGenerator.ArrivalHeight(new Vector2(0f, 0f), 10f, new Vector2(-30f, 0f))!.Value, 2);
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, NoEntrance));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current, NoEntrance));
         // Placed before its roads with no flat: the same.
         PlacedLocations.Remember(new PlacedLocationRecord
         {
@@ -819,9 +699,9 @@ public class LocationApproachStairTests : IDisposable
         try
         {
             Assert.True(PlacedLocations.FlatlessPlaced(new Vector2(0f, 0f)));
-            Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, NoEntrance));
+            Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current, NoEntrance));
             RoadSpatialGrid.Commit(Road(6f, 52f - 1.2f));
-            Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, NoEntrance));
+            Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current, NoEntrance));
             // The cabin itself, placed with the same levelling, is not flatless: it lands at its entrance.
             PlacedLocations.Reset();
             PlacedLocations.Remember(new PlacedLocationRecord
@@ -844,60 +724,53 @@ public class LocationApproachStairTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint, 16f) });
         // At 16 m out the face is at 40 + 6 x 1.2 = 47.2 m, the centre at 52 m.
         Assert.Equal(47.2f, RoadNetworkGenerator.ArrivalHeight(new Vector2(0f, 0f), 10f, new Vector2(-30f, 0f))!.Value, 1);
-        RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 0f), new(-17f, 0f) }, 4f, _world, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
+        RoadSpatialGrid.PlannedPath road = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 0f), new(-17f, 0f) }, 4f, _world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, new Vector2(0f, 0f)))!;
         for (int i = 0; i < road.Heights.Count; i++) road.Heights[i] = 46.5f;
         RoadSpatialGrid.Commit(road);
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, "TrollCave02"));
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current, "TrollCave02"));
     }
 
     /// <summary>The stub drop case: a road 25 m under a location's platform, within reach of it, does not
     /// reach it, so a new road to the location keeps its own stub where it merges with that low road (the one reached
-    /// test, <see cref="RoadNetworkGenerator.Reached"/>). Before, the stub drop had its own test with no height guard:
-    /// it cut the stub, the location was left with no access and then counted unreached.</summary>
+    /// test, <see cref="RoadNetworkGenerator.Reached"/>, with its height guard): the location is never left with no access.</summary>
     [Fact]
     public void ARoadUnderALocationDoesNotDropTheStubOfTheRoadToIt()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        RoadSpatialGrid.PlannedPath low = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 0f), new(-26f, 0f) }, 4f, _world)!;
+        RoadSpatialGrid.PlannedPath low = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 0f), new(-26f, 0f) }, 4f, _world, RoadRules.Plain)!;
         for (int i = 0; i < low.Heights.Count; i++) low.Heights[i] = 27f;
         RoadSpatialGrid.Commit(low);
         // A road to the location along z = 0, over the low road 7 m before its end at the location's edge.
         var path = new List<Vector2> { new(-120f, 0f), new(-90f, 0f), new(-60f, 0f), new(-33f, 0f), new(-20f, 0f) };
-        float snap = RoadNetworkGenerator.RoadSnap;
-        try
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Plain with { RoadSnap = 6f });
         {
-            RoadNetworkGenerator.RoadSnap = 6f;
-            Assert.False(RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f));
-            Assert.Equal(path.Count, RoadNetworkGenerator.DropStubs(path, true, RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f))!.Count);
+            Assert.False(RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f, TestRecord.Current));
+            Assert.Equal(path.Count, RoadNetworkGenerator.DropStubs(path, TestRecord.Current, true, RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f, TestRecord.Current))!.Count);
             // Control: a road level with the location within its reach reaches it, and the stub is dropped.
-            RoadSpatialGrid.PlannedPath level = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 8f), new(-26f, 8f) }, 4f, _world)!;
+            RoadSpatialGrid.PlannedPath level = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 8f), new(-26f, 8f) }, 4f, _world, RoadRules.Plain)!;
             for (int i = 0; i < level.Heights.Count; i++) level.Heights[i] = 52f;
             RoadSpatialGrid.Commit(level);
-            Assert.True(RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f));
-            Assert.True(RoadNetworkGenerator.DropStubs(path, true, RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f))!.Count < path.Count);
-        }
-        finally
-        {
-            RoadNetworkGenerator.RoadSnap = snap;
+            Assert.True(RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f, TestRecord.Current));
+            Assert.True(RoadNetworkGenerator.DropStubs(path, TestRecord.Current, true, RoadNetworkGenerator.EndReached(new Vector2(0f, 0f), 10f, TestRecord.Current))!.Count < path.Count);
         }
     }
     /// <summary>The earthwork re-route plans through the one pipeline (PlanFromPath), so it refuses what preparation
-    /// missed as the road's own build does: before, its own copy built the re-route anyway.</summary>
+    /// missed as the road's own build does.</summary>
     [Fact]
     public void AReRouteIsRefusedWherePreparationMissedAsTheRoadIs()
     {
-        var finder = new RoadPathfinder(_world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(_world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
         Vector2 from = new(-180f, -100f), to = new(-80f, -100f);
         try
         {
             LocationLevelling.PreparationMissedHere = false;
-            Assert.NotNull(RoadNetworkGenerator.Replan(finder, from, to, from, 0f, to, 0f, 4f, null, null, true, true));
+            Assert.NotNull(RoadNetworkGenerator.Replan(finder, from, to, from, 0f, to, 0f, 4f, null, null, true, true, TestRecord.Current));
             LocationLevelling.PreparationMissedHere = true;
-            Assert.Null(RoadNetworkGenerator.Replan(finder, from, to, from, 0f, to, 0f, 4f, null, null, true, true));
+            Assert.Null(RoadNetworkGenerator.Replan(finder, from, to, from, 0f, to, 0f, 4f, null, null, true, true, TestRecord.Current));
             var path = finder.FindPath(from, to)!;
             Assert.Equal(RoadNetworkGenerator.PlanStop.Preparation,
-                RoadNetworkGenerator.PlanFromPath(finder, path, from, 0f, to, 0f, false, false, true, true, 4f).Stop);
+                RoadNetworkGenerator.PlanFromPath(finder, path, from, 0f, to, 0f, false, false, true, true, 4f, TestRecord.Current).Stop);
         }
         finally { LocationLevelling.PreparationMissedHere = false; }
     }
@@ -906,9 +779,8 @@ public class LocationApproachStairTests : IDisposable
     /// flat 8 m under its road's end, the staircase down onto it ending in a big rock the location keeps): no staircase is laid
     /// down onto it (<see cref="RoadNetworkGenerator.ApproachStairsAt"/>); its first attempt leaves it unserved, and its
     /// fallback refuses a ring end too far above its landing. A vanilla location in the same pit still
-    /// gets its staircase down, reached at height. Its footprint 21 m: at 20 m the road's end the vanilla location's staircase
-    /// is laid from met its ring only within the search's old band round the circle, which an arrival no longer has
-    /// (decision 6j: the start's precise target, RoadEndRing.Allows).</summary>
+    /// gets its staircase down, reached at height. Its footprint is 21 m, so the road's end the vanilla location's
+    /// staircase is laid from meets its ring at the start's precise target (RoadEndRing.Allows).</summary>
     [Theory]
     [InlineData("MwlFixtureAltar", true)]
     [InlineData("MountainCave02", false)]
@@ -920,14 +792,15 @@ public class LocationApproachStairTests : IDisposable
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
         RoadNetworkGenerator.Reset();
         RoadNetworkGenerator.RegisterLocation("MwlFixtureAltar");
+        ReadyAtOrigin(flat, name);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint + 1f) });
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         try
         {
             RoadNetworkGenerator.GenerateRoutedRoads(new Vector3(-120f, 0f, 0f), 0f,
-                new List<(string name, Vector3 position, float radius)> { (name, Vector3.zero, 10f) });
+                new List<(string name, Vector3 position, float radius)> { (name, Vector3.zero, 10f) }, TestRecord.Current);
 
-            Assert.Equal(!custom, RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, name));
+            Assert.Equal(!custom, RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, TestRecord.Current, name));
             Assert.Equal(0, RoadNetworkGenerator.ReachedOffLevelCount);
             Assert.True(RoadNetworkGenerator.HeightNeeded(new Vector2(0f, 0f)));
             Assert.Equal(custom, StairStructures.Runs.Count == 0);
@@ -948,11 +821,11 @@ public class LocationApproachStairTests : IDisposable
         try
         {
             var centre = new Vector2(0f, 0f);
-            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", 44f));
-            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", 52f + StairLayout.StairFitsFrom));
-            Assert.False(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", 60f));
-            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar"));
-            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MountainCave02", 60f));
+            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", TestRecord.Current, 44f));
+            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", TestRecord.Current, 52f + StairLayout.StairFitsFrom));
+            Assert.False(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", TestRecord.Current, 60f));
+            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", TestRecord.Current));
+            Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MountainCave02", TestRecord.Current, 60f));
         }
         finally { RoadNetworkGenerator.UnregisterLocation("MwlFixtureAltar"); }
     }
@@ -968,15 +841,15 @@ public class LocationApproachStairTests : IDisposable
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
         RoadNetworkGenerator.RegisterLocation("MwlFixtureAltar");
-        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadNetworkGenerator.RoadWidth);
+        float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, -over) / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 52f + over), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
         try
         {
-            Assert.False(RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, "MwlFixtureAltar"));
-            Assert.Equal(reached, RoadNetworkGenerator.ReachOffLevel("MwlFixtureAltar", Vector3.zero, 10f, () => false));
-            Assert.Equal(reached, RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, "MwlFixtureAltar"));
+            Assert.False(RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, TestRecord.Current, "MwlFixtureAltar"));
+            Assert.Equal(reached, RoadNetworkGenerator.ReachOffLevel("MwlFixtureAltar", Vector3.zero, 10f, () => false, TestRecord.Current));
+            Assert.Equal(reached, RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, TestRecord.Current, "MwlFixtureAltar"));
             Assert.Equal(reached ? 1 : 0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
         finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureAltar"); }

@@ -16,12 +16,8 @@ namespace ProceduralRoads.Tests;
 /// terrain metric or a network fingerprint sees it, which is why the rule is
 /// arithmetic on <see cref="BridgeSupport"/> rather than an eyeball limit.
 /// </summary>
-public class BridgePierCapTests : IDisposable
+public class BridgePierCapTests
 {
-    private readonly StaticOverride _saved = StaticOverride.Keep(() => RoadCrossingDetector.DeclineTallClimbs);
-
-    public void Dispose() => _saved.Dispose();
-
     /// <summary>A deep channel whose banks RAMP upward away from the water,
     /// along the road that crosses it. The road runs straight across, which is
     /// the ordinary case: a crossing is roughly perpendicular to its river, so
@@ -54,8 +50,8 @@ public class BridgePierCapTests : IDisposable
         new(16f, 0f), new(28f, 0f), new(40f, 0f)
     };
 
-    private static RoadCrossing Detect(WorldGenerator world) =>
-        Assert.Single(RoadCrossingDetector.Detect(GorgePath, world, bridges: true, fords: false));
+    private static RoadCrossing Detect(WorldGenerator world, RoadRules rules) =>
+        Assert.Single(RoadCrossingDetector.Detect(GorgePath, world, rules, bridges: true, fords: false));
 
     /// <summary>The control. Without the rule the climb is taken and the deck
     /// ends up past the ceiling - if this stops being true the fixture has
@@ -63,9 +59,9 @@ public class BridgePierCapTests : IDisposable
     [Fact]
     public void WithoutTheRuleTheClimbBuildsAPierTallerThanSupportReaches()
     {
-        RoadCrossingDetector.DeclineTallClimbs = false;
+        var rules = RoadRules.Plain with { DeclineTallClimbs = false };
         var world = new DeepGorge();
-        float pier = BridgeLayout.PierHeight(Detect(world), world);
+        float pier = BridgeLayout.PierHeight(Detect(world, rules), world);
         Assert.True(pier > RoadConstants.MaxBridgePierHeight,
             $"fixture no longer produces an over-tall climb: {pier:F2} m against a {RoadConstants.MaxBridgePierHeight:F2} m ceiling");
     }
@@ -73,9 +69,9 @@ public class BridgePierCapTests : IDisposable
     [Fact]
     public void WithTheRuleTheDeckComesBackWithinTheSupportCeiling()
     {
-        RoadCrossingDetector.DeclineTallClimbs = true;
+        var rules = RoadRules.Plain with { DeclineTallClimbs = true };
         var world = new DeepGorge();
-        float pier = BridgeLayout.PierHeight(Detect(world), world);
+        float pier = BridgeLayout.PierHeight(Detect(world, rules), world);
         Assert.True(pier <= RoadConstants.MaxBridgePierHeight,
             $"pier {pier:F2} m still exceeds the {RoadConstants.MaxBridgePierHeight:F2} m ceiling");
     }
@@ -95,12 +91,12 @@ public class BridgePierCapTests : IDisposable
     [Fact]
     public void TheDeckComesBackByTRIMMING_NotByFallingToTheWatersEdge()
     {
-        RoadCrossingDetector.DeclineTallClimbs = true;
+        var rules = RoadRules.Plain with { DeclineTallClimbs = true };
         int trimmedBefore = RoadCrossingDetector.TrimTrimmed;
         int toEdgeBefore = RoadCrossingDetector.TrimToEdge;
 
         var world = new DeepGorge();
-        RoadCrossing c = Detect(world);
+        RoadCrossing c = Detect(world, rules);
 
         Assert.True(RoadCrossingDetector.TrimTrimmed > trimmedBefore,
             "the trim branch never fired; the deck came back some other way, which is the silent no-op this test exists to catch. "
@@ -122,9 +118,9 @@ public class BridgePierCapTests : IDisposable
     [Fact]
     public void TheCountersStayStillWhileTheRuleIsOff()
     {
-        RoadCrossingDetector.DeclineTallClimbs = false;
+        var rules = RoadRules.Plain with { DeclineTallClimbs = false };
         int seen = RoadCrossingDetector.TrimSeen;
-        Detect(new DeepGorge());
+        Detect(new DeepGorge(), rules);
         Assert.Equal(seen, RoadCrossingDetector.TrimSeen);
     }
 
@@ -134,9 +130,9 @@ public class BridgePierCapTests : IDisposable
     [Fact]
     public void TheCrossingSurvivesTheDecline()
     {
-        RoadCrossingDetector.DeclineTallClimbs = true;
+        var rules = RoadRules.Plain with { DeclineTallClimbs = true };
         var world = new DeepGorge();
-        RoadCrossing c = Detect(world);
+        RoadCrossing c = Detect(world, rules);
         Assert.Equal(CrossingKind.Bridge, c.Kind);
         Assert.True(c.Width >= 1f);
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(c.Direction)),
@@ -151,10 +147,8 @@ public class BridgePierCapTests : IDisposable
         var world = new ReviewShallowBanks();
         var path = GorgePath;
 
-        RoadCrossingDetector.DeclineTallClimbs = false;
-        RoadCrossing before = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
-        RoadCrossingDetector.DeclineTallClimbs = true;
-        RoadCrossing after = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
+        RoadCrossing before = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain with { DeclineTallClimbs = false }, bridges: true, fords: false));
+        RoadCrossing after = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain with { DeclineTallClimbs = true }, bridges: true, fords: false));
 
         Assert.True(BridgeLayout.PierHeight(before, world) <= RoadConstants.MaxBridgePierHeight,
             "fixture must be a climb that is already safe");

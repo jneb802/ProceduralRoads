@@ -18,7 +18,9 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadLocationApproach
 {
-    public const float Reach = 64f;
+    /// <summary>How much of the road's end is re-approached, and the largest location radius it is tried for: the one reach
+    /// (<see cref="RoadNetworkGenerator.PlacedLocationReach"/>).</summary>
+    private const float Reach = RoadNetworkGenerator.PlacedLocationReach;
 
 
     /// <summary>The point <paramref name="t"/> (0 to 1) of the way from <paramref name="anchor"/> to
@@ -54,7 +56,7 @@ public static class RoadLocationApproach
     /// and the first it builds is taken. With none built, the old route is returned unchanged and goes on to the same
     /// planning, which refuses it where it is not built either. No <paramref name="builds"/>: the best-ranked is taken.</summary>
     public static List<Vector2> Improve(List<Vector2> path, Vector2 centre, float radius,
-        float width, WorldGenerator world, bool atStart,
+        float width, WorldGenerator world, RoadRules rules, bool atStart,
         Func<Vector2, float?> target, Func<Vector2, float> ground, float? desiredHeight = null,
         Func<List<Vector2>, bool>? builds = null)
     {
@@ -90,19 +92,19 @@ public static class RoadLocationApproach
             worst = 0f; lastRejection = "";
             // Trial profiles do not contribute to the network's grade report.
             RoadSpatialGrid.PlannedPath? plan = RoadGrade.Trial(() => requireClear
-                ? RoadSpatialGrid.PlanRoadPath(tail, width, world, anchorHeight, target(tail[tail.Count - 1]), terrainHeight: profileSamples.Get, locations: arriving)
-                : RoadSpatialGrid.PlanComparisonProfile(tail, width, world, anchorHeight, target(tail[tail.Count - 1]), profileSamples.Get, arriving));
+                ? RoadSpatialGrid.PlanRoadPath(tail, width, world, rules, anchorHeight, target(tail[tail.Count - 1]), terrainHeight: profileSamples.Get, locations: arriving)
+                : RoadSpatialGrid.PlanComparisonProfile(tail, width, world, rules, anchorHeight, target(tail[tail.Count - 1]), profileSamples.Get, arriving));
             if (plan == null) return Reject("profile unavailable");
             double sum = 0;
             for (int i = 0; i < plan.Points.Count; i++)
             {
                 Vector2 point = plan.Points[i];
                 if (float.IsNaN(plan.Heights[i]) || float.IsInfinity(plan.Heights[i])) return Reject("non-finite profile");
-                // Inspect the spline, not just the control points. Its turn
+                // Inspect the planned line, not just the control points. Its turn
                 // must not cut inside the keep-out edge or sneak across water: candidate restrictions, the road's
                 // location clearance being PlanRoadPath's own final check.
-                if (requireClear && Vector2.Distance(point, centre) < radius - 0.1f) return Reject("spline enters footprint");
-                world.GetRiverWeight(point.x, point.y, out float river, out _);
+                if (requireClear && Vector2.Distance(point, centre) < radius - 0.1f) return Reject("line enters footprint");
+                float river = RoadWater.RiverAt(world, point);
                 if (!RoadWater.BuiltDry(Ground(point), river))
                     return Reject("water or river");
                 Vector2 direction = plan.Points[Math.Min(i + 1, plan.Points.Count - 1)]
@@ -120,7 +122,7 @@ public static class RoadLocationApproach
             float mismatch = desiredHeight.HasValue ? FloatBits.Abs(Ground(tail[tail.Count - 1]) - desiredHeight.Value) : 0f;
             return (float)(sum / (plan.Points.Count * 3)) + worst * 0.5f + plan.TotalLength * 0.015f + mismatch * 2f;
         }
-        // The old spline can already graze the protected edge. That must not
+        // The old line can already graze the protected edge. That must not
         // prevent searching for a valid replacement; clearance gates candidates.
         float oldScore = Score(oldTail, out float oldWorst, false);
         float oldMismatch = desiredHeight.HasValue ? FloatBits.Abs(Ground(oldEnd) - desiredHeight.Value) : 0f;
@@ -239,8 +241,7 @@ public static class RoadLocationApproach
                         float.IsNaN(middleHeight) || float.IsInfinity(middleHeight) || !RoadWater.BuiltDry(nextHeight)) continue;
                     float slope=Mathf.Max(FloatBits.Abs(nextHeight-middleHeight),FloatBits.Abs(middleHeight-height))*2f/delta.magnitude;
                     if (slope > maxGrade) continue;
-                    world.GetRiverWeight(there.x,there.y,out float river,out _);
-                    if (RoadWater.River(river)) continue;
+                    if (RoadWater.IsRiver(world, there)) continue;
                     float cost=current.cost+delta.magnitude*(1f+slope*4f);
                     if (costs.TryGetValue(next,out float previous) && previous <= cost) continue;
                     costs[next]=cost; parents[next]=key; frontier.Add((cost,next.x,next.y));

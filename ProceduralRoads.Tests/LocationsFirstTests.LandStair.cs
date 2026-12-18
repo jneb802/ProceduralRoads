@@ -10,7 +10,7 @@ namespace ProceduralRoads.Tests;
 /// A staircase onto a Location that climbs onto ground the walk to the landing reaches without stairs ends there: no second
 /// staircase is laid over that ground down onto the landing (RoadStairRuns.Turn's crest, judged by RoadStairRuns.FlatsFrom).
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstMoundTests
 {
     /// <summary>The mountain cave in game: its road arriving up a steep face, the Location's levelled ground at the top of the face
     /// (153.5), its entrance's landing 1.8 m lower on that ground (151.7), 13 m in from the face's top and rising gently to it.
@@ -39,12 +39,12 @@ public partial class LocationsFirstTests
         Assert.True(span.Plan.LegClimb <= Mathf.Abs(span.Plan.Rise) + 0.01f,
             FormattableString.Invariant($"its legs climb {span.Plan.LegClimb:F2} m, it rises {span.Plan.Rise:F2} m: {laid}"));
         // Past its highest piece nothing climbs again (a second staircase up from the landing to meet it), and at most the end
-        // rule's one reversed stair steps down off its top (StairLayout.FinishTop).
+        // rule's one reversed stair row steps down off its top (StairLayout.FinishTop); a 4 m row is its pieces abreast, one height.
         float highest = walked.Max(p => p.Position.y);
         int topAt = walked.FindIndex(p => p.Position.y >= highest - 0.01f);
         var past = walked.Skip(topAt).ToList();
         for (int i = 1; i < past.Count; i++)
             Assert.True(past[i].Position.y <= past[i - 1].Position.y + 0.01f, "a staircase climbs back up past its top: " + laid);
-        Assert.True(past.Skip(1).Count(p => p.Kind == StairPieceKind.Stair) <= 1, "more than one stair laid down off its top: " + laid);
+        Assert.True(past.Skip(1).Where(p => p.Kind == StairPieceKind.Stair).Select(p => Mathf.RoundToInt(p.Position.y * 100f)).Distinct().Count() <= 1, "more than one stair laid down off its top: " + laid);
     }
 }

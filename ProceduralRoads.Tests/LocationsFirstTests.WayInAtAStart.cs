@@ -12,7 +12,7 @@ namespace ProceduralRoads.Tests;
 /// read at its index on the road as it was (short of the way in's points ahead of it on the joined path), the joint's search stopped
 /// among the way in's own points, and the road's path ran from the joint back toward the landing and on past the joint again.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>A road starting at <paramref name="start"/> in front of a crypt (as a start cut back along the road leaves it,
     /// EntryCutBacks) and running away from it, over a lake whose near bank at <paramref name="nearBank"/> is 10 to 25 m past that start
@@ -31,7 +31,7 @@ public partial class LocationsFirstTests
         bool was = RoadSpatialGrid.SuppressWiggle;
         RoadSpatialGrid.SuppressWiggle = true;
         RoadNetworkGenerator.RoadPlan plan;
-        try { plan = RoadNetworkGenerator.PlanCandidate(finder, path, crypt.Centre, 22f, path[count - 1], 0f, true, false, false, false, RoadNetworkGenerator.RoadWidth); }
+        try { plan = RoadNetworkGenerator.PlanCandidate(finder, path, crypt.Centre, 22f, path[count - 1], 0f, true, false, false, false, RoadConstants.RoadWidth, TestRecord.Current); }
         finally { RoadSpatialGrid.SuppressWiggle = was; }
         Assert.True(plan.Plans != null, "the road over the lake was not planned: " + RoadSpatialGrid.LastRefusal);
         RoadCrossing bridge = Assert.Single(plan.Crossings);
@@ -39,14 +39,14 @@ public partial class LocationsFirstTests
         float pastItsStart = start - bridge.FromBank.y;
         Assert.True(pastItsStart >= 10f && pastItsStart <= 25f, $"the bridge's near bank {bridge.FromBank} is {pastItsStart:F1} m past the road's start");
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 roadEnd = plan.Path[0];
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, walker);
         var road = RoadNetworkGenerator.WayInRoad.Of(true, plan.Path, plan.Plans!, plan.Stairs, plan.Crossings, 0, null);
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(road, line, crypt.Ground(end.x, end.y), crypt.Centre,
-            RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
 
         Assert.True(wayIn != null && planned != null, why);
         List<Vector2> newPath = planned!.Path;

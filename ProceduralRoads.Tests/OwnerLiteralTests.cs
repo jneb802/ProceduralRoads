@@ -54,8 +54,6 @@ public class OwnerLiteralTests
         new("swamp shelf 120 m", "RoadRules.SwampShelfReach", Float(@"120(?:\.0+)?"), R(@"shelf|swamp|dry|bank")),
         new("deck clip 0.25 m", "RoadCrossingDetector.DeckClip", Float(@"0?\.250*"), R(@"deck|clip|poke")),
         new("pothole fairway 8 m", "RoadRules.PotholeFairway", Float(@"8(?:\.0+)?"), R(@"fairway|pothole|sailable")),
-        new("mound limit 3 m", "BridgeSupport.MostMound", Float(@"3(?:\.0+)?"), R(@"mound|raise")),
-        new("viaduct mound 5.5 m", "RoadRules.ViaductMostMound", Float(@"5\.50*"), R(@"mound|raise|pier|viaduct")),
         new("bridge height share 0.3", "RoadConstants.DefaultBridgeHeightShare", Float(@"0?\.30*"), R(@"share|heightfactor")),
         new("fairway depth 1.2 m", "RoadCrossingDetector.FairwayMinDepth", Float(@"1\.20*"), R(@"fairway|sail|boat|ship|draught|keel|depth")),
         new("Mistlands ridge depth 4 m", "RoadRules.MistlandsRidgeDepth", Float(@"4(?:\.0+)?"), R(@"(?<!b)ridge|trench")),
@@ -81,11 +79,9 @@ public class OwnerLiteralTests
         new("swamp shelf 120 m", "Roads/RoadRules.cs", "SwampShelfReach = 120f", Why.Owner, "how far a swamp bridge's banks are walked out over the shelf"),
         new("deck clip 0.25 m", "Roads/RoadCrossing.cs", "DeckClip = 0.25f", Why.Owner, "ground this far over a deck pokes through it"),
         new("pothole fairway 8 m", "Roads/RoadRules.cs", "PotholeFairway = 8f", Why.Owner, "a sailable stretch shorter than a boat is a pothole"),
-        new("mound limit 3 m", "Roads/BridgeSupport.cs", "MostMound = 3f", Why.Owner, "the most a mound raises the ground under a structure, every kit but the viaduct"),
-        new("viaduct mound 5.5 m", "Roads/RoadRules.cs", "ViaductMostMound = 5.5f", Why.Owner, "the Dvergr viaduct pier's own mound limit, the override of the global"),
         new("bridge height share 0.3", "Roads/RoadConstants.cs", "DefaultBridgeHeightShare = 0.3f", Why.Owner, "the search's default share of a bridge's height in its price"),
         new("fairway depth 1.2 m", "Roads/RoadCrossing.cs", "FairwayMinDepth = 1.2f", Why.Owner, "the least depth a ship floats in"),
-        new("Mistlands ridge depth 4 m", "Roads/RoadRules.cs", "MistlandsRidgeDepth = 4f", Why.Owner, "the depth the Mistlands judges a short ridge or trench at"),
+        new("Mistlands ridge depth 4 m", "Roads/RoadRules.cs", "MistlandsRidgeDepth = 4f", Why.Owner, "the depth the Mistlands judges a short ridge at"),
 
         // ---- Another fact that shares the number ----
         new("run 2 m", "Roads/RoadLocationApproach.cs", "oldWorst < 2f", Why.Unrelated, "an approach's worst grade mismatch score, not a stair run"),
@@ -99,6 +95,7 @@ public class OwnerLiteralTests
         new("sea level 30", "Roads/BridgeLayout.cs", "Ruin.RoleDebris, 5) * 30f", Why.Unrelated, "a roll in degrees"),
         new("sea level 30", "Roads/RoadNetworkGenerator.cs", "StandOffPastRing = 30f", Why.Unrelated, "a distance from a location's ring"),
         new("sea level 30", "Roads/RoadNetworkGenerator.cs", "TrunkNear = 30f", Why.Unrelated, "a distance from the trunk network"),
+        new("sea level 30", "Roads/RoadStairRuns.cs", "RoadAroundReach = 30f", Why.Unrelated, "how far from a stretch's end its road's segments are carried, a distance"),
         new("sea level 30", "Roads/RoadRockClearing.cs", "RetryDelay, 30f) : RetryDelay", Why.Unrelated, "the longest wait, in seconds"),
         new("sea level 30", "Roads/RoadRockClearing.cs", "RetryDelay, 30f):F1}", Why.Unrelated, "the same wait in the log line"),
         new("sea level 30", "Roads/RoadRockProbe.cs", "radius + 30f", Why.Unrelated, "how far past a rock's radius the probe looks for what it drops onto"),
@@ -110,7 +107,6 @@ public class OwnerLiteralTests
         new("rise 1 m", "Roads/RoadLocationEntry.cs", "OtherRoadRise = 1f", Why.Unrelated, "how far another road may stand above or below an approach"),
         new("rise 1 m", "Roads/StairChain.cs", "CrestRise = 1f", Why.Unrelated, "how far a crest or valley must clear both ends to be climbed and come down again"),
         new("rise 1 m", "Roads/StairChain.cs", "> 1f ||", Why.Unrelated, "a distance in metres behind a piece; the rise on the same line reads PieceRise"),
-        new("run 2 m", "Roads/RoadPathfinder.cs", "StairHeldFromGrade = 2f", Why.Unrelated, "a grade (rise over run), not a length"),
         new("run 2 m", "Roads/RoadRules.cs", "StairPrice = 2f", Why.Unrelated, "the stair price's global factor (times the stair prices), not a length"),
         new("run 2 m", "Roads/RoadStairRuns.cs", "piece.Position.y) < 2f", Why.Unrelated, "vertical closeness of two pieces, in metres of height (two lines)"),
         new("run 2 m", "Utils/StairCommands.cs", "step < 2f", Why.Unrelated, "the console command's sampling step"),
@@ -139,6 +135,8 @@ public class OwnerLiteralTests
         foreach (string file in files.OrderBy(f => f, StringComparer.Ordinal))
         {
             string rel = file.Substring(root.Length).TrimStart('/', '\\').Replace('\\', '/');
+            // A learnt table (flextable's bins, generated from logged evaluations): its numbers are data, not decisions.
+            if (rel == "Roads/FlexTableData.cs") continue;
             string[] lines = Code(File.ReadAllText(file)).Split('\n');
             for (int i = 0; i < lines.Length; i++)
                 foreach (Rule rule in Rules)

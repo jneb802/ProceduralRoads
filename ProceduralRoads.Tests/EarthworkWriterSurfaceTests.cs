@@ -38,7 +38,7 @@ public sealed class EarthworkWriterSurfaceTests : IDisposable
         public override int GetSeed() => 29;
     }
 
-    private const float Width = RoadConstants.DefaultRoadWidth, Grade = 0.3f, Crest = 60f;
+    private const float Width = RoadConstants.RoadWidth, Grade = 0.3f, Crest = 60f;
 
     /// <summary>The road's height over a crest at x = 0, along z = 0: up at <see cref="Grade"/>, then down.</summary>
     private static float Road(float x) => Crest - Grade * Mathf.Abs(x);

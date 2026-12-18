@@ -34,7 +34,7 @@ public sealed class LegacyWorldTests : IDisposable
     internal static readonly Vector2s NewZone = new(-1, 0);
 
     private readonly ValheimWorldScope _world = new ValheimWorldScope().WithWorld(new FlatWorld()).WithZdos().WithZoneSystem().WithScene().AsServer();
-    private readonly StaticOverride _plain = PlainEarthworks.Apply().And(() => RoadTerrainModifier.BatterPerMetre, 0f);
+    private readonly StaticOverride _plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f });
     internal byte[] Blob = Array.Empty<byte>();
 
     public LegacyWorldTests()
@@ -42,7 +42,6 @@ public sealed class LegacyWorldTests : IDisposable
         SetWorldDataLoaded(false);
         RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         NetworkCutoff.Forget();
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
     }
 
     public void Dispose()
@@ -71,7 +70,7 @@ public sealed class LegacyWorldTests : IDisposable
     {
         var path = new List<Vector2>();
         for (float x = -150f; x <= 150f; x += 8f) path.Add(new Vector2(x, 4f));
-        RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Blob = Released144.BlobOfCurrentGrid();
         RoadNetworkPersistence.EnsureMetadataInstance();
@@ -224,9 +223,9 @@ public sealed class LegacyWorldTests : IDisposable
     public void AClearedGridForgetsAnEarlierNetworksAppends()
     {
         var road = new List<Vector2> { new(-40f, 60f), new(40f, 60f) };
-        RoadSpatialGrid.AddRoadPath(road, 4f, WorldGenerator.instance!);
+        RoadSpatialGrid.AddRoadPath(road, 4f, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var manual = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 90f), new(40f, 90f) }, 4f, WorldGenerator.instance!)!;
+        var manual = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-40f, 90f), new(40f, 90f) }, 4f, WorldGenerator.instance!, RoadRules.Plain)!;
         RoadSpatialGrid.CommitAppend(new[] { manual }, RoadSpatialGrid.RoadNetworkVersion);
         Assert.Equal(1, RoadSpatialGrid.AppendCount);
         RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.Reset();
@@ -251,15 +250,15 @@ public sealed class LegacyWorldTests : IDisposable
         int points = RoadSpatialGrid.StoredPointRecords;
 
         Assert.Throws<InvalidOperationException>(() =>
-            ManualRoads.Prepare(new[] { new Vector2(-20f, 100f), new Vector2(60f, 100f) }, false));
+            ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-20f, 100f), new Vector2(60f, 100f) }, false));
         Assert.Throws<InvalidOperationException>(() =>
             RoadNetworkGenerator.AppendManualRoad(new List<RoadSpatialGrid.PlannedPath>(), new List<RoadCrossing>(),
-                new List<RoadStairSpan>(), new Vector2(0f, 0f), RoadSpatialGrid.RoadNetworkVersion));
+                new List<RoadStairSpan>(), new Vector2(0f, 0f), RoadSpatialGrid.RoadNetworkVersion, TestRecord.Current));
         // A road through an explored zone is refused before it can make that zone the network's.
-        var through = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-20f, 10f), new(20f, 10f) }, 4f, WorldGenerator.instance!)!;
+        var through = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-20f, 10f), new(20f, 10f) }, 4f, WorldGenerator.instance!, RoadRules.Plain)!;
         Assert.Throws<InvalidOperationException>(() =>
             RoadNetworkGenerator.AppendManualRoad(new List<RoadSpatialGrid.PlannedPath> { through }, new List<RoadCrossing>(),
-                new List<RoadStairSpan>(), new Vector2(-20f, 10f), RoadSpatialGrid.RoadNetworkVersion));
+                new List<RoadStairSpan>(), new Vector2(-20f, 10f), RoadSpatialGrid.RoadNetworkVersion, TestRecord.Current));
         Assert.True(NetworkCutoff.Excludes(OldZone));
         RoadLifecycleManager.OnPrepareSave();
         Assert.Equal(Blob, Metadata().GetByteArray(GlobalDataHash));

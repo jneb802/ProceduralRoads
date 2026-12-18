@@ -13,7 +13,7 @@ namespace ProceduralRoads;
 /// The offset across the road is layered value noise along the road's length
 /// (97, 41 and 17 m waves, weighted 0.5/0.33/0.17), phased by where the road
 /// starts, so no two roads sway alike and nothing repeats: a repeating
-/// period is noticed. It is at most <see cref="Amplitude"/> metres,
+/// period is noticed. It is at most the amplitude (RoadRules.Sway) metres,
 /// scaled by the biome (the meander's table: none in mountains or Mistlands; faded along the road over
 /// <see cref="ShareFade"/> before a biome with less, <see cref="FadeAcrossBiomes"/>),
 /// eased on climbs (full up to 0.12 grade, then down to <see cref="SlopeFloor"/>
@@ -24,12 +24,10 @@ namespace ProceduralRoads;
 /// eased to half its size, a long one kept (<see cref="EaseShortWaves"/>). The shaped road
 /// then passes every check any road does; if it is refused or moves more earth, the road is
 /// planned again with the sway held round the stretch at fault (<see cref="HeldAt"/>), and
-/// without the sway where that fails too. Settable for tests; 0 is no sway.
+/// without the sway where that fails too. Its amplitude is RoadRules.Sway; 0 is no sway.
 /// </summary>
 public static class RoadWiggle
 {
-    internal static float Amplitude = 10f;
-    internal static bool Enabled => Amplitude > 0f;
 
     /// <summary>Spacing of the swayed waypoints, metres.</summary>
     public const float Spacing = 12f;
@@ -51,7 +49,7 @@ public static class RoadWiggle
 
     /// <summary>The share of the sway kept at the road's grade cap, and beyond it: a reduced
     /// sway on slopes instead of switching it off.
-    /// The sway used to fade out completely by <see cref="Flat"/>, which left roads dead
+    /// Fading the sway out completely by <see cref="Flat"/> would leave roads dead
     /// straight on every steep slope (ground falling 56.0, 52.6, 50.5, 47.9 every 10 m, about
     /// 0.27 grade).</summary>
     public const float SlopeFloor = 0.4f;
@@ -103,16 +101,16 @@ public static class RoadWiggle
     /// The one owner of post-search sway (docs/OWNERS.md).
     /// </summary>
     public static List<Vector2> Apply(List<Vector2> path, Func<Vector2, float> ground, Func<Vector2, bool> wet,
-        Func<Vector2, Heightmap.Biome> biome, float width, Func<Vector2, bool>? onRoad = null, List<Vector2>? keep = null,
+        Func<Vector2, Heightmap.Biome> biome, float width, float amplitude, Func<Vector2, bool>? onRoad = null, List<Vector2>? keep = null,
         RoadLocationProtection.Targets locations = default)
     {
         LastOutcome = Outcome.None;
-        if (!Enabled || path.Count < 2) return path;
+        if (!(amplitude > 0f) || path.Count < 2) return path;
         List<Vector2>? keeping = keep;
         // Each round keeps at least one more waypoint of the path, so this ends.
         for (bool roundCorner = false; ; roundCorner = true)
         {
-            var swayed = SwayOnce(path, ground, wet, biome, width, onRoad, keeping, locations, out var even, out int blocked, out Outcome early, out bool anySway);
+            var swayed = SwayOnce(path, ground, wet, biome, width, amplitude, onRoad, keeping, locations, out var even, out int blocked, out Outcome early, out bool anySway);
             if (swayed != null)
             {
                 LastOutcome = !anySway ? Outcome.ResampledNothingSwayed : roundCorner ? Outcome.SwayedRoundCorner : Outcome.Swayed;
@@ -158,7 +156,7 @@ public static class RoadWiggle
     /// the leg of the unswayed resample <paramref name="even"/> that still comes into a location's clearance in
     /// <paramref name="blocked"/>.</summary>
     private static List<Vector2>? SwayOnce(List<Vector2> path, Func<Vector2, float> ground, Func<Vector2, bool> wet,
-        Func<Vector2, Heightmap.Biome> biome, float width, Func<Vector2, bool>? onRoad, List<Vector2>? keep,
+        Func<Vector2, Heightmap.Biome> biome, float width, float amplitude, Func<Vector2, bool>? onRoad, List<Vector2>? keep,
         RoadLocationProtection.Targets locations, out List<Vector2> even, out int blocked, out Outcome early, out bool anySway)
     {
         blocked = -1;
@@ -217,10 +215,10 @@ public static class RoadWiggle
             across[i] = new Vector2(-tangent.y, tangent.x);
             float along = i * Spacing;
             float grade = FloatBits.Abs(ground(points[i + 1]) - ground(points[i - 1])) / (2f * Spacing);
-            offset[i] = Amplitude * hold[i] * GradeFactor(grade, RoadGrade.Configured) * Sway(along, phase);
+            offset[i] = amplitude * hold[i] * GradeFactor(grade, RoadGrade.Configured) * Sway(along, phase);
             cross[i] = (ground(p + across[i] * CrossProbe) - ground(p - across[i] * CrossProbe)) / (2f * CrossProbe);
         }
-        FollowContour(points, across, offset, hold, cross, ground);
+        FollowContour(points, across, offset, hold, cross, ground, amplitude);
         EaseShortWaves(offset, Spacing);
         var result = new List<Vector2>(n) { points[0] };
         for (int i = 1; i < n - 1; i++)
@@ -229,6 +227,9 @@ public static class RoadWiggle
             // Never onto wetter ground: a point may move onto wet ground only as dry as where it was or drier (a waded swamp
             // point onto shallower water or a bank), never from dry ground into water.
             if (hold[i] > 0f && wet(q) && !(wet(p) && ground(q) >= ground(p))) q = p;
+            // Never onto a cell a structure of the network closes to every road (a flight no road climbed, a viaduct's deck),
+            // as the search and the network snap keep the road off it (RoadPathfinder.ClosedToARoad).
+            if (hold[i] > 0f && RoadPathfinder.ClosedToARoad(q)) q = p;
             result.Add(q);
         }
         result.Add(points[n - 1]);
@@ -267,8 +268,8 @@ public static class RoadWiggle
     /// <paramref name="spacing"/> apart) faded along the road where it changes: each point keeps at most its neighbour's
     /// factor plus the share of <see cref="ShareFade"/> between them, so the factor falls to a biome's lower value over
     /// <see cref="ShareFade"/> before its border, as the sway fades back after a shared stretch. Only ever lowered: a point
-    /// never sways more than its own biome lets it. Before, the factor was read at each point alone, and a road swaying into
-    /// a biome with less (the Mountains, the Mistlands) jogged sideways by its whole offset within one resample step.
+    /// never sways more than its own biome lets it, and a road swaying into a biome with less (the Mountains, the Mistlands)
+    /// does not jog sideways by its whole offset within one resample step.
     /// </summary>
     internal static void FadeAcrossBiomes(float[] meander, float spacing)
     {
@@ -283,9 +284,10 @@ public static class RoadWiggle
     /// both ends of each leg that would come into a location's clearance, until none does. A leg that still does runs between
     /// resampled points of the unswayed line, which cut a corner the search kept round a location: null then, with that leg
     /// in <paramref name="blocked"/> (-1 otherwise), and <see cref="Apply"/> keeps the path's own waypoints along it and sways
-    /// again. Before, only the sideways step from each point was checked, and the legs between swayed
-    /// points were refused at the final check. A leg that enters a zone the network goes round
-    /// (<see cref="NetworkCutoff.AvoidsSegment"/>, the search's own rule) is taken back alike.
+    /// again. Every leg is checked, not only the sideways step from each point, so no swayed leg is refused at the final
+    /// check. A leg that enters a zone the network goes round
+    /// (<see cref="NetworkCutoff.AvoidsSegment"/>, the search's own rule) is taken back alike, and so is a leg through a cell a
+    /// structure of the network closes to every road (<see cref="RoadPathfinder.ClosedToARoadBetween"/>, as the search keeps it).
     /// </summary>
     internal static List<Vector2>? KeepClearOfLocations(List<Vector2> swayed, List<Vector2> even, List<Vector2> path, float width,
         out int blocked, RoadLocationProtection.Targets locations = default)
@@ -297,7 +299,8 @@ public static class RoadWiggle
             bool changed = false;
             for (int i = 1; i < swayed.Count; i++)
             {
-                if (!NetworkGround.BlocksRoad(swayed[i - 1], swayed[i], width, start, end, locations)) continue;
+                if (!NetworkGround.BlocksRoad(swayed[i - 1], swayed[i], width, start, end, locations)
+                    && !RoadPathfinder.ClosedToARoadBetween(swayed[i - 1], swayed[i])) continue;
                 if (swayed[i - 1] != even[i - 1]) { swayed[i - 1] = even[i - 1]; changed = true; }
                 if (swayed[i] != even[i]) { swayed[i] = even[i]; changed = true; }
                 if (!changed) { blocked = i; return null; }
@@ -312,8 +315,8 @@ public static class RoadWiggle
     public const float ShortWave = 40f;
     /// <summary>Length of a swing, metres, from which it keeps its full size; eased smoothly between.</summary>
     public const float LongWave = 80f;
-    /// <summary>The share of a short swing's size kept. Settable for tests; 1 is every swing at full size.</summary>
-    internal static float ShortWaveShare = 0.5f;
+    /// <summary>The share of a short swing's size kept, as set (RoadRules.ShortWaveShare, the config's; tests vary it); 1 is every swing at full size.</summary>
+    internal static float ShortWaveShare => RoadRules.Ambient.ShortWaveShare;
 
     /// <summary>The share of its size a swing this long keeps: <see cref="ShortWaveShare"/> up to
     /// <see cref="ShortWave"/>, all of it from <see cref="LongWave"/>, a smoothstep between.</summary>
@@ -381,7 +384,7 @@ public static class RoadWiggle
     /// falling less than <see cref="SidehillFrom"/> across the road the sway is unchanged.
     /// </summary>
     internal static void FollowContour(List<Vector2> even, Vector2[] across, float[] offset, float[] hold, float[] cross,
-        Func<Vector2, float> ground)
+        Func<Vector2, float> ground, float amplitude)
     {
         int n = even.Count;
         var swayed = new float[n];
@@ -406,7 +409,7 @@ public static class RoadWiggle
                 float share = SidehillShare(cross[i]) * hold[i];
                 if (share <= 0f) continue;
                 float step = (smooth[i] - swayed[i]) / cross[i];
-                offset[i] = Mathf.Clamp(offset[i] + share * step, -Amplitude * hold[i], Amplitude * hold[i]);
+                offset[i] = Mathf.Clamp(offset[i] + share * step, -amplitude * hold[i], amplitude * hold[i]);
             }
         }
     }
@@ -422,8 +425,10 @@ public static class RoadWiggle
             while (t <= len) { result.Add(a + (b - a) * (t / len)); t += spacing; }
             carry = len - (t - spacing);
         }
-        if (Vector2.Distance(result[result.Count - 1], path[path.Count - 1]) > spacing * 0.25f) result.Add(path[path.Count - 1]);
-        else result[result.Count - 1] = path[path.Count - 1];
+        Vector2 last = path[path.Count - 1];
+        float tail = Vector2.Distance(result[result.Count - 1], last);
+        if ((result.Count == 1 && tail > 1e-4f) || tail > spacing * 0.25f) result.Add(last);
+        else if (result.Count > 1) result[result.Count - 1] = last;
         return result;
     }
 
@@ -450,21 +455,21 @@ public static class RoadWiggle
     public const float EarthSlack = 0.5f;
 
     /// <summary>The plain plan's earthwork, as the sway's comparison reads it: <see cref="RoadNetworkGenerator.EarthworkAcross"/>
-    /// against the shaped limit (<see cref="RoadNetworkGenerator.ShapedLimit"/>). Measured once per plain plan and compared
+    /// against the shaped limit (<see cref="RoadRules.ShapedLimit"/> (the record passed)). Measured once per plain plan and compared
     /// with each swayed plan planned against it (<see cref="NoMoreEarth"/>, <see cref="MoreEarthAt"/>).</summary>
-    internal static RoadNetworkGenerator.Earthwork EarthOf(RoadSpatialGrid.PlannedPath plan, Func<Vector2, float> ground) =>
-        RoadNetworkGenerator.EarthworkAcross(plan, ground, RoadNetworkGenerator.ShapedLimit);
+    internal static RoadNetworkGenerator.Earthwork EarthOf(RoadSpatialGrid.PlannedPath plan, Func<Vector2, float> ground, RoadRules rules) =>
+        RoadNetworkGenerator.EarthworkAcross(plan, ground, rules.ShapedLimit);
 
     /// <summary>
     /// The points of a swayed plan that move more earth than the plain plan (<paramref name="plain"/>, <see cref="EarthOf"/>)
     /// allows: past its deepest cut or fill by more than <see cref="EarthSlack"/>, or past the earthwork cap
-    /// (<see cref="RoadNetworkGenerator.ShapedLimit"/>) where the plain one is not, anywhere across the road's width
+    /// (<see cref="RoadRules.ShapedLimit"/> (the record passed)) where the plain one is not, anywhere across the road's width
     /// (<see cref="RoadNetworkGenerator.EarthworkAcross"/>); at least <see cref="HoldRadius"/> apart: where its sway is to be held.
     /// </summary>
-    internal static List<Vector2> MoreEarthAt(RoadSpatialGrid.PlannedPath swayed, RoadNetworkGenerator.Earthwork plain, Func<Vector2, float> ground)
+    internal static List<Vector2> MoreEarthAt(RoadSpatialGrid.PlannedPath swayed, RoadNetworkGenerator.Earthwork plain, Func<Vector2, float> ground, RoadRules rules)
     {
         float deepest = plain.Worst;
-        float allowed = Mathf.Min(deepest + EarthSlack, Mathf.Max(deepest, RoadNetworkGenerator.ShapedLimit));
+        float allowed = Mathf.Min(deepest + EarthSlack, Mathf.Max(deepest, rules.ShapedLimit));
         var spots = new List<Vector2>();
         RoadNetworkGenerator.EarthworkAcross(swayed, ground, allowed, p =>
         {
@@ -494,16 +499,16 @@ public static class RoadWiggle
     /// <summary><see cref="NoMoreEarth(RoadSpatialGrid.PlannedPath, RoadNetworkGenerator.Earthwork, Func{Vector2, float})"/> of a whole
     /// road: the swayed road's pieces against the plain road's, its deepest cut or fill within the slack of the plain road's
     /// deepest and no more of it past the cap.</summary>
-    internal static bool NoMoreEarth(IList<RoadSpatialGrid.PlannedPath> swayed, IList<RoadSpatialGrid.PlannedPath> plain, Func<Vector2, float> ground)
+    internal static bool NoMoreEarth(IList<RoadSpatialGrid.PlannedPath> swayed, IList<RoadSpatialGrid.PlannedPath> plain, Func<Vector2, float> ground, RoadRules rules)
     {
-        static (float worst, int past) Of(IList<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground)
+        static (float worst, int past) Of(IList<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, RoadRules rules)
         {
             float worst = 0f; int past = 0;
-            foreach (var p in plans) { var e = EarthOf(p, ground); worst = Mathf.Max(worst, e.Worst); past += e.Past; }
+            foreach (var p in plans) { var e = EarthOf(p, ground, rules); worst = Mathf.Max(worst, e.Worst); past += e.Past; }
             return (worst, past);
         }
-        var s = Of(swayed, ground);
-        var p0 = Of(plain, ground);
+        var s = Of(swayed, ground, rules);
+        var p0 = Of(plain, ground, rules);
         return s.worst <= p0.worst + EarthSlack && s.past <= p0.past;
     }
 
@@ -511,11 +516,11 @@ public static class RoadWiggle
     /// The swayed road moves no more earth than the plain one (<paramref name="plain"/>, <see cref="EarthOf"/>), both measured
     /// as every road's earthwork is, across the road's width (<see cref="RoadNetworkGenerator.EarthworkAcross"/>): its deepest
     /// cut or fill is within <see cref="EarthSlack"/> of the plain one's, and it has no more points past the shaped limit
-    /// (<see cref="RoadNetworkGenerator.ShapedLimit"/>). The deepest sample and a count of points, not a volume.
+    /// (<see cref="RoadRules.ShapedLimit"/> (the record passed)). The deepest sample and a count of points, not a volume.
     /// </summary>
-    internal static bool NoMoreEarth(RoadSpatialGrid.PlannedPath swayed, RoadNetworkGenerator.Earthwork plain, Func<Vector2, float> ground)
+    internal static bool NoMoreEarth(RoadSpatialGrid.PlannedPath swayed, RoadNetworkGenerator.Earthwork plain, Func<Vector2, float> ground, RoadRules rules)
     {
-        RoadNetworkGenerator.Earthwork s = EarthOf(swayed, ground);
+        RoadNetworkGenerator.Earthwork s = EarthOf(swayed, ground, rules);
         return s.Worst <= plain.Worst + EarthSlack && s.Past <= plain.Past;
     }
 }

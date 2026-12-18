@@ -23,9 +23,8 @@ public class MistlandsDestinationTests : IDisposable
         }
     }
 
-    /// <summary>A ruin with no measured entrance ("open" in the entrance table). Since roads aim at measured entrances (the owner's
-    /// decision of 16 Nov 2026: "I think we should explore trying to aim for the entrances. We can fall back if needed if we
-    /// can't", kept 18 Nov: "aim for the entrance, but stop early once the road/staircase reaches the landing"), a Location with
+    /// <summary>A ruin with no measured entrance ("open" in the entrance table). Since roads aim at measured entrances (falling back
+    /// where they cannot, and stopping once the road or staircase reaches the landing), a Location with
     /// one is placed first wherever it is, its entrances turning with it (PlacedLocationShape.DoorLandings): Ruin2 has one, so
     /// these cases of a Location placed only to aim at, or not at all, are held on Ruin1, which has none.</summary>
     private const string RuinPrefab = "Ruin1";
@@ -63,7 +62,7 @@ public class MistlandsDestinationTests : IDisposable
 
     public void Dispose()
     {
-        PlacedLocations.PlaceMistlandsDestinations = _mistlandsDefault;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PlaceMistlandsDestinations = _mistlandsDefault };
         LocationLevelling.Source = null;
         PlacedLocations.Reset();
         RoadNetworkGenerator.Reset();
@@ -111,7 +110,7 @@ public class MistlandsDestinationTests : IDisposable
         PlacedLocationRecord record = PlacedRuin(world);
         record.Ops = new List<LevelOp>(round);
         PlacedLocations.Remember(record);
-        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         Assert.True(PlacedLocations.TryGetAimed(RuinAt, out _));
         Assert.False(PlacedLocations.Preloaded(RuinAt));
         Assert.True(PlacedLocations.TryGetAimedLanding(RuinAt, out float landing));
@@ -132,7 +131,7 @@ public class MistlandsDestinationTests : IDisposable
 
         PlacedLocationRecord record = PlacedRuin(world);
         PlacedLocations.Remember(record);
-        PlacedLocations.PrepareSteps(natural, new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+        PlacedLocations.PrepareSteps(natural, new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
 
         Assert.True(PlacedLocations.TryGetAimed(RuinAt, out _));
         Assert.False(PlacedLocations.Preloaded(RuinAt));
@@ -152,9 +151,9 @@ public class MistlandsDestinationTests : IDisposable
     public void SwitchOffAPlacedRecordIsPreloadedAsBefore()
     {
         var world = SetUp(Heightmap.Biome.Meadows);
-        PlacedLocations.PlaceMistlandsDestinations = false;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PlaceMistlandsDestinations = false };
         PlacedLocations.Remember(PlacedRuin(world));
-        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         Assert.False(PlacedLocations.TryGetAimed(RuinAt, out _));
         Assert.True(PlacedLocations.Preloaded(RuinAt));
     }
@@ -164,7 +163,7 @@ public class MistlandsDestinationTests : IDisposable
         var world = SetUp(Heightmap.Biome.Meadows);
         Assert.True(PlacedLocations.PlaceMistlandsDestinations);
         PlacedLocations.Remember(PlacedRuin(world));
-        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         Assert.False(PlacedLocations.TryGetAimed(RuinAt, out _));
         Assert.True(PlacedLocations.Preloaded(RuinAt));
     }
@@ -175,12 +174,12 @@ public class MistlandsDestinationTests : IDisposable
     public void ReplacementsSkipPreloadAndMistlandsLocationsEvenWhenAlreadyPlaced(Heightmap.Biome biome)
     {
         var world = SetUp(biome);
-        PlacedLocations.PlaceMistlandsDestinations = true;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PlaceMistlandsDestinations = true };
         LocationLevelling.Source = _ => null;
         var record = PlacedRuin(world);
         record.Ops.Clear();
         PlacedLocations.Remember(record);
-        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+        PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         Assert.Equal(biome == Heightmap.Biome.Mountain, PlacedLocations.NeedsPlacing(Ruin, world));
         Assert.True(PlacedLocations.PlacesFirst(Ruin, world));
         PlacedLocations.FindNotPlaced(Array.Empty<Vector2>(), world, new[] { RuinAt });
@@ -188,16 +187,14 @@ public class MistlandsDestinationTests : IDisposable
         Assert.True(PlacedLocations.NoRoadAsReplacement(RuinAt));
 
         var blocked = (name: RuinPrefab, position: Ruin.m_position, radius: RuinRadius);
-        var coast = new Vector3(120f, world.GetHeight(120f, 0f), 0f);
-        var island = new Island { ApproxArea = 9 * Side * Side, CoastalLandings = new List<Vector3> { coast } };
+        var island = new Island { ApproxArea = 9 * Side * Side };
         var select = typeof(RoadNetworkGenerator).GetMethod("SelectReplacements", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var picks = (List<(string name, Vector3 position, float radius)>)select.Invoke(null, new object[]
         {
-            island, new List<(string, Vector3, float)> { blocked }, Array.Empty<(string, Vector3, float)>(), new HashSet<(float, float)>(), 2,
+            island, new List<(string, Vector3, float)> { blocked }, Array.Empty<(string, Vector3, float)>(), new HashSet<(float, float)>(), 2, TestRecord.Current,
         })!;
-        var replacement = Assert.Single(picks);
-        Assert.Equal(RoadCoastalLandings.Name, replacement.name);
-        Assert.Equal(coast, replacement.position);
+        // The ruin no road may reach is never its own replacement.
+        Assert.Empty(picks);
     }
 
     private const float Side = 300f;
@@ -208,12 +205,12 @@ public class MistlandsDestinationTests : IDisposable
     public void GenerationAndSavedNetworkReloadKeepTheSamePreloadAdmissionAndLandingAim(Heightmap.Biome biome)
     {
         var world = SetUp(biome);
-        PlacedLocations.PlaceMistlandsDestinations = true;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PlaceMistlandsDestinations = true };
         Ruin.m_location.m_randomRotation = false;
         _scope.WithZdos().WithNetwork(server: true);
         PlacedLocations.Remember(PlacedRuin(world));
         PlacedLocations.PrepareSteps((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world),
-            new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+            new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         var before = Admission();
         Assert.Equal(biome == Heightmap.Biome.Meadows, before.preloaded);
         Assert.Equal(biome == Heightmap.Biome.Mistlands, before.aimed);
@@ -246,7 +243,7 @@ public class MistlandsDestinationTests : IDisposable
         _scope.WithZdos().WithNetwork(server: true);
         PlacedLocations.Remember(PlacedRuin(world));
         PlacedLocations.PrepareSteps((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world),
-            new RoadPreparation(_ => Enumerable.Empty<bool>()), world).ToList();
+            new RoadPreparation(_ => Enumerable.Empty<bool>()), world, TestRecord.Current).ToList();
         var before = (PlacedLocations.Preloaded(RuinAt), PlacedLocations.TryGetAimed(RuinAt, out _), PlacedLocations.TryGetReady(RuinAt, out _));
         Assert.Equal((biome == Heightmap.Biome.Meadows, biome == Heightmap.Biome.Mistlands), (before.Item1, before.Item2));
         RoadNetworkPersistence.EnsureMetadataInstance();

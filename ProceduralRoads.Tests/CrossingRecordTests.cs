@@ -69,7 +69,9 @@ public sealed class CrossingRecordTests : IDisposable
         else
         {
             End(fault == "unknown end" ? 3 : 1, new Vector2(0f, fault == "end off the line" ? 40f : 0f), fault == "end's way not a direction" ? new Vector2(2f, 0f) : new Vector2(1f, 0f),
-                fault == "end at no height" ? float.NaN : 34f, fault == "more stairs than a kit lays" ? BridgeLayout.MaxStairSteps + 1 : 4);
+                fault == "end at no height" ? float.NaN : 34f, fault == "more stairs than a kit lays" ? RoadConstants.EndStepsMost + 1
+                    : fault == "more stairs up than a kit lays" ? -RoadConstants.EndStepsMost - 1
+                    : fault == "the least number of stairs" ? int.MinValue : 4);
             End(1, new Vector2(20f, 0f), new Vector2(0f, 1f), 34f, 0);
         }
         if (fault == "trailing bytes") w.Write(0x12345678);
@@ -91,6 +93,8 @@ public sealed class CrossingRecordTests : IDisposable
     [InlineData("end's way not a direction")]
     [InlineData("end at no height")]
     [InlineData("more stairs than a kit lays")]
+    [InlineData("more stairs up than a kit lays")]
+    [InlineData("the least number of stairs")]
     [InlineData("long valley")]
     [InlineData("trailing bytes")]
     public void AMalformedCrossingIsNotPublishedAndItsRecordIsKept(string fault)
@@ -133,5 +137,43 @@ public sealed class CrossingRecordTests : IDisposable
         Assert.Equal(2, loaded.Count);
         Assert.True(loaded[1].ValleyJump);
         Assert.Empty(RoadNetworkPersistence.KeptRecords);
+    }
+
+    /// <summary>The crossings read off a worker are a copy taken under the gate the islands commit under: a reader enumerating
+    /// one while an island appends never sees the list change under it, and a crossing of an island hidden while it builds
+    /// (CrossIslandReads.Hide) is in neither read (GetRoadCrossings, CopyRoadCrossings) until it is shown, while its own
+    /// worker sees it. The copies hold the crossings themselves.</summary>
+    [Fact]
+    public void TheCrossingsReadOffAWorkerAreAStableCopyWithoutAHiddenIsland()
+    {
+        const int hidden = 3;
+        var registry = RoadNetworkGenerator.CrossingRegistry;
+        try
+        {
+            registry.Clear();
+            var a = RoadCrossing.Between(new Vector2(0f, 0f), new Vector2(0f, 30f), 28f, new Vector2(0f, 15f), 20f, CrossingKind.Bridge);
+            var b = RoadCrossing.Between(new Vector2(200f, 0f), new Vector2(200f, 30f), 28f, new Vector2(200f, 15f), 20f, CrossingKind.Bridge);
+            a.Island = 0;   // published and untagged: every worker sees it
+            b.Island = hidden;
+            registry.Add(a);
+
+            IReadOnlyList<RoadCrossing> held = RoadNetworkGenerator.GetRoadCrossings();
+            using (IEnumerator<RoadCrossing> reading = held.GetEnumerator())
+            {
+                Assert.True(reading.MoveNext());
+                CrossIslandReads.Hide(hidden);
+                registry.Add(b);   // an island appends while the reader is mid-way
+                Assert.False(reading.MoveNext());
+            }
+            Assert.Same(a, Assert.Single(RoadNetworkGenerator.GetRoadCrossings()));
+            Assert.Same(a, Assert.Single(RoadNetworkGenerator.CopyRoadCrossings()));
+            Assert.Equal(2, CrossIslandReads.On(hidden, () => RoadNetworkGenerator.CrossingsSnapshot()).Count);
+            Assert.Single(CrossIslandReads.On(hidden + 1, () => RoadNetworkGenerator.CrossingsSnapshot()));
+
+            CrossIslandReads.Show(hidden);
+            Assert.Equal(new[] { a, b }, RoadNetworkGenerator.GetRoadCrossings());
+            Assert.Single(held);
+        }
+        finally { CrossIslandReads.EndStaging(); registry.Clear(); }
     }
 }

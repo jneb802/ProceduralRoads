@@ -104,8 +104,10 @@ public static class LocationLevelling
     ///
     /// While it is set, preparation is closed: a lookup that misses must not
     /// load a Unity asset or write into a shared dictionary (both fatal off the
-    /// main thread); it names what it could not find and gives up.</summary>
-    public static volatile bool Sealed;
+    /// main thread); it names what it could not find and gives up. Closed too, whatever the run's seal, on a thread working for the island
+    /// staged generation builds while the game plays (StagedIslands.WorksOnThisThread), the game's own lookups left open meanwhile.</summary>
+    public static bool Sealed => s_sealed || StagedIslands.WorksOnThisThread;
+    private static volatile bool s_sealed;
 
     /// <summary>Lookups that missed after preparation was closed. Reported at
     /// the end of a generation: a miss that nothing counts is a miss nobody
@@ -120,14 +122,23 @@ public static class LocationLevelling
     public static int SealCount => s_sealCount;
     private static int s_sealCount;
 
-    public static void Seal()
+    /// <summary>A preparation finished (RoadNetworkGenerator.PrepareAndSealSteps): what is read from now on holds for its
+    /// islands, so every cache of the one before goes (<see cref="SealCount"/> moves) and its misses are counted and named
+    /// afresh. The one owner of that reset, whether preparation is then closed (<see cref="Seal"/>) or, for a staged queue
+    /// prepared again during play, left open with its island's workers reading sealed on their own threads.</summary>
+    public static void Prepared()
     {
         System.Threading.Interlocked.Increment(ref s_sealCount);
         MissesAfterSealing = 0;
         lock (m_reportGate) m_reported.Clear();
-        Sealed = true;
     }
-    public static void Unseal() => Sealed = false;
+
+    public static void Seal()
+    {
+        Prepared();
+        s_sealed = true;
+    }
+    public static void Unseal() => s_sealed = false;
 
     /// <summary>Set when a lookup on THIS thread was refused for want of
     /// preparation. An island worker builds one road at a time, so this says
@@ -246,7 +257,6 @@ public static class LocationLevelling
     /// it is placed (ZoneLocation.m_slopeRotation). Set by LocationPrefabLevelling;
     /// null: none does.</summary>
     public static System.Func<Vector2, bool>? FacesDownhillSource;
-    public static bool FacesDownhill(Vector2 centre) => FacesDownhillSource?.Invoke(centre) ?? false;
 
     /// <summary>Where an operation stands from the location's centre once it is turned to <paramref name="yaw"/>.</summary>
     public static Vector2 OffsetAt(LevelOp op, float yaw)

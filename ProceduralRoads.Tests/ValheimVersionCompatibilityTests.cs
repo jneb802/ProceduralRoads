@@ -129,7 +129,7 @@ public class ValheimVersionCompatibilityTests
             List<Vector2> path = new();
             for (int i = -3; i <= 3; i++)
                 path.Add(new Vector2(x + i * 8f, z));
-            RoadSpatialGrid.AddRoadPath(path, 4f, world);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0, "the road was not laid, so this proves nothing");
 

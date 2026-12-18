@@ -32,23 +32,40 @@ public static class RoadRidges
     /// <see cref="MinLength"/> (<see cref="TrenchMinLength"/>).</summary>
     public const float TrenchMinDepth = 4f;
 
-    /// <summary>A biome's own ridge and trench values: each biome's is defined with its other overrides beside the globals,
-    /// RoadRules (its Ridge, read through RoadRules.For; the owner's rule of 13 Nov 2026).</summary>
+    /// <summary>A biome's own ridge and trench values, one set a kind (<see cref="Of"/>): each biome's is defined with its other
+    /// overrides beside the globals, RoadRules (its Ridge, read through RoadRules.For).</summary>
     public sealed class Override
     {
-        /// <summary>The depth a stretch shorter than <see cref="Long"/> is judged at, metres (instead of <see cref="Depth"/>).</summary>
-        public readonly float Depth;
-        /// <summary>How long a stretch must be to be judged at the global <see cref="RoadRidges.Depth"/>, metres, a ridge as a
-        /// trench.</summary>
+        private readonly Limits m_trench, m_ridge;
+        public Override(Limits trench, Limits ridge) { m_trench = trench; m_ridge = ridge; }
+        /// <summary>The values a stretch of <paramref name="kind"/> is judged by.</summary>
+        public Limits Of(Kind kind) => kind == Kind.Trench ? m_trench : m_ridge;
+    }
+
+    /// <summary>One kind's values in a biome with an override (<see cref="Override"/>).</summary>
+    public sealed class Limits
+    {
+        /// <summary>The depth a stretch shorter than <see cref="Long"/> is judged at, metres (instead of <see cref="RoadRidges.Depth"/>):
+        /// it counts where it is deeper than this for <see cref="DeepFor"/> or more.</summary>
+        public float Depth(RoadRules rules) => m_depth(rules);
+        private readonly Func<RoadRules, float> m_depth;
+        /// <summary>How much of a stretch must be deeper than <see cref="Depth"/>, metres; 0: any point of it.</summary>
+        public readonly float DeepFor;
+        /// <summary>How long a stretch must be to be judged at the global <see cref="RoadRidges.Depth"/>, metres.</summary>
         public readonly float Long;
-        /// <summary>How far along the road from a viaduct's end a stretch is judged by this override, metres
+        /// <summary>How far along the road from a viaduct's end a stretch is judged by these values, metres
         /// (<see cref="Judged"/>); null: every stretch; infinity: every stretch of a road with a viaduct of its own. A stretch
         /// further from every one is judged by <see cref="Counts(Stretch)"/>.</summary>
         public readonly float? ViaductReach;
-        public Override(float depth, float longLength, float? viaductReach = null) { Depth = depth; Long = longLength; ViaductReach = viaductReach; }
+        public Limits(float depth, float deepFor, float longLength, float? viaductReach = null)
+            : this(_ => depth, deepFor, longLength, viaductReach) { }
+        /// <summary>Limits whose depth is read from its owner each time (<paramref name="depth"/>: an accessor, such as the
+        /// earthwork cap's, RoadRules.ShapedLimit, read from the record the stretch is judged under).</summary>
+        public Limits(Func<RoadRules, float> depth, float deepFor, float longLength, float? viaductReach = null)
+        { m_depth = depth; DeepFor = deepFor; Long = longLength; ViaductReach = viaductReach; }
     }
 
-    /// <summary>The viaduct ends a road's stretches are measured from (<see cref="Override.ViaductReach"/>): the bank ends of
+    /// <summary>The viaduct ends a road's stretches are measured from (<see cref="Limits.ViaductReach"/>): the bank ends of
     /// the road's own viaducts, its crossings (one it rides among them), and those of the viaducts already laid in the network.</summary>
     public sealed class Viaducts
     {
@@ -56,12 +73,12 @@ public static class RoadRidges
         public Viaducts(IReadOnlyList<Vector2> own, IReadOnlyList<Vector2> laid) { Own = own; Laid = laid; }
     }
 
-    /// <summary>Whether a stretch in a biome with an override is judged by it (<see cref="Override.ViaductReach"/>): with no
+    /// <summary>Whether a stretch in a biome with an override is judged by its kind's values there (<see cref="Limits.ViaductReach"/>): with no
     /// reach, or no viaducts read (<paramref name="viaducts"/> null, the offline tools'), always; with an infinite one, where
     /// the road has a viaduct of its own; else where a viaduct's end lies within the reach of it, travelled along the road
     /// (<paramref name="along"/>, the road's points at their distance along it, as Find places its stretches): from the
     /// road's point nearest the end, plus that point's distance to the end.</summary>
-    public static bool Judged(Stretch stretch, Override biome, Viaducts? viaducts, IReadOnlyList<(Vector2 at, float along)> along)
+    public static bool Judged(Stretch stretch, Limits biome, Viaducts? viaducts, IReadOnlyList<(Vector2 at, float along)> along)
     {
         if (biome.ViaductReach is not float reach || viaducts == null) return true;
         if (float.IsPositiveInfinity(reach)) return viaducts.Own.Count > 0;
@@ -85,15 +102,17 @@ public static class RoadRidges
 
     /// <summary>Whether a stretch of <see cref="MinLength"/> or more is a trench or ridge: every ridge, and a trench
     /// <see cref="TrenchMinLength"/> long or <see cref="TrenchMinDepth"/> deep. Where no biome overrides it; a stretch in a
-    /// biome that does is judged by <see cref="Counts(Stretch, Override, IReadOnlyList{Stretch})"/>.</summary>
-    public static bool Counts(Stretch stretch) =>
-        stretch.Kind == Kind.Ridge || stretch.Length >= TrenchMinLength || stretch.Worst >= TrenchMinDepth;
+    /// biome that does is judged by <see cref="Counts(Stretch, Limits, IReadOnlyList{Stretch})"/>.</summary>
+    public static bool Counts(Stretch stretch) => Counts(stretch.Kind, stretch.Length, stretch.Worst);
 
-    /// <summary>Whether a stretch of <see cref="MinLength"/> or more in a biome with an override is a trench or ridge: one
-    /// <see cref="Override.Long"/> long, or one that holds a stretch of its kind deeper than <see cref="Override.Depth"/> for
-    /// <see cref="MinLength"/> or more (<paramref name="deep"/>, the road's stretches judged at that depth). A shorter,
-    /// shallower one is built.</summary>
-    public static bool Counts(Stretch stretch, Override biome, IReadOnlyList<Stretch> deep)
+    private static bool Counts(Kind kind, float length, float worst) =>
+        kind == Kind.Ridge || length >= TrenchMinLength || worst >= TrenchMinDepth;
+
+    /// <summary>Whether a stretch of <see cref="MinLength"/> or more in a biome with an override is a trench or ridge by its
+    /// kind's values there: one <see cref="Limits.Long"/> long, or one that holds a stretch of its kind deeper than
+    /// <see cref="Limits.Depth"/> for <see cref="Limits.DeepFor"/> or more (<paramref name="deep"/>, the road's stretches judged
+    /// so). A shorter, shallower one is built.</summary>
+    public static bool Counts(Stretch stretch, Limits biome, IReadOnlyList<Stretch> deep)
     {
         if (stretch.Length >= biome.Long) return true;
         foreach (Stretch d in deep)
@@ -141,20 +160,366 @@ public static class RoadRidges
         return (trench, ridge);
     }
 
+    /// <summary>Allocation-free <see cref="Across"/> reading a <see cref="Func{Single, Single, Single}"/> ground directly.</summary>
+    internal static (float trench, float ridge) Across(Vector2 at, float height, Vector2 heading, Func<float, float, float> ground)
+    {
+        Vector2 along = heading.normalized, across = new Vector2(-along.y, along.x);
+        float trench = float.NegativeInfinity, ridge = float.NegativeInfinity;
+        static void Read(Vector2 at, float height, Vector2 side, Func<float, float, float> ground, ref float trench, ref float ridge)
+        {
+            float dx = side.x * Side, dy = side.y * Side;
+            float left = ground(at.x + dx, at.y + dy), right = ground(at.x - dx, at.y - dy);
+            trench = Mathf.Max(trench, Mathf.Min(left, right) - height);
+            ridge = Mathf.Max(ridge, height - Mathf.Max(left, right));
+        }
+        Read(at, height, across, ground, ref trench, ref ridge);
+        Read(at, height, (across + along).normalized, ground, ref trench, ref ridge);
+        Read(at, height, (across - along).normalized, ground, ref trench, ref ridge);
+        return (trench, ridge);
+    }
+
     /// <summary>The trench or ridge the road builds at <paramref name="at"/>: as <see cref="Across"/>, but no deeper than its
     /// own cut or fill over the ground under it. A road at its ground along a crest or down a gully builds neither; one on fill
     /// along a crest, over its ground and both sides, builds a ridge.</summary>
     public static (float trench, float ridge) Built(Vector2 at, float height, Vector2 heading, Func<Vector2, float> ground)
     {
-        var (trench, ridge) = Across(at, height, heading, ground);
         float under = ground(at);
+        var (trench, ridge) = Across(at, height, heading, ground);
         return (Mathf.Min(trench, under - height), Mathf.Min(ridge, height - under));
     }
 
+    /// <summary>What one reading of a road is (the point verdict of <see cref="Find(IReadOnlyList{Vector2}, IReadOnlyList{float}, Func{Vector2, float}, float, float, bool, float?)"/>):
+    /// a trench where the ground it builds over it (<paramref name="trench"/>) stands deeper than <paramref name="depth"/>
+    /// (<paramref name="trenchDepth"/> where given), else a ridge where it stands higher than <paramref name="depth"/> over the
+    /// ground (<paramref name="ridge"/>), else neither.</summary>
+    internal static Kind? KindOf(float trench, float ridge, float depth = Depth, float? trenchDepth = null) =>
+        trench > (trenchDepth ?? depth) ? Kind.Trench : ridge > depth ? Kind.Ridge : null;
+
+    /// <summary>What the road builds at one reading (<see cref="Built"/>, judged by <see cref="KindOf"/>), its sides read only
+    /// where its own cut or fill over the ground under it is deeper than the depth judged: <see cref="Built"/> is never deeper
+    /// than that, so a reading nearer its ground is neither without them (<paramref name="trench"/> and <paramref name="ridge"/>
+    /// then its cut and fill alone).</summary>
+    internal static Kind? BuiltKind(Vector2 at, float height, Vector2 heading, Func<Vector2, float> ground, out float trench, out float ridge,
+        float depth = Depth, float? trenchDepth = null)
+    {
+        float under = ground(at);
+        trench = under - height;
+        ridge = height - under;
+        if (trench <= (trenchDepth ?? depth) && ridge <= depth) return null;
+        var (acrossTrench, acrossRidge) = Across(at, height, heading, ground);
+        trench = Mathf.Min(acrossTrench, trench);
+        ridge = Mathf.Min(acrossRidge, ridge);
+        return KindOf(trench, ridge, depth, trenchDepth);
+    }
+
+    /// <summary>One reading of a walk kept between the judgements that read it again (a staircase's rows, each read for every
+    /// row its search tries above it): <see cref="BuiltKind"/>'s verdict from the ground it read last time where the reading
+    /// is the same (the same point, height and ground generation; its sides again only for another heading). Unmanaged value
+    /// type stored in a pooled slab (<see cref="StairLayout"/>) with zero per-node heap allocation or GC scanning; pure memo,
+    /// bit-for-bit <see cref="BuiltKind"/>'s verdict.</summary>
+    public struct Reading
+    {
+        private Vector2 m_at, m_heading;
+        private float m_height, m_under, m_sideTrench, m_sideRidge;
+        private int m_groundId;
+        private byte m_flags; // 1 = hasUnder, 2 = hasSides
+
+        internal void Clear() => m_flags = 0;
+
+        /// <summary>Where it reads, how high, and on what ground (<paramref name="groundId"/>, the caller's ground generation:
+        /// a reading made on another is read afresh).</summary>
+        internal void Set(Vector2 at, float height, int groundId)
+        {
+            if (m_flags != 0 && at.x == m_at.x && at.y == m_at.y && height == m_height && groundId == m_groundId) return;
+            m_at = at;
+            m_height = height;
+            m_groundId = groundId;
+            m_flags = 0;
+        }
+
+        /// <summary><see cref="BuiltKind"/> at this reading. When <paramref name="ridges"/> is false (precheck on deck flights),
+        /// skips side reads when the cut over ground cannot exceed the trench depth.</summary>
+        internal Kind? Judge(Vector2 heading, Func<float, float, float> ground, out float trench, out float ridge,
+            float depth, float? trenchDepth, bool ridges = true)
+        {
+            if ((m_flags & 1) == 0) { m_under = ground(m_at.x, m_at.y); m_flags = 1; }
+            trench = m_under - m_height;
+            ridge = m_height - m_under;
+            float tDepth = trenchDepth ?? depth;
+            if (trench <= tDepth && (!ridges || ridge <= depth)) return null;
+            if ((m_flags & 2) == 0 || heading.x != m_heading.x || heading.y != m_heading.y)
+            {
+                (m_sideTrench, m_sideRidge) = Across(m_at, m_height, heading, ground);
+                m_heading = heading;
+                m_flags |= 2;
+            }
+            trench = Mathf.Min(m_sideTrench, trench);
+            ridge = Mathf.Min(m_sideRidge, ridge);
+            return KindOf(trench, ridge, depth, trenchDepth);
+        }
+    }
+
+    /// <summary>How far apart a staircase's walk is read (<see cref="OnAWalk"/>), metres: every metre, as a road's planned points
+    /// stand about a metre apart (<see cref="Spacing"/>), so a staircase's stretch is measured to the metre as a road's is.</summary>
+    public const float WalkReading = 1f;
+
+    /// <summary>How far back along a staircase's walk <see cref="OnAWalk"/> is read from the piece it judges, metres: the window a
+    /// junction's stretch is read over (<see cref="JoinedReach"/> and two <see cref="Link"/>s), the longest stretch these rules
+    /// need to count one, so a stretch the piece ends counts on the window as it would on the whole walk.</summary>
+    public static float WalkWindow => JoinedReach + 2f * Link;
+
+    /// <summary>
+    /// The trench or ridge a staircase's walk builds, judged by the road's own rule (every
+    /// staircase gets the road's trench judge, a ridge stair is refused; one owner for both, the direction a parameter): the
+    /// walk (<paramref name="walk"/> at <paramref name="heights"/>, read every <see cref="WalkReading"/>) read as one road by
+    /// <see cref="Find(IEnumerable{RoadSpatialGrid.PlannedPath}, Func{Vector2, float}, RoadRules, Func{Vector2, Heightmap.Biome}?)"/>
+    /// (<see cref="Built"/>: no deeper than the stair's own cut, no higher than it stands over the ground under it, so one drop
+    /// side is never a ridge; <see cref="Counts(Stretch)"/>, or the biome's own <see cref="Limits"/>, the Mistlands' override).
+    /// The first stretch that counts, of a kind judged (<paramref name="ridges"/> false: trenches only, as for a flight off a
+    /// deck, whose sides fall away by nature), holding a point <paramref name="judged"/> asks about (the search's new piece, an
+    /// end way's steps); null where none does.
+    /// </summary>
+    internal static Stretch? OnAWalk(List<Vector2> walk, List<float> heights, Func<Vector2, float> ground, RoadRules rules,
+        Func<Vector2, Heightmap.Biome>? biomeAt, bool ridges, Predicate<Vector2> judged)
+    {
+        float length = 0f;
+        for (int i = 1; i < walk.Count; i++) length += Vector2.Distance(walk[i - 1], walk[i]);
+        var plan = new RoadSpatialGrid.PlannedPath(walk, heights, new List<RoadPointDebugInfo>(), 0f, length, false);
+        foreach (Stretch stretch in Find(new[] { plan }, ground, biomeAt, null, rules))
+            if ((ridges || stretch.Kind == Kind.Trench) && stretch.Points.Exists(judged)) return stretch;
+        return null;
+    }
+
+    private struct WalkSpan
+    {
+        public Kind Kind;
+        public float From, To, Worst;
+        public int PtStart, PtCount;
+    }
+
+    /// <summary>Reusable per-thread scratch for zero-allocation <see cref="OnAWalk"/> calls from <see cref="StairLayout"/>;
+    /// cleared on island teardown (<see cref="ForgetThreadScratch"/>) and generation end.</summary>
+    private sealed class WalkScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public WalkSpan[] Raw = new WalkSpan[16];
+        public WalkSpan[] Merged = new WalkSpan[16];
+        public int[] RawPts = new int[64];
+        public WalkSpan[] DeepRaw = new WalkSpan[16];
+        public WalkSpan[] DeepMerged = new WalkSpan[16];
+        public int[] DeepPts = new int[64];
+        public Vector2[] OwnPts = new Vector2[4];
+        internal override void Clear()
+        {
+            Raw = Array.Empty<WalkSpan>();
+            Merged = Array.Empty<WalkSpan>();
+            RawPts = Array.Empty<int>();
+            DeepRaw = Array.Empty<WalkSpan>();
+            DeepMerged = Array.Empty<WalkSpan>();
+            DeepPts = Array.Empty<int>();
+            OwnPts = Array.Empty<Vector2>();
+        }
+    }
+
+    [ThreadStatic] private static WalkScratch? t_walkScratch;
+#if ROADS_TESTS
+    [ThreadStatic] internal static float LastWalkFrom, LastWalkTo, LastWalkWorst;
+    [ThreadStatic] internal static int LastWalkPoints;
+#endif
+
+    /// <summary>Release this worker thread's <see cref="OnAWalk"/> scratch buffers (called from <see cref="StairLayout.ForgetThreadScratch"/>).</summary>
+    internal static void ForgetThreadScratch()
+    {
+        t_walkScratch?.Clear();
+        t_walkScratch = null;
+    }
+
+    /// <summary>Zero-allocation <see cref="OnAWalk"/> over a single walk's arrays and pooled <see cref="Reading"/> slab:
+    /// exact same <see cref="Find"/>, <see cref="Join"/>, <see cref="Counts"/> and biome <see cref="Limits"/> rules,
+    /// returning the <see cref="Kind"/> of the first counting stretch containing any point from <paramref name="ownFrom"/>
+    /// not at <paramref name="ownStart"/>, or null.</summary>
+    internal static Kind? OnAWalk(Vector2[] points, float[] along, int count, Reading[] readingSlab, int[] readingIndices,
+        Func<float, float, float> ground, RoadRules rules, Func<Vector2, Heightmap.Biome>? biomeAt, bool ridges,
+        int ownFrom, Vector2 ownStart)
+    {
+        if (count < 2) return null;
+        WalkScratch sc = t_walkScratch is { Released: false } existing ? existing : (t_walkScratch = new WalkScratch());
+        if (sc.Raw.Length == 0)
+        {
+            sc.Raw = new WalkSpan[16]; sc.Merged = new WalkSpan[16]; sc.RawPts = new int[64];
+            sc.DeepRaw = new WalkSpan[16]; sc.DeepMerged = new WalkSpan[16]; sc.DeepPts = new int[64];
+            sc.OwnPts = new Vector2[4];
+        }
+        int ownCount = 0;
+        for (int i = ownFrom; i < count; i++)
+        {
+            if ((points[i] - ownStart).sqrMagnitude < 1e-6f) continue;
+            if (ownCount == sc.OwnPts.Length) Array.Resize(ref sc.OwnPts, ownCount * 2);
+            sc.OwnPts[ownCount++] = points[i];
+        }
+        if (ownCount == 0) return null;
+
+        int mergedCount = FindAndMergeWalk(points, along, count, readingSlab, readingIndices, ground, Depth, MinLength,
+            ref sc.Raw, ref sc.RawPts, ref sc.Merged);
+        bool hasDeep = false;
+        float deepDepthCached = 0f, deepForCached = 0f;
+        int deepMergedCount = 0;
+
+        for (int m = 0; m < mergedCount; m++)
+        {
+            WalkSpan s = sc.Merged[m];
+            if (!ridges && s.Kind != Kind.Trench) continue;
+            bool hitsOwn = false;
+            for (int k = 0; k < s.PtCount && !hitsOwn; k++)
+            {
+                Vector2 pt = points[sc.RawPts[s.PtStart + k]];
+                for (int o = 0; o < ownCount; o++)
+                    if (pt == sc.OwnPts[o]) { hitsOwn = true; break; }
+            }
+            if (!hitsOwn) continue;
+
+            Limits? biome = null;
+            if (biomeAt != null)
+            {
+                for (int k = 0; k < s.PtCount; k++)
+                    if ((biome = RoadRules.For(biomeAt(points[sc.RawPts[s.PtStart + k]])).Ridge?.Of(s.Kind)) != null) break;
+            }
+            float len = s.To - s.From;
+            bool counts;
+            if (biome == null)
+            {
+                counts = Counts(s.Kind, len, s.Worst);
+            }
+            else if (len >= biome.Long)
+            {
+                counts = true;
+            }
+            else
+            {
+                float dDepth = biome.Depth(rules), dFor = biome.DeepFor;
+                if (!hasDeep || dDepth != deepDepthCached || dFor != deepForCached)
+                {
+                    deepMergedCount = FindAndMergeWalk(points, along, count, readingSlab, readingIndices, ground, dDepth, dFor,
+                        ref sc.DeepRaw, ref sc.DeepPts, ref sc.DeepMerged);
+                    deepDepthCached = dDepth;
+                    deepForCached = dFor;
+                    hasDeep = true;
+                }
+                counts = false;
+                for (int d = 0; d < deepMergedCount; d++)
+                {
+                    WalkSpan ds = sc.DeepMerged[d];
+                    if (ds.Kind == s.Kind && ds.From < s.To && ds.To > s.From) { counts = true; break; }
+                }
+            }
+            if (counts)
+            {
+#if ROADS_TESTS
+                LastWalkFrom = s.From;
+                LastWalkTo = s.To;
+                LastWalkWorst = s.Worst;
+                LastWalkPoints = s.PtCount;
+#endif
+                return s.Kind;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Single-walk equivalent of <see cref="Find(IReadOnlyList{Vector2}, IReadOnlyList{float}, Func{Vector2, float}, float, float, bool, float?)"/>
+    /// followed by <see cref="Join"/> into reusable arrays, preserving exact <see cref="Link"/>-gap merge boundaries.</summary>
+    private static int FindAndMergeWalk(Vector2[] points, float[] along, int count, Reading[] readingSlab, int[] readingIndices,
+        Func<float, float, float> ground, float depth, float minLength,
+        ref WalkSpan[] raw, ref int[] rawPts, ref WalkSpan[] merged)
+    {
+        int rawCount = 0, ptCount = 0;
+        bool hasOpen = false;
+        Kind openKind = default;
+        float openFrom = 0f, openTo = 0f, openWorst = 0f, lastRead = float.NegativeInfinity, previous = float.NaN, afterLast = float.NaN;
+        int openPtStart = 0, openPtCount = 0;
+        void CloseRaw(ref WalkSpan[] r)
+        {
+            float end = float.IsNaN(afterLast) ? openTo : (openTo + afterLast) / 2f;
+            if (hasOpen && end - openFrom >= 0f)
+            {
+                if (rawCount == r.Length) Array.Resize(ref r, rawCount * 2);
+                r[rawCount++] = new WalkSpan { Kind = openKind, From = openFrom, To = end, Worst = openWorst, PtStart = openPtStart, PtCount = openPtCount };
+            }
+            hasOpen = false;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            float a = along[i];
+            if (i > 0 && i < count - 1 && a - lastRead < Spacing) continue;
+            lastRead = a;
+            Vector2 heading = points[Mathf.Min(count - 1, i + 1)] - points[Mathf.Max(0, i - 1)];
+            if (heading.sqrMagnitude < 1e-6f) continue;
+            float before = previous;
+            previous = a;
+            Kind? kind = readingSlab[readingIndices[i]].Judge(heading, ground, out float trench, out float ridge, depth, null);
+            if (hasOpen)
+            {
+                bool gap = a - openTo > Link;
+                if (float.IsNaN(afterLast) && (kind == null || kind != openKind)) afterLast = a;
+                if (kind == null ? gap : kind != openKind || gap) CloseRaw(ref raw);
+            }
+            if (kind == null) continue;
+            if (!hasOpen)
+            {
+                hasOpen = true;
+                openKind = kind.Value;
+                openFrom = float.IsNaN(before) ? a : (before + a) / 2f;
+                openWorst = 0f;
+                openPtStart = ptCount;
+                openPtCount = 0;
+            }
+            if (ptCount == rawPts.Length) Array.Resize(ref rawPts, ptCount * 2);
+            rawPts[ptCount++] = i;
+            openPtCount++;
+            openWorst = Mathf.Max(openWorst, kind == Kind.Trench ? trench : ridge);
+            openTo = a;
+            afterLast = float.NaN;
+        }
+        CloseRaw(ref raw);
+
+        int mergedCount = 0;
+        float offset = 2f * Link;
+        bool hasMerged = false;
+        WalkSpan mOpen = default;
+        void CloseMerged(ref WalkSpan[] m)
+        {
+            if (hasMerged && mOpen.To - mOpen.From >= minLength)
+            {
+                if (mergedCount == m.Length) Array.Resize(ref m, mergedCount * 2);
+                m[mergedCount++] = mOpen;
+            }
+            hasMerged = false;
+        }
+        for (int r = 0; r < rawCount; r++)
+        {
+            WalkSpan run = raw[r];
+            float from = offset + run.From, to = offset + run.To;
+            if (hasMerged && (run.Kind != mOpen.Kind || from - mOpen.To > Link)) CloseMerged(ref merged);
+            if (!hasMerged)
+            {
+                hasMerged = true;
+                mOpen = new WalkSpan { Kind = run.Kind, From = from, To = to, Worst = run.Worst, PtStart = run.PtStart, PtCount = run.PtCount };
+            }
+            else
+            {
+                mOpen.PtCount += run.PtCount;
+                mOpen.Worst = Mathf.Max(mOpen.Worst, run.Worst);
+                mOpen.To = Mathf.Max(mOpen.To, to);
+            }
+        }
+        CloseMerged(ref merged);
+        return mergedCount;
+    }
+
     /// <summary>The trenches and ridges of at least <paramref name="minLength"/> metres along one road's points and
-    /// heights, deeper than <paramref name="depth"/>; <paramref name="built"/>, only what the road builds (<see cref="Built"/>).</summary>
+    /// heights, deeper than <paramref name="depth"/> (a trench deeper than <paramref name="trenchDepth"/> where given);
+    /// <paramref name="built"/>, only what the road builds (<see cref="Built"/>).</summary>
     public static List<Stretch> Find(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, Func<Vector2, float> ground,
-        float minLength = MinLength, float depth = Depth, bool built = false)
+        float minLength = MinLength, float depth = Depth, bool built = false, float? trenchDepth = null)
     {
         var found = new List<Stretch>();
         int n = Mathf.Min(points.Count, heights.Count);
@@ -179,8 +544,11 @@ public static class RoadRidges
             if (heading.sqrMagnitude < 1e-6f) continue;
             float before = previous;
             previous = along;
-            var (trench, ridge) = built ? Built(points[i], heights[i], heading, ground) : Across(points[i], heights[i], heading, ground);
-            Kind? kind = trench > depth ? Kind.Trench : ridge > depth ? Kind.Ridge : null;
+            // Natural draws and ridges are allowed: a
+            // trench and a ridge are read as the road builds them (Built: no deeper than its own cut, no higher than its own fill,
+            // over the ground it stands on), so a road at its ground down a natural gully's floor or along a natural crest is
+            // neither, and only what the road cuts or raises counts.
+            Kind? kind = BuiltKind(points[i], heights[i], heading, ground, out float trench, out float ridge, depth, trenchDepth);
             if (open != null)
             {
                 bool gap = along - openTo > Link;
@@ -207,32 +575,40 @@ public static class RoadRidges
     /// the road between two it joins counted once; a piece that does not start where the one before ends (a carried end,
     /// another leg) starts the road again, placed further along than <see cref="Link"/> so no stretch of one run overlaps one of
     /// another. A stretch with a point in a biome that overrides the rule (<paramref name="biomeAt"/>,
-    /// RoadRules.For(...).Ridge of its first such point; null: no biome read) is judged by its override
-    /// (<see cref="Counts(Stretch, Override, IReadOnlyList{Stretch})"/>), every other by <see cref="Counts(Stretch)"/>.</summary>
-    public static List<Stretch> Find(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt = null) =>
-        Find(plans, ground, biomeAt, null);
+    /// RoadRules.For(...).Ridge of its first such point; null: no biome read) is judged by its kind's values there
+    /// (<see cref="Counts(Stretch, Limits, IReadOnlyList{Stretch})"/>), every other by <see cref="Counts(Stretch)"/>.</summary>
+    public static List<Stretch> Find(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, RoadRules rules, Func<Vector2, Heightmap.Biome>? biomeAt = null) =>
+        Find(plans, ground, biomeAt, null, rules);
 
     /// <summary>As <see cref="Find(IEnumerable{RoadSpatialGrid.PlannedPath}, Func{Vector2, float}, Func{Vector2, Heightmap.Biome}?)"/>,
     /// a stretch in a biome with an override judged by it only where <see cref="Judged"/> says so, from the road's
     /// <paramref name="viaducts"/> (generation's, RoadNetworkGenerator.Ridges).</summary>
     public static List<Stretch> Find(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt,
-        Viaducts? viaducts)
+        Viaducts? viaducts, RoadRules rules) =>
+        FindCore(plans, ground, biomeAt, viaducts, null, rules);
+
+    private static List<Stretch> FindCore(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt,
+        Viaducts? viaducts, Func<Viaducts>? getViaducts, RoadRules rules)
     {
         var pieces = plans as IReadOnlyList<RoadSpatialGrid.PlannedPath> ?? new List<RoadSpatialGrid.PlannedPath>(plans);
         var found = new List<Stretch>();
-        Dictionary<float, List<Stretch>>? deep = null;
-        var along = new List<(Vector2, float)>();
-        foreach (Stretch stretch in Join(pieces, ground, Depth, along))
+        Dictionary<(float, float), List<Stretch>>? deep = null;
+        var along = viaducts != null || getViaducts != null ? new List<(Vector2, float)>() : null;
+        foreach (Stretch stretch in Join(pieces, ground, Depth, MinLength, along))
         {
-            Override? biome = null;
+            Limits? biome = null;
             if (biomeAt != null)
                 foreach (Vector2 p in stretch.Points)
-                    if ((biome = RoadRules.For(biomeAt(p)).Ridge) != null) break;
-            if (biome != null && !Judged(stretch, biome, viaducts, along)) biome = null;
+                    if ((biome = RoadRules.For(biomeAt(p)).Ridge?.Of(stretch.Kind)) != null) break;
+            if (biome != null && biome.ViaductReach.HasValue)
+            {
+                if (viaducts == null && getViaducts != null) viaducts = getViaducts();
+                if (!Judged(stretch, biome, viaducts, along!)) biome = null;
+            }
             if (biome == null) { if (Counts(stretch)) found.Add(stretch); continue; }
             List<Stretch>? deeper = null;
-            if (stretch.Length < biome.Long && !(deep ??= new()).TryGetValue(biome.Depth, out deeper))
-                deep[biome.Depth] = deeper = Join(pieces, ground, biome.Depth);
+            if (stretch.Length < biome.Long && !(deep ??= new()).TryGetValue((biome.Depth(rules), biome.DeepFor), out deeper))
+                deep[(biome.Depth(rules), biome.DeepFor)] = deeper = Join(pieces, ground, biome.Depth(rules), biome.DeepFor);
             if (Counts(stretch, biome, deeper ?? new List<Stretch>())) found.Add(stretch);
         }
         return found;
@@ -295,8 +671,7 @@ public static class RoadRidges
     }
 
     /// <summary>
-    /// What a road lays at one of its pieces' ends besides its pieces, read along its line (the owner's rule of 18 Nov 2026: the
-    /// player sees one embankment): its junction's fill carried onto the met road's centreline (RoadJunctionFillet.For) and a
+    /// What a road lays at one of its pieces' ends besides its pieces, read along its line (the player sees one embankment): its junction's fill carried onto the met road's centreline (RoadJunctionFillet.For) and a
     /// staircase's start pad from the road's end onto the staircase (RoadEndRing.Pad.Line, RoadStairRuns.StartPads). Each is
     /// its owner's own points, as it lays them; <see cref="From"/> is the piece's end it goes on from, the line's first point.
     /// </summary>
@@ -344,7 +719,7 @@ public static class RoadRidges
 
     /// <summary>How far along a laid road from a junction its stretch is read (<see cref="Joined"/>), metres: the longest
     /// stretch these rules need to count one, <see cref="MinLength"/> for a ridge and <see cref="TrenchMinLength"/> for a
-    /// trench (a biome's <see cref="Override.Long"/> is no longer). Further along, a stretch of the laid road's own counts on
+    /// trench (a biome's <see cref="Limits.Long"/> is no longer). Further along, a stretch of the laid road's own counts on
     /// it alone, and was that road's to be refused for.</summary>
     public static float JoinedReach => Mathf.Max(MinLength, TrenchMinLength);
 
@@ -353,8 +728,8 @@ public static class RoadRidges
     /// and a trench or ridge that runs through a junction at either end of one of the road's runs (<paramref name="joined"/>, the
     /// laid roads it meets there): the run read as one line with the stretch of each road it joins, in travel order (that
     /// stretch ahead of its pieces at its start, after them at its end), through the one <see cref="Join"/>, so 8 m of the road and 5 m of the
-    /// road it meets along one ridge are one ridge of 13 m (the owner's rule of 18 Nov 2026: a ridge or trench through a
-    /// junction is refused, or searched round, as any other). Only a stretch with points of both is added: one wholly of the
+    /// road it meets along one ridge are one ridge of 13 m (a ridge or trench through a junction is refused, or searched round,
+    /// as any other). Only a stretch with points of both is added: one wholly of the
     /// road is found on its own, one wholly of the laid road was that road's; one overlapping a stretch already found (of
     /// its kind, on the road's own points) is that one. Each end is read with the run's own pieces within
     /// <see cref="JoinedReach"/> and two <see cref="Link"/>s of it: a stretch running further into the road is that long of
@@ -362,21 +737,30 @@ public static class RoadRidges
     /// two ends.
     /// </summary>
     public static List<Stretch> Find(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt,
-        Viaducts? viaducts, Joined? joined)
+        Viaducts? viaducts, Joined? joined, RoadRules rules) =>
+        Find(plans, ground, biomeAt, viaducts, null, joined, rules);
+
+    internal static List<Stretch> FindLazy(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt,
+        Func<Viaducts> getViaducts, Joined? joined, RoadRules rules) =>
+        Find(plans, ground, biomeAt, null, getViaducts, joined, rules);
+
+    private static List<Stretch> Find(IEnumerable<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, Func<Vector2, Heightmap.Biome>? biomeAt,
+        Viaducts? viaducts, Func<Viaducts>? getViaducts, Joined? joined, RoadRules rules)
     {
         var pieces = plans as IReadOnlyList<RoadSpatialGrid.PlannedPath> ?? new List<RoadSpatialGrid.PlannedPath>(plans);
-        List<Stretch> found = Find(pieces, ground, biomeAt, viaducts);
+        Func<Viaducts>? cachedGet = getViaducts == null ? null : () => viaducts ??= getViaducts();
+        List<Stretch> found = FindCore(pieces, ground, biomeAt, viaducts, cachedGet, rules);
         if (joined == null || !joined.Any) return found;
         var laid = new HashSet<Vector2>();
         foreach (var run in joined.Runs) { foreach (var b in run.AtStart) laid.UnionWith(b.Points); foreach (var b in run.AtEnd) laid.UnionWith(b.Points); }
-        float window = JoinedReach + 2f * Link;
+        float window = WalkWindow;
         void Ask(RoadSpatialGrid.PlannedPath? lead, IReadOnlyList<RoadSpatialGrid.PlannedPath> own, RoadSpatialGrid.PlannedPath? tail)
         {
             var line = new List<RoadSpatialGrid.PlannedPath>(own.Count + 2);
             if (lead != null) line.Add(lead);
             line.AddRange(own);
             if (tail != null) line.Add(tail);
-            foreach (Stretch st in Find(line, ground, biomeAt, viaducts))
+            foreach (Stretch st in FindCore(line, ground, biomeAt, viaducts, cachedGet, rules))
             {
                 bool ofLaid = false, ofOwn = false;
                 foreach (Vector2 p in st.Points) { if (laid.Contains(p)) ofLaid = true; else ofOwn = true; }
@@ -435,11 +819,11 @@ public static class RoadRidges
         return kept;
     }
 
-    /// <summary>The stretches of <see cref="MinLength"/> or more deeper than <paramref name="depth"/> along a road's planned
+    /// <summary>The stretches of <paramref name="minLength"/> or more deeper than <paramref name="depth"/> along a road's planned
     /// pieces read as one (<see cref="Find(IEnumerable{RoadSpatialGrid.PlannedPath}, Func{Vector2, float}, Func{Vector2, Heightmap.Biome}?)"/>),
     /// before they are judged.</summary>
     private static List<Stretch> Join(IReadOnlyList<RoadSpatialGrid.PlannedPath> plans, Func<Vector2, float> ground, float depth,
-        List<(Vector2 at, float along)>? along = null)
+        float minLength, List<(Vector2 at, float along)>? along = null)
     {
         var found = new List<Stretch>();
         Stretch? open = null;
@@ -447,7 +831,7 @@ public static class RoadRidges
         Vector2? lastEnd = null;
         void Close()
         {
-            if (open != null && open.To - open.From >= MinLength) { open.Length = open.To - open.From; found.Add(open); }
+            if (open != null && open.To - open.From >= minLength) { open.Length = open.To - open.From; found.Add(open); }
             open = null;
         }
         foreach (var plan in plans)

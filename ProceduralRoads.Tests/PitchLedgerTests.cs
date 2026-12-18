@@ -25,7 +25,7 @@ public sealed class PitchLedgerTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new ValheimWorldScope().WithNetwork(server: true);
     private readonly IDisposable _grade = GradeCap.At(0.35f);
-    private readonly IDisposable _budget = StaticOverride.Keep(() => RoadPitches.PitchBudget);
+    private readonly IDisposable _budget = StaticOverride.Keep(() => RoadRules.AmbientForTests);
 
     /// <summary>Meadows level at 40 m out to 700 m; water past.</summary>
     private sealed class Flat : WorldGenerator
@@ -102,8 +102,8 @@ public sealed class PitchLedgerTests : IDisposable
     /// <summary>A road along z on island worker <paramref name="island"/> (0: off any), through GenerateRoad and its commit.</summary>
     private bool Generated(int island, float z, string label)
     {
-        SetPathfinder(RoadNetworkGenerator.NewFinder(_world, 4f));
-        try { return CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-60f, 0f, z), 0f, new Vector3(60f, 0f, z), 0f, 4f, label)); }
+        SetPathfinder(RoadNetworkGenerator.NewFinder(_world, 4f, RoadRules.Plain));
+        try { return CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-60f, 0f, z), 0f, new Vector3(60f, 0f, z), 0f, 4f, TestRecord.Current, label)); }
         finally { SetPathfinder(null); }
     }
 
@@ -112,8 +112,8 @@ public sealed class PitchLedgerTests : IDisposable
     {
         try
         {
-            ManualRoads.Plan plan = ManualRoads.Prepare(new[] { new Vector2(-60f, z), new Vector2(60f, z) }, false, new[] { Everywhere() });
-            ManualRoads.Commit(plan);
+            ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Ambient, new[] { new Vector2(-60f, z), new Vector2(60f, z) }, false, new[] { Everywhere() });
+            ManualRoads.Commit(plan, TestRecord.Current);
             return null;
         }
         catch (InvalidOperationException e) { return e.Message; }
@@ -189,13 +189,46 @@ public sealed class PitchLedgerTests : IDisposable
 
         string? nearManual = Manual(550f);
         Assert.True(nearManual != null && nearManual.Contains(RoadPitches.PitchSpacingRefusal), nearManual ?? "built");
-        RoadPitches.PitchBudget = metres + 1f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PitchBudget = metres + 1f };
         string? past = Manual(-400f);
         Assert.True(past != null && past.Contains(RoadPitches.PitchBudgetRefusal), past ?? "built");
         Assert.Equal(2, RoadPitches.Stored().count);
-        RoadPitches.PitchBudget = 1000f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PitchBudget = 1000f };
         string? within = Manual(-400f);
         Assert.True(within is null, within);
         Assert.Equal(3, RoadPitches.Stored().count);
+    }
+
+    /// <summary>A pitch an island hidden while it builds records is the ledger's at once for that island, but off a worker the
+    /// ledger's count, metres and saved bytes are the published pitches' alone until the island is shown, when it counts once.</summary>
+    [Fact]
+    public void AHiddenIslandsPitchIsNotSavedOrCountedUntilItsShow()
+    {
+        const int hidden = 5;
+        try
+        {
+            RoadPitches.Load(null);
+            var a = new RoadPitches.Pitch(new List<Vector2> { new(0f, 0f), new(10f, 0f) }, 10f, 0.4f);
+            var b = new RoadPitches.Pitch(new List<Vector2> { new(300f, 0f), new(306f, 0f) }, 6f, 0.4f);
+            CrossIslandReads.Current = 2;
+            try { RoadPitches.Record(new[] { a }); }
+            finally { CrossIslandReads.Current = 0; }
+            var storedA = RoadPitches.Stored();
+            byte[] savedA = RoadPitches.Serialize();
+
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try { RoadPitches.Record(new[] { b }); }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.Equal(storedA, RoadPitches.Stored());
+            Assert.Equal(savedA, RoadPitches.Serialize());
+            Assert.Equal((1, 6f, 6f), CrossIslandReads.On(hidden, () => RoadPitches.Stored()));
+
+            CrossIslandReads.Show(hidden);
+            Assert.Equal((2, 16f, 10f), RoadPitches.Stored());
+            RoadPitches.Load(RoadPitches.Serialize());
+            Assert.Equal(2, RoadPitches.Stored().count);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); RoadPitches.Load(null); }
     }
 }

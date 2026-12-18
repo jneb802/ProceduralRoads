@@ -46,7 +46,7 @@ public class LocationShoreSqueezeTests
         // The location's edge at x = 10, the water from x = 20: a 10 m strip.
         With(new Shore(), new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f) }, () =>
         {
-            var finder = new RoadPathfinder(WorldGenerator.instance);
+            var finder = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain);
             Assert.True(finder.LocationShoreSqueeze(new Vector2(15f, 0f)));
             Assert.False(finder.LocationShoreSqueeze(new Vector2(-15f, 0f)), "the landward side is open");
             Assert.False(finder.LocationShoreSqueeze(new Vector2(15f, 60f)), "the shore away from any location is open");
@@ -54,7 +54,7 @@ public class LocationShoreSqueezeTests
         });
         // With the water 30 m out the strip is wide enough.
         With(new Shore { WaterX = 40f }, new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f) }, () =>
-            Assert.False(new RoadPathfinder(WorldGenerator.instance).LocationShoreSqueeze(new Vector2(15f, 0f))));
+            Assert.False(new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).LocationShoreSqueeze(new Vector2(15f, 0f))));
     }
 
     [Fact]
@@ -71,16 +71,16 @@ public class LocationShoreSqueezeTests
             new RoadLocationProtection.Footprint(new Vector2(-150f, 0f), 20f),
         };
         bool InStrip(Vector2 p) => p.x > 10f && p.x < 20f && Mathf.Abs(p.y) < 12f;
-        using var overrides = StaticOverride.Keep(() => RoadPathfinder.SqueezeCorridor);
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
         With(new Shore(), locations, () =>
         {
-            RoadPathfinder.SqueezeCorridor = 0f;
-            var through = new RoadPathfinder(WorldGenerator.instance).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
+            RoadRules.AmbientForTests = RoadRules.Ambient with { SqueezeCorridor = 0f };
+            var through = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
             Assert.NotNull(through);
             Assert.Contains(through!, InStrip);
 
-            RoadPathfinder.SqueezeCorridor = 12f;
-            var round = new RoadPathfinder(WorldGenerator.instance).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
+            RoadRules.AmbientForTests = RoadRules.Ambient with { SqueezeCorridor = 12f };
+            var round = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
             Assert.True(round == null || !round.Any(InStrip), "the road went through the squeezed strip");
         });
     }
@@ -91,7 +91,7 @@ public class LocationShoreSqueezeTests
         // and landings were tested, so the deck flew over the strip the squeeze keeps road out of.
         With(new Shore { WaterX = 15f }, new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 12f) }, () =>
         {
-            var finder = new RoadPathfinder(WorldGenerator.instance);
+            var finder = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain);
             // Along the shore at x = 19 (in the water from x = 15), 7 m from the location's edge at x = 12.
             Assert.True(finder.DeckSqueezed(new Vector2(19f, -50f), new Vector2(19f, 50f), out var at));
             Assert.InRange(at.y, -20f, 20f); // first sample within 12 m of the edge
@@ -131,27 +131,26 @@ public class LocationShoreSqueezeTests
         var location = new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f) };
         With(new Shallows { Depth = 1f }, location, () =>
         {
-            var finder = new RoadPathfinder(WorldGenerator.instance);
+            var finder = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain);
             Assert.False(finder.LocationShoreSqueeze(new Vector2(15f, 0f)), "water 1 m under the shallow line squeezed the strip");
-            Assert.True(RoadShoreFill.LetThrough(WorldGenerator.instance, new Vector2(15f, 0f), out float gap));
+            Assert.True(RoadShoreFill.LetThrough(WorldGenerator.instance, new Vector2(15f, 0f), out float gap, TestRecord.Current));
             Assert.Equal(5f, gap, 3);
         });
         // Deeper than the fill depth: real water, squeezed as before.
         With(new Shallows { Depth = 2.5f }, location, () =>
-            Assert.True(new RoadPathfinder(WorldGenerator.instance).LocationShoreSqueeze(new Vector2(15f, 0f))));
+            Assert.True(new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).LocationShoreSqueeze(new Vector2(15f, 0f))));
         // A river channel is never built out, however shallow.
         With(new Shallows { Depth = 0.5f, River = true }, location, () =>
-            Assert.True(new RoadPathfinder(WorldGenerator.instance).LocationShoreSqueeze(new Vector2(15f, 0f))));
+            Assert.True(new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).LocationShoreSqueeze(new Vector2(15f, 0f))));
         // Nor where the fill would stand past the earthwork cap under the road.
-        using var depth = StaticOverride.Keep(() => RoadShoreFill.FillDepth);
-        using var cap = StaticOverride.Keep(() => RoadNetworkGenerator.EarthworkCap);
-        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
+        using var depth = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        using var cap1 = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
         With(new Shallows { Depth = 1f, Land = RoadConstants.ShallowWaterHeight + 9f }, location, () =>
-            Assert.True(new RoadPathfinder(WorldGenerator.instance).LocationShoreSqueeze(new Vector2(15f, 0f))));
+            Assert.True(new RoadPathfinder(WorldGenerator.instance, RoadRules.Ambient).LocationShoreSqueeze(new Vector2(15f, 0f))));
         // Off, every water is water.
-        RoadShoreFill.FillDepth = 0f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ShoreFillDepth = 0f };
         With(new Shallows { Depth = 1f }, location, () =>
-            Assert.True(new RoadPathfinder(WorldGenerator.instance).LocationShoreSqueeze(new Vector2(15f, 0f))));
+            Assert.True(new RoadPathfinder(WorldGenerator.instance, RoadRules.Ambient).LocationShoreSqueeze(new Vector2(15f, 0f))));
     }
 
     [Fact]
@@ -170,7 +169,7 @@ public class LocationShoreSqueezeTests
         With(new Shallows { Depth = 1f }, locations, () =>
         {
             RoadPathfinder.ShoreFillCells.Clear();
-            var path = new RoadPathfinder(WorldGenerator.instance).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
+            var path = new RoadPathfinder(WorldGenerator.instance, RoadRules.Plain).FindPath(new Vector2(8f, -120f), new Vector2(8f, 120f));
             Assert.NotNull(path);
             Assert.Contains(path!, InStrip);
             Assert.True(RoadPathfinder.ShoreFillCells.TryGetValue((0, 0), out int cells) && cells > 0);
@@ -184,14 +183,14 @@ public class LocationShoreSqueezeTests
     public void ARoadLetThroughOnShallowsLaysAShoulderOverThem()
     {
         var location = new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f) };
-        using var spread = StaticOverride.Keep(() => RoadEarthworkNoise.FillSpread);
-        RoadEarthworkNoise.FillSpread = 1f; // the mod's: no fill under a road on its own ground, so the shoulder alone
+        using var spread = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FillSpread = 1f }; // the mod's: no fill under a road on its own ground, so the shoulder alone
         With(new Shallows { Depth = 1f }, location, () =>
         {
             var world = WorldGenerator.instance;
             // A road along the strip at x = 15, 5 m off the location's edge, on the land's height.
             var road = Enumerable.Range(-10, 21).Select(i => new RoadSpatialGrid.RoadPoint(new Vector2(15f, i * 2f), 4f, 31f)).ToList();
-            float[]? extra = RoadTerrainModifier.FillExtras(road, world);
+            float[]? extra = RoadTerrainModifier.FillExtras(road, world, TestRecord.Current);
             Assert.NotNull(extra);
             Assert.Equal(RoadEarthworkNoise.FillSpreadMax, extra![10], 3);
             // The shallows beside it are raised toward the road, out past the 12 m corridor: 5 m from the road's centre
@@ -203,10 +202,10 @@ public class LocationShoreSqueezeTests
             Assert.True(RoadTerrainModifier.ModelledHeight(road, new Vector2(20f, 0f), water, new float[road.Count]) < 30f);
             // A road away from any location lays no shoulder.
             var away = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(15f, 80f), 4f, 31f) };
-            Assert.Equal(0f, RoadTerrainModifier.FillExtras(away, world)![0], 3);
+            Assert.Equal(0f, RoadTerrainModifier.FillExtras(away, world, TestRecord.Current)![0], 3);
         });
         // Over water too deep to build out the search squeezed, so no road there and no shoulder.
         With(new Shallows { Depth = 2.5f }, location, () =>
-            Assert.Equal(0f, RoadTerrainModifier.FillExtras(new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(15f, 0f), 4f, 31f) }, WorldGenerator.instance)![0], 3));
+            Assert.Equal(0f, RoadTerrainModifier.FillExtras(new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(15f, 0f), 4f, 31f) }, WorldGenerator.instance, TestRecord.Current)![0], 3));
     }
 }

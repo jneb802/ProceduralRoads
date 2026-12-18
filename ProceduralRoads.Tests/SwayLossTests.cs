@@ -50,8 +50,8 @@ public class SwayLossTests : IDisposable
         // A generated world's 912 m piece from a Black Forest Location to the swamp, as the sway was handed it (the searched
         // line, pulled), and every Location footprint within 40 m of it. The line turns at (-2920,-3272) round ShipSetting01's
         // footprint (-2948.3,-3264.7), radius 24; the 12 m resample's leg (-2920.0,-3262.2) to (-2921.1,-3273.9) cuts that
-        // corner into its clearance, though the searched line is clear. The whole piece was then left unswayed (it was
-        // planned with up to 9.5 m of sway). Now the corner is kept and the sway held round it, and only there.
+        // corner into its clearance, though the searched line is clear. The corner is kept and the sway (up to 9.5 m)
+        // held round it, and only there; the rest of the piece stays swayed.
         var path = new List<Vector2>
         {
             new(-3065.9316f, -3077.3694f), new(-3048, -3104), new(-3016, -3136), new(-2992, -3160), new(-2976, -3192),
@@ -73,7 +73,7 @@ public class SwayLossTests : IDisposable
         Assert.True(RoadLocationProtection.FirstBlockedLeg(resampled, 4f, null, start, end, default) > 0, "the resample no longer cuts the corner");
 
         List<Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f));
+        swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
 
         Assert.Equal(RoadWiggle.Outcome.SwayedRoundCorner, RoadWiggle.LastOutcome);
         Assert.Contains(corner, swayed);
@@ -94,7 +94,7 @@ public class SwayLossTests : IDisposable
     public void ACornerKeptOnALineWithNothingToSwayIsNotCountedASwayKeptRoundACorner()
     {
         // The same piece through the Mistlands (no point may sway): the resample cuts the corner round the footprint, the corner
-        // is kept as before, and the line is the resample with it. Nothing swayed, so it is not labelled a sway kept round a corner.
+        // is kept, and the line is the resample with it. Nothing swayed, so it is not labelled a sway kept round a corner.
         var path = new List<Vector2>
         {
             new(-2992, -3160), new(-2976, -3192), new(-2952, -3208), new(-2928, -3240), new(-2920, -3256), new(-2920, -3272),
@@ -106,7 +106,7 @@ public class SwayLossTests : IDisposable
         Assert.True(RoadLocationProtection.FirstBlockedLeg(RoadWiggle.Resample(path, RoadWiggle.Spacing), 4f, null, start, end, default) > 0,
             "the resample no longer cuts the corner");
         List<Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Mistlands, 4f));
+        swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Mistlands, 4f, RoadRules.Default.Sway);
         Assert.Equal(RoadWiggle.Outcome.ResampledNothingSwayed, RoadWiggle.LastOutcome);
         Assert.Contains(corner, swayed);
         Assert.Equal(-1, RoadLocationProtection.FirstBlockedLeg(swayed, 4f, null, start, end, default));
@@ -120,7 +120,7 @@ public class SwayLossTests : IDisposable
         // the resample's line, not untouched (an untouched return changed which valley roads were planned).
         var path = new List<Vector2> { new(0, 0), new(37, 0), new(70, 23), new(130, 23), new(171, 60) };
         List<Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Mistlands, 4f));
+        swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Mistlands, 4f, RoadRules.Default.Sway);
         Assert.NotSame(path, swayed);
         Assert.Equal(RoadWiggle.Outcome.ResampledNothingSwayed, RoadWiggle.LastOutcome);
         Assert.Equal(RoadWiggle.Resample(path, RoadWiggle.Spacing), swayed);
@@ -131,7 +131,7 @@ public class SwayLossTests : IDisposable
     {
         var path = Straight(0f, 40f);
         List<Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f));
+        swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
         Assert.Same(path, swayed);
         Assert.Equal(RoadWiggle.Outcome.TooShort, RoadWiggle.LastOutcome);
     }
@@ -143,7 +143,7 @@ public class SwayLossTests : IDisposable
         var path = Straight(0f, 200f);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(100f, 0f), 12f) });
         List<Vector2> swayed = null!;
-        PlainRoads.WithModDefaults(() => swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f));
+        swayed = RoadWiggle.Apply(path, _ => 60f, _ => false, _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
         Assert.Same(path, swayed);
         Assert.Equal(RoadWiggle.Outcome.DroppedByKeepClear, RoadWiggle.LastOutcome);
     }
@@ -180,14 +180,13 @@ public class SwayLossTests : IDisposable
         RoadLocationProtection.Set(footprints);
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
                 RoadSpatialGrid.SwayKept = RoadSpatialGrid.SwayKeptHeld = RoadSpatialGrid.SwayRefused = RoadSpatialGrid.SwayMoreEarth = 0;
                 RoadSpatialGrid.SwayPlainRefusedToo = RoadSpatialGrid.SwayTooShort = 0;
                 RoadSpatialGrid.SwayDroppedByKeepClear = RoadSpatialGrid.SwayKeptRoundCorner = 0;
-                RoadSpatialGrid.PlanRoadPath(path, 4f, world, terrainHeight: _ => 60f);
+                RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Default, terrainHeight: _ => 60f);
                 check();
-            });
+            }
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -217,5 +216,21 @@ public class SwayLossTests : IDisposable
             Assert.Equal(1, RoadSpatialGrid.SwayKept);
             Assert.Equal(0, RoadSpatialGrid.SwayTooShort + RoadSpatialGrid.SwayDroppedByKeepClear + RoadSpatialGrid.SwayPlainRefusedToo);
         });
+    }
+
+    [Fact]
+    public void ResamplePreservesShortJoinOverlapSubSegmentsAtBothEnds()
+    {
+        // A piece between two structure ends starts with [far.Joint, far.Meet] (2 m == JoinOverlap <= Spacing * 0.25) and
+        // ends with [near.Meet, near.Joint] (2 m). ResampleKeeping must preserve BOTH endpoints (far.Joint and near.Joint)
+        // instead of overwriting result[0] or collapsing the tail sub-segment.
+        Vector2 farJoint = new(0f, 0f), farMeet = new(2f, 0f), nearMeet = new(52f, 0f), nearJoint = new(54f, 0f);
+        var path = new List<Vector2> { farJoint, farMeet, new(27f, 0f), nearMeet, nearJoint };
+        var kept = new List<Vector2> { farJoint, farMeet, nearMeet, nearJoint };
+        var resampled = RoadWiggle.ResampleKeeping(path, RoadWiggle.Spacing, kept);
+        Assert.Equal(farJoint, resampled[0]);
+        Assert.Equal(farMeet, resampled[1]);
+        Assert.Equal(nearMeet, resampled[resampled.Count - 2]);
+        Assert.Equal(nearJoint, resampled[resampled.Count - 1]);
     }
 }

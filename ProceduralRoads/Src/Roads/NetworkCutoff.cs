@@ -21,9 +21,14 @@ namespace ProceduralRoads;
 /// explored zones it writes become the network's (see Admit).
 ///
 /// A new network may include the explored land instead
-/// (ExistingWorldRoads.IncludeExplored, see IncludeExplored: the first load's
-/// answer, or road_generate and road_regen_island told so): then only the
+/// (ExistingWorldRoads.IncludeExplored, see Next.IncludeExplored: the first load's
+/// answer, or road_generate and road_regen_islands told so): then only the
 /// explored zones players built in or dug are left as they are.
+///
+/// A new network over a world that has had one takes the previous network's
+/// own zones with it (Owned: what its record holds, the zones generated with it
+/// in place or admitted), except the zones players built in or dug
+/// (Next.CarryForward), so the terrain, paint and clearing still owed there finish.
 ///
 /// The set is captured once, as a network's generation begins (BeginNewNetwork,
 /// before it chooses its destinations and places any of them), and the network
@@ -51,14 +56,13 @@ public static class NetworkCutoff
     /// <summary>Whether this world has had a network in place this session.</summary>
     private static bool s_hadNetwork;
 
-    /// <summary>
-    /// Set when the next new network is to include the explored land (ExistingWorldRoads.IncludeExplored): the explored
-    /// zones players built in or dug, the only ones it leaves as they are. Null for every other network.
-    /// </summary>
-    private static HashSet<Vector2s>? s_includeExploredKeeping;
-
-    /// <summary>Whether the network being generated took <see cref="s_includeExploredKeeping"/> (what it is told as it is published).</summary>
+    /// <summary>Whether the network being generated includes the explored land (<see cref="Next.IncludeExplored"/>; what it is
+    /// told as it is published).</summary>
     private static bool s_overExplored;
+
+    /// <summary>How many of the previous network's own zones the network being generated took with it (what it is told as
+    /// it is published).</summary>
+    private static int s_carried;
 
     /// <summary>
     /// What the road being planned goes round (<see cref="Avoids"/>). Replaced whole, never changed in place: the
@@ -112,6 +116,9 @@ public static class NetworkCutoff
     /// <summary>Whether the network being planned goes round any zone (<see cref="Avoids"/>).</summary>
     public static bool AvoidsAny => s_planning.Zones.Count > 0;
 
+    /// <summary>Identity token for the current planning-zone snapshot (<see cref="s_planning"/>, replaced whole on every change).</summary>
+    internal static object PlanningStamp => s_planning;
+
     /// <summary>
     /// The zones of <paramref name="written"/> (every zone a road's whole footprint writes, ManualRoads.ZonesReached) that the
     /// road being planned goes round (<see cref="Avoids"/>), in a stable order: none, or the road is not stored. The one final
@@ -143,48 +150,69 @@ public static class NetworkCutoff
     }
 
     /// <summary>Whether automatic writers leave any zone the box from <paramref name="min"/> to <paramref name="max"/> (x, z)
-    /// touches as it is (<see cref="Excludes"/>): an object whose body reaches such a zone is left whole.</summary>
+    /// touches as it is (<see cref="Excludes"/>): an object whose body reaches such a zone is left whole. Allocates nothing
+    /// (asked per rock and per chunk by the rock pass): the zones <see cref="ZonesOver"/> lists, walked in place.</summary>
     public static bool ExcludesAny(Vector2 min, Vector2 max)
     {
         if (!Current || s_excluded.Count == 0) return false;
-        var zones = new HashSet<Vector2s>();
-        ZonesOver(min, max, zones);
-        foreach (Vector2s zone in zones)
-            if (s_excluded.Contains(zone)) return true;
+        Vector2s low = ZoneSystem.GetZone(new Vector3(min.x, 0f, min.y));
+        Vector2s high = ZoneSystem.GetZone(new Vector3(max.x, 0f, max.y));
+        for (int x = low.x; x <= high.x; x++)
+            for (int y = low.y; y <= high.y; y++)
+                if (s_excluded.Contains(new Vector2s((short)x, (short)y))) return true;
         return false;
     }
 
     /// <summary>
     /// Whether a stretch of road from <paramref name="a"/> to <paramref name="b"/> enters a zone the road being planned
-    /// goes round (<see cref="Avoids"/>), sampled every half zone-cell along it so a long jump cannot fly over one. For a
-    /// manual road the zones it starts and ends in are exempt (<see cref="AvoidWhilePlanning"/>); an automatic network
-    /// has no exemption. The one rule the search, its jumps (bridges, fords, viaducts) and every stage that moves the
-    /// line after it (straightening, sway, corridor snap) share.
+    /// goes round (<see cref="Avoids"/>), or comes within the planning's margin of one (a square round each of its points,
+    /// as far as the writer gathers a point, ManualRoads.ReachedBy): every point of the stretch, not samples along it, so
+    /// the line the road is laid on (its legs) is never found in a zone the search kept it out of. For a manual road the
+    /// zones it starts and ends in are exempt (<see cref="AvoidWhilePlanning"/>); an automatic network has no exemption.
+    /// The one rule the search, its jumps (bridges, fords, viaducts) and every stage that moves the line after it
+    /// (straightening, sway, corridor snap) share.
     /// </summary>
     public static bool AvoidsSegment(Vector2 a, Vector2 b, Vector2? start, Vector2? end)
     {
         Planning planning = s_planning;
         HashSet<Vector2s> avoided = planning.Zones;
         if (avoided.Count == 0) return false;
-        float margin = planning.Margin;
+        float margin = Mathf.Max(0f, planning.Margin);
         Vector2s? startZone = planning.EndsExempt && start.HasValue ? ZoneOf(start.Value) : null;
         Vector2s? endZone = planning.EndsExempt && end.HasValue ? ZoneOf(end.Value) : null;
-        bool Kept(Vector2 p)
-        {
-            Vector2s zone = ZoneOf(p);
-            return avoided.Contains(zone) && zone != startZone && zone != endZone;
-        }
-        int steps = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b) / 4f));
-        for (int i = 0; i <= steps; i++)
-        {
-            Vector2 p = Vector2.Lerp(a, b, i / (float)steps);
-            if (Kept(p)) return true;
-            // The margin is shorter than a zone: the corners of the square round the point find every zone within it.
-            if (margin > 0f && (Kept(p + new Vector2(margin, margin)) || Kept(p + new Vector2(-margin, margin)) ||
-                                Kept(p + new Vector2(margin, -margin)) || Kept(p + new Vector2(-margin, -margin))))
-                return true;
-        }
+        Vector2s low = ZoneOf(new Vector2(Mathf.Min(a.x, b.x) - margin, Mathf.Min(a.y, b.y) - margin));
+        Vector2s high = ZoneOf(new Vector2(Mathf.Max(a.x, b.x) + margin, Mathf.Max(a.y, b.y) + margin));
+        for (int x = low.x; x <= high.x; x++)
+            for (int y = low.y; y <= high.y; y++)
+            {
+                var zone = new Vector2s((short)x, (short)y);
+                if (!avoided.Contains(zone) || zone == startZone || zone == endZone) continue;
+                // The zone's square grown by the margin: the stretch meets it where a point's square meets the zone.
+                Vector3 centre = ZoneSystem.GetZonePos(zone);
+                float half = RoadConstants.HalfZoneSize + margin;
+                if (SegmentMeetsBox(a, b, new Vector2(centre.x - half, centre.z - half), new Vector2(centre.x + half, centre.z + half)))
+                    return true;
+            }
         return false;
+    }
+
+    /// <summary>Whether the segment from <paramref name="a"/> to <paramref name="b"/> has a point in the box from
+    /// <paramref name="min"/> to <paramref name="max"/>, its edges included (the slab test).</summary>
+    private static bool SegmentMeetsBox(Vector2 a, Vector2 b, Vector2 min, Vector2 max)
+    {
+        float enter = 0f, leave = 1f;
+        return Slab(a.x, b.x - a.x, min.x, max.x, ref enter, ref leave) && Slab(a.y, b.y - a.y, min.y, max.y, ref enter, ref leave);
+    }
+
+    /// <summary>One axis of <see cref="SegmentMeetsBox"/>: narrows the segment's span inside the box to this axis's slab.</summary>
+    private static bool Slab(float from, float step, float lo, float hi, ref float enter, ref float leave)
+    {
+        if (step == 0f) return from >= lo && from <= hi;
+        float t0 = (lo - from) / step, t1 = (hi - from) / step;
+        if (t0 > t1) (t0, t1) = (t1, t0);
+        enter = Mathf.Max(enter, t0);
+        leave = Mathf.Min(leave, t1);
+        return enter <= leave;
     }
 
     /// <summary>
@@ -212,26 +240,68 @@ public static class NetworkCutoff
     public static int ExploredAtLoadCount => Current && s_generatedAtLoad != null ? s_generatedAtLoad.Count : 0;
 
     /// <summary>
-    /// The next new network includes the explored land: every zone explored before it (<see cref="Explored"/>) is written
-    /// like a new one, except <paramref name="keep"/> (the zones players built in or dug), which are left exactly as they
-    /// are and which its roads go round. For the first load's answer and for road_generate and road_regen_island alike;
-    /// taken by the next <see cref="BeginNewNetwork"/>, and put back with <see cref="PutBack"/>. Null: the next network
-    /// does not (an earlier answer that started no network is not carried to another).
+    /// What a new network does with the explored land, said by whoever begins it (<see cref="BeginNewNetwork"/> takes one, with
+    /// no default): the generation's request carries it from the load's answer or the operator's command to the generation.
     /// </summary>
-    public static void IncludeExplored(IEnumerable<Vector2s>? keep)
+    public sealed class Next
     {
-        Adopt();
-        if (keep == null) { s_includeExploredKeeping = null; return; }
-        var kept = new HashSet<Vector2s>(keep);
-        kept.IntersectWith(Explored);
-        s_includeExploredKeeping = kept;
+        /// <summary>Set for a network that includes the explored land: the explored zones it leaves as they are.</summary>
+        internal readonly HashSet<Vector2s>? IncludeKeeping;
+        /// <summary>Set for a network that carries the previous network's own zones: those of them it leaves as they are.</summary>
+        internal readonly HashSet<Vector2s>? CarryKeeping;
+        private Next(HashSet<Vector2s>? include, HashSet<Vector2s>? carry) { IncludeKeeping = include; CarryKeeping = carry; }
+
+        /// <summary>Neither includes the explored land nor carries any zone: every explored zone is left as it is. A world's first
+        /// network when the answer is new land only (it has no previous network to carry), or the explored land is empty.</summary>
+        public static readonly Next Nothing = new(null, null);
+
+        /// <summary>
+        /// The network includes the explored land: every zone explored before it (<see cref="Explored"/>) is written like a new
+        /// one, except <paramref name="keep"/> (the zones players built in or dug), which are left exactly as they are and which
+        /// its roads go round. For the first load's answer and for road_generate and road_regen_islands alike.
+        /// </summary>
+        public static Next IncludeExplored(IEnumerable<Vector2s> keep)
+        {
+            var kept = new HashSet<Vector2s>(keep);
+            kept.IntersectWith(Explored);
+            return new Next(kept, null);
+        }
+
+        /// <summary>
+        /// The network does not include the explored land: it takes the previous network's own zones (<see cref="Owned"/>)
+        /// with it, except <paramref name="keep"/> (those of them players built in or dug, ExistingWorldFirstLoad.PlayerMarkedZones
+        /// read while the previous network is in memory), which it leaves as they are. Said by the operator's
+        /// generation (RoadLifecycleManager.BeginForOperator), the one way a network is begun on a world that has had one.
+        /// </summary>
+        public static Next CarryForward(IEnumerable<Vector2s> keep)
+        {
+            var kept = new HashSet<Vector2s>(keep);
+            kept.IntersectWith(Owned);
+            return new Next(null, kept);
+        }
     }
 
     /// <summary>
-    /// The explored land: the zones a new network leaves as they are unless it includes the explored land. Every zone an
-    /// earlier session generated; once this world has had a network, every zone generated so far this session too, where
-    /// players may have built under it. A world's first network takes the zones generated this session before it
-    /// (round the login point on a fresh world) as its own.
+    /// The previous network's own zones: what its record would save now (<see cref="Record"/>), every zone generated so far
+    /// that it does not leave as it is (generated with it in place, or admitted by a manual road). None before this world
+    /// has had a network. A new network carries them forward (<see cref="BeginNewNetwork"/>).
+    /// </summary>
+    internal static HashSet<Vector2s> Owned
+    {
+        get
+        {
+            if (!Current || !s_hadNetwork) return new HashSet<Vector2s>();
+            HashSet<Vector2s> owned = Explored;
+            owned.ExceptWith(s_excluded);
+            return owned;
+        }
+    }
+
+    /// <summary>
+    /// The explored land: the zones a new network leaves as they are unless it includes the explored land, but the previous
+    /// network's own (<see cref="Owned"/>), which it carries forward. Every zone an earlier session generated; once this world
+    /// has had a network, every zone generated so far this session too, where players may have built under it. A world's
+    /// first network takes the zones generated this session before it (round the login point on a fresh world) as its own.
     /// </summary>
     internal static HashSet<Vector2s> Explored
     {
@@ -257,8 +327,8 @@ public static class NetworkCutoff
         s_excluded = new HashSet<Vector2s>();
         StructurePlans.ForgetBuildableStaircases();
         s_hadNetwork = false;
-        s_includeExploredKeeping = null;
         s_overExplored = false;
+        s_carried = 0;
         s_planning = Planning.None;
     }
 
@@ -304,7 +374,6 @@ public static class NetworkCutoff
         internal object? World;
         internal HashSet<Vector2s> Excluded = new();
         internal bool HadNetwork;
-        internal HashSet<Vector2s>? IncludeExploredKeeping;
     }
 
     /// <summary>The cutoff as it stands: an operator's generation keeps it, to put back with the network it was to replace
@@ -315,7 +384,6 @@ public static class NetworkCutoff
         World = Current ? s_world : null,
         Excluded = Current ? new HashSet<Vector2s>(s_excluded) : new HashSet<Vector2s>(),
         HadNetwork = Current && s_hadNetwork,
-        IncludeExploredKeeping = Current && s_includeExploredKeeping != null ? new HashSet<Vector2s>(s_includeExploredKeeping) : null,
     };
 
     /// <summary>Put back the cutoff <see cref="Keep"/> took, for the same world; nothing planned goes round any zone after.</summary>
@@ -325,52 +393,103 @@ public static class NetworkCutoff
         s_excluded = new HashSet<Vector2s>(state.Excluded);
         StructurePlans.ForgetBuildableStaircases();
         s_hadNetwork = state.HadNetwork;
-        s_includeExploredKeeping = state.IncludeExploredKeeping == null ? null : new HashSet<Vector2s>(state.IncludeExploredKeeping);
         s_overExplored = false;
+        s_carried = 0;
         s_planning = Planning.None;
     }
 
     /// <summary>
     /// The network <see cref="BeginNewNetwork"/> began was published (at load, or by a command): from now on the writers
-    /// leave alone the zones captured then, and nothing planned goes round any zone.
+    /// leave alone the zones captured then, and nothing planned goes round any zone; with <paramref name="keepsPlanning"/> (a
+    /// staged queue holds the run's session, StagedIslands: its islands, those being built beside the run among them, plan on
+    /// round the same zones until it ends, <see cref="EndStaged"/>) what is planned keeps going round them.
     /// </summary>
-    public static void UseNewNetwork()
+    public static void UseNewNetwork(bool keepsPlanning = false)
     {
         bool included = s_overExplored;
+        int carried = s_carried;
         s_hadNetwork = true;
-        s_includeExploredKeeping = null;
         s_overExplored = false;
-        s_planning = Planning.None;
+        s_carried = 0;
+        if (!keepsPlanning) s_planning = Planning.None;
         Log(included
             ? $"new network over the explored land: {s_excluded.Count} explored zone(s) with player buildings or terrain edits are left as they are"
-            : $"new network: {s_excluded.Count} zone(s) generated before it are left as they are");
+            : $"new network: {s_excluded.Count} zone(s) generated before it are left as they are" +
+              (carried > 0 ? $"; {carried} zone(s) of the previous network carried forward" : ""));
     }
 
     /// <summary>
     /// A network's generation begins (main thread, before it chooses a destination, places one or starts a worker):
     /// the zones it leaves alone are captured now, once, and the network is published with them
-    /// (<see cref="UseNewNetwork"/>): the explored land (<see cref="Explored"/>), or, for a network that includes it
-    /// (<see cref="IncludeExplored"/>), only the explored zones kept from it. Not the zones its own generation places first
-    /// (LocationsFirstLoad), where no player has been, which are where its roads go onto those locations' landings. While it runs
-    /// the world holds still, so only that placing generates zones.
+    /// (<see cref="UseNewNetwork"/>): the explored land (<see cref="Explored"/>) but the previous network's own zones
+    /// (<see cref="Owned"/>), which it carries forward, those players built in or dug excepted (<see cref="Next.CarryForward"/>);
+    /// or, for a network that includes the explored land (<see cref="Next.IncludeExplored"/>), only the explored zones kept from
+    /// it. A world's first network has no previous one: it leaves all the explored land alone. Not the zones its own
+    /// generation places first (LocationsFirstLoad), where no player has been, which are where its roads go onto those
+    /// locations' landings. While it runs the world holds still, so only that placing generates zones.
     ///
     /// Every network plans round exactly that set (<see cref="Avoids"/>), whoever starts it (the load, road_generate,
-    /// road_regen_island): it chooses no destination in it, and its roads go round it, with no exemption for the zones
-    /// they end in.
+    /// road_regen_islands): it chooses no destination in it, and its roads go round it, with no exemption for the zones
+    /// they end in. <paramref name="next"/> is what it does with the explored land, said by whoever begins it, never assumed.
     /// </summary>
-    public static void BeginNewNetwork()
+    public static void BeginNewNetwork(Next next)
     {
-        bool overExplored = Current && s_includeExploredKeeping != null;
-        HashSet<Vector2s> excluded = overExplored ? new HashSet<Vector2s>(s_includeExploredKeeping!) : Explored;
+        bool overExplored = Current && next.IncludeKeeping != null;
+        int carried = 0;
+        HashSet<Vector2s> excluded = overExplored ? new HashSet<Vector2s>(next.IncludeKeeping!) : Explored;
+        if (!overExplored && Current && next.CarryKeeping != null)
+        {
+            // The previous network's own zones go with the new one, but those players built in or dug: the caller alone can
+            // tell those apart (Next.CarryForward).
+            HashSet<Vector2s> owned = Owned;
+            owned.ExceptWith(next.CarryKeeping);
+            excluded.ExceptWith(owned);
+            carried = owned.Count;
+        }
         Adopt();
         s_excluded = excluded;
         StructurePlans.ForgetBuildableStaircases();
-        s_includeExploredKeeping = null;
         s_overExplored = overExplored;
-        // Its roads keep the writer's reach from them (RoadSpatialGrid.ZoneReach: how far a road point changes the ground, the
-        // zone gather's own reach), as a manual road's do (AvoidWhilePlanning): not only the centreline, the footprint goes round.
-        s_planning = new Planning(new HashSet<Vector2s>(excluded), RoadSpatialGrid.ZoneReach(RoadNetworkGenerator.RoadWidth), endsExempt: false);
+        s_carried = carried;
+        s_planning = Automatic(excluded);
     }
+
+    /// <summary>What an automatic network plans round: <paramref name="zones"/> (copied), its roads keeping the writer's reach
+    /// from them (RoadSpatialGrid.ZoneReach: how far a road point changes the ground, the zone gather's own reach), as a manual
+    /// road's do (<see cref="AvoidWhilePlanning"/>): not only the centreline, the footprint goes round; no exemption for its ends.</summary>
+    private static Planning Automatic(IEnumerable<Vector2s> zones) =>
+        new(new HashSet<Vector2s>(zones), RoadSpatialGrid.ZoneReach(RoadConstants.RoadWidth), endsExempt: false);
+
+    /// <summary>
+    /// Staged generation (StagedIslands, main thread, before an island left for later is started): the island plans round
+    /// the zones the published network leaves alone (<see cref="Excludes"/>: the set its first load captured and planned
+    /// round) and <paramref name="explored"/>, the zones players generated while islands waited, as an automatic network
+    /// plans (<see cref="Automatic"/>). Replaced whole; the world, the excluded set and the record stay as they are (no new
+    /// network begins). Nothing else plans meanwhile: a staged queue refuses manual roads and operators' runs.
+    /// </summary>
+    internal static void PlanStaged(IEnumerable<Vector2s> explored)
+    {
+        if (!Current) return;
+        var zones = new HashSet<Vector2s>(s_excluded);
+        zones.UnionWith(explored);
+        s_planning = Automatic(zones);
+    }
+
+    /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by
+    /// every writer and saved as explored (<see cref="Record"/>), the excluded set replaced whole (workers read it). Main thread.</summary>
+    internal static void ExcludeStaged(IEnumerable<Vector2s> zones)
+    {
+        if (!Current) return;
+        var excluded = new HashSet<Vector2s>(s_excluded);
+        int before = excluded.Count;
+        excluded.UnionWith(zones);
+        if (excluded.Count == before) return;
+        s_excluded = excluded;
+        StructurePlans.ForgetBuildableStaircases();
+    }
+
+    /// <summary>Staged generation: the queue is done (empty, or its network ended): nothing planned goes round any zone.</summary>
+    internal static void EndStaged() => s_planning = Planning.None;
 
     /// <summary>
     /// An operator's manual road crosses these zones: it is built in full there, so every writer (terrain, rocks,
@@ -415,8 +534,8 @@ public static class NetworkCutoff
         s_generatedAtLoad = null;
         s_excluded = new HashSet<Vector2s>();
         StructurePlans.ForgetBuildableStaircases();
-        s_includeExploredKeeping = null;
         s_overExplored = false;
+        s_carried = 0;
         s_planning = Planning.None;
     }
 

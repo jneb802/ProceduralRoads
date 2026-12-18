@@ -17,7 +17,7 @@ public class TightSwitchbackTests
     [Fact]
     public void TheUBecomesAFlatLandingWithNarrowLegsBesideIt()
     {
-        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var shaped, out var landing, North, stair: true, bend: 0f, tight: true));
+        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var shaped, out var landing, RoadRules.Plain, North, stair: true, bend: 0f, tight: true));
         var widths = RoadSwitchbacks.LastWidths;
         Assert.NotNull(widths);
         Assert.Equal(shaped!.Count, widths!.Count);
@@ -35,12 +35,12 @@ public class TightSwitchbackTests
     [Fact]
     public void WithoutTheSwitchTheUKeepsTodaysTurn()
     {
-        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var shaped, out _, North, stair: true, bend: 0f, tight: false));
+        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var shaped, out _, RoadRules.Plain, North, stair: true, bend: 0f, tight: false));
         Assert.Null(RoadSwitchbacks.LastWidths);
-        // Today's turn runs straight along the lower leg until its 2 m arc; the
+        // The ordinary turn runs straight along the lower leg until its 2 m arc; the
         // tight one angles in toward the landing from 12 m back.
         Assert.DoesNotContain(shaped!, p => p.x < 37f && p.y > 0.5f && p.y < 2.5f);
-        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var tightShape, out _, North, stair: true, bend: 0f, tight: true));
+        Assert.True(RoadSwitchbacks.Shape(U(), 4, out var tightShape, out _, RoadRules.Plain, North, stair: true, bend: 0f, tight: true));
         Assert.Contains(tightShape!, p => p.x < 37f && p.y > 0.5f && p.y < 2.5f);
     }
 
@@ -51,8 +51,8 @@ public class TightSwitchbackTests
         // 4 m width (needs 6 m with batter off), far enough at 2 m (needs 4 m).
         var pts = new List<Vector2> { new(0, 0), new(30, 0), new(30, 5), new(0, 5) };
         var h = new List<float> { 60, 66, 68, 74 };
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre);
-        RoadTerrainModifier.BatterPerMetre = 0f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = 0f };
         Assert.False(RoadSwitchbacks.Separated(pts, h, 4, surfaceOnly: true));
         Assert.True(RoadSwitchbacks.Separated(pts, h, 4, surfaceOnly: true, widths: new List<float> { 2, 2, 2, 2 }));
     }

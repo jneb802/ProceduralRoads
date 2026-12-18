@@ -12,6 +12,13 @@ public static partial class ZoneSystem_Patch
 #endif
     public static class ZoneSystem_SpawnZone_Patch
     {
+        /// <summary>Before vanilla spawns the zone (ghost or live) and its placement reads the ground: an island being built off
+        /// the main thread whose land the zone touches is drained first (StagedIslands.BeforeZoneRead). Nothing where none is.</summary>
+#if !ROADS_TESTS
+        [HarmonyPrefix]
+#endif
+        public static void Prefix(Vector2s zoneID) => StagedIslands.BeforeZoneRead(zoneID);
+
 #if !ROADS_TESTS
         [HarmonyPostfix]
 #endif
@@ -34,7 +41,7 @@ public static partial class ZoneSystem_Patch
             // objects, and a zone that already has them is left alone.
             try
             {
-                StructurePlacement.OnZoneSpawned(zoneID, mode);
+                StructurePlacement.OnZoneSpawned(zoneID, mode, RoadRules.OfNetwork);
             }
             finally
             {
@@ -43,7 +50,7 @@ public static partial class ZoneSystem_Patch
                 if (mode != ZoneSystem.SpawnMode.Ghost)
                 {
                     List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
-                    if (roadPoints.Count > 0)
+                    if (RoadTerrainModifier.OwesWrite(zoneID, roadPoints))
                         RoadTerrainModifier.OnZoneSpawned(zoneID, roadPoints);
                 }
             }

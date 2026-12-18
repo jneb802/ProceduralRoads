@@ -53,8 +53,8 @@ public readonly struct RoadEndRing
 
     /// <summary>The most a start leaves the circle off square (off its arc point's radial): two heading steps (45 degrees), a
     /// flight leaving it near square (its foot, or a top arriving on it). Further off, a flight set off across the front of the
-    /// ring. (Chosen in game: at three steps staircases left the circle up to 67.5 degrees off square; at one step a staircase
-    /// over a ridge, its feet about 27 and 45 degrees off square, was lost.)</summary>
+    /// ring. (Chosen in game: at three steps staircases leave the circle up to 67.5 degrees off square; at one step a staircase
+    /// over a ridge, its feet about 27 and 45 degrees off square, is lost.)</summary>
     public const float MostSkew = 2f * StairLayout.HeadingStep;
 
     /// <summary>How far round the circle candidate starts are taken: the hammer's heading step.</summary>
@@ -74,7 +74,7 @@ public readonly struct RoadEndRing
 
     public RoadEndRing(Vector2 centre, float travel, float height, bool through = false, float? roadWidth = null)
     {
-        float width = roadWidth ?? RoadNetworkGenerator.RoadWidth;
+        float width = roadWidth ?? RoadConstants.RoadWidth;
         Centre = centre;
         Travel = StairLayout.Wrap(travel);
         Height = height;
@@ -123,21 +123,30 @@ public readonly struct RoadEndRing
     /// hammer's sixteen headings that leaves the circle outward (within <see cref="MostSkew"/> of the arc point's radial: a
     /// flight does not set off across the front of the ring), whose first piece of <paramref name="width"/> keeps out of
     /// the circle and the lane and whose foot is not walked off across the road (<see cref="WalksOffAcross"/>), cheapest
-    /// first. The one owner of staircase starts (docs/OWNERS.md).</summary>
+    /// first. A row wider than a lane meets the circle by its middle where that fits, else by an outer lane
+    /// (<see cref="LaneAside"/>: a 4 m row heading back up beside the road stands its inner lane where a 2 m start stood, not its
+    /// middle over the road's lane); <see cref="Start.At"/> is then the row's middle, off the circle by that lane's offset.
+    /// The one owner of staircase starts (docs/OWNERS.md).</summary>
     public List<Start> Starts(float width)
     {
         var starts = new List<Start>();
+        float aside = LaneAside(width);
         for (float arc = -180f + ArcStep; arc <= 180f + 0.01f; arc += ArcStep)
         {
             if (ArcCut(arc)) continue;
-            Vector2 at = ArcPoint(arc);
+            Vector2 on = ArcPoint(arc);
             for (int k = 0; k < 16; k++)
             {
                 float heading = k * StairLayout.HeadingStep;
                 if (FloatBits.Abs(Turn(heading, Travel + arc)) > MostSkew + 0.01f) continue;
-                if (Intrudes(Footprint(at, heading, width, StairLayout.PieceRun))) continue;
-                if (WalksOffAcross(at, heading + 180f)) continue;
-                starts.Add(new Start(at, heading, arc, Price(heading, arc)));
+                foreach (float o in Asides(aside))
+                {
+                    Vector2 at = on + StairLayout.Right(heading) * o;
+                    if (Intrudes(Footprint(at, heading, width, StairLayout.PieceRun))) continue;
+                    if (WalksOffAcross(at, heading + 180f)) continue;
+                    starts.Add(new Start(at, heading, arc, Price(heading, arc)));
+                    break;
+                }
             }
         }
         starts.Sort((x, y) => x.Price != y.Price ? x.Price.CompareTo(y.Price) : FloatBits.Abs(x.Arc).CompareTo(FloatBits.Abs(y.Arc)));
@@ -149,14 +158,35 @@ public readonly struct RoadEndRing
     /// its arc point's radial, its footprint out of the circle and the lane, not walked off across the road. For a start the
     /// ring did not lay out itself (RoadStairRuns.CarryRoadOntoStairs: a ring put a radius behind a staircase's first stair),
     /// and for a top arriving on the ring from below (StairLayout.Build's search, read as a start leaving it the way the flight
-    /// goes down): one precise target for both ends, no band round the circle for an arrival. The one owner of staircase
-    /// starts and arrivals on a road's end (docs/OWNERS.md).</summary>
+    /// goes down): one precise target for both ends, no band round the circle for an arrival. <paramref name="at"/> is the
+    /// row's middle; a row wider than a lane may meet the circle by an outer lane instead (<see cref="LaneAside"/>), as a
+    /// start does. The one owner of staircase starts and arrivals on a road's end (docs/OWNERS.md).</summary>
     public bool Allows(Vector2 at, float heading, float width)
     {
-        if (FloatBits.Abs(Vector2.Distance(at, Centre) - Radius) > 0.05f) return false;
-        float arc = Turn(StairLayout.Bearing(Centre, at), Travel);
-        return !ArcCut(arc) && FloatBits.Abs(Turn(heading, Travel + arc)) <= MostSkew + 0.01f
-            && !Intrudes(Footprint(at, heading, width, StairLayout.PieceRun)) && !WalksOffAcross(at, heading + 180f);
+        // The row's middle on the circle, or (a row wider than a lane) one of its outer lanes' back-edge centres (Starts).
+        foreach (float o in Asides(LaneAside(width)))
+        {
+            Vector2 on = at - StairLayout.Right(heading) * o;
+            if (FloatBits.Abs(Vector2.Distance(on, Centre) - Radius) > 0.05f) continue;
+            float arc = Turn(StairLayout.Bearing(Centre, on), Travel);
+            return !ArcCut(arc) && FloatBits.Abs(Turn(heading, Travel + arc)) <= MostSkew + 0.01f
+                && !Intrudes(Footprint(at, heading, width, StairLayout.PieceRun)) && !WalksOffAcross(at, heading + 180f);
+        }
+        return false;
+    }
+
+    /// <summary>How far a row <paramref name="width"/> wide's outer lanes' middles stand aside of its own middle, along its back
+    /// edge: (lanes - 1) half pieces, 0 for a row of one lane (StairLayout.Lanes). Where a start may meet the circle besides its
+    /// middle (<see cref="Starts"/>, <see cref="Allows"/>, RoadStairRuns.RoadEndPast).</summary>
+    internal static float LaneAside(float width) => (StairLayout.Lanes(width) - 1) * StairLayout.PieceRun / 2f;
+
+    /// <summary>The middle first, then each outer lane (right, left) of a row whose lanes stand <paramref name="aside"/> off it.</summary>
+    internal static IEnumerable<float> Asides(float aside)
+    {
+        yield return 0f;
+        if (aside <= 0f) yield break;
+        yield return aside;
+        yield return -aside;
     }
 
     /// <summary>
@@ -271,12 +301,23 @@ public readonly struct RoadEndRing
         float height = Height, reach = RoadsEnd;
         // (new Vector2(x, z) - centre).sqrMagnitude, each part rounded where the vector and its square stored them: the
         // same to the bit, without the vector calls the game's Mono makes for every ground read of a staircase's search.
-        return (x, z) =>
+        return new RingGround(ground, centre, height, reach).At;
+    }
+
+    /// <summary>The road's ground at its end (<see cref="RoadsGround"/>) as a named reader, so the one bound on what a ground can
+    /// read over a box (RoadStairRuns.HighestOver) can see it; read as the closure it replaces read.</summary>
+    internal sealed class RingGround
+    {
+        internal readonly Func<float, float, float> Inner;
+        internal readonly Vector2 Centre;
+        internal readonly float Height, Reach;
+        internal RingGround(Func<float, float, float> inner, Vector2 centre, float height, float reach) => (Inner, Centre, Height, Reach) = (inner, centre, height, reach);
+        internal float At(float x, float z)
         {
-            float dx = x - centre.x, dz = z - centre.y;
+            float dx = x - Centre.x, dz = z - Centre.y;
             float distSq = dx * dx + dz * dz;
-            return distSq <= reach * reach ? height : ground(x, z);
-        };
+            return distSq <= Reach * Reach ? Height : Inner(x, z);
+        }
     }
 
     // ---- The level pad where a staircase starts ----
@@ -296,12 +337,6 @@ public readonly struct RoadEndRing
     /// edge and two pieces on (two floors at the foot, then its first stair).</summary>
     public const float PadReach = 2f * StairLayout.PieceRun + 3f;
 
-    /// <summary>The most a pad fills over its ground off the road's own end: past it the ground is left as it is there, so no
-    /// ridge is filled up to a stair (RoadStairRuns.FootRidge, the road to a foot's own limit: no road rather than a
-    /// ridge road). Such a point once refused the whole pad: a corner of the first stair over falling ground left the
-    /// staircase's start with none.</summary>
-    public const float PadMostFill = RoadStairRuns.FootRidge;
-
     /// <summary>The level pad under where a staircase meets its road's end (<see cref="PadUnder"/>): points levelled at
     /// <see cref="Height"/> round the road's end <see cref="End"/> and under the walked pieces there.</summary>
     public sealed class Pad
@@ -315,11 +350,11 @@ public readonly struct RoadEndRing
         public readonly List<float> Heights = new();
         /// <summary>The deepest cut and the highest fill it asks of the ground (0 for none).</summary>
         public float MostCut, MostFill;
-        /// <summary>Points off the road's end left out for the fill they would need (<see cref="PadMostFill"/>), or for one
-        /// beside them that would.</summary>
-        public int LeftOut;
         /// <summary>Walked pieces it lies under.</summary>
         public int Pieces;
+        /// <summary>Per point (<see cref="Points"/>), whether a walked piece stands over it: there the walker stands on the piece, and
+        /// only the road's own end outside every walked piece is walked on the pad (<see cref="DugAway"/>).</summary>
+        public readonly List<bool> UnderAPiece = new();
 
         /// <summary>The walked pieces it lies under, each its line along the walk (the middle of its back edge to the middle of
         /// its front edge), in walking order away from the road's end.</summary>
@@ -328,10 +363,10 @@ public readonly struct RoadEndRing
         /// <summary>As stored: levelled road points, never painted (the road's own paint is left as it was).</summary>
         public RoadSpatialGrid.PlannedPath ToPath() =>
             new(new List<Vector2>(Points), new List<float>(Heights), Points.ConvertAll(_ => default(RoadPointDebugInfo)), PadPointWidth, 0f, false)
-            { Unpainted = Points.ConvertAll(_ => true) };
+            { Unpainted = Points.ConvertAll(_ => true), UnderAWalkedPiece = new List<bool>(UnderAPiece) };
 
         /// <summary>
-        /// The pad along the road's line (RoadRidges.AtEnd, the owner's rule of 18 Nov 2026: the ridge judge reads it as part of
+        /// The pad along the road's line (RoadRidges.AtEnd: the ridge judge reads it as part of
         /// the road): from the road's own end <paramref name="from"/> (at <paramref name="height"/>) through <see cref="End"/> and
         /// on along the walked pieces it lies under (<see cref="Walk"/>), each of its own points (<see cref="Points"/>, as laid)
         /// nearest that way every <see cref="PadSpacing"/>, until no point of it lies within a <see cref="PadSpacing"/> of the
@@ -392,11 +427,11 @@ public readonly struct RoadEndRing
     /// down from the road's end) the floors at the road's level it ends on, never the flight going down. All levelled to the
     /// walked piece's height there (a foot's low edge, a top's exit), under a floor <see cref="PadUnderFloor"/> lower; past
     /// it the terrain writer blends the pad into the road's grade and the ground.</para>
-    /// <para>Within the road's earthwork rules: off the road's own end, no point that fills more than
-    /// <see cref="PadMostFill"/>, nor one beside it that its flat core would level too (no ridge up to a stair: the ground
-    /// there is left as it is, <see cref="Pad.LeftOut"/>); and none where the pad so laid is past <paramref name="cap"/> as
-    /// every road's earthwork is measured (RoadNetworkGenerator.EarthworkAcross, its points as stored, over
-    /// <paramref name="ground"/>). Null, with <paramref name="why"/>, where none is laid.</para>
+    /// <para>Within the road's earthwork rules, the one earth limit at every meet (a pad has no
+    /// fill or cut limit of its own): none where the pad so laid is past <paramref name="cap"/> as every road's earthwork is
+    /// measured (RoadNetworkGenerator.EarthworkAcross, its points as stored, over <paramref name="ground"/>), and a pad laid is
+    /// read along its road's line by the one ridge judge (<see cref="Pad.Line"/>, RoadRidges). Null, with <paramref name="why"/>,
+    /// where none is laid.</para>
     /// </summary>
     public static Pad? PadUnder(StairPlan plan, Func<float, float, float> ground, float cap, out string why)
     {
@@ -433,9 +468,16 @@ public readonly struct RoadEndRing
             height = plan.Foot?.y ?? StairLayout.Footprint(first).height;
         }
         // The walked pieces where it starts: in walking order away from the road, floors at the road's level and, at a
-        // foot, the first stair.
+        // foot, every lane of the first stair row (not stopping after lane 0 on a 4 m wide stair). Also record
+        // every lane of the outermost end row (foot or top, bare stair or floor) so the threshold apron levels across the
+        // full 4 m width even when the road end sits off-centre toward one lane.
         float reach = ring.StartReach;
         var under = new List<(Vector2 back, float heading, float across, float depth, float height)>();
+        var threshold = new List<(Vector2 edgeMid, Vector2 outDir, Vector2 rightDir, float across)>();
+        StairPieceKind? firstKind = null;
+        Vector2 firstEdge = default, firstDir = default;
+        float firstHeading = 0f;
+        bool sawStair = false;
         for (int k = 0; k < plan.Pieces.Count; k++)
         {
             int i = top ? plan.Pieces.Count - 1 - k : plan.SunkPieces + k;
@@ -445,18 +487,36 @@ public readonly struct RoadEndRing
             var fp = StairLayout.Footprint(p);
             bool stair = p.Kind == StairPieceKind.Stair;
             if (Vector2.Distance(new Vector2(p.Position.x, p.Position.z), end) > reach) break;
+            float edgeH = stair && top ? fp.height + StairLayout.PieceRise : fp.height;
+            if (!StairLayout.Walkable(edgeH, height)) break;
             if (stair)
             {
-                if (!top && StairLayout.Walkable(fp.height, height)) under.Add((fp.back, fp.heading, fp.across, fp.depth, height));
-                break;
+                sawStair = true;
+                if (!top) under.Add((fp.back, fp.heading, fp.across, fp.depth, height));
             }
-            if (!StairLayout.Walkable(fp.height, height)) break;
-            under.Add((fp.back, fp.heading, fp.across, fp.depth, fp.height - PadUnderFloor));
+            else
+            {
+                if (sawStair) break;
+                under.Add((fp.back, fp.heading, fp.across, fp.depth, fp.height - PadUnderFloor));
+            }
+            Vector2 dir = StairLayout.Forward(fp.heading), right = StairLayout.Right(fp.heading);
+            Vector2 edgeMid = top ? fp.back + dir * fp.depth : fp.back;
+            if (firstKind == null)
+            {
+                firstKind = p.Kind; firstEdge = edgeMid; firstDir = dir; firstHeading = fp.heading;
+                threshold.Add((edgeMid, top ? dir : -dir, right, fp.across));
+            }
+            else if (p.Kind == firstKind && FloatBits.Abs(Mathf.DeltaAngle(fp.heading, firstHeading)) < 1f
+                && FloatBits.Abs(Vector2.Dot(edgeMid - firstEdge, firstDir)) < 0.1f)
+            {
+                threshold.Add((edgeMid, top ? dir : -dir, right, fp.across));
+            }
         }
-        // A top whose flight goes down straight off the circle: the road's end alone.
+        // A top whose flight goes down straight off the circle: the road's end (and full-width threshold apron) alone.
         if (under.Count == 0 && !top) { why = "no walked piece at the road's level"; return null; }
-        // A lattice over the road's end and those pieces.
+        // A lattice over the road's end, full-width end threshold apron (for wide rows), and those pieces.
         float disc = ring.RoadsEnd;
+        bool useApron = threshold.Count >= 2;
         float minX = end.x - disc, maxX = end.x + disc, minZ = end.y - disc, maxZ = end.y + disc;
         foreach (var u in under)
         {
@@ -467,55 +527,90 @@ public readonly struct RoadEndRing
                 minX = Mathf.Min(minX, c.x); maxX = Mathf.Max(maxX, c.x); minZ = Mathf.Min(minZ, c.y); maxZ = Mathf.Max(maxZ, c.y);
             }
         }
+        if (useApron)
+            foreach (var t in threshold)
+                foreach (Vector2 c in new[] { t.edgeMid - t.rightDir * (t.across / 2f), t.edgeMid + t.rightDir * (t.across / 2f),
+                             t.edgeMid + t.outDir * disc - t.rightDir * (t.across / 2f), t.edgeMid + t.outDir * disc + t.rightDir * (t.across / 2f) })
+                {
+                    minX = Mathf.Min(minX, c.x); maxX = Mathf.Max(maxX, c.x); minZ = Mathf.Min(minZ, c.y); maxZ = Mathf.Max(maxZ, c.y);
+                }
         var pad = new Pad { End = end, Height = height, Top = top, Pieces = under.Count };
-        foreach (var u in under) pad.Walk.Add((u.back, u.back + StairLayout.Forward(u.heading) * u.depth));
+        var walkHeadings = new List<(Vector2 back, Vector2 dir)>();
+        foreach (var u in under)
+        {
+            Vector2 dir = StairLayout.Forward(u.heading);
+            if (walkHeadings.Exists(w => Vector2.Dot(w.dir, dir) > 0.99f && FloatBits.Abs(Vector2.Dot(u.back - w.back, dir)) < 0.1f))
+                continue;
+            walkHeadings.Add((u.back, dir));
+            pad.Walk.Add((u.back, u.back + dir * u.depth));
+        }
         float x0 = Mathf.Floor(minX / PadSpacing) * PadSpacing, z0 = Mathf.Floor(minZ / PadSpacing) * PadSpacing;
         int nx = Mathf.FloorToInt((maxX - x0) / PadSpacing + 1e-3f) + 1, nz = Mathf.FloorToInt((maxZ - z0) / PadSpacing + 1e-3f) + 1;
-        // Each lattice point: its height (NaN off the pad), on the road's end, and off it too deep (a fill past PadMostFill).
+        // Each lattice point: its height (NaN off the pad) and its ground.
         var hs = new float[nx, nz];
         var gs = new float[nx, nz];
-        var onRoads = new bool[nx, nz];
-        var deep = new bool[nx, nz];
+        var covered = new bool[nx, nz];
+        // The road's own end where no walked piece stands over it: where the walker steps off the staircase onto its road.
+        var roadsEnd = new List<(Vector2 at, float height)>();
         for (int ix = 0; ix < nx; ix++)
             for (int iz = 0; iz < nz; iz++)
             {
                 float x = x0 + ix * PadSpacing, z = z0 + iz * PadSpacing;
                 var q = new Vector2(x, z);
                 bool onRoad = (q - end).sqrMagnitude <= disc * disc;
+                if (!onRoad && useApron)
+                    foreach (var t in threshold)
+                    {
+                        Vector2 d = q - t.edgeMid;
+                        float along = Vector2.Dot(d, t.outDir), side = Vector2.Dot(d, t.rightDir);
+                        if (along >= -1e-3f && along <= disc + 1e-3f && FloatBits.Abs(side) <= t.across * 0.5f + 1e-3f)
+                        { onRoad = true; break; }
+                    }
                 float h = onRoad ? height : float.PositiveInfinity;
+                bool underAPiece = false;
                 foreach (var u in under)
                 {
                     Vector2 d = q - u.back;
                     float along = Vector2.Dot(d, StairLayout.Forward(u.heading)), side = Vector2.Dot(d, StairLayout.Right(u.heading));
-                    if (along >= -1e-3f && along <= u.depth + 1e-3f && FloatBits.Abs(side) <= u.across / 2f + 1e-3f) h = Mathf.Min(h, u.height);
+                    if (along >= -1e-3f && along <= u.depth + 1e-3f && FloatBits.Abs(side) <= u.across / 2f + 1e-3f) { h = Mathf.Min(h, u.height); underAPiece = true; }
                 }
+                if (onRoad && !underAPiece) roadsEnd.Add((q, h));
+                covered[ix, iz] = underAPiece;
                 hs[ix, iz] = float.IsPositiveInfinity(h) ? float.NaN : h;
                 if (float.IsPositiveInfinity(h)) continue;
-                float g = gs[ix, iz] = ground(x, z);
-                float fill = h - g;
-                onRoads[ix, iz] = onRoad;
-                deep[ix, iz] = !onRoad && fill > PadMostFill;
+                gs[ix, iz] = ground(x, z);
             }
-        // Off the road's end, too deep points are left as they are, and so are the points beside them (a lattice step away):
-        // a pad point's flat core (half its width, a lattice step) would level those to the pad's height too, a lip standing
-        // more than PadMostFill over the falling ground.
-        bool Deep(int ix, int iz) => ix >= 0 && iz >= 0 && ix < nx && iz < nz && deep[ix, iz];
         for (int ix = 0; ix < nx; ix++)
             for (int iz = 0; iz < nz; iz++)
             {
                 float h = hs[ix, iz];
                 if (float.IsNaN(h)) continue;
-                if (deep[ix, iz] || (!onRoads[ix, iz] && (Deep(ix - 1, iz) || Deep(ix + 1, iz) || Deep(ix, iz - 1) || Deep(ix, iz + 1))))
-                {
-                    pad.LeftOut++;
-                    continue;
-                }
                 float g = gs[ix, iz];
                 pad.MostCut = Mathf.Max(pad.MostCut, g - h);
                 pad.MostFill = Mathf.Max(pad.MostFill, h - g);
                 pad.Points.Add(new Vector2(x0 + ix * PadSpacing, z0 + iz * PadSpacing));
                 pad.Heights.Add(h);
+                pad.UnderAPiece.Add(covered[ix, iz]);
             }
+        // Its own staircase's cuts (plan.Cuts: its covered rows', its guard's, its shaped rows' faces), as the writer takes them
+        // (RoadTerrainModifier.CutAt, the writer's one composition: the lowest cut within reach, held at the walk floor,
+        // StairStructures.CutFloor, the one hold of a cut under a walk): a lower cut beats the pad's fill. The pad's points off the
+        // road's end may be left as the ground leaves them, and under a walked piece the walker
+        // stands on the piece; but the road's own end, where the walker steps off onto the road, may not: a point of it left
+        // more than a step under its height (StairLayout.Walkable) is dug away by its own staircase. The pad is refused, and
+        // with it the staircase's road (RoadStairRuns.StartPads, RoadNetworkGenerator.RoadRefusal): its lay is rejected, never
+        // kept over the hole. The same at a top and a foot.
+        if (plan.Cuts.Count > 0 && roadsEnd.Count > 0)
+        {
+            StairStructures.WalkFloor walks = WalksOf(plan);
+            foreach (var (q, h) in roadsEnd)
+            {
+                float cut = RoadTerrainModifier.CutAt(plan.Cuts, q, walks), built = cut < h ? cut : h;
+                if (StairLayout.Walkable(built, h)) continue;
+                why = FormattableString.Invariant($"{DugAway} at ({q.x:F1}, {q.y:F1}), {h - built:F2} m under it");
+                return null;
+            }
+        }
         // The pad as it is stored, measured as every road's earthwork is: a point past the cap refuses the whole pad.
         Vector2? pastAt = null;
         RoadNetworkGenerator.Earthwork earth = RoadNetworkGenerator.EarthworkAcross(pad.ToPath(), q => ground(q.x, q.y), cap, q => pastAt ??= q);
@@ -526,6 +621,15 @@ public readonly struct RoadEndRing
         }
         return pad;
     }
+
+    /// <summary>The walks of <paramref name="plan"/>'s staircase as it will stand, for its cuts' floor (StairStructures.CutFloor).</summary>
+    internal static StairStructures.WalkFloor WalksOf(StairPlan plan) =>
+        new(new[] { StairRun.FromPlan(plan.Pieces.Count > 0 ? new Vector2(plan.Pieces[0].Position.x, plan.Pieces[0].Position.z) : default,
+            new Vector2(plan.End.x, plan.End.z), RoadStairRuns.WidthOf(plan), plan) });
+
+    /// <summary>Why a pad its own staircase's cuts take more than a step under its height is not laid, and its staircase's road
+    /// refused (<see cref="PadUnder(StairPlan, RoadEndRing, bool, Func{float, float, float}, float, out string)"/>).</summary>
+    public const string DugAway = "dug away by its own staircase's cuts";
 
     /// <summary>Why a pad past the earthwork cap is not laid (<see cref="PadUnder(StairPlan, RoadEndRing, bool, Func{float, float, float}, float, out string)"/>).</summary>
     public const string PastTheCap = "past the earthwork cap";

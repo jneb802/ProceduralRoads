@@ -30,7 +30,7 @@ public class IslandStartOrderTests : IDisposable
     private static RoadNetworkGenerator.GenerationWork Work(WorldGenerator world, int workers, params Island[] islands)
     {
         RoadParallel.Configured = workers;
-        var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, world);
+        var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, world, RoadRules.Plain);
         foreach (Island island in islands)
             work.Islands.Add(new RoadNetworkGenerator.IslandWork(island, new List<(string, Vector3, float)>(), null, 0f));
         return work;
@@ -76,5 +76,26 @@ public class IslandStartOrderTests : IDisposable
         Assert.Same(three, work.Islands[2].Island);
         // One worker builds them as chosen.
         Assert.Equal(new[] { 0, 1, 2, 3 }, Work(world, 1, none, two, three, twoAgain).StartOrder(world));
+    }
+
+    /// <summary>Mountain south of z = 0, Mistlands east of x = 0 (and z >= 0), Meadows elsewhere.</summary>
+    private sealed class SteepBiomesWorld : WorldGenerator
+    {
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>
+            wy < 0f ? Heightmap.Biome.Mountain : wx > 0f ? Heightmap.Biome.Mistlands : Heightmap.Biome.Meadows;
+    }
+
+    [Fact]
+    public void MistlandsStayFirstWithMountainSteepnessBreakingTiesAheadOfFlatIslands()
+    {
+        var world = new SteepBiomesWorld();
+        Island flat = IslandOf(new Vector2Int(-2, 1), new Vector2Int(-1, 1));
+        Island twoMist = IslandOf(new Vector2Int(1, 1), new Vector2Int(2, 1));
+        Island threeMountain = IslandOf(new Vector2Int(-1, -1), new Vector2Int(0, -1), new Vector2Int(1, -1));
+        Island mistAndTwoMountain = IslandOf(new Vector2Int(1, 2), new Vector2Int(-1, -2), new Vector2Int(0, -2));
+        var work = Work(world, 4, flat, twoMist, threeMountain, mistAndTwoMountain);
+        // Mistlands tier first ordered by Mistlands+Mountain steep cells (3 before 1),
+        // then non-Mistlands tier ordered by Mountain steep cells (2 before 0).
+        Assert.Equal(new[] { 3, 1, 2, 0 }, work.StartOrder(world));
     }
 }

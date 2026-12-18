@@ -19,7 +19,7 @@ public partial class LocationsFirstTests
     {
         PlacedLocation cave = Cave();
         PlacedLocations.Ready(cave);
-        var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!);
+        var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!, RoadRules.Plain);
         var destinations = new List<(string name, Vector3 position, float radius)>
         {
             ("MountainCave02", new Vector3(cave.Centre.x, 50f, cave.Centre.y), 10f), ("open", new Vector3(80f, 50f, 0f), 10f),
@@ -28,7 +28,7 @@ public partial class LocationsFirstTests
         work.Islands.Add(new RoadNetworkGenerator.IslandWork(new Island { ApproxArea = 1e6f }, destinations, new Vector3(0f, 50f, 120f), 0f));
         var preparation = new RoadPreparation(_ => Enumerable.Empty<bool>());
 
-        int steps = RoadNetworkGenerator.CatalogueDoors(work, preparation).Count();
+        int steps = RoadNetworkGenerator.CatalogueDoors(work, preparation, TestRecord.Current).Count();
 
         Assert.Equal(destinations.Count + 1, steps);
         Assert.Equal("Cataloguing doors", preparation.Stage);

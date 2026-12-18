@@ -7,19 +7,18 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// A location's door: a point on the ring a road stops at (<see cref="RoadNetworkGenerator.KeepOutEdge(Vector2, float, float)"/>,
-/// out by <see cref="PlacedLocations.AimOut"/>) where it can meet the location, with the point the search ends at a search cell
-/// further out (<see cref="LeadIn"/>, the road then running straight in: at a placed location, back along its way in,
-/// <see cref="RoadNetworkGenerator.LeadInOnTheWayIn"/>), the ground's height there, the bearing in, and
+/// out by <see cref="PlacedLocations.AimOut"/>) where it can meet the location, and where its search ends (no straight lead-in: the
+/// road's line into it is shaped by the one bend owner, RoadSwitchbacks.Shape, as any other bend), the ground's height there, and
 /// what arriving there costs on top of the road (<see cref="Price"/>).
 /// </summary>
 internal readonly struct RoadDoor
 {
-    public readonly Vector2 At, LeadIn;
-    public readonly float Height, Heading, Price;
+    public readonly Vector2 At;
+    public readonly float Height, Price;
     /// <summary>Level with the location (<see cref="RoadNetworkGenerator.ReachRise"/>): a road ending here reaches it.</summary>
     public readonly bool Level;
-    public RoadDoor(Vector2 at, Vector2 leadIn, float height, float heading, float price, bool level)
-    { At = at; LeadIn = leadIn; Height = height; Heading = heading; Price = price; Level = level; }
+    public RoadDoor(Vector2 at, float height, float price, bool level)
+    { At = at; Height = height; Price = price; Level = level; }
 }
 
 public static partial class RoadNetworkGenerator
@@ -34,15 +33,32 @@ public static partial class RoadNetworkGenerator
     /// <summary>
     /// Where a road may end at the location at <paramref name="centre"/> (exterior <paramref name="radius"/>, as asked): the
     /// one owner of that. Every <see cref="PlacedLocations.AimStep"/> round the ring a road to it stops at, a point on road
-    /// ground with road ground a search cell further out. A placed location's are priced by the way round from its landing's
+    /// ground. A placed location's are priced by the way round from its landing's
     /// bearing and <see cref="PlacedLocations.AimRise"/> a metre of height off its landing's level; a location not placed first by its height off the location's own arrival height
     /// (<see cref="ArrivalHeight"/> on the door's side), the ground as its levelling leaves it (<see cref="ApproachGround"/>). None for a point.
     /// </summary>
-    internal static IReadOnlyList<RoadDoor> DoorsOf(Vector2 centre, float radius, float width)
+    internal static IReadOnlyList<RoadDoor> DoorsOf(Vector2 centre, float radius, float width, RoadRules rules)
     {
         if (radius <= 0f || GenerationWorld == null) return Array.Empty<RoadDoor>();
         var key = (LocationKey(centre), Mathf.RoundToInt(radius * 10f), Mathf.RoundToInt(width * 10f), PlacedLocations.TryGetReady(centre, out _));
-        return s_doors.GetOrAdd(key, _ => BuildDoors(centre, radius, width));
+        if (s_doors.TryGetValue(key, out RoadDoor[]? built)) return built;
+        // An island hidden while it builds keeps the doors it builds to itself until its show: they are read from its own
+        // inputs (CrossIslandReads), which the published network does not hold yet.
+        int tag = CrossIslandReads.Tag;
+        if (CrossIslandReads.IsHidden(tag))
+            return s_stagedDoors.GetOrAdd(tag, _ => new()).GetOrAdd(key, _ => BuildDoors(centre, radius, width, rules));
+        return s_doors.GetOrAdd(key, _ => BuildDoors(centre, radius, width, rules));
+    }
+
+    /// <summary>The doors an island hidden while it builds built (<see cref="DoorsOf"/>), by its tag: its own until its show adds
+    /// those the published catalogue lacks (<see cref="FoldStagedDoors"/>), or they go with it (ForgetNetworkOn).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<((float, float) location, int radius, int width, bool placed), RoadDoor[]>> s_stagedDoors = new();
+
+    /// <summary>A hidden island's doors join the published catalogue, where it has none for them: at its show, on the main thread.</summary>
+    internal static void FoldStagedDoors(int tag)
+    {
+        if (!s_stagedDoors.TryRemove(tag, out var staged)) return;
+        foreach (var entry in staged) s_doors.TryAdd(entry.Key, entry.Value);
     }
 
     /// <summary>What a metre of a door's price (<see cref="RoadDoor.Price"/>) costs the search
@@ -55,7 +71,7 @@ public static partial class RoadNetworkGenerator
     internal static float DoorRing(Vector2 centre, float radius, float width, bool placed) =>
         KeepOutEdge(centre, radius, width, placed) + PlacedLocations.AimOut;
 
-    private static RoadDoor[] BuildDoors(Vector2 centre, float radius, float width)
+    private static RoadDoor[] BuildDoors(Vector2 centre, float radius, float width, RoadRules rules)
     {
         var world = GenerationWorld!;
         bool placed = PlacedLocations.TryGetReady(centre, out PlacedLocation location);
@@ -74,10 +90,8 @@ public static partial class RoadNetworkGenerator
         {
             float b = bearing + i * PlacedLocations.AimStep;
             Vector2 out1 = new Vector2(Mathf.Sin(b * Mathf.Deg2Rad), Mathf.Cos(b * Mathf.Deg2Rad));
-            Vector2 at = centre + out1 * ring, leadIn = at + out1 * LeadInLength;
-            // A placed location's road comes in head on to its way in (LeadInOnTheWayIn), not to its centre.
-            if (placed && LeadInOnTheWayIn(at, location, width) is Vector2 onTheWayIn) leadIn = onTheWayIn;
-            if (!RoadCrossingDetector.IsRoadGround(at, world) || !RoadCrossingDetector.IsRoadGround(leadIn, world)) continue;
+            Vector2 at = centre + out1 * ring;
+            if (!RoadCrossingDetector.IsRoadGround(at, world)) continue;
             // None on a side a placed Location may not be come to from at all (PlacedLocation.OnEntranceSide: a blocked back). Every
             // other side is offered, priced by its arc from the entrance (PlacedLocation.EntranceArc): a road ends nearer the entrance
             // where it can, and on the Location's levelled ground on another side where the entrance side is blocked.
@@ -87,16 +101,14 @@ public static partial class RoadNetworkGenerator
             float arrive = placed ? level : ArrivalHeight(centre, radius, at) ?? float.NaN;
             float off = float.IsNaN(arrive) ? 0f : FloatBits.Abs(height - arrive);
             float round = placed ? PlacedLocation.EntranceArc(Mathf.Min(i, count - i) * PlacedLocations.AimStep, ring) : 0f;
-            Vector2 inward = at - leadIn;
-            float heading = (Mathf.Atan2(inward.x, inward.y) * Mathf.Rad2Deg + 360f) % 360f;
-            doors.Add(new RoadDoor(at, leadIn, height, heading, DoorWeight * (round + PlacedLocations.AimRise * off), off <= ReachRise));
+            doors.Add(new RoadDoor(at, height, DoorWeight * (round + PlacedLocations.AimRise * off), off <= ReachRise));
         }
         if (RoadsLog)
         {
             System.Threading.Interlocked.Increment(ref m_doorLocations);
             System.Threading.Interlocked.Add(ref m_doorCount, doors.Count);
             if (doors.Count == 0) System.Threading.Interlocked.Increment(ref m_doorlessLocations);
-            if (!placed && ApproachStairsAt(centre, LocationPrefabLevelling.PrefabAt(centre)))
+            if (!placed && ApproachStairsAt(centre, LocationPrefabLevelling.PrefabAt(centre), rules))
             {
                 if (doors.Exists(d => d.Level)) System.Threading.Interlocked.Increment(ref m_levelDoorLocations);
                 else System.Threading.Interlocked.Increment(ref m_unlevelLocations);
@@ -105,44 +117,22 @@ public static partial class RoadNetworkGenerator
         return doors.ToArray();
     }
 
-    /// <summary>
-    /// A placed location's door's lead-in: a search cell (<see cref="LeadInLength"/>) back along the line its way onto the landing
-    /// leaves the door (<see cref="RoadLocationEntry.Route"/> onto the landing its road aims for first, <see cref="PlacedLocation.Aim"/>,
-    /// the landing the door's price is read from), so the road comes in head on to its way in and carries straight on. Null where
-    /// that line would put the lead-in no further from the centre than the door (the way in leaves it outward, round a lead-round
-    /// ring wider than the door's): the door's radial lead-in then. Come in radially to a door off the landing's bearing, the road
-    /// turned at the door onto the way in's lead round the location, and again onto the front: two tight turns back to back (a
-    /// SunkenCrypt4's and a TrollCave02's roads folded back on themselves so on open ground).
-    /// </summary>
-    internal static Vector2? LeadInOnTheWayIn(Vector2 at, PlacedLocation location, float width)
-    {
-        PlacedLocationShape aim = location.Aim;
-        PlacedLocationShape.Walker walker = PlacedLocationShape.Walker.Road(width);
-        List<Vector2> line = RoadLocationEntry.Route(at, aim, RoadLocationEntry.WayInEnd(aim, at, walker), walker);
-        Vector2 leaves = line[1] - at;
-        if (leaves.sqrMagnitude < 1e-4f) return null;
-        Vector2 leadIn = at - leaves.normalized * LeadInLength;
-        return (leadIn - location.Centre).sqrMagnitude > (at - location.Centre).sqrMagnitude ? leadIn : null;
-    }
-
     /// <summary>The door catalogue for every destination chosen, built at preparation.</summary>
-    /// <remarks>A step per location, so the preparation's frame budget slices it (RoadPreparation.Advance): a placed Location's
-    /// doors each lead in on its way in (LeadInOnTheWayIn: its route and its end, walked against its body's rocks), and in game,
-    /// with the prefabs' own rocks read, the whole catalogue in one step held the main thread 3.6 s.</remarks>
-    internal static IEnumerable<bool> CatalogueDoors(GenerationWork work, RoadPreparation preparation)
+    /// <remarks>A step per location, so the preparation's frame budget slices it (RoadPreparation.Advance).</remarks>
+    internal static IEnumerable<bool> CatalogueDoors(GenerationWork work, RoadPreparation preparation, RoadRules rules)
     {
         preparation.BeginStage("Cataloguing doors", work.Islands.Sum(i => i.Locations.Count + (i.Spawn.HasValue ? 1 : 0)), "locations");
         foreach (IslandWork island in work.Islands)
         {
             foreach (var loc in island.Locations)
             {
-                DoorsOf(new Vector2(loc.position.x, loc.position.z), loc.radius, RoadWidth);
+                DoorsOf(new Vector2(loc.position.x, loc.position.z), loc.radius, RoadConstants.RoadWidth, rules);
                 preparation.CompleteUnit();
                 yield return true;
             }
             if (island.Spawn is Vector3 spawn)
             {
-                DoorsOf(new Vector2(spawn.x, spawn.z), island.Radius, RoadWidth);
+                DoorsOf(new Vector2(spawn.x, spawn.z), island.Radius, RoadConstants.RoadWidth, rules);
                 preparation.CompleteUnit();
                 yield return true;
             }
@@ -152,6 +142,7 @@ public static partial class RoadNetworkGenerator
     private static void ResetDoors()
     {
         s_doors.Clear();
+        s_stagedDoors.Clear();
         m_doorLocations = m_doorCount = m_doorlessLocations = m_levelDoorLocations = m_unlevelLocations = 0;
         m_doorRoads = m_doorRoadsFound = m_doorFallbacks = 0;
         m_doorRetries = m_doorRetriesBuilt = 0;
@@ -166,10 +157,10 @@ public static partial class RoadNetworkGenerator
     /// (<see cref="EndNotLevel"/>) after every search: on a steep slope, a test cabin's roads took a minute of searches
     /// with stairs to be refused. Refused before searching instead; the location goes unserved.
     /// </summary>
-    internal static bool NoLevelDoor(Vector2 centre, float radius, float width)
+    internal static bool NoLevelDoor(Vector2 centre, float radius, float width, RoadRules rules)
     {
-        if (!OnlyLevelDoors(centre, radius)) return false;
-        IReadOnlyList<RoadDoor> doors = DoorsOf(centre, radius, width);
+        if (!OnlyLevelDoors(centre, radius, rules)) return false;
+        IReadOnlyList<RoadDoor> doors = DoorsOf(centre, radius, width, rules);
         return doors.Count > 0 && !doors.Any(d => d.Level);
     }
 
@@ -177,11 +168,11 @@ public static partial class RoadNetworkGenerator
     /// (<see cref="RoadDoor.Level"/>): nothing can climb from any other to its level (see <see cref="NoLevelDoor"/>). The
     /// search goes to its level doors alone (<see cref="DoorsLeft"/>): to all of them, a road on a slope came in at the
     /// cheaper door under the location and was refused, searched again with stairs, for a minute.</summary>
-    private static bool OnlyLevelDoors(Vector2 centre, float radius)
+    private static bool OnlyLevelDoors(Vector2 centre, float radius, RoadRules rules)
     {
         var world = GenerationWorld;
         if (radius <= 0f || world == null || PlacedLocations.TryGetReady(centre, out _) || !HeightNeeded(centre)) return false;
-        return !(ApproachStairsAt(centre, LocationPrefabLevelling.PrefabAt(centre))
+        return !(ApproachStairsAt(centre, LocationPrefabLevelling.PrefabAt(centre), rules)
             && LocationLevelling.PlatformHeight(LocationLevelling.CentreHeight(centre, world), LocationLevelling.OpsAt(centre)) != null);
     }
 
@@ -207,16 +198,17 @@ public static partial class RoadNetworkGenerator
     /// cheapest door it gets to (<see cref="RoadPathfinder.FindPathBetween"/>); a road built from there that is refused
     /// anywhere in its planning is searched again without the doors it took and their neighbours round the ring
     /// (<see cref="DoorsLeft"/>), so it arrives somewhere else, up to <see cref="DoorTries"/> searches in all, or
-    /// until a search to the doors found no route at all. (A last resort searched as before the catalogue, aimed at a
-    /// placed location's ring point or at a location's centre, built 5 of 492 such roads.)
+    /// until a search to the doors finds no route at all. (A last resort searched without the doors, aimed at a
+    /// placed location's ring point or at a location's centre, builds about 5 of 492 such roads.)
     /// </summary>
     private static bool GenerateRoadByDoors(Vector2 startCenter, float startRadius, Vector2 endCenter, float endRadius,
-        float width, string? label, List<Vector2>? networkHints, Vector2? joinedThrough)
+        float width, string? label, List<Vector2>? networkHints, Vector2? joinedThrough, RoadRules rules,
+        bool fromNetwork = false, int? iterationLimit = null)
     {
-        if (NoLevelDoor(startCenter, startRadius, width) || NoLevelDoor(endCenter, endRadius, width))
+        if (NoLevelDoor(startCenter, startRadius, width, rules) || NoLevelDoor(endCenter, endRadius, width, rules))
         {
             RoadSpatialGrid.LastRefusal = NoLevelDoorRefusal;
-            m_refusalReasons.AddOrUpdate(NoLevelDoorRefusal, 1, (_, n) => n + 1);
+            CountReason(NoLevelDoorRefusal);
             if (label != null) Log.LogDebug($"Road could not be built ({NoLevelDoorRefusal}), destination left unconnected: {label}");
             NoteFailure(startCenter, endCenter, "refused: " + NoLevelDoorRefusal);
             return false;
@@ -227,7 +219,7 @@ public static partial class RoadNetworkGenerator
             Finder!.ClearNoStairs();
             trial.Taken.Clear();
             trial.Found = false;
-            bool built = GenerateRoadCore(startCenter, startRadius, endCenter, endRadius, width, label, networkHints, joinedThrough, default);
+            bool built = GenerateRoadCore(startCenter, startRadius, endCenter, endRadius, width, label, networkHints, joinedThrough, default, rules, fromNetwork, iterationLimit);
             if (RoadsLog && built && n > 0) System.Threading.Interlocked.Increment(ref m_doorRetriesBuilt);
             if (built || trial.Taken.Count == 0 || !trial.Found || n + 1 >= DoorTries) return built;
             // A duplicate of a way into the location (ReEndOnAWayIn, PlanStop.Duplicate): dropped or searched again from that way's road (GenerateRoad), never tried
@@ -247,11 +239,11 @@ public static partial class RoadNetworkGenerator
     /// <summary>The doors of the location at <paramref name="centre"/> a road may still be searched to: those not within <see cref="PlacedLocations.AimStep"/>
     /// round the ring of one it has taken: the door next to a refused one meets the location at much the same height and
     /// heading, and was refused the same way. Where only a level door will do (<see cref="OnlyLevelDoors"/>), only those.</summary>
-    private static IReadOnlyList<RoadDoor> DoorsLeft(Vector2 centre, float radius, float width)
+    private static IReadOnlyList<RoadDoor> DoorsLeft(Vector2 centre, float radius, float width, RoadRules rules)
     {
         DoorTrial? trial = t_doors;
-        IReadOnlyList<RoadDoor> doors = DoorsOf(centre, radius, width);
-        if (OnlyLevelDoors(centre, radius) && doors.Any(d => d.Level)) doors = doors.Where(d => d.Level).ToList();
+        IReadOnlyList<RoadDoor> doors = DoorsOf(centre, radius, width, rules);
+        if (OnlyLevelDoors(centre, radius, rules) && doors.Any(d => d.Level)) doors = doors.Where(d => d.Level).ToList();
         if (trial == null || trial.Tried.Count == 0) return doors;
         var left = new List<RoadDoor>(doors.Count);
         float near = Mathf.Cos((PlacedLocations.AimStep + 1f) * Mathf.Deg2Rad);
@@ -280,20 +272,20 @@ public static partial class RoadNetworkGenerator
         if (end is Vector2 e) trial.Taken.Add(e);
     }
 
-    /// <summary>The searches' ends at <paramref name="doors"/> (their lead-ins, priced), or the one point the search goes to
+    /// <summary>The searches' ends at <paramref name="doors"/> (their ring points, priced), or the one point the search goes to
     /// at a location with none.</summary>
     private static (Vector2 at, float cost)[] SearchEnds(IReadOnlyList<RoadDoor>? doors, Vector2 point)
     {
         if (doors == null || doors.Count == 0) return new[] { (point, 0f) };
         var ends = new (Vector2 at, float cost)[doors.Count];
-        for (int i = 0; i < doors.Count; i++) ends[i] = (doors[i].LeadIn, doors[i].Price);
+        for (int i = 0; i < doors.Count; i++) ends[i] = (doors[i].At, doors[i].Price);
         return ends;
     }
 
     private static void LogDoors()
     {
         if (!RoadsLog) return;
-        Log.LogInfo($"  Door catalogue: {m_doorLocations} location(s), {m_doorCount} door(s), {m_doorlessLocations} with none; " +
+        Log.LogDebug($"  Door catalogue: {m_doorLocations} location(s), {m_doorCount} door(s), {m_doorlessLocations} with none; " +
                     $"level arrival asked: {m_levelDoorLocations} with a level door, {m_unlevelLocations} with none; " +
                     $"roads searched to doors {m_doorRoads}, found {m_doorRoadsFound}; searched to a doorless location's centre {m_doorFallbacks}; " +
                     $"searched again to the doors left after a refusal {m_doorRetries}, built {m_doorRetriesBuilt}");

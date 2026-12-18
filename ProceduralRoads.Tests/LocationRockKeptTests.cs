@@ -6,7 +6,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Which of a location's rocks an approach keeps (assistant-written, 6 Nov 2026): a large one, any at a location keeping every
+/// Which of a location's rocks an approach keeps: a large one, any at a location keeping every
 /// rock, or any round its mouth. A location's shape splits them into its body (round its mouth) and the rocks kept beside its
 /// approach; the rest are cleared out of the way.
 /// </summary>

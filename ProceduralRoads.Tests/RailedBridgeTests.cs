@@ -20,8 +20,11 @@ public sealed class RailedBridgeTests : IDisposable
     // The fixtures here are kits' structure cases whose water only raises a deck (standing it just under the deck, over ground
     // above the sea) or lies under a valley deepened past the sea: none is water a ship is meant to sail, so no lane off a
     // river here (BridgeLayout.DeepWaterLanes; ShipGapTests has the lanes, river or not).
-    public RailedBridgeTests() { RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); BridgeLayout.DeepWaterLanes = false; }
-    public void Dispose() { BridgeLayout.DeepWaterLanes = true; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); _scope.Dispose(); }
+    // These are the kits' own laying of a run of a given count: the tall and long banks set runs of four to seven steps, past the
+    // one cap a road's end is met by (RoadConstants.EndStepsMost), so the cap is lifted here (StructureEnds.MostEndSteps, settable for
+    // tests) and only here; what the network meets ends by is pinned in EndUpTests and StructureEndFlexTests.
+    public RailedBridgeTests() { RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = false }; RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = 12 }; }
+    public void Dispose() { RoadRules.AmbientForTests = RoadRules.Ambient with { DeepWaterLanes = true }; RoadRules.AmbientForTests = RoadRules.Ambient with { MostEndSteps = RoadConstants.EndStepsMost }; RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); _scope.Dispose(); }
 
     /// <summary>
     /// Kit A as built (pieces.txt), in the bridge's frame: prefab, along the deck from its centre, across it (to the right of
@@ -344,11 +347,15 @@ public sealed class RailedBridgeTests : IDisposable
 
     // ----------------------------------------------------------- the reference
 
+    /// <summary>The reference without its end steps (along past the deck's ends at +-6: the step, its stringers, handrails and
+    /// newel; not the end braces, which lean from the bank columns into the banks). An end's steps are the deck flight's (StructureEnds.ShortFlight, a staircase), not the kit's.</summary>
+    private static IEnumerable<FramePiece> DeckOnly(IEnumerable<FramePiece> reference) => reference.Where(p => Mathf.Abs(p.At.x) < 6.01f || p.Prefab == BridgeLayout.BracePrefab);
+
     [Fact]
     public void KitAIsTheHandBuiltBridge()
     {
         var (c, w) = Reference();
-        float worst = Match(ReferenceA.Select(Parse), BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Rail), 0.05f);
+        float worst = Match(DeckOnly(ReferenceA.Select(Parse)), BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Rail, TestRecord.Current), 0.05f);
         Assert.True(worst < 0.03f, $"worst piece {worst:F3} m off");
     }
 
@@ -359,7 +366,7 @@ public sealed class RailedBridgeTests : IDisposable
         // The right side (across > 0) was edited; the left is kit A's. Kit B is the edited side, mirrored.
         var right = ReferenceB.Select(Parse).Where(p => p.At.y > 0f).ToList();
         var expected = right.Concat(right.Select(p => new FramePiece(p.Prefab, new Vector3(p.At.x, -p.At.y, p.At.z), p.Yaw)));
-        float worst = Match(expected, BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Braced), 0.05f);
+        float worst = Match(DeckOnly(expected), BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Braced, TestRecord.Current), 0.05f);
         Assert.True(worst < 0.03f, $"worst piece {worst:F3} m off");
     }
 
@@ -389,7 +396,7 @@ public sealed class RailedBridgeTests : IDisposable
         if (ground == "long stairs") w.Bank = LongBank;
         if (ground == "high deck") w.Drop = 10f;
         if (ground == "cut bank") w.Hill = CutBank;
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail);
+        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail, TestRecord.Current);
         var snaps = plan.Select(BridgeLayout.SnapPoints).ToList();
         var loose = new List<string>();
         for (int i = 0; i < plan.Count; i++)
@@ -406,120 +413,22 @@ public sealed class RailedBridgeTests : IDisposable
 
     // ------------------------------------------------------------ taller ends
 
-    /// <summary>Banks that fall away a little faster than a step (0.58 in 1, to 3.5 m under the deck): four steps down.</summary>
-    private static float TallBank(float a) => Mathf.Max(34.9f - 0.58f * (a - 6f), 34.9f - 3.5f);
+    /// <summary>Banks that fall away a little faster than a step (3.5 in 6, to 3.5 m under the deck, reached where the third
+    /// stair's foot stands): a half-rise tie, the third foot exactly half a rise over the bank, the fourth half a rise into it, so
+    /// four steps down (StructureEnds.Decide: a tie takes the stair more, the foot into the ground).</summary>
+    private static float TallBank(float a) => Mathf.Max(34.9f - 3.5f / 6f * (a - 6f), 34.9f - 3.5f);
 
     /// <summary>Banks that fall away as <see cref="TallBank"/> to 6.5 m under the deck: a long run, seven steps down.</summary>
     private static float LongBank(float a) => Mathf.Max(34.9f - 0.58f * (a - 6f), 34.9f - 6.5f);
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ATallerEndRailsEveryStepAndPutsTheNewelAtItsFoot(bool braced)
-    {
-        var (c, w) = Reference();
-        w.Bank = TallBank;
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail).Select(Frame).ToList();
-        foreach (float end in new[] { -1f, 1f })
-        {
-            var stairs = plan.Where(p => p.Prefab == BridgeLayout.StairPrefab && p.At.x * end > 6f).ToList();
-            int steps = stairs.Count / 2;
-            Assert.Equal(4, steps);
-            for (int k = 0; k < steps; k++)
-            {
-                float along = end * (7f + 2f * k), foot = 34.9f - 1f - k;
-                foreach (float across in new[] { -2f, 2f })
-                    foreach (float y in new[] { foot, foot + 1f })   // its stringer and its handrail
-                        Assert.Contains(plan, p => p.Prefab == BridgeLayout.StairRailPrefab && Vector3.Distance(p.At, new Vector3(along, across, y)) < 0.02f);
-            }
-            float footAlong = end * (6f + 2f * steps), footY = 34.9f - steps;
-            foreach (float across in new[] { -2f, 2f })
-                Assert.Contains(plan, p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.At, new Vector3(footAlong, across, footY + 0.5f)) < 0.02f);
-            // A railing post each side at every joint down the run (the newel the last), none beyond the deck's at the top.
-            Assert.Equal(2 * steps, plan.Count(p => p.Prefab == BridgeLayout.RailPostPrefab && p.At.x * end > 6.5f));
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ALongEndStairHasARailingPostEveryTwoMetresUnderAContinuousHandrail(bool braced)
-    {
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail);
-        var frame = plan.Select(Frame).ToList();
-        foreach (float end in new[] { -1f, 1f })
-        {
-            int steps = frame.Count(p => p.Prefab == BridgeLayout.StairPrefab && p.At.x * end > 6f) / 2;
-            Assert.True(steps >= 6, $"{steps} steps: not a long run");
-            foreach (float across in new[] { -2f, 2f })
-            {
-                // From the deck's railing post at the top down to the newel at the foot, one post every 2 m along.
-                for (int k = 0; k <= steps; k++)
-                {
-                    var at = new Vector3(end * (6f + 2f * k), across, 34.9f - k + 0.5f);
-                    int i = frame.FindIndex(p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.At, at) < 0.02f);
-                    Assert.True(i >= 0, $"no railing post at {at}");
-                    // Its foot on a stringer's joint, its top on a handrail's: the handrail runs on over it.
-                    var snaps = BridgeLayout.SnapPoints(plan[i]);
-                    foreach (float y in new[] { -0.5f, 0.5f })
-                    {
-                        Vector3 snap = snaps.OrderBy(v => Mathf.Abs(v.y - (plan[i].Position.y + y))).First();
-                        Assert.Contains(plan, p => (p.Prefab == BridgeLayout.StairRailPrefab || p.Prefab == BridgeLayout.BeamPrefab)
-                            && BridgeLayout.SnapPoints(p).Any(v => Vector3.Distance(v, snap) < 0.02f));
-                    }
-                }
-                // A handrail over every step: none missing between the deck and the foot.
-                for (int k = 0; k < steps; k++)
-                    Assert.Contains(frame, p => p.Prefab == BridgeLayout.StairRailPrefab
-                        && Vector3.Distance(p.At, new Vector3(end * (7f + 2f * k), across, 34.9f - k)) < 0.02f);
-            }
-            Assert.Equal(2 * steps, frame.Count(p => p.Prefab == BridgeLayout.RailPostPrefab && p.At.x * end > 6.5f));
-            // The steps the bank falls away under stand on columns under their edges at the joints, down to the ground;
-            // none under a step's middle.
-            var stairColumns = frame.Where(p => p.Prefab == BridgeLayout.PostPrefab && p.At.x * end > 6.5f).ToList();
-            Assert.NotEmpty(stairColumns);
-            foreach (FramePiece pole in stairColumns)
-            {
-                Assert.Equal(2f, Mathf.Abs(pole.At.y), 2);
-                Assert.Equal(0f, (Mathf.Abs(pole.At.x) - 6f) % 2f, 2);
-            }
-            foreach (var column in stairColumns.GroupBy(p => (Mathf.Round(p.At.x), p.At.y > 0f)))
-            {
-                FramePiece low = column.OrderBy(p => p.At.z).First();
-                Assert.True(low.At.z - 1f <= LongBank(Mathf.Abs(low.At.x)) + SupportGraph.Reach, $"{low} stops over the ground");
-            }
-        }
-    }
 
     /// <summary>Whether a piece stands over the road run on under an end's joining piece (its bottom step), where the
     /// road's levelling cuts a hillside beside the stairs to the foot's height (StructureGround).</summary>
     private static bool UnderAJoint(RoadCrossing c, WorldGenerator w, FramePiece p)
     {
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         var at = new Vector2(p.At.x, -p.At.y);
         float half = BridgeLayout.DeckHalfWidth + SupportGraph.Reach;
         return near.UnderTheJoint(at, half) || far.UnderTheJoint(at, half);
-    }
-
-    [Fact]
-    public void AStairPostWhollyInTheGroundIsLeftOut()
-    {
-        // A hillside beside the long stairs on their left (world +z) standing over the posts' tops there: a post wholly in
-        // the game's terrain mesh (BuriedPieces.Buried, the one owner) is not laid; one whose grown box still meets the mesh
-        // where it falls away to the bank between its vertex rows is grounded by the game and laid. Fewer stand on that side
-        // than on the right, which keeps them all.
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        w.Hill = (x, z) => z > 1.5f && Mathf.Abs(x) > 7f ? 36.5f : LongBank(Mathf.Abs(x));
-        List<StructurePiece> laid = BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Rail);
-        Func<Vector2, float> ground = StructureGround.At(w);
-        Assert.DoesNotContain(laid, p => p.Prefab == BridgeLayout.RailPostPrefab
-            && BuriedPieces.Buried(p.Prefab, p.Position, p.YawDegrees, (x, z) => ground(new Vector2(x, z))));
-        var stairPosts = laid.Select(Frame).Where(p => p.Prefab == BridgeLayout.RailPostPrefab && Mathf.Abs(p.At.x) > 6.5f).ToList();
-        Assert.True(stairPosts.Count(p => p.At.y < 0f) < stairPosts.Count(p => p.At.y > 0f),
-            $"{stairPosts.Count(p => p.At.y < 0f)} posts on the hillside, {stairPosts.Count(p => p.At.y > 0f)} on the open side");
     }
 
     /// <summary>The road to both of <paramref name="c"/>'s ends as generation lays it: levelled at each end's meeting height
@@ -527,172 +436,26 @@ public sealed class RailedBridgeTests : IDisposable
     /// network. The writer's levelling there is what cuts a bank away under the bottom step.</summary>
     private static void LayTheRoadToTheEnds(RoadCrossing c, WorldGenerator w)
     {
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         foreach (StructureEnds.End end in new[] { near, far })
         {
             var points = new List<Vector2>();
             for (float along = -StructureEnds.ApronLength; along <= StructureEnds.JoinOverlap + 1e-3f; along += 0.5f)
                 points.Add(end.Meet + end.Up * along);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => end.MeetHeight),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.DefaultRoadWidth, StructureEnds.ApronLength + StructureEnds.JoinOverlap, false));
+                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, StructureEnds.ApronLength + StructureEnds.JoinOverlap, false));
         }
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 
-    [Fact]
-    public void AStairRailWhollyInTheGroundIsLeftOut()
-    {
-        // A hillside beside the long stairs on their left (across -2, world +z), rising from 0.6 m over the stair's line, over
-        // the stringer's pitched box grown as the game grows it (0.6 m deep about its line, BuriedPieces.DataOf), steeply away
-        // from the stairs, so the game's mesh between its vertices stands over that box across its whole width: each left
-        // stringer up the flight lies under the ground, out of sight, and is left out, but by the bottom step, where the
-        // road cuts the hillside away; the handrails and the right side's stringers stand out of it.
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        float Line(float x) => 34.9f - 0.5f * (Mathf.Abs(x) - 6f);
-        w.Hill = (x, z) => z > 1.5f ? Line(x) + 0.6f + 3f * (z - 1.5f) : LongBank(Mathf.Abs(x));
-        LayTheRoadToTheEnds(c, w);
-        List<StructurePiece> laid = BridgeLayout.SolveRailedComplete(c, w, 1, BridgeLayout.Rail);
-        var plan = laid.Select(Frame).ToList();
-        var rails = plan.Where(p => p.Prefab == BridgeLayout.StairRailPrefab).ToList();
-        bool Stringer(FramePiece p) => Mathf.Abs(p.At.z - (Line(p.At.x) - 0.5f)) < 0.05f;
-        bool Handrail(FramePiece p) => Mathf.Abs(p.At.z - (Line(p.At.x) + 0.5f)) < 0.05f;
-        int steps = plan.Count(p => p.Prefab == BridgeLayout.StairPrefab) / 2;
-        Assert.True(steps >= 12, $"{steps} steps in both ends' runs");
-        // Up the flight a left stringer wholly in the hillside is left out; those laid (the top step's, whose box reaches over
-        // the deck's end, and the run's lower ones, from the third step down, where the road's levelling, its end and the
-        // batter round it as the writer leaves it, cuts the hillside away) are not wholly in the ground (BuriedPieces.Buried,
-        // the one owner).
-        var left = rails.Where(p => Stringer(p) && p.At.y < 0f).ToList();
-        Assert.NotEmpty(left);
-        Assert.True(left.Count < steps, $"{left.Count} of the left stringers of {steps} steps laid");
-        // The second step's, wholly in the hillside between the deck's end and the road's cut: left out at both ends.
-        Assert.DoesNotContain(left, p => Mathf.Abs(Mathf.Abs(p.At.x) - 9f) < 0.5f);
-        Func<Vector2, float> ground = StructureGround.At(w);
-        Assert.DoesNotContain(laid, p => p.Prefab == BridgeLayout.StairRailPrefab
-            && BuriedPieces.Buried(p.Prefab, p.Position, p.YawDegrees, (x, z) => ground(new Vector2(x, z))));
-        Assert.Equal(steps, rails.Count(p => Stringer(p) && p.At.y > 0f));
-        Assert.Equal(2 * steps, rails.Count(Handrail));
-    }
-
-    /// <summary>
-    /// A stair rail the ground covers only partly is laid, as the game shows it (decision Q5: nothing wholly buried, the rest
-    /// shown), by the one burial owner reading its pitched collider (BuriedPieces.Buried on BuriedPieces.DataOf's pitched
-    /// box). The hillside beside the long stairs' left stands 0.3 m over the stair's line, under the top of the stringer's
-    /// 0.6 m deep box (its top 0.34 m over its line, upright): every left stringer is laid, and every one laid or left out is
-    /// what the owner says. On the parent the sloped rails' own line test (the ground 0.15 m over the line at both ends) left
-    /// the left stringers up the flight out.
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AStairRailTheGroundOnlyPartlyCoversIsLaid(bool braced)
-    {
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        float Line(float x) => 34.9f - 0.5f * (Mathf.Abs(x) - 6f);
-        w.Hill = (x, z) => z > 1.5f ? Line(x) + 0.3f : LongBank(Mathf.Abs(x));
-        LayTheRoadToTheEnds(c, w);
-        List<StructurePiece> laid = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail);
-        var plan = laid.Select(Frame).ToList();
-        bool Stringer(FramePiece p) => Mathf.Abs(p.At.z - (Line(p.At.x) - 0.5f)) < 0.05f;
-        int steps = plan.Count(p => p.Prefab == BridgeLayout.StairPrefab) / 2;
-        Assert.True(steps >= 12, $"{steps} steps in both ends' runs");
-        Assert.Equal(steps, plan.Count(p => p.Prefab == BridgeLayout.StairRailPrefab && Stringer(p) && p.At.y < 0f));
-        Func<Vector2, float> ground = StructureGround.At(w);
-        Assert.DoesNotContain(laid, p => p.Prefab is BridgeLayout.StairRailPrefab or BridgeLayout.BracePrefab
-            && BuriedPieces.Buried(p.Prefab, p.Position, p.YawDegrees, (x, z) => ground(new Vector2(x, z))));
-    }
-
     // ------------------------------------------------- ends the road meets
-
-    /// <summary>
-    /// The long ends (seven steps each side) met by the road: the near end level, the far end landed on its third row. The
-    /// near end lays no stairs, no stair rail, post or column: its rails end on the deck's end post. The far end lays three
-    /// steps, railed down each, the newel at the foot of the third, nothing past it.
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnEndMetLevelLaysNoStairsAndOneLandedOnARowLaysThatManyWithTheNewelAtTheLast(bool braced)
-    {
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        Assert.Equal(7, BridgeLayout.SolveRailedComplete(c, w, 1, kit).Count(p => p.Kind == StructurePieceKind.Stair && p.Position.x > 6f) / 2);
-        MetEnds.Set(c, w, fromLevel: true, toRow: 3);
-        var (near, far) = BridgeStructures.Ends(c, w);
-        Assert.Equal((0, 3), (near.Steps, far.Steps));
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, kit).Select(Frame).ToList();
-
-        // The near end: nothing past the deck's end but the bank's brace leaning into it; its end post stands each side
-        // under the end bay's handrail.
-        Assert.DoesNotContain(plan, p => p.At.x < -6.5f && p.Prefab != BridgeLayout.BracePrefab);
-        foreach (float across in new[] { -2f, 2f })
-        {
-            Assert.Contains(plan, p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.At, new Vector3(-6f, across, 35.4f)) < 0.02f);
-            Assert.Contains(plan, p => p.Prefab == BridgeLayout.BeamPrefab && Vector3.Distance(p.At, new Vector3(-5f, across, 35.9f)) < 0.02f);
-        }
-
-        // The far end: three steps, a stringer and a handrail over each, the newel at the third's foot, nothing beyond it.
-        Assert.Equal(6, plan.Count(p => p.Prefab == BridgeLayout.StairPrefab && p.At.x > 6f));
-        for (int k = 0; k < 3; k++)
-            foreach (float across in new[] { -2f, 2f })
-                foreach (float y in new[] { 33.9f - k, 34.9f - k })
-                    Assert.Contains(plan, p => p.Prefab == BridgeLayout.StairRailPrefab && Vector3.Distance(p.At, new Vector3(7f + 2f * k, across, y)) < 0.02f);
-        Assert.Equal(12, plan.Count(p => p.Prefab == BridgeLayout.StairRailPrefab && p.At.x > 6f));
-        foreach (float across in new[] { -2f, 2f })
-            Assert.Contains(plan, p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.At, new Vector3(12f, across, 34.9f - 3f + 0.5f)) < 0.02f);
-        Assert.Equal(6, plan.Count(p => p.Prefab == BridgeLayout.RailPostPrefab && p.At.x > 6.5f));
-        Assert.DoesNotContain(plan, p => p.At.x > 12f + 0.02f);
-        // The stairs laid are what the road is brought to: their foot is the far end's meeting point.
-        Assert.Equal(12f, far.Meet.x, 3);
-        Assert.Equal(34.9f - 3f, far.MeetHeight, 3);
-        Assert.Equal((true, true), BridgeLayout.StairRunsLand(c, w));
-    }
-
-    /// <summary>
-    /// One rule for how every structure's end stairs are laid (BridgeLayout.LayEndStairs from the end as the road meets it):
-    /// each kit, run through the same meetings (the whole run, landed on a row, met level) lays at each end exactly the
-    /// steps its end reports, their foot at its meeting point, the road's paint stopping there; the kits sharing the wooden
-    /// ends on one crossing (both railed kits, the Dvergr wood kit, the stone kit, and their ford spans) lay the same steps
-    /// to the same foot.
-    /// </summary>
-    [Theory]
-    [InlineData("whole run")]
-    [InlineData("landed")]
-    [InlineData("level")]
-    public void EveryKitLaysTheStairsItsEndIsMetWith(string meeting)
-    {
-        var (c, w) = Reference();
-        w.Bank = LongBank;
-        var wooden = new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced, BridgeStructures.Kit.DvergrWood, BridgeStructures.Kit.Stone };
-        Meet(c, meeting, w);
-        Assert.Equal(meeting == "whole run" ? (7, 7) : meeting == "landed" ? (3, 3) : (0, 0),
-            (BridgeStructures.Ends(c, w).near.Steps, BridgeStructures.Ends(c, w).far.Steps));
-        Assert.Single(wooden.Select(kit => { c.Kit = kit; return AssertLaysItsEnds(c, w, kit.ToString()); }).Distinct());
-
-        var (span, fw) = FordSpan();
-        Meet(span, meeting, fw);
-        Assert.Single(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.DvergrWood, BridgeStructures.Kit.Stone }
-            .Select(kit => { span.Kit = kit; return AssertLaysItsEnds(span, fw, "ford span " + kit); }).Distinct());
-
-        // The viaduct, its far flat 3 m under the near one: three steps down at its far end as it lays them.
-        var valley = new DvergrViaductEndStairTests.StepValley { FarDrop = _ => 3f };
-        _scope.WithWorld(valley);
-        RoadCrossing v = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 46f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
-        v.Kit = BridgeStructures.Kit.DvergrViaduct;
-        Meet(v, meeting, valley);
-        Assert.Equal(meeting == "whole run" ? 3 : meeting == "landed" ? 1 : 0, BridgeStructures.Ends(v, valley).far.Steps);
-        AssertLaysItsEnds(v, valley, "viaduct");
-    }
 
     /// <summary>Both ends of <paramref name="c"/> met as <paramref name="meeting"/> says: as the kit lays them, landed on
     /// the row halfway down their whole run, or met level along their line.</summary>
     private static void Meet(RoadCrossing c, string meeting, WorldGenerator world)
     {
         c.FromEnd = c.ToEnd = null;
-        var (near, far) = StructureEnds.Natural(c, world);
+        var (near, far) = StructureEnds.Natural(c, world, TestRecord.Current);
         if (meeting == "landed") MetEnds.Set(c, world, fromRow: near.Steps / 2, toRow: far.Steps / 2);
         else if (meeting == "level") MetEnds.Set(c, world, fromLevel: true, toLevel: true);
     }
@@ -705,8 +468,8 @@ public sealed class RailedBridgeTests : IDisposable
     /// </summary>
     private static string AssertLaysItsEnds(RoadCrossing c, WorldGenerator world, string kit)
     {
-        var (near, far) = BridgeStructures.Ends(c, world);
-        var stairs = BridgeStructures.SolveComplete(c, world, 1).FindAll(p => p.Kind == StructurePieceKind.Stair);
+        var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
+        var stairs = BridgeStructures.SolveComplete(c, world, 1, TestRecord.Current).FindAll(p => p.Kind == StructurePieceKind.Stair);
         string laid = "";
         foreach (var (end, isNear) in new[] { (near, true), (far, false) })
         {
@@ -755,10 +518,10 @@ public sealed class RailedBridgeTests : IDisposable
         var (c, w) = Reference();
         // Deck 34.9 m, the bed 10 m under the reference's: 18.9 m from -2 to 4, the columns there 16 m.
         w.Drop = 10f;
-        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w)));
+        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w, TestRecord.Current)));
 
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        var columns = Columns(BridgeLayout.SolveRailedComplete(c, w, 1, kit));
+        var columns = Columns(BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current));
         Assert.Equal(braced ? 8 : 14, columns.Count);
         foreach (var column in columns)
         {
@@ -776,7 +539,7 @@ public sealed class RailedBridgeTests : IDisposable
         Assert.Equal(8, columns[(braced ? 2f : 0f, 2f)].Count);
         // Kit B's one tier of braces stays right under the deck.
         if (braced)
-            Assert.All(BridgeLayout.SolveRailedComplete(c, w, 1, kit).Where(p => p.Prefab == BridgeLayout.BracePrefab),
+            Assert.All(BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current).Where(p => p.Prefab == BridgeLayout.BracePrefab),
                 p => Assert.Equal(34.9f - BridgeLayout.BraceRise, p.Position.y, 2));
     }
 
@@ -794,9 +557,9 @@ public sealed class RailedBridgeTests : IDisposable
         var (c, w) = Reference();
         Assert.Equal(RoadConstants.MaxBridgePierHeight, BridgeLayout.RailedMaxColumn);
         w.Drop = 12.5f;
-        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w)));
+        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w, TestRecord.Current)));
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        foreach (var plan in new[] { BridgeLayout.SolveRailedComplete(c, w, 1, kit), BridgeLayout.SolveRailed(c, w, 1, kit) })
+        foreach (var plan in new[] { BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current), BridgeLayout.SolveRailed(c, w, 1, kit, TestRecord.Current) })
         {
             var columns = Columns(plan);
             Assert.DoesNotContain(columns.Keys, k => k.along > -3f && k.along < 5f);
@@ -809,7 +572,7 @@ public sealed class RailedBridgeTests : IDisposable
             Assert.DoesNotContain(plan, p => p.Prefab == BridgeLayout.BracePrefab && p.Position.x > -3f && p.Position.x < 5f);
         }
         // The complete deck runs bank to bank over it, railed, and every piece is on a neighbour's snap point.
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         Assert.Equal(12, complete.Count(p => p.Prefab == BridgeLayout.DeckPrefab));
         Assert.Equal(12, complete.Count(p => p.Prefab == BridgeLayout.BeamPrefab && Mathf.Abs(p.Position.y - 34.9f - BridgeLayout.RailHeight) < 0.01f));
         AssertEverySnaps(complete);
@@ -828,7 +591,7 @@ public sealed class RailedBridgeTests : IDisposable
         var c = RoadCrossing.Between(new Vector2(-20f, 0f), new Vector2(20f, 0f), 14.9f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         c.WaterLevel = 34.4f;
         Assert.False(BridgeLayout.IsFreeSpan(c, w));
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail);
+        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail, TestRecord.Current);
         Assert.DoesNotContain(plan, p => p.Kind != StructurePieceKind.Debris && Mathf.Abs(p.Position.x) < 15f);
         // Railing posts over the last columns each side, the deck up to them.
         foreach (float edge in new[] { -16f, 16f })
@@ -861,11 +624,11 @@ public sealed class RailedBridgeTests : IDisposable
         var c = ReferenceCrossing();
         c.RiverbedHeight = 8.9f;
         Assert.True(BridgeLayout.IsFreeSpan(c, w));
-        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w)));
+        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w, TestRecord.Current)));
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
         for (int seed = 1; seed <= 10; seed++)
         {
-            var plan = BridgeLayout.SolveRailed(c, w, seed, kit);
+            var plan = BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current);
             Assert.DoesNotContain(plan, p => p.Position.y < 34.9f - BridgeLayout.BraceRise - 0.01f && Mathf.Abs(p.Position.x) < 5.9f);
             Assert.DoesNotContain(plan, p => p.Kind == StructurePieceKind.Debris);
             Assert.All(Columns(plan).Keys, k => Assert.Equal(6f, Mathf.Abs(k.along)));
@@ -873,9 +636,12 @@ public sealed class RailedBridgeTests : IDisposable
             Assert.Contains(plan, p => p.Prefab == BridgeLayout.DeckPrefab && Mathf.Abs(p.Position.x + 5f) < 0.01f);
             Assert.Contains(plan, p => p.Prefab == BridgeLayout.DeckPrefab && Mathf.Abs(p.Position.x - 5f) < 0.01f);
         }
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         Assert.Equal(12, complete.Count(p => p.Prefab == BridgeLayout.DeckPrefab));
-        AssertEverySnaps(complete);
+        // The two end braces lean into the banks, their heads under the end's first step, which is the deck flight's. Judged
+        // standing on the end flights (BridgeLayout.HeldOnTheEndFlights), one the support rule holds (grounded in its bank) is
+        // kept, though on no snap point of the kit's own: left out of this snap check.
+        AssertEverySnaps(complete.Where(p => !(p.Prefab == BridgeLayout.BracePrefab && Mathf.Abs(p.Position.x) > 6f)).ToList());
     }
 
     // ------------------------------------------------------- the bank columns
@@ -892,12 +658,12 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Hill = CutBank;
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         Assert.Equal(1, near.Steps);
         Assert.Equal(1, far.Steps);
         LayTheRoadToTheEnds(c, w);
         // The generator's bank stands within the ground's grip of the deck: no pole there on it. On the road's cut, one.
-        var columns = Columns(BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail));
+        var columns = Columns(BridgeLayout.SolveRailedComplete(c, w, 1, braced ? BridgeLayout.Braced : BridgeLayout.Rail, TestRecord.Current));
         foreach (float along in new[] { -6f, 6f })
             foreach (float across in new[] { -2f, 2f })
             {
@@ -921,18 +687,18 @@ public sealed class RailedBridgeTests : IDisposable
             var kits = b == Heightmap.Biome.Meadows
                 ? new BridgeStructures.Kit?[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced }
                 : new BridgeStructures.Kit?[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced, BridgeStructures.Kit.Stone };
-            Assert.Contains(BridgeStructures.KitFor(c, w), kits);
-            Assert.Contains(BridgeStructures.KitFor(ford, w), kits);
+            Assert.Contains(BridgeStructures.KitFor(c, w, TestRecord.Current), kits);
+            Assert.Contains(BridgeStructures.KitFor(ford, w, TestRecord.Current), kits);
         }
         // Built in it: a Mountain bridge's railing posts and handrails where it draws a railed kit.
         w.Biome = Heightmap.Biome.Mountain;
-        for (w.Seed = 76; BridgeStructures.KitFor(c, w) == BridgeStructures.Kit.Stone; w.Seed++)
+        for (w.Seed = 76; BridgeStructures.KitFor(c, w, TestRecord.Current) == BridgeStructures.Kit.Stone; w.Seed++)
             Assert.True(w.Seed < 276, "no seed in 200 draws a kit other than stone");
-        Assert.Contains(BridgeStructures.Solve(c, w, 1), p => p.Prefab == BridgeLayout.RailPostPrefab);
-        Assert.Contains(BridgeStructures.Solve(c, w, 1), p => p.Prefab == BridgeLayout.BeamPrefab && Mathf.Abs(p.Position.y - (34.9f + BridgeLayout.RailHeight)) < 0.01f);
+        Assert.Contains(BridgeStructures.Solve(c, w, 1, TestRecord.Current), p => p.Prefab == BridgeLayout.RailPostPrefab);
+        Assert.Contains(BridgeStructures.Solve(c, w, 1, TestRecord.Current), p => p.Prefab == BridgeLayout.BeamPrefab && Mathf.Abs(p.Position.y - (34.9f + BridgeLayout.RailHeight)) < 0.01f);
         w.Biome = Heightmap.Biome.Mistlands;
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w));
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(ford, w));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, w, TestRecord.Current));
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(ford, w, TestRecord.Current));
     }
 
     // ------------------------------------------------------------ a ford's span
@@ -959,7 +725,7 @@ public sealed class RailedBridgeTests : IDisposable
     /// <summary>
     /// A ford's span in either railed kit, as a bridge is laid: plates and stringers at the footbridge's deck (1 m over the
     /// banks), a railing post at every carried station each side under a handrail, columns from the deck to the ford's bed,
-    /// and at each end the one step down to the bank, railed, its newel at its foot. No navigation gap (a ford has none).
+    /// and at each end the one step down to the bank decided (laid by the deck flight, not the kit). No navigation gap (a ford has none).
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -969,9 +735,9 @@ public sealed class RailedBridgeTests : IDisposable
         var (c, w) = FordSpan();
         float deck = BridgeLayout.SpanDeckHeight(c, w);
         Assert.Equal(31.5f, deck, 3);
-        Assert.Equal(deck, BridgeStructures.DeckHeight(c, w), 3);
+        Assert.Equal(deck, BridgeStructures.DeckHeight(c, w, TestRecord.Current), 3);
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var plan = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         var frame = plan.Select(Frame).ToList();
         // Two plates a bay over its six bays, at the deck.
         Assert.Equal(12, frame.Count(p => p.Prefab == BridgeLayout.DeckPrefab));
@@ -986,17 +752,15 @@ public sealed class RailedBridgeTests : IDisposable
         Assert.Equal(braced ? 4 : 10, columns.Count);
         Assert.All(columns, k => Assert.Equal(30.5f, Assert.Single(k.Value).At.z, 3));
         // One step down at each end, landed on the bank, railed each side with its newel at the foot.
-        var (near, far) = BridgeStructures.Ends(c, w);
+        var (near, far) = BridgeStructures.Ends(c, w, TestRecord.Current);
         Assert.Equal(1, near.Steps);
         Assert.Equal(1, far.Steps);
-        Assert.Equal(4, frame.Count(p => p.Prefab == BridgeLayout.StairPrefab));
-        Assert.Equal(8, frame.Count(p => p.Prefab == BridgeLayout.StairRailPrefab));
-        foreach (float end in new[] { -8f, 8f })
-            Assert.Equal(2, frame.Count(p => p.Prefab == BridgeLayout.RailPostPrefab && Mathf.Abs(p.At.x - end) < 0.01f));
+        // That step is the deck flight's (a staircase), not the kit's: the kit lays no stair or stair rail here.
+        Assert.DoesNotContain(frame, p => p.Prefab == BridgeLayout.StairPrefab || p.Prefab == BridgeLayout.StairRailPrefab);
         Assert.Null(BridgeLayout.NavigationGap(c, w));
         // The kit the owner picks lays it, ruined.
-        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w)));
-        Assert.Contains(BridgeStructures.Solve(c, w, 1), p => p.Prefab == BridgeLayout.RailPostPrefab);
+        Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(c, w, TestRecord.Current)));
+        Assert.Contains(BridgeStructures.Solve(c, w, 1, TestRecord.Current), p => p.Prefab == BridgeLayout.RailPostPrefab);
     }
 
     /// <summary>Every piece of a ford's span, in either kit, complete and ruined, has a snap point on another's.</summary>
@@ -1007,10 +771,10 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var (c, w) = FordSpan();
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         AssertEverySnaps(complete);
         for (int seed = 1; seed <= 5; seed++)
-            AssertEverySnaps(BridgeLayout.SolveRailed(c, w, seed, kit).Where(p => p.Kind != StructurePieceKind.Debris).ToList(), complete);
+            AssertEverySnaps(BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current).Where(p => p.Kind != StructurePieceKind.Debris).ToList(), complete);
     }
 
     /// <summary>Every piece on another's snap point (within 2 cm); with the <paramref name="complete"/> plan of a ruin, a
@@ -1064,7 +828,7 @@ public sealed class RailedBridgeTests : IDisposable
         int edgesSeen = 0;
         foreach (int seed in new[] { 1, 2, 3, 4, 5 })
         {
-            var plan = BridgeLayout.SolveRailed(c, w, seed, kit);
+            var plan = BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current);
             float Along(StructurePiece p) => c.Along(new Vector2(p.Position.x, p.Position.z));
             float half = way.PierWidth * 0.5f + BridgeLayout.FairwayClearance;
             // Nothing in the way kept open, the gap's own pieces and the bed's debris alike.
@@ -1088,13 +852,14 @@ public sealed class RailedBridgeTests : IDisposable
         }
         Assert.True(edgesSeen >= 5, $"only {edgesSeen} gap edges of 10 kept their outward bay");
         // The complete plan fills the gap in: a player may close it.
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         Assert.Contains(complete, p => p.Prefab == BridgeLayout.DeckPrefab && Mathf.Abs(c.Along(new Vector2(p.Position.x, p.Position.z)) - way.Centre) < 2f);
     }
 
     /// <summary>
     /// The opening over a river is whole bays of each kit's own grid (2 m for kit A, 4 m for kit B, from the near deck end):
-    /// the fewest that hold the ship's way and its clearance each side past half a pole, placed nearest the way's centre, a
+    /// the fewest whose columns, less half a pole, stand clear of the ship's way and its clearance each side where it lies
+    /// (every kit's open bays by position, BridgeLayout.HoldsTheWay), of those the run nearest the way's centre, a
     /// column standing at both ends and none between. Over the deck the ship clears, the same bays without their columns.
     /// </summary>
     [Theory]
@@ -1117,16 +882,23 @@ public sealed class RailedBridgeTests : IDisposable
             Assert.Equal(way.DeckWidth > 0f, deckOpen);
             float bay = BridgeLayout.BayLength(kit);
             Assert.Equal(braced ? 4f : 2f, bay);
-            float need = way.PierWidth + 2f * BridgeLayout.FairwayClearance + BridgeLayout.PoleWidth;
-            // Holds the way, and one bay fewer would not.
-            Assert.True(count * bay >= need, $"{count} bays of {bay} m do not hold {need:F1} m");
-            Assert.True((count - 1) * bay < need, $"{count - 1} bays of {bay} m already hold {need:F1} m");
-            // Nearest the way's centre: within half a bay of it.
-            Assert.InRange((first + count * 0.5f) * bay - way.Centre, -bay * 0.5f - 1e-3f, bay * 0.5f + 1e-3f);
+            float reach = BridgeLayout.PoleWidth * 0.5f, clear = way.PierWidth * 0.5f + BridgeLayout.FairwayClearance;
+            int bays = BridgeLayout.Bays(c.Width) / kit.ColumnEvery;
+            // Holds the way where it lies (every kit's open bays by position): the way and its clearance each side of its
+            // centre between the two columns, less half a pole each; and no run of one bay fewer does.
+            Assert.True(first * bay + reach <= way.Centre - clear && (first + count) * bay - reach >= way.Centre + clear,
+                $"bays {first}-{first + count - 1} of {bay} m leave a column in the way at {way.Centre:F2} +- {clear:F2} m");
+            for (int a = 0; a + count - 1 <= bays; a++)
+                Assert.False(BridgeLayout.HoldsTheWay(way, a * bay, (a + count - 1) * bay, reach), $"{count - 1} bays from {a} already hold the way");
+            // Nearest the way's centre of the runs of that many that hold it.
+            float off = Mathf.Abs((first + count * 0.5f) * bay - way.Centre);
+            for (int a = 0; a + count <= bays; a++)
+                if (BridgeLayout.HoldsTheWay(way, a * bay, (a + count) * bay, reach))
+                    Assert.True(off <= Mathf.Abs((a + count * 0.5f) * bay - way.Centre) + 1e-3f, $"bays from {a} lie nearer the way's centre");
             float lo = first * bay, hi = (first + count) * bay;
-            foreach (var plan in new[] { BridgeLayout.SolveRailed(c, w, 1, kit), BridgeLayout.SolveRailedComplete(c, w, 1, kit) })
+            foreach (var plan in new[] { BridgeLayout.SolveRailed(c, w, 1, kit, TestRecord.Current), BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current) })
             {
-                bool complete = plan.Count == BridgeLayout.SolveRailedComplete(c, w, 1, kit).Count;
+                bool complete = plan.Count == BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current).Count;
                 float Along(StructurePiece p) => c.Along(new Vector2(p.Position.x, p.Position.z));
                 // A column at both ends, on the kit's grid.
                 foreach (float edge in new[] { lo, hi })
@@ -1134,9 +906,13 @@ public sealed class RailedBridgeTests : IDisposable
                 // None between, ruined or (under a deck the ship clears) repaired.
                 if (!complete || !deckOpen)
                     Assert.DoesNotContain(plan, p => p.Prefab == BridgeLayout.PostPrefab && p.Kind == StructurePieceKind.Post && Along(p) > lo + 0.01f && Along(p) < hi - 0.01f);
-                // The deck: open over the bays in the ruin where the ship meets it, else carried over them.
+                // The deck: open over the bays in the ruin where the ship meets it, else carried over them where its columns
+                // either side stand within a free span of each other (BridgeLayout.RunCarried, as every run without a
+                // column): a ship's way held by position may take more bays than that (36 m deck, braced: 20 m).
                 bool decked = plan.Any(p => p.Prefab == BridgeLayout.DeckPrefab && Along(p) > lo && Along(p) < hi);
-                Assert.Equal(complete || !deckOpen, decked);
+                bool carried = hi - lo <= BridgeLayout.FreeSpanMaxWidth + 1e-3f;
+                Assert.True((deckOpen ? complete : carried) == decked,
+                    $"bank {bank}: bays {first}+{count} of {bays}, complete {complete}, deck open {deckOpen}, decked {decked}, way {way.Centre:F2}");
             }
         }
     }
@@ -1161,17 +937,17 @@ public sealed class RailedBridgeTests : IDisposable
         var c = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), 28.9f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         c.WaterLevel = 34.4f;
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         var keys = new HashSet<string>(complete.Select(Key));
-        float deck = BridgeStructures.DeckHeight(c, w);
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
         bool BankBay(StructurePiece p) => p.Position.y >= deck - 0.01f && (p.Position.x < -24f + 2f + 0.01f || p.Position.x > 24f - 2f - 0.01f);
         int lostSomething = 0;
         for (int seed = 1; seed <= 20; seed++)
         {
-            var ruined = BridgeLayout.SolveRailed(c, w, seed, kit);
+            var ruined = BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current);
             // Deterministic by the seed and the crossing.
-            Assert.Equal(ruined.Select(Key), BridgeLayout.SolveRailed(c, w, seed, kit).Select(Key));
-            Assert.Equal(ruined.Select(p => p.HealthFraction), BridgeLayout.SolveRailed(c, w, seed, kit).Select(p => p.HealthFraction));
+            Assert.Equal(ruined.Select(Key), BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current).Select(Key));
+            Assert.Equal(ruined.Select(p => p.HealthFraction), BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current).Select(p => p.HealthFraction));
             // Every piece that stands is the complete bridge's, worn; only the stubs and debris of a fallen column are not.
             foreach (StructurePiece p in ruined)
             {
@@ -1213,7 +989,7 @@ public sealed class RailedBridgeTests : IDisposable
         var (c, w) = LongCrossing();
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
         BridgeLayout.RuinProfile shares = BridgeLayout.BridgeRuin;
-        float deck = BridgeStructures.DeckHeight(c, w);
+        float deck = BridgeStructures.DeckHeight(c, w, TestRecord.Current);
         int last = BridgeLayout.Bays(c.Width);
         float Survives(float at, float share) =>
             BridgeLayout.RuinProfile.Survives(BridgeLayout.SpanSurvival(1f - Mathf.Abs(at - last * 0.5f) / (last * 0.5f)), share);
@@ -1223,7 +999,7 @@ public sealed class RailedBridgeTests : IDisposable
         bool IsDeckPost(StructurePiece p) => p.Prefab == BridgeLayout.RailPostPrefab && Mathf.Abs(p.Position.x) < 40.01f;
         bool IsBrace(StructurePiece p) => p.Prefab == BridgeLayout.BracePrefab;
 
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         Assert.Equal(2 * last, complete.Count(IsPlate));
         float expectPlates = 0f, expectHoles = 0f, expectRails = 0f, expectBraces = 0f;
         for (int j = 1; j < last - 1; j++)
@@ -1240,7 +1016,7 @@ public sealed class RailedBridgeTests : IDisposable
         const int Seeds = 300;
         for (int seed = 1; seed <= Seeds; seed++)
         {
-            var ruined = BridgeLayout.SolveRailed(c, w, seed, kit);
+            var ruined = BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current);
             lostPlates += plates - ruined.Count(IsPlate);
             lostRails += rails - ruined.Count(IsHandrail);
             lostPosts += posts - ruined.Count(IsDeckPost);
@@ -1285,10 +1061,10 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var kit = braced ? BridgeLayout.Braced : BridgeLayout.Rail;
         var (c, w) = LongCrossing();
-        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit);
+        var complete = BridgeLayout.SolveRailedComplete(c, w, 1, kit, TestRecord.Current);
         for (int seed = 1; seed <= 40; seed++)
         {
-            var ruin = BridgeLayout.SolveRailed(c, w, seed, kit);
+            var ruin = BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current);
             // A stub: a post broken off at the water, nothing over it, standing on the bed.
             bool Stub(StructurePiece p) => p.Prefab == BridgeLayout.PostPrefab
                 && p.Position.y + BridgeLayout.PostSegment * 0.5f <= c.WaterLevel + 0.3f + 1e-3f
@@ -1302,9 +1078,9 @@ public sealed class RailedBridgeTests : IDisposable
     public void BridgeStructuresBuildsTheRuinedKitItChose()
     {
         var (c, w) = Reference();
-        BridgeStructures.Kit? kit = BridgeStructures.KitFor(c, w);
+        BridgeStructures.Kit? kit = BridgeStructures.KitFor(c, w, TestRecord.Current);
         BridgeLayout.RailedKit railed = Assert.IsType<BridgeLayout.RailedKit>(BridgeStructures.RailedKitOf(kit));
-        Assert.Equal(BridgeLayout.SolveRailed(c, w, 7, railed).Select(Key), BridgeStructures.Solve(c, w, 7).Select(Key));
+        Assert.Equal(BridgeLayout.SolveRailed(c, w, 7, railed, TestRecord.Current).Select(Key), BridgeStructures.Solve(c, w, 7, TestRecord.Current).Select(Key));
         Assert.Equal(kit.ToString(), railed.Name);
     }
 
@@ -1320,8 +1096,8 @@ public sealed class RailedBridgeTests : IDisposable
         {
             var c = RoadCrossing.Between(new Vector2(-6f, 0f), new Vector2(6f, 0f), 28.9f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
             w.Seed = 1000 + i;
-            BridgeStructures.Kit? k = BridgeStructures.KitFor(c, w);
-            Assert.Equal(k, BridgeStructures.KitFor(c, w));
+            BridgeStructures.Kit? k = BridgeStructures.KitFor(c, w, TestRecord.Current);
+            Assert.Equal(k, BridgeStructures.KitFor(c, w, TestRecord.Current));
             if (k == BridgeStructures.Kit.WoodRail) rail++;
             else Assert.Equal(BridgeStructures.Kit.WoodBraced, k);
         }
@@ -1337,8 +1113,7 @@ public sealed class RailedBridgeTests : IDisposable
         Assert.InRange(rail, n * 0.4f, n * 0.6f);
     }
 
-    /// <summary>The record stores a kit as its number and one: the numbers are fixed, and 0 (the retired plain wooden kit,
-    /// stored as 1) names no kit any more, so a record carrying it is refused as any unknown kit is.</summary>
+    /// <summary>The record stores a kit as its number and one: the numbers are fixed, and 0 (stored as 1) names no kit, so a record carrying it is refused as any unknown kit is.</summary>
     [Fact]
     public void TheKitNumbersAreFixedAndTheRetiredOneIsNoKit()
     {
@@ -1373,7 +1148,7 @@ public sealed class RailedBridgeTests : IDisposable
         // Kept whatever the rules would choose now.
         var swamp = new ReferenceWorld { Biome = Heightmap.Biome.Swamp };
         _scope.WithWorld(swamp);
-        Assert.Equal(kit, BridgeStructures.KitFor(back, swamp));
+        Assert.Equal(kit, BridgeStructures.KitFor(back, swamp, TestRecord.Current));
     }
 
     // ------------------------------------------------------------ the kit chosen at the first build
@@ -1386,19 +1161,19 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Biome = Heightmap.Biome.Mountain;
-        BridgeStructures.DecideKind(c, w);
+        BridgeStructures.DecideKind(c, w, TestRecord.Current);
         Assert.Equal(BridgeStructures.Kit.Undecided, c.Kit);
-        BridgeStructures.Kit? first = BridgeStructures.KitFor(c, w);
-        Assert.Contains(first, BridgeStructures.KitsThatFit(c, w).Cast<BridgeStructures.Kit?>());
-        Assert.True(BridgeStructures.ChooseKit(c, w, new[] { c }));
+        BridgeStructures.Kit? first = BridgeStructures.KitFor(c, w, TestRecord.Current);
+        Assert.Contains(first, BridgeStructures.KitsThatFit(c, w, TestRecord.Current).Cast<BridgeStructures.Kit?>());
+        Assert.True(BridgeStructures.ChooseKit(c, w, new[] { c }, TestRecord.Current));
         Assert.Equal(first, c.Kit);
-        Assert.False(BridgeStructures.ChooseKit(c, w, new[] { c }));
+        Assert.False(BridgeStructures.ChooseKit(c, w, new[] { c }, TestRecord.Current));
         Assert.Equal(first, c.Kit);
         // A wading ford stays road: no kit, none chosen.
         var wade = RoadCrossing.Between(new Vector2(-6f, 0f), new Vector2(6f, 0f), 28.9f, new Vector2(0f, 0f), 0f, CrossingKind.Ford, FordStyle.Wade);
-        BridgeStructures.DecideKind(wade, w);
+        BridgeStructures.DecideKind(wade, w, TestRecord.Current);
         Assert.Null(wade.Kit);
-        Assert.False(BridgeStructures.ChooseKit(wade, w, new[] { wade }));
+        Assert.False(BridgeStructures.ChooseKit(wade, w, new[] { wade }, TestRecord.Current));
     }
 
     /// <summary>The kit chosen for a site goes on every record of it (another road's crossing snapped to it), so the
@@ -1408,14 +1183,14 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Biome = Heightmap.Biome.Mountain;
-        BridgeStructures.DecideKind(c, w);
+        BridgeStructures.DecideKind(c, w, TestRecord.Current);
         var other = RoadCrossing.Between(new Vector2(6f, 0f), new Vector2(-6f, 0f), 28.9f, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         other.SnapTo(c);
         Assert.Equal(BridgeStructures.Kit.Undecided, other.Kit);
         var elsewhere = RoadCrossing.Between(new Vector2(94f, 0f), new Vector2(106f, 0f), 28.9f, new Vector2(100f, 0f), 0f, CrossingKind.Bridge);
-        BridgeStructures.DecideKind(elsewhere, w);
+        BridgeStructures.DecideKind(elsewhere, w, TestRecord.Current);
         var piece = new StructurePiece { Crossing = c };
-        Assert.True(BridgeStructures.ChooseKits(new[] { piece, piece }, w, new[] { c, other, elsewhere }));
+        Assert.True(BridgeStructures.ChooseKits(new[] { piece, piece }, w, new[] { c, other, elsewhere }, TestRecord.Current));
         Assert.True(BridgeStructures.Chosen(c.Kit));
         Assert.Equal(c.Kit, other.Kit);
         Assert.Equal(BridgeStructures.Kit.Undecided, elsewhere.Kit);
@@ -1430,19 +1205,19 @@ public sealed class RailedBridgeTests : IDisposable
         var (c, w) = Reference();
         w.Biome = Heightmap.Biome.Mountain;
         var older = new[] { BridgeStructures.Kit.DvergrWood, BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced };
-        for (w.Seed = 76; BridgeStructures.KitAmong(c, w, BridgeStructures.Installed) != BridgeStructures.Kit.Stone; w.Seed++)
+        for (w.Seed = 76; BridgeStructures.KitAmong(c, w, BridgeStructures.Installed, TestRecord.Current) != BridgeStructures.Kit.Stone; w.Seed++)
             Assert.True(w.Seed < 276, "no seed in 200 draws the stone kit");
         var built = ReferenceCrossing();
         var unbuilt = ReferenceCrossing();
-        BridgeStructures.DecideKind(built, w);
-        BridgeStructures.DecideKind(unbuilt, w);
-        Assert.True(BridgeStructures.ChooseKit(built, w, new[] { built }, older));
+        BridgeStructures.DecideKind(built, w, TestRecord.Current);
+        BridgeStructures.DecideKind(unbuilt, w, TestRecord.Current);
+        Assert.True(BridgeStructures.ChooseKit(built, w, new[] { built }, older, TestRecord.Current));
         BridgeStructures.Kit kit = Assert.IsType<BridgeStructures.Kit>(built.Kit);
         Assert.Contains(kit, new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced });
-        Assert.False(BridgeStructures.ChooseKit(built, w, new[] { built }, BridgeStructures.Installed));
+        Assert.False(BridgeStructures.ChooseKit(built, w, new[] { built }, BridgeStructures.Installed, TestRecord.Current));
         Assert.Equal(kit, built.Kit);
-        Assert.Equal(kit, BridgeStructures.KitAmong(built, w, BridgeStructures.Installed));
-        Assert.True(BridgeStructures.ChooseKit(unbuilt, w, new[] { unbuilt }, BridgeStructures.Installed));
+        Assert.Equal(kit, BridgeStructures.KitAmong(built, w, BridgeStructures.Installed, TestRecord.Current));
+        Assert.True(BridgeStructures.ChooseKit(unbuilt, w, new[] { unbuilt }, BridgeStructures.Installed, TestRecord.Current));
         Assert.Equal(BridgeStructures.Kit.Stone, unbuilt.Kit);
     }
 
@@ -1453,18 +1228,18 @@ public sealed class RailedBridgeTests : IDisposable
     {
         var (c, w) = Reference();
         w.Biome = Heightmap.Biome.Mountain;
-        BridgeStructures.DecideKind(c, w);
+        BridgeStructures.DecideKind(c, w, TestRecord.Current);
         (float, float, (StructureEnds.End, StructureEnds.End), bool) Envelope() =>
-            (BridgeStructures.DeckHeight(c, w), BridgeStructures.DeckHalfWidth(c, w), BridgeStructures.Ends(c, w), BridgeStructures.IsViaduct(c, w));
+            (BridgeStructures.DeckHeight(c, w, TestRecord.Current), BridgeStructures.DeckHalfWidth(c, w, TestRecord.Current), BridgeStructures.Ends(c, w, TestRecord.Current), BridgeStructures.IsViaduct(c, w, TestRecord.Current));
         var undecided = Envelope();
-        IReadOnlyList<BridgeStructures.Kit> fit = BridgeStructures.KitsThatFit(c, w);
+        IReadOnlyList<BridgeStructures.Kit> fit = BridgeStructures.KitsThatFit(c, w, TestRecord.Current);
         Assert.Equal(new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced, BridgeStructures.Kit.Stone }, fit);
         foreach (BridgeStructures.Kit kit in fit)
         {
             c.Kit = kit;
             Assert.Equal(undecided, Envelope());
             float deck = undecided.Item1, half = undecided.Item2;
-            foreach (StructurePiece p in BridgeStructures.SolveComplete(c, w, 1))
+            foreach (StructurePiece p in BridgeStructures.SolveComplete(c, w, 1, TestRecord.Current))
             {
                 if (p.Kind == StructurePieceKind.Debris || p.Kind == StructurePieceKind.Flair) continue;
                 var at = new Vector2(p.Position.x, p.Position.z);
@@ -1490,7 +1265,7 @@ public sealed class RailedBridgeTests : IDisposable
         Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(bytes, loaded));
         Assert.Equal(BridgeStructures.Kit.Undecided, Assert.Single(loaded).Kit);
         var (_, w) = Reference();
-        Assert.True(BridgeStructures.ChooseKit(loaded[0], w, loaded));
+        Assert.True(BridgeStructures.ChooseKit(loaded[0], w, loaded, TestRecord.Current));
         BridgeStructures.Kit? chosen = loaded[0].Kit;
         var again = new List<RoadCrossing>();
         Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(loaded), again));

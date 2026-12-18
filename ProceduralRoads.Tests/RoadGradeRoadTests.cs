@@ -24,7 +24,7 @@ public class RoadGradeRoadTests
         // The variance term prices a plane slope everywhere alike and would
         // only slow the search down; these tests are about the grade, of road:
         // no staircases.
-        return new RoadPathfinder(world) { MaxGrade = cap, TerrainVarianceThreshold = 1000f, Stairs = false };
+        return new RoadPathfinder(world, RoadRules.Plain) { MaxGrade = cap, TerrainVarianceThreshold = 1000f, Stairs = false };
     }
 
     private static float SteepestAlong(List<Vector2> path, WorldGenerator world)
@@ -93,8 +93,8 @@ public class RoadGradeRoadTests
         // The steps are held to the cap PLUS RoadConstants.SearchGradeMargin,
         // not to the cap itself: the ground a route crosses is not the profile
         // the road is built to, and the finished profile is still held to the
-        // cap by RoadGrade.Limit. Before the margin this read <= 0.2; the
-        // search now takes steps up to 0.3 here, which is the intended change.
+        // cap by RoadGrade.Limit: the
+        // search takes steps up to 0.3 here.
         var world = new Ramp();
         var path = Finder(world, 0.2f).FindPath(new Vector2(0f, 0f), new Vector2(160f, 0f));
 
@@ -133,13 +133,13 @@ public class RoadGradeRoadTests
         {
             // A path the search would have produced under the cap: knight
             // moves across the slope, with enough spacing for turn landings.
-            // The former 8 m spaced V turns are now explicitly refused in SwitchbackTests.
+            // 8 m spaced V turns are refused (SwitchbackTests).
             var path = new List<Vector2>();
             for (int i = 0; i <= 20; i++)
                 path.Add(new Vector2(i * 16f, (i % 2 == 0 ? 1f : -1f) * 64f));
 
             using (GradeCap.At(0.2f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world));
+                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain));
 
             var stored = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(80f, 0f, 0f), 400f);
             Assert.True(stored.Count > 50, $"only {stored.Count} road points stored");
@@ -165,7 +165,7 @@ public class RoadGradeRoadTests
             for (float x = 0f; x <= 160f; x += 8f) path.Add(new Vector2(x, 0f));
 
             using (GradeCap.At(0.2f))
-                Assert.False(RoadSpatialGrid.AddRoadPath(path, 4f, world));
+                Assert.False(RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain));
 
             Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
             Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(80f, 0f, 0f), 400f));
@@ -191,8 +191,8 @@ public class RoadGradeRoadTests
 
             using (GradeCap.At(0.2f))
             {
-                var planA = RoadSpatialGrid.PlanRoadPath(gentle, 4f, world);
-                var planB = RoadSpatialGrid.PlanRoadPath(steep, 4f, world);
+                var planA = RoadSpatialGrid.PlanRoadPath(gentle, 4f, world, RoadRules.Plain);
+                var planB = RoadSpatialGrid.PlanRoadPath(steep, 4f, world, RoadRules.Plain);
                 Assert.NotNull(planA);
                 Assert.Null(planB);
                 // Planning both first is what lets the caller store neither.
@@ -221,7 +221,7 @@ public class RoadGradeRoadTests
 
             RoadGrade.SteepestPlanned = 0f;
             using (GradeCap.At(0.2f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world));
+                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain));
             Assert.InRange(RoadGrade.SteepestPlanned, 0.01f, 0.2f + 0.001f);
 
             // And it is a high-water mark, not the last road's figure.
@@ -230,7 +230,7 @@ public class RoadGradeRoadTests
             var flat = new List<Vector2>();
             for (int i = 0; i <= 20; i++) flat.Add(new Vector2(0f, i * 8f)); // across the slope
             using (GradeCap.At(0.2f))
-                Assert.True(RoadSpatialGrid.AddRoadPath(flat, 4f, world));
+                Assert.True(RoadSpatialGrid.AddRoadPath(flat, 4f, world, RoadRules.Plain));
             Assert.Equal(afterFirst, RoadGrade.SteepestPlanned);
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -258,7 +258,7 @@ public class RoadGradeRoadTests
             int Check(string cap)
             {
                 RoadSpatialGrid.Clear();
-                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world));
+                Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain));
                 var stored = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(160f, 0f, 0f), 400f);
                 Assert.True(stored.Count > 50, $"{cap}: only {stored.Count} road points stored");
                 foreach (var rp in stored)

@@ -93,7 +93,7 @@ public static class RoadTopologyService
         }
         // While a generation holds the world the copy is left as it was: its old network stays until the new one is published.
         if (RoadLifecycleManager.HoldsTheWorld) return;
-        if (!RoadNetworkGenerator.RoadsAvailable)
+        if (!RoadLifecycleManager.HasNetwork)
         {
             if (Current != null) Publish(null);
             return;
@@ -105,22 +105,25 @@ public static class RoadTopologyService
         List<RoadTopology.SourcePoint> points = new();
         foreach (RoadSpatialGrid.RoadPoint p in RoadSpatialGrid.SnapshotAllRoadPoints())
             if (!p.cutOnly) points.Add(new RoadTopology.SourcePoint(p.p, p.h, p.w, p.IsRoad));
-        List<(Vector2, Vector2)> links = new();
+        List<RoadTopology.SourceLink> links = new();
         foreach (RoadCrossing c in RoadNetworkGenerator.CopyRoadCrossings())
             if (!c.Invalid) links.Add((c.FromBank, c.ToBank));
         foreach (StairRun run in StairStructures.Runs)
-            links.Add((run.FromMeet ?? run.From, run.ToMeet ?? run.To));
+            links.Add(RoadNetworkGenerator.TopologyLink(run));
+        var rules = RoadRules.FromConfig();
         List<RoadTopology.SourceLocation> locations = new();
         if (ZoneSystem.instance != null && ZoneSystem.instance.GetLocationList() is { } instances)
             foreach (ZoneSystem.LocationInstance location in instances)
             {
-                // Every location joins the roads arriving at it; only a registered or configured one has its road end recorded.
+                // Every location joins the roads arriving at it; only a registered or configured one has its road end recorded. Its
+                // yard carries no arrival level (RoadNetworkGenerator.Yard): the level on a side reads the location's prefab, which
+                // the build below, off the main thread, may not; roads here join at any height.
                 ZoneSystem.ZoneLocation? definition = location.m_location;
                 string? name = definition?.m_prefab.name;
                 if (definition == null || name == null) continue;
                 Vector2 centre = new(location.m_position.x, location.m_position.z);
                 locations.Add(new RoadTopology.SourceLocation(centre, RoadNetworkGenerator.ArrivalReach(centre, definition.m_exteriorRadius),
-                    RoadNetworkGenerator.IsCustomLocation(name)));
+                    RoadNetworkGenerator.IsCustomLocation(name, rules)));
             }
         float reach = RoadRide.Reach;
         s_buildingVersion = version;

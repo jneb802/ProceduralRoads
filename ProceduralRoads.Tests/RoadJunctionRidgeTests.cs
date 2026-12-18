@@ -9,7 +9,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// A ridge or trench that runs through a junction is refused (the owner's rule of 18 Nov 2026): each road's ridge judge
+/// A ridge or trench that runs through a junction is refused: each road's ridge judge
 /// (RoadNetworkGenerator.Ridges, RoadRidges.Find with RoadRidges.Joined) reads the stored stretch of the laid road it meets at
 /// either end (RoadSpatialGrid.JoinedAt) with its own pieces, in travel order, through the one RoadRidges.Join. Offline, roads
 /// were stored with a ridge or trench split at a junction, each part under the rule on its own road (8.4 m of a ridge meeting a
@@ -64,7 +64,7 @@ public sealed class RoadJunctionRidgeTests : IDisposable
             points.Add(from + dir.normalized * along);
             heights.Add(on(along) ? Ground + offset : Ground);
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth,
+        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
             n * Step, false);
     }
 
@@ -92,15 +92,15 @@ public sealed class RoadJunctionRidgeTests : IDisposable
             ? Piece(j + East * 60f, -East, 60f, a => a >= 60f - ownLength - Step / 2f, offset)
             : Piece(j, East, 60f, a => a <= ownLength + Step / 2f, offset);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own };
-        string? refused = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason);
-        return (refused, reason, RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>()));
+        string? refused = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current);
+        return (refused, reason, RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current));
     }
 
     /// <summary>The road on its own, as the judge read it before: no stretch long enough to count.</summary>
     private static void OnItsOwnNothingCounts(float ownLength, float offset)
     {
         var alone = Piece(new Vector2(5000f, 5000f), East, 60f, a => a < ownLength, offset);
-        Assert.Empty(RoadRidges.Find(new[] { alone }, p => Ground, null, null, null));
+        Assert.Empty(RoadRidges.Find(new[] { alone }, p => Ground, null, null, null, TestRecord.Current));
     }
 
     /// <summary>RoadSeedA (-9501.4, -2422.6): a road's own ridge 8.4 m, 2.49 m over the ground, meeting a stored stretch at its
@@ -126,10 +126,10 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         Lay(Piece(j - East * 4f, East, 64f, a => a >= 4f - Step / 2f && a <= 4f + 12.1f + Step / 2f, -2.55f));
         var own = Piece(j - East * 60f, East, 60f, a => a >= 60f - 11.4f - Step / 2f, -2.08f);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own };
-        string? refused = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason);
+        string? refused = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current);
         Assert.True(refused != null, "the trench through the junction is not refused");
         Assert.Equal(RoadNetworkGenerator.TrenchRoadRefusal, reason);
-        RoadRidges.Stretch st = Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>()));
+        RoadRidges.Stretch st = Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current));
         Assert.Equal(11.4f + 12.1f, st.Length, 0.3f);
     }
 
@@ -146,9 +146,9 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         var own = Piece(j + East * 60f, -East, 60f, a => a >= 60f - 8.3f - Step / 2f, 2.58f);
         var beyond = Piece(j - East * 35f + North * 20f, North, 6f, _ => false, 0f);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own, beyond };
-        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason));
+        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current));
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, reason);
-        Assert.Equal(8.3f + 5.5f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>())).Length, 0.3f);
+        Assert.Equal(8.3f + 5.5f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current)).Length, 0.3f);
     }
 
     /// <summary>RoadSeedE (-2008, 3776): a new route joining a road at (-1993, 3783), a trench 3.49 m deep, 33 m together, each
@@ -163,7 +163,7 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         Assert.Equal(33f, Assert.Single(stretches).Length, 0.3f);
     }
 
-    /// <summary>Run61p (-9125.9, 1063.5): a ridge of 11 m across two roads meeting, each short on its own (the split is not in
+    /// <summary>As at (-9125.9, 1063.5) on a test world: a ridge of 11 m across two roads meeting, each short on its own (the split is not in
     /// the record: 6 and 5 m here), the new road meeting the laid one in its middle (a T), the ridge running on along one side:
     /// that side's stretch is read, the other's not, and the ridge is refused.</summary>
     [Fact]
@@ -179,9 +179,9 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         RoadRidges.Joined joined = RoadSpatialGrid.JoinedAt(plans);
         Assert.Empty(joined.AtStart);
         Assert.Equal(2, joined.AtEnd.Count);
-        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason));
+        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current));
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, reason);
-        Assert.Equal(11f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>())).Length, 0.3f);
+        Assert.Equal(11f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current)).Length, 0.3f);
     }
 
     /// <summary>RoadSeedA (-1774.9, 756.4): a road planned onto a laid road that rides it a few metres before its end (held to its
@@ -201,15 +201,15 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         var heights = new List<float>(comeOnto.Heights);
         points.AddRange(ride.Points.Skip(1));
         heights.AddRange(ride.Heights.Skip(1));
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 46f, false) };
-        Assert.Empty(RoadRidges.Find(plans, _ => Ground, null, null, RoadSpatialGrid.JoinedAt(plans)));
-        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason));
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 46f, false) };
+        Assert.Empty(RoadRidges.Find(plans, _ => Ground, null, null, RoadSpatialGrid.JoinedAt(plans), TestRecord.Current));
+        Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current));
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, reason);
-        Assert.Equal(13f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>())).Length, 1f);
+        Assert.Equal(13f, Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current)).Length, 1f);
     }
 
     /// <summary>A ridge wholly of the laid road (the new road on the ground from the junction) is that road's, not the new road's;
-    /// and a road with no junction is read as before.</summary>
+    /// and a road with no junction is read on its own.</summary>
     [Fact]
     public void ALaidRoadsOwnRidgeAtAJunctionIsNotTheNewRoads()
     {
@@ -231,7 +231,7 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { Piece(j - East * 60f, East, 60f, _ => false, 0f) }, ownChecked: true);
         RoadSpatialGrid.RecordLaid(new[] { laid });
         var own = Piece(j, East, 60f, a => a < 8f, 2.5f);
-        Assert.Null(RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { own }, new List<RoadCrossing>(), out _, out _));
+        Assert.Null(RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { own }, new List<RoadCrossing>(), out _, out _, TestRecord.Current));
     }
 
     /// <summary>The network as a save keeps it (RoadNetworkPersistence.SaveGlobalRoadData), the session ended
@@ -262,11 +262,11 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         Lay(Piece(j, -East, 40f, a => a <= 5.5f + Step / 2f, 2.02f));
         var own = Piece(j + East * 60f, -East, 60f, a => a >= 60f - 8.3f - Step / 2f, 2.58f);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own };
-        RoadNetworkGenerator.Refusal? generating = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _);
+        RoadNetworkGenerator.Refusal? generating = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _, TestRecord.Current);
         Assert.NotNull(generating);
 
         SaveAndLoad();
-        RoadNetworkGenerator.Refusal? loaded = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _);
+        RoadNetworkGenerator.Refusal? loaded = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _, TestRecord.Current);
 
         Assert.True(loaded != null, "the ridge through the junction with a loaded road is not refused");
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, loaded!.Reason);
@@ -298,14 +298,14 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         var own = Piece(j, East, 60f, a => a <= 8.3f + Step / 2f, 2.58f);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own };
         static List<Vector2[]> Met(List<RoadSpatialGrid.PlannedPath> plans) => RoadSpatialGrid.JoinedAt(plans).AtStart.Select(b => b.Points.ToArray()).ToList();
-        RoadNetworkGenerator.Refusal? laying = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _);
+        RoadNetworkGenerator.Refusal? laying = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _, TestRecord.Current);
         List<Vector2[]> metLaying = Met(plans);
         Assert.NotNull(laying);
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, laying!.Reason);
         Assert.Equal(3, metLaying.Count);
 
         SaveAndLoad();
-        RoadNetworkGenerator.Refusal? loaded = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _);
+        RoadNetworkGenerator.Refusal? loaded = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _, TestRecord.Current);
         List<Vector2[]> metLoaded = Met(plans);
 
         Assert.True(loaded != null, "the ridge through the junction with the loaded roads is not refused");
@@ -372,15 +372,15 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         var own = Piece(j + East * 60f, -East, 60f, a => a >= 60f - 8.3f - Step / 2f, 2.58f);
         var plans = new List<RoadSpatialGrid.PlannedPath> { own };
 
-        RoadNetworkGenerator.Refusal? final = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _);
+        RoadNetworkGenerator.Refusal? final = RoadNetworkGenerator.RoadRefusal(new RoadNetworkGenerator.PlannedRoad { Plans = plans }, out _, TestRecord.Current);
         RoadNetworkGenerator.Refusal? shaped = RoadNetworkGenerator.ShapeRefusal(plans, Array.Empty<RoadSpatialGrid.PlannedPath>(), new List<RoadCrossing>(), null,
-            RoadNetworkGenerator.LinesAtEnds(plans, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>()));
-        string? built = RoadNetworkGenerator.BuiltRoadRefusal(plans, new List<RoadCrossing>(), out Vector2 builtAt);
-        RoadRidges.Stretch judged = Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>()));
+            RoadNetworkGenerator.LinesAtEnds(plans, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), TestRecord.Current), TestRecord.Current);
+        string? built = RoadNetworkGenerator.BuiltRoadRefusal(plans, new List<RoadCrossing>(), out Vector2 builtAt, TestRecord.Current);
+        RoadRidges.Stretch judged = Assert.Single(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current));
         // The offline gate: the new road stored and recorded too, each road judged with every other met at its ends.
         int me = RoadSpatialGrid.RecordLaid(plans);
         RoadRidges.Stretch gate = Assert.Single(RoadRidges.Find(plans, _ => Ground, null, null,
-            RoadSpatialGrid.JoinedAt(plans, before: me)));
+            RoadSpatialGrid.JoinedAt(plans, before: me), TestRecord.Current));
 
         Assert.NotNull(final);
         Assert.NotNull(shaped);

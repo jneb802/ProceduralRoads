@@ -24,7 +24,7 @@ public abstract class BuiltSite
     {
         Kind = p.Kind, Prefab = p.Prefab, Position = p.Position,
         YawDegrees = p.YawDegrees, PitchDegrees = p.PitchDegrees, RollDegrees = p.RollDegrees,
-        HealthFraction = p.HealthFraction, Crossing = crossing, Kit = kit,
+        HealthFraction = p.HealthFraction, Scale = p.Scale, Crossing = crossing, Kit = kit, Railing = p.Railing,
     };
 }
 
@@ -33,15 +33,9 @@ public sealed class BuiltBridge : BuiltSite
 {
     public BuiltBridge() { Layout = BridgeLayout.LayoutVersion; }
 
-    public Vector2 FromBank { get => From; set => From = value; }
-    public Vector2 ToBank { get => To; set => To = value; }
 
     /// <summary>The kit the pieces were solved in (record number: the kit's number and one).</summary>
-    public BridgeStructures.Kit? Kit
-    {
-        get => KitNumber == 0 ? null : (BridgeStructures.Kit)(KitNumber - 1);
-        set => KitNumber = value is BridgeStructures.Kit kit ? (int)kit + 1 : 0;
-    }
+    public BridgeStructures.Kit? Kit => KitNumber == 0 ? null : (BridgeStructures.Kit)(KitNumber - 1);
 
     /// <summary>The pieces as a plan lays them, each carrying <paramref name="crossing"/> and the kit they were solved in.</summary>
     public List<StructurePiece> PiecesFor(RoadCrossing crossing) => Pieces.ConvertAll(p => Copy(p, crossing, Kit));
@@ -150,7 +144,8 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
     }
 
     /// <summary>The format the record is written in, 2: per site its ends, kit (0 none, else its record number) and the
-    /// laying that built it; per piece its kind, prefab, position, pitch, yaw, roll and health; then the ground it stands on
+    /// laying that built it; per piece its kind, prefab, position, pitch, yaw, roll and health, and for a viaduct pier's rock
+    /// its scale (<see cref="StructurePiece.Scaled"/>: no other piece's record changes); then the ground it stands on
     /// (<see cref="GroundPin"/>). No other record is read.</summary>
     private const int FormatVersion = 2;
 
@@ -174,6 +169,7 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
                 writer.Write(p.Position.x); writer.Write(p.Position.y); writer.Write(p.Position.z);
                 writer.Write(p.PitchDegrees); writer.Write(p.YawDegrees); writer.Write(p.RollDegrees);
                 writer.Write(p.HealthFraction);
+                if (StructurePiece.Scaled(p.Prefab)) writer.Write(p.Scale);
             }
             GroundPin.WriteAll(writer, site.Ground);
         }
@@ -224,15 +220,16 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
                 string prefab = reader.ReadString();
                 var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                 float pitch = reader.ReadSingle(), yaw = reader.ReadSingle(), roll = reader.ReadSingle(), health = reader.ReadSingle();
+                float scale = StructurePiece.Scaled(prefab) ? reader.ReadSingle() : 1f;
                 if (prefab.Length > RoadNetworkPersistence.MaxSavedPrefabName || !Enum.IsDefined(typeof(StructurePieceKind), kind) ||
                     !ManualRoadDraft.IsFinite(pos.y) ||
                     !ManualRoadDraft.IsFinite(pitch) || !ManualRoadDraft.IsFinite(yaw) || !ManualRoadDraft.IsFinite(roll) ||
-                    !ManualRoadDraft.IsFinite(health) || health < 0f || health > 1f)
+                    !ManualRoadDraft.IsFinite(health) || health < 0f || health > 1f || !(scale > 0f && scale <= 1f))
                     throw new InvalidDataException($"Invalid {_what} piece.");
                 site.Pieces.Add(new StructurePiece
                 {
                     Kind = (StructurePieceKind)kind, Prefab = prefab, Position = pos,
-                    PitchDegrees = pitch, YawDegrees = yaw, RollDegrees = roll, HealthFraction = health,
+                    PitchDegrees = pitch, YawDegrees = yaw, RollDegrees = roll, HealthFraction = health, Scale = scale,
                 });
             }
             GroundPin.ReadAll(reader, site.Ground);
@@ -430,11 +427,11 @@ public static class BuiltStairs
 
     /// <summary>A run's pieces as its kit lays them now saved, with the ground its layout was settled on and the ground under
     /// any piece the kit adds to the layout (<see cref="StairStructures.Build"/>). Null where none may be saved.</summary>
-    internal static BuiltStair? Keep(StairRun run, StairKit kit, List<StructurePiece> pieces, WorldGenerator? world)
+    internal static BuiltStair? Keep(StairRun run, StairKit kit, List<StructurePiece> pieces, WorldGenerator? world, RoadRules rules)
     {
         if (!StructureSites.Saving) return null;
         if (Store.Of(run.From, run.To) is BuiltStair known) return known;
-        return Store.Keep(run.From, run.To, kit.Number, pieces, GroundOf(run, pieces, world != null ? StructureGround.Vertices(world) : null));
+        return Store.Keep(run.From, run.To, kit.Number, pieces, GroundOf(run, pieces, world != null ? StructureGround.Vertices(world, rules) : null));
     }
 
     /// <summary>The ground a staircase's record holds (<see cref="Keep"/>): the ground its layout was settled on, and the

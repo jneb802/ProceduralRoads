@@ -140,7 +140,7 @@ public class LocationTerrainCompositionTests : IDisposable
     {
         hm.AutoRebuild = false;
         Apply(65f);
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-20, 0), new(20, 0) }, 4f, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-20, 0), new(20, 0) }, 4f, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Assert.NotEqual(0, RoadSpatialGrid.RoadNetworkVersion);
         hm.RebuildTerrain();
@@ -173,7 +173,7 @@ public class LocationTerrainCompositionTests : IDisposable
         int count = nonFinite ? 65 * 65 : 10;
         for (int i = 0; i < count; i++) heights.Add(65f);
         if (nonFinite) heights[count - 1] = float.NaN;
-        RoadTerrainModifier.ApplyPendingTerrain(tc, hm, heights);
+        RoadTerrainModifier.ApplyPendingTerrain(tc, hm, heights, TestRecord.Current);
         Assert.Equal(0, tc.SaveCount);
         Assert.False(tc.m_modifiedHeight[Centre]);
     }

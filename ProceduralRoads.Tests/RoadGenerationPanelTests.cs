@@ -183,4 +183,171 @@ public sealed class RoadGenerationPanelTests
         Assert.Equal(1f, RoadGenerationPanel.Fraction(last));
         Assert.Contains("4 of 4 locations · 2 reached · 2 unreached", RoadGenerationPanel.RowText(last));
     }
+
+    private static RoadGenerationProgress Snapshot(string phase, RoadPlayNow playNow, int completed = 0, int total = 0, int failed = 0,
+        int left = 0, System.Collections.Generic.IList<RoadIslandProgress>? islands = null) =>
+        new(7, phase, completed, total, 30, failed: failed, playNow: playNow, left: left,
+            islands: islands == null ? null : new System.Collections.ObjectModel.ReadOnlyCollection<RoadIslandProgress>(islands));
+
+    private static RoadIslandProgress Slot(int slot, int island, long assignment, bool active, string stage) =>
+        new(slot, island, assignment, active, stage, 4, 4, 3, 2100, 0, 0, 0, 0, 95, 1);
+
+    /// <summary>The starting area's tag goes with Play now enabling, not away with it. While the starting area is
+    /// built the panel shows the islands being built, tagged; once the host waits (Play now enabled) the waiting snapshot carries
+    /// the run's last rows and the panel shows the starting area's islands as they finished (every slot an island was built in,
+    /// in slot order; never an empty slot, no new drawing), still tagged in Play now's colour; with no Play now no row is tagged.</summary>
+    [Fact]
+    public void TheStartingAreasRowsStayTaggedWhilePlayNowIsEnabled()
+    {
+        var building = new[] { Slot(0, 1, 1, true, "Connecting"), Slot(1, 2, 1, false, "Finished"), Slot(2, 0, 0, false, "Waiting") };
+        var preparing = Snapshot("Generating", RoadPlayNow.Preparing, 1, 2, islands: building);
+        Assert.Equal(new[] { 1 }, RoadGenerationPanel.ShownRows(preparing).Select(r => r.Island));
+        Assert.True(RoadGenerationPanel.StartingRows(preparing));
+
+        var finished = new[] { Slot(0, 3, 2, false, "Finished"), Slot(1, 2, 1, false, "Finished"), Slot(2, 0, 0, false, "Waiting") };
+        var ready = Snapshot("Waiting", RoadPlayNow.Ready, 2, 5, left: 3, islands: finished);
+        Assert.True(RoadGenerationPanel.PlayEnabled(ready));
+        Assert.Empty(ready.ActiveIslands);
+        Assert.Equal(new[] { 3, 2 }, RoadGenerationPanel.ShownRows(ready).Select(r => r.Island));
+        Assert.True(RoadGenerationPanel.StartingRows(ready));
+        Assert.StartsWith("Island 3 · <color=#ebc76e>Starting area</color> · Finished\n",
+            RoadGenerationPanel.RowText(RoadGenerationPanel.ShownRows(ready)[0], RoadGenerationPanel.StartingRows(ready)));
+
+        var other = Snapshot("Generating", RoadPlayNow.None, 1, 2, islands: building);
+        Assert.False(RoadGenerationPanel.StartingRows(other));
+        Assert.Equal(new[] { 1 }, RoadGenerationPanel.ShownRows(other).Select(r => r.Island));
+    }
+
+    /// <summary>A start stopped before Play now is enabled says nothing of a starting area: its snapshot offers no Play now
+    /// (RoadLifecycleManager, test GenerationProgressTests.ACancelledHostedStartOffersNoPlayNow), so the footer shows Cancel
+    /// alone (its label "Stopping generation…" or "Return to menu"), no Play now label, no "Preparing starting area" prefix and
+    /// no tagged row.</summary>
+    [Theory]
+    [InlineData("Stopping")]
+    [InlineData("ReturningToMenu")]
+    [InlineData("MenuFailed")]
+    public void AStoppedStartSaysNothingOfAStartingArea(string phase)
+    {
+        var stopped = Snapshot(phase, RoadPlayNow.None, 1, 3);
+        Assert.False(RoadGenerationPanel.PlayShown(stopped));
+        var (cancel, play) = RoadGenerationPanel.Footer(RoadGenerationPanel.CancelShown(stopped), RoadGenerationPanel.PlayShown(stopped));
+        Assert.Equal((.25f, .75f), cancel);
+        Assert.Null(play);
+        Assert.Equal("", RoadGenerationPanel.SummaryPrefix(stopped));
+        Assert.False(RoadGenerationPanel.StartingRows(stopped));
+        Assert.Equal(RoadGenerationPanel.PreparingPrefix, RoadGenerationPanel.SummaryPrefix(Snapshot("Generating", RoadPlayNow.Preparing, 1, 3)));
+    }
+
+    /// <summary>The footer (Play now in the generation panel): one button alone is centred at half the width; with both Cancel /
+    /// Return to menu and Play now shown, the two split the footer without overlapping, each wide enough for its label at a
+    /// narrow panel (TMP shrinks it down to 12).</summary>
+    [Fact]
+    public void TheFooterSplitsForPlayNowAndCentresWhicheverStandsAlone()
+    {
+        var alone = RoadGenerationPanel.Footer(cancel: true, play: false);
+        Assert.Equal((.25f, .75f), alone.Cancel);
+        Assert.Null(alone.Play);
+        var ready = RoadGenerationPanel.Footer(cancel: false, play: true);
+        Assert.Null(ready.Cancel);
+        Assert.Equal((.25f, .75f), ready.Play);
+        var (cancel, play) = RoadGenerationPanel.Footer(cancel: true, play: true);
+        Assert.True(cancel!.Value.Max < play!.Value.Min, "the buttons overlap");
+        Assert.True(cancel.Value.Max - cancel.Value.Min >= .38f && play.Value.Max - play.Value.Min >= .38f);
+        Assert.Equal(.5f, (cancel.Value.Max + play.Value.Min) / 2, 3);
+    }
+
+    /// <summary>Which buttons show and what Play now says: no Play now on any other generation; disabled and saying
+    /// why while the starting area is prepared and built (how many of its islands are done); "Play now" in the starting area's
+    /// colour once the host waits, with the left button staying in place as "Return to menu" so the two-button footer never
+    /// shifts; a stopped run never enables it.</summary>
+    [Fact]
+    public void PlayNowShowsOnlyForAHostedStagedFirstLoadAndSaysWhyItWaits()
+    {
+        var other = Snapshot("Generating", RoadPlayNow.None, 1, 3);
+        Assert.False(RoadGenerationPanel.PlayShown(other));
+        Assert.True(RoadGenerationPanel.CancelShown(other));
+        var preparing = Snapshot("Preparing", RoadPlayNow.Preparing);
+        Assert.True(RoadGenerationPanel.PlayShown(preparing) && RoadGenerationPanel.CancelShown(preparing));
+        Assert.False(RoadGenerationPanel.PlayEnabled(preparing));
+        Assert.Equal("Play now: preparing the starting area", RoadGenerationPanel.PlayLabel(preparing));
+        var building = Snapshot("Generating", RoadPlayNow.Preparing, 1, 3);
+        Assert.False(RoadGenerationPanel.PlayEnabled(building));
+        Assert.Equal("Play now: building the starting area (1 of 3)", RoadGenerationPanel.PlayLabel(building));
+        Assert.False(RoadGenerationPanel.PlayEnabled(Snapshot("Stopping", RoadPlayNow.Preparing, 1, 3)));
+        var ready = Snapshot("Waiting", RoadPlayNow.Ready, 4, 16, left: 12);
+        Assert.True(RoadGenerationPanel.PlayEnabled(ready));
+        Assert.True(RoadGenerationPanel.CancelShown(ready));
+        Assert.Equal("Play now", RoadGenerationPanel.PlayLabel(ready));
+        Assert.Equal("<color=#ebc76e>Starting area ready</color> · 4 built · 12 left", RoadGenerationPanel.WaitingSummary(ready));
+        Assert.Equal("<color=#ebc76e>Starting area ready</color> · 3 built · 12 left · 1 failed",
+            RoadGenerationPanel.WaitingSummary(Snapshot("Waiting", RoadPlayNow.Ready, 4, 16, failed: 1, left: 12)));
+        Assert.Equal("Starting area ready: 3 of 16 islands built, 12 left, 1 failed", Snapshot("Waiting", RoadPlayNow.Ready, 4, 16, failed: 1, left: 12).Text);
+    }
+
+    /// <summary>Once the starting area is ready (phase "Waiting"), the footer keeps the exact same two-button layout as while
+    /// preparing/generating (left .08..48, right .52..92) with the left button labelled "Return to menu", disabled while a
+    /// logout stops background islands, and explaining that the starting area's roads are kept.</summary>
+    [Fact]
+    public void WaitingFooterKeepsTwoButtonLayoutWithReturnToMenu()
+    {
+        var building = Snapshot("Generating", RoadPlayNow.Preparing, 1, 3);
+        var ready = Snapshot("Waiting", RoadPlayNow.Ready, 4, 16, left: 12);
+
+        var buildingFooter = RoadGenerationPanel.Footer(RoadGenerationPanel.CancelShown(building), RoadGenerationPanel.PlayShown(building));
+        var waitingFooter = RoadGenerationPanel.Footer(RoadGenerationPanel.CancelShown(ready), RoadGenerationPanel.PlayShown(ready));
+        Assert.Equal(((.08f, .48f), (.52f, .92f)), buildingFooter);
+        Assert.Equal(buildingFooter, waitingFooter);
+
+        Assert.Equal("Return to menu", RoadGenerationPanel.CancelLabel(ready));
+        Assert.Equal("Returning to menu…", RoadGenerationPanel.CancelLabel(ready, logoutWaiting: true));
+        Assert.Equal("Cancel and return to menu", RoadGenerationPanel.CancelLabel(building));
+        Assert.Equal("Cancel, keep the roads as they were", RoadGenerationPanel.CancelLabel(building, operatorRun: true));
+        Assert.Equal("Stopping generation…", RoadGenerationPanel.CancelLabel(Snapshot("Stopping", RoadPlayNow.None)));
+        Assert.Equal("Return to menu", RoadGenerationPanel.CancelLabel(Snapshot("ReturningToMenu", RoadPlayNow.None)));
+        Assert.Equal("Return to menu", RoadGenerationPanel.CancelLabel(Snapshot("MenuFailed", RoadPlayNow.None)));
+
+        Assert.True(RoadGenerationPanel.CancelEnabled(ready, logoutWaiting: false));
+        Assert.False(RoadGenerationPanel.CancelEnabled(ready, logoutWaiting: true));
+        Assert.False(RoadGenerationPanel.CancelEnabled(Snapshot("Finalizing", RoadPlayNow.Preparing)));
+        Assert.False(RoadGenerationPanel.CancelEnabled(Snapshot("Stopping", RoadPlayNow.None)));
+
+        Assert.Equal("Keep the starting area's roads, stop background generation, and return to the menu.",
+            RoadGenerationPanel.CancelTooltip(ready));
+        Assert.Contains("Discard this unfinished road network", RoadGenerationPanel.CancelTooltip(building));
+        Assert.Contains("keep the roads as they were", RoadGenerationPanel.CancelTooltip(building, operatorRun: true));
+    }
+
+    /// <summary>The starting area's islands (every island the panel shows before Play now) are tagged in the colour Play now turns
+    /// when it can be pressed; any other run's rows are as they were.</summary>
+    [Fact]
+    public void TheStartingAreasIslandsAreTaggedInPlayNowsColour()
+    {
+        Assert.Equal("Island 3 · <color=#ebc76e>Starting area</color> · Building roads to Crypt4 (340 m)\n<size=85%>18 of 40 locations · 15 reached · 3 unreached\n12.4 km · 6 bridges · 9 staircases · 4m 12s</size>",
+            RoadGenerationPanel.RowText(Row(), starting: true));
+        Assert.Equal(RoadGenerationPanel.RowText(Row()), RoadGenerationPanel.RowText(Row(), starting: false));
+    }
+
+    /// <summary>A fresh press after Play now is enabled: a submit or click in the frame it became pressable, a
+    /// mouse held down over it from before, or any press while disabled, starts nothing; a new press after does. Disabling and
+    /// enabling again asks for a new press again.</summary>
+    [Fact]
+    public void PlayNowTakesOnlyAFreshPressAfterItIsEnabled()
+    {
+        var press = new RoadGenerationPanel.FreshPress();
+        Assert.False(press.Accepts(1, pointer: false));
+        press.PointerDown(5);
+        press.Enabled(true, 10);
+        Assert.False(press.Accepts(10, pointer: false), "a submit in the frame it was enabled");
+        Assert.False(press.Accepts(11, pointer: true), "a mouse held down from before it was enabled");
+        Assert.True(press.Accepts(11, pointer: false));
+        press.PointerDown(12);
+        Assert.True(press.Accepts(12, pointer: true));
+        press.Enabled(true, 20);
+        Assert.True(press.Accepts(13, pointer: true), "staying enabled keeps its first frame");
+        press.Enabled(false, 30);
+        Assert.False(press.Accepts(31, pointer: false));
+        press.Enabled(true, 40);
+        Assert.False(press.Accepts(41, pointer: true));
+        Assert.True(press.Accepts(41, pointer: false));
+    }
 }

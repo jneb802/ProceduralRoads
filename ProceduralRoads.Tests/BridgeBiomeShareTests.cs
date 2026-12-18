@@ -6,7 +6,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// Whether a bridge is a Mistlands one is the staircases' rule (StairKit.InMistlands: at least 40 % of it in the Mistlands),
-/// over its length from bank to bank, not the biome at its centre (assistant-written, 6 Nov 2026): a bridge whose first
+/// over its length from bank to bank, not the biome at its centre: a bridge whose first
 /// 40 % is in the Mistlands takes the Mistlands kit though its middle is not, and one with less takes the wooden kits.
 /// </summary>
 public sealed class BridgeBiomeShareTests : System.IDisposable
@@ -56,9 +56,26 @@ public sealed class BridgeBiomeShareTests : System.IDisposable
         var world = new EdgeWorld { Edge = edge };
         RoadCrossing c = Bridge();
         Assert.Equal(mistlands, BridgeStructures.InMistlands(c, world));
-        Assert.Equal(mistlands, BridgeStructures.Fits(BridgeStructures.Kit.DvergrWood, c, world));
-        Assert.Equal(!mistlands, BridgeStructures.Fits(BridgeStructures.Kit.WoodRail, c, world));
-        Assert.Equal(!mistlands, BridgeStructures.Fits(BridgeStructures.Kit.WoodBraced, c, world));
+        Assert.Equal(mistlands, BridgeStructures.Fits(BridgeStructures.Kit.DvergrWood, c, world, TestRecord.Current));
+        Assert.Equal(!mistlands, BridgeStructures.Fits(BridgeStructures.Kit.WoodRail, c, world, TestRecord.Current));
+        Assert.Equal(!mistlands, BridgeStructures.Fits(BridgeStructures.Kit.WoodBraced, c, world, TestRecord.Current));
         Assert.Equal(mistlands, StairKit.InMistlands(RoadBiome.Samples(new[] { c.FromBank, c.ToBank }), (x, z) => world.GetBiome(x, z)));
+    }
+
+    /// <summary>A line's share read as its samples are walked (RoadBiome.LeansAlong, no list of them made) is the share of its
+    /// samples (RoadBiome.Samples read by RoadBiome.Leans), on random lines and biome edges, ties at the share included.</summary>
+    [Fact]
+    public void ALinesShareReadAsItIsWalkedIsItsSamplesShare()
+    {
+        var rng = new System.Random(20261207);
+        for (int round = 0; round < 2000; round++)
+        {
+            var line = new Vector2[1 + rng.Next(4)];
+            for (int i = 0; i < line.Length; i++) line[i] = new Vector2((float)(rng.NextDouble() * 60 - 30), (float)(rng.NextDouble() * 60 - 30));
+            float edge = (float)(rng.NextDouble() * 60 - 30);
+            Heightmap.Biome At(float x, float z) => x < edge ? Heightmap.Biome.Mistlands : Heightmap.Biome.Meadows;
+            Assert.Equal(RoadBiome.Leans(RoadBiome.Samples(line), At, StairKit.MistlandsKitBelongs),
+                RoadBiome.LeansAlong(line, At, StairKit.MistlandsKitBelongs));
+        }
     }
 }

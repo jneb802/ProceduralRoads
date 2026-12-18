@@ -93,6 +93,36 @@ public sealed class PlacedLocation
     /// <summary>The landings its road aims for before its fallback (<see cref="Targets"/>), what a road "onto an entrance" arrives on:
     /// its entrances, or, without entrances, its own landing (<see cref="Shape"/>).</summary>
     public IReadOnlyList<PlacedLocationShape> EntranceTargets => Entrances.Count > 0 ? Entrances : new[] { Shape };
+
+    /// <summary>Whether <paramref name="p"/> is within the one reach (RoadNetworkGenerator.PlacedLocationReach) of a landing of its
+    /// <see cref="EntranceTargets"/>: every reach rule measures from the landing, never the centre. Read by the no-staircase rule (LocationRules.NoStaircaseEndingAt).</summary>
+    public bool WithinReach(Vector2 p)
+    {
+        foreach (PlacedLocationShape target in EntranceTargets)
+            if (Vector2.Distance(p, target.Landing) <= RoadNetworkGenerator.PlacedLocationReach) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Why a staircase arriving on its levelled-area fallback (<see cref="PlacedLocationShape.LevelledArea"/>) and ending at
+    /// <paramref name="end"/> is refused: it ends beside an entrance's mouth instead of on that entrance's landing, within the
+    /// network's reach of its door landing (RoadNetworkGenerator.LandingReach, how near a way must come to reach a landing) but
+    /// off its way in (<see cref="PlacedLocationShape.InDoorCorridor"/>): reject, never protect (e.g. a 4 m staircase down to a
+    /// crypt, none of its ways onto the entrance's landing laid, that would arrive on the levelled ground on the mound beside
+    /// the mouth, its end against the entrance's side). Refused as any way onto a landing is
+    /// (RoadNetworkGenerator.PlanEntry): the next start or target is tried, and with none the road arrives otherwise or not at
+    /// all. Null where it is not refused: another target, a location with no entrance, or an end away from every mouth.
+    /// </summary>
+    internal string? BesideAMouth(PlacedLocationShape target, Vector2 end)
+    {
+        if (!target.LevelledArea) return null;
+        foreach (PlacedLocationShape entrance in Entrances)
+            if (entrance.Door is Vector2 door && Vector2.Distance(end, door) <= RoadNetworkGenerator.LandingReach && !entrance.InDoorCorridor(end))
+                return FormattableString.Invariant($"{BesideAMouthRefusal} (entrance {entrance.Entrance}, its door landing {Vector2.Distance(end, door):F1} m off at ({door.x:F1}, {door.y:F1}))");
+        return null;
+    }
+
+    internal const string BesideAMouthRefusal = "ends beside an entrance's mouth, not on its landing";
     /// <summary>What its road aims for, in order (<see cref="RoadNetworkGenerator.PlanEntry"/>): its entrances, nearest the road's end
     /// first, or, without entrances, its own landing; then its fallback (<see cref="Fallback"/>).</summary>
     public IEnumerable<PlacedLocationShape> Targets
@@ -126,6 +156,12 @@ public static class PlacedLocations
     internal static IEnumerable<PlacedLocationRecord> Records => s_known.Values;
     public static IReadOnlyList<PlacedLocationRecord> All => s_known.Values.OrderBy(r => r.Centre.x).ThenBy(r => r.Centre.y).ToList();
     public static int Count => s_known.Count;
+    /// <summary>The records of Locations on <paramref name="on"/> are gone (RoadNetworkGenerator.KeepNetworkOff), before the
+    /// generation makes the rest ready (<see cref="PrepareSteps"/>).</summary>
+    internal static void ForgetOn(Func<Vector2, bool> on)
+    {
+        foreach (var entry in s_known) if (on(entry.Value.Centre)) s_known.TryRemove(entry.Key, out _);
+    }
     public static void Reset()
     {
         s_known.Clear();
@@ -134,15 +170,16 @@ public static class PlacedLocations
         s_preloaded.Clear();
         s_aimed.Clear();
         s_aimedLanding.Clear();
-        s_landed.Clear();
+        ForgetLanded();
         s_whyNotPlaced.Clear();
         lock (s_expected) { s_expected.Clear(); s_expectedGeneration = -1; }
         ForgetNotPlaced();
         RoadStairRuns.ForgetGround();
     }
 
-    /// <summary>The locations ready for the roads, by centre: <see cref="Prepare"/>d from the records.</summary>
-    private static readonly Dictionary<(float, float), PlacedLocation> s_ready = new();
+    /// <summary>The locations ready for the roads, by centre: <see cref="Prepare"/>d from the records. Filled on the main thread
+    /// before a generation's islands are planned, each entry whole before it is added; read from any thread.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), PlacedLocation> s_ready = new();
 
     /// <summary>The ground each location on the preload list leaves, by its centre: its record's preload
     /// (<see cref="PrepareOne"/>, <see cref="Ready"/>), landing or none: no other location's ground is ever known.
@@ -167,7 +204,7 @@ public static class PlacedLocations
     /// (not <see cref="Preloaded"/>, not ready to land on): its road still stops at its edge (RoadLocationProtection.Enterable), but
     /// aims at its landing as placed (<see cref="TryGetAimedLanding"/>), else at the ground its placing left
     /// (<see cref="TryGetAimed"/>: its root and levelling as placed, its ground published for every reader). No other biome's.</summary>
-    internal static bool PlaceMistlandsDestinations = true;
+    internal static bool PlaceMistlandsDestinations => RoadRules.Ambient.PlaceMistlandsDestinations;
 
     /// <summary>Whether a LocationInstance not on the preload list is placed only to aim its road at (<see cref="PlaceMistlandsDestinations"/>).</summary>
     private static bool AimsAt(Heightmap.Biome biome) => RoadRules.For(biome).AimedAt && PlaceMistlandsDestinations;
@@ -193,33 +230,46 @@ public static class PlacedLocations
     /// over its grid with its own levelling, and its landing from its flat. Main thread, before the
     /// islands are generated; a location whose levelling has no flat is left out (no landing to go to).
     /// </summary>
-    public static void Prepare(Func<float, float, float> natural)
+    public static void Prepare(Func<float, float, float> natural, RoadRules rules)
     {
         WorldGenerator world = RoadNetworkGenerator.GenerationWorld
             ?? throw new InvalidOperationException("placed LocationInstances are prepared with no world generator");
-        using var preparation = new RoadPreparation(p => PrepareSteps(natural, p, world));
+        using var preparation = new RoadPreparation(p => PrepareSteps(natural, p, world, rules));
         preparation.Drain();
     }
 
     /// <summary><see cref="Prepare"/> as a road generation's preparation steps: one location a step, counted on
-    /// its own stage of the loading panel.</summary>
-    internal static IEnumerable<bool> PrepareSteps(Func<float, float, float> natural, RoadPreparation preparation, WorldGenerator world)
+    /// its own stage of the loading panel. A generation passes its <paramref name="destinations"/>: each the game places after its
+    /// roads whose landing its levelling alone settles (<see cref="Predictable"/>) is given a record first, from its predicted ground
+    /// (<see cref="Predicted"/>), and made ready with the rest, so the one placed approach owner serves it as it serves a Location
+    /// placed first. With <paramref name="whilePlaying"/> (a staged queue prepared again during play,
+    /// RoadNetworkGenerator.BeginStagedResume) the locations made ready before stay readable while the steps run: each is made
+    /// ready again in place, with the same record and ground, never cleared first and missing for frames.</summary>
+    internal static IEnumerable<bool> PrepareSteps(Func<float, float, float> natural, RoadPreparation preparation, WorldGenerator world,
+        RoadRules rules, IEnumerable<Vector2>? destinations = null, bool whilePlaying = false)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
-        s_ready.Clear();
-        s_ground.Clear();
-        s_preloaded.Clear();
-        s_aimed.Clear();
-        s_aimedLanding.Clear();
+        if (!whilePlaying)
+        {
+            s_ready.Clear();
+            s_ground.Clear();
+            s_preloaded.Clear();
+            s_aimed.Clear();
+            s_aimedLanding.Clear();
+        }
         RoadStairRuns.ForgetGround();
+        if (destinations != null)
+            foreach (Vector2 centre in destinations.Distinct())
+                if (Predicted(centre, world, rules) is PlacedLocationRecord predicted) Remember(predicted);
         var records = s_known.Values.ToList();
         if (records.Count == 0) yield break;
         preparation.BeginStage("Rebuilding placed locations' ground", records.Count, "locations"); yield return true;
         var unready = new List<PlacedLocationRecord>();
         foreach (PlacedLocationRecord r in records)
         {
-            // Placed only to aim at (the switch on, not on the preload list): its ground published, no landing to go onto.
-            if (AimedOnly(r, world)) { PrepareAimed(r, natural); preparation.Checkpoint(); yield return true; continue; }
+            // Placed only to aim at (the switch on, not on the preload list): its ground published, no landing to go onto; but one
+            // whose landing its levelling alone settles (Predictable) is made ready, the one placed approach owner's to serve.
+            if (AimedOnly(r, world) && !Predictable(r.Centre, r.Prefab, r.Root, r.Ops, rules)) { PrepareAimed(r, natural); preparation.Checkpoint(); yield return true; continue; }
             if (!PrepareOne(r, natural)) unready.Add(r);
             preparation.Checkpoint(); yield return true;
         }
@@ -232,6 +282,42 @@ public static class PlacedLocations
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
                 $"[LOCATIONS] {unready.Count} placed location(s) with no landing to go onto (no flat among the levelling it kept, nor level ground its smoothing leaves: reached at its ring; or no ground grid): ") +
                 string.Join(", ", unready.Select(r => FormattableString.Invariant($"{r.Prefab} at ({r.Centre.x:F0}, {r.Centre.y:F0})"))));
+    }
+
+    /// <summary>
+    /// Whether the landing of the Location at <paramref name="centre"/> (<paramref name="prefab"/>, standing at <paramref name="root"/>)
+    /// is settled by its levelling alone, whichever way the game turns it, and a staircase may serve it (RoadNetworkGenerator.ApproachStairsAt:
+    /// a boss's entrance anywhere, a Location in the Mountains): its levelling known, one platform height (LocationLevelling.PlatformHeight),
+    /// its widest flat round its centre (<see cref="RoadStairRuns.FlatOf"/>) and nothing of it off its centre (<see cref="TurnsItsGround"/>).
+    /// Such a Location is not placed before its roads (<see cref="NeedsPlacing(string, bool, bool, Heightmap.Biome, IReadOnlyList{LevelOp}?)"/>):
+    /// its record is made from its predicted ground (<see cref="Predicted"/>) and it is made ready on it as a placed one is.
+    /// </summary>
+    internal static bool Predictable(Vector2 centre, string prefab, float root, IReadOnlyList<LevelOp>? ops, RoadRules rules) =>
+        ops != null && ops.Count > 0 && RoadNetworkGenerator.ApproachStairsAt(centre, prefab, rules)
+        && LocationLevelling.PlatformHeight(root, ops).HasValue && RoadStairRuns.FlatOf(ops) is LevelOp flat && flat.Concentric
+        && !TurnsItsGround(ops);
+
+    /// <summary>
+    /// The record of a destination the game places after its roads whose landing its levelling alone settles (<see cref="Predictable"/>),
+    /// made from its predicted ground without placing it: its turn and root as the game will give them (SeededLocationTurn.Predict, on
+    /// the ground its raycast hits, SeededLocationTurn.MeshGround), its levelling (LocationLevelling.OpsAt), no parts drawn and no rocks
+    /// read, by the one record builder (PlacedLocationReader.Record). Its ground is then the one vertex-exact build every placed
+    /// Location's is (<see cref="PrepareOne"/>, PlacedLocationGround.Build: the build <see cref="ExpectedGround"/> makes). Null for a
+    /// destination with a record already, one the load places first (<see cref="PlacesFirst(ZoneSystem.LocationInstance, WorldGenerator)"/>),
+    /// one in a zone left as it is (NetworkCutoff), or one not predictable. Main thread.
+    /// </summary>
+    private static PlacedLocationRecord? Predicted(Vector2 centre, WorldGenerator world, RoadRules rules)
+    {
+        if (TryGet(centre, out _) || !LocationPrefabLevelling.LocationAt(centre, out ZoneSystem.LocationInstance instance, out _)) return null;
+        Vector2s zone = ZoneSystem.GetZone(instance.m_position);
+        string prefab = instance.m_location.m_prefab.name ?? "";
+        // The cheap test first: LocationLevelling.OpsAt is a world search.
+        if (!RoadNetworkGenerator.ApproachStairsAt(centre, prefab, rules)) return null;
+        IReadOnlyList<LevelOp>? ops = LocationLevelling.OpsAt(centre);
+        if (ops == null || NetworkCutoff.Excludes(zone) || PlacesFirst(instance, world)) return null;
+        Quaternion turn = SeededLocationTurn.Predict(instance, zone, (x, z) => SeededLocationTurn.MeshGround(x, z, world), out float root);
+        if (!Predictable(centre, prefab, root, ops, rules)) return null;
+        return PlacedLocationReader.Record(centre, prefab, turn.eulerAngles.y, root, ops, (_, _, _) => new List<LocationRock>());
     }
 
     /// <summary>One record made ready: its ground published (<see cref="GroundAt(Vector2)"/>) whenever it has a grid, a
@@ -392,6 +478,21 @@ public static class PlacedLocations
         RoadLocationProtection.NearestFootprint(p, 0f, out RoadLocationProtection.Footprint f) && s_ground.TryGetValue(RoadNetworkGenerator.LocationKey(f.Centre), out Func<float, float, float>? ground)
             ? ground(p.x, p.y) : null;
 
+    /// <summary>The ground a placed Location leaves at <paramref name="p"/> (<paramref name="levelled"/>, <see cref="GroundAt(Vector2)"/>)
+    /// and the ground of its freshly built zone there, before its levelling (<paramref name="unlevelled"/>,
+    /// SeededLocationTurn.MeshGround): the two the game snaps a Location's stakes onto (Full mode, Ghost mode). False outside a
+    /// footprint, where the Location's ground is not known, or with no world. The rock pass's band for those stakes
+    /// (RockClearances.Band).</summary>
+    public static bool GroundsAt(Vector2 p, out float levelled, out float unlevelled)
+    {
+        levelled = unlevelled = float.NaN;
+        WorldGenerator? world = WorldGenerator.instance;
+        if (world == null || GroundAt(p) is not float known || float.IsNaN(known)) return false;
+        levelled = known;
+        unlevelled = SeededLocationTurn.MeshGround(p.x, p.y, world);
+        return true;
+    }
+
     /// <summary>
     /// The ground as locations will leave it (one owner, which every staircase planner reads): in the footprint of a location placed
     /// before its roads the ground it levels (<see cref="GroundAt(Vector2)"/>), anywhere else the natural ground. A road's
@@ -480,13 +581,78 @@ public static class PlacedLocations
     /// on it, its last piece 9.0 m from the shape's point; a frost cave's 9.3 m).</summary>
     public static void MarkLanded(Vector2 centre)
     {
-        s_landed[RoadNetworkGenerator.LocationKey(centre)] = 0;
+        var key = RoadNetworkGenerator.LocationKey(centre);
+        int tag = CrossIslandReads.Tag;
+        if (CrossIslandReads.IsHidden(tag))
+        {
+            s_stagedLanded.GetOrAdd(tag, _ => new System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>())[key] = 0;
+            s_anyStagedLanded = true;
+        }
+        else s_landed[key] = 0;
         RoadNetworkGenerator.IslandNetworkChanged();
     }
+
+    /// <summary>The landings an island hidden while it builds (CrossIslandReads.Hide) made, by its tag: seen by its own worker
+    /// alone (<see cref="Landed"/>) until its show folds them in (<see cref="FoldStaged"/>), or they go with it
+    /// (<see cref="ForgetStaged"/>). Empty outside a staged run.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>> s_stagedLanded = new();
+    private static volatile bool s_anyStagedLanded;
+
+    /// <summary>A hidden island's landings join the published ones: at its show, on the main thread.</summary>
+    internal static void FoldStaged(int tag)
+    {
+        if (!s_stagedLanded.TryRemove(tag, out var staged)) return;
+        foreach (var key in staged.Keys) s_landed[key] = 0;
+        s_anyStagedLanded = CrossIslandReads.KeepsStaged(!s_stagedLanded.IsEmpty, t => t == tag);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s landings, for its checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag) =>
+        CheckpointCodec.WriteKeys(w, s_stagedLanded.TryGetValue(tag, out var staged) ? staged.Keys : Array.Empty<(float, float)>());
+
+    /// <summary>Hidden island <paramref name="tag"/>'s landings read back (<see cref="WriteIsland"/>) where it has none.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        if (s_stagedLanded.ContainsKey(tag)) throw new InvalidOperationException($"island {tag} already has landings");
+        var keys = CheckpointCodec.ReadKeys(r);
+        if (keys.Count == 0) return;
+        var staged = new System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>();
+        foreach (var key in keys) staged[key] = 0;
+        s_stagedLanded[tag] = staged;
+        s_anyStagedLanded = true;
+    }
+
+    /// <summary>The landings the hidden islands <paramref name="byTag"/> takes made go with them (RoadNetworkGenerator.ForgetNetworkOn).</summary>
+    internal static void ForgetStaged(Func<int, bool> byTag)
+    {
+        foreach (int tag in s_stagedLanded.Keys) if (byTag(tag)) s_stagedLanded.TryRemove(tag, out _);
+        s_anyStagedLanded = CrossIslandReads.KeepsStaged(!s_stagedLanded.IsEmpty, byTag);
+    }
+
     /// <summary>Forget which locations the network lands on: with the network they were landed by. The locations
     /// placed stay: they are the world's.</summary>
-    public static void ForgetLanded() => s_landed.Clear();
-    public static bool Landed(Vector2 centre) => s_landed.ContainsKey(RoadNetworkGenerator.LocationKey(centre));
+    public static void ForgetLanded()
+    {
+        s_landed.Clear();
+        s_stagedLanded.Clear();
+        s_anyStagedLanded = false;
+    }
+    /// <summary><see cref="ForgetLanded"/> for the locations on <paramref name="on"/> only (RoadNetworkGenerator.LeaveOutFailedIslands).</summary>
+    internal static void ForgetLandedOn(Func<Vector2, bool> on)
+    {
+        foreach (var key in s_landed.Keys) if (on(new Vector2(key.Item1, key.Item2))) s_landed.TryRemove(key, out _);
+        foreach (var staged in s_stagedLanded.Values)
+            foreach (var key in staged.Keys) if (on(new Vector2(key.Item1, key.Item2))) staged.TryRemove(key, out _);
+    }
+    /// <summary>Whether a road or staircase landed on the location (<see cref="MarkLanded"/>): one in the published network,
+    /// or, on the worker of an island hidden while it builds, one of its own.</summary>
+    public static bool Landed(Vector2 centre)
+    {
+        var key = RoadNetworkGenerator.LocationKey(centre);
+        if (s_landed.ContainsKey(key)) return true;
+        int me;
+        return s_anyStagedLanded && (me = CrossIslandReads.Me) != 0 && s_stagedLanded.TryGetValue(me, out var staged) && staged.ContainsKey(key);
+    }
 
     /// <summary>
     /// HARD RULE: a location the game leaves for a player to find (unique, or shown on the map once placed or always) is
@@ -494,13 +660,13 @@ public static class PlacedLocations
     /// location gathering leaves such a location out of every destination list, and road_connect refuses it as the location it
     /// names (ManualRoads.LocationAt).
     /// </summary>
-    /// <remarks>Not Hildir's quest locations while roads go to them (<see cref="RoadNetworkOptions.HildirQuestLocations"/>): placed
-    /// first like the other caves, their map icons held back until a player comes near (<see cref="HiddenLocationIcons"/>).
-    /// Not the map icon of a location another mod registers or the config lists (a village, a port): asking for roads to
+    /// <remarks>Not the map icon of a location another mod registers or the config lists (a village, a port): asking for roads to
     /// it is the choice, and its icon is held back the same way. A unique location stays the player's, registered or not.</remarks>
     public static bool PlayerDecides(string prefab, bool unique, bool iconPlaced, bool iconAlways) =>
-        !RoadNetworkGenerator.HildirRoads(prefab)
-        && (unique || ((iconPlaced || iconAlways) && !RoadNetworkGenerator.IsCustomLocation(prefab)));
+        PlayerDecides(prefab, unique, iconPlaced, iconAlways, RoadNetworkGenerator.SearchRules ?? RoadRules.FromConfig());
+
+    internal static bool PlayerDecides(string prefab, bool unique, bool iconPlaced, bool iconAlways, RoadRules rules) =>
+        unique || ((iconPlaced || iconAlways) && !RoadNetworkGenerator.IsCustomLocation(prefab, rules));
 
     /// <summary>
     /// Whether a location is placed before its roads (the one owner): where the ground it leaves is only known once it is
@@ -518,9 +684,9 @@ public static class PlacedLocations
     /// Come close to: one that turns to face downhill (the caves, the Mistlands' entrances, towers and digs), any in the
     /// Mistlands (hard ground, a staircase where a road cannot get there), or a boss's entrance (reached only on its own
     /// landing, <see cref="RoadNetworkGenerator.OwnLandingOnly"/>), and a location with a door, wherever it is: a crypt's road
-    /// ends in front of its door (<see cref="PlacedLocationShape.DoorLandings"/>), which turns with it. Placing costs loading
-    /// time, so not every location elsewhere: one turned at random elsewhere keeps the outskirts end. The load places every one, however long that takes (the
-    /// player can cancel it); one that still was not placed before its roads gets none (<see cref="NotPlaced"/>).
+    /// ends in front of its door (<see cref="PlacedLocationShape.DoorLandings"/>), which turns with it. Not
+    /// every location elsewhere: one turned at random elsewhere keeps the outskirts end. Its placing is predicted before its
+    /// roads (LocationsFirstLoad, SeededLocationTurn); one whose placing could not be predicted or read gets none (<see cref="NotPlaced"/>).
     /// </summary>
     public static bool NeedsPlacing(string prefab, bool slopeRotation, bool randomRotation, Heightmap.Biome biome, IReadOnlyList<LevelOp>? ops) =>
         NeedsPlacing(prefab, slopeRotation, randomRotation, () => biome, () => ops);

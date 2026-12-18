@@ -37,7 +37,7 @@ public sealed class RememberedEndsTests : IDisposable
 
     private RoadCrossing Fresh()
     {
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _)!;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _, TestRecord.Current)!;
         c.FromIndex = 1; c.ToIndex = 2;
         return c;
     }
@@ -51,7 +51,7 @@ public sealed class RememberedEndsTests : IDisposable
         RoadCrossing c = Fresh();
         change?.Invoke(c);
         var path = Road(c, off);
-        var unmet = StructureEnds.MeetEndsRemembered(path, new List<RoadCrossing> { c }, world, cap, NoSteps, (_, _) => false, RoadConstants.DefaultRoadWidth);
+        var unmet = StructureEnds.MeetEndsRemembered(path, new List<RoadCrossing> { c }, world, cap, RoadRules.Plain, NoSteps, (_, _) => false, RoadConstants.RoadWidth);
         return (path, c, unmet);
     }
 
@@ -66,6 +66,7 @@ public sealed class RememberedEndsTests : IDisposable
             object? a = f.GetValue(expected.crossing), b = f.GetValue(actual.crossing);
             if (a is System.Collections.IEnumerable ea && b is System.Collections.IEnumerable eb && a is not string)
                 Assert.Equal(System.Linq.Enumerable.Cast<object>(ea), System.Linq.Enumerable.Cast<object>(eb));
+            else if (a is StructureEnds.End || b is StructureEnds.End) Assert.Equal(MetEnds.Way(a as StructureEnds.End?), MetEnds.Way(b as StructureEnds.End?));
             else Assert.Equal(a, b);
         }
     }
@@ -97,8 +98,8 @@ public sealed class RememberedEndsTests : IDisposable
         {
             RoadCrossing c = Fresh();
             int before = StructureEnds.EndsRecalled;
-            StructureEnds.MeetEndsRemembered(Road(c), new List<RoadCrossing> { c }, world, float.PositiveInfinity, NoSteps, (_, _) => false,
-                RoadConstants.DefaultRoadWidth, mayMove, asked);
+            StructureEnds.MeetEndsRemembered(Road(c), new List<RoadCrossing> { c }, world, float.PositiveInfinity, RoadRules.Plain, NoSteps, (_, _) => false,
+                RoadConstants.RoadWidth, mayMove, asked);
             return StructureEnds.EndsRecalled - before;
         }
         Assert.Equal(0, Recalled(one));
@@ -114,12 +115,12 @@ public sealed class RememberedEndsTests : IDisposable
         RoadSpatialGrid.RemembersPlans = false;
         RoadCrossing c0 = Fresh();
         var shortEnd = new List<Vector2> { new(-60f, 0f), c0.FromBank, c0.ToBank, c0.ToBank + c0.Direction };
-        Assert.Same(c0, StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c0 }, world, float.PositiveInfinity, NoSteps, (_, _) => false, RoadConstants.DefaultRoadWidth));
+        Assert.Same(c0, StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c0 }, world, float.PositiveInfinity, RoadRules.Plain, NoSteps, (_, _) => false, RoadConstants.RoadWidth));
         RoadSpatialGrid.RemembersPlans = true;
         RoadCrossing c1 = Fresh(), c2 = Fresh();
-        StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c1 }, world, float.PositiveInfinity, NoSteps, (_, _) => false, RoadConstants.DefaultRoadWidth);
+        StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c1 }, world, float.PositiveInfinity, RoadRules.Plain, NoSteps, (_, _) => false, RoadConstants.RoadWidth);
         int before = StructureEnds.EndsRecalled;
-        Assert.Same(c2, StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c2 }, world, float.PositiveInfinity, NoSteps, (_, _) => false, RoadConstants.DefaultRoadWidth));
+        Assert.Same(c2, StructureEnds.MeetEndsRemembered(new List<Vector2>(shortEnd), new List<RoadCrossing> { c2 }, world, float.PositiveInfinity, RoadRules.Plain, NoSteps, (_, _) => false, RoadConstants.RoadWidth));
         Assert.Equal(before + 1, StructureEnds.EndsRecalled);
     }
 

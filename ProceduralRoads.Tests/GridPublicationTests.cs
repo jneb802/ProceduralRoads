@@ -35,7 +35,7 @@ public sealed class GridPublicationTests : IDisposable
     public void FirstPublishedPointsAreVisibleToSettlementBeforeAndAfterReload(bool cuts, bool ordinaryRoadFirst)
     {
         if (ordinaryRoadFirst)
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300, 300), new(340, 300) }, 4, WorldGenerator.instance);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300, 300), new(340, 300) }, 4, WorldGenerator.instance, RoadRules.Plain);
         if (cuts)
             RoadSpatialGrid.CommitCuts(new[] { new Vector3(0, 28, 0) }, StairLayout.CutRadius * 2f);
         else
@@ -43,7 +43,7 @@ public sealed class GridPublicationTests : IDisposable
         RoadSpatialGrid.FinalizeRoadNetwork();
         var zone = new Vector2s(0, 0);
         var before = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        float beforeGround = RoadTerrainModifier.FinishedGround((_, _) => 30)(0, 0);
+        float beforeGround = RoadTerrainModifier.FinishedGround((_, _) => 30, TestRecord.Current)(0, 0);
         bool initialized = RoadSpatialGrid.IsInitialized;
         int records = RoadSpatialGrid.StoredPointRecords, version = RoadSpatialGrid.RoadNetworkVersion;
         float? length = RoadSpatialGrid.CommittedPathLengthMeters;
@@ -51,7 +51,7 @@ public sealed class GridPublicationTests : IDisposable
         RoadSpatialGrid.Clear();
         Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(saved));
         var after = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        float afterGround = RoadTerrainModifier.FinishedGround((_, _) => 30)(0, 0);
+        float afterGround = RoadTerrainModifier.FinishedGround((_, _) => 30, TestRecord.Current)(0, 0);
         Assert.True(initialized, $"cuts={cuts}, roadFirst={ordinaryRoadFirst}: stored={records}, visible before/after={before.Count}/{after.Count}, finished ground={beforeGround:R}/{afterGround:R}");
         Assert.NotEmpty(before);
         Assert.All(before, p => Assert.Equal(cuts, p.cutOnly));
@@ -90,5 +90,209 @@ public sealed class GridPublicationTests : IDisposable
             new List<RoadPointDebugInfo>(), 4, 0, false));
         Assert.True(RoadSpatialGrid.IsInitialized);
         Assert.Equal(0, RoadSpatialGrid.StoredPointRecords);
+    }
+
+    /// <summary>An island hidden while it builds (CrossIslandReads.Hide) is not in any read off a worker, whole-store walkers
+    /// included: the zones with roads, the stored points' snapshot, the join targets and the ring reads equal the visible
+    /// network's alone, while its worker commits a point into a published cell, stops outside the writer, and commits a
+    /// cell of its own. Its own worker sees it throughout. Shown, every reader sees it once; a snapshot taken before the
+    /// show keeps what it held. Discarded (forgotten by tag while hidden), nothing of it is left.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenIslandsPointsAreInNoReadOffAWorkerUntilShown(bool show)
+    {
+        const int hidden = 5;
+        Vector2 a = new(0f, 0f), shared = new(12f, 0f), own = new(520f, 520f);
+        try
+        {
+            RoadSpatialGrid.CommitLevelled(new[] { a }, new[] { 30f }, 4f);
+            var zonesA = RoadSpatialGrid.GetZonesWithRoadPoints();
+            var pointsA = Positions(RoadSpatialGrid.SnapshotAllRoadPoints());
+            var targetsA = RoadSpatialGrid.RoadTargets(_ => true);
+            var zoneA = Positions(RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(0, 0)));
+            Assert.NotEmpty(zonesA);
+            void ReadsAsA(string when)
+            {
+                Assert.True(zonesA.SetEquals(RoadSpatialGrid.GetZonesWithRoadPoints()), when);
+                Assert.Equal(pointsA, Positions(RoadSpatialGrid.SnapshotAllRoadPoints()));
+                Assert.Equal(targetsA, RoadSpatialGrid.RoadTargets(_ => true));
+                Assert.Equal(zoneA, Positions(RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(0, 0))));
+                Assert.False(RoadSpatialGrid.TryGetRoadWithin(own, 10f, out _), when);
+                Assert.Empty(RoadSpatialGrid.GetRoadPointsInZone(ZoneOf(own)));
+                Assert.All(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(shared.x, 0f, shared.y), 2f), p => Assert.NotEqual(hidden, p.island));
+            }
+
+            CrossIslandReads.Hide(hidden);
+            using var committedShared = new System.Threading.ManualResetEventSlim();
+            using var goOn = new System.Threading.ManualResetEventSlim();
+            bool sawOwnMidway = false, sawOwnAtEnd = false;
+            var worker = new System.Threading.Thread(() =>
+            {
+                CrossIslandReads.Current = hidden;
+                try
+                {
+                    RoadSpatialGrid.CommitLevelled(new[] { shared }, new[] { 31f }, 4f);
+                    sawOwnMidway = RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
+                    committedShared.Set();
+                    goOn.Wait(TimeSpan.FromSeconds(30));   // parked outside the writer: the main thread reads meanwhile
+                    RoadSpatialGrid.CommitLevelled(new[] { own }, new[] { 32f }, 4f);
+                    sawOwnAtEnd = RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _) && RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
+                }
+                finally { CrossIslandReads.Current = 0; committedShared.Set(); }
+            });
+            worker.Start();
+            try
+            {
+                Assert.True(committedShared.Wait(TimeSpan.FromSeconds(30)), "the worker did not commit");
+                ReadsAsA("midway");
+            }
+            finally { goOn.Set(); Assert.True(worker.Join(TimeSpan.FromSeconds(30)), "the worker did not return"); }
+            Assert.True(sawOwnMidway && sawOwnAtEnd, "its own worker sees what it committed");
+            ReadsAsA("built, still hidden");
+            Assert.True(CrossIslandReads.On(hidden, () => RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _)));
+            Assert.False(CrossIslandReads.On(hidden + 1, () => RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _)));
+
+            var heldBeforeShow = Positions(RoadSpatialGrid.SnapshotAllRoadPoints());
+            if (show)
+            {
+                CrossIslandReads.Show(hidden);
+                Assert.True(RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _));
+                Assert.Contains(ZoneOf(own), RoadSpatialGrid.GetZonesWithRoadPoints());
+                var all = Positions(RoadSpatialGrid.SnapshotAllRoadPoints());
+                Assert.Contains(own, all);
+                Assert.Contains(shared, all);
+                Assert.Single(RoadSpatialGrid.RoadTargets(_ => true), p => p == own);
+                Assert.Equal(pointsA, heldBeforeShow);
+            }
+            else
+            {
+                RoadSpatialGrid.ForgetOn(tag => tag == hidden, _ => false, null);
+                CrossIslandReads.Discard(hidden);
+                ReadsAsA("discarded");
+                Assert.False(CrossIslandReads.On(hidden, () => RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _)));
+            }
+        }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>A shown island joins the network as one append (RoadSpatialGrid.AppendIsland): the version changes once, the
+    /// append chain grows by one, and what the appends since the version before owe (ZonesChangedSince, PendingPoints) is the
+    /// island's points and the zones its structures reach alone, the published network's zones none of it. Hidden, it may not
+    /// append; an island that laid no point appends nothing.</summary>
+    [Fact]
+    public void AShownIslandJoinsAsOneAppendOwingOnlyItsOwnZones()
+    {
+        const int island = 6;
+        Vector2 a = new(0f, 0f), own = new(520f, 520f);
+        Vector2s reach = new(30, 30);
+        try
+        {
+            RoadSpatialGrid.CommitLevelled(new[] { a }, new[] { 30f }, 4f);
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            CrossIslandReads.Hide(island);
+            CrossIslandReads.On(island, () => { RoadSpatialGrid.CommitLevelled(new[] { own }, new[] { 32f }, 4f); return 0; });
+            int before = RoadSpatialGrid.RoadNetworkVersion;
+            Assert.Throws<InvalidOperationException>(() => RoadSpatialGrid.AppendIsland(island, new[] { reach }));
+            CrossIslandReads.Show(island);
+
+            Assert.True(RoadSpatialGrid.AppendIsland(island, new[] { reach }));
+
+            Assert.NotEqual(before, RoadSpatialGrid.RoadNetworkVersion);
+            Assert.Equal(1, RoadSpatialGrid.AppendCount);
+            Assert.Equal(0, RoadSpatialGrid.AppendsCarriedBy(before));
+            var owed = RoadSpatialGrid.ZonesChangedSince(before)!;
+            Assert.Contains(ZoneOf(own), owed);
+            Assert.Contains(reach, owed);
+            Assert.DoesNotContain(ZoneOf(a), owed);
+            Assert.Empty(RoadSpatialGrid.PendingPoints(RoadSpatialGrid.GetRoadPointsInZone(ZoneOf(a)), before));
+            Assert.All(RoadSpatialGrid.PendingPoints(RoadSpatialGrid.GetRoadPointsInZone(ZoneOf(own)), before), p => Assert.Equal(1, p.addition));
+            Assert.NotEmpty(RoadSpatialGrid.PendingPoints(RoadSpatialGrid.GetRoadPointsInZone(ZoneOf(own)), before));
+            Assert.Empty(RoadSpatialGrid.ZonesChangedSince(RoadSpatialGrid.RoadNetworkVersion)!);
+            int after = RoadSpatialGrid.RoadNetworkVersion;
+            Assert.False(RoadSpatialGrid.AppendIsland(island + 1, new[] { reach }));
+            Assert.Equal(after, RoadSpatialGrid.RoadNetworkVersion);
+            Assert.Equal(1, RoadSpatialGrid.AppendCount);
+        }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
+    private static Vector2s ZoneOf(Vector2 p) => ZoneSystem.GetZone(new Vector3(p.x, 0f, p.y));
+
+    private static List<Vector2> Positions(IEnumerable<RoadSpatialGrid.RoadPoint> points) =>
+        points.Select(p => p.p).OrderBy(p => p.x).ThenBy(p => p.y).ToList();
+
+    /// <summary>What a hidden island commits is not the published network's: its saved bytes, statistics, cells with roads
+    /// and version are the visible network's alone, through a commit into a published cell, a cell of its own and its
+    /// rollback, with a known and an unknown committed length. Its length waits for its show (FoldStaged). A hidden worker
+    /// that would move a published point is refused.</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void AHiddenIslandChangesNoSavedByteStatisticOrVersionOfThePublishedNetwork(bool lengthKnown, bool show)
+    {
+        const int hidden = 4;
+        try
+        {
+            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, 0), new(40, 0) }, 4, WorldGenerator.instance, RoadRules.Plain));
+            if (!lengthKnown)
+            {
+                byte[] known = RoadSpatialGrid.SerializeAllRoadPoints()!;
+                for (int i = known.Length - 5; i < known.Length; i++) known[i] = 0;   // [known-length 0][0f]: a length unknown
+                RoadSpatialGrid.Clear();
+                Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(known));
+            }
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            byte[] savedA = RoadSpatialGrid.SerializeAllRoadPoints()!;
+            RoadStatistics statsA = RoadSpatialGrid.Statistics;
+            int cellsA = RoadSpatialGrid.GridCellsWithRoads, versionA = RoadSpatialGrid.RoadNetworkVersion;
+            RoadSpatialGrid.RoadPoint published = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(20, 0, 0), 3f).First(p => p.IsRoad);
+            Assert.Equal(lengthKnown, statsA.CommittedPathLengthMeters.HasValue);
+            void PublishedAsA(string when)
+            {
+                Assert.Equal(savedA, RoadSpatialGrid.SerializeAllRoadPoints());
+                RoadStatistics now = RoadSpatialGrid.Statistics;
+                Assert.Equal((statsA.StoredPointRecords, statsA.Cells, statsA.CommittedPathLengthMeters), (now.StoredPointRecords, now.Cells, now.CommittedPathLengthMeters));
+                Assert.Equal(cellsA, RoadSpatialGrid.GridCellsWithRoads);
+                RoadSpatialGrid.FinalizeRoadNetwork();
+                Assert.True(versionA == RoadSpatialGrid.RoadNetworkVersion, when);
+            }
+
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(10, 20), new(30, 20) }, 4, WorldGenerator.instance, RoadRules.Plain));
+                Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(600, 600), new(640, 600) }, 4, WorldGenerator.instance, RoadRules.Plain));
+                Assert.Throws<InvalidOperationException>(() => RoadSpatialGrid.SetRoadHeights(new[] { (published, published.h + 1f) }));
+            }
+            finally { CrossIslandReads.Current = 0; }
+            PublishedAsA("built, hidden");
+            Assert.True(RoadSpatialGrid.StoredAt(new[] { published.p })![0].h == published.h, "the published point did not move");
+
+            if (show)
+            {
+                RoadSpatialGrid.FoldStaged(hidden);
+                CrossIslandReads.Show(hidden);
+                RoadStatistics now = RoadSpatialGrid.Statistics;
+                Assert.True(now.StoredPointRecords > statsA.StoredPointRecords && now.Cells > statsA.Cells);
+                Assert.Equal(lengthKnown, now.CommittedPathLengthMeters.HasValue);
+                if (lengthKnown) Assert.True(now.CommittedPathLengthMeters > statsA.CommittedPathLengthMeters + 50f);
+                Assert.NotEqual(savedA, RoadSpatialGrid.SerializeAllRoadPoints());
+                RoadSpatialGrid.FinalizeRoadNetwork();
+                Assert.NotEqual(versionA, RoadSpatialGrid.RoadNetworkVersion);
+            }
+            else
+            {
+                RoadSpatialGrid.ForgetOn(tag => tag == hidden, _ => false, null);
+                CrossIslandReads.Discard(hidden);
+                PublishedAsA("discarded");
+                RoadSpatialGrid.FoldStaged(hidden);   // nothing staged is left to fold
+                PublishedAsA("discarded, folded");
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }
 }

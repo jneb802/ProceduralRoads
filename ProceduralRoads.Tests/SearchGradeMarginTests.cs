@@ -44,7 +44,7 @@ public class SearchGradeMarginTests
     // The variance term prices a plane alike everywhere and only slows the
     // search; these tests are about the grade.
     private static RoadPathfinder Finder(WorldGenerator world, float cap) =>
-        new RoadPathfinder(world) { MaxGrade = cap, TerrainVarianceThreshold = 1000f, Stairs = false }; // road's margin, no staircases
+        new RoadPathfinder(world, RoadRules.Plain) { MaxGrade = cap, TerrainVarianceThreshold = 1000f, Stairs = false }; // road's margin, no staircases
 
     private static float SteepestAlong(IReadOnlyList<Vector2> path, WorldGenerator world)
     {
@@ -79,7 +79,7 @@ public class SearchGradeMarginTests
     {
         // The same causeway, the same cap, through each way into the search: point to point (FindPath), between end
         // sets (FindPathBetween) and back to a road already laid (FindPathToNetwork). They share one step price
-        // (RoadPathfinder.RoadMoveCost), so they must agree on which side of the ceiling a slope sits; the two grades
+        // (RoadPathfinder.RoadStepCost), so they must agree on which side of the ceiling a slope sits; the two grades
         // differ only in that.
         var world = new Causeway(grade);
         Vector2 from = new(0f, 0f), to = new(240f, 0f);
@@ -95,7 +95,7 @@ public class SearchGradeMarginTests
         RoadSpatialGrid.Clear();
         try
         {
-            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(240f, -4f), new(240f, 4f) }, 8f, world),
+            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(240f, -4f), new(240f, 4f) }, 8f, world, RoadRules.Plain),
                 "seed road was not stored, so this test would prove nothing");
             var finder = Finder(world, 0.35f);
             var joined = finder.FindPathToNetwork(from, JoinRadius, served: () => false); // no road within reach of the start
@@ -130,7 +130,7 @@ public class SearchGradeMarginTests
         using (GradeCap.At(0.35f))
         {
             RoadSpatialGrid.Clear();
-            bool stored = RoadSpatialGrid.AddRoadPath(path!, 8f, world);
+            bool stored = RoadSpatialGrid.AddRoadPath(path!, 8f, world, RoadRules.Plain);
             RoadSpatialGrid.Clear();
 
             Assert.False(stored);

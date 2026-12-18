@@ -30,7 +30,8 @@ public sealed class ManualRoadConnectTests : IDisposable
         .WithWorld(new SquareIsland()).WithZdos().WithZoneSystem().WithScene().WithNetwork(server: true).WithCommands().WithCheats();
     private readonly Terminal _console = new();
     private readonly int _joinRetries = RoadNetworkGenerator.JoinRetries;
-    private readonly float _junctionStep = RoadPathfinder.JunctionStep;
+    /// <summary>The settings this class's roads are planned with, commands included (RoadRules.FromConfig): plain roads joining at the junction step.</summary>
+    private static readonly RoadRules Rules = RoadRules.Plain with { JunctionStep = RoadPathfinder.DefaultJunctionStep };
 
     private readonly ITestOutputHelper _output;
 
@@ -38,18 +39,18 @@ public sealed class ManualRoadConnectTests : IDisposable
     {
         _output = output;
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); PlacedLocations.Reset(); StructureGround.Rebuild();
-        RoadNetworkGenerator.MarkLocationsReady(); RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadNetworkGenerator.MarkLocationsReady();
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadPathfinder.JunctionStep = RoadPathfinder.DefaultJunctionStep;
+        RoadRules.AmbientForTests = Rules;
         RoadNetworkGenerator.ConfigureFinders(f => { f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
         ManualRoadCommands.Register();
     }
 
     public void Dispose()
     {
-        ManualRoadCommands.NextFrame = null;
-        RoadNetworkGenerator.JoinRetries = _joinRetries;
-        RoadPathfinder.JunctionStep = _junctionStep;
+        ManualRoadCommands.OffMainThread = null;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
+        RoadRules.AmbientForTests = RoadRules.Plain;
         RoadNetworkGenerator.ConfigureFinders(null);
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); PlacedLocations.Reset(); StructureGround.Rebuild();
@@ -57,6 +58,27 @@ public sealed class ManualRoadConnectTests : IDisposable
     }
 
     private string[] Run(string line) { int from = _console.Output.Count; _console.TryRunCommand(line); return _console.Output.Skip(from).ToArray(); }
+
+    /// <summary>
+    /// The points a join aims at (RoadSpatialGrid.RoadTargets, road_connect's hints sampled from them by index) come in one order
+    /// for one network, sorted by x then z, however its map grew: two roads stored in either order give the same list.
+    /// </summary>
+    [Fact]
+    public void TheJoinTargetsOfANetworkComeInOneOrderWhateverOrderItsRoadsWereStoredIn()
+    {
+        var roads = new[] { Laid(new Vector2(-150f, 40f), new Vector2(150f, -60f), 40f), Laid(new Vector2(-30f, -170f), new Vector2(20f, 170f), 40f) };
+        List<Vector2> Stored(IEnumerable<RoadSpatialGrid.PlannedPath> order)
+        {
+            RoadSpatialGrid.Clear();
+            foreach (RoadSpatialGrid.PlannedPath road in order) RoadSpatialGrid.Commit(road);
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            return RoadSpatialGrid.RoadTargets(_ => true);
+        }
+        List<Vector2> forward = Stored(roads), backward = Stored(roads.Reverse());
+        Assert.NotEmpty(forward);
+        Assert.Equal(forward, backward);
+        Assert.Equal(forward.OrderBy(p => p.x).ThenBy(p => p.y).ToList(), forward);
+    }
 
     private static RoadSpatialGrid.PlannedPath Laid(Vector2 a, Vector2 b, float h)
     {
@@ -94,12 +116,12 @@ public sealed class ManualRoadConnectTests : IDisposable
     private static Connection ThroughTheSharedJoin(Vector2 mark)
     {
         var world = WorldGenerator.instance!;
-        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth));
+        var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), Rules);
         var hints = RoadNetworkGenerator.JoinTargets(_ => true);
         var capture = new RoadNetworkGenerator.RoadCapture();
         bool joined;
         using (RoadNetworkGenerator.PlanningWith(finder, capture))
-            joined = RoadNetworkGenerator.JoinTo(finder, mark, hints, "road_connect", new Vector3(mark.x, 0f, mark.y), 0f, null, null, null);
+            joined = RoadNetworkGenerator.JoinTo(finder, mark, hints, "road_connect", new Vector3(mark.x, 0f, mark.y), 0f, null, null, null, TestRecord.Current);
         return !joined ? Connection.Refused : capture.Road == null ? Connection.AlreadyConnected : Connection.Built;
     }
 
@@ -108,7 +130,7 @@ public sealed class ManualRoadConnectTests : IDisposable
     /// served by it (RoadNetworkGenerator.Reached, road_connect's test), nor is a location or a junction point there reached by
     /// it (the automatic reachability), nor is it a junction a road's search may join (RoadSpatialGrid.TryGetRoadWithin,
     /// TryGetRoadAtGradeWithin) or a join target (RoadNetworkGenerator.JoinTargets); road_connect does not say already
-    /// connected. Before, the mound's points were road a mark at a pier's foot was "already connected" by.
+    /// connected.
     /// </summary>
     [Fact]
     public void AMoundIsNoNetworkToConnectTo()
@@ -121,11 +143,11 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(mark.x, 0f, mark.y), 0.01f));
 
-        Assert.False(RoadNetworkGenerator.Reached(mark, null), "the mark is served by the mound");
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(mark.x, 0f, mark.y), 0f), "a point on the mound is reached by it");
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(mark.x, 0f, mark.y + 6f), 4f), "a location by the mound is reached by it");
+        Assert.False(RoadNetworkGenerator.Reached(mark, null, TestRecord.Current), "the mark is served by the mound");
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(mark.x, 0f, mark.y), 0f, TestRecord.Current), "a point on the mound is reached by it");
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(mark.x, 0f, mark.y + 6f), 4f, TestRecord.Current), "a location by the mound is reached by it");
         Assert.False(RoadSpatialGrid.TryGetRoadWithin(mark, 4f, out _), "the mound is a junction");
-        Assert.False(RoadSpatialGrid.TryGetRoadAtGradeWithin(mark, 4f, ground, RoadPathfinder.JunctionStep, out _), "the mound is a junction at grade");
+        Assert.False(RoadSpatialGrid.TryGetRoadAtGradeWithin(mark, 4f, ground, Rules.JunctionStep, out _), "the mound is a junction at grade");
         Assert.Empty(RoadNetworkGenerator.JoinTargets(_ => true));
         Assert.NotEqual(Connection.AlreadyConnected, ThroughTheSharedJoin(mark));
     }
@@ -148,22 +170,22 @@ public sealed class ManualRoadConnectTests : IDisposable
     {
         var world = WorldGenerator.instance!;
         float natural = world.GetHeight(0f, 0f);
-        float surface = natural + junctionSteps * RoadPathfinder.JunctionStep;
+        float surface = natural + junctionSteps * Rules.JunctionStep;
         var mark = new Vector2(0f, markZ);
         RoadSpatialGrid.Commit(Laid(new Vector2(-12f, 0f), new Vector2(12f, 0f), surface));
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         StructureGround.Hold(new[] { new GroundPin(0, Mathf.RoundToInt(markZ), natural) });
 
-        float ground = StructureGround.At(world)(mark);
+        float ground = StructureGround.At(world, TestRecord.Current)(mark);
         Assert.Equal(natural, ground);
-        float reach = RoadNetworkGenerator.RoadWidth / 2f + RoadNetworkGenerator.ReachPastEdge;
+        float reach = RoadConstants.RoadWidth / 2f + RoadNetworkGenerator.ReachPastEdge;
         bool near = RoadSpatialGrid.TryGetRoadHeightWithin(mark, reach, out float nearest);
         Assert.Equal(markZ <= reach, near);
         bool walks = near && StairLayout.Walkable(ground, nearest);
         Assert.Equal(junctionSteps == 0f && near, walks);
         // The search's own candidate test, at the mark and at the first cell: a junction it may plan, not proof of a walk.
         Assert.Equal(Mathf.Abs(junctionSteps) <= 1f, RoadSpatialGrid.TryGetRoadAtGradeWithin(mark, RoadPathfinder.CellSize,
-            RoadSpatialGrid.JunctionGround(mark, world), RoadPathfinder.JunctionStep, out _));
+            RoadSpatialGrid.JunctionGround(mark, world), Rules.JunctionStep, out _));
 
         Connection shared = ThroughTheSharedJoin(mark);
         int appends = RoadSpatialGrid.AppendCount;
@@ -202,9 +224,9 @@ public sealed class ManualRoadConnectTests : IDisposable
         var from = new Vector2(0f, -40f);
 
         // Without the join's tries again, the one road it plans is refused, and the refusal is said once, in one line.
-        RoadNetworkGenerator.JoinRetries = 0;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = 0 };
         var refused = Run($"road_connect {from.x} {from.y}");
-        Assert.Equal(ManualRoads.ConnectStarting(from), refused[0]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { from }, true), refused[0]);
         string said = Assert.Single(refused.Skip(1));
         Assert.StartsWith("Road not added: no road could be planned from 0, -40 to the network: ", said);
         Assert.EndsWith("Nothing added.", said);
@@ -212,14 +234,14 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);
 
         // With the generator's own tries again, the next junction is reached clear of the fill.
-        RoadNetworkGenerator.JoinRetries = _joinRetries;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
         Assert.True(RoadNetworkGenerator.JoinRetries > 0);
-        var plan = ManualRoads.Prepare(new[] { from }, true);
+        var plan = ManualRoads.Prepare(Rules, new[] { from }, true);
         Assert.False(plan.AlreadyConnected);
         Assert.NotEmpty(plan.Refused);
         Assert.True(plan.Refused.Count <= RoadNetworkGenerator.JoinRetries, $"{plan.Refused.Count} refused");
         Assert.True(Mathf.Abs(plan.End.x) > RoadNetworkGenerator.JoinRetryApart * 0.5f, $"ends at {plan.End}, the refused junction");
-        ManualRoads.Commit(plan);
+        ManualRoads.Commit(plan, TestRecord.Current);
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
     }
 
@@ -228,53 +250,126 @@ public sealed class ManualRoadConnectTests : IDisposable
     {
         TrunkWithAFillInTheWay();
         var output = Run("road_connect 0 -40");
-        Assert.Equal(ManualRoads.ConnectStarting(new Vector2(0f, -40f)), output[0]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { new Vector2(0f, -40f) }, true), output[0]);
         Assert.Matches(@"^Road added: \d+ m from 0, -40 to the network at \(-?\d+, -?\d+\), after \d+ road\(s\) refused\.$", output.Last());
+    }
+
+    /// <summary>The searches handed off the main thread, each run (search, then its result said) when the test says.</summary>
+    private static List<Action> QueuedSearches()
+    {
+        var queued = new List<Action>();
+        ManualRoadCommands.OffMainThread = (search, done) => queued.Add(() =>
+        {
+            ManualRoads.Plan? plan = null; Exception? thrown = null;
+            try { plan = search(); } catch (Exception ex) { thrown = ex; }
+            done(plan, thrown);
+        });
+        return queued;
+    }
+
+    [Fact]
+    public void ACancelledSearchBuildsNothingSaysSoInOneLineAndLetsTheWorldGo()
+    {
+        TrunkWithAFillInTheWay();
+        var queued = QueuedSearches();
+        int appends = RoadSpatialGrid.AppendCount;
+        Run("road_connect 0 -40");
+        Assert.Equal(new[] { ManualRoads.CancelAsked }, Run("road_mark cancel"));
+        int before = _console.Output.Count;
+        queued[0]();
+        Assert.Equal(ManualRoads.CancelledSaid, Assert.Single(_console.Output.Skip(before)));
+        Assert.Equal(appends, RoadSpatialGrid.AppendCount);
+        Assert.False(ManualRoads.Busy);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal(new[] { "No manual road search is running." }, Run("road_mark cancel"));
+    }
+
+    /// <summary>The world going while a search is out on the game's worker (ManualRoads.RunOffMainThread): the search is stopped
+    /// and waited for, as a generation's workers are (CancelAndDrain), so what it read is cleared only after it ended: preparation
+    /// opened again, the guard and the world's hold let go, and no result handed back later.</summary>
+    [Fact]
+    public void AWorldGoingStopsAndWaitsForASearchOnItsWorkerAndOpensItsPreparation()
+    {
+        TrunkWithAFillInTheWay();
+        ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
+        int appends = RoadSpatialGrid.AppendCount;
+        Run("road_connect 0 -40");
+        Assert.True(ManualRoads.Busy);
+        ManualRoads.Reset();
+        Assert.False(LocationLevelling.Sealed);
+        Assert.False(ManualRoads.Busy);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        int before = _console.Output.Count;
+        ManualRoads.Tick();
+        Assert.Equal(before, _console.Output.Count);
+        Assert.Equal(appends, RoadSpatialGrid.AppendCount);
+    }
+
+    [Fact]
+    public void ARoadSearchedWhileTheNetworkChangedIsNotBuiltAndSaysWhy()
+    {
+        TrunkWithAFillInTheWay();
+        Action? handBack = null;
+        ManualRoadCommands.OffMainThread = (search, done) => { var plan = search(); handBack = () => done(plan, null); };
+        int appends = RoadSpatialGrid.AppendCount;
+        Run("road_connect 0 -40");
+        // Another road joins the network after the search planned on it, before its result is handed back.
+        float ground = WorldGenerator.instance!.GetHeight(0f, 60f);
+        RoadSpatialGrid.Commit(Laid(new Vector2(-60f, 60f), new Vector2(60f, 60f), ground)); RoadSpatialGrid.FinalizeRoadNetwork();
+        int appended = RoadSpatialGrid.AppendCount;
+        int before = _console.Output.Count;
+        handBack!();
+        Assert.Equal("Road not added: " + ManualRoads.NetworkMovedSaid, Assert.Single(_console.Output.Skip(before)));
+        Assert.Equal(appended, RoadSpatialGrid.AppendCount);
+        Assert.False(ManualRoads.Busy);
     }
 
     [Fact]
     public void TheStartLineIsPrintedBeforeTheSearchAndTheResultAfterItAsTheLastLine()
     {
         TrunkWithAFillInTheWay();
+        // The search handed off the main thread (as the game's runner does), its result handed back when the test says.
         var queued = new List<Action>();
-        ManualRoadCommands.NextFrame = queued.Add;
+        ManualRoadCommands.OffMainThread = (search, done) => queued.Add(() => { ManualRoads.Plan? p = null; Exception? e = null; try { p = search(); } catch (Exception x) { e = x; } done(p, e); });
         int appends = RoadSpatialGrid.AppendCount;
         var from = new Vector2(0f, -40f);
 
         var first = Run($"road_connect {from.x} {from.y}");
-        Assert.Equal(new[] { ManualRoads.ConnectStarting(from) }, first);
+        Assert.Equal(new[] { ManualRoads.SearchStarting(new[] { from }, true) }, first);
         Assert.Single(queued);
-        Assert.True(ManualRoadCommands.ConnectPending);
+        Assert.True(ManualRoads.Busy);
+        // The world holds still while the search runs (as for a generation), and lets go when its result is said.
+        Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        // What the search reads was prepared and sealed on this thread before it was handed off, as for a generation's workers.
+        Assert.True(LocationLevelling.Sealed);
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);
 
-        // A second road_connect while one is pending is refused in one line and queues nothing.
-        Assert.Equal(new[] { ManualRoadCommands.ConnectBusy }, Run("road_connect 10 -40"));
+        // A second manual road command while one is searching is refused in one line and queues nothing.
+        Assert.Equal(new[] { ManualRoads.SearchBusy }, Run("road_connect 10 -40"));
         Assert.Single(queued);
 
         int before = _console.Output.Count;
         queued[0]();
         var after = _console.Output.Skip(before).ToArray();
-        Assert.False(ManualRoadCommands.ConnectPending);
+        Assert.False(ManualRoads.Busy);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        Assert.False(LocationLevelling.Sealed);
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
         Assert.StartsWith("Road added: ", after.Last());
         Assert.All(after, l => Assert.False(HasStack(l) || l.Contains("[Debug"), l));
     }
 
     [Fact]
-    public void ARefusedDeferredSearchEndsWithOneRoadNotAddedLineAndFreesTheGuard()
+    public void ConnectWithNoNetworkIsOneRoadNotAddedLineAndQueuesNoSearch()
     {
-        // No road network on the island: the search is refused when it runs.
+        // No road network on the island: refused up front (ManualRoads.NoNetworkOn), no search queued, the guard free.
         var queued = new List<Action>();
-        ManualRoadCommands.NextFrame = queued.Add;
+        ManualRoadCommands.OffMainThread = (search, done) => queued.Add(() => done(search(), null));
+        Assert.Equal("Road not added: " + ManualRoads.NoNetworkSaid(connect: true), Assert.Single(Run("road_connect 80 80")));
+        Assert.Empty(queued);
+        Assert.False(ManualRoads.Busy);
         Assert.Single(Run("road_connect 80 80"));
-        int before = _console.Output.Count;
-        queued[0]();
-        var after = _console.Output.Skip(before).ToArray();
-        Assert.Equal("Road not added: No road network exists on this island.", Assert.Single(after));
-        Assert.False(ManualRoadCommands.ConnectPending);
-        Run("road_connect 80 80");
-        Assert.Equal(2, queued.Count);
-        queued[1]();
+        Assert.Empty(queued);
     }
 
     private const string Ruin = "TestRuin";
@@ -300,17 +395,17 @@ public sealed class ManualRoadConnectTests : IDisposable
         try
         {
             ARuin();
-            RoadNetworkGenerator.NoteCustomLocation(Ruin, new Vector3(RuinAt.x, 0f, RuinAt.y));
+            RoadNetworkGenerator.NoteCustomLocation(Ruin, new Vector3(RuinAt.x, 0f, RuinAt.y), TestRecord.Current);
             Vector2 toward = RuinAt + new Vector2(40f, 0f);
-            float expected = RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward);
+            float expected = RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward, TestRecord.Current);
             Assert.True(expected > 0f);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
             RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2, string)>(), new List<RoadCrossing>(), new HashSet<Vector2s>());
             RoadNetworkGenerator.Reset();
-            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward));
+            Assert.Equal(0f, RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward, TestRecord.Current));
             Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
-            Assert.Equal(expected, RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward));
+            Assert.Equal(expected, RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward, TestRecord.Current));
         }
         finally { RoadNetworkGenerator.UnregisterLocation(Ruin); }
     }
@@ -319,13 +414,13 @@ public sealed class ManualRoadConnectTests : IDisposable
     public void ALocationReachedOffLevelStaysConnectedAfterSavingAndLoading()
     {
         ARuin();
-        float ring = RoadNetworkGenerator.KeepOutEdge(RuinAt, RuinRadius, RoadNetworkGenerator.RoadWidth);
+        float ring = RoadNetworkGenerator.KeepOutEdge(RuinAt, RuinRadius, RoadConstants.RoadWidth);
         Vector2 end = RuinAt + new Vector2(ring, 0f);
         float under = WorldGenerator.instance!.GetHeight(end.x, end.y) - 2f;
         RoadSpatialGrid.Commit(Laid(end, end + new Vector2(40f, 0f), under));
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
-        Assert.False(RoadNetworkGenerator.Reached(RuinAt, RuinRadius, Ruin));
-        Assert.True(RoadNetworkGenerator.ReachOffLevel(Ruin, new Vector3(RuinAt.x, 0f, RuinAt.y), RuinRadius, () => false));
+        Assert.False(RoadNetworkGenerator.Reached(RuinAt, RuinRadius, TestRecord.Current, Ruin));
+        Assert.True(RoadNetworkGenerator.ReachOffLevel(Ruin, new Vector3(RuinAt.x, 0f, RuinAt.y), RuinRadius, () => false, TestRecord.Current));
         string line = FormattableString.Invariant($"road_connect {RuinAt.x} {RuinAt.y}");
         string connected = $"{Ruin} at (80, 80) is already served by a road. Nothing added.";
         Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
@@ -339,7 +434,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO(); RoadNetworkGenerator.MarkLocationsReady();
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(RuinAt, RuinRadius) });
 
-        Assert.True(RoadNetworkGenerator.Reached(RuinAt, RuinRadius, Ruin));
+        Assert.True(RoadNetworkGenerator.Reached(RuinAt, RuinRadius, TestRecord.Current, Ruin));
         Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
         Assert.Equal(connected, Run(line).Last());
         Assert.Equal(0, RoadSpatialGrid.AppendCount);
@@ -354,7 +449,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         ARuin();
         int appends = RoadSpatialGrid.AppendCount;
         // Inside the ruin's clearance, outside its footprint.
-        var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth) * 0.5f, 0f);
+        var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadConstants.RoadWidth) * 0.5f, 0f);
         string line = FormattableString.Invariant($"road_connect {at.x} {at.y}");
 
         string warning = Assert.Single(Run(line));
@@ -364,11 +459,11 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);
 
         var output = Run(line);
-        Assert.Equal(ManualRoads.ConnectStarting(at), output[0]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { at }, true), output[0]);
         Assert.StartsWith($"Road added: ", output[1]);
         Assert.Contains($"from {Ruin} at (80, 80) to the network", output[1]);
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(RuinAt.x, 0f, RuinAt.y), RuinRadius, Ruin), "the ruin is not served");
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(RuinAt.x, 0f, RuinAt.y), RuinRadius, TestRecord.Current, Ruin), "the ruin is not served");
 
         // Built: a third run is the first again.
         Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
@@ -380,9 +475,8 @@ public sealed class ManualRoadConnectTests : IDisposable
     [Fact]
     public void AJoinedLocationsRoadIsAWayIntoItOnceCommitted()
     {
-        using var corridor = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
-        RoadNetworkGenerator.RoadSnap = 6f;
-        RoadNetworkGenerator.CorridorSnap = 14f;
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         LocationWaysIn.Reset();
         try
         {
@@ -390,14 +484,14 @@ public sealed class ManualRoadConnectTests : IDisposable
             RoadSpatialGrid.Commit(Laid(new Vector2(-40f, -16f), new Vector2(40f, -16f), ground));
             RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
             ARuin();
-            var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth) * 0.5f, 0f);
+            var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadConstants.RoadWidth) * 0.5f, 0f);
             string line = FormattableString.Invariant($"road_connect {at.x} {at.y}");
             Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
             Assert.Empty(LocationWaysIn.There(RuinAt));
             Assert.StartsWith("Road added: ", Run(line)[1]);
             LocationWaysIn.Way way = Assert.Single(LocationWaysIn.There(RuinAt));
             Assert.Null(way.Approach);
-            Assert.Same(way, LocationWaysIn.Joining(RuinAt, way, out _));
+            Assert.Same(way, LocationWaysIn.Joining(RuinAt, way, out _, TestRecord.Current));
         }
         finally { LocationWaysIn.Reset(); }
     }
@@ -426,13 +520,13 @@ public sealed class ManualRoadConnectTests : IDisposable
     public void ARefusalIsOneLineAndADefectKeepsItsStack()
     {
         Exception Caught(Action a) { try { a(); } catch (Exception e) { return e; } throw new InvalidOperationException("nothing thrown"); }
-        Assert.True(ManualRoads.IsRefusal(Caught(() => ManualRoads.Prepare(new[] { new Vector2(80f, 80f) }, true))));
+        Assert.True(ManualRoads.IsRefusal(Caught(() => ManualRoads.Prepare(Rules, new[] { new Vector2(80f, 80f) }, true))));
         Assert.True(ManualRoads.IsRefusal(Caught(() => ManualRoadDraft.ParsePoint("x", "1"))));
         var list = new List<int> { 1, 2 };
         Assert.False(ManualRoads.IsRefusal(Caught(() => { foreach (int i in list) list.Add(i); })));
         Assert.False(ManualRoads.IsRefusal(Caught(() => _ = ((string?)null)!.Length)));
 
-        Assert.Equal("Road not added: No road network exists on this island.", Run("road_connect 80 80").Last());
+        Assert.Equal("Road not added: " + ManualRoads.NoNetworkSaid(connect: true), Run("road_connect 80 80").Last());
     }
 
     [Fact]
@@ -441,12 +535,12 @@ public sealed class ManualRoadConnectTests : IDisposable
         var from = new Vector2(10f, -20f);
         var refused = new List<(string why, Vector2? at)>
         {
-            ("refused: " + RoadNetworkGenerator.EarthworkRefusal, new Vector2(51f, 7f)),
-            ("refused: " + RoadNetworkGenerator.EarthworkRefusal, new Vector2(60f, 9f)),
+            ("refused: " + RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current), new Vector2(51f, 7f)),
+            ("refused: " + RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current), new Vector2(60f, 9f)),
             ("no route to the network", from),
         };
         Assert.Equal(FormattableString.Invariant(
-            $"no road could be planned from 10, -20 to the network: {RoadNetworkGenerator.EarthworkRefusal} at (51, 7). Tried 3 roads: {RoadNetworkGenerator.EarthworkRefusal} (2), no route to the network. Nothing added."),
+            $"no road could be planned from 10, -20 to the network: {RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current)} at (51, 7). Tried 3 roads: {RoadNetworkGenerator.EarthworkRefusal(TestRecord.Current)} (2), no route to the network. Nothing added."),
             ManualRoads.ConnectRefusal(from, refused));
         Assert.Equal("no road could be planned from 10, -20 to the network within the routing limits. Nothing added.",
             ManualRoads.ConnectRefusal(from, Array.Empty<(string, Vector2?)>()));

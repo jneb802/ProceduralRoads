@@ -70,10 +70,10 @@ public class RoadWaterTests
         Assert.False(RoadShoreFill.Wet(world, Swamp));
         Assert.True(RoadShoreFill.Wet(world, Swamp, wade: false));
         // Waded ground is land to the fill; with fords off it is shallows it builds out (1.5 m under the floor).
-        Assert.False(RoadShoreFill.Unbuildable(world, Swamp, 29f));
-        Assert.False(RoadShoreFill.Unbuildable(world, Swamp, 29f, wade: false));
+        Assert.False(RoadShoreFill.Unbuildable(world, Swamp, 29f, TestRecord.Current));
+        Assert.False(RoadShoreFill.Unbuildable(world, Swamp, 29f, TestRecord.Current, wade: false));
         world.Height = 27f;
-        Assert.True(RoadShoreFill.Unbuildable(world, Swamp, 29f, wade: false), "3.5 m under the shallow line");
+        Assert.True(RoadShoreFill.Unbuildable(world, Swamp, 29f, TestRecord.Current, wade: false), "3.5 m under the shallow line");
     }
 
     /// <summary>Named case BuiltDry: what is shaped or built (pull, sway, turn curves, staircases, a location's entry and

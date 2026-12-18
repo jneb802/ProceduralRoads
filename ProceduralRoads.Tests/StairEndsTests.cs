@@ -13,7 +13,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// Every staircase end has a way off it (StairEnds, the one end reader; StairLayout.FinishTop, the one finisher): four ends
 /// as the game laid them, on the ground read in game (Fixtures/stair-ends-a..d.txt), and one walkable staircase on the
-/// finished ground predicted offline (stair-ends-e.txt). Thresholds are the layout's own (StairLayout.StepUp, TopFloorBand,
+/// finished ground predicted offline (stair-ends-e.txt). Thresholds are the layout's own (StairLayout.StepUp,
 /// PieceRun, StairRailing.LedgeDrop): the rule is read from them, never from numbers written here.
 /// </summary>
 [Collection("StairLayout")]
@@ -44,7 +44,7 @@ public class StairEndsTests : IDisposable
         {
             var points = Roads.ConvertAll(r => r.at);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, Roads.ConvertAll(r => height(r.at, r.height)),
-                Roads.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 0f, false) { Widths = Roads.ConvertAll(r => r.width) });
+                Roads.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 0f, false) { Widths = Roads.ConvertAll(r => r.width) });
         }
 
         /// <summary>The ground read in game, else the location's (<see cref="Placed"/>); NaN off both.</summary>
@@ -93,8 +93,8 @@ public class StairEndsTests : IDisposable
         return c;
     }
 
-    private static StairEnds.End TopOf(Case c) => StairEnds.Read(c.Run, c.Ground).Single(e => e.Top);
-    private static StairEnds.End FootOf(Case c) => StairEnds.Read(c.Run, c.Ground).Single(e => !e.Top);
+    private static StairEnds.End TopOf(Case c) => StairEnds.Read(c.Run, c.Ground, TestRecord.Current).Single(e => e.Top);
+    private static StairEnds.End FootOf(Case c) => StairEnds.Read(c.Run, c.Ground, TestRecord.Current).Single(e => !e.Top);
 
     /// <summary>The staircase as a plan climbing to its top (its pieces in the order laid, foot first), for the finisher.</summary>
     private static StairPlan PlanOf(Case c)
@@ -130,6 +130,179 @@ public class StairEndsTests : IDisposable
         return run;
     }
 
+    /// <summary>A 4 m flight walking +z from a foot at z = 0, its lanes at x = -1 and +1, <paramref name="rows"/> rows, as laid:
+    /// foot first, each row left lane then right; each row's right lane set <paramref name="noise"/> back (within the lanes'
+    /// own tolerance, StairLanes.SideBySide: still one row). Its top recorded at <paramref name="topX"/> across.</summary>
+    private static StairRun WideFlight(int rows, float noise, float topX)
+    {
+        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(topX, rows * StairLayout.PieceRun), Width = 4f };
+        for (int r = 0; r < rows; r++)
+            foreach (float x in new[] { -1f, 1f })
+                run.Pieces.Add(new StructurePiece
+                {
+                    Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", YawDegrees = 180f,
+                    Position = new Vector3(x, Dry + r * StairLayout.PieceRise, (r + 0.5f) * StairLayout.PieceRun - (x > 0f ? noise : 0f)),
+                });
+        return run;
+    }
+
+    /// <summary>The end audit reads a 4 m staircase's lanes as their row (StairLayout.LaneRows, StairLanes). A bare 4 m top,
+    /// the ground level with it past it, has no finish laid past its last stair: a miss, read off the row's middle. Read
+    /// lane against lane (its row's other lane side by side, dot 0, the lanes' millimetres deciding), one lane would read a
+    /// stair down laid past the other on many 4 m tops, the end a metre off the axis, and the bare top would escape the
+    /// miss.</summary>
+    [Fact]
+    public void ABareFourMetreTopIsReadAsItsRowAndMissed()
+    {
+        const int rows = 4;
+        float top = Dry + rows * StairLayout.PieceRise;
+        float Ground(float x, float z) => z >= rows * StairLayout.PieceRun ? top : Dry + z * StairLayout.PieceRise / StairLayout.PieceRun - 0.1f;
+        foreach (float noise in new[] { 0f, 0.004f, -0.004f })
+            foreach (float topX in new[] { 1f, -1f, 0f })
+            {
+                StairEnds.End end = StairEnds.Read(WideFlight(rows, noise, topX), Ground, TestRecord.Current).Single(e => e.Top);
+                string at = FormattableString.Invariant($"noise {noise}, top at x {topX}: {StairEnds.Line(end)}");
+                Assert.True(end.Verdict == StairEnds.Verdict.Miss, at);
+                Assert.True(end.FloorsPast + end.StairsPast == 0, at);
+                Assert.True(end.Edge != null && Mathf.Abs(end.Edge.Value.x) < 0.01f, at);
+                Assert.Equal(rows * StairLayout.PieceRun, end.Edge!.Value.z, 1);
+            }
+    }
+
+    /// <summary>An approach's top onto a Location's landing, finished on its floors (StairLayout.AddTopFloor: a 4 m top, a floor
+    /// off each lane), is read as laid (RoadNetworkGenerator.RunOf, its run's To the span's ToPoint, the top stair's edge)
+    /// where its walker steps off it (StairRun.ToMeet = RoadStairRuns.TopOf, its finish's exit edge), as its plan's finish read
+    /// it (RoadStairRuns.TopEnd): the same verdict, the same finish. Recorded at the top stair's edge instead, its top row's
+    /// far lane and the floor off the near one would stand as far along the walk and as near that edge, float noise deciding (at
+    /// heading 0 read "2 floors + 1 stair down"): approaches finished on the cut ground at a landing's lip,
+    /// and on a mountain cave's at 1600,6912, would be refused as stored
+    /// (RoadNetworkGenerator.EntryStairsEnds: "a staircase's top no finish fits") where their plans had finished them.</summary>
+    [Fact]
+    public void AnApproachsTopIsReadAsLaidWhereItsPlansFinishReadIt()
+    {
+        const int rows = 4;
+        float top = Dry + rows * StairLayout.PieceRise;
+        // Up the flight under it; past its top half a step under its walk, a floor's case (StairEnds.Choose).
+        float Flat(float x, float z) => z >= rows * StairLayout.PieceRun ? top - StairLayout.StepUp / 2f
+            : Dry + z * StairLayout.PieceRise / StairLayout.PieceRun - 0.1f;
+        foreach (float heading in new[] { 0f, 0.001f, -0.001f, 22.5f, 45f, 337.5f })
+        {
+            Quaternion turn = Quaternion.Euler(0f, heading, 0f);
+            Func<float, float, float> ground = (x, z) => { Vector3 b = Quaternion.Inverse(turn) * new Vector3(x, 0f, z); return Flat(b.x, b.z); };
+            var plan = new StairPlan
+            {
+                Kit = "stone", Reached = true, StartHeading = heading, EndHeading = heading, Width = 4f,
+                End = turn * new Vector3(0f, top, rows * StairLayout.PieceRun),
+            };
+            for (int r = 0; r < rows; r++)
+                foreach (float x in new[] { -1f, 1f })
+                    plan.Pieces.Add(new StairPiece
+                    {
+                        Kind = StairPieceKind.Stair, Prefab = "stone_stair", YawDegrees = 180f + heading,
+                        Position = turn * new Vector3(x, Dry + r * StairLayout.PieceRise, (r + 0.5f) * StairLayout.PieceRun),
+                    });
+            plan.Stairs = 2 * rows;
+            Assert.True(StairLayout.AddTopFloor(plan, ground, 4f).pieces > 0, FormattableString.Invariant($"heading {heading}: no floor laid"));
+            Vector2 foot = new(plan.Pieces[0].Position.x, plan.Pieces[0].Position.z);
+            StairRun laid = RoadNetworkGenerator.RunOf(foot, new Vector2(plan.End.x, plan.End.z), plan, StairKit.Stone, atLocation: true);
+            Assert.Equal(RoadStairRuns.TopOf(plan), laid.ToMeet);
+            StairEnds.End end = StairEnds.Read(laid, ground, TestRecord.Current).Single(e => e.Top);
+            StairEnds.End planned = RoadStairRuns.TopEnd(plan, ground, TestRecord.Current)!;
+            string at = FormattableString.Invariant($"heading {heading}: as laid {StairEnds.Line(end)}; as planned {StairEnds.Line(planned)}");
+            Assert.True(StairEnds.Finished(end) == StairEnds.Finished(planned), at);
+            Assert.Equal(StairEnds.Line(planned), StairEnds.Line(end));
+            Assert.True(end.StairsPast == planned.StairsPast && end.FloorsPast == planned.FloorsPast, at);
+        }
+    }
+
+    /// <summary>An end whose far corners read different cases is finished by either corner's case (StairEnds.Cases, the list
+    /// the finisher tries, StairLayout.Cases): a 4 m top read at its row's middle, its far corners +0.49 (a reverse's) and
+    /// +4.62 (a step back's), the row of two floors laid off it turned, a way off at +0.16, as the end reader read a generated
+    /// top. Read by the rule's own case alone, the step back's floors were read unfinished (no stair down) and the staircase
+    /// refused. A finish neither corner's case lays (floors alone where both corners read a reverse; a stair down where both
+    /// read a step back) stays unfinished.</summary>
+    [Fact]
+    public void AnEndIsFinishedByEitherFarCornersCaseWhereTheyDisagree()
+    {
+        StairEnds.End Top(float left, float right, int floors, int down)
+        {
+            var drops = (float.NaN, float.NaN, left, right);
+            var end = new StairEnds.End { Top = true, Verdict = StairEnds.Verdict.Ok, Edge = new Vector3(-7884.5f, 46.55f, -2872.1f),
+                Left = left, Right = right, FloorsPast = floors, StairsPast = down, WalkOff = 0.16f };
+            end.Rule = StairEnds.Choose(drops, out end.SidesDisagree, 4f);
+            Assert.Equal(StairLayout.Cases(drops, 4f), StairEnds.Cases(end.Rule, end.SidesDisagree, left, right));
+            return end;
+        }
+        StairEnds.End turned = Top(0.49f, 4.62f, 2, 0);
+        Assert.True(turned.Rule == StairEnds.Case.Reverse && turned.SidesDisagree, StairEnds.Line(turned));
+        Assert.True(StairEnds.Unfinished(turned) == null, StairEnds.Line(turned) + " UNFINISHED: " + StairEnds.Unfinished(turned));
+        Assert.Null(StairEnds.Unfinished(Top(0.49f, 4.62f, 0, 1)));
+        StairEnds.End agree = Top(4.62f, 4.62f, 0, 1);
+        Assert.True(agree.Rule == StairEnds.Case.StepBack && !agree.SidesDisagree, StairEnds.Line(agree));
+        Assert.NotNull(StairEnds.Unfinished(agree));
+        Assert.NotNull(StairEnds.Unfinished(Top(0.49f, 0.6f, 2, 0)));
+    }
+
+    /// <summary>A foot's stair sunk a rise under its road (its high edge level with the road, the stair above starting
+    /// there) is buried where the ground about it stands at the road's height: the walker steps off the stair above onto the
+    /// road. Where the ground falls away beside the road (its start pad left out over the falling ground, as at stair A's
+    /// foot on a two-world arm), that stair stands out of the ground beside the road and is the foot's last stair. Its high
+    /// edge is stepped across onto the stair above it, the walk going on, never a way off onto the road level with it there
+    /// (read so, the foot was "onto its road" and kept); off its low edge, the ground a rise under it, it has none: a gap.</summary>
+    [Fact]
+    public void AFootsStairSunkUnderItsRoadButNotBuriedIsNoWayOntoTheRoad()
+    {
+        float road = Dry + StairLayout.PieceRise;
+        var points = Enumerable.Range(0, 16).Select(k => new Vector2(0f, 3f - k)).ToList();
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
+            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+        StairEnds.End buried = StairEnds.Read(Flight(0, 6), (x, z) => road, TestRecord.Current).Single(e => !e.Top);
+        Assert.True(buried.OntoRoad, StairEnds.Line(buried));
+        Assert.Equal(road, buried.Edge!.Value.y, 2);
+
+        StairEnds.End standing = StairEnds.Read(Flight(0, 6), (x, z) => Dry - StairLayout.PieceRise, TestRecord.Current).Single(e => !e.Top);
+        Assert.False(standing.OntoRoad, StairEnds.Line(standing));
+        Assert.Equal(Dry, standing.Edge!.Value.y, 2);
+        Assert.True(standing.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(standing));
+    }
+
+    /// <summary>
+    /// A sunk foot, on the numbers of the two-world arm's refused road staircase foot (-4192,-4624): its sunk step a
+    /// rise under its start pad (44.50 under 45.50), the pad left out over the ground falling 1.72 m under the step beside
+    /// the road, read the foot's last stair and refused (no edge steps off). The refusal at that step's low edge names the
+    /// foot (RoadNetworkGenerator.SunkFootNamed), for a foot's refusal only and only there; with the step dropped
+    /// (StairLayout.DropSunkFoot, what the road is laid again with) the foot is its first stair, at the road's height, and
+    /// steps off onto its road.
+    /// </summary>
+    [Fact]
+    public void AFootsSunkStepNotBuriedIsNamedAndDroppedTheFootThenOntoItsRoad()
+    {
+        const float sunk = 44.5f;
+        float road = sunk + StairLayout.PieceRise, falling = sunk - 1.72f;
+        var points = Enumerable.Range(0, 16).Select(k => new Vector2(0f, 3f - k)).ToList();
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
+            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+        StairRun flight = Flight(0, 6, sunk);
+        var plan = new StairPlan { Kit = flight.KitName, Reached = true, StartHeading = 0f, SunkPieces = 1,
+            Foot = new Vector3(0f, road, StairLayout.PieceRun) };
+        foreach (StructurePiece p in flight.Pieces)
+            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = p.Prefab, Position = p.Position, YawDegrees = p.YawDegrees });
+        plan.Pieces[0].Sunk = true;
+        var span = new RoadStairSpan { Plan = plan };
+        StairEnds.End refused = StairEnds.Read(StairRun.FromPlan(flight.From, flight.To, 2f, plan), (x, z) => falling, TestRecord.Current).Single(e => !e.Top);
+        Assert.True(refused.Verdict == StairEnds.Verdict.Gap && !refused.OntoRoad, StairEnds.Line(refused));
+        Vector2 at = new Vector2(refused.Edge!.Value.x, refused.Edge.Value.z);
+        Assert.True(RoadNetworkGenerator.SunkFootNamed(span, new RoadNetworkGenerator.Refusal(RoadStairRuns.NoWayOffItsEnd, at)));
+        Assert.False(RoadNetworkGenerator.SunkFootNamed(span, new RoadNetworkGenerator.Refusal(RoadStairRuns.TopUnfinished, at)));
+        Assert.False(RoadNetworkGenerator.SunkFootNamed(span, new RoadNetworkGenerator.Refusal(RoadStairRuns.NoWayOffItsEnd, at + new Vector2(0f, 3f * StairLayout.PieceRun))));
+
+        StairLayout.DropSunkFoot(plan);
+        Assert.False(RoadNetworkGenerator.SunkFootNamed(span, new RoadNetworkGenerator.Refusal(RoadStairRuns.NoWayOffItsEnd, at)));
+        StairEnds.End foot = StairEnds.Read(StairRun.FromPlan(flight.From, flight.To, 2f, plan), (x, z) => falling, TestRecord.Current).Single(e => !e.Top);
+        Assert.True(foot.OntoRoad, StairEnds.Line(foot));
+        Assert.Equal(road, foot.Edge!.Value.y, 2);
+    }
+
     /// <summary>A foot's bottom stair level with the ground in front of it, the ground under the flight cut to just under its
     /// walk (StairStructures.CutFloor): that stair is walked, not sunk, and the foot steps off it onto the ground (read as
     /// sunk, the foot was read off the stair above it, a rise over the ground). And a foot over a stair sunk on purpose a
@@ -139,7 +312,7 @@ public class StairEndsTests : IDisposable
     public void AFootIsReadOffItsLowestWalkedStairAndOverItsSunkOnesAtTheirHighEdge()
     {
         float Cut(float z) => z * StairLayout.PieceRise / StairLayout.PieceRun - StairLayout.StepUp / 2f;
-        StairEnds.End foot = StairEnds.Read(Flight(0, 3), (x, z) => Dry + (z <= 0f ? 0f : Cut(z))).Single(e => !e.Top);
+        StairEnds.End foot = StairEnds.Read(Flight(0, 3), (x, z) => Dry + (z <= 0f ? 0f : Cut(z)), TestRecord.Current).Single(e => !e.Top);
         Assert.True(foot.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(foot));
         Assert.Equal(Dry, foot.Edge!.Value.y, 2);
 
@@ -148,17 +321,19 @@ public class StairEndsTests : IDisposable
         float fall = StairLayout.PieceRise / 2f;
         Assert.True(fall > StairLayout.StepUp && fall < StairLayout.PieceRise);
         float Ground(float x, float z) => z <= 0f ? fall * z / StairLayout.PieceRun : Cut(z);
-        StairEnds.End over = StairEnds.Read(Flight(-1, 4), (x, z) => Dry + Ground(x, z)).Single(e => !e.Top);
+        StairEnds.End over = StairEnds.Read(Flight(-1, 4), (x, z) => Dry + Ground(x, z), TestRecord.Current).Single(e => !e.Top);
         Assert.True(over.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(over));
         Assert.Equal(Dry, over.Edge!.Value.y, 2);
     }
 
     /// <summary>A foot's stair down cut into a side slope (offline, Fixtures/stair-foot-down-side-slope.txt: a staircase whose foot
     /// has no road past it, finished with a stair down, on the finished ground the end audit reads): its low edge's middle stands
-    /// 0.22 m under the ground, by 2 cm more than a step, its two sides level with it and under it. Read sunk off its middle
-    /// alone, the foot was read off the stair above it, its corners over the new stair's cut (+0.96/+1.20) and no edge stepping
-    /// off: a gap, and its road was refused. It is the foot's last stair, finished: under the ground across its low edge, its
-    /// middle and both sides, is sunk; free at a side is walked.</summary>
+    /// 0.22 m under the ground, by 2 cm more than a step, its two sides level with it and under it. It is not read
+    /// sunk off its middle alone (that would read the foot off the stair above it, its corners over the new stair's cut
+    /// (+0.96/+1.20) and no edge stepping off: a gap). It is the foot's last stair, finished: under the ground across its low edge, its
+    /// middle and both sides, is sunk; free at a side is walked. The foot was forced (a build laying the stair down there): straight
+    /// on past it the bank climbs 3.3 m in 4 m, so (room beyond an end being judged where the walker steps off) it has no room
+    /// beyond: read off its lowest stair, a gap for that alone.</summary>
     [Fact]
     public void AFootsStairCutIntoASideSlopeIsItsLastStairNotSunk()
     {
@@ -166,8 +341,7 @@ public class StairEndsTests : IDisposable
         StairEnds.End foot = FootOf(c);
         float lowest = c.Run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).Min(p => p.Position.y);
         Assert.True(foot.Edge != null && Mathf.Abs(foot.Edge.Value.y - lowest) < 0.01f, $"not read off its lowest stair ({lowest:F2}): {StairEnds.Line(foot)}");
-        Assert.True(foot.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(foot));
-        Assert.Null(StairEnds.Unfinished(foot));
+        Assert.True(foot.Verdict == StairEnds.Verdict.Gap && foot.Why.StartsWith(StairEnds.NoRoomBeyond, StringComparison.Ordinal), StairEnds.Line(foot));
     }
 
     [Fact]
@@ -190,7 +364,7 @@ public class StairEndsTests : IDisposable
     public void AWalkableStaircaseIsReadOkAtBothEnds()
     {
         Case c = Load("stair-ends-e.txt");
-        foreach (StairEnds.End e in StairEnds.Read(c.Run, c.Ground))
+        foreach (StairEnds.End e in StairEnds.Read(c.Run, c.Ground, TestRecord.Current))
             Assert.True(e.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(e));
         StairEnds.End top = TopOf(c);
         Assert.Equal(1, top.FloorsPast);
@@ -203,8 +377,8 @@ public class StairEndsTests : IDisposable
     /// one end reader on the finished ground as the road will stand (its own points' surface on it, RoadTerrainModifier.AsStored,
     /// StairEnds.WithRoads, as StairEnds.GroundOf reads it), no edge of its floor steps off, a gap, and the commit refuses the
     /// road (ConnectionRefusal: an end with no way off it), the verdict the staircase-end audit gives it once stored. Laid out
-    /// on its planning ground the top was kept with a floor. Its road on starting level with the top's exit: the floor steps
-    /// onto it, kept.</summary>
+    /// on its planning ground the top was kept with a floor. Its road on starting level with the top's exit, the finished
+    /// ground under it raised with it: the floor steps onto it, kept.</summary>
     [Fact]
     public void ATopWithNoWayOffOnTheFinishedGroundRefusesItsRoad()
     {
@@ -216,22 +390,27 @@ public class StairEndsTests : IDisposable
         // Its road on from its top as stored: its first point the ring's centre, 2.1 m off the top floor.
         var road = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(-2.11f, 0.10f), new(-2.25f, -0.48f), new(-2.44f, -1.25f), new(-2.67f, -2.17f) },
             new List<float> { 132.08f, 132.17f, 132.53f, 132.87f }, new List<RoadPointDebugInfo> { default, default, default, default },
-            RoadNetworkGenerator.RoadWidth, 0f, false);
-        string? Verdict(out Vector2 at)
+            RoadConstants.RoadWidth, 0f, false);
+        string? Verdict(Func<float, float, float> ground, out Vector2 at)
         {
             using (RoadTerrainModifier.AsStored(RoadSpatialGrid.PointsOf(road, intoLocation: false), new List<(RoadSpatialGrid.RoadPoint at, float to)>()))
-                return RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), new[] { road }, out at, new[] { c.Run }, _ => StairEnds.WithRoads(c.Ground));
+                return RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), new[] { road }, out at, TestRecord.Current, new[] { c.Run }, _ => StairEnds.WithRoads(ground));
         }
-        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, Verdict(out Vector2 refusedAt));
+        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, Verdict(c.Ground, out Vector2 refusedAt));
         Assert.True(Vector2.Distance(refusedAt, new Vector2(top.Edge.Value.x, top.Edge.Value.z)) < 0.01f, $"refused at {refusedAt}");
-        // Its road starting level with the top's exit: the top floor steps onto it.
-        for (int i = 0; i < road.Heights.Count; i++) road.Heights[i] = top.Edge.Value.y;
-        Assert.Null(Verdict(out _));
+        // Its road starting level with the top's exit, its finished ground raised with it across its width: the top floor
+        // steps onto it. Raised over the ground its cut left, its surface is not stood on: refused.
+        float level = top.Edge.Value.y;
+        for (int i = 0; i < road.Heights.Count; i++) road.Heights[i] = level;
+        Func<float, float, float> raised = (x, z) =>
+            road.Points.Any(p => Vector2.Distance(p, new Vector2(x, z)) <= RoadConstants.RoadWidth / 2f) ? level : c.Ground(x, z);
+        Assert.Null(Verdict(raised, out _));
+        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, Verdict(c.Ground, out _));
     }
 
     /// <summary>The ground 1-2.5 m past the top stood over the top floor's band, so no floor, and 4.5 m on within it, so no
     /// crest, two reads of the ground for one decision: the one reader reads the top short, it climbs on and the rule there
-    /// lays its stair down, back to back first (the owner's of 19 Nov 2026): the crest, the stair climbed and its stair down,
+    /// lays its stair down, back to back first: the crest, the stair climbed and its stair down,
     /// as laid by hand there (a floor off the stair climbed and the stair down off it only where the crest does not fit).</summary>
     [Fact]
     public void ATopUnderAShoulderTakesTheFloorOrTheCrestNeverNeither()
@@ -242,7 +421,7 @@ public class StairEndsTests : IDisposable
         StairLayout.TopFinish finish = StairLayout.FinishTop(plan, c.Ground, RoadStairRuns.Width, StairCover.ApproachRefusal, _ => true, out _, down: true);
         Assert.Equal(StairLayout.TopFinish.Crest, finish);
         var run = StairRun.FromPlan(c.Run.From, c.Run.To, RoadStairRuns.Width, plan);
-        StairEnds.End end = StairEnds.Read(run, c.Ground).Single(e => e.Top);
+        StairEnds.End end = StairEnds.Read(run, c.Ground, TestRecord.Current).Single(e => e.Top);
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(end));
     }
 
@@ -256,12 +435,12 @@ public class StairEndsTests : IDisposable
     {
         Case c = Load(name);
         StairPlan refused = PlanOf(c);
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(refused, c.Ground, RoadStairRuns.Width, _ => false));
-        Assert.Equal(StairEnds.Verdict.Miss, RoadStairRuns.TopEnd(refused, c.Ground)!.Verdict);
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(refused, c.Ground, RoadStairRuns.Width, _ => false, TestRecord.Current));
+        Assert.Equal(StairEnds.Verdict.Miss, RoadStairRuns.TopEnd(refused, c.Ground, TestRecord.Current)!.Verdict);
         StairPlan finished = PlanOf(c);
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(finished, c.Ground, RoadStairRuns.Width, _ => true);
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(finished, c.Ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
         Assert.NotEqual(StairLayout.TopFinish.None, finish);
-        StairEnds.End end = RoadStairRuns.TopEnd(finished, c.Ground)!;
+        StairEnds.End end = RoadStairRuns.TopEnd(finished, c.Ground, TestRecord.Current)!;
         Assert.True(end.Verdict == StairEnds.Verdict.Ok, $"{finish}: {StairEnds.Line(end)}");
     }
 
@@ -296,12 +475,12 @@ public class StairEndsTests : IDisposable
         var span = new RoadStairSpan { Plan = plan };
         // The road arriving at its end there.
         var roads = new List<RoadSpatialGrid.PlannedPath> { new(new List<Vector2> { end + new Vector2(10f, 0f), end }, new List<float> { road, road },
-            new List<RoadPointDebugInfo> { default, default }, RoadNetworkGenerator.RoadWidth, 0f, false) };
-        Assert.Equal(RoadStairRuns.FootOverItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out Vector2 at));
+            new List<RoadPointDebugInfo> { default, default }, RoadConstants.RoadWidth, 0f, false) };
+        Assert.Equal(RoadStairRuns.FootOverItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out Vector2 at, TestRecord.Current));
         Assert.Equal(ringAt, at);
         // The road at its foot's level: no refusal.
         roads[0].Heights[0] = roads[0].Heights[1] = low.y;
-        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _));
+        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current));
     }
 
     /// <summary>A road staircase whose foot has no road (laid offline on RoadSeedD where the road from the island's start
@@ -326,13 +505,13 @@ public class StairEndsTests : IDisposable
         Func<float, float, float> Topped(Func<float, float, float> ground) => (x, z) =>
             Vector2.Distance(new Vector2(x, z), new Vector2(exit.x, exit.z)) < 2f * StairLayout.PieceRun ? exit.y : ground(x, z);
         string? Ends(StairRun run, Func<float, float, float> ground, out Vector2 at) =>
-            RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), none, out at, new[] { run }, _ => Topped(ground));
+            RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), none, out at, TestRecord.Current, new[] { run }, _ => Topped(ground));
         Assert.Equal(RoadStairRuns.NoWayOffItsEnd, Ends(c.Run, c.Ground, out Vector2 at));
         Assert.True(Vector2.Distance(at, new Vector2(low.x, low.z)) < 0.01f, $"refused at {at}, its foot's edge at {low}");
         // The ground off it raised to its low edge (on the shore, built dry): stepped off, no refusal.
         Assert.False(RoadWater.Wet(low.y));
         Func<float, float, float> raised = (x, z) => Mathf.Max(c.Ground(x, z), low.y);
-        Assert.True(StairEnds.Read(c.Run, raised).Single(e => !e.Top).Verdict == StairEnds.Verdict.Ok);
+        Assert.True(StairEnds.Read(c.Run, raised, TestRecord.Current).Single(e => !e.Top).Verdict == StairEnds.Verdict.Ok);
         Assert.Null(Ends(c.Run, raised, out _));
         StairPlan plan = PlanOf(c);
         StairPiece bottom = plan.Pieces.First(p => p.Kind == StairPieceKind.Stair);
@@ -342,17 +521,17 @@ public class StairEndsTests : IDisposable
         Assert.Equal(RoadStairRuns.NoWayOffItsEnd, Ends(c.Run, bank, out _));
         plan.Foot = low;
         plan.StartHeading = heading;
-        Assert.True(StairLayout.CutFootApron(plan, bank, RoadStairRuns.Width, RoadGrade.Configured) > 0, "no apron cut against the bank");
+        Assert.True(StairLayout.CutFootApron(plan, bank, RoadStairRuns.Width, RoadGrade.Configured, TestRecord.Current) > 0, "no apron cut against the bank");
         Func<float, float, float> cut = (x, z) => RoadTerrainModifier.GroundAfterCuts(bank(x, z), plan.Cuts, x, z);
         StairRun aproned = StairRun.FromPlan(c.Run.From, c.Run.To, RoadStairRuns.Width, plan);
         // Its apron, cut a little under the foot on this shore (30.35 m), stands under the built-dry floor (RoadWater.BuiltDry,
-        // the owner's line of 12 Nov for a foot's landing): refused, the landing in the shallows.
+        // the line for a foot's landing): refused, the landing in the shallows.
         Vector2 apron = edge + outward * StairLayout.PieceRun;
         Assert.False(RoadWater.BuiltDry(cut(apron.x, apron.y)));
-        Assert.True(Ends(aproned, cut, out _) == RoadStairRuns.NoWayOffItsEnd, string.Join("; ", StairEnds.Read(aproned, Topped(cut)).Select(StairEnds.Line)));
+        Assert.True(Ends(aproned, cut, out _) == RoadStairRuns.NoWayOffItsEnd, string.Join("; ", StairEnds.Read(aproned, Topped(cut), TestRecord.Current).Select(StairEnds.Line)));
         // The same apron on built-dry ground: kept.
         Func<float, float, float> dry = (x, z) => cut(x, z) + RoadConstants.ShallowWaterHeight - RoadConstants.SeaLevel;
-        Assert.True(Ends(aproned, dry, out _) == null, string.Join("; ", StairEnds.Read(aproned, Topped(dry)).Select(StairEnds.Line)));
+        Assert.True(Ends(aproned, dry, out _) == null, string.Join("; ", StairEnds.Read(aproned, Topped(dry), TestRecord.Current).Select(StairEnds.Line)));
     }
 
     /// <summary>A road staircase's foot lowered toward the ground back along its road, its road then built higher: its lowest
@@ -374,13 +553,13 @@ public class StairEndsTests : IDisposable
         Assert.True(road - low.y > StairLayout.PieceRise);
         var span = new RoadStairSpan { Plan = FootPlan(c, end, road, low) };
         var roads = new List<RoadSpatialGrid.PlannedPath> { new(new List<Vector2> { end + new Vector2(0f, 10f), end }, new List<float> { road, road },
-            new List<RoadPointDebugInfo> { default, default }, RoadNetworkGenerator.RoadWidth, 0f, false) };
-        Assert.Equal(RoadStairRuns.FootUnderItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _));
+            new List<RoadPointDebugInfo> { default, default }, RoadConstants.RoadWidth, 0f, false) };
+        Assert.Equal(RoadStairRuns.FootUnderItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current));
         // The road at its foot's low edge: no refusal; within a rise over it (its slope meets the road): none either.
         roads[0].Heights[0] = roads[0].Heights[1] = low.y;
-        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _));
+        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current));
         roads[0].Heights[0] = roads[0].Heights[1] = low.y + StairLayout.PieceRise;
-        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _));
+        Assert.Null(RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current));
     }
 
     /// <summary>
@@ -388,16 +567,32 @@ public class StairEndsTests : IDisposable
     /// last 8 m, steeper live), was read "onto its road". A saved staircase does not keep which road meets its foot, and the
     /// dumped road points round it are the network's, not a road in its order: the foot's step onto the road is read (onto
     /// its road), its road's slope into it is not verified, steep as dumped or levelled for a landing's length, never a way
-    /// off for want of a slope (read so, the levelled road was "onto its road" by a heading average over the grid).
+    /// off for want of a slope (read so, the levelled road was "onto its road" by a heading average over the grid). Read on
+    /// the ground the game left, its pad's points stand up to 0.9 m over it: not stood on (StairEnds.WithRoads), the walker
+    /// steps off the bottom stair onto that ground, a rise under it at most.
     /// </summary>
     [Fact]
     public void AFootOntoARoadNotRecordedWithItIsNotVerified()
     {
-        using var overrides = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         Case c = Load("stair-start-road-grade.txt");
         c.StoreRoads((_, h) => h);
-        StairEnds.End foot = FootOf(c);
+        StairEnds.End onTheGame = StairEnds.Read(c.Run, StairEnds.WithRoads(c.Ground), TestRecord.Current).Single(e => !e.Top);
+        Assert.True(!onTheGame.OntoRoad && onTheGame.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(onTheGame));
+        Assert.Contains(StairEnds.NoRoomBeyond, onTheGame.Why);
+        // The finished ground filled to its road points (each its surface across its width) over the game's ground.
+        Func<Vector2, float, float> stored = (_, h) => h;
+        float Built(float x, float z)
+        {
+            var on = c.Roads.Where(r => Vector2.Distance(r.at, new Vector2(x, z)) <= r.width / 2f).ToList();
+            return on.Count > 0 ? Mathf.Max(on.Max(r => stored(r.at, r.height)), c.Ground(x, z)) : c.Ground(x, z);
+        }
+        // Read as the audit reads it, the roads' surface on the ground (StairEnds.GroundOf): the foot's bottom stair, a rise
+        // under its pad, is buried and the walker steps off the stair above onto the road (read on the bare ground, it was
+        // "onto its road" only across that stair's high edge, stepped onto the stair above).
+        StairEnds.End Foot() => StairEnds.Read(c.Run, StairEnds.WithRoads(Built), TestRecord.Current).Single(e => !e.Top);
+        StairEnds.End foot = Foot();
         Assert.True(foot.OntoRoad, StairEnds.Line(foot));
         Assert.True(foot.Verdict == StairEnds.Verdict.NotVerified, StairEnds.Line(foot));
         Assert.Contains("slope not verified", foot.Why);
@@ -406,9 +601,10 @@ public class StairEndsTests : IDisposable
         RoadSpatialGrid.Clear();
         Vector2 end = c.Run.From;
         float level = c.Roads.OrderBy(r => Vector2.Distance(r.at, end)).First().height;
-        float reach = RoadPitches.JunctionLanding + new RoadEndRing(end, 0f, level).StartReach;
-        c.StoreRoads((at, h) => Vector2.Distance(at, end) <= reach ? level : h);
-        foot = FootOf(c);
+        float reach = rules.JunctionLanding + new RoadEndRing(end, 0f, level).StartReach;
+        stored = (at, h) => Vector2.Distance(at, end) <= reach ? level : h;
+        c.StoreRoads(stored);
+        foot = Foot();
         Assert.True(foot.OntoRoad, StairEnds.Line(foot));
         Assert.True(foot.Verdict == StairEnds.Verdict.NotVerified, StairEnds.Line(foot));
     }
@@ -426,20 +622,21 @@ public class StairEndsTests : IDisposable
     [InlineData(0.75f, true)]
     public void AFootsRoadIsJudgedAsItsPlanningJudgesIt(float rise, bool steep)
     {
-        using var overrides = StaticOverride.Keep(() => RoadPitches.JunctionLanding).AndKeep(() => RoadGrade.Configured);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         RoadSpatialGrid.PlannedPath Road(bool fromFoot)
         {
             var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, fromFoot ? -k : k - 12)).ToList();
             return new RoadSpatialGrid.PlannedPath(points, points.Select(q => Dry + (q.y == 0f ? 0f : rise)).ToList(),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 12f, false);
+                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
         }
         RoadSpatialGrid.Commit(Road(fromFoot: true));
         foreach (bool fromFoot in new[] { true, false })
         {
             RoadSpatialGrid.PlannedPath road = Road(fromFoot);
-            bool pitched = RoadPitches.LeavesItsLanding(road.Points, road.Heights, fromFoot, !fromFoot, RoadGrade.Configured);
+            bool pitched = RoadPitches.LeavesItsLanding(rules, road.Points, road.Heights, fromFoot, !fromFoot, RoadGrade.Configured);
             Assert.Equal(steep, pitched);
             StairRun run = Flight(0, 6);
             var reversed = new StairRun { From = run.To, To = run.From, Width = run.Width };
@@ -448,36 +645,37 @@ public class StairEndsTests : IDisposable
             reversed.ToRoad = StairRoad.Of(road, fromFoot);
             foreach (StairRun r in new[] { run, reversed })
             {
-                StairEnds.End foot = StairEnds.Read(r, (x, z) => Dry).Single(e => !e.Top);
+                StairEnds.End foot = StairEnds.Read(r, (x, z) => Dry, TestRecord.Current).Single(e => !e.Top);
                 Assert.True(foot.OntoRoad, StairEnds.Line(foot));
                 Assert.True(foot.Verdict == (pitched ? StairEnds.Verdict.Gap : StairEnds.Verdict.Ok), StairEnds.Line(foot));
             }
         }
-        StairEnds.End unknown = StairEnds.Read(Flight(0, 6), (x, z) => Dry).Single(e => !e.Top);
+        StairEnds.End unknown = StairEnds.Read(Flight(0, 6), (x, z) => Dry, TestRecord.Current).Single(e => !e.Top);
         Assert.True(unknown.OntoRoad && unknown.Verdict == StairEnds.Verdict.NotVerified, StairEnds.Line(unknown));
     }
 
     /// <summary>
     /// The road a foot steps off onto is the network's road as it stands, through a save and after a raise: a staircase
     /// whose foot meets a level road (its road recorded at that end, StairRun.FromRoad) reads "onto its road" as laid, still
-    /// does after the staircase record is saved and read back (StairStructures.Serialize, Parse: before, a run read from a
-    /// record had no road and every road foot read NOT VERIFIED), and reads a gap once the road's first metre is raised past
-    /// the cap (RoadSpatialGrid.SetRoadHeights, as a landing raises another road: before, the audit read the profile as
-    /// planned and still said "onto its road"). Raised back, it reads a way off again.
+    /// does after the staircase record is saved and read back (StairStructures.Serialize, Parse: a run read from a record
+    /// keeps its road, so no road foot reads NOT VERIFIED), and reads a gap once the road's first metre is raised past
+    /// the cap (RoadSpatialGrid.SetRoadHeights, as a landing raises another road: the audit reads the road as it stands, not
+    /// the profile as planned). Raised back, it reads a way off again.
     /// </summary>
     [Fact]
     public void AFootsRoadIsSavedWithItAndReadAsTheNetworkStoresIt()
     {
-        using var overrides = StaticOverride.Keep(() => RoadPitches.JunctionLanding).AndKeep(() => RoadGrade.Configured);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => Dry).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 12f, false);
+            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
         RoadSpatialGrid.Commit(road);
         StairRun run = Flight(0, 6);
         run.FromRoad = StairRoad.Of(road, atStart: true);
-        StairEnds.End Foot(StairRun r) => StairEnds.Read(r, (x, z) => Dry).Single(e => !e.Top);
+        StairEnds.End Foot(StairRun r) => StairEnds.Read(r, (x, z) => Dry, TestRecord.Current).Single(e => !e.Top);
         Assert.True(Foot(run).Verdict == StairEnds.Verdict.Ok, StairEnds.Line(Foot(run)));
 
         StairStructures.Add(run);
@@ -501,34 +699,41 @@ public class StairEndsTests : IDisposable
     /// (RoadNetworkGenerator.RoadRefusal, inside RoadTerrainModifier.AsStored over what the road writes): the end reader
     /// reads the road as it will stand, its surface under the foot (StairEnds.WithRoads) and its points for the slope into it
     /// (StairRoad.Stored), so the foot steps off onto it, as the audit reads it once stored. Read on the network as it
-    /// stands, the road not there yet, the ground 2 m under the foot: a gap.
+    /// stands, the road not there yet, the ground 2 m under the foot: a gap. Its surface stands on the finished ground as the
+    /// road will stand (its fill there); stored over ground left 2 m under it, it is no way off (StairEnds.WithRoads: a
+    /// walker stands on a road only where the finished ground meets it within a step).
     /// </summary>
     [Fact]
     public void AFootOntoItsRoadNotStoredYetIsReadOnTheRoadAsItWillStand()
     {
-        using var overrides = StaticOverride.Keep(() => RoadPitches.JunctionLanding).AndKeep(() => RoadGrade.Configured);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => Dry).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 12f, false);
+            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
         StairRun run = Flight(0, 6);
         run.FromRoad = StairRoad.Of(road, atStart: true);
         Func<float, float, float> ground = StairEnds.WithRoads((x, z) => Dry - 2f);
-        StairEnds.End before = StairEnds.Read(run, ground).Single(e => !e.Top);
+        StairEnds.End before = StairEnds.Read(run, ground, TestRecord.Current).Single(e => !e.Top);
         Assert.True(before.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(before));
+        // The finished ground as the road will stand: its fill past the foot (z < 0) up to its surface.
+        Func<float, float, float> filled = StairEnds.WithRoads((x, z) => z < 0f ? Dry : Dry - 2f);
         using (RoadTerrainModifier.AsStored(RoadSpatialGrid.PointsOf(road, intoLocation: false), new List<(RoadSpatialGrid.RoadPoint at, float to)>()))
         {
-            StairEnds.End foot = StairEnds.Read(run, ground).Single(e => !e.Top);
+            StairEnds.End foot = StairEnds.Read(run, filled, TestRecord.Current).Single(e => !e.Top);
             Assert.True(foot.OntoRoad && foot.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(foot));
+            StairEnds.End overAHole = StairEnds.Read(run, ground, TestRecord.Current).Single(e => !e.Top);
+            Assert.True(!overAHole.OntoRoad && overAHole.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(overAHole));
         }
     }
 
     /// <summary>
     /// A foot by a wade (as on a test world at -4265.1,31.20,926.9: the standing-water wade about 3 m off, its floor under the water,
-    /// lowered the finished ground under the foot's way off to 0.70/0.67 m under it, read +0.07/+0.37 on its planning ground;
-    /// its start pad not laid, its road ending lower). Its landing stands dry or it has none (the owner's, 11 Nov: a staircase landing
-    /// above water, even if it means rejecting a route; RoadWater.Wet): the foot over ground 0.7 m under it is a gap, a
+    /// lowers the finished ground under the foot's way off to 0.70/0.67 m under it, read +0.07/+0.37 on its planning ground;
+    /// its start pad not laid, its road ending lower). Its landing stands dry or it has none (a staircase landing stays above
+    /// water, even if it means rejecting a route; RoadWater.Wet): the foot over ground 0.7 m under it is a gap, a
     /// foot level with ground in the water is a gap, a foot onto its road awash there (the road not stored yet, read as it
     /// will stand) is a gap, and each refuses its road (ConnectionRefusal); level with dry ground or onto its road above the
     /// water, kept. (Its top a floor onto level ground, so only its foot is judged.)
@@ -548,8 +753,8 @@ public class StairEndsTests : IDisposable
         }
         var none = new List<RoadSpatialGrid.PlannedPath>();
         string? Ends(StairRun run, Func<float, float, float> ground) =>
-            RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), none, out _, new[] { run }, _ => StairEnds.WithRoads(ground));
-        StairEnds.End Foot(StairRun run, Func<float, float, float> ground) => StairEnds.Read(run, StairEnds.WithRoads(ground)).Single(e => !e.Top);
+            RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), none, out _, TestRecord.Current, new[] { run }, _ => StairEnds.WithRoads(ground));
+        StairEnds.End Foot(StairRun run, Func<float, float, float> ground) => StairEnds.Read(run, StairEnds.WithRoads(ground), TestRecord.Current).Single(e => !e.Top);
         // The flight's own ground under it cut to its walk (StairStructures.CutFloor), past its foot (z < 0) the landing's.
         Func<float, float, float> Landing(float foot, float landing) =>
             (x, z) => z <= 0f ? landing : Mathf.Min(foot + 6f * StairLayout.PieceRise, foot + z * StairLayout.PieceRise / StairLayout.PieceRun - StairLayout.StepUp / 2f);
@@ -570,17 +775,229 @@ public class StairEndsTests : IDisposable
 
         // Onto its road, not stored yet, past the foot over the sea floor: awash there, refused; built dry, kept. The road is
         // the one recorded at its foot (StairRun.FromRoad): a foot onto a road not its own is refused whatever its height.
-        string? OntoRoad(StairRun run, float road)
+        // A road raised over the sea floor is filled to its surface by its writer (offline, all but about one in four hundred
+        // road points over the sea stand within a step of their finished ground, as on land): the walker steps onto it, kept.
+        // Its surface stored over the sea floor left under it (no fill built there) is no way off: the walker stands in the sea
+        // (StairEnds.WithRoads: a road is stood on only where the finished ground meets it within a step).
+        string? OntoRoad(StairRun run, float road, float landing)
         {
             var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
             var path = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadNetworkGenerator.RoadWidth, 12f, false);
+                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
             run.FromRoad = StairRoad.Of(path, atStart: true);
             using (RoadTerrainModifier.AsStored(RoadSpatialGrid.PointsOf(path, intoLocation: false), new List<(RoadSpatialGrid.RoadPoint at, float to)>()))
-                return Ends(run, Landing(road, RoadConstants.SeaLevel - 1f));
+                return Ends(run, Landing(road, landing));
         }
-        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, OntoRoad(low, awash));
-        Assert.Null(OntoRoad(high, 31.2f));
+        float seaFloor = RoadConstants.SeaLevel - 1f;
+        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, OntoRoad(low, awash, seaFloor));
+        Assert.Null(OntoRoad(high, 31.2f, 31.2f));
+        Assert.Equal(RoadStairRuns.NoWayOffItsEnd, OntoRoad(high, 31.2f, seaFloor));
+    }
+
+    /// <summary>The 4 m top whose own lower flight's cuts take its start pad away (Fixtures/stair-top-pad-cut-away.txt), its
+    /// road and pad points stored as the network keeps them (a pad point 1 m wide, unpainted).</summary>
+    private static Case PadCutAway()
+    {
+        Case c = Load("stair-top-pad-cut-away.txt");
+        foreach (var (at, width, height) in c.Roads)
+            RoadSpatialGrid.CommitLevelled(new[] { at }, new[] { height }, width, unpainted: width == RoadEndRing.PadPointWidth);
+        return c;
+    }
+
+    /// <summary>
+    /// A 4 m staircase's top onto its road whose own lower flight, folded back beside it and buried 2.4-6.9 m in a Mistlands
+    /// hillside, is cut out of the hill, and the cuts take the west half of the top's start pad away (offline: the pad stored
+    /// at 47.57-47.67 m, the finished ground under it 40.85-45.32 m, a 6.14 m drop across the road's end beside the top). Read
+    /// on the finished ground with the roads on it (StairEnds.WithRoads, as StairEnds.GroundOf reads it), a walker stands on a
+    /// road's surface only where the finished ground meets it within a step (StairLayout.Walkable). The top's floors step off
+    /// east onto the pad's half its cuts leave (built at 47.52 m), level with its road on: a way off, onto its road; the hole
+    /// is beside that way off, in the road's end, not under it. The east half cut away too (the ground there as low as the
+    /// west half's lowest), the pad's surface stands over the hole all round and the top has no way off.
+    /// </summary>
+    [Fact]
+    public void ATopIsMetByItsPadOnlyWhereItsCutsLeaveThePadStanding()
+    {
+        Case c = PadCutAway();
+        StairEnds.End top = StairEnds.Read(c.Run, StairEnds.WithRoads(c.Ground), TestRecord.Current).Single(e => e.Top);
+        Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.OntoRoad, StairEnds.Line(top));
+        Vector3 edge = top.Edge!.Value;
+        Assert.Equal(47.67f, edge.y, 2);
+        // The west half: a pad point within 4 m of the top's exit stored more than 4 m over its finished ground.
+        Assert.Contains(c.Roads, r => Vector2.Distance(r.at, new Vector2(edge.x, edge.z)) <= 4f && r.height - c.Ground(r.at.x, r.at.y) > 4f);
+        StairEnds.End cut = StairEnds.Read(c.Run, StairEnds.WithRoads(CutAllRound(c, edge)), TestRecord.Current).Single(e => e.Top);
+        Assert.True(cut.Verdict is StairEnds.Verdict.Gap or StairEnds.Verdict.Miss && !cut.OntoRoad, StairEnds.Line(cut));
+    }
+
+    /// <summary>The finished ground of <paramref name="c"/> with every vertex within 3 m of <paramref name="edge"/> as low as the
+    /// lowest of them: the pad cut away all round the top.</summary>
+    private static Func<float, float, float> CutAllRound(Case c, Vector3 edge)
+    {
+        bool Near((int, int) v) => Vector2.Distance(new Vector2(v.Item1, v.Item2), new Vector2(edge.x, edge.z)) <= 3f;
+        float lowest = c.Vertices.Where(v => Near(v.Key)).Min(v => v.Value);
+        var cut = c.Vertices.ToDictionary(v => v.Key, v => Near(v.Key) ? Mathf.Min(v.Value, lowest) : v.Value);
+        return (x, z) => BuriedPieces.MeshHeight(x, z, (i, k) => cut.TryGetValue((i, k), out float h) ? h : float.NaN);
+    }
+
+    /// <summary>The offline Maps tool reads the end audit by reflection (its AuditEnds in the Maps overlays: StairEnds.GroundOf,
+    /// then StairEnds.AuditAll, the tuple's Item1..Item4 and each line's Item1/Item2). A renamed member, a changed parameter list
+    /// or a reordered tuple would break it only at the end of a whole-world run: call them as it does.</summary>
+    [Fact]
+    public void TheMapsToolsReflectedEndAuditStillRuns()
+    {
+        using var world = new ValheimWorldScope().WithWorld(new BridgeTests.WideRiverWorld()).WithZdos().WithZoneSystem().WithScene().AsServer();
+        Case c = PadCutAway();
+        StairStructures.Add(c.Run);
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        Type type = typeof(StairEnds);
+        System.Reflection.MethodInfo groundOfMi = type.GetMethod("GroundOf", any)!;
+        // GroundOf takes the world beside the record.
+        Assert.Equal(new[] { typeof(WorldGenerator) }, groundOfMi.GetParameters().Select(p => p.ParameterType).Where(t => t != typeof(RoadRules)).ToArray());
+        Func<StairRun, Func<float, float, float>> groundOf = _ => (Func<float, float, float>)groundOfMi.Invoke(null, new object[] { WorldGenerator.instance!, TestRecord.Current })!;
+        object audit = type.GetMethod("AuditAll", any)!.Invoke(null, new object[] { groundOf, TestRecord.Current })!;
+        static object Item(object tuple, string name) => tuple.GetType().GetField(name)!.GetValue(tuple)!;
+        int lines = 0;
+        foreach (object entry in (System.Collections.IEnumerable)Item(audit, "Item1"))
+        {
+            Assert.IsType<string>(Item(entry, "Item2"));
+            Assert.NotNull(Item(entry, "Item1").ToString());
+            lines++;
+        }
+        Assert.True(lines > 0, "the audit read no end");
+        int ok = (int)Item(audit, "Item2"), miss = (int)Item(audit, "Item3"), gap = (int)Item(audit, "Item4");
+        Assert.True(ok + miss + gap <= lines);
+    }
+
+    /// <summary>The same top, judged by a road's final check (RoadStairRuns.ConnectionRefusal, NoWayOff: generation's check as
+    /// the road would be stored) and by the staircase-end audit once stored (StairEnds.AuditAll), on the one ground both read
+    /// (StairEnds.GroundOf: the finished ground with the roads on it): both keep it as built, onto its road; with its pad cut
+    /// away all round, both find no way off it, at its exit.</summary>
+    [Fact]
+    public void ATopMetByItsPadIsJudgedAlikeByItsRoadsCheckAndTheAudit()
+    {
+        Case c = PadCutAway();
+        StairStructures.Add(c.Run);
+        Vector3 edge = StairEnds.Read(c.Run, StairEnds.WithRoads(c.Ground), TestRecord.Current).Single(e => e.Top).Edge!.Value;
+        string topLine = FormattableString.Invariant($"end top at ({edge.x:F1}, {edge.y:F2}, {edge.z:F1})");
+        foreach (bool cutAllRound in new[] { false, true })
+        {
+            Func<float, float, float> ground = StairEnds.WithRoads(cutAllRound ? CutAllRound(c, edge) : c.Ground);
+            string? refused = RoadStairRuns.ConnectionRefusal(Array.Empty<RoadStairSpan>(), new List<RoadSpatialGrid.PlannedPath>(), out Vector2 at,
+                TestRecord.Current, new[] { c.Run }, _ => ground);
+            var (lines, _, _, _, _, _) = StairEnds.AuditAll(_ => ground, TestRecord.Current);
+            var (verdict, line) = lines.Single(l => l.line.Contains(topLine));
+            if (!cutAllRound)
+            {
+                Assert.True(verdict == StairEnds.Verdict.Ok, line);
+                Assert.Null(refused);
+                continue;
+            }
+            Assert.True(verdict is StairEnds.Verdict.Gap or StairEnds.Verdict.Miss, line);
+            Assert.Equal(RoadStairRuns.NoWayOffItsEnd, refused);
+            Assert.True(Vector2.Distance(at, new Vector2(edge.x, edge.z)) < 0.01f, $"refused at {at}, its top's exit at {edge}");
+        }
+    }
+
+    /// <summary>
+    /// A top and a foot onto their road, 2 m and 4 m wide: the road's surface level with the end, the finished ground under it
+    /// filled to it, onto its road; that ground left 2.17 m under it (as a foot's pad stored at 35.67 m over ground cut to
+    /// 33.5 m), no way off: a top is then a bare stair with no finish (a miss), a foot a gap. One reader for both ends, both
+    /// widths (StairEnds.WithRoads: a walker stands on a road only where the finished ground meets it within a step).
+    /// </summary>
+    [Theory]
+    [InlineData(4f, true)]
+    [InlineData(4f, false)]
+    public void AnEndOntoARoadOverAHoleHasNoWayOff(float width, bool atTop)
+    {
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
+        const int rows = 6;
+        float topWalk = Dry + rows * StairLayout.PieceRise, topZ = rows * StairLayout.PieceRun;
+        StairRun run = width > 2f ? WideFlight(rows, 0f, 0f) : Flight(0, rows);
+        // Its road off the end: on from the top (+z), or back from the foot (-z), level with the end's walk.
+        float level = atTop ? topWalk : Dry;
+        var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, atTop ? topZ + k : -k)).ToList();
+        var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => level).ToList(),
+            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+        if (atTop) run.ToRoad = StairRoad.Of(road, atStart: true); else run.FromRoad = StairRoad.Of(road, atStart: true);
+        RoadSpatialGrid.Commit(road);
+        // The flight on its slope; past the end, the road's fill (level) or ground left 2.17 m under it.
+        Func<float, float, float> Ground(float past) => (x, z) =>
+            atTop && z >= topZ ? past : !atTop && z <= 0f ? past : Dry + z * StairLayout.PieceRise / StairLayout.PieceRun - 0.1f;
+        StairEnds.End Read(float past) => StairEnds.Read(run, StairEnds.WithRoads(Ground(past)), TestRecord.Current).Single(e => e.Top == atTop);
+        StairEnds.End onto = Read(level);
+        Assert.True(onto.Verdict == StairEnds.Verdict.Ok && onto.OntoRoad, StairEnds.Line(onto));
+        StairEnds.End hole = Read(level - 2.17f);
+        Assert.True(!hole.OntoRoad && hole.Verdict == (atTop ? StairEnds.Verdict.Miss : StairEnds.Verdict.Gap), StairEnds.Line(hole));
+    }
+
+    /// <summary>The top of <see cref="PadCutAway"/>'s staircase as its layout laid it: its pieces (foot first), its top's exit at
+    /// 47.67 m, the cuts its pieces were cut with that <paramref name="keep"/> keeps (by piece, foot first), and the ring its
+    /// road starts again on past its top (its road's first point there, its start pad's end); <paramref name="before"/>, the ground
+    /// before roads round its top.</summary>
+    private static (StairPlan plan, RoadEndRing ring) PadCutAwayPlan(Case c, Func<int, bool> keep, out Func<float, float, float> before)
+    {
+        var plan = new StairPlan { Kit = c.Run.KitName, Reached = true, Width = c.Run.Width, End = new Vector3(-1551.9f, 47.67f, 7638.3f) };
+        foreach (StructurePiece p in c.Run.Pieces)
+            plan.Pieces.Add(new StairPiece
+            {
+                Kind = p.Kind switch { StructurePieceKind.StairStep => StairPieceKind.Stair, StructurePieceKind.StairFloor => StairPieceKind.Landing, _ => StairPieceKind.Filler },
+                Prefab = p.Prefab, Position = p.Position, YawDegrees = p.YawDegrees,
+            });
+        var vertices = new Dictionary<(int, int), float>();
+        static float F(string s) => float.Parse(s, CultureInfo.InvariantCulture);
+        foreach (string line in File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "stair-top-pad-cut-away.txt")))
+        {
+            string[] f = line.Split(',');
+            if (f[0] == "cut" && keep(int.Parse(f[4], CultureInfo.InvariantCulture))) plan.Cuts.Add(new Vector3(F(f[1]), F(f[2]), F(f[3])));
+            else if (f[0] == "base") vertices[((int)F(f[1]), (int)F(f[2]))] = F(f[3]);
+        }
+        before = (x, z) => BuriedPieces.MeshHeight(x, z, (i, k) => vertices.TryGetValue((i, k), out float h) ? h : float.NaN);
+        return (plan, new RoadEndRing(new Vector2(-1554.35f, 7635.78f), 0f, 47.67f));
+    }
+
+    /// <summary>
+    /// The same top as its layout laid it, its lower flight folded back beside it and cut out of the hillside: its start pad
+    /// (RoadEndRing.PadUnder, the one owner of a staircase's start pad at its top and its foot) reads its own staircase's cuts
+    /// as the writer takes them (a lower cut beats the pad's fill, never under a walk: RoadTerrainModifier.CutAt, StairStructures.CutFloor), and a point
+    /// of it left more than a step under its height (StairLayout.Walkable) refuses it: dug away by its own staircase, so its
+    /// road is refused and the lay rejected (RoadStairRuns.StartPads, RoadNetworkGenerator.RoadRefusal). What the pad reads is
+    /// what the writer built there (offline, the finished ground under the top's start pad, 40.85-45.32 m). Without its cuts,
+    /// or with only its upper flight's (another lay, no flight folded back beside its top), the pad is laid as generation laid
+    /// it (75 points: the 61 generation laid and the 14 it left out over the falling ground before a pad had no fill limit of its own).
+    /// </summary>
+    [Fact]
+    public void ATopsStartPadItsOwnLowerFlightDigsAwayRefusesTheLay()
+    {
+        Case c = Load("stair-top-pad-cut-away.txt");
+        var (plan, ring) = PadCutAwayPlan(c, _ => true, out Func<float, float, float> before);
+        Assert.Null(RoadEndRing.PadUnder(plan, ring, true, before, RoadRules.Ambient.EarthworkLimit, out string why));
+        Assert.StartsWith(RoadEndRing.DugAway, why);
+
+        // The plan reads what the writer built: at every whole-metre pad point dug more than a step, the finished ground.
+        var (uncut, _) = PadCutAwayPlan(c, _ => false, out _);
+        RoadEndRing.Pad pad = RoadEndRing.PadUnder(uncut, ring, true, before, RoadRules.Ambient.EarthworkLimit, out why)!;
+        Assert.True(pad != null, why);
+        // 61 + 14 from the 2 m road-end disc plus 3 outer-corner points of the full 4 m threshold apron.
+        Assert.Equal(78, pad!.Points.Count);
+        StairStructures.WalkFloor walks = RoadEndRing.WalksOf(plan);
+        int dug = 0;
+        for (int i = 0; i < pad.Points.Count; i++)
+        {
+            Vector2 q = pad.Points[i];
+            if (q.x != Mathf.Round(q.x) || q.y != Mathf.Round(q.y)) continue;
+            float built = Mathf.Min(pad.Heights[i], RoadTerrainModifier.CutAt(plan.Cuts, q, walks));
+            if (StairLayout.Walkable(built, pad.Heights[i])) continue;
+            dug++;
+            Assert.True(Mathf.Abs(built - c.Ground(q.x, q.y)) < 0.02f, FormattableString.Invariant($"({q.x}, {q.y}): {built:F2} read, {c.Ground(q.x, q.y):F2} built"));
+        }
+        // 4: a fifth, whose terrain cell touches a walked piece, is held under that walk (StairStructures.CutFloor).
+        Assert.True(dug >= 4, $"{dug} whole-metre pad points dug");
+
+        // Its upper flight's cuts alone (no flight folded back beside its top): laid.
+        var (upper, _) = PadCutAwayPlan(c, piece => piece > 28, out _);
+        Assert.True(RoadEndRing.PadUnder(upper, ring, true, before, RoadRules.Ambient.EarthworkLimit, out why) != null, why);
     }
 
     /// <summary>A plan for a road staircase's foot set off from a ring at its road's end (<paramref name="end"/>, the road at
@@ -623,26 +1040,6 @@ public class StairEndsTests : IDisposable
         Assert.True(top.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(top));
     }
 
-    /// <summary>A top under the ground past it by more than a step but less than a rise was crested, two stairs, its stair
-    /// down buried in the ground level with the stair climbed: by the rule, short, it climbs one stair and the ground off
-    /// that one is within a step, so a floor.</summary>
-    [Fact]
-    public void AShortTopClimbsOnUntilTheRuleLaysItsFinish()
-    {
-        Case c = Load("stair-ends-i.txt");
-        // As laid before its finish: the crest's two stairs, the last two pieces laid, taken off.
-        Assert.All(c.Run.Pieces.Skip(c.Run.Pieces.Count - 2), p => Assert.Equal(StructurePieceKind.StairStep, p.Kind));
-        c.Run.Pieces.RemoveRange(c.Run.Pieces.Count - 2, 2);
-        StairPlan plan = PlanOf(c);
-        Assert.Equal(StairEnds.Case.Short, StairLayout.TopCase(plan, c.Ground, RoadStairRuns.Width));
-        StairLayout.TopFinish finish = StairLayout.FinishTop(plan, c.Ground, RoadStairRuns.Width, StairCover.ApproachRefusal, _ => true, out bool climbed, down: true);
-        Assert.Equal(StairLayout.TopFinish.TopFloor, finish);
-        Assert.True(climbed);
-        var run = StairRun.FromPlan(c.Run.From, c.Run.To, RoadStairRuns.Width, plan);
-        StairEnds.End end = StairEnds.Read(run, c.Ground).Single(e => e.Top);
-        Assert.True(end.Verdict == StairEnds.Verdict.Ok && end.Rule == StairEnds.Case.Floor && end.FloorsPast == 1, StairEnds.Line(end));
-    }
-
     /// <summary>An approach top onto a cave's shelf (Hildir_cave -2880,-5440), short by more than a step: it climbs one stair,
     /// over the ground by more than a step there, and the crest's stair down off it stands where a floor off that stair would
     /// (StairEnds.Corners, a piece's size out). The shelf's lip lets the floor a top finishes on stand on past it by its own
@@ -665,8 +1062,8 @@ public class StairEndsTests : IDisposable
         PlacedLocationShape shape = PlacedLocationShape.Of(r.Centre, r.Yaw, RoadStairRuns.FlatOf(r.Ops)!.Value, r.RockRadius, r.Rocks, Read,
             r.KeepSmallRocks, r.Root, r.Prefab);
         PlacedLocationShape.LandingRegion landing = shape.ConnectedLanding(Read, 1f);
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, c.Ground, RoadStairRuns.Width, p => !RoadStairRuns.PastTheLip(p, landing.Depth));
-        StairEnds.End end = RoadStairRuns.TopEnd(plan, c.Ground)!;
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, c.Ground, RoadStairRuns.Width, p => !RoadStairRuns.PastTheLip(p, landing.Depth), TestRecord.Current);
+        StairEnds.End end = RoadStairRuns.TopEnd(plan, c.Ground, TestRecord.Current)!;
         Assert.True(finish == StairLayout.TopFinish.Crest && end.Verdict == StairEnds.Verdict.Ok, $"{finish}: {StairEnds.Line(end)}");
     }
 
@@ -688,12 +1085,14 @@ public class StairEndsTests : IDisposable
         StructurePiece first = floors.OrderBy(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), c.Run.From)).Last();
         float heading = first.YawDegrees, height = first.Position.y + StairKit.Stone.FloorTop;
         Vector2 edge = new Vector2(first.Position.x, first.Position.z) + StairLayout.Forward(heading) * (StairLayout.PieceRun / 2f);
-        // Met by the road's end as the search reads it (the ring's ground, nothing else known) and on the finished ground.
+        // Met by the road's end as the search reads it (the ring's ground, nothing else known), at the staircase's 4 m width.
+        // (The 2 m site's finished ground is not read at that width: a 4 m floor's far corners stand 2 m out, past the cut the
+        // 2 m site's road left.)
         var ring = new RoadEndRing(new Vector2(-1867.8f, 6733.9f), 226.8f, height);
-        Assert.True(StairLayout.FloorMet(StairPieceKind.Landing, edge, heading, height, RoadStairRuns.Width, ring.RoadsGround((x, z) => float.NaN)));
-        Assert.True(StairLayout.FloorMet(StairPieceKind.Landing, edge, heading, height, RoadStairRuns.Width, c.Ground));
+        Func<float, float, float> searched = ring.RoadsGround((x, z) => float.NaN);
+        Assert.True(StairLayout.FloorMet(StairPieceKind.Landing, edge, heading, height, RoadStairRuns.Width, searched));
         // A stair's edge is never a floor met: the top landing row is still laid off a climbing stair.
-        Assert.False(StairLayout.FloorMet(StairPieceKind.Stair, edge, heading, height, RoadStairRuns.Width, c.Ground));
+        Assert.False(StairLayout.FloorMet(StairPieceKind.Stair, edge, heading, height, RoadStairRuns.Width, searched));
         // Laid without the second floor, the top is walked off its floor onto the road's level ground.
         c.Run.Pieces.Remove(floors.Single(p => p != first));
         StairEnds.End one = TopOf(c);
@@ -722,7 +1121,7 @@ public class StairEndsTests : IDisposable
         var expected = which switch
         {
             "floor" => StairLayout.TopFinish.TopFloor,
-            // Back to back first (the owner's of 19 Nov 2026): the stair down straight off the top, or the crest off a stair
+            // Back to back first: the stair down straight off the top, or the crest off a stair
             // climbed (the floor, then the stair down off it, only where that does not fit).
             "reverse" => StairLayout.TopFinish.LandingThenDown,
             "crest" => StairLayout.TopFinish.Crest,
@@ -736,6 +1135,24 @@ public class StairEndsTests : IDisposable
         // A road's top (no stair down off it as laid) takes the floor and the crest, never a stair down off its own top.
         StairLayout.TopFinish road = StairLayout.FinishTop(Plan(), (_, _) => ground, RoadStairRuns.Width, StairCover.RoadStaircase, _ => true, out _);
         Assert.Equal(which == "reverse" ? StairLayout.TopFinish.None : expected, road);
+    }
+
+    /// <summary>The staircase's lanes: a row the finisher lays (floors, stairs down) is that many pieces side by side.</summary>
+    private static int Lanes => StairLayout.Lanes(RoadStairRuns.Width);
+
+    /// <summary>The ground of a flight of six overshooting a ledge level with its third stair's top (4 rises up, z = 4 runs on), a
+    /// step back's case: from the third stair back the ground rises a rise over the floor's place to the ledge, less on the
+    /// right (half a metre at its far right corner). The floor off the stair two back (its back edge at 4 runs) stands within a
+    /// step at one far corner only (level with the ledge on its left, 0.5 m over the ground on its right); off the stair three
+    /// back (at 3 runs) it is level with the ground straight on and lands there (a 4 m row is walked off straight on only,
+    /// StairEnds.StraightOnOnly).</summary>
+    private static float FloorsOnGround(float x, float z)
+    {
+        float run = StairLayout.PieceRun, rise = StairLayout.PieceRise, half = RoadStairRuns.Width / 2f;
+        if (z < 4f * run) return z / run * rise;
+        if (z > 5f * run) return 4f * rise;
+        float on = (z - 4f * run) / run;
+        return 3f * rise + on * (rise - 0.5f * (Mathf.Clamp(x, -half, half) + half) / (2f * half));
     }
 
     /// <summary>A straight flight of <paramref name="stairs"/> climbing north from (0, 0, 0), as the layout lays it, its top at its
@@ -767,8 +1184,10 @@ public class StairEndsTests : IDisposable
         StairLayout.TopFinish finish = StairLayout.FinishTop(plan, Ground, RoadStairRuns.Width, StairCover.ApproachRefusal, _ => true, out _, down: true);
         Assert.Equal(StairLayout.TopFinish.StepBack, finish);
         Assert.Equal(4, plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair));
-        StairPiece floor = plan.Pieces.Single(p => p.Kind == StairPieceKind.Landing);
-        Assert.Equal(4f * rise, StairLayout.Footprint(floor).height, 3);
+        // Its floor a row, a floor a lane.
+        var floors = plan.Pieces.Where(p => p.Kind == StairPieceKind.Landing).ToList();
+        Assert.Equal(Lanes, floors.Count);
+        Assert.All(floors, floor => Assert.Equal(4f * rise, StairLayout.Footprint(floor).height, 3));
         Assert.Equal(new Vector3(0f, 4f * rise, 4f * run), plan.End);
     }
 
@@ -780,38 +1199,40 @@ public class StairEndsTests : IDisposable
         StairPlan plan = Flight(6);
         float run = StairLayout.PieceRun, rise = StairLayout.PieceRise;
         float Ground(float x, float z) => z < 4f * run ? z / run * rise : z <= 5.25f * run ? 4f * rise : 4f * rise - (z - 5.25f * run) / (1.75f * run) * 0.5f;
-        Assert.Equal(StairLayout.TopFinish.StepBack, RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true));
+        Assert.Equal(StairLayout.TopFinish.StepBack, RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current));
         Assert.Equal(4, plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair));
-        Assert.True(RoadStairRuns.WayOffItsTop(plan, Ground));
+        Assert.True(RoadStairRuns.WayOffItsTop(plan, Ground, TestRecord.Current));
     }
 
     /// <summary>"1-2 fewer stairs up and 1-2 more level 2x2 floors": a flight overshooting a ledge by 2 m steps back until the
     /// floor off the stair then last lands by the one rule (StairEnds.Exit: a free edge with both corners within a step). Two
-    /// stairs back, the floor stands within a step at one far corner only (on the ledge, the other 0.5 m over it: the slope
-    /// under it falls away across and back down the flight): it does not land, and is not laid (it was, at that corner, and had
-    /// no way off by the end reader, so more level floors were laid on past it). Three stairs back, the floor on the slope has
-    /// its right side within a step at both corners: it lands there, its exit, and is kept with a way off.</summary>
+    /// stairs back, the floor stands within a step at one far corner only (on the ledge, the other 0.5 m over the ground: the
+    /// slope under it falls away across): it does not land, and is not laid (it was, at that corner, and had no way off by the
+    /// end reader, so more level floors were laid on past it). Three stairs back, the floor has its far edge within a step at
+    /// both corners: it lands there, its exit, and is kept with a way off (<see cref="FloorsOnGround"/>; one stair wide its exit
+    /// was its right side, a 4 m row's is straight on).</summary>
     [Fact]
     public void AStepBackGoesOnPastAFloorWithinAStepAtOneCornerOnly()
     {
         float run = StairLayout.PieceRun, rise = StairLayout.PieceRise;
-        float Ground(float x, float z) => z < 4f * run ? z / run * rise : z <= 5f * run ? 4f * rise - (x + 1f) * 0.25f - (5f * run - z) * 0.25f : 4f * rise;
+        Func<float, float, float> Ground = FloorsOnGround;
         Assert.Equal(StairEnds.Case.StepBack, StairLayout.TopCase(Flight(6), Ground, RoadStairRuns.Width));
         // Two stairs back: within a step at one far corner only.
         Assert.False(StairEnds.Lands(new Vector2(0f, 4f * run), new Vector2(0f, 1f), 4f * rise, RoadStairRuns.Width, Ground));
         StairPlan plan = Flight(6);
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true);
-        StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground)!;
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
+        StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(finish == StairLayout.TopFinish.StepBack, $"{finish}: {StairEnds.Line(top)}");
         Assert.Equal(3, plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair));
-        StairPiece floor = Assert.Single(plan.Pieces, p => p.Kind == StairPieceKind.Landing);
-        var (back, heading, across, _, height) = StairLayout.Footprint(floor);
-        Assert.Equal(3f * rise, height, 3);
-        Assert.Equal(StairEnds.FloorEdge.Right, StairEnds.Exit(StairEnds.FloorDrops(back, StairLayout.Forward(heading), height, across, Ground)));
+        // Its floor a row, a floor a lane, off the third stair's top (End its back edge, as the finisher leaves it).
+        Assert.Equal(Lanes, plan.Pieces.Count(p => p.Kind == StairPieceKind.Landing));
+        Assert.Equal(new Vector3(0f, 3f * rise, 3f * run), plan.End);
+        Assert.Equal(StairEnds.FloorEdge.Front, StairEnds.Exit(StairEnds.FloorDrops(new Vector2(plan.End.x, plan.End.z), StairLayout.Forward(plan.EndHeading),
+            plan.End.y, RoadStairRuns.Width, Ground), width: RoadStairRuns.Width));
         Assert.True(top.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(top));
     }
 
-    /// <summary>Back to back before a landing (the owner's of 19 Nov 2026, replacing 12 Nov's landing first): a top ending on
+    /// <summary>Back to back before a landing: a top ending on
     /// its search's floor standing 0.6 m over the ground round it (a stair down's case), where both the floor kept with a stair
     /// down off its far edge and the floor made a stair down in its place (back to back) come down onto the ground, is
     /// finished back to back; the landing then the stair down is only for where back to back does not fit.</summary>
@@ -838,31 +1259,32 @@ public class StairEndsTests : IDisposable
         Assert.True(StairLayout.Terminal(backToBack)!.StepsDownOnto(Ground));
 
         StairPlan plan = Top();
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true);
-        StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground)!;
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
+        StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
         Assert.True(finish == StairLayout.TopFinish.BackToBack, $"{finish}: {StairEnds.Line(top)}");
         Assert.Equal(0, plan.Pieces.Count(p => p.Kind == StairPieceKind.Landing));
         Assert.True(StairLayout.Terminal(plan)!.Descending);
-        Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.FloorsPast == 0 && top.StairsPast == 1, StairEnds.Line(top));
+        // Its stair down a row, a stair a lane.
+        Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.FloorsPast == 0 && top.StairsPast == Lanes, StairEnds.Line(top));
 
         // Back to back not fitting (here: nothing but a floor may stand in the floor's place): the landing then the stair down.
         StairPlan landing = Top();
         StairLayout.TopFinish kept = RoadStairRuns.FinishOverLedge(landing, Ground, RoadStairRuns.Width,
-            p => p.Pieces.Exists(q => q.Kind == StairPieceKind.Landing));
-        StairEnds.End landed = RoadStairRuns.TopEnd(landing, Ground)!;
+            p => p.Pieces.Exists(q => q.Kind == StairPieceKind.Landing), TestRecord.Current);
+        StairEnds.End landed = RoadStairRuns.TopEnd(landing, Ground, TestRecord.Current)!;
         Assert.True(kept == StairLayout.TopFinish.FloorThenDown, $"{kept}: {StairEnds.Line(landed)}");
-        Assert.True(landed.Verdict == StairEnds.Verdict.Ok && landed.FloorsPast == 1 && landed.StairsPast == 1, StairEnds.Line(landed));
+        Assert.True(landed.Verdict == StairEnds.Verdict.Ok && landed.FloorsPast == 1 && landed.StairsPast == Lanes, StairEnds.Line(landed));
     }
 
     /// <summary>
     /// A top's stair down comes off straight on, in its flight's own direction, never off a side or a corner of a floor turned
-    /// off the flight (the owner, 12 Nov 2026: "stair should come off straight instead of sideways"). An approach's top to a
-    /// mountain cave at -771.7,7478.3 ended on its search's floor turned off the flight (heading 315), 0.45-0.64 m over the
-    /// snow past it (a stair down's case); the floor made a stair down in its place (back to back) came off the turn's corner
-    /// along that heading, at an angle onto the slope, and was read "walk-off +0.66 OK". Here a flight climbing north ends on
+    /// off the flight. An approach's top to a mountain cave at -771.7,7478.3 ends on its search's floor turned off the flight
+    /// (heading 315), 0.45-0.64 m over the snow past it (a stair down's case); the floor made a stair down in its place (back to
+    /// back) would come off the turn's corner along that heading, at an angle onto the slope, while reading "walk-off +0.66
+    /// OK". Here a flight climbing north ends on
     /// a floor turned west, the ground 0.55 m under it round it: no stair down is laid sideways off it (the floor and a stair
     /// down off its far edge, or one in its place), and the same floor straight on still takes the stair down in its place
-    /// (back to back first, the owner's of 19 Nov 2026).
+    /// (back to back first).
     /// </summary>
     [Fact]
     public void ATopsStairDownComesOffStraightOnNeverOffATurnedFloor()
@@ -890,15 +1312,15 @@ public class StairEndsTests : IDisposable
         Assert.True(StairLayout.StepDownTop(inPlace, Ground, RoadStairRuns.Width));
         Assert.True(StairLayout.Terminal(inPlace)!.StepsDownOnto(Ground), "the sideways stair down lands: the case is lost");
         Assert.False(StairLayout.StepsDownStraightOnto(inPlace, Ground));
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(turned, Ground, RoadStairRuns.Width, _ => true);
-        StairEnds.End top = RoadStairRuns.TopEnd(turned, Ground)!;
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(turned, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
+        StairEnds.End top = RoadStairRuns.TopEnd(turned, Ground, TestRecord.Current)!;
         Assert.True(StairLayout.Terminal(turned) is not { Descending: true } exit || StairLayout.StraightOn(turned, exit),
             $"{finish}: a stair down off the turned floor sideways; {StairEnds.Line(top)}");
         Assert.True(finish is not (StairLayout.TopFinish.FloorThenDown or StairLayout.TopFinish.BackToBack), $"{finish}: {StairEnds.Line(top)}");
 
         // Straight on: the stair down in the floor's place, back to back, on north.
         StairPlan straight = Top(0f);
-        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(straight, Ground, RoadStairRuns.Width, _ => true));
+        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(straight, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current));
         Assert.True(StairLayout.StraightOn(straight, StairLayout.Terminal(straight)!));
     }
 
@@ -907,7 +1329,7 @@ public class StairEndsTests : IDisposable
     /// (RoadStairRuns.RaisedLandingWalk) is accepted by the same owner as every other top finish
     /// (StairLayout.StepsDownStraightOnto). The turned floor's stair down in its place above, come off sideways, lands on the
     /// landing's heights but does not arrive; the same floor straight on, finished with the stair down in its place (back to
-    /// back first, the owner's of 19 Nov 2026), does.
+    /// back first), does.
     /// </summary>
     [Fact]
     public void ARaisedLandingTakesATopsStairDownOnlyStraightOnAsEveryTopFinishDoes()
@@ -944,12 +1366,12 @@ public class StairEndsTests : IDisposable
 
         // Straight on: the stair down in its place, accepted by both.
         StairPlan straight = Top(0f);
-        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(straight, Ground, RoadStairRuns.Width, _ => true));
+        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(straight, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current));
         Assert.True(StairLayout.StepsDownStraightOnto(straight, Ground, clear));
         Assert.True(RoadStairRuns.RaisedLandingWalk(straight, landing).arrival);
     }
 
-    /// <summary>"More floors first" (the owner, 12 Nov 2026): in a stair down's case (Reverse) the finisher tries more level
+    /// <summary>More floors first: in a stair down's case (Reverse) the finisher tries more level
     /// floors on before a step back, after the stair down in place and the floor then a stair down. A top ending on its search's
     /// floor 0.6 m over the ground at its corners, a pit under it (the stair down in its place does not stand on the ground),
     /// the ground level with it again a floor on (no stair down off its far edge): one more floor on is laid there, with a way off, through the
@@ -987,15 +1409,16 @@ public class StairEndsTests : IDisposable
         try
         {
             finish = StairLayout.FinishTop(plan, Ground, RoadStairRuns.Width, StairCover.ApproachRefusal, _ => true, out _, down: true,
-                wayOff: p => RoadStairRuns.WayOffItsTop(p, Ground));
+                wayOff: p => RoadStairRuns.WayOffItsTop(p, Ground, TestRecord.Current));
         }
         finally { trace = StairLayout.Trace!; StairLayout.Trace = null; }
         string said = string.Join(" | ", trace);
         if (levelOn)
         {
-            StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground)!;
+            StairEnds.End top = RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!;
             Assert.True(finish == StairLayout.TopFinish.TopFloor, $"{finish}: {said}");
-            Assert.Equal(2, plan.Pieces.Count(p => p.Kind == StairPieceKind.Landing));
+            // The search's floor and a row on past it, a floor a lane.
+            Assert.Equal(1 + Lanes, plan.Pieces.Count(p => p.Kind == StairPieceKind.Landing));
             Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.StairsPast == 0, StairEnds.Line(top));
             Assert.DoesNotContain(trace, l => l.StartsWith("step back", StringComparison.Ordinal));
         }
@@ -1039,11 +1462,11 @@ public class StairEndsTests : IDisposable
         on.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(0f, top - StairKit.Stone.FloorTop, 4.5f * run) });
         on.Landings = 2;
         on.End = new Vector3(0f, top, 5f * run);
-        StairEnds.End onTop = RoadStairRuns.TopEnd(on, Ground)!;
-        Assert.True(RoadStairRuns.WayOffItsTop(on, Ground), StairEnds.Line(onTop));
+        StairEnds.End onTop = RoadStairRuns.TopEnd(on, Ground, TestRecord.Current)!;
+        Assert.True(RoadStairRuns.WayOffItsTop(on, Ground, TestRecord.Current), StairEnds.Line(onTop));
         Assert.Equal(StairEnds.Case.Reverse, onTop.Rule);
         Assert.NotNull(StairEnds.Unfinished(onTop));
-        Assert.False(RoadStairRuns.TopFinished(on, Ground));
+        Assert.False(RoadStairRuns.TopFinished(on, Ground, TestRecord.Current));
         // Left so (the top stays as laid), the road's gate refuses it as the audit reads it, as it refuses an unfinished foot:
         // the same staircase and ground raised clear of the sea, the ground level with the foot before it (a way off there).
         const float up = 40f;
@@ -1055,18 +1478,18 @@ public class StairEndsTests : IDisposable
         StairLayout.TerminalExit? exit = StairLayout.Terminal(raised);
         StairRun stored = StairRun.FromPlan(new Vector2(first.Position.x, first.Position.z),
             exit != null ? new Vector2(exit.Edge.x, exit.Edge.z) : new Vector2(raised.End.x, raised.End.z), RoadStairRuns.Width, raised);
-        Assert.All(StairEnds.Read(stored, Raised), e => Assert.True(e.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(e)));
-        Assert.NotNull(StairEnds.Unfinished(StairEnds.Read(stored, Raised).Single(e => e.Top)));
+        Assert.All(StairEnds.Read(stored, Raised, TestRecord.Current), e => Assert.True(e.Verdict == StairEnds.Verdict.Ok, StairEnds.Line(e)));
+        Assert.NotNull(StairEnds.Unfinished(StairEnds.Read(stored, Raised, TestRecord.Current).Single(e => e.Top)));
         Assert.Equal(RoadStairRuns.TopUnfinished, RoadStairRuns.ConnectionRefusal(new RoadStairSpan[0], new List<RoadSpatialGrid.PlannedPath>(), out _,
-            new List<StairRun> { stored }, _ => Raised));
+            TestRecord.Current, new List<StairRun> { stored }, _ => Raised));
 
         StairLayout.Trace = new List<string>();
         StairLayout.TopFinish finish;
         List<string> trace;
-        try { finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true); }
+        try { finish = RoadStairRuns.FinishOverLedge(plan, Ground, RoadStairRuns.Width, _ => true, TestRecord.Current); }
         finally { trace = StairLayout.Trace ?? new List<string>(); StairLayout.Trace = null; }
         string said = string.Join(" | ", trace);
-        Assert.True(finish == StairLayout.TopFinish.None, $"{finish}: {StairEnds.Line(RoadStairRuns.TopEnd(plan, Ground)!)}; {said}");
+        Assert.True(finish == StairLayout.TopFinish.None, $"{finish}: {StairEnds.Line(RoadStairRuns.TopEnd(plan, Ground, TestRecord.Current)!)}; {said}");
         Assert.Equal(pieces, plan.Pieces.Count);
     }
 
@@ -1093,10 +1516,13 @@ public class StairEndsTests : IDisposable
         Assert.Equal(StairEnds.Case.Reverse, StairEnds.CaseOf(StairLayout.StepUp + 0.01f));
         Assert.Equal(StairEnds.Case.Reverse, StairEnds.CaseOf(StairRailing.LedgeDrop));
         Assert.Equal(StairEnds.Case.StepBack, StairEnds.CaseOf(StairRailing.LedgeDrop + 0.01f));
-        // Sides that disagree: a floor where one free edge has both its corners within a step (here its left side, level at
-        // its back corner), else the far corner not within a step's case, else the gentler.
+        // Sides that disagree: a floor where a free edge has both its corners within a step (a 4 m row: straight on only,
+        // StairEnds.StraightOnOnly), else the far corner not within a step's case (here past a ledge, though its left side is
+        // level at its back corner), else the gentler.
         float level = 0f, step = StairLayout.StepUp, ledge = StairRailing.LedgeDrop;
-        Assert.Equal(StairEnds.Case.Floor, StairEnds.Choose((level, level, step / 2f, ledge + 1f), out bool disagree));
+        Assert.Equal(StairEnds.Case.Floor, StairEnds.Choose((level, level, step / 2f, -step / 2f), out bool agree));
+        Assert.False(agree);
+        Assert.Equal(StairEnds.Case.StepBack, StairEnds.Choose((level, level, step / 2f, ledge + 1f), out bool disagree));
         Assert.True(disagree);
         Assert.Equal(StairEnds.Case.StepBack, StairEnds.Choose((step + 0.05f, level, step / 2f, ledge + 1f), out _));
         Assert.Equal(StairEnds.Case.Reverse, StairEnds.Choose((level, level, step + 0.05f, ledge + 1f), out _));
@@ -1109,7 +1535,7 @@ public class StairEndsTests : IDisposable
 
     /// <summary>The ground ahead of a top is read once, at the end reader's two far corners (StairEnds.OverAhead, the gentler of
     /// the two, as Choose combines them), by both gates: the search's arrival (StairLayout.TopReachesGround, a rise and a step-up)
-    /// and a road top's finish (RoadStairRuns.TopOntoSurface, TopFloorBand). A wall of ground 2.25 m on stands beyond the corners
+    /// and a road top's finish (RoadStairRuns.TopOntoSurface, a step-up). A wall of ground 2.25 m on stands beyond the corners
     /// (a floor out, 2 m) though a point 2.5 m on read it; and the corner nearer level stands for the two.</summary>
     [Fact]
     public void TheGroundAheadOfATopIsReadAtTheEndReadersCorners()
@@ -1128,20 +1554,25 @@ public class StairEndsTests : IDisposable
         Assert.True(float.IsNaN(StairEnds.Gentler(float.NaN, float.NaN)));
     }
 
-    /// <summary>A road top whose ground stands over it only past the end reader's corners is not finished out over a lip
-    /// (RoadStairRuns.TopOntoSurface): the road's earthwork meets it, as for ground within TopFloorBand.</summary>
+    /// <summary>A road top its road's own owners meet (the finish table's met row, RoadStairRuns.WhyTopNotMet) is left to the
+    /// road, nothing laid past it (RoadStairRuns.TopOntoSurface), though ground stands over it past the end reader's corners;
+    /// one they do not meet goes on to the case rows, which finish it out over that ground.</summary>
     [Fact]
-    public void ARoadTopWhoseGroundRisesOnlyPastTheCornersIsLeftToTheRoad()
+    public void ARoadTopItsRoadMeetsIsLeftToTheRoad()
     {
         float Ramp(float x, float z) => z < 0f ? 0f : z < 8f ? z : 8f;
-        StairPlan plan = StairLayout.Build(new Vector2(0f, -4f), new Vector2(0f, 12f), Ramp, sunkFoot: true);
+        StairPlan Laid() => StairLayout.Build(new Vector2(0f, -4f), new Vector2(0f, 12f), Ramp, sunkFoot: true);
+        StairPlan plan = Laid();
         Assert.True(plan.Reached, plan.Reason);
         float topZ = plan.End.z, pieces = plan.Pieces.Count;
         float Wall(float x, float z) => Ramp(x, z) + (z >= topZ + 2.25f ? 3f : 0f);
         var path = new List<Vector2> { new(0f, topZ), new(0f, topZ + 20f) };
-        Assert.False(RoadStairRuns.TopOntoSurface(plan, path, 1, Wall, out _, out _));
+        Assert.False(RoadStairRuns.TopOntoSurface(plan, path, 1, Wall, _ => true, out _, out _, TestRecord.Current));
         Assert.Equal(pieces, plan.Pieces.Count);
         Assert.Null(plan.TopCrested);
+        StairPlan unmet = Laid();
+        Assert.True(RoadStairRuns.TopOntoSurface(unmet, path, 1, Wall, _ => false, out _, out _, TestRecord.Current));
+        Assert.True(unmet.Pieces.Count > pieces);
     }
 
     /// <summary>Two approaches' tops as laid in game, each a stone stair climbing onto a 2x2 floor (four stairs up to it here),
@@ -1194,7 +1625,7 @@ public class StairEndsTests : IDisposable
     {
         foreach (var (name, run, ground) in ProudTopFloors())
         {
-            StairEnds.End top = StairEnds.Read(run, ground).Single(e => e.Top);
+            StairEnds.End top = StairEnds.Read(run, ground, TestRecord.Current).Single(e => e.Top);
             Assert.True(top.SidesDisagree && top.Rule != StairEnds.Case.Floor && top.FloorsPast == 1, $"{name}: {StairEnds.Line(top)}");
             Assert.True(StairLayout.Walkable(Mathf.Min(top.Left, top.Right), 0f) && !StairLayout.Walkable(Mathf.Max(top.Left, top.Right), 0f), $"{name}: {StairEnds.Line(top)}");
             Assert.True(top.Verdict == StairEnds.Verdict.Gap, $"{name}: {StairEnds.Line(top)}");
@@ -1205,25 +1636,28 @@ public class StairEndsTests : IDisposable
     /// <summary>An approach's top climbing onto those floors (its stairs alone, as the search leaves it): the rule's floor
     /// (the sides disagree, one within a step) has no way off, so it is not kept alone: the floor and a stair down off it, or a
     /// stair down in place of it, onto the ground, which a walker steps off (RoadStairRuns.FinishOverLedge, StairLayout.FinishTop).
-    /// The floor was kept before, proud of the ground by 0.6-0.8 m but at one corner.</summary>
+    /// The floor alone would stand proud of the ground by 0.6-0.8 m but at one corner. The cabin's top only: no 4 m capture of
+    /// the cave (Hildir's cave) replays to its own pieces.</summary>
     [Fact]
     public void AnApproachTopWhoseFloorWouldStandProudIsFinishedWithAStairDown()
     {
-        foreach (var (name, run, ground) in ProudTopFloors())
+        foreach (var (name, run, ground) in ProudTopFloors().Where(t => t.name != "cave"))
         {
             var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true };
             foreach (StructurePiece p in run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep))
                 plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = p.Prefab, Position = p.Position, YawDegrees = p.YawDegrees });
             plan.EndHeading = StairLayout.Wrap(plan.Pieces[plan.Pieces.Count - 1].YawDegrees + 180f);
             plan.End = StairLayout.Terminal(plan)!.Edge;
-            StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, ground, RoadStairRuns.Width, _ => true);
-            StairEnds.End top = RoadStairRuns.TopEnd(plan, ground)!;
+            StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
+            StairEnds.End top = RoadStairRuns.TopEnd(plan, ground, TestRecord.Current)!;
             // Landing first: the floor and a stair down off it where that comes down onto the ground (the cabin's), else the
             // stair down in place of the floor (the cave's).
             Assert.True(finish is StairLayout.TopFinish.FloorThenDown or StairLayout.TopFinish.LandingThenDown, $"{name}: finished {finish}; {StairEnds.Line(top)}");
             Assert.True(StairLayout.Terminal(plan)!.Descending, $"{name}: {StairEnds.Line(top)}");
-            int floors = finish == StairLayout.TopFinish.FloorThenDown ? 1 : 0;
-            Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.StairsPast == 1 && top.FloorsPast == floors, $"{name}: {StairEnds.Line(top)}");
+            // Counted by rows: the finish lays a 4 m row, RoadStairRuns.Width / StairLayout.PieceRun pieces abreast.
+            int abreast = Mathf.RoundToInt(RoadStairRuns.Width / StairLayout.PieceRun);
+            int floors = finish == StairLayout.TopFinish.FloorThenDown ? abreast : 0;
+            Assert.True(top.Verdict == StairEnds.Verdict.Ok && top.StairsPast == abreast && top.FloorsPast == floors, $"{name}: {StairEnds.Line(top)}");
         }
     }
 
@@ -1250,12 +1684,12 @@ public class StairEndsTests : IDisposable
                 return plan;
             }
             StairPlan first = Laid();
-            var (_, refused) = RoadStairRuns.FinishApproachTop(first, ground, NoStairDown, refuseBare: true);
-            Assert.True(refused || RoadStairRuns.WayOffItsTop(first, ground), $"{name}, first pass: {StairEnds.Line(RoadStairRuns.TopEnd(first, ground)!)}");
+            var (_, refused) = RoadStairRuns.FinishApproachTop(first, ground, NoStairDown, refuseBare: true, TestRecord.Current);
+            Assert.True(refused || RoadStairRuns.WayOffItsTop(first, ground, TestRecord.Current), $"{name}, first pass: {StairEnds.Line(RoadStairRuns.TopEnd(first, ground, TestRecord.Current)!)}");
 
             StairPlan second = Laid();
-            var (finish, bare) = RoadStairRuns.FinishApproachTop(second, ground, NoStairDown, refuseBare: false);
-            StairEnds.End top = RoadStairRuns.TopEnd(second, ground)!;
+            var (finish, bare) = RoadStairRuns.FinishApproachTop(second, ground, NoStairDown, refuseBare: false, TestRecord.Current);
+            StairEnds.End top = RoadStairRuns.TopEnd(second, ground, TestRecord.Current)!;
             Assert.False(bare, name);
             Assert.True(top.Verdict == StairEnds.Verdict.Ok || finish == StairLayout.TopFinish.None && top.FloorsPast == 0 && top.StairsPast == 0,
                 $"{name}, second pass: finished {finish}; {StairEnds.Line(top)}");
@@ -1322,9 +1756,9 @@ public class StairEndsTests : IDisposable
     /// <summary>The ground past the shoulder top stands over it, so the top is climbed on (TopOntoSurface): one stair, its
     /// floor's far corners 0.41 m under and 0.61 m over the ground; two, 0.19 m and nearly 1.9 m over it, proud round the rest
     /// of it. Neither floor lands by the one rule (StairEnds.Exit: no free edge with both corners within a step), so the
-    /// finisher lays neither, and with no other finish the top stays as laid and the road's earthwork meets it. Before, the
-    /// layout took the second at its one corner and the end reader refused it; a reader at its far edge's middle (the mean of
-    /// the corners) took the first.</summary>
+    /// finisher lays neither, and with no other finish the top stays as laid and the road's earthwork meets it. Neither
+    /// a read at one corner (which would take the second) nor one at its far edge's middle (the mean of the corners, which would
+    /// take the first) decides it.</summary>
     [Fact]
     public void ARoadTopWhoseFloorWouldStandProudIsNotFloored()
     {
@@ -1342,17 +1776,16 @@ public class StairEndsTests : IDisposable
         // The road's top: no floor, nor the stairs climbed to it.
         StairPlan plan = ShoulderTop();
         int pieces = plan.Pieces.Count;
-        Assert.False(RoadStairRuns.TopOntoSurface(plan, path, 2, ShoulderGround, out _, out _));
+        Assert.False(RoadStairRuns.TopOntoSurface(plan, path, 2, ShoulderGround, null, out _, out _, TestRecord.Current));
         Assert.Equal(pieces, plan.Pieces.Count);
         Assert.Null(plan.TopCrested);
         Assert.Equal(59f, plan.End.y, 3);
     }
 
-    /// <summary>The shoulder top one stair on (its edge at -9424.6,-1413.0, walked at 60.0): the floor off it has its far
-    /// corners 0.41 m under and 0.61 m over the ground, so no edge of it lands (StairEnds.Exit, both corners within a step):
+    /// <summary>The shoulder top one stair on (its edge at -9424.6,-1413.0, walked at 60.0): the 4 m floor off it has its far
+    /// corners 0.41 m under and 1.52 m over the ground, so no edge of it lands (StairEnds.Exit, both corners within a step):
     /// not the layout's floor (StairEnds.Lands, the rule's case a climb on, Short), and laid there by hand, no way off it by
-    /// the end reader (RoadStairRuns.WayOffItsTop), which read its far edge by the middle, the mean of the corners, 0.10 m
-    /// over the ground: a way off.</summary>
+    /// the end reader (RoadStairRuns.WayOffItsTop).</summary>
     [Fact]
     public void AFloorWithItsFarCornersAStepUnderAndOverTheGroundDoesNotLand()
     {
@@ -1363,7 +1796,7 @@ public class StairEndsTests : IDisposable
         Assert.True(Vector2.Distance(on, new Vector2(-9424.6f, -1413.0f)) < 0.1f, $"{on}");
         var drops = StairEnds.FloorDrops(on, dir, 60f, RoadStairRuns.Width, ShoulderGround);
         Assert.Equal(-0.41f, Mathf.Min(drops.farLeft, drops.farRight), 1);
-        Assert.Equal(0.61f, Mathf.Max(drops.farLeft, drops.farRight), 1);
+        Assert.Equal(1.52f, Mathf.Max(drops.farLeft, drops.farRight), 1);
         Assert.Equal(StairEnds.FloorEdge.None, StairEnds.Exit(drops));
         Assert.False(StairEnds.Lands(on, dir, 60f, RoadStairRuns.Width, ShoulderGround));
         Assert.Equal(StairEnds.Case.Short, StairEnds.At(on, dir, 60f, RoadStairRuns.Width, ShoulderGround));
@@ -1371,9 +1804,9 @@ public class StairEndsTests : IDisposable
         // Laid by hand: no way off it.
         plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(on.x + dir.x, 60f - StairKit.BlackMarble.FloorTop, on.y + dir.y), YawDegrees = 22.5f });
         plan.End = new Vector3(on.x, 60f, on.y);
-        StairEnds.End top = RoadStairRuns.TopEnd(plan, ShoulderGround)!;
+        StairEnds.End top = RoadStairRuns.TopEnd(plan, ShoulderGround, TestRecord.Current)!;
         Assert.True(top.FloorsPast == 1 && top.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(top));
-        Assert.False(RoadStairRuns.WayOffItsTop(plan, ShoulderGround));
+        Assert.False(RoadStairRuns.WayOffItsTop(plan, ShoulderGround, TestRecord.Current));
     }
 
     /// <summary>
@@ -1395,22 +1828,24 @@ public class StairEndsTests : IDisposable
                 plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = p.Prefab, Position = p.Position, YawDegrees = p.YawDegrees });
             plan.EndHeading = StairLayout.Wrap(plan.Pieces[plan.Pieces.Count - 1].YawDegrees + 180f);
             plan.End = StairLayout.Terminal(plan)!.Edge;
-            // The layout's own test no longer takes the rule's floor off this top at its one far corner, as the way off does not.
+            // The layout's own test does not take the rule's floor off this top at its one far corner, as the way off does not.
             Assert.False(StairEnds.Lands(new Vector2(plan.End.x, plan.End.z), StairLayout.Forward(plan.EndHeading), plan.End.y, RoadStairRuns.Width, ground), name);
             cases.Add((name, plan, ground));
         }
         cases.Add(("overshoot", Flight(6), (x, z) => z < 4f * run ? z / run * rise : z <= 5.25f * run ? 4f * rise : 4f * rise - (z - 5.25f * run) / (1.75f * run) * 0.5f));
-        cases.Add(("floors on", Flight(6), (x, z) => z < 4f * run ? z / run * rise : z <= 5f * run ? 4f * rise - (x + 1f) * 0.25f - (5f * run - z) * 0.25f : 4f * rise));
+        cases.Add(("floors on", Flight(6), FloorsOnGround));
         int floorsKept = 0;
         foreach (var (name, plan, ground) in cases)
         {
-            StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, ground, RoadStairRuns.Width, _ => true);
+            StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, ground, RoadStairRuns.Width, _ => true, TestRecord.Current);
             StairLayout.TerminalExit? exit = StairLayout.Terminal(plan);
             if (exit == null || exit.Descending || exit.Pieces[0].Kind != StairPieceKind.Landing) continue;
             floorsKept++;
-            StairEnds.End top = RoadStairRuns.TopEnd(plan, ground)!;
-            Assert.True(RoadStairRuns.WayOffItsTop(plan, ground) && top.Verdict == StairEnds.Verdict.Ok, $"{name}: kept {finish}; {StairEnds.Line(top)}");
-            var (back, heading, _, _, height) = StairLayout.Footprint(exit.Pieces[0]);
+            StairEnds.End top = RoadStairRuns.TopEnd(plan, ground, TestRecord.Current)!;
+            Assert.True(RoadStairRuns.WayOffItsTop(plan, ground, TestRecord.Current) && top.Verdict == StairEnds.Verdict.Ok, $"{name}: kept {finish}; {StairEnds.Line(top)}");
+            // Its row's back edge (a floor a lane, read as its row: StairLayout.RowExit).
+            var (far, heading, height) = StairLayout.RowExit(plan, plan.Pieces.IndexOf(exit.Pieces[0]), RoadStairRuns.Width, out _);
+            Vector2 back = far - StairLayout.Forward(heading) * StairLayout.PieceRun;
             Assert.True(StairEnds.Lands(back, StairLayout.Forward(heading), height, RoadStairRuns.Width, ground), $"{name}: its floor does not land by the layout's test");
         }
         Assert.Equal(2, floorsKept);

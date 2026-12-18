@@ -11,8 +11,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road point is filed in every 64 m grid cell its width reaches (RoadSpatialGrid.AddRoadPoint), so near a cell's border
 /// it is in two. The gathers take each stored point once (RoadSpatialGrid.GetRoadPointsInZone,
-/// RoadSpatialGrid.GetRoadPointsNearPosition): before, a zone's gather returned the copy too, and the terrain writer's fit
-/// weighed the points near a border twice, so the ground it wrote there was not the surface the earthwork cap measures the
+/// RoadSpatialGrid.GetRoadPointsNearPosition), never the copy too: otherwise the terrain writer's fit would weigh the points
+/// near a border twice, and the ground it writes there would not be the surface the earthwork cap measures the
 /// road by (RoadTerrainModifier.WrittenAt over the road's own points, RoadNetworkGenerator.EarthworkAcross).
 /// </summary>
 public sealed class GridGatherOnceTests : IDisposable
@@ -28,7 +28,7 @@ public sealed class GridGatherOnceTests : IDisposable
         public override int GetSeed() => 41;
     }
 
-    private const float Ground = 55f, Crest = 60f, Grade = 0.3f, Width = RoadConstants.DefaultRoadWidth;
+    private const float Ground = 55f, Crest = 60f, Grade = 0.3f, Width = RoadConstants.RoadWidth;
 
     /// <summary>The cells' border between cell (0, 0) and (1, 0), and between zones (0, 0) and (1, 0).</summary>
     private const float Border = RoadConstants.HalfZoneSize;
@@ -38,8 +38,8 @@ public sealed class GridGatherOnceTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         // No fill spread: the earthwork cap's surface (WrittenAt) is read without it.
-        _fill = StaticOverride.Keep(() => RoadEarthworkNoise.FillSpread);
-        RoadEarthworkNoise.FillSpread = 0f;
+        _fill = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FillSpread = 0f };
         _scope.WithWorld(new Flat());
     }
 
@@ -87,8 +87,8 @@ public sealed class GridGatherOnceTests : IDisposable
     /// <summary>
     /// The terrain writer (RoadTerrainModifier.ApplyRoadTerrainModsWithContext, from the zone's gather) and the surface the
     /// earthwork cap measures (RoadTerrainModifier.WrittenAt over the road's own points) agree vertex by vertex up to the
-    /// cells' border, where the fit takes points from both cells. Before, the copies near the border weighed twice in the
-    /// writer's fit and it wrote the crest's ground off the measured surface.
+    /// cells' border, where the fit takes points from both cells: the copies near the border never weigh twice in the
+    /// writer's fit.
     /// </summary>
     [Fact]
     public void TheWriterAndTheMeasuredSurfaceAgreeAtACellBorder()

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -19,6 +20,13 @@ public static partial class RoadSpatialGrid
 #if ROADS_TESTS
     internal static Action? BeforeAppendTransaction;
     internal static Action? AfterAppendPublication;
+    /// <summary>The network given <paramref name="count"/> appends, each a parent of the version as it is: a test at the limit.</summary>
+    internal static void FillAppendsForTests(int count)
+    {
+        m_roadCacheLock.EnterWriteLock();
+        try { s_appendParents = new List<int>(System.Linq.Enumerable.Repeat(RoadNetworkVersion, count)); }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+    }
 #endif
     public static int AppendCount => s_appendParents.Count;
 
@@ -73,18 +81,23 @@ public static partial class RoadSpatialGrid
         return PendingPoints(GetRoadPointsInZone(zone), older).Count > 0 || RoadClearAreaManager.Reaches(zone, after);
     }
 
+    /// <summary>The stored network's walked points <paramref name="allowed"/> picks, each once, sorted by x then z: the map's
+    /// enumeration order depends on how it grew (a network generated on several workers and the same network read from its save
+    /// differ), so a reader that samples them by index (road_connect's hints) asks the same of the same network.</summary>
     public static List<Vector2> RoadTargets(Func<Vector2, bool> allowed)
     {
         var seen = new HashSet<Vector2>();
         var result = new List<Vector2>();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         m_roadCacheLock.EnterReadLock();
         try
         {
             foreach (var cell in m_roadPoints.Values)
                 foreach (var point in cell)
-                    if (point.Walked && seen.Add(point.p) && allowed(point.p)) result.Add(point.p);
+                    if (point.Walked && view.Sees(point.island) && seen.Add(point.p) && allowed(point.p)) result.Add(point.p);
         }
         finally { m_roadCacheLock.ExitReadLock(); }
+        result.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
         return result;
     }
 
@@ -93,11 +106,17 @@ public static partial class RoadSpatialGrid
     /// same append, published with it or not at all: its staircases' and structures' cuts (<paramref name="cuts"/>, each
     /// group cut-only points reaching its width/2) and the other roads it raises (<paramref name="raised"/>,
     /// <see cref="SetRoadHeights"/>). <paramref name="reached"/>: the append's committed scope, every zone it owes work
-    /// (ManualRoads.ZonesReached), published with it (<see cref="ZonesChangedSince"/>).</summary>
-    public static void CommitAppend(IReadOnlyList<PlannedPath> plans, int expectedVersion, bool intoLocation = false,
+    /// (ManualRoads.ZonesReached), published with it (<see cref="ZonesChangedSince"/>). Returns the metres it added to the
+    /// network's committed length, for the road's laid record (<see cref="RecordLaid"/>). <paramref name="built"/>: what the
+    /// append builds and records on the network as it stands with it (a manual road's structures and records, given the metres added; RoadNetworkGenerator.AppendManualRoad), run
+    /// once it is in and before its publication is announced (VegetationClearing.AppendPublished); a throw there takes the
+    /// append back whole (<see cref="PublishAppend"/>) and is thrown on: the road is stored with its structures or not at all.</summary>
+    public static float CommitAppend(IReadOnlyList<PlannedPath> plans, int expectedVersion, bool intoLocation = false,
         IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts = null,
         IReadOnlyList<(RoadPoint at, float to)>? raised = null, IReadOnlyList<PlannedPath>? intoLocationPlans = null,
-        IEnumerable<Vector2s>? reached = null) =>
+        IEnumerable<Vector2s>? reached = null, Action<float>? built = null)
+    {
+        float committed = 0f;
         PublishAppend(expectedVersion, plans.Count == 0 ? "No road plans to commit." : null, (addition, newPoints) =>
         {
             float? length = 0f;
@@ -117,8 +136,11 @@ public static partial class RoadSpatialGrid
                 foreach (var (at, width) in cuts)
                     foreach (Vector3 c in at)
                         AddRoadPoint(newPoints, new Vector2(c.x, c.z), width, c.y, paintOnly: false, addition, cutOnly: true);
+            committed = length!.Value;
             return length;
-        }, raised, reached);
+        }, raised, reached, built == null ? null : () => built(committed));
+        return committed;
+    }
 
     /// <summary>
     /// Add a staircase's earthwork as one append: a cut-only point per cut
@@ -145,6 +167,55 @@ public static partial class RoadSpatialGrid
         });
     }
 
+    /// <summary>
+    /// Island <paramref name="tag"/>'s publish as one append (staged generation): the island built while the game
+    /// played, its work just shown (CrossIslandReads.Show), joins the network as a manual road does, never as a new network.
+    /// Under the grid's write lock its points become the next append's (their addition, so a terrain compiler stamped before
+    /// owes them and nothing else; they were hidden until now, so nothing stamped them), the version before is the chain's
+    /// parent, <paramref name="reached"/> (the zones its structures reach) is the append's committed scope, and the version is
+    /// computed once: <see cref="ZonesChangedSince"/> of the version before is the island's zones alone, the bake's append
+    /// branch. The clearing record moves with it (VegetationClearing.AppendPublished). An island that laid no point appends
+    /// nothing and leaves the version as it is. Main thread, after the show. Returns whether it appended.
+    /// </summary>
+    internal static bool AppendIsland(int tag, IEnumerable<Vector2s> reached)
+    {
+        if (tag <= 0 || CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not a shown island");
+        int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
+        int parent;
+        RoadNetworkGenerator.IslandNetworkChanged();
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            parent = RoadNetworkVersion;
+            int addition = s_appendParents.Count + 1;
+            var restamped = new List<KeyValuePair<Vector2i, RoadPoint[]>>();
+            foreach (var cell in m_roadPoints)
+            {
+                RoadPoint[]? copy = null;
+                for (int i = 0; i < cell.Value.Length; i++)
+                    if (cell.Value[i].island == tag)
+                    {
+                        copy ??= (RoadPoint[])cell.Value.Clone();
+                        copy[i].addition = addition;
+                    }
+                if (copy != null) restamped.Add(new KeyValuePair<Vector2i, RoadPoint[]>(cell.Key, copy));
+            }
+            if (restamped.Count == 0) return false;
+            // The load refuses a network past the limit (its append block), so an island past it cannot join the network: it
+            // fails before anything changes (RoadNetworkGenerator.PublishStagedIsland forgets it), as a manual road is refused.
+            if (s_appendParents.Count >= ManualRoadDraft.MaxAppends)
+                throw new InvalidOperationException($"The network holds the most appends a saved network may ({ManualRoadDraft.MaxAppends}); island {tag} cannot join it.");
+            // Cells are replaced, never edited: a reader holding a cell's array holds it as it was.
+            foreach (var cell in restamped) m_roadPoints[cell.Key] = cell.Value;
+            s_appendParents = new List<int>(s_appendParents) { parent };
+            s_appendReach[addition] = new HashSet<Vector2s>(reached);
+            RoadNetworkVersion = ComputeRoadNetworkVersion(m_roadPoints, worldSeed);
+        }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+        VegetationClearing.AppendPublished(parent);
+        return true;
+    }
+
     // Caller holds the grid lock.
     private static void CheckAppend(int expectedVersion)
     {
@@ -153,11 +224,14 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>One append transaction: its points built and the union, statistics and version published
-    /// together under the grid's write lock.</summary>
+    /// together under the grid's write lock. Then what it builds on the network as it stands with it (<paramref name="built"/>);
+    /// a throw there puts the grid back as it was before the append, under the same lock, before the clearing record or anything
+    /// else is told of it (<see cref="TakeBack"/>), and is thrown on.</summary>
     private static void PublishAppend(int expectedVersion, string? empty,
         Func<int, Dictionary<Vector2i, List<RoadPoint>>, float?> build, IReadOnlyList<(RoadPoint at, float to)>? raised = null,
-        IEnumerable<Vector2s>? reached = null)
+        IEnumerable<Vector2s>? reached = null, Action? built = null)
     {
+        Before? before = null;
         int worldSeed=WorldGenerator.instance?.GetSeed() ?? 0;
         RoadNetworkGenerator.IslandNetworkChanged();
 #if ROADS_TESTS
@@ -171,6 +245,7 @@ public static partial class RoadSpatialGrid
             int addition = s_appendParents.Count + 1;
             var newPoints = new Dictionary<Vector2i, List<RoadPoint>>();
             float? length = build(addition, newPoints);
+            float narrowest = s_narrowestFiled, widest = s_widestFit;
             NoteFiled(newPoints);
             var combined = NewCells(m_roadPoints);
             foreach (var cell in newPoints)
@@ -185,18 +260,57 @@ public static partial class RoadSpatialGrid
             float? nextLength=AddCommittedLength(m_committedPathLength,length);
             var parents=new List<int>(s_appendParents) {expectedVersion};
             int nextVersion=ComputeRoadNetworkVersion(combined,worldSeed);
+            // The arrays a cell held are never changed in place (Raise copies), so the map before is the network before.
+            if (built != null)
+                before = new Before(addition, m_roadPoints, s_appendParents, m_storedPointRecords, m_committedPathLength,
+                    s_cellsWithRoads, m_initialized, RoadNetworkVersion, narrowest, widest);
             s_appendParents=parents;
             if (reached != null) s_appendReach[addition] = new HashSet<Vector2s>(reached);
             m_roadPoints = combined;
             m_storedPointRecords=total; m_committedPathLength=nextLength;
-            GridCellsWithRoads = combined.Count; m_initialized = true;
+            s_cellsWithRoads = combined.Count; m_initialized = true;
             RoadNetworkVersion=nextVersion;
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        if (before != null)
+        {
+            try { built!(); }
+            catch
+            {
+                TakeBack(before);
+                throw;
+            }
+        }
         // The clearing record moves with the network at once, before any bake or save reads it.
         VegetationClearing.AppendPublished(expectedVersion);
 #if ROADS_TESTS
         AfterAppendPublication?.Invoke();
 #endif
+    }
+
+    /// <summary>The grid as it stood before an append (<see cref="PublishAppend"/>), to put back if what the append builds throws.</summary>
+    private sealed record Before(int Addition, ConcurrentDictionary<Vector2i, RoadPoint[]> Points, List<int> Parents, int Stored,
+        float? Length, int Cells, bool Initialized, int Version, float Narrowest, float Widest);
+
+    /// <summary>The append numbered <see cref="Before.Addition"/> taken back whole: the grid, its chain, its reach, statistics and
+    /// version as they stood before it, so the network is the one before, under its own version (a plan made on it still
+    /// commits). Only while it is the last append (main thread: nothing appends between). The one undoing of an append.</summary>
+    private static void TakeBack(Before before)
+    {
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            if (s_appendParents.Count != before.Addition)
+                throw new InvalidOperationException("An append was taken back after another was published.");
+            s_appendReach.Remove(before.Addition);
+            s_appendParents = before.Parents;
+            m_roadPoints = before.Points;
+            m_storedPointRecords = before.Stored; m_committedPathLength = before.Length;
+            s_cellsWithRoads = before.Cells; m_initialized = before.Initialized;
+            s_narrowestFiled = before.Narrowest; s_widestFit = before.Widest;
+            RoadNetworkVersion = before.Version;
+        }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+        RoadNetworkGenerator.IslandNetworkChanged();
     }
 }

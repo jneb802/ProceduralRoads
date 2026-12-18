@@ -10,7 +10,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// One list of why a planned road is refused (RoadNetworkGenerator.RoadRefusal, decisions 6a and 6e), asked by every path
+/// One list of why a planned road is refused (RoadNetworkGenerator.RoadRefusal), asked by every path
 /// that judges a road before anything of it is stored: generation's final check, an approach trial, a marked manual road.
 /// One safety check for both of generation's re-route acceptances (RoadNetworkGenerator.SafetyFaults): the earthwork
 /// re-route's and the ridge re-route's. And a road is stored as it was checked (RoadNetworkGenerator.WrittenRoad).
@@ -22,7 +22,6 @@ public sealed class RoadRefusalListTests : IDisposable
     private readonly IDisposable _source = StaticOverride.Keep(() => LocationLevelling.Source);
     private readonly IDisposable _dressing = StaticOverride.Keep(() => StairStructures.Dressing);
     private readonly IDisposable _grade = GradeCap.At(0.35f);
-    private readonly float _cap = RoadNetworkGenerator.EarthworkCap;
     private readonly int _retries = RoadNetworkGenerator.RidgeRetries;
 
     public RoadRefusalListTests()
@@ -33,12 +32,14 @@ public sealed class RoadRefusalListTests : IDisposable
         RoadNetworkGenerator.ConfigureFinders(f => { f.Stairs = true; f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
     }
 
+    private IDisposable? _earthwork;
+
     public void Dispose()
     {
+        _earthwork?.Dispose();
         SetPathfinder(null);
         RoadNetworkGenerator.ConfigureFinders(null);
-        RoadNetworkGenerator.EarthworkCap = _cap;
-        RoadNetworkGenerator.RidgeRetries = _retries;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { RidgeRetries = _retries };
         RoadSpatialGrid.Clear();
         RoadNetworkGenerator.Reset();
         NetworkCutoff.Forget();
@@ -69,16 +70,18 @@ public sealed class RoadRefusalListTests : IDisposable
 
     /// <summary>
     /// A location at the origin that levels its ground, a ridge east of it its approach goes round (LocationApproachAcceptanceTests),
-    /// and 100 m further east a face of 1.2, 24 m up, in the mountains: the road from 200 m east climbs down it on a staircase
-    /// before it reaches the location's approach.
+    /// and 100 m further east (its toe at Toe) a face of 1.2, 24 m up, in the mountains: the road from 200 m east
+    /// climbs down it on a staircase before it reaches the location's approach.
     /// </summary>
     private sealed class FaceAndRidge : WorldGenerator
     {
         /// <summary>Ripples this high on the ground east of x = 60 (none by default).</summary>
         public float Ripple;
+        /// <summary>Where the face's toe stands, x (110 m by default), and its rise (9.6 m by default).</summary>
+        public float Toe = 110f, Rise = 9.6f;
         public override float GetHeight(float x, float z) =>
             Mathf.Abs(x) > 300f || Mathf.Abs(z) > 300f ? 0f
-            : 60f + 8f * (float)Math.Exp(-Math.Pow((x - 28f) / 16f, 2) - Math.Pow(z / 7f, 2)) + Mathf.Clamp((x - 110f) * 1.2f, 0f, 24f)
+            : 60f + 8f * (float)Math.Exp(-Math.Pow((x - 28f) / 16f, 2) - Math.Pow(z / 7f, 2)) + Mathf.Clamp((x - Toe) * 1.2f, 0f, Rise)
                 + (x > 60f ? Ripple * Mathf.Sin(x * 0.9f) * Mathf.Sin(z * 0.7f) : 0f);
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0f; width = 0f; }
@@ -87,9 +90,9 @@ public sealed class RoadRefusalListTests : IDisposable
 
     private static readonly Vector2 East = new(200f, 0f);
 
-    private WorldGenerator BeginFaceAndRidge(float ripple = 0f)
+    private WorldGenerator BeginFaceAndRidge(float ripple = 0f, float toe = 110f, float rise = 9.6f)
     {
-        var world = new FaceAndRidge { Ripple = ripple };
+        var world = new FaceAndRidge { Ripple = ripple, Toe = toe, Rise = rise };
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.MarkLocationsReady();
         LocationLevelling.Source = c => c.magnitude < 0.5f ? new[] { new LevelOp(0, 0, 0f, 8, false) } : null;
@@ -100,11 +103,11 @@ public sealed class RoadRefusalListTests : IDisposable
     /// planned as generation plans it, its approach improved by its trials (RoadNetworkGenerator.PlanFromPath).</summary>
     private static RoadNetworkGenerator.RoadPlan Planned(WorldGenerator world)
     {
-        var finder = RoadNetworkGenerator.NewFinder(world, 4f);
+        var finder = RoadNetworkGenerator.NewFinder(world, 4f, RoadRules.Ambient);
         List<Vector2>? path = finder.FindPath(East, new Vector2(0f, 0f));
         Assert.True(path != null && path.Count >= 2, "no route from the east");
         using (RoadNetworkGenerator.OneRoad())
-            return RoadNetworkGenerator.PlanFromPath(finder, path!, path![0], 0f, new Vector2(0f, 0f), 16f, false, false, true, false, 4f);
+            return RoadNetworkGenerator.PlanFromPath(finder, path!, path![0], 0f, new Vector2(0f, 0f), 16f, false, false, true, false, 4f, TestRecord.Current);
     }
 
     /// <summary>Where the road's own approach ends, as searched: planned with the location's levelling unknown, so no approach
@@ -118,16 +121,25 @@ public sealed class RoadRefusalListTests : IDisposable
     }
 
     /// <summary>
+    /// The face's toe for the approach-trial tests: a metre east of the fixture's, where the road on from a 4 m staircase's
+    /// foot is not held over the flat ground. With the toe at 110 m the cheapest 4 m start at its foot meets the ring by an
+    /// outer lane (RoadEndRing.LaneAside) a rise up the face, at 62.4 m, and the road on from there stands 2.3 m over the flat ground for 14 m: every trial is
+    /// refused along a ridge (RoadRidges, the one list), with the kit holding the staircase too, and the support verdict these
+    /// tests read is never reached. The ridge refusal is right; the tests ask about the support.
+    /// </summary>
+    private const float HeldFaceToe = 111f;
+
+    /// <summary>
     /// An approach trial is refused for a staircase the support rule breaks (RoadNetworkGenerator.StairsRefusal, in the one
     /// list): with a kit that refuses every staircase, no approach a candidate proposes is the road's (each trial's whole road
     /// keeps the staircase down the face), so the road keeps its own approach. With the kit holding them, the approach round
-    /// the ridge is taken. On the parent the trials asked a shorter list without the staircases' support: the refused road
-    /// took the improved approach all the same, a trial generation's own final check then refused.
+    /// the ridge is taken. The face's toe stands at
+    /// <see cref="HeldFaceToe"/>.
     /// </summary>
     [Fact]
     public void AnApproachTrialIsRefusedForAStaircaseTheSupportRuleBreaks()
     {
-        WorldGenerator world = BeginFaceAndRidge();
+        WorldGenerator world = BeginFaceAndRidge(toe: HeldFaceToe);
         Vector2 own = OwnEnd(world);
         var held = Planned(world);
         Assert.True(held.Plans != null, RoadSpatialGrid.LastRefusal);
@@ -146,19 +158,32 @@ public sealed class RoadRefusalListTests : IDisposable
     /// (PlanFromPath) and a marked manual road (ManualRoads.PrepareCore) gets one verdict from the one list: with a kit that
     /// refuses every staircase, generation refuses it for the support, every trial is refused (the road keeps its own
     /// approach) and the marked road is refused for the same reason; with the kit holding them all three build it. On the
-    /// parent the trials accepted what generation and the marked road refused.
+    /// parent the trials accepted what generation and the marked road refused. The face's toe stands at <see cref="HeldFaceToe"/>.
+    /// Refused, nothing of the road is stored, by generation or the marked road (no road, cut or staircase: before, the road and
+    /// its staircase's cut were stored and the staircase refused at its first build, a cut with no stair), and a road_connect's
+    /// plan (the generator's own, captured) is refused for the same reason: the one home of "a staircase its kit refuses
+    /// refuses its road on every path" (RoadNetworkGenerator.StairsRefusal).
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void GenerationATrialAndAMarkedRoadGiveOneVerdict(bool refusing)
     {
-        WorldGenerator world = BeginFaceAndRidge();
+        WorldGenerator world = BeginFaceAndRidge(toe: HeldFaceToe);
         if (refusing) EveryStaircaseRefused();
 
-        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f));
-        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(East.x, 0f, East.y), 0f, new Vector3(0f, 0f, 0f), 16f, 4f, "generated");
+        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f, RoadRules.Ambient));
+        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(East.x, 0f, East.y), 0f, new Vector3(0f, 0f, 0f), 16f, 4f, TestRecord.Current, "generated");
         string? generationWhy = generated ? null : RoadSpatialGrid.LastRefusal;
+        if (refusing)
+        {
+            Assert.Empty(StairStructures.Runs);
+            Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(East.x / 2f, 0f, 0f), East.x));
+            var capture = new RoadNetworkGenerator.RoadCapture();
+            using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(4f), RoadRules.Ambient), capture))
+                Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector3(East.x, 0f, East.y), 0f, new Vector3(0f, 0f, 0f), 16f, 4f, TestRecord.Current, "captured"));
+            Assert.Contains(capture.Refusals, r => r.why.Contains(StairStructures.RefusedBySupport));
+        }
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
         RoadNetworkGenerator.MarkLocationsReady();
@@ -169,7 +194,7 @@ public sealed class RoadRefusalListTests : IDisposable
         bool trialBuilt = Vector2.Distance(end, own) > 2f;
 
         string? manualWhy = null;
-        try { ManualRoads.Prepare(new[] { East, new Vector2(18f, 0f) }, false, new[] { Everywhere() }); }
+        try { ManualRoads.Prepare(RoadRules.Ambient, new[] { East, new Vector2(18f, 0f) }, false, new[] { Everywhere() }); }
         catch (InvalidOperationException e) { manualWhy = e.Message; }
 
         if (refusing)
@@ -177,6 +202,8 @@ public sealed class RoadRefusalListTests : IDisposable
             Assert.Equal(StairStructures.RefusedBySupport, generationWhy);
             Assert.False(trialBuilt, $"a trial was taken, its approach ending at {end}");
             Assert.True(manualWhy != null && manualWhy.Contains(StairStructures.RefusedBySupport), manualWhy ?? "the marked road was planned");
+            Assert.Empty(StairStructures.Runs);
+            Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(East.x / 2f, 0f, 0f), East.x));
         }
         else
         {
@@ -211,21 +238,20 @@ public sealed class RoadRefusalListTests : IDisposable
     /// road's own fill, pads and cuts in it. With a kit that refuses a staircase where fill stands under a walking piece, the
     /// road down the face, over ground rippled east of the ridge, whose own earthwork fills under walking pieces of its staircase, is refused for the staircase by generation's
     /// final check and by a marked manual road alike (parity, rule 13), never stored to have the staircase refused at its
-    /// build. On the parent the check read the network as it stood with only the staircase cuts, so no fill: the road was
-    /// stored, and its staircase refused at its first build (StairStructures.Dresser).
+    /// build.
     /// </summary>
     [Fact]
     public void AStaircaseTheRoadsOwnFillRefusesRefusesItsRoadBeforeItIsStored()
     {
-        WorldGenerator world = BeginFaceAndRidge(ripple: 0.6f);
+        WorldGenerator world = BeginFaceAndRidge(ripple: 0.6f, rise: 19.2f);
         StaircasesOnFillRefused();
 
-        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f));
-        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(East.x, 0f, East.y), 0f, new Vector3(0f, 0f, 0f), 16f, 4f, "generated");
+        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f, RoadRules.Ambient));
+        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(East.x, 0f, East.y), 0f, new Vector3(0f, 0f, 0f), 16f, 4f, TestRecord.Current, "generated");
         if (generated)
         {
             StairRun run = Assert.Single(StairStructures.Runs);
-            List<StructurePiece> built = StairStructures.Build(run, world);
+            List<StructurePiece> built = StairStructures.Build(run, world, TestRecord.Current);
             Assert.Fail($"the road was stored with its staircase {run.From} -> {run.To}; its first build laid {built.Count} piece(s)");
         }
         Assert.Equal(StairStructures.RefusedBySupport, RoadSpatialGrid.LastRefusal);
@@ -234,16 +260,18 @@ public sealed class RoadRefusalListTests : IDisposable
         RoadNetworkGenerator.MarkLocationsReady();
 
         string? manualWhy = null;
-        try { ManualRoads.Prepare(new[] { East, new Vector2(18f, 0f) }, false, new[] { Everywhere() }); }
+        try { ManualRoads.Prepare(RoadRules.Ambient, new[] { East, new Vector2(18f, 0f) }, false, new[] { Everywhere() }); }
         catch (InvalidOperationException e) { manualWhy = e.Message; }
         Assert.True(manualWhy != null && manualWhy.Contains(StairStructures.RefusedBySupport), manualWhy ?? "the marked road was planned");
     }
 
     /// <summary>
     /// Flat ground at 60 m; a block 6 m higher round x = <see cref="Floor"/>, its east edge ramped over 20 m; a cliff 30 m
-    /// higher from 4 m west of the gully; cut by a gully 4 m wide along x = <see cref="Floor"/> down to the flat ground. A road
-    /// along the gully's floor is in a trench (RoadRidges); off it, the only way is up onto the block east of it, toward the
-    /// zone east of x = 32.
+    /// higher from 4 m west of the gully; cut by a gully 4 m wide along x = <see cref="Floor"/> down to the flat ground. The
+    /// gully's floor is natural ground (RoadRidges.Built): within 10 m of z = 0 a bar 5 m high crosses it, but at the search's
+    /// cells (RoadPathfinder.CellSize apart from z = 0, within half a metre), where the search reads the floor, so a road along
+    /// the gully cuts through the bar in a trench of its own (RoadRidges); off it, the only way is up onto the block east of
+    /// it, toward the zone east of x = 32.
     /// </summary>
     private sealed class GullyByAZone : WorldGenerator
     {
@@ -255,7 +283,9 @@ public sealed class RoadRefusalListTests : IDisposable
             if (d < -4f) return 90f;
             float block = Mathf.Clamp01((30f - Mathf.Abs(wy)) / 20f + 1f) * Mathf.Clamp01((40f - d) / 20f);
             float wall = Mathf.Clamp01((Mathf.Abs(d) - 2f) / 2f);
-            return 60f + 6f * block * wall;
+            float m = Mathf.Abs(wy) % RoadPathfinder.CellSize;
+            float bar = Mathf.Abs(wy) <= 10f && m >= 0.5f && m <= RoadPathfinder.CellSize - 0.5f ? 5f : 0f;
+            return 60f + Mathf.Max(6f * block * wall, bar);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0f; width = 0f; }
@@ -269,16 +299,17 @@ public sealed class RoadRefusalListTests : IDisposable
         RoadNetworkGenerator.Reset();
         var world = new GullyByAZone();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = false });
-        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-        RoadNetworkGenerator.RidgeRetries = retries;
+        _earthwork?.Dispose();
+        _earthwork = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Ambient) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = false });
+        RoadRules.AmbientForTests = RoadRules.Ambient with { RidgeRetries = retries };
         var pieces = new List<RoadSpatialGrid.PlannedPath>();
         var hook = RoadNetworkGenerator.PieceCommitted;
         RoadNetworkGenerator.PieceCommitted = (plan, _) => pieces.Add(plan);
         try
         {
             using (NetworkCutoff.AvoidWhilePlanning(avoided, 0f))
-                return RoadNetworkGenerator.GenerateRoad(new Vector2(GullyByAZone.Floor, -80f), 0f, new Vector2(GullyByAZone.Floor, 80f), 0f, 4f, "gully")
+                return RoadNetworkGenerator.GenerateRoad(new Vector2(GullyByAZone.Floor, -80f), 0f, new Vector2(GullyByAZone.Floor, 80f), 0f, 4f, TestRecord.Current, "gully")
                     ? pieces : null;
         }
         finally { RoadNetworkGenerator.PieceCommitted = hook; }
@@ -290,8 +321,6 @@ public sealed class RoadRefusalListTests : IDisposable
     /// trench, the road climbs onto the block east of the gully, its write into the zone east of it; with that zone gone
     /// round, the re-route is not taken and the road along the gully is refused for its trench (with no re-route it is too).
     /// Control: with no zone gone round, it is taken.
-    /// On the parent the re-route was taken (its ridge metres alone judged), and the road was then refused by the final
-    /// check for the zone: a buildable road lost.
     /// </summary>
     [Fact]
     public void ARidgeReRouteIntoAZoneTheNetworkGoesRoundIsNotTaken()
@@ -303,7 +332,7 @@ public sealed class RoadRefusalListTests : IDisposable
         var free = AlongTheGully(retries: 2, new HashSet<Vector2s>());
         Assert.True(free != null, "refused with no zone gone round: " + RoadSpatialGrid.LastRefusal);
         Assert.Equal(1, RoadNetworkGenerator.RidgeReroutes);
-        var reached = new HashSet<Vector2s>(ManualRoads.ZonesReached(free!, new List<RoadCrossing>()));
+        var reached = new HashSet<Vector2s>(ManualRoads.ZonesReached(free!, new List<RoadCrossing>(), TestRecord.Current));
         Assert.True(reached.Overlaps(east), "the re-route off the trench does not reach the zone east of it: the case is not shown");
 
         Assert.Null(AlongTheGully(retries: 2, east));
@@ -330,7 +359,7 @@ public sealed class RoadRefusalListTests : IDisposable
     /// A marked manual road stores exactly the crossings it was checked with (RoadNetworkGenerator.WrittenRoad.Stored, the
     /// crossings a generated road stores of its own, RoadNetworkGenerator.StoredCrossings), as generation along the same
     /// line stores them: a road laid before it through the river along the same line carries the crossing there, so neither
-    /// stores one. On the parent the marked road stored a bridge its checks never read (a filter of its own, by banks). Now a
+    /// stores one. Now a
     /// bridge's levelled end lying on that road a step off it refuses either (the apron rule judges a road that rides another
     /// as any): the generated road goes round on a bridge of its own, the marked road is refused.
     /// </summary>
@@ -343,13 +372,13 @@ public sealed class RoadRefusalListTests : IDisposable
         void Trunk()
         {
             // On dry land's floor, as every road on land is built (a road under it, the roads held to it could not meet it).
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-120f, 0f), new(120f, 0f) }, 4f, world, minHeight: RoadConstants.DryRoadFloor);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-120f, 0f), new(120f, 0f) }, 4f, world, RoadRules.Ambient, minHeight: RoadConstants.DryRoadFloor);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         }
         Trunk();
-        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f));
-        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, "along");
+        SetPathfinder(RoadNetworkGenerator.NewFinder(world, 4f, RoadRules.Ambient));
+        bool generated = RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, TestRecord.Current, "along");
         var generatedCrossings = RoadNetworkGenerator.GetRoadCrossings().ToList();
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
@@ -363,7 +392,7 @@ public sealed class RoadRefusalListTests : IDisposable
         Assert.All(generatedCrossings, c => Assert.True(Mathf.Abs(c.Center.y) > 4f, $"{c} on the trunk"));
         // The marked road, which cannot go round its marks, is refused for the same step.
         var refused = Assert.Throws<InvalidOperationException>(() =>
-            ManualRoads.Prepare(new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { Everywhere() }));
+            ManualRoads.Prepare(RoadRules.Ambient, new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { Everywhere() }));
         Assert.Contains(RoadSpatialGrid.LevelledOnARoadRefusal, refused.Message);
     }
 }

@@ -18,7 +18,7 @@ public sealed class FillSpreadGroundTests : IDisposable
     private const float LandingHeight = 40f;
     private static readonly Vector2 Centre = new(0f, 0f);
     private readonly ValheimWorldScope scope = new();
-    private readonly IDisposable spread = StaticOverride.Keep(() => RoadEarthworkNoise.FillSpread);
+    private readonly IDisposable spread = StaticOverride.Keep(() => RoadRules.AmbientForTests);
 
     private sealed class FlatWorld : WorldGenerator
     {
@@ -30,7 +30,7 @@ public sealed class FillSpreadGroundTests : IDisposable
         scope.WithWorld(new FlatWorld());
         RoadNetworkGenerator.Reset();
         PlacedLocations.Reset();
-        RoadEarthworkNoise.FillSpread = 1f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FillSpread = 1f };
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(Centre, Radius) });
         PlacedLocations.Ready(new PlacedLocation
         {
@@ -59,7 +59,7 @@ public sealed class FillSpreadGroundTests : IDisposable
             new(new Vector2(2f, 0f), 4f, LandingHeight),
             new(new Vector2(200f, 0f), 4f, LandingHeight),
         };
-        float[]? extra = RoadTerrainModifier.FillExtras(points, WorldGenerator.instance);
+        float[]? extra = RoadTerrainModifier.FillExtras(points, WorldGenerator.instance, TestRecord.Current);
         Assert.NotNull(extra);
         Assert.Equal(0f, extra![0], 3);
         Assert.Equal(RoadEarthworkNoise.FillSpreadMax, extra[1], 3);
@@ -71,7 +71,7 @@ public sealed class FillSpreadGroundTests : IDisposable
     public void AFillBesideAPlacedFootprintIsJudgedOnTheLandingBesideIt()
     {
         var points = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(10f, 0f), 4f, LandingHeight) };
-        Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, WorldGenerator.instance)![0], 3);
+        Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, WorldGenerator.instance, TestRecord.Current)![0], 3);
     }
 
     /// <summary>A footprint whose ground is not known (NaN): no spread is judged on it, never a NaN spread.</summary>
@@ -80,6 +80,6 @@ public sealed class FillSpreadGroundTests : IDisposable
     {
         PlacedLocations.Reset();
         var points = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(2f, 0f), 4f, LandingHeight) };
-        Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, WorldGenerator.instance)![0]);
+        Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, WorldGenerator.instance, TestRecord.Current)![0]);
     }
 }

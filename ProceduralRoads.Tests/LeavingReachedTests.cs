@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Valheim.Testing;
 using Valheim.Testing.Doubles;
 using Xunit;
 
@@ -9,25 +10,26 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A second road at a Location the network already serves whose stub drops onto the serving road (RoadNetworkGenerator.DropStubs,
-/// asked by RoadNetworkGenerator.PlanCandidate; the way in it may not join, LocationWaysIn.OnAWayIn). The project owner's
-/// decisions (18 Nov 2026):
+/// asked by RoadNetworkGenerator.PlanCandidate; the way in it may not join, LocationWaysIn.OnAWayIn). The rules:
 /// - "Drop, don't replace. A duplicate is just dropped: it is not built and nothing replaces it. The Location is already
 ///   reached, so nothing is lost."
 /// - "Far side: a far-side road keeps its own way in, unless it would join the same serving road straight away; then it is a
-///   duplicate and is dropped." Straight away is the stub's reach (RoadNetworkGenerator.StubLength, TrunkReach).
+///   duplicate and is dropped." Straight away is the stub's reach (RoadNetworkGenerator.MergeReach, TrunkReach).
 /// - "Start: the island Start (spawn and edge point) follows the same rule" (RoadNetworkGenerator.WayEnd).
-/// - 19 Nov 2026: "drop only the duplicate part": a planner road from a served Location X to a Location Y not reached, whose
+/// - "Drop only the duplicate part": a planner road from a served Location X to a Location Y not reached, whose
 ///   X end would duplicate X's way in, is still built to Y, from where it meets X's serving road; only the second way in at
 ///   X is not built. The whole road is a duplicate only where its other end is reached too.
 /// - "The way in means the serving road's last 40 m and the stretch 40 m from its staircase's foot. Both are measured ALONG the
-///   road, as one definition (RoadStairRuns.LocationReach)."
+///   road, as one definition." That length is the one reach (RoadNetworkGenerator.PlacedLocationReach, 64 m).
 /// - "Whether a road meets the way in is decided by the existing junction owner's test" (MergeWithin's RoadBeside.OnRoad).
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class LeavingReachedTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    private readonly float _snap = RoadNetworkGenerator.RoadSnap, _corridor = RoadNetworkGenerator.CorridorSnap;
+    /// <summary>The suite's plain roads with the mod's snaps.</summary>
+    private static readonly RoadRules Snaps = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+    private readonly IDisposable _config = StaticOverride.Set(() => RoadRules.AmbientForTests, Snaps);
 
     /// <summary>High ground (50 m) south of z = 0, falling to 40 m by z = 24 and level north of that.</summary>
     private sealed class Shelf : WorldGenerator
@@ -48,14 +50,11 @@ public sealed class LeavingReachedTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         LocationWaysIn.Reset();
-        RoadNetworkGenerator.RoadSnap = 6f;
-        RoadNetworkGenerator.CorridorSnap = 14f;
     }
 
     public void Dispose()
     {
-        RoadNetworkGenerator.RoadSnap = _snap;
-        RoadNetworkGenerator.CorridorSnap = _corridor;
+        _config.Dispose();
         IslandStart(null);
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
@@ -109,8 +108,8 @@ public sealed class LeavingReachedTests : IDisposable
     /// <summary>The road planned from the start (served) to its last point, whose end is reached already
     /// (<paramref name="endReached"/>: a junction, or a Location the network serves) or not (a planner road's destination).</summary>
     private RoadNetworkGenerator.RoadPlan Plan(List<Vector2> path, float startRadius, bool endReached = false) =>
-        RoadNetworkGenerator.PlanCandidate(new RoadPathfinder(_world), path, Start(startRadius), startRadius,
-            path[path.Count - 1], 0f, false, false, startReached: true, endReached: endReached, 4f);
+        RoadNetworkGenerator.PlanCandidate(new RoadPathfinder(_world, Snaps), path, Start(startRadius), startRadius,
+            path[path.Count - 1], 0f, false, false, startReached: true, endReached: endReached, 4f, TestRecord.Current);
 
     /// <summary>The road's plans have a point on its stub round from the start (south of the serving road's line).</summary>
     private static bool WithItsStub(RoadNetworkGenerator.RoadPlan plan) =>
@@ -207,8 +206,8 @@ public sealed class LeavingReachedTests : IDisposable
         flag.SetValue(null, null);
         ServingRoad(startRadius);
         var path = RoundOntoIt(100f);
-        bool trial = RoadNetworkGenerator.TrialBuilds(new RoadPathfinder(_world), path, Start(startRadius), startRadius, path[path.Count - 1], 0f,
-            false, false, startReached: true, endReached: true, 4f, startRadius, 0f);
+        bool trial = RoadNetworkGenerator.TrialBuilds(new RoadPathfinder(_world, Snaps), path, Start(startRadius), startRadius, path[path.Count - 1], 0f,
+            false, false, startReached: true, endReached: true, 4f, startRadius, 0f, TestRecord.Current);
         Assert.False(trial);
         Assert.Null(flag.GetValue(null));
         var plan = Plan(path, startRadius, endReached: true);

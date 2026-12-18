@@ -25,13 +25,13 @@ public class TerrainPaintMatrixTests
     public void SlopedGroundPreservesVergePaintAndVegetationWhileCoreChanges(int zoneX,float slope,float lift,float width,bool paintOnly,bool edgeOnFace)
     {
         using var scope=new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadEarthworkNoise.Amplitude).AndKeep(() => RoadEarthworkNoise.FillSpread).AndKeep(() => RoadTerrainModifier.BatterPerMetre);
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
         try
         {
             RoadTerrainModifier.ResetForWorld();RoadSpatialGrid.Clear();
             scope.WithWorld(new SyntheticWorld()).WithZdos();
             RoadSpatialGrid.FinalizeRoadNetwork();
-            RoadEarthworkNoise.Amplitude=0;RoadEarthworkNoise.FillSpread=0;RoadTerrainModifier.BatterPerMetre=0;
+            RoadRules.AmbientForTests=RoadRules.Ambient with { FaceNoise=0, FillSpread=0, BatterPerMetre=0 };
             var zone=new Vector2s(zoneX,0);var hm=scope.RegisterHeightmap(zone);
             hm.AuthoredHeight=(_,z)=>64+slope*z;var tc=hm.m_terrainComp!;
             var original=new Color(.2f,.4f,.6f,.3f);

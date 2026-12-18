@@ -21,13 +21,13 @@ public class StairTurnTests
     [Fact]
     public void AKnightZigzagHasNoRoomForCurvedTurns()
     {
-        Assert.False(RoadSwitchbacks.Shape(KnightZigzag(), 4, out _, out _, Rising, stair: false));
+        Assert.False(RoadSwitchbacks.Shape(KnightZigzag(), 4, out _, out _, RoadRules.Plain, Rising, stair: false));
     }
 
     [Fact]
     public void StaircaseTurnsFitTheSameZigzag()
     {
-        Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var landing, Rising, stair: true));
+        Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var landing, RoadRules.Plain, Rising, stair: true));
         Assert.NotNull(shaped); Assert.NotNull(landing);
         Assert.Equal(shaped!.Count, landing!.Count);
     }
@@ -35,9 +35,9 @@ public class StairTurnTests
     [Fact]
     public void TheLandingRunsAlongBothLegs()
     {
-        using var landing6 = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var landing, Rising, stair: true));
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var landing, rules, Rising, stair: true));
         // Every turn's landing is longer than its arc: at least the arc plus
         // most of the configured run on each side (legs permitting).
         float run = 0f, longest = 0f;
@@ -47,19 +47,19 @@ public class StairTurnTests
             else { longest = Mathf.Max(longest, run); run = 0f; }
         }
         longest = Mathf.Max(longest, run);
-        Assert.True(longest >= 2f * RoadPitches.JunctionLanding, $"longest landing {longest:F1} m");
+        Assert.True(longest >= 2f * rules.JunctionLanding, $"longest landing {longest:F1} m");
     }
 
-    /// <summary>A staircase turn's landing is the road's one landing (RoadPitches.JunctionLanding at JunctionLandingGrade), not a
+    /// <summary>A staircase turn's landing is the road's one landing (rules.JunctionLanding at JunctionLandingGrade), not a
     /// copy of it: the landing along the legs follows it, and so does the grade the landing is held to.</summary>
     [Fact]
     public void TheStairTurnLandingIsTheRoadsLanding()
     {
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
         float Longest(float metres)
         {
-            RoadPitches.JunctionLanding = metres;
-            Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var flat, Rising, stair: true));
+            var rules = RoadRules.Plain with { JunctionLanding = metres };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+            Assert.True(RoadSwitchbacks.Shape(KnightZigzag(), 4, out var shaped, out var flat, rules, Rising, stair: true));
             float run = 0f, longest = 0f;
             for (int i = 1; i < shaped!.Count; i++)
             {
@@ -88,8 +88,8 @@ public class StairTurnTests
     public void BuffersMayOverlapWhenNeitherReachesTheOtherSurface()
     {
         // 4 m road, 2 m margin, batter off: surfaces are safe from 6 m apart.
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre);
-        RoadTerrainModifier.BatterPerMetre = 0f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = 0f };
         Assert.True(RoadSwitchbacks.Separated(Legs(7f), Climbing, 4, surfaceOnly: true));
         Assert.False(RoadSwitchbacks.Separated(Legs(5f), Climbing, 4, surfaceOnly: true));
     }
@@ -97,8 +97,8 @@ public class StairTurnTests
     [Fact]
     public void ABatteredLegReachesFurtherSoMustSitFurtherAway()
     {
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre);
-        RoadTerrainModifier.BatterPerMetre = 1.5f;   // may add up to BATTER_MAX
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = 1.5f };   // may add up to BATTER_MAX
         Assert.False(RoadSwitchbacks.Separated(Legs(7f), Climbing, 4, surfaceOnly: true));
     }
 

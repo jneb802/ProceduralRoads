@@ -75,25 +75,4 @@ internal static class DebugSwitches
     }
     internal static int Count(string name, int fallback) => Count(name, fallback, 0, int.MaxValue);
 
-    /// <summary>A decimal switch, invariant culture; out of range or unreadable is reported and ignored.</summary>
-    internal static float Number(string name, float fallback, float least, float most)
-    {
-        string variable = Prefix + name;
-        string? value = Environment.GetEnvironmentVariable(variable);
-        if (string.IsNullOrWhiteSpace(value))
-            return fallback;
-        if (!float.TryParse(value.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsed)
-            || float.IsNaN(parsed) || float.IsInfinity(parsed))
-        {
-            Log.LogWarning($"{variable} is '{value}', which is not a number; using {fallback}");
-            return fallback;
-        }
-        if (parsed < least || parsed > most)
-        {
-            Log.LogWarning($"{variable} is {parsed}, outside {least}..{most}; using {fallback}");
-            return fallback;
-        }
-        Log.LogInfo($"{variable}={parsed}");
-        return parsed;
-    }
 }

@@ -42,7 +42,7 @@ public partial class LocationsFirstTests
         RoadNetworkGenerator.Reset();
         PlacedLocations.Ready(cave);
 
-        Vector2 aim = RoadNetworkGenerator.DoorsOf(cave.Centre, 10f, 4f).OrderBy(d => d.Price).First().At;
+        Vector2 aim = RoadNetworkGenerator.DoorsOf(cave.Centre, 10f, 4f, TestRecord.Current).OrderBy(d => d.Price).First().At;
 
         Assert.True(Mathf.Abs(cave.Ground(aim.x, aim.y) - level) < 5f, $"aimed at {aim}, {cave.Ground(aim.x, aim.y)} m; the landing is {level} m");
         Assert.True(aim.x > 0f, $"aimed at {aim}, round from the landing's side");
@@ -68,10 +68,10 @@ public partial class LocationsFirstTests
     /// goes on to another door or bearing: a Hildir frost cave the bearing reached was lost when it was not. This pins the re-aim
     /// only. The Location is built as the game's is, as a record remembered and prepared (PlacedLocations.Remember, Prepare): its
     /// footprint set after the resets, its ground grid 40 m round it with the natural ground past it, on a flat top whose flanks
-    /// fall at 70 % to the plain. On such ground a first try is refused at the level door (its switchback turns do not fit)
-    /// and searched again; no real-Location ground produced the corner this test once pinned, a staircase cut and laid, then
+    /// fall at 70 % to the plain. On such ground a first try is refused at the cheapest level door (no way onto the placed
+    /// location's landing) and searched again; no real-Location ground produced the corner this test once pinned, a staircase cut and laid, then
     /// refused only as it is stored (EntryStairsEndsRefused), with nothing else onto the landing: if that ever matters it needs
-    /// its own test. Here the road is refused at its second door as well, for the same flank, and not built: the outcome is pinned
+    /// its own test. Here the road is refused at its second door as well, for the same reason, and not built: the outcome is pinned
     /// as it is, so a change that reaches the landing from here shows as a change to this test.</summary>
     [Fact]
     public void ARoadToAPlacedLocationRefusedAtTheLandingsLevelIsAimedAgainAtTheBearing()
@@ -89,31 +89,31 @@ public partial class LocationsFirstTests
             Ops = new List<LevelOp>(CaveFloor), X0 = -40, Z0 = -40, W = 81, H = 81,
         };
         PlacedLocations.Remember(record);
-        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(record.Centre, out PlacedLocation cave));
         LocationLevelling.Source = c => c.magnitude < 0.5f ? CaveFloor : null;
-        SetPathfinder(new RoadPathfinder(world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        var doors = RoadNetworkGenerator.DoorsOf(cave.Centre, 10f, 4f).OrderBy(d => d.Price).ToList();
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        var doors = RoadNetworkGenerator.DoorsOf(cave.Centre, 10f, 4f, TestRecord.Current).OrderBy(d => d.Price).ToList();
         Assert.True(doors.Count >= 2 && doors.All(d => d.Level), $"doors {string.Join(", ", doors.Select(d => d.At))}: all level with the landing");
 
         var capture = new RoadNetworkGenerator.RoadCapture();
         bool built;
-        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadNetworkGenerator.RoadWidth)), capture))
-            built = RoadNetworkGenerator.GenerateRoad(new Vector2(120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the cave on the flat top");
+        using (RoadNetworkGenerator.PlanningWith(RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), RoadRules.Plain), capture))
+            built = RoadNetworkGenerator.GenerateRoad(new Vector2(120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the cave on the flat top");
 
         string seen = string.Join(" | ", capture.Refusals);
         // The first try, to the cheapest door level with the landing, is refused with its reason, at that door.
         Assert.True(capture.Refusals.Count >= 1, "no refusal: the first try was not refused");
         (string why, Vector2? at) first = capture.Refusals[0];
-        Assert.Contains("switchback", first.why);
-        Assert.True(first.at is Vector2 a && Vector2.Distance(a, doors[0].LeadIn) < 6f, $"the first try refused at {first.at}, not at the cheapest door {doors[0].LeadIn}");
+        Assert.Contains(RoadNetworkGenerator.NoWayOntoLandingRefusal, first.why);
+        Assert.True(first.at is Vector2 a && Vector2.Distance(a, doors[0].At) < 6f, $"the first try refused at {first.at}, not at the cheapest door {doors[0].At}");
         // The road is then searched again: a second leg, refused at a door beyond AimStep round the ring from the first.
         Assert.True(capture.Refusals.Count >= 2, $"the road was not searched again; refusals: {seen}");
         Vector2 firstOut = first.at!.Value - cave.Centre, secondOut = capture.Refusals[1].at!.Value - cave.Centre;
         Assert.True((float)Math.Acos(Mathf.Clamp(Vector2.Dot(firstOut, secondOut) / (firstOut.magnitude * secondOut.magnitude), -1f, 1f)) * Mathf.Rad2Deg > PlacedLocations.AimStep, $"the second try refused at {capture.Refusals[1].at}, at the first's bearing {first.at}");
-        // The outcome: not reached; its last refusal is the switchback's, and the Location is not landed on.
+        // The outcome: not reached; its last refusal is no way onto the landing, and the Location is not landed on.
         Assert.False(built, $"built; refusals: {seen}");
-        Assert.Contains("switchback", RoadSpatialGrid.LastRefusal);
+        Assert.Contains(RoadNetworkGenerator.NoWayOntoLandingRefusal, RoadSpatialGrid.LastRefusal);
         Assert.False(PlacedLocations.Landed(cave.Centre));
     }
 }

@@ -49,7 +49,7 @@ public sealed class PoiIdentityTests : IDisposable
     private static string? Manual(Vector2 at)
     {
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(at, 10f) });
-        try { return ManualRoads.LocationAt(at)?.Name; }
+        try { return ManualRoads.LocationAt(at, TestRecord.Current)?.Name; }
         catch (ArgumentException) { return null; }
     }
 
@@ -81,10 +81,10 @@ public sealed class PoiIdentityTests : IDisposable
 
     /// <summary>
     /// Two locations the one resolver cannot tell apart (within half a metre of each other, either side of a zone's edge) are
-    /// refused with that reason on every path that refuses a location (decision 6d): a manual mark in one is told two locations
+    /// refused with that reason on every path that refuses a location: a manual mark in one is told two locations
     /// stand there, and generation gives the destination no road (PlacedLocations.FindNotPlaced) with the same reason, which
-    /// road_connect and the routing log report (PlacedLocations.NotPlacedWhy). Before, the mark was told only that it stood in
-    /// a protected location, and the destination was planned as a location that levels nothing.
+    /// road_connect and the routing log report (PlacedLocations.NotPlacedWhy); the destination is never planned as a location that
+    /// levels nothing.
     /// </summary>
     [Fact]
     public void TwoLocationsEitherSideOfAZoneEdgeAreRefusedWithTheReason()
@@ -93,7 +93,7 @@ public sealed class PoiIdentityTests : IDisposable
         Place("East", 96.1f, 100f);
         Vector2 west = new(95.9f, 100f), east = new(96.1f, 100f);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(west, 10f), new RoadLocationProtection.Footprint(east, 10f) });
-        var manual = Assert.Throws<ArgumentException>(() => ManualRoads.LocationAt(new Vector2(95f, 104f)));
+        var manual = Assert.Throws<ArgumentException>(() => ManualRoads.LocationAt(new Vector2(95f, 104f), TestRecord.Current));
         Assert.Contains("two locations stand within half a metre", manual.Message);
 
         PlacedLocations.FindNotPlaced(new[] { west, east }, WorldGenerator.instance!);
@@ -108,8 +108,8 @@ public sealed class PoiIdentityTests : IDisposable
 
     /// <summary>
     /// Two locations 0.8 m apart either side of a zone's edge (each its own location to the resolver) keep their own placed-location
-    /// data, carried by their identities exactly: each its own record and landing flag. Before, both rounded to one
-    /// whole-metre key and shared them.
+    /// data, carried by their identities exactly: each its own record and landing flag, never one rounded whole-metre
+    /// key shared by both.
     /// </summary>
     [Fact]
     public void LocationsAMetreApartKeepTheirOwnPlacedData()

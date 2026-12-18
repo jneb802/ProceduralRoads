@@ -22,7 +22,7 @@ public sealed class StructureEndTests : IDisposable
     private readonly ValheimWorldScope _scope = new();
 
     /// <summary>A step is one height everywhere, read by one owner (StairLayout.Walkable): a road meeting an end stands within a
-    /// staircase step of it (StairLayout.StepUp, 0.2 m), either way, not the 0.5 m a second constant used to allow; a player
+    /// staircase step of it (StairLayout.StepUp, 0.2 m), either way, never 0.5 m; a player
     /// can't walk up 0.45 m. NaN is never walkable.</summary>
     [Fact]
     public void AStepIsTheStaircaseStepWhereTheRoadMeetsAnEnd()
@@ -81,9 +81,9 @@ public sealed class StructureEndTests : IDisposable
     private RoadCrossing Build(WorldGenerator world, List<RoadSpatialGrid.PlannedPath> roads, float z0 = 0f, float z1 = 0f)
     {
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, z0), 0f, new Vector3(110f, 0f, z1), 0f, 4f, "across"), "no road: " + RoadSpatialGrid.LastRefusal);
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-110f, 0f, z0), 0f, new Vector3(110f, 0f, z1), 0f, 4f, TestRecord.Current, "across"), "no road: " + RoadSpatialGrid.LastRefusal);
         return Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
     }
 
@@ -91,17 +91,17 @@ public sealed class StructureEndTests : IDisposable
     /// edge), against the end's walking height there: a player walks on within a step.</summary>
     private static void AssertEveryEndReachable(RoadCrossing viaduct, WorldGenerator world, List<RoadSpatialGrid.PlannedPath> roads, string site)
     {
-        float deck = DvergrViaduct.DeckHeight(viaduct, world);
-        var (near, far) = DvergrViaduct.Ends(viaduct, world);
+        float deck = DvergrViaduct.DeckHeight(viaduct, world, TestRecord.Current);
+        var (near, far) = DvergrViaduct.Ends(viaduct, world, TestRecord.Current);
         foreach (var (end, which) in new[] { (near, "near"), (far, "far") })
         {
-            float walk = deck - end.Steps * StairLayout.PieceRise;
+            float walk = deck - end.WaySteps * StairLayout.PieceRise;
             // The stored road nearest the end's meeting point.
             var points = roads.SelectMany(r => r.Points.Select((p, i) => (p, h: r.Heights[i]))).OrderBy(x => Vector2.Distance(x.p, end.Meet)).ToList();
             Assert.True(points.Count > 0 && Vector2.Distance(points[0].p, end.Meet) <= 1f, $"{site}, {which} end: no road at its foot {end.Meet}");
             float road = points[0].h;
             Assert.True(Mathf.Abs(road - walk) <= 0.5f,
-                $"{site}, {which} end: the road meets it at {road:F2} m, its {(end.Steps == 0 ? "deck" : $"{end.Steps} stairs' foot")} at {walk:F2} m: a player cannot walk on");
+                $"{site}, {which} end: the road meets it at {road:F2} m, its {(end.WaySteps == 0 ? "deck" : $"{end.WaySteps} stairs' foot")} at {walk:F2} m: a player cannot walk on");
         }
     }
 
@@ -159,10 +159,10 @@ public sealed class StructureEndTests : IDisposable
         var world = new RimValley();
         var roads = new List<RoadSpatialGrid.PlannedPath>();
         RoadCrossing viaduct = Build(world, roads);
-        Assert.Equal(world.Top, DvergrViaduct.DeckHeight(viaduct, world), 3);
-        var (near, far) = DvergrViaduct.Ends(viaduct, world);
-        Assert.Equal((0, 0), (near.Steps, far.Steps));
-        Assert.DoesNotContain(BridgeStructures.Solve(viaduct, world, 1), p => p.Kind == StructurePieceKind.Stair);
+        Assert.Equal(world.Top, DvergrViaduct.DeckHeight(viaduct, world, TestRecord.Current), 3);
+        var (near, far) = DvergrViaduct.Ends(viaduct, world, TestRecord.Current);
+        Assert.Equal((0, 0), (near.WaySteps, far.WaySteps));
+        Assert.DoesNotContain(BridgeStructures.Solve(viaduct, world, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Stair);
         AssertEveryEndReachable(viaduct, world, roads, "good end");
     }
 
@@ -176,11 +176,11 @@ public sealed class StructureEndTests : IDisposable
         var world = new RimValley { Far = _ => 0f };
         var roads = new List<RoadSpatialGrid.PlannedPath>();
         RoadCrossing viaduct = Build(world, roads, -40f, 40f);
-        float deck = DvergrViaduct.DeckHeight(viaduct, world);
-        var (near, far) = DvergrViaduct.Ends(viaduct, world);
+        float deck = DvergrViaduct.DeckHeight(viaduct, world, TestRecord.Current);
+        var (near, far) = DvergrViaduct.Ends(viaduct, world, TestRecord.Current);
         foreach (var end in new[] { near, far })
         {
-            float walk = deck - end.Steps * StairLayout.PieceRise;
+            float walk = deck - end.WaySteps * StairLayout.PieceRise;
             Vector2 line = -end.Up, across = new(-line.y, line.x);
             int seen = 0;
             foreach (var r in roads)
@@ -227,13 +227,13 @@ public sealed class StructureEndTests : IDisposable
     /// <summary>
     /// The check for every kit: at each end of <paramref name="c"/>'s structure as solved (its pieces, not the owner's
     /// account of them), stairs lead to the road: road within a metre of their foot at its height, and none leaving from
-    /// their top at the deck's height. A tour found a 114 m Dvergr wood bridge whose end stairs went down to rough ground
-    /// while the road came from the side to the deck's end at its height.
+    /// their top at the deck's height: a bridge's end stairs never go down to rough ground while the road comes from the side
+    /// to the deck's end at its height.
     /// </summary>
     internal static void AssertNoStairsLeadingNowhere(RoadCrossing c, WorldGenerator world, IEnumerable<RoadSpatialGrid.PlannedPath> roads, string site)
     {
         var road = roads.SelectMany(r => r.Points.Select((p, i) => (p, h: r.Heights[i]))).ToList();
-        var stairs = BridgeStructures.Solve(c, world, 1).FindAll(p => p.Kind == StructurePieceKind.Stair);
+        var stairs = BridgeStructures.Solve(c, world, 1, TestRecord.Current).FindAll(p => p.Kind == StructurePieceKind.Stair);
         foreach (bool near in new[] { true, false })
         {
             Vector2 bank = near ? c.FromBank : c.ToBank, outward = near ? -c.Direction : c.Direction;
@@ -253,98 +253,76 @@ public sealed class StructureEndTests : IDisposable
             Assert.False(road.Exists(x => Vector2.Distance(x.p, top) <= 1f && StairLayout.Walkable(x.h, deck)),
                 $"{site}, {which} end: the road leaves from the top of its stairs at {top}, at the deck's height {deck:F1} m");
         }
+        // No kit lays an end's stairs: a short end's are its deck flight's (StructureEnds.ShortFlight), a staircase
+        // off the deck's edge. Each such flight at this structure leads to the road: road within a metre of its foot.
+        foreach (StairRun run in StairStructures.Runs)
+        {
+            if (run.DeckTop is not var (edge, _, _)) continue;
+            if (Vector2.Distance(edge, c.FromBank) > c.Width && Vector2.Distance(edge, c.ToBank) > c.Width) continue;
+            bool fromIsTop = Vector2.Distance(run.From, edge) <= Vector2.Distance(run.To, edge);
+            Vector2 foot = fromIsTop ? run.ToMeet ?? run.To : run.FromMeet ?? run.From;
+            Assert.True(road.Exists(x => Vector2.Distance(x.p, foot) <= 1f), $"{site}: the deck flight {run} goes down to {foot}, and no road meets its foot");
+        }
     }
 
     /// <summary>
-    /// A 114 m Dvergr wood bridge's west end on a test world (-6224.5, 4904): its end stairs went down the crossing's line
-    /// from the deck's end to rough ground with no road, while the road came from the south, where the bank rises to the
-    /// deck's height, and left the deck's end sideways from the stairs' top. Their foot (16 m out, 6 m down) could not be met
-    /// (the road, refused, was planned again with its ends as they were, which no check looked at). Here the road comes to
-    /// the west bank from the south: the end is met by one step, not its flight down the line (the east end is met by its
-    /// one step, and the two ends are chosen as a pair, StructureEnds.Pair: both stepped), the road at the step's foot on
-    /// its last apron, brought onto the end's line from its landing pad a road's width out, and no stairs lead nowhere at
-    /// either end.
+    /// A 114 m Dvergr wood bridge's west end on a test world (-6224.5, 4904): the road comes from the south, where the bank
+    /// rises to the deck's height, and the bank down the crossing's line from the deck's end is rough ground with no road. The
+    /// ends as the bank takes them: the east end, its bank level with the deck, flush and not low (a bridge end level with its
+    /// bank meets the road flush, no buried step), the west end's whole run down the line, which no kit lays (only a met end's
+    /// deck flight does). The flush way's ridge refusal is pinned by <see cref="AFlushWayOnFillTheRidgeOwnerRefusesIsNotOffered"/>, the end with no level bank beside it by
+    /// <see cref="AnEndWithNoLevelBankBesideItIsNotAFlightTheRoadClimbsBackFrom"/>.
     /// </summary>
     [Fact]
-    public void TheRoadFromTheSideMeetsAnEndFromItsPadWhereTheBankThereIsAtTheDecksHeight()
+    public void AnEndLevelWithItsBankIsFlushAndNoKitLaysTheOthersRunDownTheLine()
     {
         var world = new BankRisingBeside();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        var roads = new List<RoadSpatialGrid.PlannedPath>();
-        RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-45f, 0f, -40f), 0f, new Vector3(70f, 0f, 0f), 0f, 4f, "from the side"), RoadSpatialGrid.LastRefusal);
-        RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.Kind == CrossingKind.Bridge);
-        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(c, world));
-        var (near, far) = BridgeStructures.Ends(c, world);
-        float deck = BridgeStructures.DeckHeight(c, world);
-
-        // The west end: met by one step from its pad, its one step laid there.
-        Assert.Equal(1, near.Steps);
-        Assert.True(c.FromPad, "the road from the south does not meet the west end from its pad");
-        Assert.Equal(2, BridgeStructures.Solve(c, world, 1).Count(p => p.Kind == StructurePieceKind.Stair && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), c.FromBank) < 20f));
-        // The road on its last apron level with the step's foot, up to it.
-        var onApron = roads.SelectMany(r => r.Points.Select((p, i) => (p, h: r.Heights[i])))
-            .Where(x => Vector2.Dot(x.p - near.Meet, -near.Up) is float along && along >= -0.25f && along <= StructureEnds.ApronLength && Vector2.Distance(x.p, near.Meet) <= StructureEnds.ApronLength + 1f).ToList();
-        Assert.True(onApron.Count >= 6, $"only {onApron.Count} road point(s) on the last apron to the west end");
-        Assert.All(onApron, x => Assert.True(Mathf.Abs(x.h - near.MeetHeight) <= 0.1f, $"the road at {x.p} stands {x.h:F2}, the foot {near.MeetHeight:F2}, the deck {deck:F2}"));
-        Assert.Null(MetEnds.Unmet(roads, new List<RoadCrossing> { c }, world));
-        // The east end, its bank at the deck's height, is low (StructureEnds.Low): met by its one step; neither end leads
-        // nowhere.
-        Assert.Equal(1, far.Steps);
-        AssertNoStairsLeadingNowhere(c, world, roads, "bridge end from the side");
-
-        // The end as the tour found it, which the check refuses: its stairs down the line, the road come from the south to
-        // the deck's end at its height.
-        var asFound = RoadCrossing.Between(c.FromBank, c.ToBank, c.RiverbedHeight, c.FairwayCenter, c.FairwayWidth, CrossingKind.Bridge);
-        Assert.True(BridgeStructures.Ends(asFound, world).near.Steps > 3, "the end as found has its stairs down the line");
-        var fromTheSouth = Piece(c.FromBank + new Vector2(-4f, -7f), c.FromBank, deck);
-        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoStairsLeadingNowhere(asFound, world, new[] { fromTheSouth }, "as found"));
+        // The ends as the bank takes them: the east end, its bank level with the deck, flush; the west end's run down the line.
+        var asFound = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
+        Assert.Equal(BridgeStructures.Kit.DvergrWood, BridgeStructures.KitFor(asFound, world, TestRecord.Current));
+        var (west, east) = BridgeStructures.Ends(asFound, world, TestRecord.Current);
+        Assert.Equal(0, east.Steps);
+        Assert.False(StructureEnds.Low(east, east.Height, G), "the east end, level with its bank, is low");
+        // The west end as the bank takes it: its stairs down the line (the bank's account), which no kit lays.
+        Assert.True(west.Steps > 3, "the end as found has its stairs down the line");
+        Assert.DoesNotContain(BridgeStructures.Solve(asFound, world, 1, TestRecord.Current), p => p.Kind == StructurePieceKind.Stair);
+        float G(Vector2 p) => world.GetHeight(p.x, p.y);
     }
 
     /// <summary>
-    /// The west end of <see cref="TheRoadFromTheSideMeetsAnEndFromItsPadWhereTheBankThereIsAtTheDecksHeight"/> where the ground
+    /// The west end of <see cref="AnEndLevelWithItsBankIsFlushAndNoKitLaysTheOthersRunDownTheLine"/> where the ground
     /// south of the bank rises only half a metre: no level bank beside it (the bank is not at the deck's height), and the
-    /// whole run's eight stairs land 6 m under where the road arrives, the deck 1.5 m over it. Priced
+    /// whole run (eight stairs, read past the one cap) lands 6 m under where the road arrives, the deck 1.5 m over it. Priced
     /// (StructureEnds.Price), the flight down to its pad and the road climbing back up from it cost far more than the end
-    /// met at the deck's height or by its one step (a low end, StructureEnds.Low), filled to it within the cap. Its road
-    /// reaches it, and the crossing saves and reads back so.
+    /// met at the deck's height or by its one step (a low end, StructureEnds.Low), filled to it within the cap. The one owner
+    /// meets it so from the road come from the south (StructureEnds.MeetEnds), and the crossing saves and reads back so.
     /// </summary>
     [Fact]
     public void AnEndWithNoLevelBankBesideItIsNotAFlightTheRoadClimbsBackFrom()
     {
         var world = new BankRisingBeside { SouthRise = 0.5f };
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-        var roads = new List<RoadSpatialGrid.PlannedPath>();
-        RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-45f, 0f, -40f), 0f, new Vector3(70f, 0f, 0f), 0f, 4f, "from the side"), RoadSpatialGrid.LastRefusal);
-        RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.Kind == CrossingKind.Bridge);
-        var (near, _) = BridgeStructures.Ends(c, world);
+        var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
+        var path = new List<Vector2> { new(-45f, -40f), new(-38f, -12f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
 
-        // The end as the kit lays it: eight stairs down the line, and no level end from the road's side.
-        var asFound = RoadCrossing.Between(c.FromBank, c.ToBank, c.RiverbedHeight, c.FairwayCenter, c.FairwayWidth, CrossingKind.Bridge);
-        StructureEnds.End whole = BridgeStructures.Ends(asFound, world).near;
-        Assert.Equal(8, whole.Steps);
-        float G(Vector2 p) => world.GetHeight(p.x, p.y);
+        // The end as the bank takes it: its run read to one step past the one cap (eight stairs before the cap, RoadConstants.EndStepsMost),
+        // and no level end from the road's side.
+        StructureEnds.End whole = BridgeStructures.Ends(c, world, TestRecord.Current).near;
+        Assert.Equal(RoadConstants.EndStepsMost + 1, whole.Steps);
 
         // Met by one step at most: not the flight to its pad.
-        Assert.True(near.Steps <= 1, $"{near.Steps} of the whole run's {whole.Steps} stairs laid");
-        Assert.Equal(2 * near.Steps, BridgeStructures.Solve(c, world, 1).Count(p => p.Kind == StructurePieceKind.Stair && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), c.FromBank) < 20f));
-        var atFoot = roads.SelectMany(r => r.Points.Select((p, i) => (p, h: r.Heights[i])))
-            .Where(x => Vector2.Dot(x.p - near.Meet, -near.Up) >= -0.25f && Vector2.Distance(x.p, near.Meet) <= 3f).ToList();
-        Assert.True(atFoot.Count >= 2, $"only {atFoot.Count} road point(s) within 3 m of the end");
-        Assert.All(atFoot, x => Assert.True(StairLayout.Walkable(x.h, near.MeetHeight), $"the road at {x.p} stands {x.h:F2}, the end {near.MeetHeight:F2}"));
-        Assert.True(atFoot.Max(x => x.h - G(x.p)) <= RoadConstants.TerrainDeltaMax);
-        Assert.Null(MetEnds.Unmet(roads, new List<RoadCrossing> { c }, world));
-        AssertNoStairsLeadingNowhere(c, world, roads, "filled end");
+        Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
+        var (near, _) = BridgeStructures.Ends(c, world, TestRecord.Current);
+        Assert.True(near.WaySteps <= 1, $"{near.WaySteps} of the whole run's {whole.Steps} stairs laid");
+        Assert.Equal(2 * near.Steps, BridgeStructures.Solve(c, world, 1, TestRecord.Current).Count(p => p.Kind == StructurePieceKind.Stair && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), c.FromBank) < 20f));
 
         // Saved and read back so.
         var loaded = new List<RoadCrossing>();
         Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c }), loaded));
         RoadCrossing back = Assert.Single(loaded);
-        Assert.Equal((c.FromEnd, c.ToEnd), (back.FromEnd, back.ToEnd));
-        Assert.Equal(near.Steps, BridgeStructures.Ends(back, world).near.Steps);
+        Assert.Equal((MetEnds.Saved(c.FromEnd), MetEnds.Saved(c.ToEnd)), (back.FromEnd, back.ToEnd));
+        Assert.Equal(near.Steps, BridgeStructures.Ends(back, world, TestRecord.Current).near.Steps);
     }
 
     /// <summary>The road on <paramref name="path"/> brought to <paramref name="c"/>'s ends as the one owner decides
@@ -354,7 +332,7 @@ public sealed class StructureEndTests : IDisposable
     {
         c.FromEnd = c.ToEnd = null;
         c.FromIndex = 2; c.ToIndex = 3;
-        return StructureEnds.MeetEnds(new List<Vector2>(path), new List<RoadCrossing> { c }, world, cap, null);
+        return StructureEnds.MeetEnds(new List<Vector2>(path), new List<RoadCrossing> { c }, world, cap, RoadRules.Plain, null);
     }
 
     /// <summary>
@@ -372,14 +350,17 @@ public sealed class StructureEndTests : IDisposable
         _scope.WithWorld(world);
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         var path = new List<Vector2> { new(-31f, -40f), new(-30.5f, -20f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
-        var (whole, wholeFar) = BridgeStructures.Ends(c, world);
+        var (whole, wholeFar) = BridgeStructures.Ends(c, world, TestRecord.Current);
         Assert.True(whole.Steps > 3, "the end as the kit lays it has its stairs down the line");
 
         Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
-        Assert.Equal(new StructureEnds.End(whole.Edge, whole.Up, whole.Height, 1), c.FromEnd);
+        Assert.Equal((whole.Edge, whole.Up, whole.Height, 1, false), MetEnds.Way(c.FromEnd) is { } w ? (w.edge, w.up, w.height, w.steps, w.road) : default);
         Assert.True(c.FromPad, "the road from the south meets the first row's foot from its pad");
-        Assert.Equal(1, BridgeStructures.Ends(c, world).near.Steps);
-        Assert.Equal(wholeFar, c.ToEnd);
+        Assert.Equal(1, BridgeStructures.Ends(c, world, TestRecord.Current).near.WaySteps);
+        // The east end, its bank at the deck's height, takes no stairs as the bank takes it (StructureEnds.Decide), and is met by its one
+        // step as the pair's other end (both stepped).
+        Assert.Equal(0, wholeFar.Steps);
+        Assert.Equal((wholeFar.Edge, wholeFar.Up, wholeFar.Height, 1, false), MetEnds.Way(c.ToEnd) is { } wf ? (wf.edge, wf.up, wf.height, wf.steps, wf.road) : default);
 
         Assert.Same(c, Meet(path, c, world, 1f));
         try
@@ -408,10 +389,10 @@ public sealed class StructureEndTests : IDisposable
             older.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 46f, false));
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         var path = new List<Vector2> { new(-31f, -40f), new(-30.5f, -20f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
-        float deck = BridgeStructures.DeckHeight(c, world);
-        StructureEnds.End whole = BridgeStructures.Ends(c, world).near;
+        float deck = BridgeStructures.DeckHeight(c, world, TestRecord.Current);
+        StructureEnds.End whole = BridgeStructures.Ends(c, world, TestRecord.Current).near;
         Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
-        Assert.Equal(new StructureEnds.End(whole.Edge, whole.Up, whole.Height, 1), c.FromEnd);
+        Assert.Equal((whole.Edge, whole.Up, whole.Height, 1, false), MetEnds.Way(c.FromEnd) is { } w ? (w.edge, w.up, w.height, w.steps, w.road) : default);
         float landing = deck - StairLayout.PieceRise;
         Assert.NotNull(c.FromRaised);
         foreach (var (at, to) in c.FromRaised!)
@@ -421,7 +402,7 @@ public sealed class StructureEndTests : IDisposable
         }
 
         // Laid: the road from the south levelled on its apron at the landing, the older road raised with it.
-        StructureEnds.End near = BridgeStructures.Ends(c, world).near;
+        StructureEnds.End near = BridgeStructures.Ends(c, world, TestRecord.Current).near;
         RoadSpatialGrid.Commit(Piece(near.Apron, near.Joint, landing));
         RoadSpatialGrid.SetRoadHeights(c.FromRaised);
         void AssertLevel(string when)
@@ -441,8 +422,8 @@ public sealed class StructureEndTests : IDisposable
         RoadSpatialGrid.Clear();
         Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(roads!));
         AssertLevel("read back");
-        Assert.Equal(c.FromEnd, Assert.Single(loaded).FromEnd);
-        Assert.Equal(1, BridgeStructures.Ends(loaded[0], world).near.Steps);
+        Assert.Equal(MetEnds.Saved(c.FromEnd), Assert.Single(loaded).FromEnd);
+        Assert.Equal(MetEnds.Saved(c.FromEnd), BridgeStructures.Ends(loaded[0], world, TestRecord.Current).near);
     }
 
     /// <summary>
@@ -462,16 +443,14 @@ public sealed class StructureEndTests : IDisposable
             RoadSpatialGrid.Clear();
             var world = new BankRisingBeside { SouthRise = rise };
             _scope.WithWorld(world);
-            SetPathfinder(new RoadPathfinder(world) { Stairs = true, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-            var roads = new List<RoadSpatialGrid.PlannedPath>();
-            RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-45f, 0f, -40f), 0f, new Vector3(70f, 0f, 0f), 0f, 4f, "from the side"), $"rise {rise}: {RoadSpatialGrid.LastRefusal}");
-            RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.Kind == CrossingKind.Bridge);
+            // The ways the one owner offers from the road come from the south (StructureEnds.MeetEnds); the whole road is refused
+            // along the bank's top as a ridge since the east end is met flush (AnEndLevelWithItsBankIsFlushAndNoKitLaysTheOthersRunDownTheLine).
+            var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
+            var path = new List<Vector2> { new(-45f, -40f), new(-38f, -12f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
+            Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
             // At the deck's edge or the row under it, filled to the road's height: not the whole run.
-            Assert.True(c.FromEnd!.Value.Steps <= 1, $"rise {rise}: {c.FromEnd!.Value.Steps} of the whole run's 8 stairs laid");
-            Assert.Equal(c.FromEnd!.Value.Steps, BridgeStructures.Ends(c, world).near.Steps);
-            Assert.Null(MetEnds.Unmet(roads, new List<RoadCrossing> { c }, world));
-            AssertNoStairsLeadingNowhere(c, world, roads, $"rise {rise}");
+            Assert.True(c.FromEnd!.Value.WaySteps <= 1, $"rise {rise}: {c.FromEnd!.Value.WaySteps} of the whole run's 8 stairs laid");
+            Assert.Equal(c.FromEnd!.Value.WaySteps, BridgeStructures.Ends(c, world, TestRecord.Current).near.WaySteps);
         }
 
         RoadNetworkGenerator.Reset();
@@ -481,10 +460,10 @@ public sealed class StructureEndTests : IDisposable
         try
         {
             RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(-36f, -1f), 4f) });
-            SetPathfinder(new RoadPathfinder(blocked) { Stairs = true, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+            SetPathfinder(new RoadPathfinder(blocked, RoadRules.Plain) { Stairs = true, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
             var roads = new List<RoadSpatialGrid.PlannedPath>();
             RoadNetworkGenerator.PieceCommitted = (plan, _) => roads.Add(plan);
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector3(-45f, 0f, -40f), 0f, new Vector3(70f, 0f, 0f), 0f, 4f, "from the side");
+            bool built = RoadNetworkGenerator.GenerateRoad(new Vector3(-45f, 0f, -40f), 0f, new Vector3(70f, 0f, 0f), 0f, 4f, TestRecord.Current, "from the side");
             Assert.True(built, RoadSpatialGrid.LastRefusal);
             RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), x => x.Kind == CrossingKind.Bridge);
             Assert.True(Vector2.Distance(c.FromBank, new Vector2(-30f, 0f)) > 8f, $"the bridge {c} still springs from the blocked bank");
@@ -511,7 +490,7 @@ public sealed class StructureEndTests : IDisposable
 
     /// <summary>A structure's foot under the road's floor (30.5) is met where it stands while under it by less than half a rise
     /// (StairLayout.StairFitsFrom): the road stays on its floor and the bottom stair clips into it, its slope coming up out of
-    /// the road. 0.3 m under (the owner's L12 demo, 6 Nov 2026) is met, two steps kept, not a row up on a landing of fill;
+    /// the road. 0.3 m under is met, two steps kept, not a row up on a landing of fill;
     /// 0.6 m under is not.</summary>
     [Theory]
     [InlineData(30.4f, true)]
@@ -540,7 +519,7 @@ public sealed class StructureEndTests : IDisposable
         _scope.WithWorld(world);
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 26f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         var path = new List<Vector2> { new(-80f, 0f), new(-55f, 0f), new(-30f, 0f), new(30f, 0f), new(55f, 0f), new(80f, 0f) };
-        var (wholeNear, wholeFar) = BridgeStructures.Ends(c, world);
+        var (wholeNear, wholeFar) = BridgeStructures.Ends(c, world, TestRecord.Current);
         Assert.True(wholeNear.Steps > 0 && !StructureEnds.OverTheFloor(wholeNear),
             FormattableString.Invariant($"the end as the kit lays it: {wholeNear.Steps} stairs to a foot at {wholeNear.MeetHeight:F2} m, the floor {RoadConstants.DryRoadFloor:F2} m"));
         float floor = RoadConstants.DryRoadFloor;
@@ -550,11 +529,11 @@ public sealed class StructureEndTests : IDisposable
 
         Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
         Assert.True(c.FromEarthwork && c.ToEarthwork, "both ends met by earthwork");
-        var (near, far) = BridgeStructures.Ends(c, world);
+        var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
         foreach (var (end, whole) in new[] { (near, wholeNear), (far, wholeFar) })
         {
             Assert.True(StructureEnds.OverTheFloor(end), FormattableString.Invariant($"the landed end's foot at {end.MeetHeight:F2} m is under the floor"));
-            Assert.True(end.Steps < whole.Steps, $"the end keeps {end.Steps} of its {whole.Steps} stairs");
+            Assert.True(end.WaySteps < whole.Steps, $"the end keeps {end.WaySteps} of its {whole.Steps} stairs");
         }
         // Laid: the road at its floor, or at the landed foot's height over it, meets both ends.
         var landed = new List<RoadSpatialGrid.PlannedPath>
@@ -573,7 +552,7 @@ public sealed class StructureEndTests : IDisposable
 
     /// <summary>
     /// The deck's edge met from the road's side (StructureEnds.Approach from its landing pad, no stairs): the road comes
-    /// square to the line, as at the tour's bridge whose end reached into the road; it is brought onto the line a road's
+    /// square to the line, as where a bridge's end reaches into the road; it is brought onto the line a road's
     /// width out from the edge (StructureEnds.PadTurn), its centreline crossing the line there and its edge a half-width
     /// beyond the edge, so a landing lies between the end and the road. Along its line, the road runs straight to the edge.
     /// </summary>
@@ -588,7 +567,7 @@ public sealed class StructureEndTests : IDisposable
         Assert.True(clear);
         Assert.Equal(edge.Meet, way[0]);
         Assert.Equal(edge.Meet - edge.Up * StructureEnds.PadTurn, way[1]);
-        Assert.True(StructureEnds.PadTurn >= RoadConstants.DefaultRoadWidth - 1e-3f, "the road turns nearer the edge than a road's width");
+        Assert.True(StructureEnds.PadTurn >= RoadConstants.RoadWidth - 1e-3f, "the road turns nearer the edge than a road's width");
         // Every point of the road past the turn stands at least the turn's distance out from the edge, on its line.
         for (int i = 1; i < way.Count; i++)
             Assert.True(Vector2.Dot(way[i] - edge.Meet, -edge.Up) >= StructureEnds.PadTurn - 1e-3f, $"the road at {way[i]} is nearer the edge than the turn");
@@ -601,7 +580,8 @@ public sealed class StructureEndTests : IDisposable
     }
 
     /// <summary>A crossing's ends are saved with it (RoadNetworkPersistence) and read back as they were: one met level,
-    /// one landed on a row, a road's end, none; the bridge respawned from the record lays the stairs they say.</summary>
+    /// one landed on a row, one met by steps up off its deck (the most a kit lays), a road's end, none; the bridge respawned from
+    /// the record lays the stairs they say.</summary>
     [Fact]
     public void ACrossingsEndsAreSavedWithIt()
     {
@@ -613,8 +593,13 @@ public sealed class StructureEndTests : IDisposable
         ford.FromEnd = new StructureEnds.End(ford.FromBank, ford.Direction, 30.5f, 0, road: true);
         var none = RoadCrossing.Between(new Vector2(200f, 0f), new Vector2(240f, 0f), 28f, new Vector2(220f, 0f), 0f, CrossingKind.Bridge);
         var loaded = new List<RoadCrossing>();
-        Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c, ford, none }), loaded));
-        Assert.Equal(3, loaded.Count);
+        var up = RoadCrossing.Between(new Vector2(300f, 0f), new Vector2(340f, 0f), 28f, new Vector2(320f, 0f), 0f, CrossingKind.Bridge);
+        up.FromEnd = new StructureEnds.End(up.FromBank, up.Direction, 34f, -2);
+        up.ToEnd = new StructureEnds.End(up.ToBank, -up.Direction, 34f, -RoadConstants.EndStepsMost);
+        Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { c, ford, none, up }), loaded));
+        Assert.Equal(4, loaded.Count);
+        Assert.Equal((up.FromEnd, up.ToEnd), (loaded[3].FromEnd, loaded[3].ToEnd));
+        Assert.Equal((36f, 34f + RoadConstants.EndStepsMost), (loaded[3].FromEnd!.Value.MeetHeight, loaded[3].ToEnd!.Value.MeetHeight));
         Assert.Equal((c.FromEnd, c.ToEnd), (loaded[0].FromEnd, loaded[0].ToEnd));
         Assert.Equal((ford.FromEnd, (StructureEnds.End?)null), (loaded[1].FromEnd, loaded[1].ToEnd));
         Assert.True(loaded[1].FromEnd!.Value.Road);
@@ -666,15 +651,93 @@ public sealed class StructureEndTests : IDisposable
         _scope.WithWorld(world);
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 26f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         c.Kit = BridgeStructures.Kit.WoodRail;
-        StructureEnds.End whole = StructureEnds.Natural(c, world).near;
+        StructureEnds.End whole = StructureEnds.Natural(c, world, TestRecord.Current).near;
         // The road come along the line: the crossing's ends as its site alone meets them (StructureEnds.AtSite, the two ends
         // chosen as a pair) are the ones met.
-        var site = StructureEnds.AtSite(c, world, cap).near;
+        var site = StructureEnds.AtSite(c, world, cap, TestRecord.Current).near;
         var path = new List<Vector2> { new(-90f, 0f), new(-60f, 0f), new(-30f, 0f), new(30f, 0f), new(60f, 0f), new(90f, 0f) };
         Assert.Null(Meet(path, c, world, cap));
         Assert.True(site != null, "the site alone meets no way of the end the road met");
-        Assert.Equal((c.FromEnd!.Value.Steps, c.FromEnd!.Value.Up, c.FromPad, c.FromEarthwork), (site!.Value.End.Steps, site.Value.End.Up, site.Value.Pad, site.Value.Earthwork));
+        Assert.Equal((c.FromEnd!.Value.WaySteps, c.FromEnd!.Value.Up, c.FromPad, c.FromEarthwork), (site!.Value.End.WaySteps, site.Value.End.Up, site.Value.Pad, site.Value.Earthwork));
         return (c.FromEnd!.Value, whole, c);
+    }
+
+    /// <summary>
+    /// An end whose bank drops four steps (as at the Ford/Span (-2564.9, 2651.7) -> (-2553.0, 2680.3), far end, where a flush
+    /// way would put the road on 4.2 m of fill along a ridge): the end's choice asks the ridge owner
+    /// (RoadRidges) before offering a flush way, so a stepped end can win. A deck at 38 m over flat ground at 34 m: the road
+    /// landed flush (filled up to the deck's height for 16 m, then eased down) rides a ridge, and that flush way is not offered
+    /// (StructureEnds.FlushEarthFits); the same landing for a way of four steps down is not asked here (its steps are
+    /// StructureEnds.StepsCutFits'); a level bank's flush landing, nothing raised, is offered. The mirror: a flush way cut down
+    /// to a deck sunk 5 m in its bank lies in a trench, and is not offered either. One judge: the end rule's verdict on each
+    /// landed line is the finished road's own (RoadNetworkGenerator.AlongARidge on the same line).
+    /// </summary>
+    [Fact]
+    public void AFlushWayOnFillTheRidgeOwnerRefusesIsNotOffered()
+    {
+        var edge = new Vector2(0f, 0f);
+        var up = new Vector2(1f, 0f);
+        var points = new List<Vector2>();
+        for (int d = 0; d <= 40; d++) points.Add(edge - up * d);
+        // The road at the deck's height (38 m) for its first 16 m, then eased down to the ground at 1 in 2.
+        float Landed(float deck, float ground, int d) => d <= 16 ? deck : deck + Mathf.Clamp(ground - deck, -(d - 16) * 0.5f, (d - 16) * 0.5f);
+        List<float> Heights(float h) => points.Select(_ => h).ToList();
+        var flush = new StructureEnds.End(edge, up, 38f, 0);
+        string? Judged(float ground, List<float> road, StructureEnds.End end)
+        {
+            _scope.WithWorld(new FlatAt { Height = ground });
+            string? rule = StructureEnds.FlushEarthFits(end, points, road, RoadConstants.RoadWidth, TestRecord.Current);
+            var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2>(points), road, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 40f, false);
+            bool finished = RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadCrossing>(), out _, out _, TestRecord.Current) != null;
+            if (end.WaySteps == 0) Assert.Equal(finished, rule != null);
+            return rule;
+        }
+
+        var raised = points.Select((_, d) => Landed(38f, 34f, d)).ToList();
+        Assert.Equal(StructureEnds.FlushOnARidge, Judged(34f, raised, flush));
+        // A way of steps on the same landing: not this rule's.
+        Assert.Null(Judged(34f, raised, new StructureEnds.End(edge, up, 38f, 4)));
+        // A level bank: the road at the deck's height on its ground, nothing raised.
+        Assert.Null(Judged(38f, Heights(38f), flush));
+        // The mirror: the road cut down to a deck 5 m under its bank.
+        Assert.Equal(StructureEnds.FlushInATrench, Judged(43f, points.Select((_, d) => Landed(38f, 43f, d)).ToList(), flush));
+    }
+
+    /// <summary>
+    /// One trench check for every end kind. A deck sunk 5 m in its bank
+    /// (deck 38 m, bank 43 m), met by its kit's one step up (no deck flight) and the road landed level in the cut, then climbing out:
+    /// the steps' check (StructureEnds.StepsCutFits) refuses the way for the trench it walks, as it refuses a flight's and as
+    /// FlushEarthFits refuses the flush way on the same landing. On a level bank at the steps' top, nothing is cut and it fits.
+    /// </summary>
+    [Fact]
+    public void AKitEndsStepsIntoATrenchAreRefusedAsAFlightsAre()
+    {
+        var edge = new Vector2(0f, 0f);
+        var up = new Vector2(1f, 0f);
+        var points = new List<Vector2>();
+        for (int d = 0; d <= 40; d++) points.Add(edge - up * d);
+        float Landed(float deck, float ground, int d) => d <= 16 ? deck : deck + Mathf.Clamp(ground - deck, -(d - 16) * 0.5f, (d - 16) * 0.5f);
+        var kitUp = new StructureEnds.End(edge, up, 38f, -1);
+        Assert.Null(kitUp.Flight);
+        float top = StructureEnds.JointHeight(38f, 1, climb: true);
+        _scope.WithWorld(new FlatAt { Height = 43f });
+        var cut = points.Select((_, d) => Landed(top, 43f, d)).ToList();
+        Assert.Equal(StructureEnds.StepsCutTrench, StructureEnds.StepsCutFits(kitUp, points, cut, _ => 43f, TestRecord.Current));
+        // The flush way on the same cut is refused by its own check, the one trench owner's other half.
+        Assert.Equal(StructureEnds.FlushInATrench, StructureEnds.FlushEarthFits(new StructureEnds.End(edge, up, 38f, 0), points,
+            points.Select((_, d) => Landed(38f, 43f, d)).ToList(), RoadConstants.RoadWidth, TestRecord.Current));
+        // A level bank at the steps' top: nothing cut.
+        _scope.WithWorld(new FlatAt { Height = top });
+        Assert.Null(StructureEnds.StepsCutFits(kitUp, points, points.Select(_ => top).ToList(), _ => top, TestRecord.Current));
+    }
+
+    /// <summary>Meadows ground at <see cref="Height"/> everywhere.</summary>
+    private sealed class FlatAt : WorldGenerator
+    {
+        public float Height = 34f;
+        public override float GetHeight(float x, float z) => Height;
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
+        public override int GetSeed() => 65;
     }
 
     /// <summary>A deck 4 m over the road arriving along its line (a higher bridge): the road approaches it flat, filled up
@@ -686,7 +749,7 @@ public sealed class StructureEndTests : IDisposable
     {
         var (met, whole, c) = WestEnd(new WestBank());
         Assert.True(whole.Steps >= 3, $"the end as the bank takes it has {whole.Steps} stairs");
-        Assert.Equal((1, 1), (met.Steps, c.ToEnd!.Value.Steps));
+        Assert.Equal((1, 1), (met.WaySteps, c.ToEnd!.Value.WaySteps));
         Assert.Equal(whole.Up, met.Up);
         Assert.False(c.FromPad || c.FromStands);
     }
@@ -698,8 +761,8 @@ public sealed class StructureEndTests : IDisposable
     {
         var world = new WestBank { West = _ => 37f };
         var (met, whole, c) = WestEnd(world);
-        Assert.True(StructureEnds.Low(whole, 37f));
-        Assert.Equal(1, met.Steps);
+        Assert.True(StructureEnds.Low(whole, 37f, p => world.GetHeight(p.x, p.y)));
+        Assert.Equal(1, met.WaySteps);
         Assert.Equal(whole.Up, met.Up);
         Assert.True(StairLayout.Walkable(37f, met.MeetHeight), FormattableString.Invariant($"the step's foot at {met.MeetHeight:F1} m, the road at 37 m"));
         Assert.False(c.FromPad || c.FromStands);
@@ -712,8 +775,8 @@ public sealed class StructureEndTests : IDisposable
     {
         var world = new WestBank { West = _ => 36f };
         var (met, whole, c) = WestEnd(world);
-        Assert.True(StructureEnds.Low(whole, 36f));
-        Assert.Equal(2, met.Steps);
+        Assert.True(StructureEnds.Low(whole, 36f, p => world.GetHeight(p.x, p.y)));
+        Assert.Equal(2, met.WaySteps);
         Assert.Equal(whole.Up, met.Up);
         Assert.Equal(36f, met.MeetHeight, 3);
         Assert.False(c.FromPad || c.FromStands);
@@ -727,11 +790,68 @@ public sealed class StructureEndTests : IDisposable
     public void TheLowBandAndAFootOnTheGroundReadHalfARise()
     {
         var whole = new StructureEnds.End(new Vector2(0f, 0f), new Vector2(1f, 0f), 38f, 1);
-        Assert.True(StructureEnds.Low(whole, 38.4f), "a deck 0.4 m under the road arriving is not low");
-        Assert.False(StructureEnds.Low(whole, 38.6f), "a deck 0.6 m under the road arriving is low");
+        Assert.True(StructureEnds.Low(whole, 38.4f, _ => 37f), "a deck 0.4 m under the road arriving is not low");
+        Assert.False(StructureEnds.Low(whole, 38.6f, _ => 37f), "a deck 0.6 m under the road arriving is low");
         // The foot at 37 m, its ground 0.4 m over it: the row past the run (two steps) is a way; at 0.6 m it is not.
         Assert.Contains(StructureEnds.Ways(whole, _ => 37.4f, low: true), w => w.end.Steps == 2);
         Assert.DoesNotContain(StructureEnds.Ways(whole, _ => 37.6f, low: true), w => w.end.Steps == 2);
+    }
+
+    /// <summary>The end owner's half-rise tie (StructureEnds.Decide): a bank a whole number
+    /// of rises and a half under the deck takes the stair more, its foot half a rise into the ground, never hanging half a
+    /// rise over it; a deck half a rise over its bank takes one stair, not a flush end. Under half a rise a deck stays flush,
+    /// and past a flush end the nearer count stands, its foot 0.4 m or 0.15 m over its ground standing on it
+    /// (StructureEnds.StandsOnItsGround: within half a rise).</summary>
+    [Fact]
+    public void AHalfRiseTieTakesTheStairMore()
+    {
+        Vector2 edge = new(0f, 0f), up = new(1f, 0f);
+        for (int n = 0; n <= 2; n++)
+        {
+            float tie = 38f - n * StairLayout.PieceRise - StairLayout.StairFitsFrom;
+            Assert.Equal(n + 1, StructureEnds.Decide(edge, up, 38f, _ => tie).Steps);
+            float under = 38f - n * StairLayout.PieceRise - 0.4f;
+            Assert.Equal(n, StructureEnds.Decide(edge, up, 38f, _ => under).Steps);
+            float withinAStep = 38f - n * StairLayout.PieceRise - 0.15f;
+            Assert.Equal(n, StructureEnds.Decide(edge, up, 38f, _ => withinAStep).Steps);
+        }
+    }
+
+    /// <summary>The stairs the bank takes at an end are those whose foot stands on the ground where the road meets it
+    /// (StructureEnds.Decide with StructureEnds.StandsOnItsGround, read at the end's edge as the walk-onto owner reads it), as
+    /// the bridge end march laid steps until their exit edge landed. A deck 3 m over an 8 m shelf before a channel: the mean over
+    /// the apron runs into the channel, so the nearest count by it hangs over the shelf; only the third stair's foot stands on
+    /// the shelf. A far deck edge 0.45 m short of its bank over the water (the bank at the deck's height): the mean takes one
+    /// sample of the bed and is no count's; the deck's edge stands over the water, the one stair across into the bank on it.</summary>
+    [Fact]
+    public void AnEndsStairsAreThoseWhoseFootStandsOnTheGround()
+    {
+        Vector2 edge = new(0f, 0f), up = new(1f, 0f);
+        float Shelf(Vector2 p) => p.x > 0f ? 0f : p.x > -8f ? 7f : 0f;
+        Assert.Equal(3, StructureEnds.Decide(edge, up, 10f, Shelf).Steps);
+        float ShortOfItsBank(Vector2 p) => p.x > -0.45f ? 4f : 10f;
+        Assert.Equal(1, StructureEnds.Decide(edge, up, 10f, ShortOfItsBank).Steps);
+        foreach (var (ground, steps) in new (Func<Vector2, float>, int)[] { (Shelf, 3), (ShortOfItsBank, 1) })
+            Assert.True(StructureEnds.StandsOnItsGround(new StructureEnds.End(edge, up, 10f, steps), ground));
+    }
+
+    /// <summary>Up and down are judged alike (StructureEnds.Low, the one test of low both ways): an end whose
+    /// bank lies the same height under its deck as another's lies over it, the road arriving on that bank, is low down exactly
+    /// where the other is low up: the bank takes it by steps that way (half a rise or more, StairLayout.StairFitsFrom, a tie taking the steps; down
+    /// the stairs StructureEnds.Decide gives it) and the deck within StructureEnds.LowDeckRise of the road.</summary>
+    [Fact]
+    public void AnEndIsJudgedLowDownAsUp()
+    {
+        Vector2 edge = new(0f, 0f), up = new(1f, 0f);
+        foreach (float by in new[] { 0.3f, 0.4f, 0.5f, 0.6f, 1f, 1.5f, 2.5f, 2.7f, 4f })
+        {
+            float under = 38f - by, over = 38f + by;
+            bool down = StructureEnds.Low(StructureEnds.Decide(edge, up, 38f, _ => under), under, _ => under);
+            bool upway = StructureEnds.Low(StructureEnds.Decide(edge, up, 38f, _ => over), over, _ => over, climb: true);
+            bool band = by >= StairLayout.StairFitsFrom && by <= StructureEnds.LowDeckRise;
+            Assert.True(down == band && upway == band,
+                FormattableString.Invariant($"the bank {by:F1} m off the deck: low down {down}, up {upway}, the band says {band}"));
+        }
     }
 
     /// <summary>A deck lying a metre over its bank, the road coming down to it from ground 1.5 m over the deck (the road
@@ -743,7 +863,7 @@ public sealed class StructureEndTests : IDisposable
         var world = new WestBank { West = x => x > -40f ? 37f : 39.5f };
         var (met, whole, c) = WestEnd(world);
         Assert.True(whole.Steps >= 1, $"the end as the bank takes it has {whole.Steps} stairs");
-        Assert.True(met.Steps >= 1, FormattableString.Invariant($"met flush, the deck at {met.Height:F1} m, the road arriving at 39.5 m"));
+        Assert.True(met.WaySteps >= 1, FormattableString.Invariant($"met flush, the deck at {met.Height:F1} m, the road arriving at 39.5 m"));
         Assert.Equal(whole.Up, met.Up);
         Assert.True(StructureEnds.OverTheFloor(met));
     }
@@ -783,17 +903,17 @@ public sealed class StructureEndTests : IDisposable
                 var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 26f, new Vector2(0f, 0f), 60f, kind, style);
                 c.WaterLevel = RoadConstants.SeaLevel;
                 c.Kit = kit;
-                float deck = BridgeStructures.DeckHeight(c, world);
+                float deck = BridgeStructures.DeckHeight(c, world, TestRecord.Current);
                 Assert.True(deck >= floor + StairLayout.PieceRise - 1e-3f, FormattableString.Invariant($"{what}: the deck at {deck:F2} m"));
                 Assert.Null(Meet(path, c, world, RoadConstants.TerrainDeltaMax));
-                var (near, far) = BridgeStructures.Ends(c, world);
+                var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
                 foreach (var end in new[] { near, far })
                 {
-                    Assert.True(end.Steps >= 1, FormattableString.Invariant($"{what}: met flush, the deck at {end.Height:F2} m"));
-                    Assert.True(end.Steps <= 2, $"{what}: {end.Steps} steps");
+                    Assert.True(end.WaySteps >= 1, FormattableString.Invariant($"{what}: met flush, the deck at {end.Height:F2} m"));
+                    Assert.True(end.WaySteps <= 2, $"{what}: {end.WaySteps} steps");
                     Assert.True(StructureEnds.OverTheFloor(end), FormattableString.Invariant($"{what}: the foot at {end.MeetHeight:F2} m"));
                 }
-                Assert.Equal(2 * (near.Steps + far.Steps), BridgeStructures.Solve(c, world, 1).Count(p => p.Kind == StructurePieceKind.Stair));
+                Assert.Equal(2 * (near.Steps + far.Steps), BridgeStructures.Solve(c, world, 1, TestRecord.Current).Count(p => p.Kind == StructurePieceKind.Stair));
             }
     }
 
@@ -803,9 +923,11 @@ public sealed class StructureEndTests : IDisposable
     [Fact]
     public void WhereNoFlatApproachFitsTheRoadTakesTheStairsOnTheirLine()
     {
-        var (met, whole, c) = WestEnd(new WestBank(), cap: 1f);
+        // 1.05 m cap (well under 2 m so no flat approach or fewer-step row fits; leaves 5 cm for the terrain writer's
+        // least-squares plane fit at the 5 % landing kink off the far bank's 1 m step).
+        var (met, whole, c) = WestEnd(new WestBank(), cap: 1.05f);
         Assert.True(whole.Steps >= 3, $"the end as the bank takes it has {whole.Steps} stairs");
-        Assert.True(met.Steps >= whole.Steps - 1, $"{met.Steps} of the whole run's {whole.Steps} stairs laid");
+        Assert.True(met.WaySteps >= whole.Steps - 1, $"{met.WaySteps} of the whole run's {whole.Steps} stairs laid");
         Assert.Equal(whole.Up, met.Up);
         Assert.True(Mathf.Abs(met.MeetHeight - 34f) <= 1f + 1e-3f, FormattableString.Invariant($"the foot at {met.MeetHeight:F1} m, the road at 34 m"));
         Assert.False(c.FromPad || c.FromEarthwork || c.FromStands);
@@ -820,7 +942,7 @@ public sealed class StructureEndTests : IDisposable
         var world = new WestBank { West = x => x > -46f ? 34f : 37f };
         var (met, whole, c) = WestEnd(world);
         Assert.True(whole.Steps >= 3, $"the end as the bank takes it has {whole.Steps} stairs");
-        Assert.True(met.Steps < whole.Steps, $"the end lays all {whole.Steps} stairs");
+        Assert.True(met.WaySteps < whole.Steps, $"the end lays all {whole.Steps} stairs");
         Assert.True(Mathf.Abs(met.MeetHeight - 37f) <= 1f + 1e-3f, FormattableString.Invariant($"the end lands at {met.MeetHeight:F1} m, the road arrives at 37 m"));
         Assert.Equal(whole.Up, met.Up);
         Assert.False(c.FromPad, "the end opens onto its pad");
@@ -858,25 +980,25 @@ public sealed class StructureEndTests : IDisposable
         var a = RoadCrossing.Between(new Vector2(-60f, 0f), new Vector2(-20f, 0f), 26f, new Vector2(-40f, 0f), 40f, CrossingKind.Bridge);
         var b = RoadCrossing.Between(new Vector2(-12f, 0f), new Vector2(28f, 0f), 26f, new Vector2(8f, 0f), 40f, CrossingKind.Bridge);
         a.Kit = b.Kit = BridgeStructures.Kit.WoodRail;
-        StructureEnds.End aFar = StructureEnds.Natural(a, world).far, bNear = StructureEnds.Natural(b, world).near;
+        StructureEnds.End aFar = StructureEnds.Natural(a, world, TestRecord.Current).far, bNear = StructureEnds.Natural(b, world, TestRecord.Current).near;
         Assert.True(aFar.Steps > 0, "the first bridge's far end has stairs");
         var path = new List<Vector2> { new(-100f, 0f), new(-60f, 0f), new(-20f, 0f), new(-16f, 0f), new(-12f, 0f), new(28f, 0f), new(80f, 0f) };
         (a.FromIndex, a.ToIndex, b.FromIndex, b.ToIndex) = (1, 2, 4, 5);
-        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { a, b }, world, RoadConstants.TerrainDeltaMax, null));
+        Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { a, b }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
 
         Assert.True(a.ToShared && b.FromShared, "the two facing ends do not share a landing");
         StructureEnds.End left = a.ToEnd!.Value, right = b.FromEnd!.Value;
         Assert.True(StructureEnds.SharesLanding(left.MeetHeight, right.MeetHeight),
             FormattableString.Invariant($"the feet stand at {left.MeetHeight:F2} and {right.MeetHeight:F2} m"));
         Assert.True(Vector2.Distance(left.Meet, right.Meet) >= StructureEnds.SharedLandingLength - 1e-3f, "the feet leave no landing between them");
-        Assert.True(left.Steps + right.Steps < aFar.Steps + bNear.Steps, "the shared landing takes away no stairs");
+        Assert.True(left.WaySteps + right.WaySteps < aFar.Steps + bNear.Steps, "the shared landing takes away no stairs");
         // The road between them is the landing, from one foot to the other.
         Assert.Equal(left.Meet, path[a.ToIndex]);
         Assert.Equal(right.Meet, path[b.FromIndex]);
         Assert.Equal(a.ToIndex + 1, b.FromIndex);
         // Each structure lays its stairs down to the landing, and the road meets both.
-        Assert.Equal(left.Steps, BridgeStructures.Ends(a, world).far.Steps);
-        Assert.Equal(right.Steps, BridgeStructures.Ends(b, world).near.Steps);
+        Assert.Equal(left.WaySteps, BridgeStructures.Ends(a, world, TestRecord.Current).far.WaySteps);
+        Assert.Equal(right.WaySteps, BridgeStructures.Ends(b, world, TestRecord.Current).near.WaySteps);
         var landing = new List<RoadSpatialGrid.PlannedPath> { Piece(left.Meet, right.Meet, StructureEnds.LandingHeight(left.MeetHeight, right.MeetHeight)) };
         Assert.True(StairLayout.Walkable(landing[0].Heights[0], left.MeetHeight) && StairLayout.Walkable(landing[0].Heights[1], right.MeetHeight));
     }
@@ -902,7 +1024,7 @@ public sealed class StructureEndTests : IDisposable
         a.Kit = b.Kit = BridgeStructures.Kit.WoodRail;
         var path = new List<Vector2> { new(-100f, 0f), new(-60f, 0f), new(-20f, 0f), new(-16f, 0f), new(-12f, 0f), new(28f, 0f), new(80f, 0f) };
         (a.FromIndex, a.ToIndex, b.FromIndex, b.ToIndex) = (1, 2, 4, 5);
-        RoadCrossing? unmet = StructureEnds.MeetEnds(path, new List<RoadCrossing> { a, b }, world, RoadConstants.TerrainDeltaMax, null);
+        RoadCrossing? unmet = StructureEnds.MeetEnds(path, new List<RoadCrossing> { a, b }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null);
         if (float.IsNaN(apart))
         {
             Assert.NotNull(unmet);
@@ -915,6 +1037,101 @@ public sealed class StructureEndTests : IDisposable
         Assert.Equal(apart, right.MeetHeight - left.MeetHeight, 2);
         float landing = StructureEnds.LandingHeight(left.MeetHeight, right.MeetHeight);
         Assert.True(StairLayout.Walkable(left.MeetHeight, landing) && StairLayout.Walkable(right.MeetHeight, landing));
+        // Both ends are landed at it, as the road's stretch between them is planned (RoadCrossing.ToLanding, FromLanding).
+        Assert.Equal(landing, a.ToLanding!.Value, 4);
+        Assert.Equal(landing, b.FromLanding!.Value, 4);
+    }
+
+    /// <summary>A structure end whose road reaches a held road end (a pinned Location's ground,
+    /// StructureEnds.RoadFixed) within StructureLanding (5 m out) at 0.3 m off its MeetHeight is landed by MeetEnds itself
+    /// at their common height (StructureEnds.LandingHeight, recorded on RoadCrossing.ToLanding), so the planner plans it
+    /// cleanly without inventing a shared height of its own. At 0.5 m off (past two steps) MeetEnds keeps the end's own
+    /// height and the planner refuses the piece with LevelledOverHeldEnd.</summary>
+    [Theory]
+    [InlineData(0.3f, true)]
+    [InlineData(0.5f, false)]
+    public void AnEndBesideAHeldLocationEndIsLandedAtTheirSharedHeight(float offset, bool shares)
+    {
+        var world = new RimValley();
+        _scope.WithWorld(world);
+        float bank = world.Rim + 1f;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why, TestRecord.Current)!;
+        Assert.True(c != null, why);
+        var (_, naturalFar) = DvergrViaduct.Ends(c!, world, TestRecord.Current);
+        Vector2 start = new(-100f, 0f);
+        Vector2 locEnd = naturalFar.Meet - naturalFar.RoadUp * 5f;
+        float heldHeight = naturalFar.MeetHeight + offset;
+        var path = new List<Vector2> { start, new(-60f, 0f), new(-bank, 0f), new(bank, 0f), locEnd };
+        (c!.FromIndex, c.ToIndex) = (2, 3);
+        var pinnedWas = StructureEnds.RoadFixed;
+        StructureEnds.RoadFixed = new StructureEnds.FixedEnds(start, null, locEnd, heldHeight, default);
+        try
+        {
+            Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
+            StructureEnds.End far = c.ToEnd!.Value;
+            float expected = shares ? StructureEnds.LandingHeight(far.MeetHeight, heldHeight) : far.MeetHeight;
+            Assert.Equal(expected, c.ToLanding!.Value, 4);
+            var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, RoadRules.Plain, null, heldHeight);
+            if (!shares)
+            {
+                Assert.Null(plans);
+                Assert.Equal(RoadSpatialGrid.LevelledOverHeldEnd, RoadSpatialGrid.LastRefusal);
+                return;
+            }
+            Assert.True(plans != null, RoadSpatialGrid.LastRefusal);
+            var tail = plans![plans.Count - 1];
+            Assert.True(StairLayout.Walkable(tail.Heights[0], far.MeetHeight));
+            Assert.True(StairLayout.Walkable(tail.Heights[tail.Heights.Count - 1], heldHeight));
+            Assert.Equal(expected, tail.Heights[0], 3);
+            Assert.Equal(expected, tail.Heights[tail.Heights.Count - 1], 3);
+        }
+        finally
+        {
+            StructureEnds.RoadFixed = pinnedWas;
+        }
+    }
+
+    /// <summary>A structure end whose road joins an existing road in RoadSpatialGrid 5 m past its
+    /// meeting point at 0.3 m off its MeetHeight (with JunctionMatch on, even without RoadFixed) is landed by MeetEnds itself
+    /// at their common height (RoadCrossing.ToLanding == LandingHeight), and PlanRoadPathWithCrossings plans cleanly.</summary>
+    [Fact]
+    public void AnEndBesideAJoinedRoadIsLandedAtTheirSharedHeight()
+    {
+        var world = new RimValley();
+        _scope.WithWorld(world);
+        RoadSpatialGrid.Clear();
+        float bank = world.Rim + 1f;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-bank, 0f), new Vector2(bank, 0f), world, out string why, TestRecord.Current)!;
+        Assert.True(c != null, why);
+        var (_, naturalFar) = DvergrViaduct.Ends(c!, world, TestRecord.Current);
+        float joinHeight = naturalFar.MeetHeight + 0.3f;
+        Vector2 joinAt = naturalFar.Meet - naturalFar.RoadUp * 5f;
+        // Commit a cross road at joinAt at joinHeight.
+        var crossPts = new List<Vector2>();
+        var crossHeights = new List<float>();
+        for (float z = -20f; z <= 20f; z += 1f) { crossPts.Add(new Vector2(joinAt.x, z)); crossHeights.Add(joinHeight); }
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(crossPts, crossHeights, crossPts.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var rules = RoadRules.Plain with { JunctionMatch = true };
+        var path = new List<Vector2> { new(-100f, 0f), new(-60f, 0f), new(-bank, 0f), new(bank, 0f), joinAt };
+        (c!.FromIndex, c.ToIndex) = (2, 3);
+        try
+        {
+            Assert.Null(StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, rules, null));
+            StructureEnds.End far = c.ToEnd!.Value;
+            float expected = StructureEnds.LandingHeight(far.MeetHeight, joinHeight);
+            Assert.Equal(expected, c.ToLanding!.Value, 4);
+            var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing> { c }, 4f, rules, null, null);
+            Assert.True(plans != null, RoadSpatialGrid.LastRefusal);
+            var tail = plans![plans.Count - 1];
+            Assert.True(StairLayout.Walkable(tail.Heights[0], far.MeetHeight));
+            Assert.True(StairLayout.Walkable(tail.Heights[tail.Heights.Count - 1], joinHeight));
+            Assert.Equal(expected, tail.Heights[0], 3);
+        }
+        finally
+        {
+            RoadSpatialGrid.Clear();
+        }
     }
 
     /// <summary>Flat swamp at the road's height (30.5 m) with shallow standing water (its bed at 29.5 m, the water at sea
@@ -963,8 +1180,8 @@ public sealed class StructureEndTests : IDisposable
             return c;
         }
         RoadCrossing first = Span(bank12), second = Span(bank13);
-        var (nearA, farA) = StructureEnds.Natural(first, world);
-        var (nearB, farB) = StructureEnds.Natural(second, world);
+        var (nearA, farA) = StructureEnds.Natural(first, world, TestRecord.Current);
+        var (nearB, farB) = StructureEnds.Natural(second, world, TestRecord.Current);
         Assert.True(farA.Steps == 1 && nearB.Steps == 1, FormattableString.Invariant(
             $"steps {nearA.Steps} {farA.Steps} {nearB.Steps} {farB.Steps}, decks {nearA.Height:F2} {nearB.Height:F2}, far edge ({farA.Edge.x:F2}, {farA.Edge.y:F2})"));
         // The road as searched: in along the first span's line, over both, and on along the second's.
@@ -974,7 +1191,7 @@ public sealed class StructureEndTests : IDisposable
             bank12.from + back * 16f, bank12.from + back * 8f, bank12.from, bank12.to, bank13.from, bank13.to, bank13.to + on * 8f, bank13.to + on * 16f,
         };
         (first.FromIndex, first.ToIndex, second.FromIndex, second.ToIndex) = (2, 3, 4, 5);
-        RoadCrossing? unmet = StructureEnds.MeetEnds(path, new List<RoadCrossing> { first, second }, world, RoadConstants.TerrainDeltaMax, null);
+        RoadCrossing? unmet = StructureEnds.MeetEnds(path, new List<RoadCrossing> { first, second }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null);
         if (unmet == first) return;
         Assert.Null(unmet);
         Assert.True(second.FromPad, "the second span's near end is not met from its pad");
@@ -1000,7 +1217,7 @@ public sealed class StructureEndTests : IDisposable
     {
         var world = new RimValley();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         Assert.NotNull(finder.FindPath(new Vector2(-110f, 0f), new Vector2(110f, 0f)));
         var (from, to) = Assert.Single(finder.LastViaductJumps);
         finder.BanJump(from, to);
@@ -1020,10 +1237,10 @@ public sealed class StructureEndTests : IDisposable
         var world = new RimValley();
         _scope.WithWorld(world);
         Vector2 a = new(-110f, 0f), b = new(110f, 0f);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         Assert.NotNull(finder.FindPath(a, b));
         var (from, to) = Assert.Single(finder.LastViaductJumps);
-        RoadCrossing refused = DvergrViaduct.ValleyCrossing(from, to, world, out _)!;
+        RoadCrossing refused = DvergrViaduct.ValleyCrossing(from, to, world, out _, TestRecord.Current)!;
         Assert.True(refused.ValleyJump);
         RoadNetworkGenerator.BanForTheNextSearch(finder, new List<RoadCrossing> { refused }, refused, fallbackLeft: true);
         Assert.NotNull(finder.FindPath(a, b));
@@ -1032,7 +1249,7 @@ public sealed class StructureEndTests : IDisposable
         bool Near(Vector2 p, Vector2 q) => Vector2.Distance(p, q) <= RoadPathfinder.CellSize;
         Assert.True((Near(from2, from) && Near(to2, to)) || (Near(from2, to) && Near(to2, from)), $"{from2} -> {to2} is not a neighbour of {from} -> {to}");
         // The cell ban closes that neighbour.
-        var cellBanned = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var cellBanned = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         cellBanned.BanJump(from, to);
         cellBanned.FindPath(a, b);
         Assert.DoesNotContain(cellBanned.LastViaductJumps, j => DvergrViaduct.SameJump(j.from, j.to, from2, to2));
@@ -1096,7 +1313,7 @@ public sealed class StructureEndTests : IDisposable
     /// <summary>A landing raises the other road on its ground as every road meets a foot (RoadStairRuns.Land through
     /// RaiseOnTheGround, RoadPitches.ClimbToFoot): level over the foot's landing either side, then the cap. A road crossing
     /// the landing's ground 1.5 m under it is raised to it and, 3 m along, stands within the landing's grade of it, not
-    /// 1.05 m down at the cap as the old ease from the landing's edge left it while the road the flight lands was eased so.</summary>
+    /// 1.05 m down at the cap, as an ease from the landing's edge would leave it.</summary>
     [Fact]
     public void ALandingRaisesTheRoadOnItsGroundOnTheFootsLevelLandingAsItsOwnRoad()
     {
@@ -1104,8 +1321,8 @@ public sealed class StructureEndTests : IDisposable
         RoadSpatialGrid.Clear();
         try
         {
-            using var overrides = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-            RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
+            var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             var across = new List<Vector2>(); var acrossHeights = new List<float>();
             for (int x = -20; x <= 20; x++) { across.Add(new Vector2(x, 0f)); acrossHeights.Add(60f); }
             RoadSpatialGrid.CommitLevelled(across, acrossHeights, 4f);
@@ -1113,12 +1330,12 @@ public sealed class StructureEndTests : IDisposable
             for (int y = -20; y <= 0; y++) { points.Add(new Vector2(0f, y)); heights.Add(60f); }
             float height = 61.5f;
             float[]? landed = RoadStairRuns.Land(points, heights, new List<Vector2> { new(0f, 0f), new(0f, -1f) }, new Vector2(0f, 0f), height,
-                (_, _) => 60f, _ => 60f, RoadConstants.TerrainDeltaMax, out var others);
+                (_, _) => 60f, _ => 60f, RoadConstants.TerrainDeltaMax, out var others, TestRecord.Current);
             Assert.NotNull(landed);
             Assert.NotNull(others);
             Assert.NotEmpty(others!);
             foreach (var (at, to) in others!)
-                Assert.True(Mathf.Abs(to - height) <= RoadPitches.ClimbToFoot(Mathf.Abs(at.p.x), RoadGrade.Configured) + 1e-3f,
+                Assert.True(Mathf.Abs(to - height) <= RoadPitches.ClimbToFoot(rules, Mathf.Abs(at.p.x), RoadGrade.Configured) + 1e-3f,
                     $"at x = {at.p.x:F1}: raised to {to:F2}, the landing at {height:F2}");
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -1129,7 +1346,7 @@ public sealed class StructureEndTests : IDisposable
     /// RoadNetworkGenerator.EarthworkAcross): the older road of <see cref="AnEndsLandingRaisesTheRoadOnItsGroundToo"/> with a
     /// slot beside its north edge west of the end's apron, under the point the landing raises furthest there, deep enough that
     /// the raised road's edge stands a metre past the cap over it while its centre is within it. Judged point by point (its
-    /// centre), the raise was laid; across its width it is not: no way that raises it there is taken.
+    /// centre), the raise would be laid; across its width it is not: no way that raises it there is taken.
     /// </summary>
     [Fact]
     public void AnEndsLandingDoesNotRaiseARoadPastTheCapAtItsEdge()
@@ -1183,8 +1400,7 @@ public sealed class StructureEndTests : IDisposable
     /// A raised ford on a structure end's levelled stretch keeps its own floor (RoadNetworkGenerator.RaisedFordFloor, the
     /// landing floor for a river ford) over its banks and that stretch, and only there: the land stretch it is planned with
     /// runs 200 m on, and a dip 100 m from the ford, under the landing floor but dry, is laid on its ground at the land's
-    /// floor (RoadConstants.DryRoadFloor), with no embankment. The whole stretch took the ford's floor, a causeway far
-    /// from any ford.
+    /// floor (RoadConstants.DryRoadFloor), with no embankment: no causeway far from any ford.
     /// </summary>
     [Fact]
     public void ARaisedFordOnAnEndRaisesOnlyItsOwnStretch()
@@ -1200,13 +1416,13 @@ public sealed class StructureEndTests : IDisposable
         int At(float x) => path.FindIndex(p => Mathf.Abs(p.x - x) < 1e-3f);
         (bridge.FromIndex, bridge.ToIndex, ford.FromIndex, ford.ToIndex) = (At(-60f), At(-20f), At(-16f), At(4f));
         var crossings = new List<RoadCrossing> { bridge, ford };
-        Assert.Null(StructureEnds.MeetEnds(path, crossings, world, RoadConstants.TerrainDeltaMax, null));
-        var (near, far) = BridgeStructures.Ends(bridge, world);
+        Assert.Null(StructureEnds.MeetEnds(path, crossings, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null));
+        var (near, far) = BridgeStructures.Ends(bridge, world, TestRecord.Current);
         Assert.True(near.IsSet, "the bridge's ends are met");
         Assert.True(RoadNetworkGenerator.RaisedOnALevelledEnd(ford, new[] { (near, far) }), "the ford stands on the bridge end's levelled stretch");
         Assert.True(RoadNetworkGenerator.RaisedFordFloor(ford) > RoadConstants.DryRoadFloor, "a river ford's floor is over the land's");
 
-        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, null, null);
+        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, RoadRules.Plain, null, null);
         Assert.True(plans != null, RoadSpatialGrid.LastRefusal);
         var road = plans!.SelectMany(p => p.Points.Select((at, i) => (at, h: p.Heights[i]))).ToList();
         // The dip, about 100 m on: on its ground, under the ford's floor.
@@ -1229,20 +1445,35 @@ internal static class MetEnds
     /// stairs laid that many steps down) or met level at the deck's edge (no stairs) where asked.</summary>
     public static void Set(RoadCrossing c, WorldGenerator world, int? fromRow = null, int? toRow = null, bool fromLevel = false, bool toLevel = false)
     {
-        var (near, far) = StructureEnds.Natural(c, world);
+        var (near, far) = StructureEnds.Natural(c, world, TestRecord.Current);
         static StructureEnds.End Way(StructureEnds.End e, int? row, bool level) =>
             level ? new StructureEnds.End(e.Edge, e.Up, e.Height, 0) : row is int r ? new StructureEnds.End(e.Edge, e.Up, e.Height, r) : e;
         c.FromEnd = Way(near, fromRow, fromLevel);
         c.ToEnd = Way(far, toRow, toLevel);
     }
 
+    /// <summary>An end by what it lays: its edge, way and deck, its steps up or down (StructureEnds.End.WaySteps) and whether
+    /// it is road, its foot where it is met by its flight. A short end's flight (StructureEnds.ShortFlight) is laid afresh each
+    /// time its end is met, so ends met twice are compared so, not by their flight's reference.</summary>
+    public static (Vector2 edge, Vector2 up, float height, int steps, bool road, Vector2? foot) Way(StructureEnds.End e) =>
+        (e.Edge, e.Up, e.Height, e.WaySteps, e.Road, e.Flight?.Foot);
+
+    /// <summary><see cref="Way(StructureEnds.End)"/> of an end that may be none.</summary>
+    public static (Vector2 edge, Vector2 up, float height, int steps, bool road, Vector2? foot)? Way(StructureEnds.End? e) =>
+        e is StructureEnds.End end ? Way(end) : null;
+
+    /// <summary>An end as the crossing record saves it (RoadNetworkPersistence): one met by its flight at its deck's edge, its
+    /// steps the staircase record's, as any staircase's.</summary>
+    public static StructureEnds.End? Saved(StructureEnds.End? e) =>
+        e is StructureEnds.End { Flight: not null } f ? new StructureEnds.End(f.Edge, f.Up, f.Height, 0, road: f.Road) : e;
+
     /// <summary>Whether each end of <paramref name="c"/> is met level at the deck's edge: no stairs, where the bank would
     /// take some.</summary>
     public static (bool near, bool far) Level(RoadCrossing c, WorldGenerator world)
     {
-        var (near, far) = BridgeStructures.Ends(c, world);
-        var (wholeNear, wholeFar) = StructureEnds.Natural(c, world);
-        return (near.Steps == 0 && wholeNear.Steps > 0, far.Steps == 0 && wholeFar.Steps > 0);
+        var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
+        var (wholeNear, wholeFar) = StructureEnds.Natural(c, world, TestRecord.Current);
+        return (near.WaySteps == 0 && wholeNear.Steps > 0, far.WaySteps == 0 && wholeFar.Steps > 0);
     }
 
     /// <summary>The road on <paramref name="path"/> planned as the generator plans it: each crossing's ends met
@@ -1252,14 +1483,14 @@ internal static class MetEnds
     {
         var steps = (stairs ?? new List<RoadStairSpan>()).Select(st => (from: path[st.FromIndex], to: path[st.ToIndex])).ToList();
         bool IsStep(Vector2 a, Vector2 b) => steps.Any(st => (a == st.from && b == st.to) || (a == st.to && b == st.from));
-        if (StructureEnds.MeetEnds(path, crossings, world, float.PositiveInfinity, IsStep) != null) return null;
+        if (StructureEnds.MeetEnds(path, crossings, world, float.PositiveInfinity, RoadRules.Plain, IsStep) != null) return null;
         if (stairs != null)
             for (int k = 0; k < stairs.Count; k++)
             {
                 stairs[k].FromIndex = path.IndexOf(steps[k].from);
                 stairs[k].ToIndex = path.IndexOf(steps[k].to);
             }
-        return RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, null, null, stairs);
+        return RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, RoadRules.Plain, null, null, stairs);
     }
 
     /// <summary>The first of <paramref name="crossings"/> with a structure's end no road of <paramref name="plans"/> (or the
@@ -1269,7 +1500,7 @@ internal static class MetEnds
     {
         foreach (RoadCrossing c in crossings)
         {
-            var (near, far) = BridgeStructures.Ends(c, world);
+            var (near, far) = BridgeStructures.Ends(c, world, TestRecord.Current);
             if (!near.IsSet) continue;
             foreach (StructureEnds.End end in new[] { near, far })
                 if (!StructureEnds.BuiltRoadNear(end.Meet, 0.75f, plans).Any(x => StairLayout.Walkable(x.h, end.MeetHeight))) return c;

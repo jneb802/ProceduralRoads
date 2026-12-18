@@ -28,6 +28,7 @@ public static class StructurePlans
 
     private static readonly object s_planGate = new();
     private static HashSet<StairRun>? s_buildableStaircases;
+    private static HashSet<Vector2s>? s_laidWalkZones;
     private static Dictionary<Vector2s, List<StructurePiece>>? s_plansByZone;
     /// <summary>The same pieces, by source and then zone: clear areas are each source's own business.</summary>
     private static Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>? s_plansBySource;
@@ -41,6 +42,15 @@ public static class StructurePlans
     {
         InvalidatePlans();
         s_spawnedZones.Clear();
+    }
+
+    /// <summary>Island <paramref name="tag"/> was shown (CrossIslandReads.Show, a staged island's publish): its structures, which
+    /// its worker never let into the plans or the parts' public revision, enter both once. Main thread.</summary>
+    internal static void IslandShown(int tag)
+    {
+        if (CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is still hidden");
+        StairKeepOut.PartsChanged(tag);
+        InvalidatePlans();
     }
 
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
@@ -57,7 +67,7 @@ public static class StructurePlans
     /// <summary>Protection changed while the plans stayed the same: rebuild their buildable inventory on its next read.</summary>
     internal static void ForgetBuildableStaircases()
     {
-        lock (s_planGate) s_buildableStaircases = null;
+        lock (s_planGate) { s_buildableStaircases = null; s_laidWalkZones = null; }
     }
 
     /// <summary>All emitted pieces are being destroyed for a full respawn.
@@ -190,8 +200,18 @@ public static class StructurePlans
     {
         var zones = new HashSet<Vector2s>();
         foreach (StructurePiece piece in structure)
-            if (debris || piece.Kind != StructurePieceKind.Debris) BodyZones(piece, zones);
+            if (debris || piece.Kind != StructurePieceKind.Debris) HeldZones(piece, zones);
         return zones;
+    }
+
+    /// <summary>The zones a piece holds its structure back by and is judged against a zone the network keeps by (<see cref="ZonesOf"/>,
+    /// NetworkGround.StructureRefusal): its body's (<see cref="BodyZones"/>); a railing's or a parapet's
+    /// (StructurePiece.Railing) by the zone it is laid in alone, its body free to clip a zone kept as it is (laid from its own
+    /// zone, StructurePlacement), never laid in one. The one rule, for the plan, the final check and the build alike.</summary>
+    internal static void HeldZones(StructurePiece piece, ISet<Vector2s> zones)
+    {
+        if (piece.Railing) zones.Add(ZoneSystem.GetZone(piece.Position));
+        else BodyZones(piece, zones);
     }
 
     /// <summary>The zones one piece's body stands in, into <paramref name="zones"/>: its measured box
@@ -213,17 +233,28 @@ public static class StructurePlans
     /// (<see cref="BodyZones"/>) and the locations it keeps out of (RoadLocationProtection.StructureEnters) read.</summary>
     internal static bool BodyBox(StructurePiece piece, out Vector2 low, out Vector2 high)
     {
-        low = high = new Vector2(piece.Position.x, piece.Position.z);
+        bool known = BodyBounds(piece, out Vector3 min, out Vector3 max);
+        low = new Vector2(min.x, min.z);
+        high = new Vector2(max.x, max.z);
+        return known;
+    }
+
+    /// <summary><see cref="BodyBox"/> with its heights: the box round one piece's measured body turned as it is laid, on the
+    /// world's axes (<paramref name="low"/> to <paramref name="high"/>); false, its origin for both, for a piece whose bounds
+    /// are not measured. The one formula for that box (a tipped piece's body in StairKeepOut reads it too).</summary>
+    internal static bool BodyBounds(StructurePiece piece, out Vector3 low, out Vector3 high)
+    {
+        low = high = piece.Position;
         if (!BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max)) return false;
         Quaternion turn = StructurePlacement.Rotation(piece);
-        low = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
-        high = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        low = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        high = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
         for (int corner = 0; corner < 8; corner++)
         {
             Vector3 at = piece.Position + turn * new Vector3((corner & 1) == 0 ? min.x : max.x, (corner & 2) == 0 ? min.y : max.y,
                 (corner & 4) == 0 ? min.z : max.z);
-            low = new Vector2(Mathf.Min(low.x, at.x), Mathf.Min(low.y, at.z));
-            high = new Vector2(Mathf.Max(high.x, at.x), Mathf.Max(high.y, at.z));
+            low = new Vector3(Mathf.Min(low.x, at.x), Mathf.Min(low.y, at.y), Mathf.Min(low.z, at.z));
+            high = new Vector3(Mathf.Max(high.x, at.x), Mathf.Max(high.y, at.y), Mathf.Max(high.z, at.z));
         }
         return true;
     }
@@ -352,6 +383,70 @@ public static class StructurePlans
         return walks;
     }
 
+    /// <summary>
+    /// The walking surfaces of the pieces laid in a zone and its eight neighbours (each source's buildable planned pieces,
+    /// <see cref="IStructureSource.AddWalks"/>: a staircase's steps, floors and fillers, a bridge's deck and end steps), each
+    /// the laid piece's own footprint and underside: what the road paint keeps grass off (RoadTerrainModifier.ApplyRoadPaint).
+    /// A piece standing near a zone's border reaches across it. A buried piece left out is not laid and has none.
+    /// </summary>
+    public static List<StairSupport.Walk> LaidWalksNear(Vector2s zone)
+    {
+        var walks = new List<StairSupport.Walk>();
+        EnsurePlans();
+        if (s_plansBySource == null)
+            return walks;
+        foreach (IStructureSource source in Sources)
+        {
+            if (!s_plansBySource.TryGetValue(source, out var byZone)) continue;
+            foreach (Vector2s near in NearZones(zone))
+                if (byZone.TryGetValue(near, out List<StructurePiece>? planned) && Buildable(planned) is { } pieces)
+                    source.AddWalks(pieces, walks);
+        }
+        return walks;
+    }
+
+    /// <summary>
+    /// Whether a laid walking piece stands over the zone's ground: one of <see cref="LaidWalksNear"/>'s walks reaches the
+    /// zone's square (<see cref="RoadTerrainModifier.WalkReaches"/>), so the zone's terrain write paints under it
+    /// (RoadTerrainModifier.OwesWrite), whether road points reach the zone or not: the middle of a long flight crosses
+    /// zones no road reaches.
+    /// </summary>
+    internal static bool HoldsLaidWalks(Vector2s zone) => ZonesWithLaidWalks().Contains(zone);
+
+    /// <summary>Every zone <see cref="HoldsLaidWalks"/> says yes to, made once per plan (and again when what may be built
+    /// changes, <see cref="ForgetBuildableStaircases"/>): each laid walk, from the zone its piece is planned in, into those
+    /// of the zones round it (<see cref="NearZones"/>, where <see cref="LaidWalksNear"/> reads it from) whose square it
+    /// reaches.</summary>
+    internal static HashSet<Vector2s> ZonesWithLaidWalks()
+    {
+        lock (s_planGate)
+        {
+            EnsurePlans();
+            if (s_laidWalkZones != null) return s_laidWalkZones;
+            var zones = new HashSet<Vector2s>();
+            if (s_plansBySource == null) return zones;
+            var walks = new List<StairSupport.Walk>();
+            foreach (IStructureSource source in Sources)
+            {
+                if (!s_plansBySource.TryGetValue(source, out var byZone)) continue;
+                foreach (KeyValuePair<Vector2s, List<StructurePiece>> planned in byZone)
+                {
+                    if (Buildable(planned.Value) is not { } pieces) continue;
+                    walks.Clear();
+                    source.AddWalks(pieces, walks);
+                    if (walks.Count == 0) continue;
+                    foreach (Vector2s near in NearZones(planned.Key))
+                    {
+                        Vector3 zonePos = ZoneSystem.GetZonePos(near);
+                        foreach (StairSupport.Walk walk in walks)
+                            if (RoadTerrainModifier.WalkReaches(zonePos, walk)) { zones.Add(near); break; }
+                    }
+                }
+            }
+            return s_laidWalkZones = zones;
+        }
+    }
+
     /// <summary>The neighbourhood generation reads a structure's walk from, also used in reverse to find the zones
     /// whose saved vegetation the bake must judge.</summary>
     private static List<Vector2s> NearZones(Vector2s zone)
@@ -433,8 +528,10 @@ public static class StructurePlans
         return clearances;
     }
 
-    /// <summary>Whether any structure of any source needs rock cleared within reach of a point.</summary>
-    public static bool AnyStructureNear(Vector3 centre, float radius) => ClearancesNear(centre, radius).Count > 0;
+    /// <summary>Whether any structure of any source needs rock cleared within reach of a point, or a walk on
+    /// from a road's end to a Location's entrance (WalkOn.AnyNear): what the rock pass's zone look and the bake's probe ask.</summary>
+    public static bool AnyStructureNear(Vector3 centre, float radius) =>
+        ClearancesNear(centre, radius).Count > 0 || WalkOn.AnyNear(centre, radius);
 
     /// <summary>How many times the plans were made (<see cref="EnsurePlans"/>): a load makes them once, not once per location or
     /// zone (they were once made again at every location's ground published, tens of thousands of pieces each time).</summary>

@@ -11,10 +11,9 @@ namespace ProceduralRoads.Tests;
 /// A 4 m road cut across a mountainside that rises a metre per metre to the east, over a hump, its points about a metre
 /// apart: the points of a Mountain road as stored, moved to the origin. Every texel the road reaches takes the road's
 /// cross-section (RoadProfile.PaintStrength) out to its painted edge, the strongest any of its points gives it, whatever
-/// the points' order. Before, the paint pass skipped each point falling in a 1.5 m cell an earlier point had painted and
-/// blended the rest one after another, so a texel on the fade took only the paint of a point up to 1.5 m away: one 1.34 m
-/// from the centre line on the cut side was paved 0.04 instead of 0.81 (the edge stopped short, a texel early, on one side
-/// and then the other), and the result changed with the order the points came in.
+/// the points' order. The paint pass skips no point for falling in a 1.5 m cell an earlier point painted, so a texel on the
+/// fade never takes only the paint of a point up to 1.5 m away (one 1.34 m from the centre line on the cut side is paved
+/// 0.81, not 0.04), and the result does not change with the order the points come in.
 /// </summary>
 public sealed class CutPaintTests : IDisposable
 {

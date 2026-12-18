@@ -51,7 +51,7 @@ public class StairPathEndTests : IDisposable
             ? new RoadStairSpan { FromIndex = last - 1, ToIndex = last, FromPoint = path[last - 1], FromHeight = 40f, ToPoint = new Vector2(-3f, 0f), ToHeight = 40f }
             : new RoadStairSpan { FromIndex = 0, ToIndex = 1, FromPoint = new Vector2(-3f, 0f), FromHeight = 40f, ToPoint = path[1], ToHeight = 40f };
 
-        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, null, null, new List<RoadStairSpan> { span });
+        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, RoadRules.Plain, null, null, new List<RoadStairSpan> { span });
 
         Assert.NotNull(plans);
         Assert.DoesNotContain(plans!.SelectMany(p => p.Points), p => p.x > -3f + 0.01f);

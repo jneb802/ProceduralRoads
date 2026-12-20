@@ -19,10 +19,16 @@ public static partial class RoadSpatialGrid
         /// <summary>Its pieces in travel order, each its points as stored; empty where a piece is not judged as road (a ford
         /// painted on its bed: RoadRidges reads it as a gap).</summary>
         public readonly Vector2[][] Pieces;
+        /// <summary>Which island's work it is to the islands that read it now (CrossIslandReads: a load leaves it untagged, a
+        /// kept network is tagged <see cref="CrossIslandReads.Kept"/>).</summary>
         public readonly int Island;
         /// <summary>Which turn of the network's laying it was laid in (<see cref="LaidBefore"/>): untagged roads and the roads the
-        /// islands lay side by side take turns, each turn a phase.</summary>
+        /// islands lay side by side take turns, each turn a phase. Saved and loaded with it.</summary>
         public readonly int Phase;
+        /// <summary>The island that laid it (0: untagged), its place in its phase (<see cref="LaidBefore"/>): what its tag was as it
+        /// was laid, kept through a save, a load and a retag (<see cref="ForgetOn"/>), so the laid order is the same on a network
+        /// read back as on the session that laid it.</summary>
+        public readonly int LaidBy;
         public readonly string? Label;
         /// <summary>Whether a player asked for it (road_path, road_mark build, road_connect: ManualRoads): road_regen_islands never
         /// drops it (IslandRegenPlan.Classify keeps its island).</summary>
@@ -31,8 +37,8 @@ public static partial class RoadSpatialGrid
         /// <see cref="CommitAppend"/>'s return): what the network's length is summed from again when roads are forgotten
         /// (<see cref="ForgetOn"/>, <see cref="KeptLength"/>).</summary>
         public readonly float Length;
-        public LaidRoad(Vector2[][] pieces, int island, int phase, string? label, bool manual, float length)
-        { Pieces = pieces; Island = island; Phase = phase; Label = label; Manual = manual; Length = length; }
+        public LaidRoad(Vector2[][] pieces, int island, int phase, int order, string? label, bool manual, float length)
+        { Pieces = pieces; Island = island; Phase = phase; LaidBy = order; Label = label; Manual = manual; Length = length; }
     }
 
     /// <summary>Whether the record holds every road the network's committed length was added from: false once a save's record
@@ -50,7 +56,8 @@ public static partial class RoadSpatialGrid
         for (int r = 0; r < s_laid.Count; r++) order.Add(r);
         order.Sort(LaidBefore);
         float? length = 0f;
-        foreach (int r in order) length = AddCommittedLength(length, s_laid[r].Length);
+        foreach (int r in order)
+            if (!CrossIslandReads.IsHidden(s_laid[r].Island)) length = AddCommittedLength(length, s_laid[r].Length);
         return length;
     }
 
@@ -82,7 +89,7 @@ public static partial class RoadSpatialGrid
             // one phase, whichever island laid first.
             if (s_laid.Count > 0 && (island != 0) != s_laidPhaseIslands) s_laidPhase++;
             s_laidPhaseIslands = island != 0;
-            return AddLaid(new LaidRoad(pieces, island, s_laidPhase, label, manual, committed));
+            return AddLaid(new LaidRoad(pieces, island, s_laidPhase, island, label, manual, committed));
         }
     }
 
@@ -92,14 +99,16 @@ public static partial class RoadSpatialGrid
     /// for the same road. Roads are laid in phases (<see cref="LaidRoad.Phase"/>): untagged roads (laid off an island worker: a
     /// manual road, one laid on a loaded network) in the order they were laid, and the roads the islands lay side by side, island
     /// by island in island number order, each island's in its own order. How the islands' laying interleaved is not the
-    /// network's, so it is not in the order. A load reads the roads back in this order, untagged, so the order is kept.
+    /// network's, so it is not in the order. A save keeps each road's phase and island (<see cref="LaidRoad.LaidBy"/>), and a load
+    /// reads the roads back in this order, untagged, with them: the order is kept, and a staged queue resumed from the save lays
+    /// its islands' roads where the queue built without a stop lays them (<see cref="ResumeLaying"/>).
     /// Under <see cref="m_recordGate"/>.
     /// </summary>
     private static int LaidBefore(int a, int b)
     {
         LaidRoad x = s_laid[a], y = s_laid[b];
         if (x.Phase != y.Phase) return x.Phase.CompareTo(y.Phase);
-        if (x.Island != y.Island) return x.Island.CompareTo(y.Island);
+        if (x.LaidBy != y.LaidBy) return x.LaidBy.CompareTo(y.LaidBy);
         return a.CompareTo(b);
     }
 
@@ -120,11 +129,32 @@ public static partial class RoadSpatialGrid
         return road;
     }
 
-    /// <summary>2: each road says whether a player asked for it (<see cref="LaidRoad.Manual"/>). 3: and its committed length
-    /// (<see cref="LaidRoad.Length"/>).</summary>
-    private const int LaidFormat = 3;
+    /// <summary>The roads <paramref name="view"/> sees, in the laid order (<see cref="LaidBefore"/>): the published record's
+    /// for a reader off a worker (an island hidden while it builds left out before anything is numbered). Under
+    /// <see cref="m_recordGate"/>.</summary>
+    private static List<int> SeenLaidOrder(CrossIslandReads.View view)
+    {
+        List<int> order = SeenLaid(view);
+        order.Sort(LaidBefore);
+        return order;
+    }
 
-    /// <summary>The record as a save keeps it (RoadNetworkPersistence): per road its label, whether it is manual, its committed length, and its pieces' points, in the laid
+    /// <summary>The roads <paramref name="view"/> sees, in the record's own order (the offline gate's numbering,
+    /// <see cref="LaidCount"/>, <see cref="LaidRoadAt"/>). Under <see cref="m_recordGate"/>.</summary>
+    private static List<int> SeenLaid(CrossIslandReads.View view)
+    {
+        var seen = new List<int>(s_laid.Count);
+        for (int r = 0; r < s_laid.Count; r++)
+            if (view.SeesAll || view.Sees(s_laid[r].Island)) seen.Add(r);
+        return seen;
+    }
+
+    /// <summary>2: each road says whether a player asked for it (<see cref="LaidRoad.Manual"/>). 3: and its committed length
+    /// (<see cref="LaidRoad.Length"/>). 4: and its phase and the island that laid it (<see cref="LaidRoad.Phase"/>,
+    /// <see cref="LaidRoad.LaidBy"/>).</summary>
+    private const int LaidFormat = 4;
+
+    /// <summary>The record as a save keeps it (RoadNetworkPersistence): per road its label, whether it is manual, its committed length, its phase and the island that laid it, and its pieces' points, in the laid
     /// order (<see cref="LaidBefore"/>), so a load reads them back in it and a new road meets them in the same order as on the
     /// session that laid them. The stored road points keep no road nor which point follows which, so the record is
     /// saved as its own, as the pitches are (RoadPitches.Serialize).</summary>
@@ -134,11 +164,10 @@ public static partial class RoadSpatialGrid
         using (var writer = new System.IO.BinaryWriter(ms))
         {
             writer.Write(LaidFormat);
+            CrossIslandReads.View view = CrossIslandReads.Capture();
             lock (m_recordGate)
             {
-                var order = new List<int>(s_laid.Count);
-                for (int r = 0; r < s_laid.Count; r++) order.Add(r);
-                order.Sort(LaidBefore);
+                List<int> order = SeenLaidOrder(view);
                 writer.Write(order.Count);
                 foreach (int r in order)
                 {
@@ -147,6 +176,8 @@ public static partial class RoadSpatialGrid
                     if (laid.Label != null) writer.Write(laid.Label);
                     writer.Write(laid.Manual);
                     writer.Write(laid.Length);
+                    writer.Write(laid.Phase);
+                    writer.Write(laid.LaidBy);
                     writer.Write(laid.Pieces.Length);
                     foreach (Vector2[] piece in laid.Pieces)
                     {
@@ -160,9 +191,10 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>The record read from a save (<see cref="SerializeLaid"/>), in place of any held: untagged, as the network it
-    /// belongs to is once loaded (CrossIslandReads), numbered in the laid order it was saved in (one phase: a road laid on the
-    /// loaded network comes after them). None for no record (a network a released build saved, or one sent to a
-    /// client, which judges no road).</summary>
+    /// belongs to is once loaded (CrossIslandReads), numbered in the laid order it was saved in, each road with its phase and the
+    /// island that laid it (another order refused). What is laid on the loaded network comes after them, in a turn of its own,
+    /// unless a staged queue resumed from the save carries on its islands' turn (<see cref="ResumeLaying"/>). None for no record
+    /// (a network a released build saved, or one sent to a client, which judges no road).</summary>
     internal static void LoadLaid(byte[]? data)
     {
         var read = new List<LaidRoad>();
@@ -172,13 +204,17 @@ public static partial class RoadSpatialGrid
             int format = reader.ReadInt32();
             if (format != LaidFormat) throw new System.IO.InvalidDataException($"laid roads record format {format}, this build reads {LaidFormat}");
             int count = reader.ReadInt32();
-            CheckCount(reader, count, sizeof(bool) * 2 + sizeof(float) + sizeof(int), "laid roads");
+            CheckCount(reader, count, sizeof(bool) * 2 + sizeof(float) + sizeof(int) * 3, "laid roads");
             for (int r = 0; r < count; r++)
             {
                 string? label = reader.ReadBoolean() ? reader.ReadString() : null;
                 bool manual = reader.ReadBoolean();
                 float length = reader.ReadSingle();
                 if (!ManualRoadDraft.IsFinite(length) || length < 0) throw new System.IO.InvalidDataException($"a laid road's committed length {length} m");
+                int phase = reader.ReadInt32(), order = reader.ReadInt32();
+                if (phase < 0 || order < 0) throw new System.IO.InvalidDataException($"a laid road in phase {phase} of island {order}");
+                if (read.Count > 0 && (phase < read[read.Count - 1].Phase || phase == read[read.Count - 1].Phase && order < read[read.Count - 1].LaidBy))
+                    throw new System.IO.InvalidDataException($"laid road {r} (phase {phase}, island {order}) out of the laid order");
                 int n = reader.ReadInt32();
                 CheckCount(reader, n, sizeof(int), "pieces in a laid road");
                 var pieces = new Vector2[n][];
@@ -194,7 +230,7 @@ public static partial class RoadSpatialGrid
                         pieces[k][i] = p;
                     }
                 }
-                read.Add(new LaidRoad(pieces, 0, 0, label, manual, length));
+                read.Add(new LaidRoad(pieces, 0, phase, order, label, manual, length));
             }
             if (reader.BaseStream.Position != reader.BaseStream.Length)
                 throw new System.IO.InvalidDataException($"{reader.BaseStream.Length - reader.BaseStream.Position} byte(s) left over after the laid roads");
@@ -203,8 +239,29 @@ public static partial class RoadSpatialGrid
         {
             ClearLaid();
             foreach (LaidRoad laid in read) AddLaid(laid);
+            // The next road laid comes after every road read: a turn of its own, whichever kind lays it (RecordLaid moves on from
+            // an untagged turn when an island lays).
+            if (read.Count > 0) s_laidPhase = read[read.Count - 1].Phase + 1;
             // No record (a released build's network, a client's): the network's length, if known, was added from roads it lacks.
             s_laidCoversLength = data != null && data.Length > 0;
+        }
+    }
+
+    /// <summary>
+    /// A staged queue resumed from a save (RoadNetworkGenerator.KeepLoadedNetworkApart) carries on the turn the save's last
+    /// roads were laid in: where they are the islands' (an island published before the save), the islands it builds now lay
+    /// theirs in that turn, each in its island's place among them (<see cref="LaidBefore"/>), as the queue built without a stop
+    /// lays them; where they are untagged, the islands' turn starts after them, as it would have. After the save's record is
+    /// loaded (<see cref="LoadLaid"/>), before any road is laid. Main thread, no worker running.
+    /// </summary>
+    internal static void ResumeLaying()
+    {
+        lock (m_recordGate)
+        {
+            if (s_laid.Count == 0) return;
+            LaidRoad last = s_laid[s_laid.Count - 1];
+            s_laidPhase = last.Phase;
+            s_laidPhaseIslands = last.LaidBy != 0;
         }
     }
 
@@ -253,13 +310,21 @@ public static partial class RoadSpatialGrid
 
     /// <summary>How many roads are recorded as laid (<see cref="RecordLaid"/>): read by the offline gate (its routes and ridge
     /// judge, by reflection), never by the mod.</summary>
-    internal static int LaidCount { get { lock (m_recordGate) return s_laid.Count; } }
+    internal static int LaidCount
+    {
+        get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return view.SeesAll ? s_laid.Count : SeenLaid(view).Count; }
+    }
 
-    /// <summary>Laid road <paramref name="road"/>: its label and its pieces' points in travel order (the offline gate's
-    /// routes).</summary>
+    /// <summary>Laid road <paramref name="road"/> of those this thread sees: its label and its pieces' points in travel order
+    /// (the offline gate's routes).</summary>
     internal static (string? label, IReadOnlyList<Vector2[]> pieces) LaidRoadAt(int road)
     {
-        lock (m_recordGate) return (s_laid[road].Label, s_laid[road].Pieces);
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        lock (m_recordGate)
+        {
+            int r = view.SeesAll ? road : SeenLaid(view)[road];
+            return (s_laid[r].Label, s_laid[r].Pieces);
+        }
     }
 
     /// <summary>One laid road as another owner reads it (<see cref="ReadLaidRoads"/>).</summary>
@@ -292,13 +357,9 @@ public static partial class RoadSpatialGrid
     public static List<LaidRoadRead> ReadLaidRoads()
     {
         var laid = new List<LaidRoad>();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         lock (m_recordGate)
-        {
-            var order = new List<int>(s_laid.Count);
-            for (int r = 0; r < s_laid.Count; r++) order.Add(r);
-            order.Sort(LaidBefore);
-            foreach (int r in order) laid.Add(s_laid[r]);
-        }
+            foreach (int r in SeenLaidOrder(view)) laid.Add(s_laid[r]);
         var roads = new List<LaidRoadRead>(laid.Count);
         var at = new Vector2[1];
         for (int r = 0; r < laid.Count; r++)
@@ -691,7 +752,7 @@ public static partial class RoadSpatialGrid
                 length += Vector2.Distance(gone[i], i + 1 < gone.Count ? gone[i + 1] : piece[keep]);
             var pieces = (Vector2[][])laid.Pieces.Clone();
             pieces[end.Piece] = kept;
-            s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.Label, laid.Manual, Mathf.Max(0f, laid.Length - length));
+            s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, Mathf.Max(0f, laid.Length - length));
             Refile(end.Road, end.Piece);
             // The points' debug record, as Commit kept it.
             foreach (Vector2 p in gone) m_debugInfo.Remove(p);
@@ -800,7 +861,7 @@ public static partial class RoadSpatialGrid
             }
             var pieces = (Vector2[][])laid.Pieces.Clone();
             pieces[end.Piece] = longer.ToArray();
-            s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.Label, laid.Manual, laid.Length + length);
+            s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length + length);
             Refile(end.Road, end.Piece);
         }
         m_roadCacheLock.EnterWriteLock();

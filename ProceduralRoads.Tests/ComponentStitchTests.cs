@@ -772,6 +772,60 @@ public class ComponentStitchTests
     }
 
     [Fact]
+    public void AHiddenIslandsJunctionFillsComeBackWithItsImage()
+    {
+        // Staged generation: an island built out of sight is captured (IslandImage) and may be restored before its stitch trims a
+        // second way in. The fill record the trim reads (RoadJunctionFillet.LetGo) is part of that image: without it, a restored
+        // island trims the stub and leaves the corner rounded onto it paved.
+        const int tag = 7;
+        WithWorld((_, _) => 40f, (world, finder, rules) =>
+        {
+            CrossIslandReads.Hide(tag);
+            CrossIslandReads.Current = tag;
+            try
+            {
+                var a = new List<RoadTopology.SourcePoint>();
+                for (int i = 0; i <= 60; i++) a.Add(new RoadTopology.SourcePoint(new Vector2(i, 0f), 40f, RoadConstants.RoadWidth, walked: true));
+                Lay(a, "A");
+                Vector2 join = new(30f, 0f), outward = new(Mathf.Cos(40f * Mathf.Deg2Rad), Mathf.Sin(40f * Mathf.Deg2Rad));
+                var jPoints = new List<Vector2>();
+                for (int i = 30; i >= 0; i--) jPoints.Add(join + outward * i);
+                var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, jPoints.ConvertAll(_ => 40f), jPoints.ConvertAll(_ => default(RoadPointDebugInfo)),
+                    RoadConstants.RoadWidth, 30f, false);
+                List<RoadSpatialGrid.PlannedPath> fills = RoadJunctionFillet.For(new[] { jPlan }, world, rules);
+                RoadJunctionFillet.Commit(fills, "J");
+                RoadSpatialGrid.PlannedPath atA = Assert.Single(fills, f => f.Fillet!.End == join);
+                RoadJunctionFillet.Corner stubSide = atA.Fillet!.Corners.First(c => c.OnOther.x > join.x);
+                var stub = a.Skip(31).Select(p => p.Position).ToList();
+
+                byte[] Image()
+                {
+                    using var stream = new System.IO.MemoryStream();
+                    using (var w = new System.IO.BinaryWriter(stream)) RoadJunctionFillet.WriteIsland(w, tag);
+                    return stream.ToArray();
+                }
+                byte[] image = Image();
+                RoadJunctionFillet.ForgetOn(t => t == tag, _ => false, null);
+                Assert.Empty(RoadJunctionFillet.LetGo(stub));
+
+                using (var r = new System.IO.BinaryReader(new System.IO.MemoryStream(image))) RoadJunctionFillet.ReadIsland(r, tag);
+                Assert.Equal(image, Image());
+                // A bend through the junction (RoadSpatialGrid.BendJoin) reads the restored fill's junction and its first corner's arc.
+                RoadJunctionFillet.AtJunction back = Assert.Single(RoadJunctionFillet.FillsAt(atA.Fillet!.Junction), f => f.End == join);
+                RoadJunctionFillet.Corner first = atA.Fillet!.Corners[0];
+                Assert.Equal(atA.Points.GetRange(first.From, first.Arc), back.Arc);
+                List<Vector2> taken = RoadJunctionFillet.LetGo(stub);
+                Assert.Equal(atA.Points.GetRange(stubSide.From, stubSide.Count), taken);
+            }
+            finally
+            {
+                CrossIslandReads.Current = 0;
+                CrossIslandReads.Reset();
+            }
+        }, RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius });
+    }
+
+    [Fact]
     public void ATrimMeetingAStaircaseEndFirstKeepsAStructureLandingOffIt()
     {
         // Where the first junction walking back from a second way in's end is a

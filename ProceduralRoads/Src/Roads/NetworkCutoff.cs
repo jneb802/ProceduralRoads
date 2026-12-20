@@ -400,16 +400,18 @@ public static class NetworkCutoff
 
     /// <summary>
     /// The network <see cref="BeginNewNetwork"/> began was published (at load, or by a command): from now on the writers
-    /// leave alone the zones captured then, and nothing planned goes round any zone.
+    /// leave alone the zones captured then, and nothing planned goes round any zone; with <paramref name="keepsPlanning"/> (a
+    /// staged queue holds the run's session, StagedIslands: its islands, those being built beside the run among them, plan on
+    /// round the same zones until it ends, <see cref="EndStaged"/>) what is planned keeps going round them.
     /// </summary>
-    public static void UseNewNetwork()
+    public static void UseNewNetwork(bool keepsPlanning = false)
     {
         bool included = s_overExplored;
         int carried = s_carried;
         s_hadNetwork = true;
         s_overExplored = false;
         s_carried = 0;
-        s_planning = Planning.None;
+        if (!keepsPlanning) s_planning = Planning.None;
         Log(included
             ? $"new network over the explored land: {s_excluded.Count} explored zone(s) with player buildings or terrain edits are left as they are"
             : $"new network: {s_excluded.Count} zone(s) generated before it are left as they are" +
@@ -449,10 +451,45 @@ public static class NetworkCutoff
         StructurePlans.ForgetBuildableStaircases();
         s_overExplored = overExplored;
         s_carried = carried;
-        // Its roads keep the writer's reach from them (RoadSpatialGrid.ZoneReach: how far a road point changes the ground, the
-        // zone gather's own reach), as a manual road's do (AvoidWhilePlanning): not only the centreline, the footprint goes round.
-        s_planning = new Planning(new HashSet<Vector2s>(excluded), RoadSpatialGrid.ZoneReach(RoadConstants.RoadWidth), endsExempt: false);
+        s_planning = Automatic(excluded);
     }
+
+    /// <summary>What an automatic network plans round: <paramref name="zones"/> (copied), its roads keeping the writer's reach
+    /// from them (RoadSpatialGrid.ZoneReach: how far a road point changes the ground, the zone gather's own reach), as a manual
+    /// road's do (<see cref="AvoidWhilePlanning"/>): not only the centreline, the footprint goes round; no exemption for its ends.</summary>
+    private static Planning Automatic(IEnumerable<Vector2s> zones) =>
+        new(new HashSet<Vector2s>(zones), RoadSpatialGrid.ZoneReach(RoadConstants.RoadWidth), endsExempt: false);
+
+    /// <summary>
+    /// Staged generation (StagedIslands, main thread, before an island left for later is started): the island plans round
+    /// the zones the published network leaves alone (<see cref="Excludes"/>: the set its first load captured and planned
+    /// round) and <paramref name="explored"/>, the zones players generated while islands waited, as an automatic network
+    /// plans (<see cref="Automatic"/>). Replaced whole; the world, the excluded set and the record stay as they are (no new
+    /// network begins). Nothing else plans meanwhile: a staged queue refuses manual roads and operators' runs.
+    /// </summary>
+    internal static void PlanStaged(IEnumerable<Vector2s> explored)
+    {
+        if (!Current) return;
+        var zones = new HashSet<Vector2s>(s_excluded);
+        zones.UnionWith(explored);
+        s_planning = Automatic(zones);
+    }
+
+    /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by
+    /// every writer and saved as explored (<see cref="Record"/>), the excluded set replaced whole (workers read it). Main thread.</summary>
+    internal static void ExcludeStaged(IEnumerable<Vector2s> zones)
+    {
+        if (!Current) return;
+        var excluded = new HashSet<Vector2s>(s_excluded);
+        int before = excluded.Count;
+        excluded.UnionWith(zones);
+        if (excluded.Count == before) return;
+        s_excluded = excluded;
+        StructurePlans.ForgetBuildableStaircases();
+    }
+
+    /// <summary>Staged generation: the queue is done (empty, or its network ended): nothing planned goes round any zone.</summary>
+    internal static void EndStaged() => s_planning = Planning.None;
 
     /// <summary>
     /// An operator's manual road crosses these zones: it is built in full there, so every writer (terrain, rocks,

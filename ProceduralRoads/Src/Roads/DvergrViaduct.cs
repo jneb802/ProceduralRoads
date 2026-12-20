@@ -1100,6 +1100,33 @@ public static partial class DvergrViaduct
         lock (s_laidGate) { s_laid = System.Array.Empty<(Vector2 from, Vector2 to)>(); s_laidIslands = System.Array.Empty<int>(); }
     }
 
+    /// <summary>What hidden island <paramref name="tag"/>'s viaducts keep clear of let go of with it
+    /// (RoadNetworkGenerator.ForgetStagedIsland): its cells under a deck and its ends, everything else as it is. Main thread,
+    /// its worker drained and no other running: the shrink is read by no search.</summary>
+    internal static void ForgetIsland(int tag)
+    {
+        foreach (var cell in s_standing)
+        {
+            var kept = System.Array.FindAll(cell.Value, d => d.tag != tag);
+            if (kept.Length == cell.Value.Length) continue;
+            if (kept.Length == 0) s_standing.TryRemove(cell.Key, out _);
+            else s_standing[cell.Key] = kept;
+        }
+        s_anyStanding = !s_standing.IsEmpty;
+        lock (s_laidGate)
+        {
+            var laid = s_laid;
+            var islands = s_laidIslands;
+            var keptLaid = new List<(Vector2 from, Vector2 to)>(laid.Length);
+            var keptIslands = new List<int>(laid.Length);
+            for (int i = 0; i < laid.Length; i++)
+                if (islands[i] != tag) { keptLaid.Add(laid[i]); keptIslands.Add(islands[i]); }
+            if (keptLaid.Count == laid.Length) return;
+            s_laidIslands = keptIslands.ToArray();
+            s_laid = keptLaid.ToArray();
+        }
+    }
+
     // ------------------------------------------- between structures
 
     /// <summary>No viaduct's end within this of another viaduct's end: one vanilla bay. The road crosses that valley
@@ -1122,6 +1149,13 @@ public static partial class DvergrViaduct
     private static volatile int[] s_laidIslands = System.Array.Empty<int>();
     private static readonly object s_laidGate = new();
 
+    /// <summary>The island a viaduct's keep-clear records carry: this thread's (<see cref="CrossIslandReads.Tag"/>), or the
+    /// crossing's own when that island is hidden while it builds, so the records made again from the crossings
+    /// (RoadNetworkGenerator.KeepClearOfViaducts: on the main thread, or on a hidden island's own thread as its crossings are
+    /// read back, RoadNetworkGenerator.ReadIslandCrossings) keep a hidden island's viaducts hidden.</summary>
+    internal static int KeepClearTag(RoadCrossing crossing) =>
+        CrossIslandReads.IsHidden(crossing.Island) ? crossing.Island : CrossIslandReads.Tag;
+
     /// <summary>Record a viaduct in the network, for <see cref="TooClose"/> (RoadNetworkGenerator.KeepClearOfViaducts).</summary>
     public static void MarkLaid(RoadCrossing crossing)
     {
@@ -1134,7 +1168,7 @@ public static partial class DvergrViaduct
             grown[laid.Length] = (crossing.FromBank, crossing.ToBank);
             var islands = new int[laid.Length + 1];
             System.Array.Copy(s_laidIslands, islands, laid.Length);
-            islands[laid.Length] = CrossIslandReads.Tag;
+            islands[laid.Length] = KeepClearTag(crossing);
             s_laidIslands = islands;
             s_laid = grown;
         }
@@ -1177,7 +1211,7 @@ public static partial class DvergrViaduct
         Quad mine = Quad.Of(a, b);
         // Another island's viaduct is not this island's to keep clear of (CrossIslandReads): read once, it holds a tag for
         // each viaduct in the list read after it.
-        int me = islands == null ? 0 : CrossIslandReads.Me;
+        int me = CrossIslandReads.Me;
         // Neither test can hold for a viaduct whose ends lie further than this from this one's along either axis: its
         // footprint's corners are within ApproachReach + HalfWidth of its ends, and back to back is within EndSpacing (a
         // metre more on each, for rounding). So such a viaduct is passed over without either test, as either would pass it.
@@ -1190,7 +1224,7 @@ public static partial class DvergrViaduct
             if ((other.from.x < minX && other.to.x < minX) || (other.from.x > maxX && other.to.x > maxX)
                 || (other.from.y < minY && other.to.y < minY) || (other.from.y > maxY && other.to.y > maxY)) continue;
             if (Same(other, a, b)) continue;
-            if (me != 0 && !CrossIslandReads.Sees(me, islands![k]))
+            if (islands != null && !CrossIslandReads.Sees(me, islands[k]))
             {
                 if (Clash(a, b, new[] { other }, null, out _, out _) == 0) CrossIslandReads.Skipped(CrossIslandReads.Kind.Viaducts, islands[k], other.from);
                 continue;
@@ -1281,7 +1315,7 @@ public static partial class DvergrViaduct
         (int, int) Cell(Vector2 p) => (Mathf.RoundToInt(p.x / cell), Mathf.RoundToInt(p.y / cell));
         var ends = new HashSet<(int, int)> { Cell(crossing.FromBank), Cell(crossing.ToBank) };
         Vector2 a = crossing.FromBank, b = crossing.ToBank;
-        int tag = CrossIslandReads.Tag;
+        int tag = KeepClearTag(crossing);
         int x0 = Mathf.FloorToInt((Mathf.Min(a.x, b.x) - StandingReach) / cell), x1 = Mathf.CeilToInt((Mathf.Max(a.x, b.x) + StandingReach) / cell);
         int z0 = Mathf.FloorToInt((Mathf.Min(a.y, b.y) - StandingReach) / cell), z1 = Mathf.CeilToInt((Mathf.Max(a.y, b.y) + StandingReach) / cell);
         for (int x = x0; x <= x1; x++)

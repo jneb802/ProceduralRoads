@@ -276,8 +276,10 @@ public static class LocationWaysIn
         }
         foreach (StairRun run in StairStructures.Runs)
             if (RoadStairRuns.LocationOf(run) is Vector2 into && Of(run, into) is Way w) At(into).Add(w);
+        var view = CrossIslandReads.Capture();
         lock (s_roads)
-            foreach (var (location, way, _) in s_roads) At(RoadStairRuns.IntoTheLocation(location)).Add(way);
+            foreach (var (location, way, island) in s_roads)
+                if (view.Sees(island)) At(RoadStairRuns.IntoTheLocation(location)).Add(way);
         var twins = new List<(Vector2, Way, Way, string)>();
         foreach (var (into, ways) in byLocation)
             for (int i = 0; i < ways.Count; i++)
@@ -326,5 +328,40 @@ public static class LocationWaysIn
             (r.location - location).sqrMagnitude < 1f && (r.way.Inner - end).sqrMagnitude <= within * within;
         lock (s_roads) s_roads.RemoveAll(r => Gone(r));
         lock (s_feet) s_feet.RemoveAll(r => Gone(r));
+    }
+
+    /// <summary>The ways in recorded by the islands <paramref name="byTag"/> takes that are hidden while they build go with them
+    /// (RoadNetworkGenerator.ForgetNetworkOn); nothing outside a staged run.</summary>
+    internal static void ForgetStaged(Func<int, bool> byTag)
+    {
+        bool Goes(int island) => CrossIslandReads.IsHidden(island) && byTag(island);
+        lock (s_roads) s_roads.RemoveAll(r => Goes(r.island));
+        lock (s_feet) s_feet.RemoveAll(r => Goes(r.island));
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s ways in and feet in the order recorded, each with its location, for its
+    /// checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag)
+    {
+        foreach (var store in new[] { s_roads, s_feet })
+        {
+            List<(Vector2 location, Way way)> mine;
+            lock (store) mine = store.FindAll(r => r.island == tag).ConvertAll(r => (r.location, r.way));
+            CheckpointCodec.WriteRecords(w, mine);
+        }
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s ways in and feet read back (<see cref="WriteIsland"/>) where it has none.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        foreach (var store in new[] { s_roads, s_feet })
+        {
+            var mine = CheckpointCodec.ReadRecords<(Vector2 location, Way way)>(r);
+            lock (store)
+            {
+                if (store.Exists(s => s.island == tag)) throw new InvalidOperationException($"island {tag} already has ways in");
+                foreach (var (location, way) in mine) store.Add((location, way, tag));
+            }
+        }
     }
 }

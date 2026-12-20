@@ -8,6 +8,7 @@ ProceduralRoads.Tests.BiomeBlendedHeightTests
 ProceduralRoads.Tests.BiomeRulesSnapshotTests
 ProceduralRoads.Tests.BridgeLifecycleTests
 ProceduralRoads.Tests.CellMapTests
+ProceduralRoads.Tests.CheckpointWriterTests
 ProceduralRoads.Tests.ClientNetworkSyncTests
 ProceduralRoads.Tests.CrossIslandReadsTests
 ProceduralRoads.Tests.DvergrViaductRoadTests
@@ -29,9 +30,11 @@ ProceduralRoads.Tests.OwnerLiteralTests
 ProceduralRoads.Tests.OwnersDocTests
 ProceduralRoads.Tests.ReleasedSavePolicyTests
 ProceduralRoads.Tests.RiverWeightReadsTests
+ProceduralRoads.Tests.RoadGenerationPanelTests
 ProceduralRoads.Tests.RoadParallelTests
 ProceduralRoads.Tests.RoadStairTests
 ProceduralRoads.Tests.SavedRecordBytesTests
 ProceduralRoads.Tests.SavedRecordOrderTests
+ProceduralRoads.Tests.StagedIslandsTests
 ProceduralRoads.Tests.UnityRandomTests
 ProceduralRoads.Tests.ValheimVersionCompatibilityTests

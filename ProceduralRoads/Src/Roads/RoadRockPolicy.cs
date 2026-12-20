@@ -139,6 +139,33 @@ public static class RoadRockPolicy
         return probed;
     }
 
+    /// <summary>Where the players are, flat: each connected peer twice, where its character is now (<see cref="PeerPosition"/>:
+    /// the freshest the server has) and its reference position (what the game generates and keeps zones round for it, sent
+    /// every few seconds, so it lags), and the host's own player, which the peer list leaves out. Empty when nobody is. What
+    /// the bake orders its zones by and the staged queue its islands (StagedIslands.Tick, its 2-zone bound round each).</summary>
+    internal static List<(float x, float z)> PlayerReferences()
+    {
+        var references = new List<(float x, float z)>();
+        if (ZNet.instance != null)
+            foreach (ZNetPeer peer in ZNet.instance.GetPeers())
+            {
+                UnityEngine.Vector3 now = PeerPosition(peer);
+                references.Add((now.x, now.z));
+                if (now != peer.m_refPos) references.Add((peer.m_refPos.x, peer.m_refPos.z));
+            }
+        if (Player.m_localPlayer != null)
+            references.Add((Player.m_localPlayer.transform.position.x, Player.m_localPlayer.transform.position.z));
+        return references;
+    }
+
+    /// <summary>Where <paramref name="peer"/> stands now: its character's position as its client last synced it (ZDO), else its
+    /// reference position (no character yet), as the bake's peer probe reads it.</summary>
+    internal static UnityEngine.Vector3 PeerPosition(ZNetPeer peer)
+    {
+        ZDO? character = peer.m_characterID.IsNone() || ZDOMan.instance == null ? null : ZDOMan.instance.GetZDO(peer.m_characterID);
+        return character != null ? character.GetPosition() : peer.m_refPos;
+    }
+
     /// <summary>Squared ground distance from (<paramref name="x"/>, <paramref name="z"/>) to the nearest of the
     /// <paramref name="references"/> (the connected players' reference positions); to the world centre when there are none.</summary>
     public static float NearestReferenceDistanceSquared(IReadOnlyList<(float x, float z)> references, float x, float z)

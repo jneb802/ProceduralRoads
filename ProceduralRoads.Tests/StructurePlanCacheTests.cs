@@ -140,4 +140,38 @@ public sealed class StructurePlanCacheTests : IDisposable
         Assert.Contains("(20.0, 0.0)", line);
         Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { laid }));
     }
+
+    /// <summary>A staircase an island hidden while it builds adds or swaps never touches the plans the game reads: they are
+    /// not made again (the bake and zone spawns keep their answer) and hold none of it, until the island is shown
+    /// (StructurePlans.IslandShown), when they are made again once with it.</summary>
+    [Fact]
+    public void AHiddenIslandsStaircaseEntersThePlansOnlyAtItsShow()
+    {
+        const int hidden = 3;
+        try
+        {
+            StairRun a = Run(0f);
+            StairStructures.Add(a);
+            Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { a }));
+            int builds = StructurePlans.Builds;
+
+            CrossIslandReads.Hide(hidden);
+            StairRun b = Run(20f);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                StairStructures.Add(b);
+                Assert.True(StairStructures.Swap(b, Run(20f)));
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { a }));
+            Assert.Equal(builds, StructurePlans.Builds);
+
+            CrossIslandReads.Show(hidden);
+            StructurePlans.IslandShown(hidden);
+            Assert.Equal(2, StructurePlans.BuildableStaircases().Count);
+            Assert.Equal(builds + 1, StructurePlans.Builds);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
 }

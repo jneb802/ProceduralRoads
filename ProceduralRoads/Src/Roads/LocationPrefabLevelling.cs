@@ -21,9 +21,11 @@ namespace ProceduralRoads;
 /// </summary>
 public static partial class LocationPrefabLevelling
 {
-    private static readonly Dictionary<string, IReadOnlyList<LevelOp>> m_byPrefab = new();
+    // Concurrent: the game fills a miss on the main thread while an island staged generation builds reads it (its lookups
+    // closed, LocationLevelling.Sealed).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<LevelOp>> m_byPrefab = new();
 
-    private static readonly Dictionary<string, float> m_terrainRadius = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, float> m_terrainRadius = new();
 
     /// <summary>One networked part <paramref name="view"/> of a location prefab standing at the origin, unturned (<see cref="Part"/>):
     /// its place, its own prefab (as its ZDO names it: the prefab name's stable hash) and its SnapToGround's offset, if it has one.</summary>

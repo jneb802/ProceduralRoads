@@ -18,7 +18,7 @@ public class SharedCrossingValidityTests
     [InlineData(true)]
     public void SharedBridgeReplacesInvalidShallowCandidateOrChain(bool chain)
     {
-        var registry = (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+        var registry = RoadNetworkGenerator.CrossingRegistry;
         var savedRegistry = registry.ToArray();
         using var scope = new ValheimWorldScope().WithWorld(new FlatWorld());
         registry.Clear();

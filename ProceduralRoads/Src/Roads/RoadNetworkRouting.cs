@@ -19,9 +19,12 @@ public static partial class RoadNetworkGenerator
     internal static int m_replacementsTried, m_replacementsReached;
 
     /// <summary>One island's roads from its root <paramref name="start"/> (the spawn's Location on its island; null: none, the planner's
-    /// tree starts from a destination, <see cref="RoadConnectionPlanner.Connect"/>).</summary>
+    /// tree starts from a destination, <see cref="RoadConnectionPlanner.Connect"/>). From <paramref name="resume"/> where given: the
+    /// island's routing as a checkpoint left it (<see cref="IslandRoute"/>), on the network as it stood then; <paramref name="locations"/>
+    /// takes the destinations it had then.</summary>
     internal static void GenerateRoutedRoads(Vector3? start, float radius,
-        List<(string name,Vector3 position,float radius)> locations, RoadRules rules, Replacer? replace = null, int islandId = 0)
+        List<(string name,Vector3 position,float radius)> locations, RoadRules rules, Replacer? replace = null, int islandId = 0,
+        IslandRoute? resume = null)
     {
         // This thread's own: build and join both run inside the parallel
         // island loop, and a pathfinder's AlreadyOnNetwork and LastPathCost are
@@ -36,41 +39,57 @@ public static partial class RoadNetworkGenerator
         t_restsRefusedEnds = new HashSet<(float, float)>();
         // Its start's ways in are recorded and judged as any Location's, the edge point's too (WayEnd).
         t_islandStart = start is Vector3 s ? new Vector2(s.x, s.z) : null;
-        try { RouteIsland(finder, start, radius, locations, replace, islandId, rules); }
+        try { RouteIsland(finder, start, radius, locations, replace, islandId, rules, resume); }
         finally { finder.RemembersSearches = false; RoadSpatialGrid.RemembersPlans = false; t_restsRefusedEnds = null; t_islandStart = null; }
     }
 
     private static void RouteIsland(RoadPathfinder finder, Vector3? start, float radius,
-        List<(string name,Vector3 position,float radius)> locations, Replacer? replace, int islandId, RoadRules rules)
+        List<(string name,Vector3 position,float radius)> locations, Replacer? replace, int islandId, RoadRules rules, IslandRoute? resume)
     {
         var world = GenerationWorld;
         // Index 0 is the start in every round (the plan, the replacement rounds) and among the off-level anchors; with no root
         // (start null) it is no location: the planner never prices or builds it, and no anchor is taken from it.
         bool rooted = start.HasValue;
-        var plannerLocations = new List<RoadConnectionPlanner.Location> { new("Start",start ?? Vector3.zero,radius) };
-        int target = locations.Count;
-        // A location whose landing turns with it goes onto the roads only placed before them (PlacedLocations.NotPlaced):
-        // one not placed is not planned for, and is counted a destination not reached (Reached). Planned locations keep
-        // their index among the destinations for the loading panel.
-        var planned = new List<int>();
-        for (int i = 0; i < locations.Count; i++)
+        IslandRoute route;
+        if (resume != null)
         {
-            var location = locations[i];
-            if (PlacedLocations.NotPlacedWhy(new Vector2(location.position.x, location.position.z)) is string why)
-            {
-                System.Threading.Interlocked.Increment(ref m_destinationsNotPlaced);
-                // By name and why, so a check in game can tell a location not placed before its roads from one no road could reach.
-                Log.LogInfo(System.FormattableString.Invariant($"  given no road, its landing not known ({why}): {location.name} at ({location.position.x:F0}, {location.position.z:F0})"));
-                IslandActivity?.Settled(i, false);
-                continue;
-            }
-            planned.Add(i);
-            plannerLocations.Add(new(location.name,location.position,location.radius));
-            NoteCustomLocation(location.name,location.position, rules);
+            route = resume;
+            // The destinations as the routing had them (its replacements appended), in the caller's list.
+            locations.Clear(); locations.AddRange(route.Locations);
+            t_restsRefusedEnds!.UnionWith(route.RestsRefused);
         }
+        else
+        {
+            route = new IslandRoute { Target = locations.Count };
+            route.PlannerLocations.Add(new("Start",start ?? Vector3.zero,radius));
+            // A location whose landing turns with it goes onto the roads only placed before them (PlacedLocations.NotPlaced):
+            // one not placed is not planned for, and is counted a destination not reached (Reached). Planned locations keep
+            // their index among the destinations for the loading panel.
+            for (int i = 0; i < locations.Count; i++)
+            {
+                var location = locations[i];
+                if (PlacedLocations.NotPlacedWhy(new Vector2(location.position.x, location.position.z)) is string why)
+                {
+                    if (CountsShown) System.Threading.Interlocked.Increment(ref m_destinationsNotPlaced);
+                    if (Tally is IslandTally tally) System.Threading.Interlocked.Increment(ref tally.NotPlaced);
+                    // By name and why, so a check in game can tell a location not placed before its roads from one no road could reach.
+                    Log.LogInfo(System.FormattableString.Invariant($"  given no road, its landing not known ({why}): {location.name} at ({location.position.x:F0}, {location.position.z:F0})"));
+                    IslandActivity?.Settled(i, false);
+                    continue;
+                }
+                route.Planned.Add(i);
+                route.PlannerLocations.Add(new(location.name,location.position,location.radius));
+                NoteCustomLocation(location.name,location.position, rules);
+            }
+            route.Planning = new IslandRoute.Round(route.PlannerLocations, 1, replacement: false);
+        }
+        route.Locations = locations;
+        route.RestsRefused = t_restsRefusedEnds!;
+        var plannerLocations = route.PlannerLocations;
+        var planned = route.Planned;
         // Generation-local samples, released after this island. No route-history
         // recorder or study instrumentation is shipped.
-        var hints = new List<Vector2>();
+        var hints = route.Hints;
         Vector2 Ground(RoadConnectionPlanner.Location p) => RoadEndpoint.FindGround(world,
             new Vector2(p.Position.x,p.Position.z),p.Radius);
         // A location by its identity (its location's centre, RoadLocationProtection.Footprint.Is): the one footprint its road's search may leave or enter.
@@ -88,11 +107,11 @@ public static partial class RoadNetworkGenerator
         {
         // Every pair's price, kept for a location's second attempt (ReachOffLevel): its cheapest road from a location already
         // reached, without searching the pairs again.
-        var prices = new System.Collections.Concurrent.ConcurrentDictionary<(Vector3, Vector3), float>();
+        var prices = route.Prices;
         // The pricing workers run as this island's worker (CrossIslandReads), so what they read is what the island sees.
         int island=CrossIslandReads.Current;
         // A pair asked again by a replacement round is not searched again: the price does not depend on the network.
-        var asked = new System.Collections.Concurrent.ConcurrentDictionary<(Vector3, Vector3), float?>();
+        var asked = route.Asked;
         int pricingVersion = IslandNetworkVersion;
         float? Price(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
@@ -104,6 +123,8 @@ public static partial class RoadNetworkGenerator
         float? PriceAs(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
             RoadLifecycleManager.ThrowIfCancellationRequested();
+            // A background island's pause point (low frame rate): nothing is held here.
+            StagedIslands.WaitWhilePaused();
             Vector2 from=Ground(a),to=Ground(b);
             if (OpenSeaOnLine(world,from,to)) return null;
             var pricer = RoadParallel.PricingWorkers > 1 ? pricers.Value! : finder;
@@ -114,71 +135,117 @@ public static partial class RoadNetworkGenerator
         }
         bool Build(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
+            StagedIslands.WaitWhilePaused();
             activity?.Connecting(b.Name,Vector3.Distance(a.Position,b.Position));
             return GenerateRoad(a.Position,a.Radius,b.Position,b.Radius,RoadConstants.RoadWidth,$"{a.Name} -> {b.Name}",hints, rules);
         }
-        bool Join(RoadConnectionPlanner.Location location) => JoinLocation(finder,world,hints,location, rules);
+        bool Join(RoadConnectionPlanner.Location location) { StagedIslands.WaitWhilePaused(); return JoinLocation(finder,world,hints,location, rules); }
         // The planner asks a location's join again with each of its candidate edges; where it failed and nothing was
         // written to the island's network since, it fails again the same way (FailedJoins), so it is not run again.
-        var joins = new FailedJoins(Join);
-        // One round of the planner over these locations (the start first), then the second attempt for each Location from
-        // index `from` on.
-        void Plan(List<RoadConnectionPlanner.Location> round, int from, System.Action<int> settled)
+        var joins = new FailedJoins(Join, route.FailedJoins);
+        route.Joins = joins;
+        // The routing's checkpoint (RouteCheckpoint): after a step that wrote a road, its bookkeeping done, or where forced (a
+        // round priced). Never inside a step: a join's refused tries and the road it then builds are one step.
+        int written = m_islandRoads;
+        void Stepped(bool priced = false)
         {
-            pricingVersion = IslandNetworkVersion;
-            RoadConnectionPlanner.Connect(round,Price,Build,joins.Join,name => GetLocationPriority(name, rules),
-                (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
-                settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"),
-                null, rooted);
+            if (!priced && m_islandRoads == written) return;
+            written = m_islandRoads;
+            RouteCheckpoint?.Invoke(route);
+        }
+        // One round of the planner over these locations (the start first), then the second attempt for each Location from
+        // index `from` on; from where the round stands (a resumed routing's).
+        void Plan(IslandRoute.Round round, System.Action<int> settled)
+        {
+            var list = round.Locations;
+            if (!round.Connected && round.Connection == null)
+            {
+                pricingVersion = IslandNetworkVersion;
+                round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
+                    (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                    settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
+                round.Connected = round.Connection == null;
+                if (!round.Connected) Stepped(priced: true);
+            }
+            if (round.Connection is RoadConnectionPlanner.Connection connection)
+            {
+                RoadConnectionPlanner.Run(list,connection,Build,joins.Join,name => GetLocationPriority(name, rules),
+                    (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                    settled, null, () => Stepped());
+                round.Connection = null; round.Connected = true;
+            }
             // The second attempt: a location outside the Mountains that no road reaches at height is tried once more
             // without it (ReachOffLevel), only once every location had its first: a road to another may yet pass it level. As the
             // planner tries a location, cheaply: the join to the network (its own retries), then its one cheapest priced road from a
             // location reached, or the start, never searched again.
-            for (int k = Math.Max(1, from); k < round.Count; k++)
+            while (round.K < list.Count)
             {
                 RoadLifecycleManager.ThrowIfCancellationRequested();
-                var location = round[k];
+                int k = round.K;
+                var location = list[k];
                 ReachOffLevel(location.Name, location.Position, location.Radius, () =>
                 {
                     if (Join(location)) return true;
                     int best_from = -1; float best = float.MaxValue;
-                    for (int o = 0; o < round.Count; o++)
+                    for (int o = 0; o < list.Count; o++)
                     {
-                        var other = round[o];
+                        var other = list[o];
                         if (o == k || o == 0 && !rooted || !(prices.TryGetValue((other.Position, location.Position), out float c) || prices.TryGetValue((location.Position, other.Position), out c))
                             || c >= best || o > 0 && !Reached(other.Position, other.Radius, rules, other.Name)) continue;
                         best = c; best_from = o;
                     }
-                    return best_from >= 0 && Build(round[best_from], location);
+                    return best_from >= 0 && Build(list[best_from], location);
                 }, rules);
+                round.K = k + 1;
+                Stepped();
             }
         }
-        Plan(plannerLocations, 1, index => { if (index > 0) SettleDestination(locations,planned[index-1], rules); RefreshDestinationsReached(locations, rules); });
+        if (route.At == IslandRoute.Phase.Plan)
+        {
+            Plan(route.Planning!, index => { if (index > 0) SettleDestination(locations,planned[index-1], rules); RefreshDestinationsReached(locations, rules); });
+            route.Planning = null;
+            route.UnreachedFirst = CountUnreached(locations, 0, locations.Count, rules);
+            route.At = IslandRoute.Phase.Replacements;
+        }
         // Replacements (always on; none when a caller gives no replacer): as many as the destinations left unreached, drawn by the selection's rule, planned as
         // the island's own were; then once more for the replacements left unreached.
-        int unreachedFirst = CountUnreached(locations, 0, locations.Count, rules);
-        int[] tried = new int[ReplacementRounds], reached = new int[ReplacementRounds];
-        if (replace != null)
-            (tried, reached) = ReplaceUnreachedRounds(locations, d => Reached(d.position, d.radius, rules, d.name), replace, (picks, kept, number) =>
-            {
-                foreach (var d in picks) NoteCustomLocation(d.name, d.position, rules);
-                var round = ReplacementRound(plannerLocations[0], kept, picks);
-                Plan(round, round.Count - picks.Count, _ => RefreshDestinationsReached(locations, rules));
-            });
+        if (route.At == IslandRoute.Phase.Replacements)
+        {
+            if (replace != null)
+                ReplaceUnreachedRounds(locations, d => Reached(d.position, d.radius, rules, d.name), replace, (picks, kept, number) =>
+                {
+                    if (route.Planning == null)
+                    {
+                        foreach (var d in picks) NoteCustomLocation(d.name, d.position, rules);
+                        var round = ReplacementRound(plannerLocations[0], kept, picks);
+                        route.Planning = new IslandRoute.Round(round, round.Count - picks.Count, replacement: true);
+                    }
+                    Plan(route.Planning, _ => RefreshDestinationsReached(locations, rules));
+                    route.Planning = null;
+                }, route.Replacements);
+            route.At = IslandRoute.Phase.Stitch;
+        }
         // Component-stitching post-pass: join genuine same-island disconnected road components via budgeted MSMT-A*
         // before the last-resort pitch pass.
-        StitchComponents(finder, world, start, radius, locations, hints, islandId, rules);
+        if (route.At == IslandRoute.Phase.Stitch)
+        {
+            route.Stitch ??= new Stitching();
+            StitchComponents(finder, world, start, radius, locations, hints, islandId, rules, route.Stitch, () => Stepped());
+            route.Stitch = null;
+            route.At = IslandRoute.Phase.LastResort;
+        }
         // The last resort (RoadPitches.AsLastResort), once every other attempt had its turn: each destination still unreached
         // whose roads were refused with a climb too steep for its rests (t_restsRefusedEnds), in the island's order, tried once
         // more as the planner tries a location (its join, then its one cheapest priced road from a location reached or the
         // start), where such a climb may take one pitch within the island's budget and spacing (RoadRefusal).
-        var restless = t_restsRefusedEnds;
-        if (restless != null && restless.Count > 0)
-            foreach (var d in locations.ToList())
+        if (route.At == IslandRoute.Phase.LastResort)
+        {
+            var restless = t_restsRefusedEnds;
+            void LastResort((string name, Vector3 position, float radius) d)
             {
                 RoadLifecycleManager.ThrowIfCancellationRequested();
                 var centre = new Vector2(d.position.x, d.position.z);
-                if (!restless.Contains(LocationKey(centre)) || Reached(d.position, d.radius, rules, d.name)) continue;
+                if (!restless!.Contains(LocationKey(centre)) || Reached(d.position, d.radius, rules, d.name)) return;
                 var location = new RoadConnectionPlanner.Location(d.name, d.position, d.radius);
                 System.Threading.Interlocked.Increment(ref m_lastResortDestinations);
                 bool reachedNow = RoadPitches.AsLastResort("the destination " + d.name + FormattableString.Invariant($" ({d.position.x:F0}, {d.position.z:F0})"), () =>
@@ -199,10 +266,20 @@ public static partial class RoadNetworkGenerator
                 });
                 if (reachedNow) System.Threading.Interlocked.Increment(ref m_lastResortReached);
             }
+            if (restless != null && restless.Count > 0)
+                while (route.LastResortAt < locations.Count)
+                {
+                    LastResort(locations[route.LastResortAt++]);
+                    Stepped();
+                }
+            route.At = IslandRoute.Phase.Done;
+        }
+        int[] tried = route.Replacements.Tried, reached = route.Replacements.Reached;
         System.Threading.Interlocked.Add(ref m_replacementsTried, tried.Sum());
         System.Threading.Interlocked.Add(ref m_replacementsReached, reached.Sum());
         if (replace != null)
         {
+            int target = route.Target, unreachedFirst = route.UnreachedFirst;
             int reachedNow = locations.Count - CountUnreached(locations, 0, locations.Count, rules);
             Log.LogDebug(FormattableString.Invariant(
                 $"Replacements, island {islandId}: target {target}, reached first {target - unreachedFirst}, replacements {tried[0]}/{reached[0]} then {tried[1]}/{reached[1]} (tried/reached), chosen reached {reachedNow} of target {target} ({locations.Count} chosen)"));
@@ -219,33 +296,45 @@ public static partial class RoadNetworkGenerator
     /// unreached, drawn by <paramref name="replace"/> (never one chosen or tried before) and planned by <paramref name="plan"/>
     /// (the replacements, the destinations still standing, the round's number), appended to <paramref name="locations"/>; then,
     /// up to <see cref="ReplacementRounds"/>, as many again as that round's replacements left unreached. Returns, per round,
-    /// the replacements tried and reached.
+    /// the replacements tried and reached. From where <paramref name="state"/> stands, where given (an island's routing resumed,
+    /// <see cref="IslandRoute"/>): a round in hand is planned again from its picks, never drawn again.
     /// </summary>
     internal static (int[] tried, int[] reached) ReplaceUnreachedRounds(List<(string name, Vector3 position, float radius)> locations,
         Func<(string name, Vector3 position, float radius), bool> isReached, Replacer replace,
-        Action<List<(string name, Vector3 position, float radius)>, List<(string name, Vector3 position, float radius)>, int> plan)
+        Action<List<(string name, Vector3 position, float radius)>, List<(string name, Vector3 position, float radius)>, int> plan,
+        Replacing? state = null)
     {
-        int[] tried = new int[ReplacementRounds], reached = new int[ReplacementRounds];
-        var chosen = new HashSet<(float, float)>();
-        foreach (var d in locations) chosen.Add(LocationKey(new Vector2(d.position.x, d.position.z)));
+        var s = state ?? new Replacing();
         int Unreached(int from) { int n = 0; for (int i = from; i < locations.Count; i++) if (!isReached(locations[i])) n++; return n; }
-        int need = Unreached(0);
-        for (int number = 1; number <= ReplacementRounds && need > 0; number++)
+        if (s.Chosen == null)
         {
-            RoadLifecycleManager.ThrowIfCancellationRequested();
-            var kept = locations.Where(isReached).ToList();
-            var picks = replace(kept, chosen, need);
-            // Never more than asked for, never one chosen or tried before.
-            picks = picks.Where(d => chosen.Add(LocationKey(new Vector2(d.position.x, d.position.z)))).Take(need).ToList();
-            if (picks.Count == 0) break;
-            int first = locations.Count;
-            locations.AddRange(picks);
-            plan(picks, kept, number);
-            need = Unreached(first);
-            tried[number - 1] = picks.Count;
-            reached[number - 1] = picks.Count - need;
+            s.Chosen = new HashSet<(float, float)>();
+            foreach (var d in locations) s.Chosen.Add(LocationKey(new Vector2(d.position.x, d.position.z)));
+            s.Need = Unreached(0);
         }
-        return (tried, reached);
+        var chosen = s.Chosen;
+        for (; s.Number <= ReplacementRounds && (s.First >= 0 || s.Need > 0); s.Number++)
+        {
+            if (s.First < 0)
+            {
+                RoadLifecycleManager.ThrowIfCancellationRequested();
+                var kept = locations.Where(isReached).ToList();
+                int need = s.Need;
+                var picks = replace(kept, chosen, need);
+                // Never more than asked for, never one chosen or tried before.
+                picks = picks.Where(d => chosen.Add(LocationKey(new Vector2(d.position.x, d.position.z)))).Take(need).ToList();
+                if (picks.Count == 0) break;
+                s.First = locations.Count;
+                s.Picks = picks; s.Kept = kept;
+                locations.AddRange(picks);
+            }
+            plan(s.Picks!, s.Kept!, s.Number);
+            s.Need = Unreached(s.First);
+            s.Tried[s.Number - 1] = s.Picks!.Count;
+            s.Reached[s.Number - 1] = s.Picks.Count - s.Need;
+            s.First = -1; s.Picks = null; s.Kept = null;
+        }
+        return (s.Tried, s.Reached);
     }
 
     /// <summary>A replacement round's locations (<see cref="ReplaceUnreachedRounds"/>): the start, every destination still reached, then
@@ -934,7 +1023,14 @@ public static partial class RoadNetworkGenerator
         private readonly HashSet<(string name, Vector3 position, float radius, bool height)> m_failed = new();
         private int m_version;
 
-        public FailedJoins(System.Func<RoadConnectionPlanner.Location, bool> join) { m_join = join; m_version = IslandNetworkVersion; }
+        /// <summary>From <paramref name="failed"/>: the joins that failed on the network as it stands now (an island's routing resumed,
+        /// <see cref="IslandRoute"/>).</summary>
+        public FailedJoins(System.Func<RoadConnectionPlanner.Location, bool> join, IEnumerable<(string name, Vector3 position, float radius, bool height)>? failed = null)
+        { m_join = join; m_version = IslandNetworkVersion; if (failed != null) m_failed.UnionWith(failed); }
+
+        /// <summary>The joins remembered failed on the network as it stands now (none where it changed since).</summary>
+        internal IReadOnlyCollection<(string name, Vector3 position, float radius, bool height)> Remembered =>
+            IslandNetworkVersion == m_version ? m_failed : System.Array.Empty<(string, Vector3, float, bool)>();
 
         public bool Join(RoadConnectionPlanner.Location location)
         {

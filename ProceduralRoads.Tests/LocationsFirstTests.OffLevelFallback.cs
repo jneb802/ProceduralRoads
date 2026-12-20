@@ -91,6 +91,89 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
     }
 
+    /// <summary>The fallback on the worker of an island hidden while it builds (CrossIslandReads.Hide) keeps every arrival write to
+    /// it (StagedMap): while its second attempt runs, and after it, reached or not, a reader off the worker reads the location as
+    /// needing height and the saved arrival identities and their revision as before; the worker reads its own. At its show the
+    /// reached location joins the published state (RoadNetworkGenerator.FoldStagedReached); a refusal leaves only the custom
+    /// location it noted, as a run with nothing hidden does. Its count of locations reached off level waits in its tally too: the
+    /// summary counts it once at its show (RoadNetworkGenerator.FoldStagedCounts) and never when the island is forgotten.</summary>
+    [Theory]
+    [InlineData(8f, true, true, true)]
+    [InlineData(8f, true, true, false)]
+    [InlineData(11.5f, false, false, true)]
+    public void AHiddenIslandsFallbackChangesNoArrivalTheGameReadsUntilItsShow(float below, bool atStandOff, bool reached, bool shown)
+    {
+        const int hidden = 3;
+        _world.Biome = Heightmap.Biome.Mountain;
+        PlacedLocation cave = OnAPlateau();
+        RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
+        Vector2 landing = cave.Shape.Landing, centre = new(0f, 0f);
+        float under = cave.Ground(landing.x, landing.y) - below;
+        float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
+        float z = atStandOff ? ring + below / RoadGrade.Configured : ring + 2f;
+        var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        var saved = RoadNetworkGenerator.ReachedLocations();
+        long revision = RoadNetworkGenerator.ReachedLocationsRevision;
+        int offLevel = RoadNetworkGenerator.ReachedOffLevelCount;
+        void TheGameReadsNoChange(bool sameRevision = true)
+        {
+            // Read off the worker, on a thread of its own, as the game and a save would (a task's Result can run it inline on
+            // this thread, the worker's).
+            (bool needed, (Vector2 centre, bool offLevel, bool custom)[] read, long now, int count) = (false, null!, 0, 0);
+            var reader = new System.Threading.Thread(() => (needed, read, now, count) = (RoadNetworkGenerator.HeightNeeded(centre),
+                RoadNetworkGenerator.ReachedLocations(), RoadNetworkGenerator.ReachedLocationsRevision, RoadNetworkGenerator.ReachedOffLevelCount));
+            reader.Start();
+            reader.Join();
+            Assert.True(needed);
+            Assert.Equal(saved, read);
+            if (sameRevision) Assert.Equal(revision, now);
+            Assert.Equal(offLevel, count);
+        }
+        try
+        {
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            bool fell;
+            try
+            {
+                fell = RoadNetworkGenerator.ReachOffLevel("MwlFixtureCave", Vector3.zero, 10f, () =>
+                {
+                    Assert.False(RoadNetworkGenerator.HeightNeeded(centre));
+                    TheGameReadsNoChange();
+                    return false;
+                }, TestRecord.Current);
+                Assert.Equal(!reached, RoadNetworkGenerator.HeightNeeded(centre));
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.Equal(reached, fell);
+            TheGameReadsNoChange();
+
+            if (!shown)
+            {
+                RoadNetworkGenerator.ForgetStagedIsland(hidden, _ => false);
+                CrossIslandReads.Discard(hidden);
+                // Forgetting it took no published arrival (ForgetNetworkOn): the arrivals and their revision as they were.
+                TheGameReadsNoChange();
+                return;
+            }
+            RoadNetworkGenerator.FoldStagedReached(hidden);
+            RoadNetworkGenerator.FoldStagedCounts(hidden);
+            CrossIslandReads.Show(hidden);
+            Assert.Equal(!reached, RoadNetworkGenerator.HeightNeeded(centre));
+            Assert.Equal(offLevel + (reached ? 1 : 0), RoadNetworkGenerator.ReachedOffLevelCount);
+            // The custom location the fallback noted is published either way, as a run with nothing hidden keeps it.
+            Assert.NotEqual(revision, RoadNetworkGenerator.ReachedLocationsRevision);
+            Assert.Equal(new[] { (centre, reached, true) }, RoadNetworkGenerator.ReachedLocations().Where(l => l.centre == centre));
+            // Its publish failing after the show forgets it by its land too: the arrival goes, with a new revision.
+            long shownRevision = RoadNetworkGenerator.ReachedLocationsRevision;
+            RoadNetworkGenerator.ForgetStagedIsland(hidden, p => p.sqrMagnitude < 1f, folded: true);
+            Assert.DoesNotContain(RoadNetworkGenerator.ReachedLocations(), l => l.centre == centre);
+            Assert.NotEqual(shownRevision, RoadNetworkGenerator.ReachedLocationsRevision);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
+    }
+
     /// <summary>A Black Forest location a road arrives level with (onto its landing) is reached at height, by its first attempt:
     /// never on the fallback.</summary>
     [Fact]

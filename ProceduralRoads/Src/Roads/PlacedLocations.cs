@@ -170,15 +170,16 @@ public static class PlacedLocations
         s_preloaded.Clear();
         s_aimed.Clear();
         s_aimedLanding.Clear();
-        s_landed.Clear();
+        ForgetLanded();
         s_whyNotPlaced.Clear();
         lock (s_expected) { s_expected.Clear(); s_expectedGeneration = -1; }
         ForgetNotPlaced();
         RoadStairRuns.ForgetGround();
     }
 
-    /// <summary>The locations ready for the roads, by centre: <see cref="Prepare"/>d from the records.</summary>
-    private static readonly Dictionary<(float, float), PlacedLocation> s_ready = new();
+    /// <summary>The locations ready for the roads, by centre: <see cref="Prepare"/>d from the records. Filled on the main thread
+    /// before a generation's islands are planned, each entry whole before it is added; read from any thread.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), PlacedLocation> s_ready = new();
 
     /// <summary>The ground each location on the preload list leaves, by its centre: its record's preload
     /// (<see cref="PrepareOne"/>, <see cref="Ready"/>), landing or none: no other location's ground is ever known.
@@ -241,16 +242,21 @@ public static class PlacedLocations
     /// its own stage of the loading panel. A generation passes its <paramref name="destinations"/>: each the game places after its
     /// roads whose landing its levelling alone settles (<see cref="Predictable"/>) is given a record first, from its predicted ground
     /// (<see cref="Predicted"/>), and made ready with the rest, so the one placed approach owner serves it as it serves a Location
-    /// placed first.</summary>
+    /// placed first. With <paramref name="whilePlaying"/> (a staged queue prepared again during play,
+    /// RoadNetworkGenerator.BeginStagedResume) the locations made ready before stay readable while the steps run: each is made
+    /// ready again in place, with the same record and ground, never cleared first and missing for frames.</summary>
     internal static IEnumerable<bool> PrepareSteps(Func<float, float, float> natural, RoadPreparation preparation, WorldGenerator world,
-        RoadRules rules, IEnumerable<Vector2>? destinations = null)
+        RoadRules rules, IEnumerable<Vector2>? destinations = null, bool whilePlaying = false)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
-        s_ready.Clear();
-        s_ground.Clear();
-        s_preloaded.Clear();
-        s_aimed.Clear();
-        s_aimedLanding.Clear();
+        if (!whilePlaying)
+        {
+            s_ready.Clear();
+            s_ground.Clear();
+            s_preloaded.Clear();
+            s_aimed.Clear();
+            s_aimedLanding.Clear();
+        }
         RoadStairRuns.ForgetGround();
         if (destinations != null)
             foreach (Vector2 centre in destinations.Distinct())
@@ -575,18 +581,78 @@ public static class PlacedLocations
     /// on it, its last piece 9.0 m from the shape's point; a frost cave's 9.3 m).</summary>
     public static void MarkLanded(Vector2 centre)
     {
-        s_landed[RoadNetworkGenerator.LocationKey(centre)] = 0;
+        var key = RoadNetworkGenerator.LocationKey(centre);
+        int tag = CrossIslandReads.Tag;
+        if (CrossIslandReads.IsHidden(tag))
+        {
+            s_stagedLanded.GetOrAdd(tag, _ => new System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>())[key] = 0;
+            s_anyStagedLanded = true;
+        }
+        else s_landed[key] = 0;
         RoadNetworkGenerator.IslandNetworkChanged();
     }
+
+    /// <summary>The landings an island hidden while it builds (CrossIslandReads.Hide) made, by its tag: seen by its own worker
+    /// alone (<see cref="Landed"/>) until its show folds them in (<see cref="FoldStaged"/>), or they go with it
+    /// (<see cref="ForgetStaged"/>). Empty outside a staged run.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>> s_stagedLanded = new();
+    private static volatile bool s_anyStagedLanded;
+
+    /// <summary>A hidden island's landings join the published ones: at its show, on the main thread.</summary>
+    internal static void FoldStaged(int tag)
+    {
+        if (!s_stagedLanded.TryRemove(tag, out var staged)) return;
+        foreach (var key in staged.Keys) s_landed[key] = 0;
+        s_anyStagedLanded = CrossIslandReads.KeepsStaged(!s_stagedLanded.IsEmpty, t => t == tag);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s landings, for its checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag) =>
+        CheckpointCodec.WriteKeys(w, s_stagedLanded.TryGetValue(tag, out var staged) ? staged.Keys : Array.Empty<(float, float)>());
+
+    /// <summary>Hidden island <paramref name="tag"/>'s landings read back (<see cref="WriteIsland"/>) where it has none.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        if (s_stagedLanded.ContainsKey(tag)) throw new InvalidOperationException($"island {tag} already has landings");
+        var keys = CheckpointCodec.ReadKeys(r);
+        if (keys.Count == 0) return;
+        var staged = new System.Collections.Concurrent.ConcurrentDictionary<(float, float), byte>();
+        foreach (var key in keys) staged[key] = 0;
+        s_stagedLanded[tag] = staged;
+        s_anyStagedLanded = true;
+    }
+
+    /// <summary>The landings the hidden islands <paramref name="byTag"/> takes made go with them (RoadNetworkGenerator.ForgetNetworkOn).</summary>
+    internal static void ForgetStaged(Func<int, bool> byTag)
+    {
+        foreach (int tag in s_stagedLanded.Keys) if (byTag(tag)) s_stagedLanded.TryRemove(tag, out _);
+        s_anyStagedLanded = CrossIslandReads.KeepsStaged(!s_stagedLanded.IsEmpty, byTag);
+    }
+
     /// <summary>Forget which locations the network lands on: with the network they were landed by. The locations
     /// placed stay: they are the world's.</summary>
-    public static void ForgetLanded() => s_landed.Clear();
+    public static void ForgetLanded()
+    {
+        s_landed.Clear();
+        s_stagedLanded.Clear();
+        s_anyStagedLanded = false;
+    }
     /// <summary><see cref="ForgetLanded"/> for the locations on <paramref name="on"/> only (RoadNetworkGenerator.LeaveOutFailedIslands).</summary>
     internal static void ForgetLandedOn(Func<Vector2, bool> on)
     {
         foreach (var key in s_landed.Keys) if (on(new Vector2(key.Item1, key.Item2))) s_landed.TryRemove(key, out _);
+        foreach (var staged in s_stagedLanded.Values)
+            foreach (var key in staged.Keys) if (on(new Vector2(key.Item1, key.Item2))) staged.TryRemove(key, out _);
     }
-    public static bool Landed(Vector2 centre) => s_landed.ContainsKey(RoadNetworkGenerator.LocationKey(centre));
+    /// <summary>Whether a road or staircase landed on the location (<see cref="MarkLanded"/>): one in the published network,
+    /// or, on the worker of an island hidden while it builds, one of its own.</summary>
+    public static bool Landed(Vector2 centre)
+    {
+        var key = RoadNetworkGenerator.LocationKey(centre);
+        if (s_landed.ContainsKey(key)) return true;
+        int me;
+        return s_anyStagedLanded && (me = CrossIslandReads.Me) != 0 && s_stagedLanded.TryGetValue(me, out var staged) && staged.ContainsKey(key);
+    }
 
     /// <summary>
     /// HARD RULE: a location the game leaves for a player to find (unique, or shown on the map once placed or always) is

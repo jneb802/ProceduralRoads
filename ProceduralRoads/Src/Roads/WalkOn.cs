@@ -40,7 +40,9 @@ public static class WalkOn
 
 
     private static readonly object s_gate = new();
-    private static readonly List<Corridor> s_corridors = new();
+    /// <summary>The corridors in the order recorded, each with the island hidden while it builds that recorded it (CrossIslandReads.Hide),
+    /// else 0: one such island's are seen by its own worker alone until its show makes them everyone's (<see cref="FoldStaged"/>).</summary>
+    private static readonly List<(Corridor corridor, int island)> s_corridors = new();
 
     /// <summary>How far apart a corridor's boxes and its walk's readings stand: a road box's length
     /// (RockClearances.ClearanceHalfLength twice), so neighbouring boxes meet as a road's do.</summary>
@@ -49,13 +51,43 @@ public static class WalkOn
     public static void Reset() { lock (s_gate) s_corridors.Clear(); }
 
     /// <summary>The corridors to Locations on <paramref name="on"/> are gone (RoadNetworkGenerator.KeepNetworkOff).</summary>
-    internal static void ForgetOn(Func<Vector2, bool> on) { lock (s_gate) s_corridors.RemoveAll(c => on(c.Location)); }
+    internal static void ForgetOn(Func<Vector2, bool> on) { lock (s_gate) s_corridors.RemoveAll(c => on(c.corridor.Location)); }
+
+    /// <summary>The corridors the hidden islands <paramref name="byTag"/> takes recorded go with them (RoadNetworkGenerator.ForgetNetworkOn).</summary>
+    internal static void ForgetStaged(Func<int, bool> byTag) { lock (s_gate) s_corridors.RemoveAll(c => c.island != 0 && byTag(c.island)); }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s corridors in the order recorded, for its checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag)
+    {
+        List<Corridor> mine;
+        lock (s_gate) mine = s_corridors.FindAll(c => c.island == tag).ConvertAll(c => c.corridor);
+        CheckpointCodec.WriteRecords(w, mine);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s corridors read back (<see cref="WriteIsland"/>) where it has none.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        var mine = CheckpointCodec.ReadRecords<Corridor>(r);
+        lock (s_gate)
+        {
+            if (s_corridors.Exists(c => c.island == tag)) throw new InvalidOperationException($"island {tag} already has corridors");
+            foreach (Corridor c in mine) s_corridors.Add((c, tag));
+        }
+    }
+
+    /// <summary>A hidden island's corridors become everyone's, as one recorded in the open is: at its show, on the main thread.</summary>
+    internal static void FoldStaged(int tag)
+    {
+        lock (s_gate)
+            for (int i = 0; i < s_corridors.Count; i++)
+                if (s_corridors[i].island == tag) s_corridors[i] = (s_corridors[i].corridor, 0);
+    }
 
     /// <summary>The corridor from a road's end at <paramref name="end"/> (within <paramref name="within"/>) at the Location centred at
     /// <paramref name="location"/> is gone: that end was trimmed back to a junction (RoadNetworkGenerator.TrimSecondWaysIn).</summary>
     internal static void ForgetFrom(Vector2 location, Vector2 end, float within)
     {
-        lock (s_gate) s_corridors.RemoveAll(c => (c.Location - location).sqrMagnitude < 1f && (c.From - end).sqrMagnitude <= within * within);
+        lock (s_gate) s_corridors.RemoveAll(c => (c.corridor.Location - location).sqrMagnitude < 1f && (c.corridor.From - end).sqrMagnitude <= within * within);
     }
 
     /// <summary>Whether a corridor at any Location starts from a road's end within <paramref name="within"/> of
@@ -63,7 +95,7 @@ public static class WalkOn
     /// starting-from reading of <see cref="ForgetFrom"/>.</summary>
     internal static bool FromNear(Vector2 end, float within)
     {
-        lock (s_gate) return s_corridors.Exists(c => (c.From - end).sqrMagnitude <= within * within);
+        lock (s_gate) return s_corridors.Exists(c => (c.corridor.From - end).sqrMagnitude <= within * within);
     }
 
     /// <summary>How many corridors are recorded, to take back to (<see cref="TakeBack"/>).</summary>
@@ -82,7 +114,12 @@ public static class WalkOn
         get
         {
             List<Corridor> all;
-            lock (s_gate) all = new List<Corridor>(s_corridors);
+            var view = CrossIslandReads.Capture();
+            lock (s_gate)
+            {
+                all = new List<Corridor>(s_corridors.Count);
+                foreach (var (corridor, island) in s_corridors) if (view.Sees(island)) all.Add(corridor);
+            }
             all.Sort((a, b) => a.Location.x != b.Location.x ? a.Location.x.CompareTo(b.Location.x)
                 : a.Location.y != b.Location.y ? a.Location.y.CompareTo(b.Location.y)
                 : a.From.x != b.From.x ? a.From.x.CompareTo(b.From.x) : a.From.y.CompareTo(b.From.y));
@@ -162,7 +199,8 @@ public static class WalkOn
     internal static void Record(PlacedLocation placed, Vector2 end, float width, float ring, string rung, bool log)
     {
         Corridor? c = Plan(placed, end, width, ring, placed.Ground, out string why);
-        if (c is Corridor corridor) lock (s_gate) s_corridors.Add(corridor);
+        int tag = CrossIslandReads.Tag;
+        if (c is Corridor corridor) lock (s_gate) s_corridors.Add((corridor, CrossIslandReads.IsHidden(tag) ? tag : 0));
         if (log)
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
                 $"[WALKON] {placed.Record.Prefab} at ({placed.Centre.x:F1}, {placed.Centre.y:F1}), {rung} end ({end.x:F1}, {end.y:F1}), {width:F1} m: ") +
@@ -174,9 +212,10 @@ public static class WalkOn
     internal static bool AnyNear(Vector3 centre, float radius)
     {
         var c = new Vector2(centre.x, centre.z);
+        var view = CrossIslandReads.Capture();
         lock (s_gate)
-            foreach (Corridor k in s_corridors)
-                if (Geometry2D.DistanceToSegment(c, k.From, k.To) <= radius) return true;
+            foreach (var (k, island) in s_corridors)
+                if (view.Sees(island) && Geometry2D.DistanceToSegment(c, k.From, k.To) <= radius) return true;
         return false;
     }
 
@@ -253,7 +292,7 @@ public static class WalkOn
         lock (s_gate)
         {
             s_corridors.Clear();
-            s_corridors.AddRange(read);
+            foreach (Corridor k in read) s_corridors.Add((k, 0));
         }
     }
 }

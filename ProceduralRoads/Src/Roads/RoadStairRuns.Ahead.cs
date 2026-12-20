@@ -65,6 +65,9 @@ public static partial class RoadStairRuns
         {
             internal readonly List<Thread> Threads = new();
             internal volatile bool Stopping;
+            /// <summary>Opened by a background island (RoadParallel.OnBackgroundThread): its threads work for the background's
+            /// islands alone, and only those offer it layouts, so a run's islands built beside them keep to their own side.</summary>
+            internal readonly bool Background = RoadParallel.OnBackgroundThread;
         }
 
         private static Opening? s_open;
@@ -120,7 +123,7 @@ public static partial class RoadStairRuns
                     if (s_open != null) return null;
                     for (int i = 0; i < RoadParallel.IslandWorkers; i++)
                     {
-                        var t = new Thread(() => Work(opening)) { IsBackground = true, Name = "ProceduralRoads layouts ahead" };
+                        var t = new Thread(() => Work(opening)) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
                         opening.Threads.Add(t);
 #if ROADS_TESTS
                         beforeStart?.Invoke(t);
@@ -167,14 +170,14 @@ public static partial class RoadStairRuns
         /// <summary>
         /// Offers the layouts this thread's stretch may ask for next, each by <see cref="Plan"/>'s call (its arguments as Plan
         /// takes them), in the order it would ask; replaces what the thread offered before (abandoned where unused). Only where
-        /// a worker is spare now, and only layouts Plan would lay (not cached, not refused unlaid).
+        /// a worker is spare now on an opening of this thread's side (<see cref="Opening.Background"/>), and only layouts Plan would lay (not cached, not refused unlaid).
         /// </summary>
         internal static void Offer(Vector2 a, Vector2 b, StairKit kit, LayoutGround ground, List<Vector2>? corridor, int topLandings, bool relayPads,
             float? facing, float? topFacing, RoadEndRing? ring, IReadOnlyList<(float? arriving, float? leaving, bool corridor, bool retried, bool faced)> ladder, RoadRules rules)
         {
             Drop();
             Opening? open = Volatile.Read(ref s_open);
-            if (open == null || StairLayout.Trace != null || StairLayout.KeptPad.HasValue || RoadParallel.Spare <= 0) return;
+            if (open == null || open.Background != RoadParallel.OnBackgroundThread || StairLayout.Trace != null || StairLayout.KeptPad.HasValue || RoadParallel.Spare <= 0) return;
             List<Job>? mine = null;
             foreach (var (arriving, leaving, inCorridor, retried, faced) in ladder)
             {
@@ -214,7 +217,7 @@ public static partial class RoadStairRuns
         {
             DropLocation();
             Opening? open = Volatile.Read(ref s_open);
-            if (open == null || StairLayout.Trace != null || RoadParallel.Spare <= 0 || lays.Count == 0) return;
+            if (open == null || open.Background != RoadParallel.OnBackgroundThread || StairLayout.Trace != null || RoadParallel.Spare <= 0 || lays.Count == 0) return;
             List<Job>? mine = null;
             int island = CrossIslandReads.Current;
             bool unpriced = StairLayout.UnpricedLedge;
@@ -345,6 +348,7 @@ public static partial class RoadStairRuns
         private static void Work(Opening opening)
         {
             t_opening = opening;
+            if (opening.Background) RoadParallel.MarkBackgroundThread();
             while (true)
             {
                 Job? job = null;

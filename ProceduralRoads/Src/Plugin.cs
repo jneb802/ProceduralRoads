@@ -41,12 +41,6 @@ namespace ProceduralRoads
         //private Sprite mySprite = null!;
         //private SpriteRenderer sr = null!;
 
-        public enum Toggle
-        {
-            On = 1,
-            Off = 0
-        }
-
         // Configuration entries
         public static ConfigEntry<ExistingWorldRoads> ExistingWorldFirstLoadRoads = null!;
 
@@ -145,12 +139,45 @@ namespace ProceduralRoads
 
         private float m_nextTerrainSweep;
         private float m_nextWriteLine;
+        private string? m_leavingShown;
+        private float m_nextLeavingLine;
 
         // Road terrain the zone-spawn path missed (see RoadTerrainModifier.SweepUnstamped).
         private void Update()
         {
             AnyThreadLog.Drain();
             RoadLifecycleManager.Tick();
+            // The staged queue (StagedIslands.Tick): where the players are; none yet while a host with a screen has not spawned
+            // (between Play now and its spawn nothing starts), except while the host waits to play on its starting area
+            // (RoadLifecycleManager.WaitingToPlay): then the islands are built under the panel, nobody in the world yet.
+            // Its frames flex the background island's workers (RoadParallel.Frame, BackgroundBudget), each change said:
+            // a pause or a resume at Info, a change of the worker count at Debug.
+            if (StagedIslands.Holds)
+            {
+                bool wasPaused = RoadParallel.Paused;
+                if (RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
+                {
+                    if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
+                    else ProceduralRoadsLogger.LogDebug(budget);
+                }
+                // While the run's starting area is still built (StagedIslands.StartingAreaPending) nobody is in the world: the islands
+                // left for later start beside it as before any player is in.
+                StagedIslands.Tick(StagedIslands.StartingAreaPending ? System.Array.Empty<(float x, float z)>()
+                    : RoadLifecycleManager.HostHasScreen && Player.m_localPlayer == null && !RoadLifecycleManager.WaitingToPlay
+                    ? null : RoadRockPolicy.PlayerReferences());
+            }
+            // A logout or quit waiting for the background islands to stop (StagedLogout): said on screen, then let go on.
+            if (StagedLogout.Message is string leaving)
+            {
+                if (leaving != m_leavingShown || Time.unscaledTime >= m_nextLeavingLine)
+                {
+                    if (MessageHud.instance != null) MessageHud.instance.ShowMessage(MessageHud.MessageType.Center, leaving, showDespiteHiddenHUD: true, log: false);
+                    m_leavingShown = leaving;
+                    m_nextLeavingLine = Time.unscaledTime + 2f;
+                }
+            }
+            else m_leavingShown = null;
+            StagedLogout.Tick();
             ManualRoads.Tick();
             RoadTopologyService.Tick();
             RoadGenerationPanel.Synchronize();

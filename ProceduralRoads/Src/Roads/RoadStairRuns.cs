@@ -2282,6 +2282,82 @@ public static partial class RoadStairRuns
     /// <summary>The plan a run was laid from, if laid this generation (tests).</summary>
     internal static StairPlan? LaidPlan(StairRun run) => s_laid.TryGetValue(run, out var laid) ? laid.plan : null;
 
+    /// <summary>The plan and kit <paramref name="run"/> was laid from this generation (<see cref="s_laid"/>), whole
+    /// (CheckpointCodec.WriteFields), for its island's checkpoint (IslandImage, beside the run: StairStructures.WriteIsland).</summary>
+    internal static void WriteLaid(System.IO.BinaryWriter w, StairRun run)
+    {
+        bool laid = s_laid.TryGetValue(run, out var had);
+        w.Write(laid);
+        if (!laid) return;
+        CheckpointCodec.WriteFields(w, had.plan);
+        CheckpointCodec.WriteFields(w, had.kit);
+    }
+
+    /// <summary>A run's laid plan and kit read back (<see cref="WriteLaid"/>), or null where it was not laid this generation: read
+    /// only. Its reader lays it again (<see cref="LaidAgain"/>) once the whole record it came in has read (StairStructures.ReadIsland),
+    /// so a refusal later in the record leaves no plan behind.</summary>
+    internal static (StairPlan plan, StairKit kit)? ReadLaid(System.IO.BinaryReader r)
+    {
+        if (!r.ReadBoolean()) return null;
+        StairPlan plan = CheckpointCodec.ReadFields<StairPlan>(r) ?? throw new System.IO.InvalidDataException("a laid staircase with no plan");
+        StairKit kit = CheckpointCodec.ReadFields<StairKit>(r) ?? throw new System.IO.InvalidDataException("a laid staircase with no kit");
+        return (plan, kit);
+    }
+
+    /// <summary><paramref name="run"/> laid this generation again from the plan and kit read back for it (<see cref="ReadLaid"/>), so a
+    /// later road walking it meets it at the heights it was laid at. Not <see cref="Laid"/>: nothing is counted again, and the
+    /// layout its key gives is not committed (<see cref="LaidUnderNotKept"/>).</summary>
+    internal static void LaidAgain(StairRun run, StairPlan plan, StairKit kit)
+    {
+        RoadNetworkGenerator.IslandNetworkChanged();
+        s_laid[run] = (plan, kit);
+    }
+
+    /// <summary><paramref name="gone"/>, runs that left the network (StairStructures.ForgetOn: a drained or failed island's, the
+    /// islands an island set builds again), no longer laid this generation, and the layouts their accepted roads committed
+    /// (<see cref="s_laidUnder"/>, <see cref="LaidUnderBy"/>) no longer the layouts their keys give: a road asking such a key
+    /// later this generation (a drained island built again from its start) lays it out afresh, as the first road did, instead of
+    /// being handed the plan as a road that left the network edited it. Every read of a laid plan is by a run in the network,
+    /// so nothing read them. With no hidden island the runs that go are a failed island's at the generation's end (its keys,
+    /// positional on its own land, are not asked again) or a loaded network's (never laid this generation): nothing changes.</summary>
+    internal static void ForgetLaid(IEnumerable<StairRun> gone)
+    {
+        var runs = new List<StairRun>(gone);
+        foreach (PlanKey key in LaidUnderBy(runs)) s_laidUnder.TryRemove(key, out _);
+        foreach (StairRun run in runs) s_laid.TryRemove(run, out _);
+    }
+
+    /// <summary>The keys whose layout (<see cref="s_laidUnder"/>) is the plan one of <paramref name="runs"/> was laid from
+    /// (<see cref="s_laid"/>, the same plan by reference, as <see cref="Laid"/> committed it): what those runs' accepted roads
+    /// decided their keys give (<see cref="ForgetLaid"/>, <see cref="LaidUnderNotKept"/>).</summary>
+    private static List<PlanKey> LaidUnderBy(IEnumerable<StairRun> runs)
+    {
+        var plans = new List<StairPlan>();
+        foreach (StairRun run in runs) if (s_laid.TryGetValue(run, out var laid)) plans.Add(laid.plan);
+        var keys = new List<PlanKey>();
+        if (plans.Count == 0) return keys;
+        foreach (var kv in s_laidUnder) if (plans.Exists(p => ReferenceEquals(p, kv.Value.Plan))) keys.Add(kv.Key);
+        return keys;
+    }
+
+#if ROADS_TESTS
+    /// <summary>How many runs are laid this generation (tests: a refused image leaves none of its own).</summary>
+    internal static int LaidCountForTests => s_laid.Count;
+#endif
+
+    /// <summary>
+    /// The one store an island's checkpoint does not keep (IslandImage.LaidLayoutsNotKept): how many keys give
+    /// the layout an accepted road of <paramref name="runs"/> was laid from (<see cref="s_laidUnder"/>, committed by
+    /// <see cref="Laid"/>: <see cref="LaidUnderBy"/>, the entries whose plan is one of these runs' laid plans). A
+    /// <see cref="PlanKey"/> holds what its layout was read on (ground, bodies, the road's end ring, the generation), so after a
+    /// resume a later road of the island asking such a key lays it out again instead of being handed the edited plan: there, and
+    /// only there, a resumed island may differ from one built without a stop. The entries
+    /// are not kept, never stale: a drained attempt's go with its runs (<see cref="ForgetLaid"/>), so the island's next attempt
+    /// in the same session lays such a key out afresh too, as one built without a stop did. A key made island-stable would
+    /// change this count and <see cref="WriteLaid"/>/<see cref="ReadLaid"/> only.
+    /// </summary>
+    internal static int LaidUnderNotKept(IEnumerable<StairRun> runs) => LaidUnderBy(runs).Count;
+
     /// <summary>What <see cref="Laid"/> would change for some runs, as it stood before they were laid (<see cref="BeforeLaying"/>),
     /// to put back (<see cref="Unlay"/>).</summary>
     internal sealed class Laying

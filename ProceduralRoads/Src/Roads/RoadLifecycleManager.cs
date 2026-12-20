@@ -36,6 +36,7 @@ public static partial class RoadLifecycleManager
         m_worldDataLoaded = false;
         ChoicePending = false;
         m_includedNote = null;
+        EndWaiting(null);
         RoadNetworkGenerator.Reset();
         // This world's placed locations: another world's are not its. Kept through
         // a regeneration: the locations placed stay the world's.
@@ -144,6 +145,9 @@ public static partial class RoadLifecycleManager
             // told so once, here (a load runs once per world: HasNetwork from now on).
             if (!RoadNetworkPersistence.AllowsNetworkChanges) TellOlderVersionNetwork();
             RoadNetworkSync.Publish();
+            // A staged queue the save left unfinished always resumes (whatever the flag, hosted or
+            // dedicated; the flag decides only whether a new first load stages), straight into play: its first network is published.
+            StagedIslands.Resume();
             return;
         }
 
@@ -185,8 +189,10 @@ public static partial class RoadLifecycleManager
     /// <summary>Whether the world is held (respawn, the server's zone streaming; in the world, the host's player): while a
     /// generation runs (at load, or in the world: the spawn fallback, road_generate, road_regen_islands), or while the host
     /// is asked about an explored world's first network, or while a manual road's search runs (ManualRoads.Busy: road_connect,
-    /// road_path, road_mark build, searched beside the game). The one owner of terrain settled, and whether the world is held (docs/OWNERS.md).</summary>
-    internal static bool HoldsTheWorld => IsGenerating || ChoicePending || ManualRoads.Busy;
+    /// road_path, road_mark build, searched beside the game), or while the host waits to play on a hosted staged first load's
+    /// starting area (<see cref="WaitingToPlay"/>: Play now; the saves, the server bake and the queue go on meanwhile). The one
+    /// owner of terrain settled, and whether the world is held (docs/OWNERS.md).</summary>
+    internal static bool HoldsTheWorld => IsGenerating || WaitingToPlay || ChoicePending || ManualRoads.Busy;
 
     /// <summary>What the players are told once a network over the explored land is built (ExistingWorldFirstLoad.KeptNote).</summary>
     private static string? m_includedNote;
@@ -311,12 +317,14 @@ public static partial class RoadLifecycleManager
     }
 
     /// <summary>
-    /// Called before world save. Persists global road data.
+    /// Called before world save. Persists global road data, and a staged queue's record (StagedIslands.BeforeSave).
     /// </summary>
     public static void OnPrepareSave()
     {
         // A client never saves a network: one it received is the server's.
         if (IsGenerating || !HoldsTheNetwork) return;
+        // A staged queue's island in flight published or drained first, and the queue's record saved.
+        StagedIslands.BeforeSave();
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();

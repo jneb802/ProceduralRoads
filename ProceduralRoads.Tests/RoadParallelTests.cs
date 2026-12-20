@@ -52,4 +52,197 @@ public sealed class RoadParallelTests
             "ProceduralRoads", "Src", "Roads", "RoadParallel.cs")));
         Assert.Single(Regex.Matches(code, @"IslandWorkers\s*-\s*\(").Cast<Match>());
     }
+
+    /// <summary>Reads <paramref name="read"/> on a thread of staged generation's background islands (counts, scheduler and
+    /// priority in RoadParallel are asked per thread).</summary>
+    private static T OnBackground<T>(System.Func<T> read)
+    {
+        T value = default!;
+        var thread = new System.Threading.Thread(() => { RoadParallel.MarkBackgroundThread(); value = read(); });
+        thread.Start();
+        thread.Join();
+        return value;
+    }
+
+    /// <summary>While staged generation builds an island in the background (RoadParallel.BeginBackground) every count of workers
+    /// starts halved, at least one (the background budget, which flexes it), and the island's work runs below normal priority, on
+    /// as many threads as the budget may grant, its pricing's Parallel.For (scheduled where
+    /// RoadParallel.Scheduler says) too; once it ends the counts and the thread pool are back.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ABackgroundIslandTakesHalfTheWorkersOnThreadsBelowNormal()
+    {
+        int configured = RoadParallel.Configured;
+        try
+        {
+            RoadParallel.Configured = 5;
+            var threads = RoadParallel.BeginBackground();
+            Assert.Equal(2, OnBackground(() => RoadParallel.IslandWorkers));
+            Assert.Equal(5, threads.MaximumConcurrencyLevel);
+            Assert.Equal(System.Threading.ThreadPriority.BelowNormal, OnBackground(() => RoadParallel.WorkerPriority));
+            // A first load's own islands, built beside it, keep every worker at normal priority on the thread pool.
+            Assert.Equal(5, RoadParallel.IslandWorkers);
+            Assert.Equal(System.Threading.ThreadPriority.Normal, RoadParallel.WorkerPriority);
+            Assert.Same(System.Threading.Tasks.TaskScheduler.Default, RoadParallel.Scheduler);
+            Assert.Same(threads, OnBackground(() => RoadParallel.Scheduler));
+            var priorities = new System.Collections.Concurrent.ConcurrentBag<System.Threading.ThreadPriority>();
+            await System.Threading.Tasks.Task.Factory.StartNew(() => System.Threading.Tasks.Parallel.For(0, 64,
+                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4, TaskScheduler = RoadParallel.Scheduler },
+                    _ => priorities.Add(System.Threading.Thread.CurrentThread.Priority)),
+                System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.DenyChildAttach, threads);
+            Assert.Equal(64, priorities.Count);
+            Assert.All(priorities, p => Assert.Equal(System.Threading.ThreadPriority.BelowNormal, p));
+            RoadParallel.Configured = 1;
+            Assert.Equal(1, OnBackground(() => RoadParallel.IslandWorkers));
+            RoadParallel.EndBackground();
+            RoadParallel.Configured = 4;
+            Assert.Equal(4, RoadParallel.IslandWorkers);
+            Assert.Same(System.Threading.Tasks.TaskScheduler.Default, RoadParallel.Scheduler);
+            Assert.Equal(System.Threading.ThreadPriority.Normal, RoadParallel.WorkerPriority);
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); RoadParallel.Configured = configured; }
+    }
+
+    /// <summary>The background budget fed a frame-time series. Samples with no background work set the
+    /// reference; five good samples in a row add one worker, up to the most; a slipped frame time or a burst of collections
+    /// halves the workers at once, down to two, never one once it can flex; a machine whose half is one worker stays at one;
+    /// with no reference yet, the first background sample is the reference.</summary>
+    [Fact]
+    public void TheBackgroundBudgetAddsAWorkerSlowlyAndHalvesOnASlip()
+    {
+        var fixedOne = RoadParallel.BackgroundBudget.ForMachine(1, 10);
+        Assert.Equal((1, 1, 1), (fixedOne.Min, fixedOne.Max, fixedOne.Workers));
+        for (int i = 0; i < 20; i++) Assert.Null(fixedOne.Sample(10f, 0, background: true));
+        Assert.Null(fixedOne.Sample(15f, 50, background: true));
+        Assert.Equal(1, fixedOne.Workers);
+
+        var budget = RoadParallel.BackgroundBudget.ForMachine(3, 6);
+        Assert.Equal((2, 6, 3), (budget.Min, budget.Max, budget.Workers));
+        for (int i = 0; i < 3; i++) Assert.Null(budget.Sample(16f, 0, background: false));
+        for (int i = 0; i < 4; i++) Assert.Null(budget.Sample(16.5f, 0, background: true));
+        Assert.Contains("3 -> 4", budget.Sample(16.5f, 0, background: true));
+        for (int i = 0; i < 4; i++) Assert.Null(budget.Sample(18f, 1, background: true));
+        Assert.Contains("4 -> 5", budget.Sample(18f, 1, background: true));
+        // 16 ms * 1.1 + 1 ms = 18.6 ms: slower is a slip, halved at once.
+        Assert.Contains("5 -> 2", budget.Sample(19f, 0, background: true));
+        Assert.Null(budget.Sample(24f, 0, background: true));
+        Assert.Equal(2, budget.Workers);
+        // A slip breaks the run of good samples; a quiet sample does too.
+        for (int i = 0; i < 4; i++) budget.Sample(16f, 0, background: true);
+        Assert.Null(budget.Sample(16f, 0, background: false));
+        for (int i = 0; i < 4; i++) Assert.Null(budget.Sample(16f, 0, background: true));
+        Assert.Contains("2 -> 3", budget.Sample(16f, 0, background: true));
+        for (int i = 0; i < 30; i++) budget.Sample(16f, 0, background: true);
+        Assert.Equal(6, budget.Workers);
+        // Collections above twice the reference's rate and two more are a slip too.
+        Assert.Null(budget.Sample(16f, 2, background: true));
+        Assert.Contains("6 -> 3", budget.Sample(16f, 3, background: true));
+
+        var unreferenced = RoadParallel.BackgroundBudget.ForMachine(4, 8);
+        Assert.Null(unreferenced.Sample(30f, 0, background: true));
+        Assert.Null(unreferenced.Sample(33f, 0, background: true));
+        Assert.Contains("4 -> 2", unreferenced.Sample(35f, 0, background: true));
+    }
+
+    /// <summary>Islands at once and a low frame rate. The budget holds one more island while its workers have
+    /// room for it at its least each beside those being built; a sample past the reference by half (and a millisecond) pauses
+    /// the background (the workers halved, no island starts) and one back within the slip line resumes it; frames still that
+    /// slow for the most paused samples are the game's own pace (nothing ran in the background in them): they become the
+    /// reference and the work resumes.</summary>
+    [Fact]
+    public void TheBudgetHoldsIslandsByItsWorkersAndPausesWhileTheFrameRateIsLow()
+    {
+        var budget = RoadParallel.BackgroundBudget.ForMachine(4, 8);
+        for (int i = 0; i < 3; i++) Assert.Null(budget.Sample(16f, 0, background: false));
+        Assert.True(budget.TakesAnotherIsland(0));
+        Assert.True(budget.TakesAnotherIsland(1));
+        Assert.False(budget.TakesAnotherIsland(2));
+        // The reference (about 17.7 ms once the quiet 24.5 ms sample is in) * 1.5 + 1 ms: slower pauses, with no island built too.
+        Assert.Null(budget.Sample(24.5f, 0, background: false));
+        Assert.StartsWith("Background road work paused", budget.Sample(30f, 0, background: true));
+        Assert.True(budget.Paused);
+        Assert.Equal(2, budget.Workers);
+        Assert.False(budget.TakesAnotherIsland(0));
+        Assert.Null(budget.Sample(22f, 0, background: false));
+        Assert.StartsWith("Background road work resumed", budget.Sample(18f, 0, background: false));
+        Assert.False(budget.Paused);
+        Assert.True(budget.TakesAnotherIsland(0));
+        Assert.False(budget.TakesAnotherIsland(1));
+
+        Assert.StartsWith("Background road work paused", budget.Sample(40f, 0, background: false));
+        for (int i = 1; i < RoadParallel.BackgroundBudget.PauseMostSamples; i++) Assert.Null(budget.Sample(40f, 0, background: false));
+        Assert.Contains("the reference now", budget.Sample(40f, 0, background: false));
+        Assert.False(budget.Paused);
+        Assert.Null(budget.Sample(40f, 0, background: true));
+
+        var fixedOne = RoadParallel.BackgroundBudget.ForMachine(1, 10);
+        Assert.True(fixedOne.TakesAnotherIsland(0));
+        Assert.False(fixedOne.TakesAnotherIsland(1));
+    }
+
+    /// <summary>Background islands built at once share the budget's threads and workers (an even share, never below its least,
+    /// so an island's pricing keeps its pricers) until the last ends; the queue asks the budget for one more; a pause point
+    /// waits while the frames say paused and goes on once they recover, or throws once its island is stopped.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task BackgroundIslandsShareTheBudgetAndWaitWhileItIsPaused()
+    {
+        int configured = RoadParallel.Configured;
+        try
+        {
+            RoadParallel.Configured = 8;
+            Assert.True(RoadParallel.AnotherIsland(0));
+            Assert.True(RoadParallel.AnotherIsland(1));
+            Assert.False(RoadParallel.AnotherIsland(2));
+            var first = RoadParallel.BeginBackground();
+            Assert.Equal(4, OnBackground(() => RoadParallel.IslandWorkers));
+            Assert.Same(first, RoadParallel.BeginBackground());
+            Assert.Equal(2, OnBackground(() => RoadParallel.IslandWorkers));
+            Assert.Equal(8, RoadParallel.IslandWorkers);
+            RoadParallel.EndBackground();
+            Assert.True(RoadParallel.Background);
+            Assert.Equal(4, OnBackground(() => RoadParallel.IslandWorkers));
+
+            RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None);
+            Assert.Null(RoadParallel.Frame(1f, background: false));
+            Assert.StartsWith("Background road work paused", RoadParallel.Frame(2f, background: true));
+            Assert.True(RoadParallel.Paused);
+            Assert.False(RoadParallel.AnotherIsland(0));
+            var waiting = System.Threading.Tasks.Task.Run(() => RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None));
+            using (var stopped = new System.Threading.CancellationTokenSource())
+            {
+                stopped.Cancel();
+                Assert.Throws<System.OperationCanceledException>(() => RoadParallel.WaitWhilePaused(stopped.Token));
+            }
+            Assert.False(waiting.IsCompleted);
+            Assert.StartsWith("Background road work resumed", RoadParallel.Frame(1f, background: true));
+            Assert.Same(waiting, await System.Threading.Tasks.Task.WhenAny(waiting, System.Threading.Tasks.Task.Delay(System.TimeSpan.FromMinutes(1))));
+            await waiting;
+            RoadParallel.EndBackground();
+            Assert.False(RoadParallel.Background);
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); RoadParallel.Configured = configured; }
+    }
+
+    /// <summary>The frames the plugin feeds (RoadParallel.Frame) reach no budget before the session's first background island
+    /// or after its queue let go (RoadParallel.EndBudget); in between, a second's frames are one sample.</summary>
+    [Fact]
+    public void FramesReachTheBudgetOnlyWhileAStagedSessionHasOne()
+    {
+        int configured = RoadParallel.Configured;
+        try
+        {
+            RoadParallel.Configured = 8;
+            Assert.Null(RoadParallel.Frame(2f, background: false));
+            RoadParallel.BeginBackground();
+            RoadParallel.EndBackground();
+            Assert.Equal(8, RoadParallel.IslandWorkers);
+            for (int i = 0; i < 3; i++) Assert.Null(RoadParallel.Frame(0.25f, background: false));
+            Assert.Null(RoadParallel.Frame(0.25f, background: false));
+            RoadParallel.BeginBackground();
+            Assert.Equal(4, OnBackground(() => RoadParallel.IslandWorkers));
+            RoadParallel.EndBackground();
+            RoadParallel.EndBudget();
+            Assert.Null(RoadParallel.Frame(2f, background: true));
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); RoadParallel.Configured = configured; }
+    }
 }

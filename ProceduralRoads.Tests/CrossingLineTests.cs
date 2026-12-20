@@ -42,8 +42,8 @@ public class CrossingLineTests : IDisposable
     {
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
         // A staircase's guard cuts across the trunk at z = -30, east-west: more of them round the touch than road points.
         var cuts = new List<Vector3>();
         for (float x = -3.5f; x <= 3.51f; x += 0.5f)
@@ -77,8 +77,8 @@ public class CrossingLineTests : IDisposable
     {
         var world = new FlatWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world) { TerrainVarianceThreshold = 1000f, Meander = 0f });
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, "trunk"));
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { TerrainVarianceThreshold = 1000f, Meander = 0f });
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, -80f), 0f, new Vector2(0f, 80f), 0f, 4f, TestRecord.Current, "trunk"));
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float z = -60f; z <= 60f; z += 1f) { points.Add(new Vector2(z * 0.25f, z)); heights.Add(height); }

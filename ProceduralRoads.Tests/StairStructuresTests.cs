@@ -108,7 +108,11 @@ public class StairStructuresTests : IDisposable
         StairClearance first = run.Clearances[0];
 
         var near = StructurePlans.ClearancesNear(first.Centre, 3f);
-        Assert.Contains(near, c => c.Centre.Equals(first.Centre) && c.Half.Equals(first.Half) && c.YawDegrees == first.YawDegrees);
+        // The row box over it (StairStructures.RowsOf: a row's lanes abreast as one box, its walker's corridor centred on the row).
+        Assert.Contains(near, c => c.YawDegrees == first.YawDegrees && Mathf.Abs(c.Half.z - first.Half.z) < 1e-4f && c.Half.x >= first.Half.x - 1e-4f
+            && Mathf.Abs(Vector2.Dot(new Vector2(first.Centre.x - c.Centre.x, first.Centre.z - c.Centre.z), StairLayout.Right(c.YawDegrees))) <= c.Half.x - first.Half.x + 1e-3f
+            && Mathf.Abs(Vector2.Dot(new Vector2(first.Centre.x - c.Centre.x, first.Centre.z - c.Centre.z), StairLayout.Forward(c.YawDegrees))) < 1e-3f
+            && c.CorridorHalf == RoadRockPolicy.MinOpening * 0.5f);
         Assert.All(near, c => Assert.False(c.WholeOnly));
         Assert.Empty(StructurePlans.ClearancesNear(first.Centre + new Vector3(500f, 0f, 0f), 3f));
     }
@@ -145,5 +149,60 @@ public class StairStructuresTests : IDisposable
 
         StairStructures.Load(null);
         Assert.Empty(StairStructures.Runs);
+    }
+
+    /// <summary>Refreshing support cells after BuiltStairs.Load registers cantilevered dressed supports in FlightsOver.</summary>
+    [Fact]
+    public void RefreshSupportCellsIndexesDressedSupportsAfterBuiltStairsLoad()
+    {
+        StairRun run = Flight();
+        StairStructures.Add(run);
+        var pieces = new List<StructurePiece>(run.Pieces)
+        {
+            new() { Kind = StructurePieceKind.StairSupport, Prefab = BridgeLayout.StonePierBlock, Position = new Vector3(12f, 10f, 20f), YawDegrees = 0f },
+        };
+        BuiltStairs.Store.Keep(run.From, run.To, StairKit.Stone.Number, pieces, new List<GroundPin>());
+        byte[] savedRuns = StairStructures.Serialize();
+        byte[] savedBuilt = BuiltStairs.Serialize();
+
+        int cx = Mathf.RoundToInt(12f / RoadPathfinder.CellSize);
+        int cz = Mathf.RoundToInt(20f / RoadPathfinder.CellSize);
+
+        StairStructures.Reset();
+        BuiltStairs.Reset();
+        StairStructures.Load(savedRuns);
+        Assert.Null(StairStructures.FlightsOver(cx, cz));
+
+        BuiltStairs.Load(savedBuilt);
+        StairStructures.RefreshSupportCells();
+        List<StairRun>? over = StairStructures.FlightsOver(cx, cz);
+        Assert.NotNull(over);
+        Assert.Single(over!);
+    }
+
+    /// <summary>Swapping one standing run removes only its own standing entries and keeps another run on a shared cell.</summary>
+    [Fact]
+    public void SwapPreservesOtherRunOnSharedStandingCell()
+    {
+        StairRun first = Flight();
+        StairRun second = Flight();
+        StairStructures.Add(first);
+        StairStructures.MarkStanding(first, RoadRules.Default);
+        StairStructures.Add(second);
+        StairStructures.MarkStanding(second, RoadRules.Default);
+
+        StairPlan trimmedPlan = StairLayout.Build(new Vector2(0f, 20f), new Vector2(0f, 40f), Ground);
+        Assert.True(trimmedPlan.Reached, trimmedPlan.Reason);
+        StairRun trimmed = StairRun.FromPlan(new Vector2(0f, 20f), new Vector2(0f, 40f), 2f, trimmedPlan);
+
+        Assert.True(StairStructures.Swap(first, trimmed, RoadRules.Default));
+
+        int cx = Mathf.RoundToInt(0f / RoadPathfinder.CellSize);
+        int cz = Mathf.RoundToInt(8f / RoadPathfinder.CellSize);
+        Assert.True(StairStructures.Standing(cx, cz));
+        List<StairRun>? over = StairStructures.FlightsOver(cx, cz);
+        Assert.NotNull(over);
+        Assert.Contains(second, over!);
+        Assert.DoesNotContain(first, over!);
     }
 }

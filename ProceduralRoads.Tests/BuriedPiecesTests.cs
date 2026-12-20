@@ -197,7 +197,7 @@ public class BuriedPiecesTests : IDisposable
         WorldGenerator world = new SlopeWorld();
         _scope.WithWorld(world);
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-30f, -10f), new(30f, 10f) }, 4f, world);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-30f, -10f), new(30f, 10f) }, 4f, world, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadSpatialGrid.CommitAppendCuts(new[] { new Vector3(-8f, 25f, 12f), new Vector3(-7f, 25f, 13f) }, StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
         var zone = new Vector2s(0, 0);
@@ -205,7 +205,7 @@ public class BuriedPiecesTests : IDisposable
         RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, hm.m_terrainComp!);
         TerrainComp tc = hm.m_terrainComp!;
         int grid = tc.m_width + 1;
-        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world));
+        Func<int, int, float> finished = RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
         int changed = 0;
         for (int vz = 0; vz < grid; vz++)
             for (int vx = 0; vx < grid; vx++)
@@ -236,7 +236,7 @@ public class BuriedPiecesTests : IDisposable
         WorldGenerator world = new FlatWorld();
         _scope.WithWorld(world);
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, 4f, world);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, 4f, world, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         StairStructures.Reset();
         StairRun Column(float x, float floorOff = 0f)
@@ -256,7 +256,7 @@ public class BuriedPiecesTests : IDisposable
         RoadSpatialGrid.CommitAppendCuts(cuts, StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
 
         var byPrefab = new Dictionary<string, int>();
-        int dropped = StairStructures.SettleOnFinishedGround(RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world)), byPrefab);
+        int dropped = StairStructures.SettleOnFinishedGround(RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current), byPrefab);
 
         Assert.Equal(1, dropped);
         Assert.Equal(1, byPrefab["stone_pillar"]);
@@ -301,26 +301,64 @@ public class BuriedPiecesTests : IDisposable
     }
 
     /// <summary>
-    /// A bridge's end stairs are laid whole and their steps wholly in the ground left out by the one owner, as a staircase's
-    /// and the viaduct's are (BridgeLayout.LeaveOutBuried, BuriedPieces.Omit, the bridge read by the support rule), not at
-    /// emit by burial alone: an end whose two steps stand under the bank at 10 m lays all four (two lanes), and the bridge
-    /// leaves them out, carrying nothing. Before, BridgeLayout.EmitSteps dropped them as it laid them (and StoneGround.Place,
-    /// StairRailing's rails and posts likewise), without asking whether anything stood on them.
+    /// A 4 m stone flight whose row 3 has its left lane in a bank (a 2 m tread under the ground there, z 6 to 8), that lane left
+    /// out buried (StairKit.Dress, BuriedPieces.Omit): the kept lane's railing follows the row's real edge, its outer side,
+    /// and lays no rail nor post down the staircase's middle where the lane was left out (StairRailing.Lay's buried): no
+    /// 26 degree beam at (0, 44, 7) nor post at (0, 44.5, 8).
     /// </summary>
     [Fact]
-    public void ABridgesEndStepsInTheGroundAreLeftOutByTheOneOwnerNotAsTheyAreLaid()
+    public void AFourMetreRowsLaneLeftOutBuriedLeavesNoRailDownTheMiddle()
     {
-        var world = new FlatAt10();
-        _scope.WithWorld(world);
-        var crossing = RoadCrossing.Between(new Vector2(0f, 0f), new Vector2(20f, 0f), riverbedHeight: 5f, fairwayCenter: new Vector2(10f, 0f),
-            fairwayWidth: 0f, CrossingKind.Bridge, FordStyle.None);
-        var end = new StructureEnds.End(new Vector2(0f, 0f), new Vector2(1f, 0f), 8f, 2);
-        var pieces = new List<StructurePiece>();
-        BridgeLayout.LayEndStairs(pieces, _ => 10f, end, new Vector2(0f, 1f), new BridgeLayout.Ruin(77, crossing), 0, "stone_stair", carry: false);
-        List<StructurePiece> steps = pieces.FindAll(p => p.Kind == StructurePieceKind.Stair);
-        Assert.Equal(4, steps.Count);
-        Assert.All(steps, p => Assert.True(BuriedPieces.Buried(p.Prefab, p.Position, p.YawDegrees, (_, _) => 10f), $"step at {p.Position}"));
-        BridgeLayout.LeaveOutBuried(pieces, _ => 10f, crossing, world, p => p.Kind == StructurePieceKind.Stair);
-        Assert.DoesNotContain(pieces, p => p.Kind == StructurePieceKind.Stair);
+        StairKit kit = StairKit.Stone;
+        static float Slope(float x, float z) => 40f + z / 2f - 0.6f;
+        StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 0f, 0f, 0f, 0f, 0f, 0f }, kit, Slope);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, kit);
+        static float Finished(int x, int z) => x <= 0 && x >= -3 && z >= 5 && z <= 9 ? 46f : Slope(x, z);
+        List<StructurePiece> dressed = kit.Dress(run, (x, z) => Finished(Mathf.RoundToInt(x), Mathf.RoundToInt(z)), Finished, false);
+        bool Walked(StructurePiece p) => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor;
+        static bool InRow(StructurePiece p) => p.Position.z > 5.6f && p.Position.z < 8.4f;
+        Assert.DoesNotContain(dressed, p => Walked(p) && InRow(p) && p.Position.x < 0f);
+        Assert.Contains(dressed, p => Walked(p) && InRow(p) && p.Position.x > 0f);
+        var middle = dressed.Where(p => !Walked(p) && p.Kind != StructurePieceKind.StairSupport && InRow(p) && Mathf.Abs(p.Position.x) < 0.6f).ToList();
+        Assert.True(middle.Count == 0, string.Join("; ", middle.Select(p => FormattableString.Invariant($"{p.Prefab} at ({p.Position.x:F2}, {p.Position.y:F2}, {p.Position.z:F2})"))));
+        // Its outer side, the row's real edge, railed.
+        Assert.Contains(dressed, p => !Walked(p) && p.Kind != StructurePieceKind.StairSupport && InRow(p) && p.Position.x > 1.6f);
+    }
+
+    /// <summary>One stair wide, a row left out buried in a bank across the flight leaves the rows below and above it railed on
+    /// both their sides: the edges a buried piece opens are only those it lies beside, at their height.</summary>
+    [Fact]
+    public void A2mRowLeftOutBuriedLeavesTheRowsBesideItRailed()
+    {
+        StairKit kit = StairKit.Stone;
+        static float Slope(float x, float z) => 40f + z / 2f - 0.6f;
+        StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 0f, 0f, 0f, 0f, 0f, 0f }, kit, Slope, width: 2f);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, kit);
+        static float Finished(int x, int z) => x >= -3 && x <= 3 && z >= 5 && z <= 9 ? 46f : Slope(x, z);
+        List<StructurePiece> dressed = kit.Dress(run, (x, z) => Finished(Mathf.RoundToInt(x), Mathf.RoundToInt(z)), Finished, false);
+        static bool Walked(StructurePiece p) => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor;
+        Assert.DoesNotContain(dressed, p => Walked(p) && p.Position.z > 5.6f && p.Position.z < 8.4f);
+        foreach (float z in new[] { 5f, 9f })
+            foreach (int side in new[] { -1, 1 })
+                Assert.True(dressed.Exists(p => !Walked(p) && p.Kind != StructurePieceKind.StairSupport && Mathf.Abs(p.Position.z - z) < 1.1f
+                    && p.Position.x * side > 0.6f), FormattableString.Invariant($"the row at z {z} unrailed on its side {side}"));
+    }
+
+    /// <summary>An edge opens onto a piece left out buried only where that piece lies all along it (its quarters and middle):
+    /// a buried floor beside half a kept floor's side, its middle among them, leaves that side railed; beside the whole of it,
+    /// open (StairRailing.Lay's buried).</summary>
+    [Theory]
+    [InlineData(1.8f, true)]
+    [InlineData(1f, false)]
+    public void AnEdgeOpensOntoABuriedPieceOnlyAllAlongIt(float buriedZ, bool railed)
+    {
+        StairKit kit = StairKit.Stone;
+        StructurePiece Floor(float x, float z) => new() { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(x, 10f - kit.FloorTop, z), YawDegrees = 0f };
+        var walking = new List<StructurePiece> { Floor(1f, 1f) };
+        var ends = new[] { new StairEnd(new Vector2(40f, 40f), new Vector2(40f, 40f), false) };
+        List<StructurePiece> railing = StairRailing.Lay(kit, walking, ends, (x, z) => 0f, width: 4f, buried: new[] { Floor(-1f, buriedZ) });
+        bool left = railing.Exists(p => Mathf.Abs(p.Position.x) < 0.3f && p.Position.z > 0.2f && p.Position.z < 1.8f);
+        Assert.True(left == railed, FormattableString.Invariant($"its side beside the buried floor at z {buriedZ} {(left ? "railed" : "open")}"));
+        Assert.Contains(railing, p => Mathf.Abs(p.Position.x - 2f) < 0.3f);
     }
 }

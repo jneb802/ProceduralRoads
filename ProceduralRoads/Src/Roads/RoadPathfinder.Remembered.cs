@@ -25,8 +25,7 @@ public partial class RoadPathfinder
     }
 
     private bool m_remembers;
-    private readonly List<SearchAnswered> m_remembered = new();
-    private int m_rememberedNetwork;
+    private readonly GenerationCache<SearchAsked, SearchAnswered> m_remembered = new("paths", MostRemembered, CacheEviction.Fifo, 3000, new AskedComparer());
     /// <summary>The failure line of this pathfinder's last search, or null where it found a path.</summary>
     private string? m_lastFailure;
     /// <summary>The most searches remembered on one network: a road's searches again and its re-routes between two writes.</summary>
@@ -40,13 +39,16 @@ public partial class RoadPathfinder
     private sealed class SearchAsked
     {
         public (Vector2 at, float cost)[] Starts = null!, Ends = null!;
-        public Vector2? ExemptStart, ExemptEnd, LocationStart, LocationEnd, JoinedThrough;
+        public Vector2? ExemptStart, ExemptEnd, JoinedThrough;
+        public RoadLocationProtection.Targets Locations;
         public int? IterationLimit;
         public int[] Settings = null!;
         public WorldGenerator World = null!;
         public Vector2i[] NoStairs = null!, StairOpen = null!, Earthwork = null!;
         public (Vector2 from, Vector2 to)[] NoJumps = null!, NoViaducts = null!;
         public (Vector2 at, float radius)[] GridOnly = null!;
+        /// <summary>The stair layer refused a staircase on the road being built: the entry is whole (RoadPathfinder.StairLayerRefused).</summary>
+        public bool StairLayerRefused;
     }
 
     private sealed class SearchAnswered
@@ -71,7 +73,7 @@ public partial class RoadPathfinder
         Fords ? 1 : 0, Bridges ? 1 : 0, Bits(BridgeCostFixed), Bits(BridgeCostPerMeter), Bits(BridgeHeightShare), Viaducts ? 1 : 0, Bits(ViaductCostFixed),
         Bits(ViaductCostPerMeter), Bits(ViaductEndStairCostPerMeter), Bits(ViaductApproachReach), Bits(ViaductApproachFactor), Stairs ? 1 : 0, Bits(StairCostFixed), Bits(StairCostPerMeterClimbed),
         Bits(MaxGrade), Bits(ReuseFactor), Bits(LocationClearance), QuadVariance ? 1 : 0, Bits(TurnLimitDegrees), Bits(Meander),
-        Bits(TurnWeight), MaxIterations, Bits(JunctionStep), Bits(SqueezeCorridor), RoadCrossingDetector.Shallows ? 1 : 0,
+        Bits(TurnWeight), MaxIterations, Bits(JunctionStep), Bits(SqueezeCorridor), Rules.Shallows ? 1 : 0,
         StopsAtItsGoal ? 1 : 0,
     };
 
@@ -91,10 +93,10 @@ public partial class RoadPathfinder
         for (int i = 0; i < e.Length; i++) e[i] = ends[i];
         return new SearchAsked
         {
-            Starts = s, Ends = e, ExemptStart = exemptStart, ExemptEnd = exemptEnd, LocationStart = locations.Start, LocationEnd = locations.End,
+            Starts = s, Ends = e, ExemptStart = exemptStart, ExemptEnd = exemptEnd, Locations = locations,
             JoinedThrough = joinedThrough, IterationLimit = iterationLimit, Settings = SettingsNow(), World = m_worldGen,
             NoStairs = Cells(m_noStairs), StairOpen = Cells(m_stairOpen), Earthwork = Cells(m_earthworkPenalty), NoJumps = m_noJumps.ToArray(),
-            GridOnly = m_gridOnly.ToArray(), NoViaducts = m_noViaducts.ToArray(),
+            GridOnly = m_gridOnly.ToArray(), NoViaducts = m_noViaducts.ToArray(), StairLayerRefused = m_stairLayerRefused,
         };
     }
 
@@ -126,12 +128,30 @@ public partial class RoadPathfinder
         return true;
     }
 
+    /// <summary>The memo key: asked again with all of it the same (<see cref="Same(SearchAsked, SearchAsked)"/>); hashed by what it reads first.</summary>
+    private sealed class AskedComparer : IEqualityComparer<SearchAsked>
+    {
+        public bool Equals(SearchAsked? a, SearchAsked? b) => a != null && b != null && Same(a, b);
+
+        public int GetHashCode(SearchAsked a)
+        {
+            unchecked
+            {
+                int h = a.Starts.Length * 31 + a.Ends.Length;
+                foreach (var s in a.Starts) h = (h * 31 + Bits(s.at.x)) * 31 + Bits(s.at.y);
+                foreach (var e in a.Ends) h = (h * 31 + Bits(e.at.x)) * 31 + Bits(e.at.y);
+                foreach (int v in a.Settings) h = h * 31 + v;
+                return h;
+            }
+        }
+    }
+
     private static bool Same(SearchAsked a, SearchAsked b)
     {
-        if (!ReferenceEquals(a.World, b.World) || a.IterationLimit != b.IterationLimit) return false;
+        if (!ReferenceEquals(a.World, b.World) || a.IterationLimit != b.IterationLimit || a.StairLayerRefused != b.StairLayerRefused) return false;
         if (!Same(a.Starts, b.Starts) || !Same(a.Ends, b.Ends)) return false;
-        if (!Same(a.ExemptStart, b.ExemptStart) || !Same(a.ExemptEnd, b.ExemptEnd) || !Same(a.LocationStart, b.LocationStart)
-            || !Same(a.LocationEnd, b.LocationEnd) || !Same(a.JoinedThrough, b.JoinedThrough)) return false;
+        if (!Same(a.ExemptStart, b.ExemptStart) || !Same(a.ExemptEnd, b.ExemptEnd) || !a.Locations.Same(b.Locations)
+            || !Same(a.JoinedThrough, b.JoinedThrough)) return false;
         if (a.Settings.Length != b.Settings.Length) return false;
         for (int i = 0; i < a.Settings.Length; i++) if (a.Settings[i] != b.Settings[i]) return false;
         return Same(a.NoJumps, b.NoJumps) && Same(a.NoViaducts, b.NoViaducts) && Same(a.GridOnly, b.GridOnly) && Same(a.NoStairs, b.NoStairs) && Same(a.StairOpen, b.StairOpen) && Same(a.Earthwork, b.Earthwork);
@@ -140,17 +160,14 @@ public partial class RoadPathfinder
     /// <summary>The search asked so on the network as it stands, or null; what was remembered on another network is forgotten.</summary>
     private SearchAnswered? Recall(SearchAsked asked)
     {
-        int network = RoadNetworkGenerator.IslandNetworkVersion;
-        if (network != m_rememberedNetwork) { m_remembered.Clear(); m_rememberedNetwork = network; return null; }
-        foreach (SearchAnswered known in m_remembered)
-            if (Same(known.Asked, asked)) return known;
-        return null;
+        m_remembered.Enter(RoadNetworkGenerator.IslandNetworkVersion);
+        return m_remembered.TryGet(asked, out SearchAnswered? known) ? known : null;
     }
 
     private void Remember(SearchAsked asked, List<Vector2>? path, Dictionary<(int x, int z), (int steps, int landings)>? squeezedBefore)
     {
         // A search that wrote to the network (none does) or met another network is not remembered.
-        if (RoadNetworkGenerator.IslandNetworkVersion != m_rememberedNetwork) return;
+        if (RoadNetworkGenerator.IslandNetworkVersion != m_remembered.Network) return;
         var squeezes = new List<KeyValuePair<(int x, int z), (int steps, int landings)>>();
         foreach (var hit in m_squeezeHits)
         {
@@ -158,8 +175,7 @@ public partial class RoadPathfinder
             if (squeezedBefore != null && squeezedBefore.TryGetValue(hit.Key, out var had)) (steps, landings) = (steps - had.steps, landings - had.landings);
             if (steps != 0 || landings != 0) squeezes.Add(new KeyValuePair<(int x, int z), (int steps, int landings)>(hit.Key, (steps, landings)));
         }
-        if (m_remembered.Count >= MostRemembered) m_remembered.RemoveAt(0);
-        m_remembered.Add(new SearchAnswered
+        m_remembered.Set(asked, new SearchAnswered
         {
             Asked = asked, Path = path == null ? null : new List<Vector2>(path), Cost = LastPathCost, StairSteps = LastStairSteps.ToArray(),
             ViaductJumps = LastViaductJumps.ToArray(), StartIndex = LastStartIndex, EndIndex = LastEndIndex, Iterations = m_lastIterations,

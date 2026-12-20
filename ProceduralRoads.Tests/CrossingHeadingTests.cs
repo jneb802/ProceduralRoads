@@ -41,13 +41,14 @@ public class CrossingHeadingTests
         }
     }
 
-    /// <summary>Two land patches too narrow for a bank to be re-found on any
-    /// turned line: the reviewer's shape, which is what makes it unturnable.
-    /// The far patch lies due east, on a grid heading the router jumps on.</summary>
+    /// <summary>Two square land patches across 32 m of river, <see cref="Half"/> each way from (0, 0) and (32, 0). At 0.6
+    /// (the reviewer's shape) neither is wide enough for a bank to be re-found on a turned line, nor for a bridge's end to be
+    /// met at its gates (StructureEnds.Gates), so the search never buys the jump; at 6 (12 m square) the ends are met.</summary>
     private sealed class NarrowBanksWorld : WorldGenerator
     {
-        private static bool Land(float x, float z) =>
-            Mathf.Abs(z) < 0.6f && (Mathf.Abs(x) < 0.6f || Mathf.Abs(x - 32f) < 0.6f);
+        public float Half = 0.6f;
+        private bool Land(float x, float z) =>
+            Mathf.Abs(z) < Half && (Mathf.Abs(x) < Half || Mathf.Abs(x - 32f) < Half);
         public override float GetHeight(float x, float z) => Land(x, z) ? 33f : 26f;
         public override Heightmap.Biome GetBiome(float x, float z, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x, float z, out float weight, out float width)
@@ -61,14 +62,10 @@ public class CrossingHeadingTests
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
             .SetValue(null, pathfinder);
 
-    // Every ford style weight back to its default, the span's too: the two-weight overload keeps the span's, so a test that
-    // set it to 0 left the next class's generation picking among wade and raise only (a later network's wade raised).
     private static void TearDownGeneration()
     {
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
-        RoadCrossingDetector.SetFordStyleWeights(RoadConstants.DefaultFordStyleWeight, RoadConstants.DefaultFordStyleWeight,
-            RoadConstants.DefaultFordStyleWeight);
     }
 
     // ---- the defect: an accepted route losing its bridge ----
@@ -76,42 +73,39 @@ public class CrossingHeadingTests
     [Fact]
     public void AnUnturnableSiteKeepsTheBridgeTheRouterPriced()
     {
-        // The pathfinder accepts this jump and prices it; the detector cannot
-        // find a turned line, because neither bank is wide enough to re-find.
-        // Dropping the crossing here would leave the accepted path painted as
-        // ordinary road across 32 m of river.
-        var world = new NarrowBanksWorld();
-        var router = new RoadPathfinder(world) { Bridges = true, Fords = false };
+        // The defect: an accepted jump dropped by the detector, the path painted as ordinary road across 32 m of river.
+        // Banks too narrow to turn are too narrow for a bridge's ends too, so the search refuses the jump itself: no path,
+        // nothing painted across.
+        var narrow = new NarrowBanksWorld();
+        Assert.Null(new RoadPathfinder(narrow, RoadRules.Plain) { Bridges = true, Fords = false }.FindPath(new Vector2(0f, 0f), new Vector2(32f, 0f)));
+
+        // Where its ends are met, the detector keeps the bridge the router priced, on its line: the banks are the patches'
+        // shores on the accepted jump (x 6 and 26), not banks re-found somewhere else.
+        var world = new NarrowBanksWorld { Half = 6f };
+        var router = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false };
         var path = router.FindPath(new Vector2(0f, 0f), new Vector2(32f, 0f));
         Assert.NotNull(path);
 
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: false));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.Equal(CrossingKind.Bridge, crossing.Kind);
-
-        // It kept the line the router priced: the banks are the ones on the
-        // accepted jump, not banks re-found somewhere else.
-        Assert.True(Vector2.Distance(crossing.FromBank, new Vector2(0f, 0f)) < 2f, $"near bank at {crossing.FromBank}");
-        Assert.True(Vector2.Distance(crossing.ToBank, new Vector2(32f, 0f)) < 2f, $"far bank at {crossing.ToBank}");
-        // This fixture's retained bearing happens to be 90 deg, which IS on the
-        // grid, so it cannot show the unturnable REPORT -- only that the
-        // crossing survived, which is the defect being held down here.
+        Assert.True(Vector2.Distance(crossing.FromBank, new Vector2(6f, 0f)) < 2f, $"near bank at {crossing.FromBank}");
+        Assert.True(Vector2.Distance(crossing.ToBank, new Vector2(26f, 0f)) < 2f, $"far bank at {crossing.ToBank}");
     }
 
     [Fact]
     public void AnUnturnableSpanFordWadesOrRaisesRatherThanVanishing()
     {
-        // A span is pieces, so it needs a placeable heading; wading and raising
-        // are terrain and need nothing. Given a site that cannot be turned, the
-        // ford must change STYLE, not disappear.
-        var world = new NarrowBanksWorld();
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight).AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(0f, 0f, 1f);   // Span, if it can
-        var router = new RoadPathfinder(world) { Bridges = true, Fords = true };
+        // A ford never vanishes into painted road: on banks too narrow for its ends the search refuses the crossing (no
+        // path), and where its ends are met it is built (one crossing).
+        var spans = RoadRules.Plain.Fords(0f, 0f, 1f);   // Span, if it can
+        var narrow = new NarrowBanksWorld();
+        Assert.Null(new RoadPathfinder(narrow, spans) { Bridges = true, Fords = true }.FindPath(new Vector2(0f, 0f), new Vector2(32f, 0f)));
+
+        var world = new NarrowBanksWorld { Half = 6f };
+        var router = new RoadPathfinder(world, spans) { Bridges = true, Fords = true };
         var path = router.FindPath(new Vector2(0f, 0f), new Vector2(32f, 0f));
         Assert.NotNull(path);
-
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: true));
-        Assert.NotEqual(FordStyle.Span, crossing.Style);
+        Assert.Single(RoadCrossingDetector.Detect(path!, world, spans, bridges: true, fords: true));
     }
 
     // ---- the turn itself, and what the road does about it ----
@@ -122,12 +116,12 @@ public class CrossingHeadingTests
         var world = new GullyWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        SetPathfinder(new RoadPathfinder(world) { Bridges = true, Fords = false });
+        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false });
         try
         {
             // A road at a bearing deliberately between two of the sixteen.
             Assert.True(RoadNetworkGenerator.GenerateRoad(
-                new Vector2(-60f, -30f), 0f, new Vector2(60f, 30f), 0f, 4f, "turned"));
+                new Vector2(-60f, -30f), 0f, new Vector2(60f, 30f), 0f, 4f, TestRecord.Current, "turned"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
 
             float heading = BridgeLayout.YawDegrees(crossing.Direction);
@@ -177,10 +171,10 @@ public class CrossingHeadingTests
     public void EveryCrossingIsBuiltOnAHeadingTheHammerCanTurnTo(float startZ, float endZ)
     {
         var world = new GullyWorld();
-        var router = new RoadPathfinder(world) { Bridges = true, Fords = false };
+        var router = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false };
         var path = router.FindPath(new Vector2(-60f, startZ), new Vector2(60f, endZ));
         Assert.NotNull(path);
-        var crossings = RoadCrossingDetector.Detect(path!, world, bridges: true, fords: false);
+        var crossings = RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false);
         Assert.NotEmpty(crossings);
 
         foreach (var c in crossings)
@@ -250,11 +244,11 @@ public class CrossingHeadingTests
     public void AnAlreadyPlaceableCrossingKeepsTheExactBanksTheRouterPriced()
     {
         var world = new GullyWorld();
-        var router = new RoadPathfinder(world) { Bridges = true, Fords = false };
+        var router = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false };
         var path = router.FindPath(new Vector2(-60f, 0f), new Vector2(60f, 0f));   // due east: 90 deg
         Assert.NotNull(path);
 
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: false));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(crossing.Direction)));
 
         // The banks are the water's edge on the accepted line: x = +-HalfWidth,
@@ -284,7 +278,7 @@ public class CrossingHeadingTests
             new(-16f, -16f), new(-16f, -8f), new(-16f, 0f),
             new(16f, 0f), new(16f, 8f), new(16f, 16f),
         };
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: false));
 
         // The water's edge on the accepted jump: |x| = 12, on the road's row.
         Assert.InRange(crossing.FromBank.x, -12.01f, -11.99f);
@@ -303,7 +297,7 @@ public class CrossingHeadingTests
         // land in front of the crossing is spoken for and paints no near approach (painted in
         // FallingBackReturnsThePathIntervalTooWithAFollowingCrossingBehindIt).
         var reviewer = new List<Vector2> { new(-16f, -8f), new(-16f, 0f), new(16f, 0f), new(16f, 8f) };
-        var fallback = Assert.Single(RoadCrossingDetector.Detect(reviewer, world, bridges: true, fords: false));
+        var fallback = Assert.Single(RoadCrossingDetector.Detect(reviewer, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(fallback.Direction)));
         Assert.InRange(fallback.FromBank.y, -0.01f, 0.01f);
         Assert.InRange(fallback.ToBank.y, -0.01f, 0.01f);
@@ -341,7 +335,7 @@ public class CrossingHeadingTests
                 new(-16f, -28f), new(-16f, 0f), new(16f, 0f),
                 new(16f, 8f), new(36f, 8f), new(68f, 8f), new(120f, 8f),
             };
-            var crossings = RoadCrossingDetector.Detect(path, world, bridges: true, fords: false);
+            var crossings = RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: false);
             Assert.Equal(2, crossings.Count);
             foreach (var c in crossings)
                 Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(c.Direction)),
@@ -417,7 +411,7 @@ public class CrossingHeadingTests
     /// of eight unit grid directions, so its bearing is a multiple of 45
     /// degrees and already placeable (see
     /// ACrossingScanOnlyWalksTheEightGridDirections), and the one way a router
-    /// crossing used to come back off-grid -- the bank-top climb -- is now
+    /// crossing could come back off-grid -- the bank-top climb -- is
     /// resolved by preferring the water's edge, not by turning. So the path is
     /// supplied at an off-grid bearing and painted the way the generator paints
     /// one, which exercises the turn and the painter together.
@@ -442,7 +436,7 @@ public class CrossingHeadingTests
             float bearing = BridgeLayout.YawDegrees((path[2] - path[1]).normalized);
             Assert.False(BridgeLayout.HeadingIsPlaceable(bearing), $"fixture bearing {bearing:F2}");
 
-            var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
+            var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: false));
             float heading = BridgeLayout.YawDegrees(crossing.Direction);
 
             // PRECONDITION: this case must actually exercise a changed heading.
@@ -467,16 +461,16 @@ public class CrossingHeadingTests
     [Fact]
     public void HowFarATurnMovesABridgehead_Measured()
     {
-        // The bound quoted in the handoff was half the span times sin(half a
-        // step), which assumes the endpoints are rotated rigidly. They are not:
+        // A bound of half the span times sin(half a
+        // step) assumes the endpoints are rotated rigidly. They are not:
         // the banks are re-found on the terrain along the turned line, and
         // NearestPlaceableHeadings may fall through to a neighbouring heading.
         // So measure it on a fixture instead of asserting the arithmetic.
         var world = new GullyWorld();
-        var router = new RoadPathfinder(world) { Bridges = true, Fords = false };
+        var router = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false };
         var path = router.FindPath(new Vector2(-60f, -30f), new Vector2(60f, 30f));
         Assert.NotNull(path);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: false));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false));
 
         // Distance from each bridgehead to the nearest point of the road the
         // router accepted: what the painter has to bend across.

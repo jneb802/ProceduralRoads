@@ -13,23 +13,22 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadShoreFill
 {
-    /// <summary>How far under the ground a road may stand on (the shallow line; a swamp's deep line) water beside a
-    /// location is still land the road builds. Settable for tests; 0 is off (every water is water).</summary>
-    internal static float FillDepth = 2f;
+    /// <summary>How far under the ground a road may stand on water beside a location is still land the road builds, as set
+    /// (RoadRules.ShoreFillDepth, the network's record, RoadRules.OfNetwork: the search and the writer read the one value); 0 is off.</summary>
+    internal static float FillDepth => RoadRules.OfNetwork.ShoreFillDepth;
 
     /// <summary>Water the search would not walk at <paramref name="q"/> (<see cref="RoadWater.Walked"/>).</summary>
     internal static bool Wet(WorldGenerator world, Vector2 q, bool wade = true) => !RoadWater.Walked(world, q, wade);
 
     /// <summary>Water at <paramref name="q"/> a road standing at <paramref name="roadGround"/> cannot build out: a
     /// river, or ground more than <see cref="FillDepth"/> under the floor, or a fill past the earthwork cap.</summary>
-    internal static bool Unbuildable(WorldGenerator world, Vector2 q, float roadGround, bool wade = true)
+    internal static bool Unbuildable(WorldGenerator world, Vector2 q, float roadGround, RoadRules rules, bool wade = true)
     {
-        world.GetRiverWeight(q.x, q.y, out float river, out _);
-        if (RoadWater.River(river)) return true;
+        if (RoadWater.IsRiver(world, q)) return true;
         float h = RoadWater.Ground(world, q), floor = RoadWater.Floor(world, q, wade);
         if (h >= floor) return false;
         if (h < floor - FillDepth) return true;
-        return roadGround - h > RoadNetworkGenerator.EarthworkLimit;
+        return roadGround - h > rules.EarthworkLimit;
     }
 
     /// <summary>
@@ -38,7 +37,7 @@ public static class RoadShoreFill
     /// it is from the footprint's edge (infinity where no footprint is that near). Inside a footprint it is not:
     /// the search's own ends reach their centres there, and every other footprint is refused anyway.
     /// </summary>
-    internal static bool Squeezed(WorldGenerator world, Vector2 p, bool buildable, out float gap, bool wade = true)
+    internal static bool Squeezed(WorldGenerator world, Vector2 p, bool buildable, out float gap, RoadRules rules, bool wade = true)
     {
         gap = float.PositiveInfinity;
         float corridor = RoadPathfinder.SqueezeCorridor;
@@ -54,7 +53,7 @@ public static class RoadShoreFill
             {
                 float r = radius == 0 ? reach * 0.5f : reach;
                 Vector2 q = p + dir * r;
-                if (buildable && FillDepth > 0f ? Unbuildable(world, q, here, wade) : Wet(world, q, wade)) return true;
+                if (buildable && FillDepth > 0f ? Unbuildable(world, q, here, rules, wade) : Wet(world, q, wade)) return true;
             }
         }
         return false;
@@ -62,8 +61,8 @@ public static class RoadShoreFill
 
     /// <summary>Whether the search goes through <paramref name="p"/> only because the shallows beside it are built
     /// out: squeezed by water, not by water a road cannot build out.</summary>
-    internal static bool LetThrough(WorldGenerator world, Vector2 p, out float gap) =>
-        Squeezed(world, p, buildable: false, out gap) && !Squeezed(world, p, buildable: true, out _);
+    internal static bool LetThrough(WorldGenerator world, Vector2 p, out float gap, RoadRules rules) =>
+        Squeezed(world, p, buildable: false, out gap, rules) && !Squeezed(world, p, buildable: true, out _, rules);
 
     /// <summary>
     /// How much wider a road point's side slope is (on top of its blend margin) where the search let it through on
@@ -71,11 +70,11 @@ public static class RoadShoreFill
     /// fill spread's widest (<see cref="RoadEarthworkNoise.FillSpreadMax"/>; a road's centre keeps the location clearance
     /// off a footprint, so that reaches the corridor). 0 elsewhere. Read by the fill-spread owner
     /// (<see cref="RoadTerrainModifier.FillExtras"/>), so the zone gather's reach is unchanged. The same test as the
-    /// search's, so a network the old squeeze built has no point that gets it.
+    /// search's, so only a point the search let through on built-out shallows gets it.
     /// </summary>
-    internal static float Reach(WorldGenerator world, Vector2 p, float width)
+    internal static float Reach(WorldGenerator world, Vector2 p, float width, RoadRules rules)
     {
-        if (FillDepth <= 0f || !LetThrough(world, p, out float gap)) return 0f;
+        if (FillDepth <= 0f || !LetThrough(world, p, out float gap, rules)) return 0f;
         return Mathf.Clamp(RoadPathfinder.SqueezeCorridor - gap - width * 0.5f, 0f, RoadEarthworkNoise.FillSpreadMax);
     }
 }

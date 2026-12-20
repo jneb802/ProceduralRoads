@@ -9,7 +9,7 @@ namespace ProceduralRoads.Tests;
 /// the one finished-connection verdict the road's final check gives it, RoadStairRuns.ConnectionRefusal and the stair-end audit's
 /// reader, StairEnds.Read): one with no way off an end is a failed layout, and the arrival falls back.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstEntranceEndsTests : LocationsFirstTestBase
 {
     /// <summary>A Mistlands tower on a plateau, its entrance on top and its fallback with it (as a placed tower has), every
     /// staircase's top read with no way off it by the end reader. The staircase onto the entrance is refused as it is planned,
@@ -29,13 +29,13 @@ public partial class LocationsFirstTests
         };
         try
         {
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower");
+            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower");
             Assert.True(judged > 0, "no staircase onto the entrance was laid out to judge");
             Assert.True(built, "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
             Assert.Empty(StairStructures.Runs);
             // Fallen back onto the tower's fallback landing, the road climbing onto it as its own last stretch.
             Assert.True(PlacedLocations.Landed(tower.Centre));
-            Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f));
+            Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
             Assert.True(RoadNetworkGenerator.EntryStairsEndsRefused > 0, "no staircase was refused as it was planned");
         }
         finally { RoadStairRuns.EndsJudged = null; }
@@ -52,7 +52,7 @@ public partial class LocationsFirstTests
         RoadStairRuns.EndsJudged = (run, ends) => judged.Add(run.Pieces.ConvertAll(p => p.Position));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, "to the tower"),
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the tower"),
                 "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         }
         finally { RoadStairRuns.EndsJudged = null; }

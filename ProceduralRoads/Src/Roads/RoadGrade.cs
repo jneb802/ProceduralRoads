@@ -25,15 +25,25 @@ namespace ProceduralRoads;
 public static class RoadGrade
 {
     /// <summary>
-    /// The cap in force, <see cref="RoadConstants.DefaultMaxRoadGrade"/>;
-    /// settable for tests (a positive cap: there is no uncapped mode). One value, read by both
+    /// The cap in force, <see cref="RoadConstants.DefaultMaxRoadGrade"/>, as set (RoadRules.GradeCap, the config's
+    /// record; a positive cap: there is no uncapped mode). One value, read by both
     /// halves: the pathfinder takes it as its default and the spatial grid
     /// holds the stored profile to it. They were briefly two - the grid read
     /// the pathfinder's copy - which is a coupling with nothing to say for
     /// itself and two values to get out of step.
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
-    public static float Configured = RoadConstants.DefaultMaxRoadGrade;
+    public static float Configured => RoadRules.Ambient.GradeCap;
+
+    /// <summary>The rounding allowance a grade on the built ground is judged with: a rise is past the cap only where it
+    /// exceeds the cap over the run plus <see cref="BuiltRunAllowance"/> metres of run, plus <see cref="BuiltRiseAllowance"/> metres of rise
+    /// (rise &gt; cap * (run + 0.015) + 0.01). Named once, here, and read by both judges of the built ground: generation's
+    /// (RoadNetworkGenerator.FinishedRefusal, through RoadSpatialGrid.WorstOverLimit) and the offline gate (grade-check.py reads these two
+    /// lines). It is the export's 0.01 m rounding at its worst, and it holds the centimetres the terrain writer's fit and the game's mesh
+    /// move a road planned at the cap.</summary>
+    public const float BuiltRiseAllowance = 0.01f;
+    /// <summary>See <see cref="BuiltRiseAllowance"/>: the run allowance, metres.</summary>
+    public const float BuiltRunAllowance = 0.015f;
 
     /// <summary>The cap as a divisor: never under 0.01, so a cap at or near 0 does not divide by zero.</summary>
     public static float Floored => Mathf.Max(Configured, 0.01f);

@@ -13,7 +13,7 @@ namespace ProceduralRoads.Tests;
 /// into no Location, so the terrain writer left it unlevelled and unpainted: grass between the painted road outside the footprint
 /// and the wade at the porch.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The crypt's footprint here: 28 m round (a crypt's paint reaches past its levelling).</summary>
     private const float WideFootprint = 28f;
@@ -37,13 +37,13 @@ public partial class LocationsFirstTests
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(crypt.Centre, WideFootprint) });
         Vector2 roadEnd = new(0f, -50f);
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, walker);
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = CryptDirt, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, crypt.Ground(end.x, end.y),
-            crypt.Centre, RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            crypt.Centre, RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
 
         Assert.True(wayIn != null && planned != null, why);
         Assert.True(wayIn!.FollowTerrain, "the way in onto the landing in the pool is the road's own wade");

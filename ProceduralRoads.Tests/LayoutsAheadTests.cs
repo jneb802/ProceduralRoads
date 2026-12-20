@@ -56,7 +56,7 @@ public sealed class LayoutsAheadTests : IDisposable
         // Keep the real spare workers outside the queue until the first layout has decided its stretch.
         lock (Gate)
         {
-            Assert.NotNull(RoadStairRuns.Lay(path, steps, new List<RoadCrossing>(), WorldGenerator.instance!));
+            Assert.NotNull(RoadStairRuns.Lay(path, steps, new List<RoadCrossing>(), WorldGenerator.instance!, TestRecord.Current));
             var jobs = new List<object>();
             foreach (object job in (IEnumerable)Queue) jobs.Add(job);
             Assert.NotEmpty(jobs);
@@ -72,7 +72,8 @@ public sealed class LayoutsAheadTests : IDisposable
         object job = Activator.CreateInstance(type, new object[] { new RoadStairRuns.PlanKey(new Vector2(0f, 0f), new Vector2(0f, 24f), StairKit.Stone,
             RoadStairRuns.LayoutGround.Lattice(WorldGenerator.instance!), null, null, null, StairCover.RoadStaircase, 0,
             null, null, StairLayout.MaxExpansions, int.MaxValue, int.MaxValue, true, null, null, null, null, null,
-            0f, false, RoadStairRuns.GroundGeneration, false, StairLayout.EndGuardReach), make, 0, false })!;
+            0f, false, RoadStairRuns.GroundGeneration, false, StairLayout.EndGuardReach,
+            StairKeepOut.ForRoadStairs(WorldGenerator.instance!, out _, null, RoadStairRuns.Width, new Vector2(0f, 0f), new Vector2(0f, 24f), TestRecord.Current)), make, 0, false })!;
         var list = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(type))!;
         list.Add(job);
         Ahead.GetProperty("Mine", StaticPrivate)!.SetValue(null, list);
@@ -134,7 +135,7 @@ public sealed class LayoutsAheadTests : IDisposable
         Assert.True(entered.Wait(5000));
         Type generationType = typeof(RoadLifecycleManager).GetNestedType("Generation", BindingFlags.NonPublic)!;
         object generation = Activator.CreateInstance(generationType, BindingFlags.Instance | BindingFlags.NonPublic, null,
-            new object[] { WorldGenerator.instance!, ZoneSystem.instance!, new RoadLifecycleManager.GenerationRequest() }, null)!;
+            new object[] { WorldGenerator.instance!, ZoneSystem.instance!, new RoadLifecycleManager.GenerationRequest(RoadRules.Plain, NetworkCutoff.Next.Nothing) }, null)!;
         FieldInfo current = typeof(RoadLifecycleManager).GetField("m_generation", StaticPrivate)!;
         current.SetValue(null, generation);
         var cancellation = (CancellationTokenSource)generationType.GetField("Cancellation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(generation)!;
@@ -166,6 +167,30 @@ public sealed class LayoutsAheadTests : IDisposable
         }
         Assert.True(prompt, "Take stayed asleep after generation cancellation");
         Assert.IsAssignableFrom<OperationCanceledException>(await taking);
+    }
+
+    [Fact]
+    public void FailedSecondStartDrainsFirstWorkerAndAllowsANewOpening()
+    {
+        RoadStairRuns.LayoutsAhead.Stop(opening);
+        var attempted = new List<Thread>();
+        var failure = new InvalidOperationException("Second worker could not start");
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() =>
+            RoadStairRuns.LayoutsAhead.Start(t =>
+            {
+                attempted.Add(t);
+                if (attempted.Count == 2) throw failure;
+            })));
+        Assert.Equal(2, attempted.Count);
+        Assert.All(attempted, t => Assert.False(t.IsAlive));
+        var next = RoadStairRuns.LayoutsAhead.Start();
+        try
+        {
+            Assert.NotNull(next);
+            Assert.Equal(2, next!.Threads.Count);
+            Assert.All(next.Threads, t => Assert.True(t.IsAlive));
+        }
+        finally { RoadStairRuns.LayoutsAhead.Stop(next); }
     }
 
     /// <summary>A run's end stops only the workers its own start opened: a start while workers run opens nothing and its end

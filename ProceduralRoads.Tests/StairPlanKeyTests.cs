@@ -11,10 +11,9 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road staircase's layout is kept under the call that lays it (RoadStairRuns.Plan, keyed by RoadStairRuns.PlanKey):
 /// every input bit for bit, as RowLay and LocationLay key theirs. Two calls that differ in any one input never share a layout,
-/// and a road laid from the cache gets exactly the staircases it got laid afresh. Before, a hash of the call rounded its ends
-/// to 10 cm, its corridor to a metre and its headings to the search's step and left out its burial cap and landings (with a
-/// corridor), its foot height (without one) and its allowance: a call a few centimetres off another was handed the other's
-/// layout.
+/// and a road laid from the cache gets exactly the staircases it got laid afresh. Nothing is rounded or left out of the key (its
+/// ends, corridor, headings, burial cap, landings, foot height and allowance), so a call a few centimetres off another is
+/// never handed the other's layout.
 /// </summary>
 public class StairPlanKeyTests : IDisposable
 {
@@ -31,11 +30,29 @@ public class StairPlanKeyTests : IDisposable
 
     private readonly SlopeWorld _world = new();
 
-    private sealed class SharedFloorValleyWorld : WorldGenerator
+    private class SharedFloorValleyWorld : WorldGenerator
     {
         public override float GetHeight(float wx, float wy) => CantileverTests.SharedFloorValleyGround(wx, wy);
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override int GetSeed() => 76;
+    }
+
+    /// <summary>The valley, its ground read by the road's own thread held from when it has offered a layout ahead
+    /// (RoadStairRuns.LayoutsAhead.Offered) until a worker has laid one (LayoutsAhead.Laid): a layout laid ahead is then ready
+    /// before the road asks for it, however the threads are scheduled. Unheld, the road could lay every rung itself before a
+    /// worker finished one, and nothing was laid ahead.</summary>
+    private sealed class AheadGate : SharedFloorValleyWorld
+    {
+        private int _owner = -1, _offered, _laid;
+        internal void Arm(int offered, int laid) { _offered = offered; _laid = laid; _owner = Environment.CurrentManagedThreadId; }
+        private static int Offered => System.Threading.Volatile.Read(ref RoadStairRuns.LayoutsAhead.Offered);
+        private static int Laid => System.Threading.Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid);
+        public override float GetHeight(float wx, float wy)
+        {
+            if (Environment.CurrentManagedThreadId == _owner && Offered > _offered && Laid <= _laid)
+                Assert.True(System.Threading.SpinWait.SpinUntil(() => Laid > _laid, 60000), "a layout was offered ahead and none laid in 60 s");
+            return base.GetHeight(wx, wy);
+        }
     }
 
     /// <summary>The road through a valley (StairRowLayTests.ValleyRoad): down to the bottom at index 4, up to index 6.</summary>
@@ -93,8 +110,14 @@ public class StairPlanKeyTests : IDisposable
         "generation" => 7,
         "unpricedLedge" => false,
         "endGuardReach" => 8f,
+        "keepOut" => Bodies,
+        "restFloors" => (int?)4,
+        "skipRelaxed" => false,
         _ => throw new InvalidOperationException($"{p.Name}: not covered by this test"),
     }).ToArray();
+
+    /// <summary>The bodies a key's walk keeps out of (its KeepOut, StairKeepOut.ForRoadStairs in KeyOf): one pier's box.</summary>
+    private static readonly StairKeepOut Bodies = new(new[] { new StairKeepOut.Box(new Vector2(14f, 3f), new Vector2(1f, 0f), 1f, 1f, 39f, 42f) });
 
     private static RoadStairRuns.PlanKey Make(object?[] args) => (RoadStairRuns.PlanKey)Ctor.Invoke(args);
 
@@ -124,12 +147,16 @@ public class StairPlanKeyTests : IDisposable
                 yield return (name + ".Travel", new RoadEndRing(g.Centre, g.Travel + 0.25f, g.Height, g.Through));
                 yield return (name + ".Height", new RoadEndRing(g.Centre, g.Travel, g.Height + 0.004f, g.Through));
                 yield return (name + ".Through", new RoadEndRing(g.Centre, g.Travel, g.Height, !g.Through));
-                yield return (name + ".Radius", new RoadEndRing(g.Centre, g.Travel, g.Height, g.Through, RoadNetworkGenerator.RoadWidth + 1f));
+                yield return (name + ".Radius", new RoadEndRing(g.Centre, g.Travel, g.Height, g.Through, RoadConstants.RoadWidth + 1f));
                 yield return (name + " none", null);
                 break;
             case ValueTuple<Vector2, float> ap:
                 yield return (name + ".centre", ((Vector2 centre, float radius)?)(new Vector2(ap.Item1.x + 0.03f, ap.Item1.y), ap.Item2));
                 yield return (name + ".radius", ((Vector2 centre, float radius)?)(ap.Item1, ap.Item2 + 0.03f));
+                yield return (name + " none", null);
+                break;
+            case StairKeepOut:
+                yield return (name + ": other bodies", new StairKeepOut(new[] { new StairKeepOut.Box(new Vector2(20f, 3f), new Vector2(1f, 0f), 1f, 1f, 39f, 42f) }));
                 yield return (name + " none", null);
                 break;
             case StairKit kit:
@@ -196,7 +223,7 @@ public class StairPlanKeyTests : IDisposable
     private StairPlan Plan(Vector2 a, Vector2 b, float? arriving, float? leaving, List<Vector2>? corridor, bool retried = false)
     {
         MethodInfo plan = typeof(RoadStairRuns).GetMethod("Plan", BindingFlags.NonPublic | BindingFlags.Static)!;
-        object?[] given = { a, b, StairKit.Stone, RoadStairRuns.LayoutGround.Lattice(_world), arriving, leaving, corridor,
+        object?[] given = { a, b, StairKit.Stone, RoadStairRuns.LayoutGround.Lattice(_world), arriving, leaving, corridor, TestRecord.Current,
             StairCover.RoadStaircase, RoadStairRuns.TopLandings, null, null, retried, true };
         var args = new object?[plan.GetParameters().Length];
         for (int i = 0; i < args.Length; i++) args[i] = i < given.Length ? given[i] : Type.Missing;
@@ -208,7 +235,7 @@ public class StairPlanKeyTests : IDisposable
     /// <summary>
     /// A layout asked for a few centimetres or degrees off one already laid (its start 3 cm on, its corridor 0.4 m over, its
     /// leaving heading 3 degrees round, laid as a retry on half the allowance) is laid for its own call: the one laid afresh
-    /// for it once the cache is cleared, field for field. Before, it was handed the first's layout.
+    /// for it once the cache is cleared, field for field, never the first's layout.
     /// </summary>
     [Fact]
     public void ALayoutAskedForJustOffOneLaidIsLaidForItsOwnCall()
@@ -252,13 +279,13 @@ public class StairPlanKeyTests : IDisposable
         _scope.WithWorld(world);
         var steps = new List<(Vector2 from, Vector2 to)> { (ValleyRoad[3], ValleyRoad[4]), (ValleyRoad[4], ValleyRoad[5]), (ValleyRoad[5], ValleyRoad[6]) };
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.True(fresh != null && fresh.Count == 2, "the valley was not laid as two staircases");
-        List<RoadStairSpan>? cached = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? cached = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         var differences = StairRowLayTests.Differences(fresh, cached);
         Assert.True(differences.Count == 0, Said(differences));
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? again = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? again = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         differences = StairRowLayTests.Differences(fresh, again);
         Assert.True(differences.Count == 0, Said(differences));
     }
@@ -270,22 +297,23 @@ public class StairPlanKeyTests : IDisposable
     [Fact]
     public void ARoadsStaircasesLaidAheadAreThoseItsOwnWorkerLays()
     {
-        var world = new SharedFloorValleyWorld();
+        var world = new AheadGate();
         _scope.WithWorld(world);
         var steps = new List<(Vector2 from, Vector2 to)> { (ValleyRoad[3], ValleyRoad[4]), (ValleyRoad[4], ValleyRoad[5]), (ValleyRoad[5], ValleyRoad[6]) };
         RoadStairRuns.ResetCache();
-        List<RoadStairSpan>? alone = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+        List<RoadStairSpan>? alone = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.NotNull(alone);
         int configured = RoadParallel.Configured;
         RoadParallel.Configured = 4;
         RoadParallel.Islands(1);
         var opening = RoadStairRuns.LayoutsAhead.Start();
         int taken = RoadStairRuns.LayoutsAhead.Taken, laid = RoadStairRuns.LayoutsAhead.Laid;
+        world.Arm(RoadStairRuns.LayoutsAhead.Offered, laid);
         List<RoadStairSpan>? ahead;
         try
         {
             RoadStairRuns.ResetCache();
-            ahead = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world);
+            ahead = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         }
         finally
         {

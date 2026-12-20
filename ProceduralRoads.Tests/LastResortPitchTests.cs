@@ -124,13 +124,12 @@ public class LastResortPitchTests : IDisposable
         for (float x = -30f; x <= 90f + 1e-3f; x += 2f) path.Add(new Vector2(x, 0f));
         List<RoadSpatialGrid.PlannedPath>? normal = null, last = null;
         string? normalWhy = null;
-        PlainRoads.WithModDefaults(() =>
         {
-            normal = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, null, null, new List<RoadStairSpan>());
+            normal = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, RoadRules.Default, null, null, new List<RoadStairSpan>());
             normalWhy = RoadSpatialGrid.LastRefusal;
             last = RoadPitches.AsLastResort("a test", () =>
-                RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, null, null, new List<RoadStairSpan>()));
-        });
+                RoadNetworkGenerator.PlanRoadPathWithCrossings(path, new List<RoadCrossing>(), 4f, RoadRules.Default, null, null, new List<RoadStairSpan>()));
+        }
         Assert.Null(normal);
         Assert.Equal(RoadSpatialGrid.TooSteepForRestsRefusal, normalWhy);
         Assert.True(last != null, RoadSpatialGrid.LastRefusal);
@@ -206,13 +205,10 @@ public class LastResortPitchTests : IDisposable
         Assert.Equal(0, CrossIslandReads.Me);
         Assert.Equal(RoadPitches.PitchSpacingRefusal, RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(150f) }, 0.35f, out _));
         Assert.Null(RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(300f) }, 0.35f, out _));
-        float budget = RoadPitches.PitchBudget;
-        try
+        using (StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { PitchBudget = 6f }))
         {
-            RoadPitches.PitchBudget = 6f;
             Assert.Equal(RoadPitches.PitchBudgetRefusal, RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(900f) }, 0.35f, out _));
         }
-        finally { RoadPitches.PitchBudget = budget; }
         // Another island does not see island 1's pitch.
         RoadPitches.BeginIsland(2, 10f);
         Assert.Null(CrossIslandReads.On(2, () => RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(150f) }, 0.35f, out _)));
@@ -231,5 +227,40 @@ public class LastResortPitchTests : IDisposable
         Assert.Equal(RoadPitches.PitchSpacingRefusal, RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(550f) }, 0.35f, out _));
         RoadPitches.Load(null);
         Assert.Equal(0, RoadPitches.Stored().count);
+    }
+
+    /// <summary>RoadPitches (ClimbOutOfEnd, PlacePitches, AcceptLanding, Shares, PitchRefusal) and StairLayout.RestFloorsOf
+    /// read the RoadRules record handed to them rather than RoadRules.Ambient.</summary>
+    [Fact]
+    public void RoadPitchesAndRestFloorsReadThePassedRulesRatherThanAmbient()
+    {
+        RoadRules custom = RoadRules.Default with { EaseEveryMin = 8f, EaseEveryMax = 8f, EaseMin = 6f, EaseMax = 6f, PitchLength = 20f, PitchBudget = 120f };
+        Assert.NotEqual(RoadRules.Ambient.EaseEveryMin, custom.EaseEveryMin);
+        Assert.NotEqual(RoadRules.Ambient.PitchBudget, custom.PitchBudget);
+
+        // ClimbOutOfEnd: one period (8 + 6 = 14 m) with custom rules vs ambient (12 + 8 = 20 m).
+        float expected = 8f * 0.35f + 6f * RoadPitches.EaseGrade;
+        Assert.Equal(expected, RoadPitches.ClimbOutOfEnd(custom, 14f, 0.35f), 4);
+        Assert.NotEqual(RoadPitches.ClimbOutOfEnd(RoadRules.Default, 14f, 0.35f), RoadPitches.ClimbOutOfEnd(custom, 14f, 0.35f));
+
+        // Shares and PitchRefusal: read custom.PitchBudget (120 m) and tight budget (3 m), not Ambient (1000 m).
+        Assert.Equal(new[] { 80f, 40f }, RoadPitches.Shares(custom, new[] { 2, 1 }));
+        RoadRules tiny = custom with { PitchBudget = 3f };
+        Assert.Equal(RoadPitches.PitchBudgetRefusal, RoadPitches.PitchRefusal(tiny, new List<RoadSpatialGrid.PlannedPath> { Pitched(0f) }, 0.35f, out _, out _));
+        Assert.Null(RoadPitches.PitchRefusal(custom, new List<RoadSpatialGrid.PlannedPath> { Pitched(0f) }, 0.35f, out _, out _));
+
+        // AcceptLanding / PlacePitches: a 60 m climb at 28 % fits Default's rests (12..25 m / 4..8 m), but is too steep for custom's (8 m / 6 m).
+        var (p, h) = Climb(60f, 0.28f);
+        var defaultHeights = new List<float>(h);
+        var customHeights = new List<float>(h);
+        Assert.Equal(RoadPitches.Landing.Landed,
+            RoadPitches.AcceptLanding(RoadRules.Default, p, defaultHeights, (false, false), (false, false), null, 0.35f, null, null, out _, out _));
+        Assert.Equal(RoadPitches.Landing.TooSteepForRests,
+            RoadPitches.AcceptLanding(custom, p, customHeights, (false, false), (false, false), null, 0.35f, null, null, out _, out _));
+
+        // StairLayout.RestFloorsOf / PastARest: 6 m / 2 m = 3 rows vs Default's 4 rows.
+        Assert.Equal(3, StairLayout.RestFloorsOf(custom));
+        Assert.True(StairLayout.PastARest(4, 4, 40f, 40f, 40f, StairLayout.RestFloorsOf(custom)));
+        Assert.False(StairLayout.PastARest(4, 4, 40f, 40f, 40f, StairLayout.RestFloorsOf(RoadRules.Default)));
     }
 }

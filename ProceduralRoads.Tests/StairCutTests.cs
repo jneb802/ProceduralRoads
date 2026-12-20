@@ -27,7 +27,7 @@ public class StairCutTests : IDisposable
         _scope.WithWorld(new FlatWorld());
         RoadSpatialGrid.Clear();
         // A road far from the cuts: the append needs a network to append to.
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, 4f, WorldGenerator.instance);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(300f, 300f), new(340f, 300f) }, 4f, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 

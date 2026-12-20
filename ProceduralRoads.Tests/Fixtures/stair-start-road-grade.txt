@@ -1,4 +1,4 @@
-# Read in game (assistant-written): an approach staircase's foot at the road's end (-795.0, 7460.4), the join road
+# Read in game: an approach staircase's foot at the road's end (-795.0, 7460.4), the join road
 # arriving on 43 into it at a pitch's grade (50 % for its last 8 m, from a tight switchback's narrowed leg), the flight
 # set off from its ring at arc -135 on 315 (88 degrees off the road), its foot walked off across the road. As the game
 # saved it (run from,to,width,atLocation; meets; walked pieces kind,prefab,x,y,z,yaw), the finished ground read in game at

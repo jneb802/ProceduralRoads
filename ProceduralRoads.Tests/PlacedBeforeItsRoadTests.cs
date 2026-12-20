@@ -106,9 +106,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
 
     /// <summary>A location whose landing turns with it and that was not placed before its roads (here: a generation that locations
     /// nothing first) gets no road at all, in the Meadows as in the Mountains: no road ends at its ring and no staircase is
-    /// predicted onto it, and it is a destination not reached. Before, outside the Mountains its road ended at its ring and
-    /// counted it reached ("keeps the outskirts end"); in the Mountains such an end was refused only where it was not level
-    /// with the location.</summary>
+    /// predicted onto it, and it is a destination not reached.</summary>
     [Theory]
     [InlineData(Heightmap.Biome.Meadows)]
     [InlineData(Heightmap.Biome.Mountain)]
@@ -117,10 +115,10 @@ public class PlacedBeforeItsRoadTests : IDisposable
         var world = SetUp(biome);
         PlaceTheOthers(world);
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
 
         Assert.True(RoadNetworkGenerator.RoadsAvailable);
-        Assert.False(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, "MountainCave02"));
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, TestRecord.Current, "MountainCave02"));
         Assert.False(NetworkNearCave(40f), "a road or staircase was laid to the cave");
         // Still one of the destinations, counted not reached; the others are reached.
         int selected = Counter("m_destinationsSelected"), connected = Counter("m_destinationsConnected");
@@ -138,10 +136,10 @@ public class PlacedBeforeItsRoadTests : IDisposable
         PlacedLocations.Remember(PlacedCave(world));
         PlaceTheOthers(world);
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
 
         Assert.True(PlacedLocations.TryGetReady(CaveAt, out _), "the placed cave was not made ready for its roads");
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, "MountainCave02"),
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, TestRecord.Current, "MountainCave02"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         Assert.Equal(3, Counter("m_destinationsSelected"));
         Assert.Equal(3, Counter("m_destinationsConnected"));
@@ -172,11 +170,11 @@ public class PlacedBeforeItsRoadTests : IDisposable
             PlacedLocations.NoteWhyNotPlaced(eikthyr, "placed, but what its placing settled could not be read");
         }
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
 
         Assert.Equal(read, PlacedLocations.TryGetAimed(eikthyr, out _));
         Assert.Equal(read ? 0 : 1, Counter("m_destinationsNotPlaced"));
-        Assert.Equal(read, RoadNetworkGenerator.Reached(new Vector3(eikthyr.x, 0f, eikthyr.y), 10f, "Eikthyrnir"));
+        Assert.Equal(read, RoadNetworkGenerator.Reached(new Vector3(eikthyr.x, 0f, eikthyr.y), 10f, TestRecord.Current, "Eikthyrnir"));
     }
 
     /// <summary>The locations the load places first and the locations a road may go to with a landing are the same list: a location
@@ -199,7 +197,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
         Assert.False(PlacedLocations.NotPlaced(eikthyr));
 
         PlacedLocations.Remember(PlacedCave(world));
-        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z), TestRecord.Current);
         PlacedLocations.FindNotPlaced(new[] { CaveAt, crypt }, world);
         Assert.False(PlacedLocations.NotPlaced(CaveAt));
     }
@@ -214,7 +212,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
         var world = SetUp(Heightmap.Biome.Mountain);
 
         PlaceTheOthers(world);
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.Equal(1, Counter("m_destinationsNotPlaced"));
         Assert.False(PlacedLocations.NotPlaced(CaveAt), "the set outlived its generation");
 
@@ -257,7 +255,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
     /// guess): a cabin that only smooths round its centre and is turned at random (AbandonedLogCabin04: never placed before,
     /// its road ended 14 m out and 10 m under it), and a location that turns nowhere and levels nothing. Elsewhere such locations
     /// do not; the rule for a turned landing stands. The cabin itself now has a measured entrance, which turns with it, so it is
-    /// placed first elsewhere too (roads aim at measured entrances, the owner's decision of 16 Nov 2026: "I think we should
+    /// placed first elsewhere too (roads aim at measured entrances: "I think we should
     /// explore trying to aim for the entrances. We can fall back if needed if we can't"; PlacedLocationShape.DoorLandings);
     /// "elsewhere such locations do not" is held on the same cabin's levelling under a Location with no entrance (MountainWell1).</summary>
     [Fact]
@@ -286,22 +284,21 @@ public class PlacedBeforeItsRoadTests : IDisposable
 
         PlacedLocations.Remember(PlacedCave(world));
         PlaceTheOthers(world);
-        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z));
+        PlacedLocations.Prepare((x, z) => world.GetHeight(x, z), TestRecord.Current);
         Assert.False(PlacedLocations.TryGetReady(eikthyr, out _), "a location with no flat has no landing to be made ready for");
         Assert.True(PlacedLocations.FlatlessPlaced(eikthyr));
         PlacedLocations.FindNotPlaced(new[] { eikthyr }, world);
         Assert.False(PlacedLocations.NotPlaced(eikthyr));
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.Equal(0, Counter("m_destinationsNotPlaced"));
-        Assert.True(RoadNetworkGenerator.Reached(new Vector3(eikthyr.x, 0f, eikthyr.y), 10f, "Eikthyrnir"),
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(eikthyr.x, 0f, eikthyr.y), 10f, TestRecord.Current, "Eikthyrnir"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
     }
 
-    /// <summary>road_generate and road_regen_island preload the locations they will visit, as the load does: an
+    /// <summary>road_generate and road_regen_islands preload the locations they will visit, as the load does: an
     /// operator's generation on a world whose cave was never placed locations it first, over frames on the main thread (here
-    /// the placing leaves its record as the game's would), and its road goes onto the cave's landing. Before, road_generate
-    /// placed nothing first, so under the strict rule every such location got no road.</summary>
+    /// the placing leaves its record as the game's would), and its road goes onto the cave's landing.</summary>
     [Theory]
     [InlineData(Heightmap.Biome.Meadows, false)]
     [InlineData(Heightmap.Biome.Mountain, false)]
@@ -325,7 +322,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
         try
         {
             var told = new List<string>();
-            Assert.Null(RoadLifecycleManager.BeginForOperator(oneIsland ? Vector3.zero : null, told.Add));
+            Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.Plain, oneIsland ? Vector3.zero : null, told.Add));
             Assert.True(RoadLifecycleManager.IsGenerating);
             Finish();
 
@@ -333,7 +330,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
             Assert.Equal(new[] { main }, placedOn);
             Assert.True(RoadNetworkGenerator.RoadsAvailable);
             Assert.True(PlacedLocations.TryGetReady(CaveAt, out _), "the placed cave was not made ready for its roads");
-            Assert.True(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, "MountainCave02"),
+            Assert.True(RoadNetworkGenerator.Reached(new Vector3(CaveAt.x, 0f, CaveAt.y), CaveRadius, TestRecord.Current, "MountainCave02"),
                 "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
             Assert.Equal(0, Counter("m_destinationsNotPlaced"));
             Assert.Equal(3, Counter("m_destinationsConnected"));

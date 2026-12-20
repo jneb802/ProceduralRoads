@@ -110,7 +110,8 @@ public sealed class TerrainWriterProbeTests : IDisposable
         try
         {
             string plain = Paint(withFootprints: false), inFootprints = Paint(withFootprints: true);
-            Assert.True(plain == "84ddbbf71b1269f86044a6dce68d39001e8c04654ad7e380bc90aa628362049d" && inFootprints == "d21bebf464453e34e02659bd6a00e61819a51d3a20b70b9dd54ad20e1eb380b8", $"paint {plain}, with footprints {inFootprints}");
+            // WriterVersion 3 (raised-ridge flat-top shoulder widening on true ridge crests, RoadEarthworkNoise.RidgeShoulderExtra) leaves flat/sidehill roads bit-exact with released network.
+            Assert.True(plain == "5d6091cf914f49ad9e872beb549e3c24acd3355505224c7863af9600a9a932f8" && inFootprints == "5cd400d4ff1acceecbd8cd79ba2d67dd5c6d5256e700b05ac3b1ca9849263ea8", $"paint {plain}, with footprints {inFootprints}");
         }
         finally { RoadLocationProtection.Reset(); }
     }

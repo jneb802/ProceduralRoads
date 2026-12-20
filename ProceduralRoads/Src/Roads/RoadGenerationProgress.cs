@@ -19,31 +19,28 @@ public sealed class RoadGenerationProgress
     public string PreparationUnit { get; }
     public long PreparationCompleted { get; }
     public long PreparationTotal { get; }
-    public double PreparationActiveMilliseconds { get; }
-    public double PreparationMaxSliceMilliseconds { get; }
     public long RunId { get; }
     public string Phase { get; }
     public int Completed { get; }
+    /// <summary>Of the <see cref="Completed"/> islands, those that failed and have no roads (RoadNetworkGenerator.LeaveOutFailedIslands): finished, not complete.</summary>
+    public int Failed { get; }
     public int Total { get; }
     public double ElapsedSeconds { get; }
     public string? Failure { get; }
-    public bool Active => Phase == "Preparing" || Phase == "Generating" || Phase == "Finalizing" || Phase == "Stopping" || Phase == "ReturningToMenu" || Phase == "MenuFailed";
-    internal RoadGenerationProgress(long runId, string phase, int completed, int total, double elapsedSeconds, string? failure = null, ReadOnlyCollection<RoadIslandProgress>? islands = null, double? totalKilometres = 0, RoadPreparation? preparation = null)
+    internal RoadGenerationProgress(long runId, string phase, int completed, int total, double elapsedSeconds, string? failure = null, ReadOnlyCollection<RoadIslandProgress>? islands = null, double? totalKilometres = 0, RoadPreparation? preparation = null, int failed = 0)
     {
         PreparationStage=phase=="Preparing" ? preparation?.Stage ?? "" : "";
         PreparationUnit=PreparationStage.Length>0 ? preparation!.Unit : "";
         PreparationCompleted=PreparationStage.Length>0 ? preparation!.Completed : 0;
         PreparationTotal=PreparationStage.Length>0 ? preparation!.Total : 0;
-        PreparationActiveMilliseconds=preparation?.ActiveMilliseconds ?? 0;
-        PreparationMaxSliceMilliseconds=preparation?.MaxSliceMilliseconds ?? 0;
         Islands=islands ?? Array.AsReadOnly(Array.Empty<RoadIslandProgress>());
         var active=new List<RoadIslandProgress>();
         foreach(var island in Islands) if(island.Active && island.Assignment>0) active.Add(island);
         active.Sort((left,right)=>left.Slot.CompareTo(right.Slot));
         ActiveIslands=active.AsReadOnly(); TotalKilometres=totalKilometres;
-        RunId = runId; Phase = phase; Completed = completed; Total = total; ElapsedSeconds = elapsedSeconds; Failure = failure; }
+        RunId = runId; Phase = phase; Completed = completed; Failed = failed; Total = total; ElapsedSeconds = elapsedSeconds; Failure = failure; }
     public string Text => Phase == "Stopping" ? "Stopping generation…" : Phase == "ReturningToMenu" ? "Returning to menu…" : Phase == "MenuFailed" ? "Generation stopped. Return to menu" : Phase == "Preparing" ? PreparationText : Phase == "Finalizing" ? "Finishing roads…" :
-        Phase == "Failed" ? "Road generation failed (see the log)" : $"Generating roads: {Completed} of {Total} islands complete";
+        Phase == "Failed" ? "Road generation failed (see the log)" : $"Generating roads: {Completed - Failed} of {Total} islands complete{(Failed > 0 ? $", {Failed} failed" : "")}";
     public string PreparationText => PreparationStage.Length==0 ? "Preparing roads…" :
         PreparationTotal>0 ? $"{PreparationStage}: {PreparationCompleted:N0} / {PreparationTotal:N0} {PreparationUnit}" :
         PreparationCompleted>0 ? $"{PreparationStage}: {PreparationCompleted:N0} {PreparationUnit}" : $"{PreparationStage}…";
@@ -77,16 +74,22 @@ public static partial class RoadLifecycleManager
         internal Generation(WorldGenerator world, ZoneSystem zones, GenerationRequest request) { World = world; Zones = zones; Request = request; }
     }
 
-    /// <summary>What a generation was asked for: the load's (none of these), or an operator's (road_generate, road_regen_island).</summary>
+    /// <summary>What a generation was asked for: the load's (none of these), or an operator's (road_generate, road_regen_islands).</summary>
     internal sealed class GenerationRequest
     {
-        /// <summary>An operator's (road_generate, road_regen_island), in the world: the network it replaces stays unless it
+        /// <summary>The settings the generation runs with, built once at its start (DESIGN-ROADSETTINGS).</summary>
+        internal readonly RoadRules Rules;
+        /// <summary>What the network does with the explored land (NetworkCutoff.BeginNewNetwork): said by whoever asks for the
+        /// generation, never assumed.</summary>
+        internal readonly NetworkCutoff.Next Cutoff;
+        internal GenerationRequest(RoadRules rules, NetworkCutoff.Next cutoff) { Rules = rules; Cutoff = cutoff; }
+        /// <summary>An operator's (road_generate, road_regen_islands), in the world: the network it replaces stays unless it
         /// publishes one, and Cancel stops it without leaving the world.</summary>
         internal bool Operator;
         /// <summary>Replace a network already there.</summary>
         internal bool Force;
-        /// <summary>Only the island at this point (road_regen_island), replacing the whole network.</summary>
-        internal Vector3? Island;
+        /// <summary>Only these islands (road_regen_islands: the island at a point), replacing the whole network or built again in it.</summary>
+        internal RoadNetworkGenerator.IslandSet? Islands;
         /// <summary>How the published network goes into the world, instead of the load's (zones loaded before it).</summary>
         internal Action<RoadNetworkGenerator.GenerationWork>? Apply;
         /// <summary>Told as the generation ends: its phase (Complete, Failed, ApplicationFailed, Cancelled), why when it did
@@ -110,39 +113,44 @@ public static partial class RoadLifecycleManager
     /// <summary>How often the panel's progress is republished while the run goes on.</summary>
     private const double PublishEveryMs = 250;
     public static bool IsGenerating => m_generation != null;
-    /// <summary>The running generation is an operator's (road_generate, road_regen_island): Cancel keeps the old roads.</summary>
+    /// <summary>The running generation is an operator's (road_generate, road_regen_islands): Cancel keeps the old roads.</summary>
     public static bool OperatorRunActive => m_generation?.Request.Operator == true;
     internal static bool WorkersOwnWorld => IsGenerating && Progress.Phase != "Finalizing";
     /// <summary>Wake a worker waiting for generation work when the same generation's stop is requested.</summary>
     internal static CancellationTokenRegistration WakeOnCancellation(Action wake) =>
         m_generation?.Cancellation.Token.Register(wake) ?? default;
-    internal static void ThrowIfCancellationRequested() => m_generation?.Cancellation.Token.ThrowIfCancellationRequested();
+    internal static void ThrowIfCancellationRequested()
+    {
+        m_generation?.Cancellation.Token.ThrowIfCancellationRequested();
+        // A manual road's search on its worker, asked to stop (road_mark cancel, ManualRoads.CancelSearch).
+        ManualRoads.ThrowIfCancelled();
+    }
     private static void SetProgress(string phase, int completed, int total, string? failure = null)
     {
         // Commit holds grid then activity. Snapshot activity completely before reading the grid scalar.
         var islands=m_generation?.CleanupDone==true ? null : m_generation?.Work?.Activity?.Snapshot();
         double? kilometres=RoadSpatialGrid.SnapshotTotalKilometres();
         Volatile.Write(ref m_progress, new RoadGenerationProgress(m_nextRun, phase, completed, total,
-            m_generation?.Clock.Elapsed.TotalSeconds ?? 0, failure, islands, kilometres, m_generation?.Preparation));
+            m_generation?.Clock.Elapsed.TotalSeconds ?? 0, failure, islands, kilometres, m_generation?.Preparation, m_generation?.Work?.ReportedFailed ?? (completed == Progress.Completed && total == Progress.Total ? Progress.Failed : 0)));
     }
 
     /// <summary>The world's first network, once (a failed attempt is not retried): at load under the loading screen, or for
     /// a host whose load went past it, when its player spawns.</summary>
-    private static void BeginInitialGeneration()
+    private static void BeginInitialGeneration(NetworkCutoff.Next cutoff)
     {
         if (IsGenerating || m_initialAttempted || !RoadLifecycleManager.HoldsTheNetwork) return;
         if (!RoadNetworkGenerator.GenerateOnLoad)
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("PROCEDURALROADS_GENERATE_ROADS_ON_LOAD is off: " +
-                "no roads until road_generate or road_regen_island");
+                "no roads until road_generate or road_regen_islands");
             return;
         }
         m_initialAttempted = true;
-        Begin(new GenerationRequest());
+        Begin(new GenerationRequest(RoadRules.FromConfig(), cutoff));
     }
 
     /// <summary>
-    /// Start a generation: the one way a network is generated in the game (the load; road_generate and road_regen_island,
+    /// Start a generation: the one way a network is generated in the game (the load; road_generate and road_regen_islands,
     /// <see cref="BeginForOperator"/>). Its preparation runs on the main thread over frames, the locations it will visit placed
     /// first (RoadNetworkGenerator.LocationsFirst: placing waits for the game's frames), then workers build the roads and
     /// <see cref="Tick"/> finishes it. Meanwhile the world holds still (<see cref="HoldsTheWorld"/>: no zone is
@@ -159,7 +167,7 @@ public static partial class RoadLifecycleManager
         if (IsGenerating || ManualRoads.Busy || WorldGenerator.instance == null || ZoneSystem.instance == null) return null;
         m_generation = new Generation(WorldGenerator.instance, ZoneSystem.instance, request);
         m_nextRun++;
-        m_generation.Preparation=RoadNetworkGenerator.BeginPreparation(request.Force, request.Island);
+        m_generation.Preparation=RoadNetworkGenerator.BeginPreparation(request.Force, request.Rules, request.Cutoff, request.Islands);
         m_generation.Preparation.Cancellation=m_generation.Cancellation.Token;
         SetProgress("Preparing", 0, 0);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("Preparing road network generation…");
@@ -169,7 +177,7 @@ public static partial class RoadLifecycleManager
     }
 
     /// <summary>
-    /// road_generate (the whole world) and road_regen_island (<paramref name="island"/>): the operator's generation, the
+    /// road_generate (the whole world) and road_regen_islands (<paramref name="island"/>): the operator's generation, the
     /// load's own (<see cref="Begin"/>), so its locations are placed before their roads as at load. The explored land is
     /// treated as <paramref name="answer"/> says, the loading screen's answers carried out by the same owners
     /// (ExistingWorldFirstLoad, <see cref="IncludeExploredLand"/>, NetworkCutoff): none given, new land only over a road
@@ -177,27 +185,34 @@ public static partial class RoadLifecycleManager
     /// replaces is written into the world first, as a save writes it, and comes back from there if this one publishes nothing
     /// (it fails, finds nothing to build, or is cancelled). Once published, the network goes into the loaded zones it may
     /// write, and the old network's bridge pieces there are replaced. <paramref name="tell"/> hears how it goes, each line
-    /// logged too (a dedicated server's operator reads the log). Returns why it did not start, or null.
+    /// logged too (a dedicated server's operator reads the log). Returns why it did not start, or null. <paramref name="islands"/>, when
+    /// given, are the islands it builds instead of the one at <paramref name="island"/> (RoadNetworkGenerator.IslandSet).
     /// </summary>
-    internal static string? BeginForOperator(Vector3? island, Action<string> tell, Action<RoadNetworkGenerator.GenerationWork>? published = null,
-        string? command = null, bool force = false, DateTime? now = null, ExistingWorldRoads? answer = null)
+    internal static string? BeginForOperator(RoadRules rules, Vector3? island, Action<string> tell, Action<RoadNetworkGenerator.GenerationWork>? published = null,
+        string? command = null, bool force = false, DateTime? now = null, ExistingWorldRoads? answer = null, RoadNetworkGenerator.IslandSet? islands = null)
     {
-        if (!HoldsTheNetwork) return NotTheServer;
-        if (ChoicePending) return "The host is still asked what this world's first road network does";
-        if (IsGenerating || ManualRoads.Busy) return Busy;
-        if (WorldCannotHold?.Invoke() is string held) return held;
+        if (WhyAnOperatorsRunCannotStart() is string cannot) return cannot;
+        // Islands built again in a kept network: never in a network an older version made (it stays as it is), and never an
+        // island IslandRegenPlan keeps; refused before anything is written or asked.
+        if (islands is { KeepTheRest: true })
+        {
+            if (!RoadNetworkPersistence.AllowsNetworkChanges) return RoadNetworkPersistence.OlderVersionNetworkText;
+            if (islands.At is Vector3 point && ManualRoads.IslandAt(rules, point) is Island there
+                && RoadNetworkGenerator.IslandSet.NotBuiltAgain(there) is string notAgain)
+                return notAgain;
+        }
         // A saved network this build could not read counts as a network: the run would replace it, unread, for good.
         bool unread = !RoadNetworkGenerator.NetworkInMemory && RoadNetworkPersistence.LastLoadUnreadable;
         bool overNetwork = RoadNetworkGenerator.NetworkInMemory || unread;
         ExistingWorldRoads chosen = answer ?? ExistingWorldFirstLoad.CommandDefault(overNetwork);
         if (chosen == ExistingWorldRoads.Ask) chosen = ExistingWorldFirstLoad.CommandDefault(overNetwork);
         if (chosen == ExistingWorldRoads.Skip) return SkipText;
-        // A command (road_generate, road_regen_island) over a network asks first, as a manual road asks about zones players
+        // A command (road_generate, road_regen_islands) over a network asks first, as a manual road asks about zones players
         // changed (ManualRoads.ConfirmAgain): the same command with the same answer again within the window, or force.
-        // road_regen_island is the same command again on the same island, wherever on it the operator stands
+        // road_regen_islands is the same command again on the same island, wherever on it the operator stands
         // (ManualRoads.IslandAt); off any island, in the same zone.
         if (command != null && !force && overNetwork
-            && !ManualRoads.ConfirmAgain($"operator|{command}|{chosen}|{(island is Vector3 at ? "island " + (ManualRoads.IslandAt(at)?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none " + ZoneSystem.GetZone(at).x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + ZoneSystem.GetZone(at).y.ToString(System.Globalization.CultureInfo.InvariantCulture)) : "world")}", now ?? DateTime.UtcNow))
+            && !ManualRoads.ConfirmAgain($"operator|{command}|{chosen}|{(island is Vector3 at ? "island " + (ManualRoads.IslandAt(rules, at)?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none " + ZoneSystem.GetZone(at).x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + ZoneSystem.GetZone(at).y.ToString(System.Globalization.CultureInfo.InvariantCulture)) : "world")}", now ?? DateTime.UtcNow))
             return unread ? UnreadWarning(command, chosen) : ReplaceWarning(command, chosen, island);
         void Tell(string line) { ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line); tell(line); }
         // What a save would write, written now: the network this replaces comes back from it if none is published.
@@ -205,20 +220,36 @@ public static partial class RoadLifecycleManager
         if (keep) OnPrepareSave();
         NetworkCutoff.State cutoff = NetworkCutoff.Keep();
         int explored = NetworkCutoff.Explored.Count, kept = 0;
+        NetworkCutoff.Next next;
         if (chosen == ExistingWorldRoads.IncludeExplored)
         {
             // Saved, then backed up, before anything is written; the zones players changed kept, and for one island the
             // land off it.
-            Island? only = island is Vector3 on ? ManualRoads.IslandAt(on) : null;
-            if (!IncludeExploredLand(only, saveFirst: true, out string? backup, out kept)) return NotBackedUp(command ?? "road_generate");
+            Island? only = island is Vector3 on ? ManualRoads.IslandAt(rules, on) : null;
+            if (!IncludeExploredLand(only, saveFirst: true, out string? backup, out kept, out next)) return NotBackedUp(command ?? "road_generate");
             if (backup != null) Tell($"The world is backed up as {backup} (Manage saves restores it).");
         }
-        else NetworkCutoff.IncludeExplored(null);
-        var run = Start(new GenerationRequest
+        else
+        {
+            // The previous network's own zones go with the new one, but those players built in or dug, read now while that
+            // network is in memory (where it writes, a terrain compiler is its own: PlayerChanges.CompilerIsPlayers). An island
+            // built alone in place of the whole network (no rest kept) leaves the land off it as it is whatever the answer, as
+            // it does through the explored land (IncludeExploredLand): it builds nothing there, so its old pieces stay.
+            HashSet<Vector2s> owned = NetworkCutoff.Owned, leave = ExistingWorldFirstLoad.PlayerMarkedZones(owned);
+            if (islands is not { KeepTheRest: true } && island is Vector3 on && ManualRoads.IslandAt(rules, on) is Island alone)
+            {
+                HashSet<Vector2s> onIt = alone.Zones();
+                foreach (Vector2s zone in owned)
+                    if (!onIt.Contains(zone)) leave.Add(zone);
+            }
+            next = NetworkCutoff.Next.CarryForward(leave);
+            explored -= owned.Count - leave.Count;   // the explored zones it leaves as they are
+        }
+        var run = Start(new GenerationRequest(rules, next)
         {
             Operator = true,
             Force = true,
-            Island = island,
+            Islands = islands ?? (island is Vector3 regenerated ? RoadNetworkGenerator.IslandSet.There(regenerated, keepTheRest: false) : null),
             Apply = work =>
             {
                 if (work.Summary != null) tell(work.Summary);
@@ -229,9 +260,11 @@ public static partial class RoadLifecycleManager
                     Tell($"  Committed planned-path length: {RoadSpatialGrid.Statistics.LengthText()}");
                     Tell($"  Grid cells with roads: {RoadSpatialGrid.GridCellsWithRoads}");
                 }
+                // The islands left out (RoadNetworkGenerator.LeaveOutFailedIslands), each named with how to build it again.
+                if (work.FailedText != null) Tell(work.FailedText);
                 int zones = RoadTerrainModifier.ApplyToLoadedZones();
                 Tell($"Queued road terrain for {zones} loaded zone(s).");
-                var (destroyed, bridgeZones) = StructurePlacement.RespawnFromPlans();
+                var (destroyed, bridgeZones) = StructurePlacement.RespawnFromPlans(rules);
                 if (destroyed > 0) Tell($"Removed {destroyed} bridge pieces of the previous network.");
                 if (bridgeZones > 0) Tell($"Spawned bridges into {bridgeZones} zone(s).");
                 if (explored > 0)
@@ -254,7 +287,85 @@ public static partial class RoadLifecycleManager
         return null;
     }
 
-    /// <summary>What an operator is told as road_generate or road_regen_island starts: the world holds still, and for how long.</summary>
+    /// <summary>Why no operator's run (<see cref="BeginForOperator"/>, and road_regen_islands before it previews) can start now,
+    /// or null.</summary>
+    internal static string? WhyAnOperatorsRunCannotStart()
+    {
+        if (!HoldsTheNetwork) return NotTheServer;
+        if (ChoicePending) return "The host is still asked what this world's first road network does";
+        if (IsGenerating || ManualRoads.Busy) return Busy;
+        return WorldCannotHold?.Invoke();
+    }
+
+    /// <summary>
+    /// road_regen_islands: with no island named (<paramref name="at"/> null), every unexplored island
+    /// built again, the rest of the network kept as it is; with one, only the island there. Which islands may be built again is
+    /// IslandRegenPlan.Classify's (an explored zone or a manual road keeps an island; an explored island is always refused, through
+    /// RoadNetworkGenerator.IslandSet.NotBuiltAgain). A first run says what it would build again and keep, and changes nothing; the
+    /// same command again within the confirm window (ManualRoads.ConfirmAgain), or <paramref name="force"/>, runs it: an operator's
+    /// generation (<see cref="BeginForOperator"/>) of those islands, new land only. A network an older version made is refused as
+    /// it is (RoadNetworkPersistence.OlderVersionNetworkText). Returns why it did not start (the preview included), or null.
+    /// </summary>
+    internal static string? RegenerateIslands(RoadRules rules, Action<string> tell, string command, bool force, DateTime? now = null, Vector3? at = null)
+    {
+        // The islands built again lay their structures with the wear the rest of the network was built with (its record).
+        rules = rules.WithTheNetworksWear();
+        if (WhyAnOperatorsRunCannotStart() is string cannot) return cannot;
+        if (!RoadNetworkGenerator.NetworkInMemory)
+            return RoadNetworkPersistence.LastLoadUnreadable || RoadNetworkPersistence.SavedNetworkExists
+                ? "This world's road network is not loaded, so no island is built again."
+                : "This world has no road network: road_generate builds one.";
+        if (!RoadNetworkPersistence.AllowsNetworkChanges) return RoadNetworkPersistence.OlderVersionNetworkText;
+        List<Island> found = ManualRoads.Islands(rules);
+        List<IslandRegenPlan.IslandClass> classes = IslandRegenPlan.Classify(found, NetworkCutoff.Explored, RoadSpatialGrid.ReadLaidRoads());
+        List<IslandRegenPlan.IslandClass> rebuilt;
+        if (at is Vector3 point)
+        {
+            Island? there = found.Find(i => i.ContainsPoint(point));
+            if (there == null) return FormattableString.Invariant($"No island at ({point.x:F0}, {point.z:F0}).");
+            if (RoadNetworkGenerator.IslandSet.NotBuiltAgain(there) is string kept) return kept;
+            rebuilt = classes.FindAll(c => c.Island == there);
+        }
+        else
+        {
+            rebuilt = classes.FindAll(c => !c.Kept);
+            if (rebuilt.Count == 0) return "No island to build again: " + IslandRegenPlan.Preview(classes) + ".";
+        }
+        string subject = at != null ? "island " + rebuilt[0].Island.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unexplored";
+        if (!force && !ManualRoads.ConfirmAgain($"operator|{command}|{subject}", now ?? DateTime.UtcNow))
+            return RegenIslandsWarning(command, rebuilt, at != null ? rebuilt : classes);
+        // The run detects the islands again as it is prepared: the same pick, read there.
+        RoadNetworkGenerator.IslandSet islands = at is Vector3 on
+            ? RoadNetworkGenerator.IslandSet.There(on, keepTheRest: true)
+            : RoadNetworkGenerator.IslandSet.Picked(again => IslandRegenPlan.Unexplored(again, NetworkCutoff.Explored, RoadSpatialGrid.ReadLaidRoads()));
+        return BeginForOperator(rules, at, tell, command: command, force: true, now: now, answer: ExistingWorldRoads.NewZonesOnly, islands: islands);
+    }
+
+    /// <summary>What road_regen_islands says before it runs: the islands it builds again, what it keeps, and how to go on.</summary>
+    internal static string RegenIslandsWarning(string command, IReadOnlyList<IslandRegenPlan.IslandClass> rebuilt, IReadOnlyList<IslandRegenPlan.IslandClass> classes) =>
+        $"Not run yet: {command} would build the roads of {rebuilt.Count} unexplored island(s) again: "
+        + string.Join(", ", rebuilt.Select(c => FormattableString.Invariant($"island {c.Island.Id} ({c.Km:F1} km of road)")))
+        + ". The roads, staircases and bridges on every other island are kept as they are (" + IslandRegenPlan.Preview(classes)
+        + "). It can take many minutes; the world holds still meanwhile." + ManualRoads.RepeatHint("run it");
+
+    /// <summary>
+    /// road_generate over a road network: refused, as it would replace the network whole, explored land included (replacing it
+    /// whole is a developer command). A network an older version made is told so
+    /// (RoadNetworkPersistence.OlderVersionNetworkText); this version's is pointed to road_regen_islands. A world with no network,
+    /// or one whose saved network this build cannot read, generates as before; the developer form (<paramref name="replaceAll"/>,
+    /// PROCEDURALROADS_DEV_COMMANDS) replaces the network whole. Null when road_generate may run.
+    /// </summary>
+    internal static string? GenerateOverNetworkRefused(bool replaceAll) =>
+        !RoadNetworkGenerator.NetworkInMemory || replaceAll ? null
+        : !RoadNetworkPersistence.AllowsNetworkChanges ? RoadNetworkPersistence.OlderVersionNetworkText
+        : GenerateOverNetworkText;
+
+    /// <summary>What road_generate is told over this version's road network.</summary>
+    internal const string GenerateOverNetworkText =
+        "Not run: this world has a road network, and road_generate would replace it whole, explored land included. "
+        + "road_regen_islands builds the unexplored islands again, the rest kept as it is.";
+
+    /// <summary>What an operator is told as road_generate or road_regen_islands starts: the world holds still, and for how long.</summary>
     internal const string HeldWhileBuilding =
         "Locations first, then the roads; this can take many minutes (road_progress). The world holds still meanwhile: you stay where you stand.";
 
@@ -267,7 +378,8 @@ public static partial class RoadLifecycleManager
 
     /// <summary>What a new-land-only network over explored land is told once it is published.</summary>
     internal const string NewLandOnlyNote =
-        "The explored land is left as it is, the old roads in it too; the new roads are laid as new land is explored.";
+        "The explored land the old network did not reach, and its land players built in, is left as it is, the old roads there too; " +
+        "the new roads are laid in the rest of its land and as new land is explored.";
 
     /// <summary>What Skip is told: nothing is run.</summary>
     internal const string SkipText = "Skip road building: nothing was run, and the roads are as they were.";
@@ -277,7 +389,7 @@ public static partial class RoadLifecycleManager
         "Not run: the world could not be saved and backed up, so no road is built through the explored land. " +
         $"{command} NewZonesOnly builds roads in new land only, without a backup.";
 
-    /// <summary>What road_generate's and road_regen_island's help say of their answers and the confirm (<see cref="BeginForOperator"/>),
+    /// <summary>What road_generate's and road_regen_islands's help say of their answers and the confirm (<see cref="BeginForOperator"/>),
     /// for the window it keeps (ManualRoads.RepeatHint).</summary>
     internal static string AsksFirstHelp =>
         " The land explored so far is treated as you choose: NewZonesOnly builds only in land explored from now on (the default "
@@ -405,9 +517,9 @@ public static partial class RoadLifecycleManager
             double computeMs = run.Clock.Elapsed.TotalMilliseconds - run.ComputeStartedMs;
             var finalizeClock = Stopwatch.StartNew();
             SetProgress("Finalizing", Progress.Completed, Progress.Total);
-            RoadNetworkGenerator.CompleteGeneration(run.Work!);
+            RoadNetworkGenerator.CompleteGeneration(run.Work!, run.Work!.Rules);
             if (run.Request.Apply != null) run.Request.Apply(run.Work!);
-            else RoadNetworkGenerator.ApplyGeneratedNetworkToLoadedZones();
+            else RoadNetworkGenerator.ApplyGeneratedNetworkToLoadedZones(run.Work?.Rules ?? RoadRules.OfNetwork);
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Road generation phases: prepare={run.PreparationMs:F0}ms compute={computeMs:F0}ms finalize/apply={finalizeClock.Elapsed.TotalMilliseconds:F0}ms");
             End(run, "Complete");
         }
@@ -534,9 +646,12 @@ public static partial class RoadLifecycleManager
     internal static void ReportFinished(RoadNetworkGenerator.GenerationWork work)
     {
         int completed = Progress.Completed;
-        while (work.Finished.TryDequeue(out string? detail))
+        while (work.Finished.TryDequeue(out var finished))
         {
+            var (detail, failed) = finished;
             completed++;
+            // A failed island is finished, not complete: counted apart (RoadGenerationProgress.Failed).
+            if (failed) work.ReportedFailed++;
             SetProgress("Generating", completed, work.Islands.Count);
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"  {completed} of {work.Islands.Count} done - {detail}");
         }
@@ -605,9 +720,17 @@ public static partial class RoadLifecycleManager
         var clock=Stopwatch.StartNew();
         while(m_generation!=null)
         {
-            if(clock.Elapsed.TotalSeconds>300) throw new TimeoutException("the road generation did not end in 300 s");
+            // One limit for every mode, well past the longest generation measured, so a slow run is measured, not cut off.
+            const int limit=1800;
+            if(clock.Elapsed.TotalSeconds>limit) throw new TimeoutException($"the road generation did not end in {limit} s");
             Tick();
-            Thread.Yield();
+            var worker=m_generation?.Worker;
+            if(worker!=null && !worker.IsCompleted)
+            {
+                try { worker.Wait(10); }
+                catch(AggregateException) { }
+            }
+            else Thread.Yield();
         }
         if(Progress.Phase=="Failed") throw new InvalidOperationException(Progress.Failure);
     }

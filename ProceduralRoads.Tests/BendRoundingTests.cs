@@ -23,16 +23,16 @@ public class BendRoundingTests
     }
 
     [Fact]
-    public void WithoutBendRadiusAWanderIsLeftForTheSpline()
+    public void WithoutBendRadiusAWanderIsLeftAsItsLegs()
     {
-        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out _, Flat, stair: false, bend: 0f));
+        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 0f));
         Assert.Null(shaped);
     }
 
     [Fact]
     public void WithBendRadiusEveryCornerIsSmallAndNoneIsALanding()
     {
-        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out var landing, Flat, stair: false, bend: 24f));
+        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out var landing, RoadRules.Plain, Flat, stair: false, bend: 24f));
         Assert.NotNull(shaped);
         // Dense points one metre apart along arcs of 5 m radius or more turn a
         // few degrees each, never the 18-45 of the raw corners.
@@ -46,7 +46,7 @@ public class BendRoundingTests
     [Fact]
     public void ARoundedBendNeverLeavesTheCornerByMoreThanItsLegsAllow()
     {
-        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out _, Flat, stair: false, bend: 200f));
+        Assert.True(RoadSwitchbacks.Shape(Wander(), 4, out var shaped, out _, RoadRules.Plain, Flat, stair: false, bend: 200f));
         // However large the radius asked for, each arc takes at most 45% of
         // the legs beside it, so the path stays near the waypoints.
         foreach (var pt in shaped!)

@@ -22,8 +22,8 @@ public class BatterTests
     public void TheFlatCoreIsUntouchedByTheMargin(float margin) =>
         Assert.Equal(1f, RoadProfile.LevelBlend(0.5f, 4f, margin), 6);
 
-    /// <summary>A wider margin releases later: at the old outer edge the
-    /// terrain is still being pulled, where before it was free.</summary>
+    /// <summary>A wider margin releases later: at the narrower margin's outer
+    /// edge the terrain is still being pulled.</summary>
     [Fact]
     public void AWiderMarginIsStillPullingWhereTheNarrowOneHasLetGo()
     {
@@ -82,8 +82,8 @@ public class BatterTests
     [InlineData(4f)]
     public void TheZoneGatherPadsByTheBlendReachNotTheRoadWidth(float batter)
     {
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre);
-        RoadTerrainModifier.BatterPerMetre = batter;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = batter };
         const float width = 4f;
         float reach = RoadTerrainModifier.MaxInfluenceRadius(width);
 
@@ -101,8 +101,8 @@ public class BatterTests
         Assert.True(reach >= width * 0.5f + deepest - 1e-4f,
             $"reach {reach:F2} m does not cover a {deepest:F2} m margin on a {width:F0} m road");
 
-        // And it must never be narrower than the width the gather used
-        // before, or a wide road loses points it used to collect.
+        // And it must never be narrower than the road's width, or a wide
+        // road loses points of its own.
         Assert.True(Mathf.Max(width, reach) >= width);
     }
 
@@ -146,10 +146,8 @@ public class BatterTests
     [InlineData(20f, 6f)]     // capped, never an apron
     public void TheBatterIsInertUntilTheCutIsDeepThenCapped(float divergence, float expected)
     {
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre).AndKeep(() => RoadTerrainModifier.BatterThreshold).AndKeep(() => RoadTerrainModifier.BatterMaxExtra);
-        RoadTerrainModifier.BatterPerMetre = 1.5f;
-        RoadTerrainModifier.BatterThreshold = 4f;
-        RoadTerrainModifier.BatterMaxExtra = 6f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = 1.5f, BatterThreshold = 4f, BatterMaxExtra = 6f };
         Assert.Equal(expected, RoadTerrainModifier.BatterExtra(divergence), 4);
     }
 
@@ -159,9 +157,8 @@ public class BatterTests
     [Fact]
     public void TheMaxInfluenceRadiusRespectsTheCap()
     {
-        using var overrides = StaticOverride.Keep(() => RoadTerrainModifier.BatterPerMetre).AndKeep(() => RoadTerrainModifier.BatterMaxExtra);
-        RoadTerrainModifier.BatterPerMetre = 8f;   // far past the default
-        RoadTerrainModifier.BatterMaxExtra = 6f;
+        using var overrides = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { BatterPerMetre = 8f, BatterMaxExtra = 6f };   // far past the default
         float reach = RoadTerrainModifier.MaxInfluenceRadius(4f);
         Assert.Equal(2f + RoadConstants.TerrainBlendMargin + 6f, reach, 4);
     }

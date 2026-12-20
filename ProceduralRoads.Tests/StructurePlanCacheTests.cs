@@ -87,7 +87,7 @@ public sealed class StructurePlanCacheTests : IDisposable
         var home = ZoneSystem.GetZone(laid.Pieces[0].Position);
         var other = ZoneSystem.GetZone(waiting.Pieces[0].Position);
         NetworkCutoff.SnapshotWorld(new[] { home, other });
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         NetworkCutoff.UseNewNetwork();
         Answer();
         NetworkCutoff.Admit(new[] { home });

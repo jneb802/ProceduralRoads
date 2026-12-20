@@ -47,7 +47,7 @@ public class ReviewRegressionTests
         try
         {
             var zone = new Vector2s(0, 0);
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-8, 0), new(8, 0) }, 4, WorldGenerator.instance);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-8, 0), new(8, 0) }, 4, WorldGenerator.instance, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             ZDOMan.instance.CreateNewZDO(ZoneSystem.GetZonePos(zone), TerrainComp.PrefabName.GetStableHashCode());
             Heightmap hm = scope.RegisterHeightmap(zone, 64, withCompiler: false);

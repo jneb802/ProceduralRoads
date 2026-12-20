@@ -9,8 +9,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// Tests for core mechanisms that exist on every base, aimed at regression
 /// classes the project has actually suffered: serialization round-trips
-/// (four separate persistence-fix commits in upstream history), spline
-/// densification, path trimming, and road-weight falloff.
+/// (four separate persistence-fix commits in upstream history), legs
+/// densified, path trimming, and road-weight falloff.
 /// </summary>
 public class CoreBehaviorTests
 {
@@ -47,7 +47,7 @@ public class CoreBehaviorTests
         {
             WithWorld(world, () =>
             {
-                Assert.True(RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 10f), 4f, world), "Setup produced no road");
+                Assert.True(RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 10f), 4f, world, RoadRules.Plain), "Setup produced no road");
                 List<RoadSpatialGrid.RoadPoint> points = RoadSpatialGrid.SnapshotAllRoadPoints();
                 Assert.NotEmpty(points);
 
@@ -82,8 +82,8 @@ public class CoreBehaviorTests
         var world = new SyntheticWorld { HasRiver = false, HasMountain = false };
         WithWorld(world, () =>
         {
-            RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 10f), 4f, world);
-            RoadSpatialGrid.AddRoadPath(StraightPath(-100f, 100f, -150f), 6f, world);
+            RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 10f), 4f, world, RoadRules.Plain);
+            RoadSpatialGrid.AddRoadPath(StraightPath(-100f, 100f, -150f), 6f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
 
             int points = RoadSpatialGrid.TotalRoadPoints;
@@ -125,7 +125,7 @@ public class CoreBehaviorTests
             Assert.False(RoadSpatialGrid.DeserializeAllRoadPoints(new byte[0]));
 
             byte[] truncated;
-            RoadSpatialGrid.AddRoadPath(StraightPath(-50f, 50f, 0f), 4f, world);
+            RoadSpatialGrid.AddRoadPath(StraightPath(-50f, 50f, 0f), 4f, world, RoadRules.Plain);
             byte[] good = RoadSpatialGrid.SerializeAllRoadPoints()!;
             truncated = new byte[good.Length / 2];
             System.Array.Copy(good, truncated, truncated.Length);
@@ -137,27 +137,24 @@ public class CoreBehaviorTests
     }
 
     [Fact]
-    public void SplinePathDensifiesWithBoundedSpacingAndKeepsEndpoints()
+    public void DensifyKeepsTheLegsWithBoundedSpacingAndTheirEnds()
     {
-        var spline = typeof(RoadSpatialGrid).GetMethod("SplinePath",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(spline);
-
         var waypoints = new List<Vector2>
         {
             new(-100f, 0f), new(-40f, 30f), new(20f, -10f), new(90f, 40f),
         };
         const float spacing = 1f;
-        var dense = (List<Vector2>)spline!.Invoke(null, new object[] { waypoints, spacing })!;
+        var dense = RoadSpatialGrid.Densify(waypoints, spacing);
 
-        Assert.True(dense.Count > waypoints.Count * 10, "Spline did not densify");
-        Assert.True(Vector2.Distance(dense[0], waypoints[0]) < 2f, "Start moved");
-        Assert.True(Vector2.Distance(dense[dense.Count - 1], waypoints[waypoints.Count - 1]) < 2f, "End moved");
-
+        Assert.True(dense.Count > waypoints.Count * 10, "Densify did not densify");
+        Assert.Equal(waypoints[0], dense[0]);
+        Assert.Equal(waypoints[waypoints.Count - 1], dense[dense.Count - 1]);
+        // Every waypoint is on the line: its corners are kept, never cut.
+        foreach (Vector2 w in waypoints) Assert.Contains(dense, p => Vector2.Distance(p, w) < 1e-4f);
         for (int i = 1; i < dense.Count; i++)
         {
             float d = Vector2.Distance(dense[i - 1], dense[i]);
-            Assert.True(d <= spacing * 3f, $"Spline gap {d:F2}m at {i} (spacing {spacing})");
+            Assert.True(d <= spacing + 1e-4f, $"gap {d:F2}m at {i} (spacing {spacing})");
         }
     }
 
@@ -204,7 +201,7 @@ public class CoreBehaviorTests
         var world = new SyntheticWorld { HasRiver = false, HasMountain = false };
         WithWorld(world, () =>
         {
-            RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 0f), 4f, world);
+            RoadSpatialGrid.AddRoadPath(StraightPath(-200f, 200f, 0f), 4f, world, RoadRules.Plain);
 
             RoadSpatialGrid.GetRoadWeight(0f, 0f, out float center, out _);
             RoadSpatialGrid.GetRoadWeight(0f, 30f, out float far, out _);

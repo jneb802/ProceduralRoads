@@ -60,7 +60,7 @@ public sealed class WalkwayTests
         var ground = WideValleyGround(StairKit.WalkwayCap - 1f);
         Assert.True(StairChain.CrossesLevel(34.5f - (StairKit.WalkwayCap - 1f), 34.5f, 34.5f));
         var (below, up) = WideValley(kit);
-        Assert.True(RoadStairRuns.SpanTheValley(below, up, kit, ground, 32.5f, 2f, FlatRunJoinTests.Relay(ground, new Vector2(16f, 0f), kit),
+        Assert.True(RoadStairRuns.SpanTheValley(below, up, kit, ground, 32.5f, StairWidth.TwoStairsMetres, FlatRunJoinTests.Relay(ground, new Vector2(16f, 0f), kit),
             (_, _) => true, out StairPlan spanned, out _, level: true));
         Assert.DoesNotContain(spanned.Pieces, p => p.Kind == StairPieceKind.Stair);
         var floors = spanned.Pieces.Where(p => p.Kind == StairPieceKind.Landing).ToList();
@@ -80,7 +80,7 @@ public sealed class WalkwayTests
         Assert.False(StairChain.CrossesLevel(34.5f - depth, 34.5f, 34.5f));
         var ground = WideValleyGround(depth);
         var (below, up) = WideValley(kit);
-        Assert.False(RoadStairRuns.SpanTheValley(below, up, kit, ground, 32.5f, 2f, FlatRunJoinTests.Relay(ground, new Vector2(16f, 0f), kit),
+        Assert.False(RoadStairRuns.SpanTheValley(below, up, kit, ground, 32.5f, StairWidth.TwoStairsMetres, FlatRunJoinTests.Relay(ground, new Vector2(16f, 0f), kit),
             (_, _) => true, out _, out _, level: true));
         Assert.Contains(below.Pieces, p => p.Kind == StairPieceKind.Stair && p.Position.y < 33f);
     }

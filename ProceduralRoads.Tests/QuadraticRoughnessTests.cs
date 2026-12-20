@@ -68,9 +68,9 @@ public class QuadraticRoughnessTests
             for (int i = 0; i < ringLength; i++)
                 ring[i] = k % 7 == 0 ? centre : centre + (float)((random.NextDouble() - 0.5) * (k % 3 == 0 ? 0.5 : k % 3 == 1 ? 20 : 200));
             Assert.Equal(Bits(Solved(centre, ring)),
-                Bits(RoadTerrainSamples.QuadraticRoughness(centre, ring, 16f)));
+                Bits(RoadTerrainSamples.QuadraticRoughness(centre, ring)));
         }
         // Back and forth between ring sizes: the cached fit follows the size asked for.
-        Assert.Equal(Solved(1f, new float[] { 2, 3, 4, 5, 6, 7, 8, 9 }), RoadTerrainSamples.QuadraticRoughness(1f, new float[] { 2, 3, 4, 5, 6, 7, 8, 9 }, 16f));
+        Assert.Equal(Solved(1f, new float[] { 2, 3, 4, 5, 6, 7, 8, 9 }), RoadTerrainSamples.QuadraticRoughness(1f, new float[] { 2, 3, 4, 5, 6, 7, 8, 9 }));
     }
 }

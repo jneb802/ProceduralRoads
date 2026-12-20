@@ -15,7 +15,7 @@ namespace ProceduralRoads;
 /// The one rule for what is sent and when (docs/OWNERS.md), event-driven, never on a timer, a poll or an Update loop:
 /// <list type="bullet">
 /// <item>the whole network once, when a peer joins (its PeerInfo handled: <see cref="Publish"/>);</item>
-/// <item>after that only when the network changed (RoadSpatialGrid.RoadNetworkVersion: a generation ended, road_regen_island,
+/// <item>after that only when the network changed (RoadSpatialGrid.RoadNetworkVersion: a generation ended, road_regen_islands,
 /// a manual road), once per change (<see cref="Publish"/> from the lifecycle and ManualRoads.Commit);</item>
 /// <item>"gone" when a generation starts (<see cref="Gone"/>);</item>
 /// <item>never again to a peer already sent the current version (<see cref="s_sent"/>).</item>
@@ -47,7 +47,7 @@ public static class RoadNetworkSync
     /// <summary>
     /// Raised once per real change of the network this peer holds or reads, with its version (0: none). On the server when
     /// <see cref="Publish"/> or <see cref="Gone"/> finds a version other than the one last raised (a generation's end,
-    /// road_regen_island, a manual road, a loaded network; "gone" as a generation starts), before any peer is sent it, so a
+    /// road_regen_islands, a manual road, a loaded network; "gone" as a generation starts), before any peer is sent it, so a
     /// record's writer (<see cref="AddRecord"/>) reads the new network. On a client once a package was read
     /// (<see cref="Receive"/>: taken, gone or refused). A peer joining changes nothing and raises nothing: it is sent the
     /// current network, every record included. Never on a timer, a poll or an Update loop.

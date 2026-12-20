@@ -13,7 +13,7 @@ namespace ProceduralRoads.Tests;
 /// the landing is water, but the Location's own levelled ground is dry dirt: the road wades the pool at its levelled floor and
 /// comes up the levelled ground, a cut, level with the landing.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The natural ground along the line out of the crypt's front, read in game every 2 m out from its landing
     /// (8.5 m out), the pool's deepest (28.43) under the porch, and the road's bank at 28.4 m out. Behind the crypt's centre the
@@ -60,7 +60,7 @@ public partial class LocationsFirstTests
         crypt.Entrances = new[] { door };
         PlacedLocations.Ready(crypt);
         Vector2 roadEnd = new(0f, -40f);
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         Assert.True(RoadWater.Wet(FordCryptGround(end.x, end.y)), $"the landing's natural ground at {end} is in the pool");
         float landing = crypt.Ground(end.x, end.y);
@@ -69,7 +69,7 @@ public partial class LocationsFirstTests
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = 30.93f, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, landing,
-            crypt.Centre, RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            crypt.Centre, RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
 
         Assert.True(wayIn != null && planned != null, why);
         int last = wayIn!.Points.Count - 1;
@@ -136,7 +136,7 @@ public partial class LocationsFirstTests
             int n = Mathf.Max(1, Mathf.RoundToInt(Vector2.Distance(a, b)));
             var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(a, b, k / (float)n)).ToList();
             return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => height(p)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-                RoadNetworkGenerator.RoadWidth, points.Count - 1, false) { CrossingAtStart = atStart, CrossingAtEnd = atEnd };
+                RoadConstants.RoadWidth, points.Count - 1, false) { CrossingAtStart = atStart, CrossingAtEnd = atEnd };
         }
         float Land(Vector2 p) => RoadWater.AtLeastDryFloor(FordCryptGroundWithStartPool(p.x, p.y));
         var plans = new List<RoadSpatialGrid.PlannedPath>
@@ -150,8 +150,8 @@ public partial class LocationsFirstTests
         plans[plans.Count - 1].Locations = new RoadLocationProtection.Targets(null, crypt.Centre);
         var crossings = new List<RoadCrossing> { first, tail };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, new List<RoadStairSpan>(), crossings, RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.DoesNotContain("protected location", why);
         Assert.True(entered && road != null, $"entered {entered}, staircase {span != null}: {why}");

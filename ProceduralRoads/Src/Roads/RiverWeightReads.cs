@@ -88,20 +88,19 @@ internal static class RiverWeightReads
                         $"[ROADS] river reads: {differs}; the game's own method is read this generation (slower).");
                     return false;
                 }
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[ROADS] river reads: {compared} river point(s) read as the game reads them.");
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: {compared} river point(s) read as the game reads them.");
                 // The river points near each point asked (CellIndex), where they give the game's weight and width to the bit.
                 int indexCompared = 0;
-                string[] weightPatches = GenerationMemory.KeepsRiverIndex ? WeightPatchedBy() : System.Array.Empty<string>();
-                string? indexDiffers = !GenerationMemory.KeepsRiverIndex ? "not kept (LowMemoryGeneration)"
-                    : weightPatches.Length > 0 ? $"GetWeight is patched by {string.Join(", ", weightPatches)}"
+                string[] weightPatches = WeightPatchedBy();
+                string? indexDiffers = weightPatches.Length > 0 ? $"GetWeight is patched by {string.Join(", ", weightPatches)}"
                     : IndexCheck(world, out indexCompared);
                 indexed = indexDiffers == null;
                 if (indexDiffers == null)
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[ROADS] river reads: indexed by their nearby river points ({indexCompared} point(s) checked to the bit).");
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: indexed by their nearby river points ({indexCompared} point(s) checked to the bit).");
                 else if (weightPatches.Length > 0)
                     ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"[ROADS] river reads: every river point of a cell read through the game's GetWeight ({indexDiffers}; the index would pass that patch by).");
                 else
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[ROADS] river reads: every river point of a cell read ({indexDiffers}).");
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: every river point of a cell read ({indexDiffers}).");
             }
             if (indexed is bool keep)
             {
@@ -151,7 +150,9 @@ internal static class RiverWeightReads
             for (int k = 0; k < 2; k++)
             {
                 Vector2 at = first.p + new Vector2(k * first.w * 0.5f, 0f);
+#pragma warning disable RS0030 // the game's own read, compared with this one
                 world.GetRiverWeight(at.x, at.y, out float weight, out float width);
+#pragma warning restore RS0030
                 ReadAt(world, at.x, at.y, out float read, out float readWidth);
                 compared++;
                 if (!weight.Equals(read) || !width.Equals(readWidth))
@@ -202,7 +203,7 @@ internal static class RiverWeightReads
             WorldGenerator.RiverPoint[]? points = cell.Value;
             if (points == null || points.Length == 0) continue;
             var index = new CellIndex(cell.Key, points);
-            float ox = cell.Key.x * 64f - 32f, oy = cell.Key.y * 64f - 32f;
+            float ox = cell.Key.x * RoadConstants.ZoneSize - RoadConstants.HalfZoneSize, oy = cell.Key.y * RoadConstants.ZoneSize - RoadConstants.HalfZoneSize;
             for (int i = 0; i <= 32; i++)
                 for (int k = 0; k <= 32; k++)
                 {
@@ -240,7 +241,7 @@ internal static class RiverWeightReads
     internal sealed class CellIndex
     {
         private const int Sub = 8;
-        private const float SubSize = 64f / Sub;
+        private const float SubSize = RoadConstants.ZoneSize / Sub;
         internal readonly WorldGenerator.RiverPoint[] Points;
         private readonly float m_ox, m_oy;
         private readonly int[] m_start;
@@ -249,8 +250,8 @@ internal static class RiverWeightReads
         internal CellIndex(Vector2i grid, WorldGenerator.RiverPoint[] points)
         {
             Points = points;
-            m_ox = grid.x * 64f - 32f;
-            m_oy = grid.y * 64f - 32f;
+            m_ox = grid.x * RoadConstants.ZoneSize - RoadConstants.HalfZoneSize;
+            m_oy = grid.y * RoadConstants.ZoneSize - RoadConstants.HalfZoneSize;
             var lists = new List<int>[Sub * Sub];
             for (int i = 0; i < lists.Length; i++) lists[i] = new List<int>();
             for (int n = 0; n < points.Length; n++)

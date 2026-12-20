@@ -13,25 +13,43 @@ public readonly struct RockClearance
     public readonly Vector3 Half;
     public readonly Quaternion Turn;
     public readonly float Surface;
-    /// <summary>A rock here is removed whole, never carved (a bridge's deck or end step).</summary>
+    /// <summary>A rock here is removed whole, never carved (a bridge's deck).</summary>
     public readonly bool WholeOnly;
     /// <summary>The box is an approach to a location: a rock in a location's location area is the location's own.</summary>
     public readonly bool KeepsLocationRocks;
+    /// <summary>A walk on to a Location's entrance (WalkOn.AddBoxes): the carve opens it to the sky
+    /// (<see cref="RockClearances.OpenedFor"/>), so the Location is seen from the road's end.</summary>
+    public readonly bool ToTheSky;
 
-    internal RockClearance(Vector3 centre, Vector3 half, Quaternion turn, float surface, bool wholeOnly, bool keepsLocationRocks)
+    internal RockClearance(Vector3 centre, Vector3 half, Quaternion turn, float surface, bool wholeOnly, bool keepsLocationRocks,
+        bool toTheSky = false)
     {
         Centre = centre; Half = half; Turn = turn; Surface = surface;
-        WholeOnly = wholeOnly; KeepsLocationRocks = keepsLocationRocks;
+        WholeOnly = wholeOnly; KeepsLocationRocks = keepsLocationRocks; ToTheSky = toTheSky;
     }
 
     /// <summary>The box's top.</summary>
     public float Top => Centre.y + Half.y;
+
+    /// <summary>This box's footprint over the band a Location's snapping stakes may stand in (<see cref="RockClearances.Band"/>):
+    /// the same middle, turn and width seen from above, from <see cref="RockClearances.Bottom"/> of the lower of the levelled and
+    /// the unlevelled ground (<paramref name="low"/>) to <see cref="RockClearances.Top"/> of the higher (<paramref name="high"/>):
+    /// the walker's own headroom over either ground. The rock pass looks in it only for those stakes
+    /// (LocationRock.ClearedOnEitherGround): where they stand depends on the spawn mode (Ghost: on the unlevelled zone, Full: on
+    /// the levelled one, up to 17 m apart at the same x and z), so one in a way is found by its x and z on either ground and
+    /// removed wherever it landed; nothing over or under that band is looked for.</summary>
+    public RockClearance Column(float low, float high)
+    {
+        float bottom = RockClearances.Bottom(low), top = RockClearances.Top(high);
+        return new RockClearance(new Vector3(Centre.x, (bottom + top) * 0.5f, Centre.z), new Vector3(Half.x, (top - bottom) * 0.5f, Half.z),
+            Turn, Surface, WholeOnly, KeepsLocationRocks, ToTheSky);
+    }
 }
 
 /// <summary>
 /// The one owner of the space a walker needs clear of rock round a point: every walked road point's clearance
 /// (<see cref="Road"/>, at the ground under it: a waded ford's over its riverbed), every
-/// bridge's deck and end step's (BridgeStructures.AddClearances, given as they are), and every staircase's walking box (StairLayout.AddClearance, stored with its run). The road-rock pass
+/// bridge's deck (BridgeStructures.AddClearances, given as they are), and every staircase's walking box (StairLayout.AddClearance, stored with its run). The road-rock pass
 /// judges the rocks in these boxes (RoadRockProbe) and the carve takes the chunks in them (RoadRockCarve), from this one list;
 /// nothing else decides what rock a road or a staircase clears (a staircase's clear areas keep only vegetation out of it,
 /// its cuts are terrain).
@@ -68,6 +86,8 @@ public static class RockClearances
         foreach (var s in StructurePlans.ClearancesNear(centre, radius))
             if (s.WholeOnly) boxes.Add(Of(s, Quaternion.Euler(0f, s.YawDegrees, 0f), s.Centre, s.Half));
             else AddBox(s, boxes);
+        // The walks on from road ends to a Location's entrance (WalkOn), as road boxes on its approach.
+        WalkOn.AddBoxes(centre, radius, ground, boxes, ref groundMisses);
         return boxes;
     }
 
@@ -84,6 +104,37 @@ public static class RockClearances
     /// <summary>The ground under a point, if any answers there.</summary>
     public delegate bool GroundAt(Vector3 at, out float height);
 
+    /// <summary>The levelled and the unlevelled ground at a point, where a Location's levelling is known there
+    /// (PlacedLocations.GroundsAt).</summary>
+    public delegate bool GroundsAt(Vector2 at, out float levelled, out float unlevelled);
+
+    /// <summary>
+    /// The band a Location's snapping stakes (LocationRock.ClearedOnEitherGround) may stand in under <paramref name="box"/>: from the
+    /// lower (<paramref name="low"/>) to the higher (<paramref name="high"/>) of the levelled and the unlevelled ground
+    /// (<paramref name="grounds"/>) over the box's footprint (its middle and its four corners); <see cref="RockClearance.Column"/>
+    /// adds the walker's headroom over it. The game snaps a stake onto one of the two: the unlevelled zone in Ghost mode, the
+    /// levelled one in Full mode. False where no Location's levelling is known under the box, or where the box's walk stands
+    /// over that band (a viaduct's deck, or a flight standing over the ground): a stake under it is not in its way. A box under
+    /// the band (a road cut deeper than its headroom under both grounds) still asks: a stake whose ground the cut took would
+    /// hang over the road in the band, so it is cleared (RoadRockProbe.Candidates).
+    /// </summary>
+    internal static bool Band(RockClearance box, GroundsAt grounds, out float low, out float high)
+    {
+        low = float.PositiveInfinity;
+        high = float.NegativeInfinity;
+        for (int corner = -1; corner < 4; corner++)
+        {
+            Vector3 local = corner < 0 ? Vector3.zero
+                : new Vector3((corner & 1) == 0 ? -box.Half.x : box.Half.x, 0f, (corner & 2) == 0 ? -box.Half.z : box.Half.z);
+            Vector3 at = box.Centre + box.Turn * local;
+            if (!grounds(new Vector2(at.x, at.z), out float levelled, out float unlevelled)) continue;
+            low = Mathf.Min(low, Mathf.Min(levelled, unlevelled));
+            high = Mathf.Max(high, Mathf.Max(levelled, unlevelled));
+        }
+        if (low > high) return false;
+        return box.Centre.y - box.Half.y <= Top(high);
+    }
+
     /// <summary>How much further out than a clearance's reach its headings read road points.</summary>
     public const float HeadingReach = 3f;
 
@@ -97,11 +148,34 @@ public static class RockClearances
     /// shorter than its width, so on a 4 m road it was a 4 m ball, reaching 4 m up and leaving arches. The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
     internal static RockClearance Road(RoadSpatialGrid.RoadPoint point, float surface, List<RoadSpatialGrid.RoadPoint> line, float height,
         bool wholeOnly, bool keepsLocationRocks)
+        => Box(point.p, RoadRockPolicy.Heading(point, line), RoadProfile.PaintEdge(point.w), surface, height, wholeOnly, keepsLocationRocks);
+
+    /// <summary>A road's box at <paramref name="at"/>: turned to <paramref name="dir"/>, <paramref name="halfWidth"/> either side,
+    /// <see cref="ClearanceHalfLength"/> along, from <see cref="Bottom"/> over <paramref name="surface"/> <paramref name="height"/>
+    /// tall. A road point's (<see cref="Road"/>) and a walk-on corridor's (WalkOn.AddBoxes) alike.</summary>
+    internal static RockClearance Box(Vector2 at, Vector2 dir, float halfWidth, float surface, float height, bool wholeOnly, bool keepsLocationRocks,
+        bool toTheSky = false)
     {
-        var dir = RoadRockPolicy.Heading(point, line);
-        var half = new Vector3(RoadProfile.PaintEdge(point.w), height * 0.5f, ClearanceHalfLength);
-        return new RockClearance(new Vector3(point.p.x, Bottom(surface) + half.y, point.p.y), half,
-            Quaternion.Euler(0f, Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg, 0f), surface, wholeOnly, keepsLocationRocks);
+        var half = new Vector3(halfWidth, height * 0.5f, ClearanceHalfLength);
+        return new RockClearance(new Vector3(at.x, Bottom(surface) + half.y, at.y), half,
+            Quaternion.Euler(0f, Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg, 0f), surface, wholeOnly, keepsLocationRocks, toTheSky);
+    }
+
+    /// <summary>
+    /// The box the carve takes a rock's chunks in. A walk on to a Location's entrance
+    /// (<see cref="RockClearance.ToTheSky"/>), and with the token any box meeting a rock that stands in a Location's area
+    /// (<paramref name="rockInLocationArea"/>: the probe's "boulder in a location area", RoadRockHit.InLocationArea), is opened to
+    /// the sky: the same footprint, from the same bottom up to the rock's top (<paramref name="rockTop"/>, its live chunks'
+    /// highest), so every chunk over the road or the walk goes, at any height, and the Location is seen from the road's end;
+    /// chunks beside it stay (the carve's own strips across the box). Any other box is as it was: its walker's headroom only, a
+    /// rock arching over it over that kept.
+    /// </summary>
+    internal static RockClearance OpenedFor(RockClearance box, bool rockInLocationArea, float rockTop)
+    {
+        if (!(box.ToTheSky || rockInLocationArea) || float.IsNaN(rockTop) || rockTop <= box.Top) return box;
+        float bottom = box.Centre.y - box.Half.y;
+        return new RockClearance(new Vector3(box.Centre.x, (bottom + rockTop) * 0.5f, box.Centre.z),
+            new Vector3(box.Half.x, (rockTop - bottom) * 0.5f, box.Half.z), box.Turn, box.Surface, box.WholeOnly, box.KeepsLocationRocks, box.ToTheSky);
     }
 
     /// <summary>
@@ -121,12 +195,13 @@ public static class RockClearances
         float bottom = s.Centre.y - s.Half.y;
         // A stair's stretch rises: its middle walk stands under its highest.
         float highest = StairLayout.HighestWalk(s.Centre, s.Half, s.Surface);
-        if (highest <= s.Surface + RisesOver || Corridor(s.Half.x) >= s.Half.x)
+        float corridor = float.IsNaN(s.CorridorHalf) ? Corridor(s.Half.x) : Mathf.Min(s.Half.x, s.CorridorHalf);
+        if (highest <= s.Surface + RisesOver || corridor >= s.Half.x)
         {
             boxes.Add(Of(s, turn, s.Centre, s.Half));
             return;
         }
-        boxes.Add(Of(s, turn, s.Centre, new Vector3(Corridor(s.Half.x), s.Half.y, s.Half.z)));
+        boxes.Add(Of(s, turn, s.Centre, new Vector3(corridor, s.Half.y, s.Half.z)));
         float layer = (TreadLayer(highest) - bottom) * 0.5f;
         boxes.Add(Of(s, turn, new Vector3(s.Centre.x, bottom + layer, s.Centre.z), new Vector3(s.Half.x, layer, s.Half.z)));
     }

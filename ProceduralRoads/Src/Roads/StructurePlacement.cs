@@ -32,15 +32,16 @@ public static class StructurePlacement
     /// live objects.
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).
     /// </summary>
-    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode) =>
-        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost);
+    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules) =>
+        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules,
+            regenerating: mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost);
 
     /// <summary>
     /// Spawn a zone's plans as ZDOs only, for a zone the server has generated
     /// but does not have loaded: one generated before the network existed,
     /// which no zone spawn will offer again. See ServerTerrainBake.
     /// </summary>
-    public static int SpawnGhostInZone(Vector2s zoneID) => SpawnInZone(zoneID, ghost: true);
+    public static int SpawnGhostInZone(Vector2s zoneID, RoadRules rules) => SpawnInZone(zoneID, ghost: true, rules);
 
     /// <summary>
     /// Spawn the plans into every zone that is already loaded: zones generated
@@ -48,7 +49,7 @@ public static class StructurePlacement
     /// the mod was added to) never spawn again while they stay loaded, so
     /// they get their pieces here. Returns how many zones got pieces.
     /// </summary>
-    public static int SpawnInLoadedZones(ICollection<ZDOID>? condemned = null)
+    public static int SpawnInLoadedZones(RoadRules rules, ICollection<ZDOID>? condemned = null)
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return 0;
         var heightmaps = Heightmap.GetAllHeightmaps();
@@ -59,7 +60,7 @@ public static class StructurePlacement
         {
             if (heightmap == null)
                 continue;
-            if (SpawnInZone(ZoneSystem.GetZone(heightmap.transform.position), ghost: false, condemned) > 0)
+            if (SpawnInZone(ZoneSystem.GetZone(heightmap.transform.position), ghost: false, rules, condemned) > 0)
                 zones++;
         }
         return zones;
@@ -77,7 +78,7 @@ public static class StructurePlacement
     /// and their saved pieces replaced: the zones they stand in, or will, are
     /// cleared and laid again, every other structure there from what it saved.
     /// </summary>
-    public static (int destroyed, int zones) RespawnFromPlans(bool olderLayoutOnly = false)
+    public static (int destroyed, int zones) RespawnFromPlans(RoadRules rules, bool olderLayoutOnly = false)
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return (0, 0);
         List<BuiltBridge>? sites = olderLayoutOnly ? BuiltBridges.OlderLayout() : null;
@@ -88,8 +89,8 @@ public static class StructurePlacement
         // already standing and skip every zone it was asked to rebuild.
         var condemned = new HashSet<ZDOID>();
         int destroyed = ClearSpawnedPieces(condemned, sites);
-        int zones = SpawnInLoadedZones(condemned);
-        zones += SpawnGhostsIntoGeneratedZones(condemned);
+        int zones = SpawnInLoadedZones(rules, condemned);
+        zones += SpawnGhostsIntoGeneratedZones(condemned, rules);
         return (destroyed, zones);
     }
 
@@ -101,7 +102,7 @@ public static class StructurePlacement
     /// the game never spawns a generated zone again, so without this a respawn
     /// there would destroy every piece and rebuild none.
     /// </summary>
-    private static int SpawnGhostsIntoGeneratedZones(ICollection<ZDOID>? condemned)
+    private static int SpawnGhostsIntoGeneratedZones(ICollection<ZDOID>? condemned, RoadRules rules)
     {
         if (!RoadLifecycleManager.HoldsTheNetwork || ZoneSystem.instance == null)
             return 0;
@@ -109,14 +110,14 @@ public static class StructurePlacement
         int zones = 0;
         foreach (Vector2s zone in StructurePlans.ZonesNeedingPieces(ZoneSystem.instance.IsZoneGenerated))
         {
-            if (SpawnInZone(zone, ghost: true, condemned) > 0)
+            if (SpawnInZone(zone, ghost: true, rules, condemned) > 0)
                 zones++;
         }
         return zones;
     }
 
     /// <summary>The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).</summary>
-    private static int SpawnInZone(Vector2s zoneID, bool ghost, ICollection<ZDOID>? condemned = null)
+    private static int SpawnInZone(Vector2s zoneID, bool ghost, RoadRules rules, ICollection<ZDOID>? condemned = null, bool regenerating = false)
     {
         if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null)
             return 0;
@@ -139,14 +140,26 @@ public static class StructurePlacement
         // zone built already (a record that saved no kit) (RoadNetworkGenerator.ChooseKitsAsBuilt).
         if (StructurePlans.IsSpawned(zoneID))
         {
-            RoadNetworkGenerator.ChooseKitsAsBuilt(pieces);
-            return appended;
+            // Valheim calls SpawnZone with Full or Ghost only when the zone is not in m_generatedZones (first generation,
+            // or fresh regeneration after an external zone reset such as Upgrade World zones_reset). If all previously
+            // spawned road structure pieces in the zone were wiped, clear the stale spawned record and re-lay them cleanly.
+            // Never re-lay on SpawnMode.Client (normal reload after player demolition).
+            if (regenerating && !StructurePlans.ZoneHasLivePieces(zoneID, condemned, laidByPlan: false))
+            {
+                StructurePlans.ForgetSpawned(zoneID);
+                Log.LogInfo($"[BRIDGES] zone {zoneID}: re-spawning structures after zone reset");
+            }
+            else
+            {
+                RoadNetworkGenerator.ChooseKitsAsBuilt(pieces, rules);
+                return appended;
+            }
         }
         // A zone whose plan's pieces are already standing is recorded as spawned and left alone; pieces condemned moments
         // ago do not count as standing, nor do an append's (its own work, not the zone's plan).
         if (StructurePlans.ZoneHasLivePieces(zoneID, condemned, laidByPlan: true))
         {
-            RoadNetworkGenerator.ChooseKitsAsBuilt(pieces);
+            RoadNetworkGenerator.ChooseKitsAsBuilt(pieces, rules);
             StructurePlans.MarkSpawned(zoneID);
             return appended;
         }
@@ -171,7 +184,7 @@ public static class StructurePlacement
         // A bridge's pieces saved as its first zone is built, the kits chosen as they go out, among the kits installed now,
         // and saved.
         if (WorldGenerator.instance is WorldGenerator world) StructureSites.KeepFirstBuilt(pieces, world, condemned);
-        RoadNetworkGenerator.ChooseKitsAsBuilt(pieces);
+        RoadNetworkGenerator.ChooseKitsAsBuilt(pieces, rules);
         int spawned = 0;
         var emitted = new List<StructurePiece>();
         for (int i = 0; i < pieces.Count; i++)
@@ -190,7 +203,7 @@ public static class StructurePlacement
         // Recorded only once the plan is out.
         StructurePlans.MarkSpawned(zoneID);
         if (spawned > 0)
-            Log.LogInfo($"[BRIDGES] zone {zoneID}: spawned {spawned} bridge pieces");
+            Log.LogDebug($"[BRIDGES] zone {zoneID}: spawned {spawned} bridge pieces");
         return appended + spawned;
     }
 
@@ -291,7 +304,7 @@ public static class StructurePlacement
     internal static Quaternion Rotation(StructurePiece piece) => Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
 
     /// <summary>Places the pieces; <paramref name="emitted"/>, when given, gets each piece as its object (its ZDO) is out,
-    /// before the steps that follow on it. With <paramref name="loose"/>, a debug catalogue's (RailingCatalogue): not the
+    /// before the steps that follow on it. With <paramref name="loose"/>, a debug gallery's (StairGalleryCommands): not the
     /// mod's marker (no clearing or respawn of the network's pieces touches them), that string under its key on each instead.</summary>
     private static int SpawnPieces(List<StructurePiece> pieces, bool ghost, string? appendKey = null, List<StructurePiece>? emitted = null,
         (int key, string value)? loose = null)
@@ -324,6 +337,14 @@ public static class StructurePlacement
                     if (loose is var (looseKey, looseValue)) zdo.Set(looseKey, looseValue);
                     else zdo.Set(MarkerHash, 1);
                     if (appendKey != null) zdo.Set(StructurePlans.AppendKeyHash, appendKey);
+                    // A viaduct pier's rock at its own scale, as the vanilla viaduct sets its rocks': the
+                    // prefab syncs its initial scale (ZNetView.m_syncInitialScale), read back from the ZDO on every load.
+                    if (StructurePiece.Scaled(piece.Prefab) && piece.Scale != 1f)
+                    {
+                        var scale = new Vector3(piece.Scale, piece.Scale, piece.Scale);
+                        go.transform.localScale = scale;
+                        zdo.Set(ZDOVars.s_scaleHash, scale);
+                    }
                     WearNTear wearNTear = go.GetComponent<WearNTear>();
                     if (wearNTear != null)
                     {
@@ -424,7 +445,7 @@ public static class StructurePlacement
         }
     }
 
-    /// <summary>Places a debug catalogue's pieces (RailingCatalogue) by the one placing path, each live, or as its object
+    /// <summary>Places a debug gallery's pieces (StairGalleryCommands) by the one placing path, each live, or as its object
     /// only where <paramref name="ghost"/> says (a zone not loaded), carrying <paramref name="value"/> under <paramref name="key"/> and not
     /// the mod's marker. Returns how many were placed.</summary>
     internal static int SpawnLoose(List<StructurePiece> pieces, int key, string value, System.Func<Vector3, bool> ghost)

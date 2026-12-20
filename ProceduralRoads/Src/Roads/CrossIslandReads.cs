@@ -24,6 +24,10 @@ internal static class CrossIslandReads
     private static readonly long[] s_counts = new long[5];
     private static readonly ConcurrentQueue<string> s_samples = new();
 
+    /// <summary>The tag of a kept network (RoadNetworkGenerator.KeepNetworkOff): the islands an island set builds again see it
+    /// as another island's work, so they are built as a generation of them alone builds them. No island worker has it.</summary>
+    internal const int Kept = int.MaxValue;
+
     /// <summary>This thread's island: its whole worker number, or 0 off an island worker.</summary>
     internal static int Me { get { int c = Current; return c > 0 ? c : 0; } }
 

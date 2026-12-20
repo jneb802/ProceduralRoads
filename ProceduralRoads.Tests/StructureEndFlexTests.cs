@@ -53,7 +53,7 @@ public sealed class StructureEndFlexTests : IDisposable
     {
         var probe = new Valley { Height = (x, _) => Mathf.Abs(x) > 20f ? Top : Top - Depth };
         _scope.WithWorld(probe);
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), probe, out string why)
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), probe, out string why, TestRecord.Current)
             ?? throw new InvalidOperationException(why);
         var (near, far) = DvergrViaduct.EdgesOf(c, probe);
         return (near.x, far.x);
@@ -64,12 +64,12 @@ public sealed class StructureEndFlexTests : IDisposable
     private (StructureEnds.End near, StructureEnds.End far)? Met(Valley world)
     {
         _scope.WithWorld(world);
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why)
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why, TestRecord.Current)
             ?? throw new InvalidOperationException(why);
         c.FromIndex = 1; c.ToIndex = 2;
         var path = new List<Vector2> { new(-90f, 0f), c.FromBank, c.ToBank, new(90f, 0f) };
-        if (StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, null) != null) return null;
-        return BridgeStructures.Ends(c, world);
+        if (StructureEnds.MeetEnds(path, new List<RoadCrossing> { c }, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain, null) != null) return null;
+        return BridgeStructures.Ends(c, world, TestRecord.Current);
     }
 
     /// <summary>The road an end is met by as it is stored there: run on under the joining piece from its joint to its foot,
@@ -80,7 +80,7 @@ public sealed class StructureEndFlexTests : IDisposable
         var points = new List<Vector2>();
         for (float d = StructureEnds.JoinOverlap; d >= -StructureEnds.ApronLength - 1e-3f; d -= 1f) points.Add(end.Meet + end.Up * d);
         var heights = points.ConvertAll(_ => end.MeetHeight);
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.DefaultRoadWidth, 0f, false);
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 0f, false);
         return RoadNetworkGenerator.EarthworkAcross(plan, RoadNetworkGenerator.GroundBeforeRoads(world), RoadConstants.TerrainDeltaMax).Past;
     }
 
@@ -101,7 +101,7 @@ public sealed class StructureEndFlexTests : IDisposable
     /// it lies 2.5 m in from the deck's end, at the road's downhill edge 1 m. The flush end's road, run on 2 m under the
     /// deck's end (StructureEnds.JoinOverlap), stands over the rim's cliff at that edge, past the cap (the finished road
     /// would be refused for it, RoadNetworkGenerator.EarthworkRefusal); met by its one step down for looks, the road meets
-    /// the step's foot on the bank, within the cap. Before, the end was met flush on the road's centre alone.
+    /// the step's foot on the bank, within the cap, not flush on the road's centre alone.
     /// </summary>
     [Fact]
     public void AFlushEndPastTheCapAtItsDownhillEdgeIsMetByAStep()
@@ -115,15 +115,15 @@ public sealed class StructureEndFlexTests : IDisposable
             Height = (x, z) => x < 0f ? Down(Top, x - nearRim) : Down(Top, farRim + 0.75f * z - x),
         };
         _scope.WithWorld(world);
-        var flush = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _)!, world).far;
+        var flush = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _, TestRecord.Current)!, world, TestRecord.Current).far;
         Assert.Equal(0, flush.Steps);
         Assert.True(PastAcross(flush, world) > 0, $"the flush end's road is within the cap: the world does not set the case; {Describe(flush, world)}");
 
         var met = Met(world);
         Assert.True(met.HasValue, "the viaduct's ends are not met");
         var (near, far) = met!.Value;
-        Assert.Equal(0, near.Steps);
-        Assert.True(far.Steps >= 1, $"the far end met with {far.Steps} steps: its road is past the cap at its downhill edge");
+        Assert.Equal(0, near.WaySteps);
+        Assert.True(far.WaySteps >= 1, $"the far end met with {far.WaySteps} steps: its road is past the cap at its downhill edge");
         Assert.Equal(0, PastAcross(far, world));
     }
 
@@ -131,21 +131,20 @@ public sealed class StructureEndFlexTests : IDisposable
     /// The other way round: a viaduct whose far flat lies a metre under its deck, an end the bank takes by one step
     /// (StructureEnds.Decide), low (StructureEnds.Low), met by it for nothing. A bank rises steeply beside the road's uphill
     /// edge for the step's apron, 7.5 m over the deck: the step's road, a metre under the deck, is cut 8.5 m into it there,
-    /// past the cap; flush with the deck, 7.5 m. The end is met flush. Before, it was met by its step on the road's centre
-    /// alone.
+    /// past the cap; flush with the deck, 7.5 m. The end is met flush, not by its step on the road's centre alone.
     /// </summary>
     [Fact]
     public void AStepPastTheCapAtItsUphillEdgeIsMetFlush()
     {
         var (ne, fe) = Edges();
         float nearRim = ne + 2.5f, farRim = fe - 2.5f;
-        float Bank(float x, float z) => x >= fe - 3f && x <= fe + StructureEnds.ApronLength + 0.5f ? 8.5f * Mathf.Clamp01(z - 1f) : 0f;
+        float Bank(float x, float z) => x >= fe - 3f && x <= fe + RoadRules.Default.JunctionLanding ? 8.5f * Mathf.Clamp01(z - 1f) : 0f;
         var world = new Valley
         {
             Height = (x, z) => x < 0f ? Down(Top, x - nearRim) : Down(Top - 1f, farRim - x) + Bank(x, z),
         };
         _scope.WithWorld(world);
-        var stepped = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _)!, world).far;
+        var stepped = DvergrViaduct.Ends(DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out _, TestRecord.Current)!, world, TestRecord.Current).far;
         Assert.Equal(1, stepped.Steps);
         Assert.True(PastAcross(stepped, world) > 0, $"the step's road is within the cap: the world does not set the case; {Describe(stepped, world)}");
 
@@ -156,18 +155,18 @@ public sealed class StructureEndFlexTests : IDisposable
         Assert.Equal(0, PastAcross(far, world));
     }
 
-    /// <summary>The most steps an end may be met by: a viaduct's within its end stairs' most (DvergrViaduct.MaxEndStairRise,
-    /// 3 m: three), every other kit's the most a run marches (BridgeLayout.MaxStairSteps).</summary>
+    /// <summary>The most steps an end may be met by: the one cap of every kit (RoadConstants.EndStepsMost), a viaduct's and a
+    /// railed bridge's alike.</summary>
     [Fact]
-    public void TheMostStepsAreEachStructuresOwn()
+    public void TheMostStepsAreOneCapForEveryStructure()
     {
         var world = new Valley { Height = (x, _) => Mathf.Abs(x) > 20f ? Top : Top - Depth };
         _scope.WithWorld(world);
-        RoadCrossing viaduct = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why)
+        RoadCrossing viaduct = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), world, out string why, TestRecord.Current)
             ?? throw new InvalidOperationException(why);
-        Assert.Equal(3, StructureEnds.MostSteps(viaduct, world));
+        Assert.Equal(RoadConstants.EndStepsMost, StructureEnds.MostSteps(viaduct, world));
         RoadCrossing bridge = RoadCrossing.Between(new Vector2(-24f, 0f), new Vector2(24f, 0f), Top - Depth, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
         bridge.Kit = BridgeStructures.Kit.WoodRail;
-        Assert.Equal(BridgeLayout.MaxStairSteps, StructureEnds.MostSteps(bridge, world));
+        Assert.Equal(RoadConstants.EndStepsMost, StructureEnds.MostSteps(bridge, world));
     }
 }

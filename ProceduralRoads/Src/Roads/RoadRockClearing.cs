@@ -22,6 +22,13 @@ public static class RoadRockClearing
     private static readonly List<Heightmap> s_candidates = new List<Heightmap>();
     private static readonly List<float> s_distances = new List<float>();
     private static readonly List<int> s_order = new List<int>();
+    /// <summary>Each candidate's probe radius, its own rocks' reach (RoadRockPolicy.OwnRockReach), set when it is found ready.</summary>
+    private static readonly List<float> s_reach = new List<float>();
+    private static readonly List<GameObject> s_own = new List<GameObject>();
+    /// <summary>The tick's start, and the zones it has read for readiness or probed: the frame budget counts both.</summary>
+    private static long s_tickStart;
+    private static int s_worked;
+    private static double TickMs() => RoadRockStats.Ms(RoadRockStats.Now - s_tickStart);
     /// <summary>
     /// Loaded zones the pass has finished with, by heightmap instance id and the
     /// road network they were checked against. Carved and removed rocks stay
@@ -60,7 +67,8 @@ public static class RoadRockClearing
         public Heightmap Map = null!;
         public Vector2s Zone;
         public string Line = "";
-        public int Version, Cleared, GroundMisses, NotOwner, Skipped;
+        public float Radius;
+        public int Version, Cleared, GroundMisses, NotOwner, Unowned, Skipped;
     }
 
     public static void Reset() { s_next = 0f; s_done.Clear(); s_retryAt.Clear(); s_waiting.Clear(); s_carves.Clear(); s_carveNext = 0; s_pass = null; }
@@ -69,11 +77,11 @@ public static class RoadRockClearing
     /// again, as after an append, its new clearances with the rest.</summary>
     internal static void LookAgain() => s_done.Clear();
 
-    public static void Tick()
+    public static void Tick(RoadRules rules)
     {
         RoadRockStats.MaybeLog();
         if (!RoadLifecycleManager.WritesTheNetwork || ZoneSystem.instance == null || ZNetScene.instance == null) return;
-        if (s_pass != null) { CarveSome(s_pass); return; }
+        if (s_pass != null) { CarveSome(s_pass, rules); return; }
         if (Time.unscaledTime < s_next) return;
         s_next = Time.unscaledTime + 0.5f;
         var maps = Heightmap.GetAllHeightmaps();
@@ -87,6 +95,7 @@ public static class RoadRockClearing
         // out before the order is taken.
         s_candidates.Clear();
         s_distances.Clear();
+        s_reach.Clear();
         Vector3 reference = ZNet.instance != null ? ZNet.instance.GetReferencePosition() : Vector3.zero;
         for (int i = 0; i < maps.Count; i++)
         {
@@ -97,34 +106,61 @@ public static class RoadRockClearing
             if (candidate.IsDistantLod) continue;
             Vector3 at = candidate.transform.position;
             s_candidates.Add(candidate);
+            s_reach.Add(RoadRockPolicy.ZoneCornerReach);
             s_distances.Add(RoadRockPolicy.FlatDistanceSquared(at.x - reference.x, at.z - reference.z));
         }
-        long tickStart = RoadRockStats.Now;
-        RoadRockPolicy.ProbeNearestFirst(s_distances, s_order, i => IsReady(s_candidates[i], version),
-            i => Probe(s_candidates[i], version), () => RoadRockStats.Ms(RoadRockStats.Now - tickStart), ServerTerrainBake.FrameBudgetMs);
+        s_tickStart = RoadRockStats.Now;
+        s_worked = 0;
+        RoadRockPolicy.ProbeNearestFirst(s_distances, s_order, i => IsReady(i, version),
+            i => Probe(s_candidates[i], s_reach[i], version, rules), TickMs, ServerTerrainBake.FrameBudgetMs);
     }
 
-    /// <summary>Whether a zone is to be probed now (the order of the checks is the pass's): it needs a look (else it is marked
-    /// done), is not waiting on its retry time, its terrain is written and its area is ready.</summary>
-    private static bool IsReady(Heightmap candidate, int version)
+    /// <summary>Whether a zone is to be probed now (the order of the checks is the pass's): the network may touch it (else it
+    /// is marked done), it is not waiting on its retry time, its terrain is written and its area is ready, and then it needs
+    /// a look (else it is marked done): road, or a road point or structure within its own rocks' reach, which is its probe's
+    /// radius (<see cref="s_reach"/>).</summary>
+    private static bool IsReady(int index, int version)
     {
-        Vector2s candidateZone = ZoneSystem.GetZone(candidate.transform.position);
-        // A zone with road or any structure in reach is looked at; a zone explored before
-        // the road network keeps its rocks (NetworkCutoff).
-        if (!RoadRockPolicy.ZoneNeedsLook(candidateZone, candidate.transform.position)) { MarkDone(candidate, version); return false; }
+        Heightmap candidate = s_candidates[index];
+        Vector3 centre = candidate.transform.position;
+        Vector2s candidateZone = ZoneSystem.GetZone(centre);
+        // A zone explored before the road network keeps its rocks (NetworkCutoff).
+        if (!RoadRockPolicy.MayTouch(centre, centre)) { MarkDone(candidate, version); return false; }
         // Not yet: every saved object round the zone must have its instance
         // (the game creates them over several frames) and the terrain its
         // collider, and its road terrain must be written, or the road is
         // judged on the ungraded ground. Looked at again when it is ready.
         if (s_retryAt.TryGetValue(candidate.GetInstanceID(), out float retry) && Time.unscaledTime < retry) { RoadRockStats.NotReady++; return false; }
-        if (!TerrainWritten(candidate, candidate.transform.position) ||
-            !ZNetScene.instance.IsAreaReady(candidate.transform.position)) { RoadRockStats.NotReady++; return false; }
+        // Its readiness and its own rocks are read from every object round it (the area's instances, the zone's rocks' colliders):
+        // work the tick's budget counts, as a probe is, so a wave of zones loading does not hold one frame (at least one per tick).
+        if (!RoadRockPolicy.CarvesMoreThisFrame(s_worked, TickMs(), ServerTerrainBake.FrameBudgetMs)) { RoadRockStats.NotReady++; return false; }
+        s_worked++;
+        if (!TerrainWritten(candidate, centre) ||
+            !ZNetScene.instance.IsAreaReady(centre)) { RoadRockStats.NotReady++; return false; }
+        // Its own rocks are all alive now: a zone with road, or with a road or structure within their reach (a rock of a
+        // roadless zone reaching over the road next door), is looked at that far (RoadRockPolicy.OwnRockReach, the
+        // server's ghost and saved-rock passes' rule).
+        float reach = RoadRockPolicy.OwnRockReach(centre, OwnObjects(candidateZone), RoadRockCarve.FracturedFrom());
+        if (!RoadRockPolicy.ZoneNeedsLook(candidateZone, centre, reach)) { MarkDone(candidate, version); return false; }
+        s_reach[index] = reach;
         return true;
     }
 
-    /// <summary>One zone's pass. True when it left carves to run over the next frames (the zone is judged when they are done);
-    /// false when it was judged here.</summary>
-    private static bool Probe(Heightmap map, int version)
+    /// <summary>The live objects saved in a zone (its rocks are networked: their saved data stands in the zone of their root).</summary>
+    private static List<GameObject> OwnObjects(Vector2s zone)
+    {
+        s_own.Clear();
+        s_zdos.Clear();
+        ZDOMan.instance.FindSectorObjects(zone, new SimulationDistance(0, 0), s_zdos);
+        foreach (var zdo in s_zdos)
+            if (ZNetScene.instance.FindInstance(zdo) is ZNetView view && view != null) s_own.Add(view.gameObject);
+        s_zdos.Clear();
+        return s_own;
+    }
+
+    /// <summary>One zone's pass over <paramref name="radius"/> round its centre (its own rocks' reach). True when it left
+    /// carves to run over the next frames (the zone is judged when they are done); false when it was judged here.</summary>
+    private static bool Probe(Heightmap map, float radius, int version, RoadRules rules)
     {
         Vector2s zone = ZoneSystem.GetZone(map.transform.position);
         // Objects created or moved since the last physics step are not where the
@@ -135,11 +171,11 @@ public static class RoadRockClearing
         RoadRockStats.SyncTicks += RoadRockStats.Now - sync;
         s_carves.Clear();
         s_carveNext = 0;
-        var lines = RoadRockProbe.RunPass(map.transform.position, RoadRockPolicy.ZoneCornerReach, s_carves, out int cleared);
+        var lines = RoadRockProbe.RunPass(map.transform.position, radius, s_carves, out int cleared, rules);
         var pass = new Pass
         {
-            Map = map, Zone = zone, Line = lines[0], Version = version, Cleared = cleared,
-            GroundMisses = RoadRockProbe.LastGroundMisses, NotOwner = RoadRockProbe.LastNotOwner,
+            Map = map, Zone = zone, Radius = radius, Line = lines[0], Version = version, Cleared = cleared,
+            GroundMisses = RoadRockProbe.LastGroundMisses, NotOwner = RoadRockProbe.LastNotOwner, Unowned = RoadRockProbe.LastUnowned,
         };
         // The carves go over the next frames; the zone is judged once they are done.
         if (s_carves.Count > 0) { s_pass = pass; return true; }
@@ -157,7 +193,7 @@ public static class RoadRockClearing
 
     /// <summary>This frame's share of the pending carves, then the zone judged once the last is done. A zone unloaded
     /// meanwhile (its heightmap gone) drops what is left: its next heightmap is a new zone to the pass.</summary>
-    private static void CarveSome(Pass pass)
+    private static void CarveSome(Pass pass, RoadRules rules)
     {
         if (pass.Map == null)
         {
@@ -169,13 +205,13 @@ public static class RoadRockClearing
         Physics.SyncTransforms();
         RoadRockStats.SyncTicks += RoadRockStats.Now - started;
         Vector3 centre = pass.Map.transform.position;
-        float dropRadius = RoadRockProbe.DropRadius(RoadRockPolicy.ZoneCornerReach);
+        float dropRadius = RoadRockProbe.DropRadius(pass.Radius);
         int dropsBefore = RoadRockCarve.DropsNear(centre, dropRadius);
         int done = 0;
         while (s_carveNext < s_carves.Count &&
                RoadRockPolicy.CarvesMoreThisFrame(done, RoadRockStats.Ms(RoadRockStats.Now - started), ServerTerrainBake.FrameBudgetMs))
         {
-            switch (RoadRockProbe.CarveDeferred(s_carves[s_carveNext++]))
+            switch (RoadRockProbe.CarveDeferred(s_carves[s_carveNext++], rules))
             {
                 case RoadRockProbe.DeferredOutcome.Carved:
                 case RoadRockProbe.DeferredOutcome.RemovedWhole:
@@ -206,7 +242,7 @@ public static class RoadRockClearing
         int unsimulated = 0;
         int settling = pass.GroundMisses == 0 && !notOwner ? Settling(map.transform.position, null, out settledBy, out unsimulated) : 0;
         string skipped = pass.Skipped > 0 ? $" ({pass.Skipped} carve(s) skipped: the rock went or passed to another peer)" : "";
-        var verdict = RoadRockPolicy.JudgeZone(pass.GroundMisses, notOwner, settling, unsimulated);
+        var verdict = RoadRockPolicy.JudgeZone(pass.GroundMisses, notOwner, settling, unsimulated, pass.Unowned);
         if (verdict == RoadRockPolicy.ZoneVerdict.Done)
         {
             MarkDone(map, version);
@@ -223,7 +259,8 @@ public static class RoadRockClearing
             s_retryAt[map.GetInstanceID()] = float.PositiveInfinity;
             s_waiting.Add(map.GetInstanceID());
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: zone {zone} waits for the player's zone to change " +
-                $"({unsimulated} object(s) to fall or push up outside the active area round the player, which the game does not move until it is in it){skipped}: {pass.Line}");
+                $"({unsimulated} object(s) to fall or push up outside the active area round the player, which the game does not move until it is in it" +
+                $"{(pass.Unowned > 0 ? $", {pass.Unowned} rock(s) nobody owns until the active area reaches it" : "")}){skipped}: {pass.Line}");
         }
         else
         {
@@ -236,7 +273,7 @@ public static class RoadRockClearing
                 $"{(notOwner ? ", a rock owned elsewhere" : "")}{(settling > 0 ? $", {settling} object(s) still to fall or push up, again in {Mathf.Clamp(settledBy - Time.time, RetryDelay, 30f):F1} s" : "")}{(unsimulated > 0 ? $", {unsimulated} more outside the active area round the player" : "")}){skipped}: {pass.Line}");
         }
         if (pass.Cleared > 0)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Road rocks: cleared {pass.Cleared} in zone {zone}");
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: cleared {pass.Cleared} in zone {zone}");
     }
 
     /// <summary>The zone of ZNet's reference position: the one StaticPhysics is simulated round (SlowUpdater).</summary>

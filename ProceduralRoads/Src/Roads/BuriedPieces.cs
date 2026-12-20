@@ -81,7 +81,7 @@ public static class BuriedPieces
     /// Every piece the stair kits, the bridge kits and the Dvergr viaduct lay that the burial and support rules read.
     /// Provenance: the stair kits' bounds from cli_piece_geometry (Valheim 1.0.x); the centres of mass and the convex-mesh
     /// colliders as read off the game's prefabs (a stair's half a metre over its foot, stone's arch 0.6 m toward its tall
-    /// end, every other piece's at its transform); "Rip" the ripped prefabs; the viaduct's 2 m blocks, band and 8 m footing
+    /// end, every other piece's at its transform); "Prefab" the game's prefabs read directly; the viaduct's 2 m blocks, band and 8 m footing
     /// as its layout has them (vanilla's viaduct, DvergrVanillaTests), not a fresh capture.
     /// </summary>
     private static readonly Dictionary<string, Measured> s_measured = new()
@@ -96,30 +96,30 @@ public static class BuriedPieces
         ["blackmarble_floor"] = new(new Vector3(-1f, -0.5f, -1f), new Vector3(1f, 0.5f, 1f), SupportGraph.Marble),
         ["blackmarble_2x1x1"] = new(new Vector3(-1f, -0.5f, -0.5f), new Vector3(1f, 0.5f, 0.5f), SupportGraph.Marble),
         ["blackmarble_1x1"] = new(new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f), SupportGraph.Marble),
-        // Rip: its convex collider 2 x 2 x 1, its top 1 m deep at local -x and its face sloping to the bottom at +x.
+        // Prefab: its convex collider 2 x 2 x 1, its top 1 m deep at local -x and its face sloping to the bottom at +x.
         ["blackmarble_base_1"] = new(new Vector3(-1f, -1f, -0.5f), new Vector3(1f, 1f, 0.5f), SupportGraph.Marble),
         ["blackmarble_column_1"] = new(new Vector3(-0.5f, -0.501f, -0.5f), new Vector3(0.5f, 0.501f, 0.5f), SupportGraph.Marble),
         ["blackmarble_arch"] = new(new Vector3(-1f, -1f, -0.5f), new Vector3(1f, 1f, 0.5f), SupportGraph.Marble),
         ["blackmarble_out_1"] = new(new Vector3(-1f, -1f, -0.5f), new Vector3(1f, 1f, 0.5f), SupportGraph.Marble, meshCollider: true),
-        // Its 2 x 2 top over a 1 m block in one quarter (the rip's snap points): the box round both.
+        // Its 2 x 2 top over a 1 m block in one quarter (the prefab's snap points): the box round both.
         ["blackmarble_outcorner"] = new(new Vector3(-1f, -1f, -1f), new Vector3(1f, 1f, 1f), SupportGraph.Marble, meshCollider: true),
         // The Dvergr viaduct's own (DvergrViaduct): blackmarble_column_3 2 x 8 x 2, the 2 m blocks and band.
         ["blackmarble_column_3"] = new(new Vector3(-1f, -4f, -1f), new Vector3(1f, 4f, 1f), SupportGraph.Marble),
         ["blackmarble_2x2x2"] = new(new Vector3(-1f, -1f, -1f), new Vector3(1f, 1f, 1f), SupportGraph.Marble),
         ["blackmarble_2x2_enforced"] = new(new Vector3(-1f, -1f, -1f), new Vector3(1f, 1f, 1f), SupportGraph.Marble),
         ["blackmarble_2x2x1"] = new(new Vector3(-1f, -1f, -0.5f), new Vector3(1f, 1f, 0.5f), SupportGraph.Marble),
-        // Rip: blackmarble_head_big01 / big02 are 2 x 2 x 2.
+        // Prefab: blackmarble_head_big01 / big02 are 2 x 2 x 2.
         ["blackmarble_head_big01"] = new(new Vector3(-1f, -1f, -1f), new Vector3(1f, 1f, 1f), SupportGraph.Marble),
         ["blackmarble_head_big02"] = new(new Vector3(-1f, -1f, -1f), new Vector3(1f, 1f, 1f), SupportGraph.Marble),
-        // Rip: iron_floor_2x2 is 0.1 m thick, iron_wall_2x2 0.1 m thick across its local z.
+        // Prefab: iron_floor_2x2 is 0.1 m thick, iron_wall_2x2 0.1 m thick across its local z.
         ["iron_floor_2x2"] = new(new Vector3(-1f, -0.05f, -1f), new Vector3(1f, 0.05f, 1f), SupportGraph.Iron),
         ["iron_wall_2x2"] = new(new Vector3(-1f, -1f, -0.05f), new Vector3(1f, 1f, 0.05f), SupportGraph.Iron),
-        // The wooden kits' pieces (the railed kits, the Dvergr wood kit, their end stairs) and the staircases' railing: the
-        // Unity rip of the installed game, read 9 Nov 2026 (WearNTear m_materialType, m_supports, m_noSupportWear true for
-        // every one but the mist light, m_comOffset, and each non-trigger collider about the prefab's origin); checked in
-        // game 9 Nov 2026 (Valheim 1.0.21, a dedicated server: every one's collider bounds by cli_piece_geometry and its
-        // material's most and least support by cli_piece_support, the same to the millimetre). Each is one box collider,
-        // level, its bounds as the rip has them (wood_beam's sits 0.0145 m toward its local +x), but where said.
+        // The wooden kits' pieces (the railed kits, the Dvergr wood kit, their end stairs) and the staircases' railing, read
+        // from the game's prefabs (WearNTear m_materialType, m_supports, m_noSupportWear true for every one but the mist
+        // light, m_comOffset, and each non-trigger collider about the prefab's origin) and checked in game (Valheim 1.0.21, a
+        // dedicated server: every one's collider bounds and its material's most and least support, the same to the
+        // millimetre). Each is one box collider, level, its bounds as the prefab has them (wood_beam's sits 0.0145 m toward its
+        // local +x), but where said.
         ["wood_beam"] = new(new Vector3(-0.9855f, -0.2f, -0.2f), new Vector3(1.0145f, 0.2f, 0.2f), SupportGraph.Wood),
         ["wood_beam_1"] = new(new Vector3(-0.5f, -0.2f, -0.2f), new Vector3(0.5f, 0.2f, 0.2f), SupportGraph.Wood),
         ["wood_pole"] = new(new Vector3(-0.2f, -0.5f, -0.2f), new Vector3(0.2f, 0.5f, 0.2f), SupportGraph.Wood),
@@ -129,7 +129,7 @@ public static class BuriedPieces
         // The Dvergr pier's plank and pile are iron to the game (m_materialType Iron, health 800), not wood.
         ["dvergrprops_wood_beam"] = new(new Vector3(-3f, -0.4f, -0.4f), new Vector3(3f, 0.4f, 0.4f), SupportGraph.Iron),
         ["dvergrprops_wood_pole"] = new(new Vector3(-0.4f, -2f, -0.4f), new Vector3(0.4f, 2f, 0.4f), SupportGraph.Iron),
-        // The pitched beams (wood), each read as its pitched box colliders (PitchedBox), as the rip has them: the box's own
+        // The pitched beams (wood), each read as its pitched box colliders (PitchedBox), as the prefab has them: the box's own
         // middle, its size (the collider's size times its scale) and its pitch (the collider's turn about the prefab's z),
         // matched by the box round them (cli_piece_geometry) to the millimetre. wood_beam_26 (a railed kit's end-stair
         // stringer and handrail, a staircase's sloped rail): one 2.24 x 0.6 x 0.4 m box pitched 26.5 degrees up its local x
@@ -163,6 +163,83 @@ public static class BuriedPieces
 
     /// <summary>Whether the piece's bounds are known (an unknown piece is never dropped).</summary>
     public static bool Known(string prefab) => s_measured.ContainsKey(prefab);
+
+    // ------------------------------------------------- a viaduct pier's rock
+
+    /// <summary>The rock the vanilla viaduct (Mistlands_Viaduct1) stands each pier on, as a sibling of the pier's pieces with
+    /// its own network view: a static solid, one non-convex mesh collider (so a piece wholly inside it meets none of it, as
+    /// with the terrain, SupportGraph.Against), destructible (health 1, a pickaxe; its first hit leaves its fractured copy).
+    /// The support rule grounds a piece that touches it, at its material's full support (WearNTear.UpdateSupport: any
+    /// collider that is not a piece's). It is in no <see cref="s_measured"/> entry: it is ground to the rule, never a piece
+    /// (<see cref="PierRockTop"/>). Measured on the game's prefab.</summary>
+    public const string PierRockPrefab = "cliff_mistlands2";
+
+    /// <summary>The scales a pier's rock is tried at, smallest first: the vanilla viaduct's own (0.5) up to the prefab's
+    /// (1.0, its own size), the two measured; the step between them (a quarter, so 0.75 the one between) is chosen, not
+    /// measured.</summary>
+    public static readonly float[] PierRockScales = { 0.5f, 0.75f, 1f };
+
+    /// <summary>The rock's collider bounds across the ground at scale 1 in its own frame (x, z about its root): what it may
+    /// cover, for keeping it off a Location.</summary>
+    public static readonly Vector2 PierRockMin = new(-9.43f, -16.49f), PierRockMax = new(12.97f, 14.54f);
+
+    /// <summary>The rock's top at scale 1, the first hit from above, metres over its root on a 1 m grid of its own frame:
+    /// rows z 13 down to -8, columns x -9 to 13; "." where a ray from above misses it. Its highest hit is 8.44 (the bounds'
+    /// top, 10.13, is no surface). At any other scale the same dome, scaled about its root (the scale-0.5 grid measured
+    /// with it reads as this one halved).</summary>
+    private static readonly string[] s_pierRockTop =
+    {
+        ". . . . . . . . . . -17.7 -15.9 -16.4 . . . . . . . . . .", // z 13
+        ". . . . . . . -17.1 -16.6 -16.0 -15.5 -13.6 -13.8 -14.1 -15.3 -15.6 -15.3 -17.3 . . . . .", // z 12
+        ". . . -15.7 -14.6 -14.0 -13.4 -12.8 -12.2 -11.6 -10.8 -10.6 -11.0 -11.3 -11.6 -11.9 -11.9 -11.3 -11.4 -12.1 . . .", // z 11
+        ". . -14.9 -14.0 -13.5 -12.5 -10.5 -9.9 -9.1 -8.3 -7.5 -7.1 -7.7 -8.4 -8.6 -7.9 -8.3 -6.5 -7.1 -9.8 . . .", // z 10
+        ". . -12.4 -11.4 -11.0 -10.6 -7.5 -7.1 -6.3 -5.6 -4.8 -4.3 -4.9 -5.8 -5.5 -4.8 -3.1 -3.3 -3.7 -7.5 . . .", // z 9
+        ". . -9.8 -8.8 -6.9 -5.2 -4.3 -4.2 -3.6 -2.8 -2.1 -2.1 -2.3 -3.1 -1.4 -1.1 -2.3 -2.2 -2.4 -4.8 -7.5 . .", // z 8
+        ". . -7.2 -6.2 -4.1 -2.6 -1.6 -1.1 -0.9 -0.1 0.0 -0.1 0.2 0.3 0.7 1.0 -0.7 -0.5 -1.6 -2.9 -5.4 . .", // z 7
+        ". -2.0 -0.9 -0.9 -2.1 -0.6 0.5 1.6 1.8 2.6 2.1 1.4 2.1 2.4 2.7 2.4 0.8 1.2 -0.5 -1.1 -3.8 . .", // z 6
+        ". 1.8 3.4 3.0 3.0 3.3 2.6 3.7 4.8 5.1 4.2 5.0 4.9 4.8 4.8 4.0 3.5 4.3 2.3 0.0 -2.6 -14.9 .", // z 5
+        ". -1.1 4.1 4.8 4.2 4.6 7.3 7.2 7.1 7.0 6.5 6.3 6.1 5.9 6.1 6.5 6.6 4.9 3.0 0.7 -1.5 -12.1 .", // z 4
+        ". -1.4 2.1 3.0 5.8 7.3 7.3 7.3 7.3 7.1 6.9 8.3 8.0 8.1 7.9 7.8 7.1 5.4 3.5 1.4 -0.7 -14.2 -18.2", // z 3
+        ". -1.6 1.4 5.9 6.6 6.9 7.0 7.1 7.0 7.0 8.3 8.4 8.2 8.1 8.0 7.9 7.7 5.9 4.0 2.1 -0.1 -15.0 -18.6", // z 2
+        ". -2.6 -1.4 5.3 5.4 5.5 6.0 6.5 7.0 7.0 8.4 8.4 8.3 8.2 8.1 8.1 8.0 6.4 4.5 2.5 -7.2 -15.8 -18.9", // z 1
+        ". -13.6 -4.7 6.1 6.2 6.4 5.5 5.3 5.6 5.8 6.2 8.4 8.3 8.3 8.2 8.1 4.9 4.5 2.1 -0.3 -8.2 -17.5 -18.2", // z 0
+        ". -16.1 -4.9 3.7 4.2 4.6 5.1 5.1 4.8 5.2 5.5 5.8 5.0 5.0 4.8 4.7 4.5 4.0 1.3 -1.7 -9.2 -17.6 .", // z -1
+        ". -7.0 1.1 3.4 3.9 4.3 4.7 5.0 4.8 4.6 5.0 5.3 5.4 4.6 4.5 4.4 4.3 3.4 0.6 -3.3 -10.2 -14.2 .", // z -2
+        ". -8.3 -0.3 1.7 3.1 3.6 4.1 4.5 4.9 4.8 4.7 4.9 4.9 4.2 4.1 4.0 3.4 1.7 -0.7 -5.6 -9.7 -15.0 .", // z -3
+        ". -12.0 -1.5 0.6 1.4 2.3 3.2 3.8 4.3 4.6 5.0 5.4 5.3 4.2 3.6 3.1 2.9 0.4 -1.9 -5.7 -13.3 . .", // z -4
+        ". -14.8 -9.8 -1.2 -0.4 0.5 1.3 2.2 3.0 1.5 4.7 5.1 5.1 4.7 1.1 0.3 -0.7 -1.6 -4.1 -4.0 . . .", // z -5
+        ". . -12.3 -6.3 -6.0 -5.1 -4.4 -1.1 -0.2 -0.6 0.9 1.5 2.0 1.3 -4.2 -4.4 -4.2 -4.8 -11.1 . . . .", // z -6
+        ". . . -18.5 -14.7 -9.0 -5.9 -4.7 -4.3 -10.1 -11.0 -2.8 -2.8 -6.4 -6.3 -11.3 . . . . . . .", // z -7
+        ". . . . . -13.7 . -9.8 -17.2 -18.5 -19.5 . . . . . . . . . . . .", // z -8
+    };
+    private const int PierRockX0 = -9, PierRockZ0 = 13;
+    private static readonly float[,] s_pierRock = ParsePierRock();
+
+    private static float[,] ParsePierRock()
+    {
+        int rows = s_pierRockTop.Length, cols = s_pierRockTop[0].Split(' ').Length;
+        var h = new float[cols, rows];
+        for (int r = 0; r < rows; r++)
+        {
+            string[] cells = s_pierRockTop[r].Split(' ');
+            for (int c = 0; c < cols; c++)
+                h[c, r] = cells[c] == "." ? float.NaN : float.Parse(cells[c], System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return h;
+    }
+
+    /// <summary>The pier rock's top (<see cref="PierRockPrefab"/>) at scale 1 over (<paramref name="x"/>, <paramref name="z"/>)
+    /// of its own frame, metres over its root: the measured grid (<see cref="s_pierRockTop"/>) read between its points
+    /// (bilinear); NaN where any of the four round it misses the rock, or off the grid.</summary>
+    public static float PierRockTop(float x, float z)
+    {
+        float gx = x - PierRockX0, gr = PierRockZ0 - z;
+        int c = Mathf.FloorToInt(gx), r = Mathf.FloorToInt(gr);
+        if (c < 0 || r < 0 || c + 1 >= s_pierRock.GetLength(0) || r + 1 >= s_pierRock.GetLength(1)) return float.NaN;
+        float fx = gx - c, fr = gr - r;
+        float a = s_pierRock[c, r], b = s_pierRock[c + 1, r], d = s_pierRock[c, r + 1], e = s_pierRock[c + 1, r + 1];
+        return (a * (1f - fx) + b * fx) * (1f - fr) + (d * (1f - fx) + e * fx) * fr;
+    }
 
     /// <summary>A piece's bounds about its origin, unturned (<see cref="DataOf"/>'s); false for a piece whose bounds are not known.</summary>
     public static bool BoundsOf(string prefab, out Vector3 min, out Vector3 max)
@@ -199,12 +276,11 @@ public static class BuriedPieces
         float h = MeshHeight(middle.x, middle.y, vertex);
         if (SupportGraph.Against(h, h, bottom, top) != SupportGraph.Terrain.Under) return false;
         float x0 = min.x - SupportGraph.Reach, x1 = max.x + SupportGraph.Reach, z0 = min.z - SupportGraph.Reach, z1 = max.z + SupportGraph.Reach;
-        var corners = new[]
-        {
-            at + right * x0 + forward * z0, at + right * x1 + forward * z0,
-            at + right * x1 + forward * z1, at + right * x0 + forward * z1,
-        };
-        var (lowest, highest) = RangeOver(corners, vertex);
+        Vector2 c0 = at + right * x0 + forward * z0;
+        Vector2 c1 = at + right * x1 + forward * z0;
+        Vector2 c2 = at + right * x1 + forward * z1;
+        Vector2 c3 = at + right * x0 + forward * z1;
+        var (lowest, highest) = RangeOverQuad(c0, c1, c2, c3, vertex, skipUnknown: false);
         return SupportGraph.Against(lowest, highest, bottom, top) == SupportGraph.Terrain.Under;
     }
 
@@ -253,18 +329,22 @@ public static class BuriedPieces
             if (h > high) high = h;
         }
         float minX = float.PositiveInfinity, maxX = float.NegativeInfinity, minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
-        foreach (Vector2 p in polygon)
+        int count = polygon.Count;
+        for (int idx = 0; idx < count; idx++)
         {
+            Vector2 p = polygon[idx];
             Take(MeshHeight(p.x, p.y, vertex));
-            minX = Mathf.Min(minX, p.x); maxX = Mathf.Max(maxX, p.x);
-            minZ = Mathf.Min(minZ, p.y); maxZ = Mathf.Max(maxZ, p.y);
+            if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+            if (p.y < minZ) minZ = p.y; if (p.y > maxZ) maxZ = p.y;
         }
-        for (int i = Mathf.CeilToInt(minX); i <= Mathf.FloorToInt(maxX); i++)
-            for (int k = Mathf.CeilToInt(minZ); k <= Mathf.FloorToInt(maxZ); k++)
-                if (Inside(polygon, new Vector2(i, k))) Take(vertex(i, k));
-        for (int e = 0; e < polygon.Count; e++)
+        int i0 = Mathf.CeilToInt(minX), i1 = Mathf.FloorToInt(maxX);
+        int k0 = Mathf.CeilToInt(minZ), k1 = Mathf.FloorToInt(maxZ);
+        for (int i = i0; i <= i1; i++)
+            for (int k = k0; k <= k1; k++)
+                if (Inside(polygon, count, new Vector2(i, k))) Take(vertex(i, k));
+        for (int e = 0; e < count; e++)
         {
-            Vector2 a = polygon[e], d = polygon[(e + 1) % polygon.Count] - a;
+            Vector2 a = polygon[e], d = polygon[e + 1 < count ? e + 1 : 0] - a;
             // x = n, z = n, x + z = n along the edge a + t d, 0 < t < 1.
             Cross(a.x, d.x);
             Cross(a.y, d.y);
@@ -285,12 +365,79 @@ public static class BuriedPieces
         return unknown || low > high ? (float.NaN, float.NaN) : (low, high);
     }
 
-    private static bool Inside(IReadOnlyList<Vector2> polygon, Vector2 p)
+    /// <summary>Zero-allocation 4-corner specialisation of <see cref="RangeOver"/> for axis/yaw-aligned footprints.</summary>
+    internal static (float lowest, float highest) RangeOverQuad(Vector2 c0, Vector2 c1, Vector2 c2, Vector2 c3, Func<int, int, float> vertex, bool skipUnknown)
+    {
+        float low = float.PositiveInfinity, high = float.NegativeInfinity;
+        bool unknown = false;
+        void Take(float h)
+        {
+            if (float.IsNaN(h)) { if (!skipUnknown) unknown = true; return; }
+            if (h < low) low = h;
+            if (h > high) high = h;
+        }
+        Take(MeshHeight(c0.x, c0.y, vertex));
+        Take(MeshHeight(c1.x, c1.y, vertex));
+        Take(MeshHeight(c2.x, c2.y, vertex));
+        Take(MeshHeight(c3.x, c3.y, vertex));
+        float minX = Mathf.Min(Mathf.Min(c0.x, c1.x), Mathf.Min(c2.x, c3.x));
+        float maxX = Mathf.Max(Mathf.Max(c0.x, c1.x), Mathf.Max(c2.x, c3.x));
+        float minZ = Mathf.Min(Mathf.Min(c0.y, c1.y), Mathf.Min(c2.y, c3.y));
+        float maxZ = Mathf.Max(Mathf.Max(c0.y, c1.y), Mathf.Max(c2.y, c3.y));
+        int i0 = Mathf.CeilToInt(minX), i1 = Mathf.FloorToInt(maxX);
+        int k0 = Mathf.CeilToInt(minZ), k1 = Mathf.FloorToInt(maxZ);
+        for (int i = i0; i <= i1; i++)
+            for (int k = k0; k <= k1; k++)
+                if (InsideQuad(c0, c1, c2, c3, i, k)) Take(vertex(i, k));
+        void Edge(Vector2 a, Vector2 b)
+        {
+            Vector2 d = b - a;
+            Cross(a.x, d.x);
+            Cross(a.y, d.y);
+            Cross(a.x + a.y, d.x + d.y);
+            void Cross(float start, float change)
+            {
+                if (FloatBits.Abs(change) < 1e-6f) return;
+                float end = start + change;
+                for (int n = Mathf.CeilToInt(Mathf.Min(start, end)); n <= Mathf.FloorToInt(Mathf.Max(start, end)); n++)
+                {
+                    float t = (n - start) / change;
+                    if (t <= 0f || t >= 1f) continue;
+                    Vector2 p = a + d * t;
+                    Take(MeshHeight(p.x, p.y, vertex));
+                }
+            }
+        }
+        Edge(c0, c1); Edge(c1, c2); Edge(c2, c3); Edge(c3, c0);
+        return unknown || low > high ? (float.NaN, float.NaN) : (low, high);
+    }
+
+    private static bool InsideQuad(Vector2 c0, Vector2 c1, Vector2 c2, Vector2 c3, float px, float py)
     {
         int sign = 0;
-        for (int e = 0; e < polygon.Count; e++)
+        if (!EdgeSign(c0, c1, px, py, ref sign)) return false;
+        if (!EdgeSign(c1, c2, px, py, ref sign)) return false;
+        if (!EdgeSign(c2, c3, px, py, ref sign)) return false;
+        if (!EdgeSign(c3, c0, px, py, ref sign)) return false;
+        return true;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool EdgeSign(Vector2 a, Vector2 b, float px, float py, ref int sign)
+    {
+        float cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+        int s = cross > 1e-6f ? 1 : cross < -1e-6f ? -1 : 0;
+        if (s == 0) return true;
+        if (sign == 0) { sign = s; return true; }
+        return s == sign;
+    }
+
+    private static bool Inside(IReadOnlyList<Vector2> polygon, int count, Vector2 p)
+    {
+        int sign = 0;
+        for (int e = 0; e < count; e++)
         {
-            Vector2 a = polygon[e], b = polygon[(e + 1) % polygon.Count];
+            Vector2 a = polygon[e], b = polygon[e + 1 < count ? e + 1 : 0];
             float cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
             int s = cross > 1e-6f ? 1 : cross < -1e-6f ? -1 : 0;
             if (s == 0) continue;

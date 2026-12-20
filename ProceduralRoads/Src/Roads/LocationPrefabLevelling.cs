@@ -25,27 +25,12 @@ public static partial class LocationPrefabLevelling
 
     private static readonly Dictionary<string, float> m_terrainRadius = new();
 
-    /// <summary>Where each location prefab's networked objects stand, from its root, by prefab
-    /// name: read as its parts are replayed (<see cref="PlacedOps"/>).</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Vector3[]> s_parts = new();
-
-    /// <summary>How far an object may stand from one of its location's part spots and be that part.</summary>
-    public const float PartTolerance = 0.5f;
-
-    /// <summary>
-    /// Whether the object at <paramref name="at"/> is one of the networked parts of the location
-    /// <paramref name="prefabName"/> placed at <paramref name="root"/> turned by <paramref name="rotation"/>:
-    /// the game spawns each at root + rotation x its offset in the prefab (ZoneSystem.SpawnLocation).
-    /// Null while that prefab's parts are unknown (not yet replayed this session). A
-    /// rock2_mountain in a frost cave's footprint that stays put while the cave turns between
-    /// runs is not the cave's.
-    /// </summary>
-    public static bool? IsPart(string prefabName, Vector3 root, Quaternion rotation, Vector3 at)
+    /// <summary>One networked part <paramref name="view"/> of a location prefab standing at the origin, unturned (<see cref="Part"/>):
+    /// its place, its own prefab (as its ZDO names it: the prefab name's stable hash) and its SnapToGround's offset, if it has one.</summary>
+    internal static Part PartOf(ZNetView view)
     {
-        if (!s_parts.TryGetValue(prefabName, out Vector3[]? parts)) return null;
-        foreach (Vector3 local in parts)
-            if ((root + rotation * local - at).sqrMagnitude <= PartTolerance * PartTolerance) return true;
-        return false;
+        SnapToGround snap = view.GetComponent<SnapToGround>();
+        return new Part(view.gameObject.transform.position, Utils.GetPrefabName(view.gameObject).GetStableHashCode(), snap != null ? snap.m_offset : null);
     }
 
     /// <summary>Wire this up as LocationLevelling's source. Called from the plugin.</summary>
@@ -236,7 +221,7 @@ public static partial class LocationPrefabLevelling
     /// switched on or off at random as it is placed (RandomSpawn, RandomObject), so the
     /// prefab lists more than any one placement keeps: a frost cave's lists 10, the
     /// two placed ones had 7 and 8, and rebuilt from all 10 the ground in front of one
-    /// was 8.9 m off. The draw is the game's own, replayed: ZoneSystem.SpawnLocation
+    /// is 8.9 m off. The draw is the game's own, replayed: ZoneSystem.SpawnLocation
     /// seeds Random with the placement's seed (saved on its LocationProxy), then randomizes
     /// each enabled RandomSpawn and then each RandomObject at its placed position, in that
     /// order; the location then appears with the modifiers left active. Main thread only;
@@ -247,7 +232,7 @@ public static partial class LocationPrefabLevelling
     /// origin, unturned, the placement's parts active), before it is put back: the reader's own static rocks
     /// (PlacedLocationReader.LocationRocks).
     /// </summary>
-    public static IReadOnlyList<LevelOp>? PlacedOps(Vector2 centre, int seed, Vector3 pos, Quaternion rot, Action<GameObject>? whileDrawn = null)
+    public static IReadOnlyList<LevelOp>? PlacedOps(Vector2 centre, int seed, Vector3 pos, Quaternion rot, Action<GameObject, ZNetView[]>? whileDrawn = null)
     {
         if (ZoneSystem.instance == null) return null;
         if (!LocationOf(centre, out ZoneSystem.LocationInstance placedAt)) return null;
@@ -286,9 +271,9 @@ public static partial class LocationPrefabLevelling
                 asset.transform.rotation = Quaternion.identity;
                 try
                 {
-                    var parts = new Vector3[views.Length];
-                    for (int i = 0; i < views.Length; i++) parts[i] = views[i].gameObject.transform.position;
-                    s_parts[location.m_prefab.name] = parts;
+                    var parts = new Part[views.Length];
+                    for (int i = 0; i < views.Length; i++) parts[i] = PartOf(views[i]);
+                    SetParts(location.m_prefab.name, parts);
                     UnityEngine.Random.InitState(seed);
                     foreach (RandomSpawn spawn in spawns) spawn.Randomize(pos + rot * spawn.gameObject.transform.position, component);
                     foreach (RandomObject obj in objects) obj.Randomize(pos + rot * obj.gameObject.transform.position, component);
@@ -300,7 +285,7 @@ public static partial class LocationPrefabLevelling
                             modifier.m_level ? modifier.m_levelRadius : 0f, modifier.m_square,
                             modifier.m_smooth ? modifier.m_smoothRadius : 0f, modifier.m_smoothPower, modifier.m_sortOrder));
                     }
-                    whileDrawn?.Invoke(asset);
+                    whileDrawn?.Invoke(asset, views);
                 }
                 finally
                 {

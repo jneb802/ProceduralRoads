@@ -110,10 +110,25 @@ public static class RoadWater
         return Kind.Dry;
     }
 
+    /// <summary>The world's river weight at <paramref name="p"/> (WorldGenerator.GetRiverWeight, read through RiverWeightReads while a
+    /// generation's workers run): the one read of it (BannedSymbols.txt, RS0030); its verdicts are <see cref="River(float)"/>,
+    /// <see cref="AnyRiver"/> and the built-dry tests. The one owner of is this ground water (docs/OWNERS.md).</summary>
+    public static float RiverAt(WorldGenerator world, Vector2 p)
+    {
+#pragma warning disable RS0030
+        world.GetRiverWeight(p.x, p.y, out float weight, out _);
+#pragma warning restore RS0030
+        return weight;
+    }
+
+    /// <summary>Whether <paramref name="p"/> is in a river's core: <see cref="River(float)"/> of <see cref="RiverAt"/>.</summary>
+    public static bool IsRiver(WorldGenerator world, Vector2 p) => River(RiverAt(world, p));
+
     /// <summary><see cref="Of(float, float, WorldGenerator, Vector2, bool)"/> on the <see cref="Ground"/> and the world's river.</summary>
     public static Kind At(WorldGenerator world, Vector2 p, bool wade = true)
     {
-        world.GetRiverWeight(p.x, p.y, out float river, out _);
+        float river = RiverAt(world, p);
+        if (River(river)) return Kind.River;
         return Of(Ground(world, p), river, world, p, wade);
     }
 
@@ -159,14 +174,14 @@ public static class RoadWater
     /// <summary><see cref="BuiltDryOrFilled(float, float, float, float)"/> with the world's river read at <paramref name="p"/>.</summary>
     public static bool BuiltDryOrFilled(WorldGenerator world, Vector2 p, float height, float ground, float cap)
     {
-        world.GetRiverWeight(p.x, p.y, out float river, out _);
+        float river = RiverAt(world, p);
         return BuiltDryOrFilled(height, ground, river, cap);
     }
 
     /// <summary><see cref="BuiltDry(float, float)"/> on the <see cref="Ground"/> and the world's river at <paramref name="p"/>.</summary>
     public static bool BuiltDry(WorldGenerator world, Vector2 p)
     {
-        world.GetRiverWeight(p.x, p.y, out float river, out _);
+        float river = RiverAt(world, p);
         return BuiltDry(Ground(world, p), river);
     }
 

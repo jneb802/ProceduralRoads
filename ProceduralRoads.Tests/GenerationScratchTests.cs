@@ -42,38 +42,31 @@ public sealed class GenerationScratchTests
         finally { RiverWeightReads.End(world); }
         Assert.Equal(40f, RoadStairRuns.GroundAtVertex(0, 0, world));
         RoadSpatialGrid.PlannedPath? road = RoadSpatialGrid.PlanRoadPath(new List<Vector2>
-            { new(0f, 0f), new(8f, 0f) }, RoadConstants.DefaultRoadWidth, world);
+            { new(0f, 0f), new(8f, 0f) }, RoadConstants.RoadWidth, world, RoadRules.Plain);
         Assert.NotNull(road);
-        RoadNetworkGenerator.EarthworkAcross(road!, _ => 40f, RoadNetworkGenerator.EarthworkLimit);
+        RoadNetworkGenerator.EarthworkAcross(road!, _ => 40f, RoadRules.Ambient.EarthworkLimit);
         StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), (x, z) => z * 0.5f);
         Assert.True(plan.Reached, plan.Reason);
-        RoadStairRuns.LayoutsAhead.Opening? opening = null;
-        if (GenerationMemory.LaysAhead)
-        {
-            opening = RoadStairRuns.LayoutsAhead.Start();
-            RoadStairRuns.LayoutsAhead.Offer(new Vector2(0f, 0f), new Vector2(0f, 20f), StairKit.Stone,
-                RoadStairRuns.LayoutGround.Lattice(world), null, 0, true, null, null, null,
-                new[] { ((float?)null, (float?)null, false, false, false) });
-        }
+        RoadStairRuns.LayoutsAhead.Opening? opening = RoadStairRuns.LayoutsAhead.Start();
+        RoadStairRuns.LayoutsAhead.Offer(new Vector2(0f, 0f), new Vector2(0f, 20f), StairKit.Stone,
+            RoadStairRuns.LayoutGround.Lattice(world), null, 0, true, null, null, null,
+            new[] { ((float?)null, (float?)null, false, false, false) }, TestRecord.Current);
         RoadStairRuns.LayoutsAhead.Stop(opening);
         var references = new Dictionary<string, WeakReference>
         {
             ["world"] = new WeakReference(world),
             ["river points"] = new WeakReference(river),
-            ["earthwork vertices"] = new WeakReference(ScratchValue(typeof(RoadNetworkGenerator), "t_earthVertices", "t_earthwork", "Vertices")!),
+            ["earthwork vertices"] = new WeakReference(ScratchValue(typeof(RoadNetworkGenerator), "t_earthVertices", "t_earthwork", "VCache")
+                ?? ScratchValue(typeof(RoadNetworkGenerator), "t_earthVertices", "t_earthwork", "Vertices")!),
             ["ground tiles"] = new WeakReference(ScratchValue(typeof(RoadStairRuns), "t_tiles", "t_ground", "Tiles")!),
         };
-        if (GenerationMemory.LaysAhead)
-            references.Add("offered layouts", new WeakReference(ScratchValue(typeof(RoadStairRuns.LayoutsAhead), "t_mine", "t_offered", "Jobs")!));
-        if (GenerationMemory.KeepsNodes)
-        {
-            Type poolType = typeof(StairLayout).GetNestedType("NodePool", BindingFlags.NonPublic)!;
-            object pool = poolType.GetField("t_pool", PrivateStatic)!.GetValue(null)!;
-            object nodes = poolType.GetField("m_nodes", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(pool)!;
-            references.Add("pooled nodes", new WeakReference(nodes));
-            references.Add("open search", new WeakReference(ScratchValue(typeof(StairLayout), "t_open", "t_search", "Open")!));
-            references.Add("seen states", new WeakReference(ScratchValue(typeof(StairLayout), "t_seen", "t_search", "Seen")!));
-        }
+        references.Add("offered layouts", new WeakReference(ScratchValue(typeof(RoadStairRuns.LayoutsAhead), "t_mine", "t_offered", "Jobs")!));
+        Type poolType = typeof(StairLayout).GetNestedType("NodePool", BindingFlags.NonPublic)!;
+        object pool = poolType.GetField("t_pool", PrivateStatic)!.GetValue(null)!;
+        object nodes = poolType.GetField("m_nodes", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(pool)!;
+        references.Add("pooled nodes", new WeakReference(nodes));
+        references.Add("open search", new WeakReference(ScratchValue(typeof(StairLayout), "t_open", "t_search", "Open")!));
+        references.Add("seen states", new WeakReference(ScratchValue(typeof(StairLayout), "t_seen", "t_search", "Seen")!));
         return references;
     }
 
@@ -114,12 +107,9 @@ public sealed class GenerationScratchTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Keep(ref StackPad pad) => s_padRead += pad.D.P;
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReleaseDropsScratchAndTheOldWorldFromAnIdleWorker(bool lowMemory)
+    [Fact]
+    public void ReleaseDropsScratchAndTheOldWorldFromAnIdleWorker()
     {
-        bool low = GenerationMemory.Low;
         int workers = RoadParallel.Configured;
         using var warmed = new ManualResetEventSlim();
         using var releaseWorker = new ManualResetEventSlim();
@@ -127,7 +117,6 @@ public sealed class GenerationScratchTests
         Dictionary<string, WeakReference>? references = null;
         Exception? failure = null;
         RoadNetworkGenerator.Reset();
-        GenerationMemory.Low = lowMemory;
         RoadParallel.Configured = 2;
         RoadParallel.Islands(1);
         var worker = new Thread(() =>
@@ -166,7 +155,6 @@ public sealed class GenerationScratchTests
             Assert.True(worker.Join(5000));
             RoadParallel.Islands(0);
             RoadParallel.Configured = workers;
-            GenerationMemory.Low = low;
             RoadNetworkGenerator.ReleaseGenerationResources();
         }
     }

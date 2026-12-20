@@ -25,6 +25,6 @@ public sealed class ServerRoleTests : System.IDisposable
     {
         _world.WithNetwork(server: false);
         Assert.Equal("Roads are generated only on the server; this peer holds no road network",
-            RoadLifecycleManager.BeginForOperator(null, _ => { }));
+            RoadLifecycleManager.BeginForOperator(RoadRules.Plain, null, _ => { }));
     }
 }

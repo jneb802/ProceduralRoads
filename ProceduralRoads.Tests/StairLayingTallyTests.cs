@@ -5,7 +5,7 @@ namespace ProceduralRoads.Tests;
 public class StairLayingTallyTests
 {
     /// <summary>The pieces the search left for want of support are counted per generation, as every other staircase
-    /// count: a new network starts them at none. Before, they ran on from every generation of the session.</summary>
+    /// count: a new network starts them at none, not running on from every generation of the session.</summary>
     [Fact]
     public void TheSupportRefusalsStartAtNoneWithEachNetwork()
     {

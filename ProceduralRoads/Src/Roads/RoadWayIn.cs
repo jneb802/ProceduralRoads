@@ -10,7 +10,7 @@ namespace ProceduralRoads;
 /// RoadLocationEntry.WayInEnd, PlacedLocationShape.Ends) appended to the road and planned from its last structure on by the road's own planner
 /// (<see cref="PlanRoadPathWithCrossings"/>, <see cref="PlanFromItsLastStructure"/>). Its water is found and treated as the road's is (RoadCrossingDetector: a wade, a
 /// raised ford or a bridge, as the terrain gives), its earthwork and its ridges judged as the road's are (the earthwork cap,
-/// RoadRidges), and the joint is smoothed with the road (one piece, one spline). Only its entering the Location is its own: the
+/// RoadRidges), and the joint is smoothed with the road (its line rounded with the road's by the one bend owner). Only its entering the Location is its own: the
 /// Location's footprint is judged by its shape (RoadLocationProtection.Targets.Into, RoadLocationEntry.Plan).
 /// </summary>
 public static partial class RoadNetworkGenerator
@@ -140,7 +140,7 @@ public static partial class RoadNetworkGenerator
     /// <see cref="WayInPlan.Apply"/>.
     /// </summary>
     internal static RoadSpatialGrid.PlannedPath? PlanWayIn(WayInRoad road, List<Vector2> line, float landing, Vector2 location, float width,
-        out string why, out WayInPlan? planned)
+        out string why, out WayInPlan? planned, RoadRules rules)
     {
         why = "";
         planned = null;
@@ -211,15 +211,22 @@ public static partial class RoadNetworkGenerator
             plans = null;
             foundMoved = false;
             stretch = new List<Vector2>(searched);
-            found = DetectCrossings(finder, stretch, refused);
-            SnapToExistingCrossings(found);
+            found = DetectCrossings(finder, stretch, rules, refused);
+            SnapToExistingCrossings(found, rules);
             // A crossing the road keeps found again (the same site, SameSite): its own, met as the road was planned and built so,
             // never met again here. From a kept crossing's end standing over its water (an end met by earthwork) the detector
             // measures that pool whole, back across the crossing to its other bank, off this stretch: met again there, its end
             // had no road before it and the way in was refused for a crossing outside its stretch (in game 1 km back).
-            found.RemoveAll(c => kept.Exists(k => SameSite(k, c)));
+            found.RemoveAll(c => kept.Exists(k => SameSite(k, c, rules)));
             if (refused.Count > 0 && found.Exists(c => c.Shallow && c.Invalid)) { refusal = ShallowWaterRefusal; return false; }
-            if (found.Count > 0 && MeetEnds(finder, stretch, found, width) is RoadCrossing unmet)
+            var noEnd = new Vector2(1e9f, 1e9f);
+            bool wholeRoad = kept.Count == 0 && road.Stairs.Count == 0;
+            var wayPinned = atStart
+                ? new StructureEnds.FixedEnds(stretch[0], landing, wholeRoad ? stretch[stretch.Count - 1] : noEnd, wholeRoad ? road.FarGround : null,
+                    new RoadLocationProtection.Targets(location, wholeRoad ? road.Locations.End : null, location))
+                : new StructureEnds.FixedEnds(wholeRoad ? stretch[0] : noEnd, wholeRoad ? road.FarGround : null, stretch[stretch.Count - 1], landing,
+                    new RoadLocationProtection.Targets(wholeRoad ? road.Locations.Start : null, location, location));
+            if (found.Count > 0 && MeetEnds(finder, stretch, found, width, rules, wayPinned) is RoadCrossing unmet)
             {
                 failed.Add(unmet);
                 refusal = FormattableString.Invariant($"{EndNotMet} at ({unmet.FromBank.x:F1}, {unmet.FromBank.y:F1})");
@@ -252,7 +259,7 @@ public static partial class RoadNetworkGenerator
             crossings.Sort((a, b) => a.FromIndex.CompareTo(b.FromIndex));
             try
             {
-                plans = RoadGrade.Trial(() => PlanFromItsLastStructure(road, joined, crossings, kept, width, landing, location, failed));
+                plans = RoadGrade.Trial(() => PlanFromItsLastStructure(road, joined, crossings, kept, width, landing, location, rules, failed));
             }
             finally { Move(-keptBy); }
             // Only the way's own crossings are treated again: the road's kept ones were met as it was planned.
@@ -336,7 +343,7 @@ public static partial class RoadNetworkGenerator
         // pieces and its way in read in travel order): a way in from a start in a trench, or with a fold or joint the final check
         // would refuse, moves on to the next start instead of refusing the road. The road's ends carried into flatless Locations
         // are planned only after its ways in (RoadNetworkGenerator.PlanLocationEnds): the final check judges them with it.
-        if (ShapeRefusal(roadPlans, new[] { entry }, crossings, null, LinesAtEnds(roadPlans, crossings, road.Stairs)) is Refusal shaped)
+        if (ShapeRefusal(roadPlans, new[] { entry }, crossings, null, LinesAtEnds(roadPlans, crossings, road.Stairs, rules), rules) is Refusal shaped)
         {
             string said = shaped.Reason == WalkStepRefusal ? shaped.Said : shaped.Reason;
             why = shaped.Reason == JunctionRidgeRefusal || shaped.Reason == ShallowWaterRefusal || shaped.Reason == DeckThroughGroundRefusal ? said
@@ -367,11 +374,11 @@ public static partial class RoadNetworkGenerator
     /// end 370 m away, a protected location crossed elsewhere).
     /// </summary>
     private static List<RoadSpatialGrid.PlannedPath>? PlanFromItsLastStructure(WayInRoad road, List<Vector2> joined, List<RoadCrossing> crossings, List<RoadCrossing> kept,
-        float width, float landing, Vector2 location, ICollection<RoadCrossing>? failed = null)
+        float width, float landing, Vector2 location, RoadRules rules, ICollection<RoadCrossing>? failed = null)
     {
         bool atStart = road.AtStart;
-        List<RoadSpatialGrid.PlannedPath>? Whole() => PlanRoadPathWithCrossings(joined, crossings, width, atStart ? landing : road.FarGround,
-            atStart ? road.FarGround : landing, road.Stairs, default,
+        List<RoadSpatialGrid.PlannedPath>? Whole() => PlanRoadPathWithCrossings(joined, crossings, width, rules, atStart ? landing : road.FarGround,
+            atStart ? road.FarGround : landing, road.Stairs,
             atStart ? new RoadLocationProtection.Targets(location, road.Locations.End, location) : new RoadLocationProtection.Targets(road.Locations.Start, location, location), failed);
         // The structure nearest the Location end: the road's own crossings kept as they were met, and its staircases.
         RoadCrossing? lastCrossing = null;
@@ -419,7 +426,7 @@ public static partial class RoadNetworkGenerator
         Vector2? other = atStart ? (to >= joined.Count - 1 ? road.Locations.End : null) : (start == 0 ? road.Locations.Start : null);
         try
         {
-            again = PlanRoadPathWithCrossings(stretch, onIt, width, atStart ? landing : null, atStart ? null : landing, stairsOnIt, default,
+            again = PlanRoadPathWithCrossings(stretch, onIt, width, rules, atStart ? landing : null, atStart ? null : landing, stairsOnIt,
                 atStart ? new RoadLocationProtection.Targets(location, other, location) : new RoadLocationProtection.Targets(other, location, location), failed);
         }
         finally { Move(start); }

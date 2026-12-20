@@ -66,12 +66,12 @@ public static class RoadLocationEntry
     /// null: this thread's (RoadNetworkGenerator.SearchWayIn), none outside a search.</param>
     internal static RoadSpatialGrid.PlannedPath? Plan(LocationApproachRequest request, PlacedLocationShape shape, float width,
         Func<float, float, float> ground, out string why,
-        Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear = null, WayInPlanner? planner = null, WayInSearch? search = null)
+        RoadRules rules, Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear = null, WayInPlanner? planner = null, WayInSearch? search = null)
     {
         why = "";
         float reach = InsideReach(width);
         planner ??= (List<Vector2> line, float landing, out string one) =>
-            RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, landing, shape.Centre, width, out one, out RoadNetworkGenerator.WayInPlan? p) != null ? p : null;
+            RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, landing, shape.Centre, width, out one, out RoadNetworkGenerator.WayInPlan? p, rules) != null ? p : null;
         search ??= (a, b) => RoadNetworkGenerator.SearchWayIn(a, b, shape.Centre);
         // Up to the level ground beside the mouth, at its height (the road or stairs come up level), its earthwork reach clear of the entrance,
         // the nearest landing the road can get to; failing any, the point in front of the pit.
@@ -79,10 +79,10 @@ public static class RoadLocationEntry
         // only the landings east of a frost cave's mouth, past a rock and 10 m of earthwork, and
         // never the ledge on its own side.
         // Where it may end, best first (PlacedLocationShape.Ends, the one owner): on the Location's levelled ground, level with it,
-        // nearest its entrance's landing, or anywhere on it nearest the road's end; with no levelled ground, its landing as before.
+        // nearest its entrance's landing, or anywhere on it nearest the road's end; with no levelled ground, its landing.
         // A Location's stakes are no obstacle (LocationRock.ClearedForAWay): the rock pass removes those the way goes through. An
         // entrance with no end clear of the Location (its landing under its rock: inside a cave past its mouth) gets no road;
-        // only a Location with no entrance is aimed at its landing as before.
+        // only a Location with no entrance is aimed at its landing.
         Vector2 from = request.RoadEnd;
         var tried = new List<string>();
         var landings = shape.Ends(ground, from, reach + EndSlack, RoadLandingTries, PlacedLocationShape.Walker.Road(width).BodyMargin);
@@ -94,7 +94,7 @@ public static class RoadLocationEntry
         if (landings.Count == 0) tried.Add(RoadStairRuns.NoEndClear);
         foreach (var (target, height) in landings)
         {
-            RoadSpatialGrid.PlannedPath? plan = PlanTo(request, shape, width, target, height, planner, ground, search, out string one, roadsNear);
+            RoadSpatialGrid.PlannedPath? plan = PlanTo(request, shape, width, target, height, planner, ground, search, out string one, roadsNear, rules);
             if (plan != null) return plan;
             tried.Add(FormattableString.Invariant($"to ({target.x:F0}, {height:F1}, {target.y:F0}) {one}"));
         }
@@ -115,26 +115,27 @@ public static class RoadLocationEntry
 
     private static RoadSpatialGrid.PlannedPath? PlanTo(LocationApproachRequest request, PlacedLocationShape shape, float width,
         Vector2 target, float landing, WayInPlanner planner, Func<float, float, float> ground, WayInSearch search, out string why,
-        Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear)
+        Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear, RoadRules rules)
     {
         why = "";
         Vector2 roadEnd = request.RoadEnd;
         if (Vector2.Distance(roadEnd, target) > request.Reach) { why = "too far"; return null; }
         PlacedLocationShape.Walker walker = PlacedLocationShape.Walker.Road(width);
         List<Vector2> line = Route(roadEnd, shape, target, walker);
-        // The straight line first (PlanAlong: the road's planner, its ridges, walk, grade and keep-offs, ShapeRefusal). Where it is
-        // refused and runs over a crest or a valley a staircase would climb (the stairs' own crest test, RoadStairRuns.Turn), the
-        // way in's road searched by the road's own pathfinder, over its cells, round the crest where the ground lets it, planned
-        // and judged as any way in is; only then a staircase (the caller's next way).
-        RoadSpatialGrid.PlannedPath? plan = PlanAlong(request, shape, width, line, landing, planner, walker, out why, roadsNear);
-        if (plan != null || line.Count != 2 || RoadStairRuns.Turn(roadEnd, target, ground) == null) return plan;
+        // The line in first (Route: straight, or led round the ring; PlanAlong: the road's planner, its ridges, walk, grade and
+        // keep-offs, ShapeRefusal). Where it is refused and its chord, road end to landing end, runs over a crest or a valley a
+        // staircase would climb (the stairs' own crest test, RoadStairRuns.Turn, asked of the chord whether the line in was led
+        // round the ring or not), the way in's road searched by the road's own pathfinder, over its cells, round the crest where
+        // the ground lets it, planned and judged as any way in is; only then a staircase (the caller's next way).
+        RoadSpatialGrid.PlannedPath? plan = PlanAlong(request, shape, width, line, landing, planner, walker, out why, roadsNear, rules);
+        if (plan != null || RoadStairRuns.Turn(roadEnd, target, ground) == null) return plan;
         string straightWhy = why;
         List<Vector2>? searched = search(roadEnd, target);
         if (searched == null || searched.Count <= 2) { why = straightWhy + "; " + SearchedRefusal + "no path found"; return null; }
         var round = new List<Vector2>(searched);
         round[0] = roadEnd;
         round[round.Count - 1] = target;
-        RoadSpatialGrid.PlannedPath? found = PlanAlong(request, shape, width, round, landing, planner, walker, out string one, roadsNear);
+        RoadSpatialGrid.PlannedPath? found = PlanAlong(request, shape, width, round, landing, planner, walker, out string one, roadsNear, rules);
         if (found == null) { why = straightWhy + "; " + SearchedRefusal + one; return null; }
         if (RoadNetworkGenerator.RoadsLog)
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
@@ -147,7 +148,7 @@ public static class RoadLocationEntry
     /// Location's pieces; null with why.</summary>
     private static RoadSpatialGrid.PlannedPath? PlanAlong(LocationApproachRequest request, PlacedLocationShape shape, float width,
         List<Vector2> line, float landing, WayInPlanner planner, PlacedLocationShape.Walker walker, out string why,
-        Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear)
+        Func<Vector2, float, IEnumerable<(Vector2 at, float height)>>? roadsNear, RoadRules rules)
     {
         why = "";
         Vector2 roadEnd = request.RoadEnd;
@@ -155,7 +156,7 @@ public static class RoadLocationEntry
         // Planned with the road as its last stretch by the road's own planner: its water, earthwork and ridges are the road's.
         // Into this location alone (its identity, the shape's centre): another location's footprint, nested in it or over it, is not.
         RoadNetworkGenerator.WayInPlan? planned = planner(line, landing, out string refused);
-        // The road as shaped with it (pulled, swayed, one spline through the joint): where it runs within the lead-round ring of the
+        // The road as shaped with it (pulled, swayed, its bends through the joint rounded by the one bend owner): where it runs within the lead-round ring of the
         // Location (PlacedLocationShape.LeadRoundRing) it keeps off the Location's edge as the way in does, so a shaped line never cuts
         // back toward the rock the way in was led round (PlacedLocationShape.KeepsOff on the shaped points, not on the route).
         // Every piece of it, not only the one the way in was split from: a way in that is the road's own ford whole goes on from the
@@ -234,7 +235,7 @@ public static class RoadLocationEntry
         // Nor where its earthwork and blend into the Location's ground would move by more than a step (either way) the ground under the
         // Location's own built pieces: the final check's verdict (RoadNetworkGenerator.UnderALocationsPieces), asked here so
         // the next way on (a staircase, the fallback landing) is tried.
-        if (RoadNetworkGenerator.UnderALocationsPieces(plan, out _) is string pieces) { why = pieces; return null; }
+        if (RoadNetworkGenerator.UnderALocationsPieces(plan, out _, rules) is string pieces) { why = pieces; return null; }
         return plan;
     }
 
@@ -290,9 +291,9 @@ public static class RoadLocationEntry
     /// <summary>
     /// Where a road's way onto <paramref name="shape"/> from <paramref name="from"/> ends: the first of the target's own ends
     /// (<see cref="PlacedLocationShape.Ends"/>, the one owner, for the road's <paramref name="walker"/>: on the Location's levelled
-    /// ground level with it, nearest its entrance's landing, or anywhere on it nearest the road; its landing as before where it levels
+    /// ground level with it, nearest its entrance's landing, or anywhere on it nearest the road; its landing where it levels
     /// none, its landing itself), else its landing. No fixed point, setback nor heading: the road reaches the Location level with its levelled ground
-    /// wherever on it the way in arrives. Read by the door it is searched to (RoadNetworkGenerator.LeadInOnTheWayIn) and the tests;
+    /// wherever on it the way in arrives. Read by the tests;
     /// the way in itself tries every end (<see cref="Plan"/>).
     /// </summary>
     internal static Vector2 WayInEnd(PlacedLocationShape shape, Vector2 from, PlacedLocationShape.Walker walker)

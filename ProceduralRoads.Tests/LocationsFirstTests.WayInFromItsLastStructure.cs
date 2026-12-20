@@ -8,10 +8,10 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A way onto a placed Location's landing planned as the road's own last stretch changes the road only from its last structure on
-/// (RoadNetworkGenerator.PlanWayIn): everything before that structure stays as it was planned. Offline, planned again whole, a
-/// crypt's road was refused for a trench at a bridge's end 370 m from the crypt, another for a protected location crossed far off.
+/// (RoadNetworkGenerator.PlanWayIn): everything before that structure stays as it was planned. Planned again whole, a
+/// crypt's road could be refused for a trench at a bridge's end 370 m from the crypt, or for a protected location crossed far off.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The height of a hump the far part of the road climbs over on the ground (a tent <see cref="HumpHalfWidth"/> m either side
     /// of its crest), and where its crest is.</summary>
@@ -25,7 +25,7 @@ public partial class LocationsFirstTests
     {
         var points = Enumerable.Range(0, Mathf.RoundToInt(to - from) + 1).Select(k => new Vector2(0f, from + k)).ToList();
         return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => GroundWithAFarHump(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
-            RoadNetworkGenerator.RoadWidth, points.Count - 1, false);
+            RoadConstants.RoadWidth, points.Count - 1, false);
     }
 
     /// <summary>A road from far off in front of a crypt to its ring end 22 m out, over a hump on the ground far off and up a staircase
@@ -50,8 +50,8 @@ public partial class LocationsFirstTests
         var plans = new List<RoadSpatialGrid.PlannedPath> { far, near };
         var stairs = new List<RoadStairSpan> { stair };
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, stairs, new List<RoadCrossing>(), RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, path, plans, stairs, new List<RoadCrossing>(), RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null && span == null, $"entered {entered}, staircase {span != null}: {why}");
         RoadSpatialGrid.PlannedPath kept = plans[0];
@@ -59,7 +59,7 @@ public partial class LocationsFirstTests
         for (int i = 0; i < farHeights.Count; i++)
             Assert.True(kept.Heights[i] == farHeights[i],
                 FormattableString.Invariant($"at ({kept.Points[i].x:F1}, {kept.Points[i].y:F1}) the far part stands at {kept.Heights[i]:F2}, planned at {farHeights[i]:F2}"));
-        Assert.Null(RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(plans, new[] { road! }), new List<RoadCrossing>(), out Vector2 at, out string ridge));
+        Assert.Null(RoadNetworkGenerator.AlongARidge(RoadNetworkGenerator.InTravelOrder(plans, new[] { road! }), new List<RoadCrossing>(), out Vector2 at, out string ridge, TestRecord.Current));
         Assert.Equal(20, stair.FromIndex);
     }
 }

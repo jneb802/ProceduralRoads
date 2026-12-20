@@ -188,7 +188,7 @@ public class RoadIslandDetectorTests
     private static List<Island> Generations(WorldGenerator world)
     {
         List<Island>? islands = null;
-        using var preparation = new RoadPreparation(p => IslandDetector.DetectRoadIslandsSteps(world, new RoadNetworkOptions(), p, value => islands = value));
+        using var preparation = new RoadPreparation(p => IslandDetector.DetectRoadIslandsSteps(world, RoadRules.Plain, p, value => islands = value));
         preparation.Drain();
         return islands!;
     }
@@ -196,7 +196,7 @@ public class RoadIslandDetectorTests
     private static List<Island> WholeWorlds(WorldGenerator world)
     {
         List<Island>? islands = null;
-        using var preparation = new RoadPreparation(p => RoadIslandDetector.DetectSteps(world, p, value => islands = value, options: new RoadNetworkOptions()));
+        using var preparation = new RoadPreparation(p => RoadIslandDetector.DetectSteps(world, p, value => islands = value, rules: RoadRules.Default));
         preparation.Drain();
         return islands!;
     }
@@ -204,13 +204,12 @@ public class RoadIslandDetectorTests
     /// <summary>Everything an island tells its readers, its cells by where they stand in the world.</summary>
     private static string Read(List<Island> islands) => string.Join("\n", islands.Select(i => FormattableString.Invariant(
         $"{i.Id} {i.CellCount} {i.Center.x:R},{i.Center.y:R} {i.Min.x:R},{i.Min.y:R} {i.Max.x:R},{i.Max.y:R} {i.ApproxArea:R} {i.CellSize:R} | ")
-        + string.Join(" ", i.Cells.Select(c => { Vector2 w = i.CellToWorld(c); return FormattableString.Invariant($"{w.x:R},{w.y:R}"); }))
-        + " | " + string.Join(" ", i.CoastalLandings.Select(l => FormattableString.Invariant($"{l.x:R},{l.y:R},{l.z:R}")))));
+        + string.Join(" ", i.Cells.Select(c => { Vector2 w = i.CellToWorld(c); return FormattableString.Invariant($"{w.x:R},{w.y:R}"); }))));
 
     /// <summary>
-    /// Generation's island scan bounded to the world's land (the suite's, IslandDetector.BoundedScan) finds exactly the whole
-    /// world's islands, cells, ids, centres and shore landings. It reads the world for land every fourth cell and scans out to
-    /// the farthest land read, with room for all the grouping reads from it (a bridge's span, the coast's raster): with
+    /// Generation's island scan bounded to the world's land (the suite's, RoadRules.Plain.IslandScanToLand) finds exactly the whole
+    /// world's islands, cells, ids and centres. It reads the world for land every fourth cell and scans out to
+    /// the farthest land read, with room for all the grouping reads from it (a bridge's span): with
     /// another island beside the first or far off, it scans less than the world; with a strip of land narrower than the
     /// probes' spacing between them, near the bound's edge, it scans the whole world. The game scans the whole world.
     /// </summary>
@@ -220,19 +219,8 @@ public class RoadIslandDetectorTests
     [InlineData("strip between the probes", true)]
     public void ABoundedIslandScanFindsTheWholeWorldsIslands(string second, bool wholeWorld)
     {
-        Assert.False((bool)PlainRoads.ModDefaults["bounded island scan"]);
-        Assert.True(IslandDetector.BoundedScan);
-        // The far island's shores read 120 m of shallows before deep water, past the land as far as the bound must reach: its
-        // landing is drawn on its western shore, the far side from the centre.
-        // Landings are off as shipped; this test turns the search on so the bound is checked against them too.
-        Func<Heightmap.Biome, bool> given = RoadCoastalLandings.GivenIn;
-        RoadCoastalLandings.GivenIn = _ => true;
-        try { ABoundedIslandScanFindsTheWholeWorldsIslandsWithLandings(second, wholeWorld); }
-        finally { RoadCoastalLandings.GivenIn = given; }
-    }
-
-    private static void ABoundedIslandScanFindsTheWholeWorldsIslandsWithLandings(string second, bool wholeWorld)
-    {
+        Assert.False(RoadRules.Default.IslandScanToLand);
+        Assert.True(RoadRules.Plain.IslandScanToLand);
         var world = new Archipelago { ShelfWidth = second == "far" ? 120f : 0f };
         world.Islands.Add((new Vector2(-150f, 40f), 300f));
         world.Islands.Add(second == "far" ? (new Vector2(-6000f, 0f), 240f) : (new Vector2(420f, -60f), 240f));
@@ -241,7 +229,6 @@ public class RoadIslandDetectorTests
         if (second == "strip between the probes") world.Strips.Add((772f, -12f, 780f, 12f));
         List<Island> bounded = Generations(world), whole = WholeWorlds(world);
         Assert.Equal(2, whole.Count);
-        Assert.NotEmpty(whole.SelectMany(i => i.CoastalLandings));
         Assert.Equal(Read(whole), Read(bounded));
         Assert.All(bounded, i => Assert.True(wholeWorld == (i.WorldOffset == RoadConstants.WorldRadius), FormattableString.Invariant($"scanned to {i.WorldOffset} m")));
     }
@@ -275,7 +262,7 @@ public class RoadIslandDetectorTests
             {
                 RoadParallel.Configured = workers;
                 var world = new BlobWorld();
-                var islands = RoadIslandDetector.Detect(world, worldRadius: 768, minArea: 1, options: new RoadNetworkOptions());
+                var islands = RoadIslandDetector.Detect(world, worldRadius: 768, minArea: 1, rules: RoadRules.Default);
                 offThread = world.ReadsByThread.Where(t => t.Key != Environment.CurrentManagedThreadId).Sum(t => t.Value);
                 return islands;
             }

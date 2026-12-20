@@ -100,7 +100,7 @@ public class LocationClearanceOwnerTests : IDisposable
         // location the leg itself keeps 1 m clear of. The final check refused this road.
         var path = new List<Vector2> { new(-40, 0), new(0, 0), new(0, 40) };
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(6, 12), 1f) });
-        var plan = RoadSpatialGrid.PlanRoadPath(path, 4, world);
+        var plan = RoadSpatialGrid.PlanRoadPath(path, 4, world, RoadRules.Plain);
         Assert.True(plan != null, RoadSpatialGrid.LastRefusal);
         Assert.Equal(-1, RoadLocationProtection.FirstBlockedLeg(plan!.Points, 4f, plan.Widths, path[0], path[2], default));
     }
@@ -112,9 +112,9 @@ public class LocationClearanceOwnerTests : IDisposable
         var path = new List<Vector2> { new(0, 0), new(10, 0), new(20, 10), new(30, 0), new(40, 0) };
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(20, 2), 1f) });
         Assert.Equal(-1, RoadLocationProtection.FirstBlockedLeg(path, 4f, null, path[0], path[4], default));
-        using (StaticOverride.Set(() => RoadPathPull.Tolerance, 0f))
+        // the pull with no tolerance (RoadRules.Plain.PullTolerance)
         {
-            var pulled = RoadPathPull.Pull(path, 4f, _ => 40f, _ => false, 1f);
+            var pulled = RoadPathPull.Pull(path, 4f, _ => 40f, _ => false, 1f, RoadRules.Plain.PullTolerance);
             Assert.Equal(-1, RoadLocationProtection.FirstBlockedLeg(pulled, 4f, null, path[0], path[4], default));
             Assert.Contains(new Vector2(20, 10), pulled);
         }

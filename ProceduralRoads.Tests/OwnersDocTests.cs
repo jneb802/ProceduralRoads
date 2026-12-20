@@ -101,4 +101,72 @@ public class OwnersDocTests
         }
         Assert.True(bare.Count == 0, "A decision row needs an owner written Type.Member in the second column:\n" + string.Join("\n", bare));
     }
+
+    private static readonly Regex TestName = new(@"`(\w+Tests)`", RegexOptions.Compiled);
+
+    /// <summary>The Jobs table's rows (above the decisions), each split into its five cells, with the line it is on.</summary>
+    private static List<(string[] cells, int line)> JobRows()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(RepoRoot(), "docs", "OWNERS.md"));
+        var rows = new List<(string[], int)>();
+        bool inJobs = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].StartsWith("## ")) inJobs = lines[i] == "## Jobs";
+            if (!inJobs || !lines[i].StartsWith("| ") || lines[i].StartsWith("| Job |") || lines[i].StartsWith("|---")) continue;
+            rows.Add((lines[i].Split('|').Skip(1).Take(5).Select(c => c.Trim()).ToArray(), i + 1));
+        }
+        return rows;
+    }
+
+    /// <summary>docs/OWNERS.md's Jobs table comes before the decisions: one row per job, naming its one implementation (or "none
+    /// yet" where a follow-up names it), its caller kinds, its other implementations (empty: "none"; a known duplicate names the
+    /// follow-up that removes it) and the test classes that pin it, which exist. The Type.Member names in it
+    /// resolve as every owner's do (<see cref="EveryOwnerInTheOwnersDocExists"/>).</summary>
+    [Fact]
+    public void EveryJobNamesOneImplementationItsDuplicatesFollowUpsAndItsTests()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(RepoRoot(), "docs", "OWNERS.md"));
+        int jobs = Array.IndexOf(lines, "## Jobs"), decisions = Array.FindIndex(lines, l => l.StartsWith("## Decisions"));
+        Assert.True(jobs >= 0 && jobs < decisions, "docs/OWNERS.md has a ## Jobs table above ## Decisions");
+        var rows = JobRows();
+        Assert.True(rows.Count >= 20, $"only {rows.Count} job rows parsed from docs/OWNERS.md");
+        var bad = new List<string>();
+        foreach (var (cells, line) in rows)
+        {
+            string where = $"docs/OWNERS.md:{line}: {cells[0]}";
+            if (cells.Length < 5) { bad.Add($"{where}: five cells"); continue; }
+            if (!Token.IsMatch(cells[1]) && !cells[1].StartsWith("none yet")) bad.Add($"{where}: the one implementation, written Type.Member (or \"none yet\")");
+            if (cells[2].Length == 0) bad.Add($"{where}: its caller kinds");
+            string others = cells[3];
+            if (!others.StartsWith("none") && !others.Contains("follow-up")) bad.Add($"{where}: a duplicate names the follow-up that removes it");
+            foreach (Match m in Token.Matches(cells[1]))
+                if (others.Contains(m.Value)) bad.Add($"{where}: {m.Value} is both the one implementation and another");
+            var tests = TestName.Matches(cells[4]).Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+            if (tests.Count == 0) bad.Add($"{where}: the test class that pins it");
+            foreach (string t in tests)
+                if (!AllTypes.Any(x => x.Name == t)) bad.Add($"{where}: no test class {t}");
+        }
+        Assert.True(bad.Count == 0, "docs/OWNERS.md Jobs table:\n" + string.Join("\n", bad));
+    }
+
+    /// <summary>Every test class docs/OWNERS.md names (written <c>`SomethingTests`</c>, in a table or in its text) exists: a test
+    /// moved, merged or renamed fails the gate until the list names its home. (<c>Type.Member</c> tokens, test methods among them,
+    /// are checked as every owner's are: <see cref="EveryOwnerInTheOwnersDocExists"/>.)</summary>
+    [Fact]
+    public void EveryTestClassTheOwnersDocNamesExists()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(RepoRoot(), "docs", "OWNERS.md"));
+        var missing = new List<string>();
+        int named = 0;
+        for (int i = 0; i < lines.Length; i++)
+            foreach (Match m in TestName.Matches(lines[i]))
+            {
+                named++;
+                if (!AllTypes.Any(x => x.Name == m.Groups[1].Value)) missing.Add($"docs/OWNERS.md:{i + 1}: {m.Groups[1].Value}");
+            }
+        Assert.True(named > 50, $"only {named} test classes named in docs/OWNERS.md");
+        Assert.True(missing.Count == 0, "These test classes in docs/OWNERS.md do not exist (moved, merged or renamed? name the home):\n"
+            + string.Join("\n", missing));
+    }
 }

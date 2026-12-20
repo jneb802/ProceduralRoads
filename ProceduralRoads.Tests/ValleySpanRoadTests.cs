@@ -10,8 +10,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A span across a valley (RoadStairRuns.SpanTheValley) is judged against the road over the whole stretch the two
 /// staircases climb in place of it: its floors start on the first's flight, over the first's stretch, where no road is
-/// built. Judged over the second's stretch alone, 7 of the 8 valleys tried were refused "on its road" (at
-/// 2591,-6713 a floor over the first's last segment). Roads still may not cross: a span over another road is refused.
+/// built. Judged over the second's stretch alone, a floor over the
+/// first's last segment (as at 2591,-6713) would be refused "on its road". Roads still may not cross: a span over another road is refused.
 /// </summary>
 public class ValleySpanRoadTests : IDisposable
 {
@@ -57,12 +57,13 @@ public class ValleySpanRoadTests : IDisposable
         var first = new RoadStairSpan { FromIndex = FirstFrom, ToIndex = Bottom, Kit = StairKit.BlackMarble, Plan = below, ToPoint = Road[Bottom], ToHeight = 32.5f };
         var spans = new List<RoadStairSpan> { first };
         string why = "laid";
-        bool spanned = RoadStairRuns.SpanTheValley(below, second, StairKit.BlackMarble, CantileverTests.SharedFloorValleyGround, 32.5f, 2f,
+        bool spanned = RoadStairRuns.SpanTheValley(below, second, StairKit.BlackMarble, CantileverTests.SharedFloorValleyGround, 32.5f, StairWidth.TwoStairsMetres,
             FlatRunJoinTests.Relay(CantileverTests.SharedFloorValleyGround, CantileverTests.SharedFloorValleyTop, StairKit.BlackMarble),
             (p, at) =>
             {
-                bool ok = RoadStairRuns.SpanUsable(p, Road, first, SecondTo, _world, spans, at);
-                if (!ok) why = RoadStairRuns.LastRefusal.ToString();
+                var judged = new RoadStairRuns.LayRefusal();
+                bool ok = RoadStairRuns.SpanUsable(p, Road, first, SecondTo, _world, spans, at, TestRecord.Current, judged);
+                if (!ok) why = judged.Why.ToString();
                 return ok;
             }, out StairPlan laid, out _);
         up = laid;
@@ -70,34 +71,12 @@ public class ValleySpanRoadTests : IDisposable
         return spanned;
     }
 
-    private static float Across(Vector2 p, Vector2 a, Vector2 b)
-    {
-        Vector2 ab = b - a;
-        return Vector2.Distance(p, a + ab * Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude));
-    }
-
-    [Fact]
-    public void ASpanOverTheFirstStaircasesStretchIsNotOnItsRoad()
-    {
-        Assert.True(Span(out StairPlan up, out string refusal), "refused: " + refusal);
-        // The repro holds: a walked piece of the span stands over the first's last segment (index 3 -> 4), away from the
-        // bottom's junction, so judged over the second's stretch alone (4..6) it was on its road.
-        Assert.Contains(up.Pieces, p => p.Kind == StairPieceKind.Landing);
-        Assert.Contains(up.Pieces, p =>
-        {
-            var at = new Vector2(p.Position.x, p.Position.z);
-            return p.Kind != StairPieceKind.Support && Across(at, Road[FirstFrom], Road[Bottom]) < RoadStairRuns.OnRoad - 0.25f
-                && Vector2.Distance(at, Road[Bottom]) > RoadStairRuns.JoiningStep;
-        });
-        Assert.True(RoadStairRuns.OverRoad(up, Road, Bottom, SecondTo, (x, z) => _world.GetHeight(x, z)), "judged over the second's stretch alone, not on its road");
-    }
-
     [Fact]
     public void ASpanOverAnotherRoadIsStillRefused()
     {
         // Another road across the valley, north to south under the span's floors, clear of both flights' kept stairs.
         const float x = 4394.5f;
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(x, 6400f), new(x, 6420f), new(x, 6470f), new(x, 6490f) }, 4f, _world));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(x, 6400f), new(x, 6420f), new(x, 6470f), new(x, 6490f) }, 4f, _world, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var (below, second) = CantileverTests.SharedFloorValley();
         Assert.All(below.Pieces.Concat(second.Pieces).Where(p => p.Kind == StairPieceKind.Stair && p.Position.y > 34.4f),

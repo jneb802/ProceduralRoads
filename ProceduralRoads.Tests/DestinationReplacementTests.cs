@@ -31,11 +31,11 @@ public partial class DestinationReplacementTests
         => (Mathf.FloorToInt(p.position.x / Side), Mathf.FloorToInt(p.position.z / Side));
 
     private static List<(string name, Vector3 position, float radius)> Choose(List<(string name, Vector3 position, float radius)> locations, int quota)
-        => RoadNetworkSelection.Destinations(locations, quota, Area, Priority, _ => false, 7, new RoadNetworkOptions());
+        => RoadNetworkSelection.Destinations(locations, quota, Area, Priority, _ => false, 7);
 
     private static List<(string name, Vector3 position, float radius)> Replace(List<(string name, Vector3 position, float radius)> locations,
         IReadOnlyList<(string name, Vector3 position, float radius)> kept, Func<(string name, Vector3 position, float radius), bool> excluded, int count)
-        => RoadNetworkSelection.Replacements(locations, kept, excluded, count, Area, Priority, 7, new RoadNetworkOptions());
+        => RoadNetworkSelection.Replacements(locations, kept, excluded, count, Area, Priority, 7);
 
     [Fact]
     public void WithNothingKeptTheReplacementsAreTheSelectionsOwnDraw()

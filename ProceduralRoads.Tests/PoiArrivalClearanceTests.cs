@@ -42,8 +42,7 @@ public class PoiArrivalClearanceTests : IDisposable
         var toLocation = reverse ? new RoadLocationProtection.Targets(new Vector2(0, 0), null) : new RoadLocationProtection.Targets(null, new Vector2(0, 0));
         Assert.True(RoadLocationProtection.BlocksSegment(path[0], path[1], 4f, default));
         Assert.False(RoadLocationProtection.BlocksSegment(path[0], path[1], 0f, default));
-        PlainRoads.WithModDefaults(() =>
-            Assert.NotNull(RoadSpatialGrid.PlanRoadPath(path, 4f, world, locations: toLocation)));
+        Assert.NotNull(RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Default, locations: toLocation));
     }
 
     [Fact]
@@ -53,14 +52,14 @@ public class PoiArrivalClearanceTests : IDisposable
             new RoadLocationProtection.Footprint(new Vector2(0, 0), 12f),
             new RoadLocationProtection.Footprint(new Vector2(-8, 20), 2f) });
         var path = new List<Vector2> { new(0, 40), new(-16, 0) };
-        Assert.Null(RoadSpatialGrid.PlanRoadPath(path, 4f, world, locations: new RoadLocationProtection.Targets(null, new Vector2(0, 0))));
+        Assert.Null(RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, new Vector2(0, 0))));
     }
 
     [Fact]
     public void EvenAnArrivalCannotCrossTheDestinationItself()
     {
         var path = new List<Vector2> { new(40, 0), new(-16, 0) };
-        Assert.Null(RoadSpatialGrid.PlanRoadPath(path, 4f, world, locations: new RoadLocationProtection.Targets(null, new Vector2(0, 0))));
+        Assert.Null(RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, new Vector2(0, 0))));
     }
 
     [Fact]
@@ -78,7 +77,7 @@ public class PoiArrivalClearanceTests : IDisposable
                 p.x * Mathf.Sin(angle) + p.y * Mathf.Cos(angle));
             RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, 12f) });
             var path = new List<Vector2> { Rotate(new Vector2(0, 40)), Rotate(new Vector2(-16, 0)) };
-            Assert.NotNull(RoadSpatialGrid.PlanRoadPath(path, 4f, world, locations: new RoadLocationProtection.Targets(null, centre)));
+            Assert.NotNull(RoadSpatialGrid.PlanRoadPath(path, 4f, world, RoadRules.Plain, locations: new RoadLocationProtection.Targets(null, centre)));
         }
     }
 

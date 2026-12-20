@@ -243,7 +243,7 @@ public class CrestLegsMeetTests
                 var (b, cb, tb) = tops[j];
                 float apart = Vector2.Distance(At(a), At(b));
                 if (Mathf.Abs(ta - tb) <= StairLayout.PieceRise + 0.01f && apart <= StairChain.PassClose
-                    && StairChain.YawApart(ca, cb) <= StairChain.BackTrackYaw + 0.1f)
+                    && Geometry2D.YawApart(ca, cb) <= StairChain.BackTrackYaw + 0.1f)
                     found.Add(FormattableString.Invariant($"tops {ta:F2} and {tb:F2} at ({a.Position.x:F1}, {a.Position.z:F1}) and ({b.Position.x:F1}, {b.Position.z:F1}), {apart:F1} m apart, climbing {ca:F1} and {cb:F1}"));
             }
         return found;
@@ -282,8 +282,14 @@ public class CrestLegsMeetTests
         // The second leg (from its floor on the landing) lies over none of the first, seen from above (RoadStairRuns.Join's test).
         int second = joined.Pieces.FindIndex(p => p.Kind == StairPieceKind.Landing && Vector3.Distance(p.Position, down.Pieces[0].Position) < 0.001f);
         Assert.True(second > 0 && joined.Reached && !StairLayout.OverlapsItself(joined, second), joined.Reason);
-        float highest = joined.Pieces.Where(p => p.Kind == StairPieceKind.Stair).Max(p => p.Position.y + StairLayout.PieceRise);
-        Assert.True(highest < up.End.y - StairLayout.PieceRise + 0.01f, FormattableString.Invariant($"climbs to {highest:F2}, the tops were at {up.End.y:F2}"));
+        // Each leg cut back at least a rise under its own top (the legs' tops 45.22 and 45.26, laid apart): at 2 m the one-lane run
+        // cut both two stairs back, at 4 m the two-lane run one, each a rise under its own top.
+        static float Highest(IEnumerable<StairPiece> pieces) => pieces.Where(p => p.Kind == StairPieceKind.Stair).Max(p => p.Position.y + StairLayout.PieceRise);
+        foreach (var (kept, laid) in new[] { (joined.Pieces.Take(second), up.Pieces), (joined.Pieces.Skip(second), down.Pieces) })
+        {
+            float highest = Highest(kept), top = Highest(laid);
+            Assert.True(highest < top - StairLayout.PieceRise + 0.01f, FormattableString.Invariant($"climbs to {highest:F2}, its top was at {top:F2}"));
+        }
         foreach (StairPiece f in joined.Pieces.Where(p => p.Kind == StairPieceKind.Landing))
             Assert.True(f.Position.y + Kit.FloorTop - ground(f.Position.x, f.Position.z) <= StairKit.WalkwayCap + 0.01f, $"floor at {f.Position} over the cap");
         // Both ends as laid: the road's end's first pieces and the landing's, piece for piece.
@@ -305,7 +311,7 @@ public class CrestLegsMeetTests
     /// <summary>
     /// Both ways as they fell go on the same way off the ridge (the road's end to the first's top, the second's top to the
     /// landing, under StairChain.BackTrackYaw apart): RoadStairRuns.LegsCarryOnTheSameWay, and a way laid as it falls so is refused
-    /// (the owner's, 18 Nov 2026: "the stairs are going the same direction outside of the ridge - so should probably be rejected").
+    /// (both staircases would go the same direction outside the ridge).
     /// </summary>
     [Fact]
     public void BothWaysAsTheyFellGoOnTheSameWayOffTheRidgeAndAreRefused()
@@ -318,7 +324,7 @@ public class CrestLegsMeetTests
         {
             var (up, down, _) = Legs(laid, second);
             Vector2 firstTop = new(up.End.x, up.End.z), secondTop = new(down.End.x, down.End.z);
-            float apart = StairChain.YawApart(StairLayout.Bearing(road, firstTop), StairLayout.Bearing(secondTop, onto));
+            float apart = Geometry2D.YawApart(StairLayout.Bearing(road, firstTop), StairLayout.Bearing(secondTop, onto));
             _out.WriteLine(FormattableString.Invariant($"legs {apart:F1} degrees apart"));
             Assert.True(RoadStairRuns.LegsCarryOnTheSameWay(road, firstTop, secondTop, onto), $"{apart} degrees apart");
         }

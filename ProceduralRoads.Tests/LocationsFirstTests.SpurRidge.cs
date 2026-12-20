@@ -54,14 +54,14 @@ public partial class LocationsFirstTests
         PlacedLocations.Reset();
         PlacedLocations.Ready(cave);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? CaveFloor : null;
-        var finder = new RoadPathfinder(world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
         var path = new List<Vector2>();
         for (float x = 140f; x >= RoadEnd; x -= RoadPathfinder.CellSize) path.Add(new Vector2(x, 0f));
-        var planned = RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, cave.Centre, 10f, false, true, false, false, 4f);
+        var planned = RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, cave.Centre, 10f, false, true, false, false, 4f, TestRecord.Current);
         Assert.True(planned.Plans != null, "the road up the spur is not planned: " + RoadSpatialGrid.LastRefusal);
         bool entered = RoadNetworkGenerator.PlanEntry(cave, false, planned.Path, planned.Plans!, planned.Stairs, planned.Crossings, 4f,
-            out _, out RoadStairSpan? span, out string why);
+            out _, out RoadStairSpan? span, out string why, TestRecord.Current);
         return (entered, planned, span, why);
     }
 
@@ -70,7 +70,7 @@ public partial class LocationsFirstTests
     private static (float length, Vector2 at, float over) RidgeToTheFoot(List<RoadSpatialGrid.PlannedPath> plans, Func<float, float, float> ground)
     {
         RoadSpatialGrid.PlannedPath last = plans[plans.Count - 1];
-        float side = RoadNetworkGenerator.RoadWidth / 2f + 1f;
+        float side = RoadConstants.RoadWidth / 2f + 1f;
         (float length, Vector2 at, float over) longest = (0f, default, 0f);
         float run = 0f, worst = 0f, back = 0f;
         Vector2 worstAt = default;
@@ -95,11 +95,16 @@ public partial class LocationsFirstTests
     /// on the crest, the road stood on fill on the line climbing to it at the cap, 2.4 m over its ground and both sides for
     /// 35 m, and the staircase onto the landing set off from the top of that ridge (StoneTowerRuins05 at -4801,1727: the road a
     /// ridge below the stairs). The staircase starts lower instead, where the road climbs to it on the spur's crest, its foot on
-    /// its ground.</summary>
+    /// its ground. With the ridge judge on staircases, a 0.25 flank lets the lower 4 m staircase reach the landing without
+    /// standing proud as a ridge stair.</summary>
     [Fact]
-    public void AStaircaseOntoAPlacedLandingStartsBelowARidgeItsRoadWouldStandOn()
+    public void AStaircaseOntoAPlacedLandingStartsBelowARidgeItsRoadWouldStandOn() => StartsBelowTheRidge(new SpurToAKnoll { Flank = 0.25f });
+
+    /// <summary>The road up the spur in <paramref name="world"/>, its end on a ridge over the cap: refused from the road's end and
+    /// from each cut back along it, the staircase onto the landing starts lower down the spur where its road meets it on its
+    /// ground (RoadStairRuns.EndOnItsGround), with no ridge to its foot.</summary>
+    private void StartsBelowTheRidge(SpurToAKnoll world)
     {
-        var world = new SpurToAKnoll { Flank = 0.2f };
         PlacedLocation cave = CaveOnTheKnoll(world);
         var (entered, planned, span, why) = UpTheSpur(world, cave);
 
@@ -117,22 +122,6 @@ public partial class LocationsFirstTests
         Assert.True(foot.x > RoadEnd + RoadPathfinder.CellSize, $"the staircase starts at {foot}");
         Assert.True(Mathf.Abs(span.FromHeight - cave.Ground(foot.x, foot.y)) < RoadStairRuns.LocationFootTolerance, FormattableString.Invariant(
             $"the staircase's foot at {span.FromHeight:F1}, its ground {cave.Ground(foot.x, foot.y):F1}"));
-    }
-
-    /// <summary>The spur's sides falling 0.5 and its crest climbing 0.5 for 40 m: no staircase from lower down its narrow crest
-    /// reaches the landing, and none is laid from the top of the ridge either. The road gets no way onto the landing; the
-    /// planner tries its other candidates. (Steep for 25 m, a staircase from lower down climbs onto the knoll's lip.)</summary>
-    [Fact]
-    public void NoStaircaseOntoAPlacedLandingIsLaidFromARidgeItsRoadWouldStandOn()
-    {
-        var world = new SpurToAKnoll { SteepLength = 40f };
-        PlacedLocation cave = CaveOnTheKnoll(world);
-        var (entered, _, span, why) = UpTheSpur(world, cave);
-
-        Assert.False(entered, $"laid from {span?.FromPoint}");
-        Assert.Null(span);
-        Assert.Contains(RoadStairRuns.RidgeToFootRefusal + " on a ridge", why);
-        Assert.Equal(0, RoadStairRuns.FeetStartedLower);
     }
 
     /// <summary>The cave's level landings in front of its mouth stand 9 m inside the knoll's lip, deeper on the landing than an

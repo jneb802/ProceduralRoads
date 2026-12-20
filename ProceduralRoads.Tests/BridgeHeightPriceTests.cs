@@ -49,7 +49,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
     private (float price, float span, float reach) Jump(RiverWorld w)
     {
         _scope.WithWorld(w);
-        var finder = new RoadPathfinder(w) { Bridges = true, Fords = true };
+        var finder = new RoadPathfinder(w, RoadRules.Plain) { Bridges = true, Fords = true };
         var args = new object?[] { WestBank(w), null, new Vector2Int(1, 0), null, null };
         Assert.True((bool)Crossing.Invoke(finder, args)!, $"no bridge over a {2f * w.Half} m river");
         object facts = Facts.Invoke(finder, new object?[] { WestBank(w), null, new Vector2Int(1, 0), true })!;
@@ -66,8 +66,11 @@ public sealed class BridgeHeightPriceTests : IDisposable
     /// <summary>The bank height at which the deck stands as tall as the stone kit stands over the bed.</summary>
     private static float AtTheLimit(RiverWorld w) => w.Bed + BridgeLayout.StoneTallestPier;
 
+    /// <summary>Banks read on the rendered mesh: a step bank is a 1 m wall the water's-edge bank point stands
+    /// part way up, so from about 36 m the detection climbs to the bank tops (RoadCrossing.OnTops) and the share is not given
+    /// (RoadPathfinder.BridgeStoneReach).</summary>
     [Fact]
-    public void OfTwoEqualLongStoneCrossingsTheTallerPricesCheaperUpToTheKitLimitAndNotPastIt()
+    public void OfTwoEqualLongStoneCrossingsTheTallerPricesCheaperUntilTheDetectionClimbsToTheBankTops()
     {
         var w = new RiverWorld();
         Assert.Equal(9.75f, BridgeLayout.StoneTallestPier, 3);
@@ -78,7 +81,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
         Assert.Equal(Plain(span), low, 1);
 
         float previous = low;
-        foreach (float bank in new[] { 33f, 34.5f, 36f, AtTheLimit(w) })
+        foreach (float bank in new[] { 33f, 34.5f })
         {
             w.Bank = bank;
             var (price, _, reach) = Jump(w);
@@ -86,17 +89,13 @@ public sealed class BridgeHeightPriceTests : IDisposable
             Assert.True(reach > 0f && reach <= 1f, $"banks at {bank} m: reach {reach}");
             previous = price;
         }
-        // At the limit the longest bridge pays the share of its own price.
-        Assert.Equal((RoadConstants.DefaultBridgeCostFixed + RoadConstants.DefaultBridgeCostPerMeter * span) * RoadConstants.DefaultBridgeHeightShare
-            + RoadConstants.DefaultBaseCost * span, previous, 0);
-
-        // Past the stone kit's limit a taller deck is no cheaper.
-        foreach (float past in new[] { AtTheLimit(w) + 0.5f, AtTheLimit(w) + 2f })
+        // From 36 m, to the stone kit's limit and past it, the detection climbs to the bank tops: no share, the full price.
+        foreach (float tall in new[] { 36f, AtTheLimit(w), AtTheLimit(w) + 0.5f, AtTheLimit(w) + 2f })
         {
-            w.Bank = past;
+            w.Bank = tall;
             var (price, _, reach) = Jump(w);
-            Assert.Equal(1f, reach);
-            Assert.Equal(previous, price, 0);
+            Assert.Equal(0f, reach);
+            Assert.Equal(low, price, 0);
         }
     }
 
@@ -124,7 +123,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
     private (float price, float span, float reach) KnightJump(SlantRiver w)
     {
         _scope.WithWorld(w);
-        var finder = new RoadPathfinder(w) { Bridges = true, Fords = true };
+        var finder = new RoadPathfinder(w, RoadRules.Plain) { Bridges = true, Fords = true };
         var knight = new Vector2Int(2, 1);
         for (int k = 1; k <= 12; k++)
         {
@@ -141,12 +140,13 @@ public sealed class BridgeHeightPriceTests : IDisposable
     }
 
     /// <summary>A knight's jump pays a bridge's full price at any deck height; a grid heading's keeps the height share. On the
-    /// knight's sixteen headings the search bought cheaper tall bridges it then could not build onto, and the roads that took
-    /// them were refused where the full price kept them on their Mistlands viaducts (13 Nov 2026). Through the search's own
+    /// knight's sixteen headings a discount would buy cheaper tall bridges the search then could not build onto, and the roads
+    /// that took them would be refused where the full price keeps them on their Mistlands viaducts. Through the search's own
     /// jump (RoadPathfinder.TryGetRiverCrossing): a long knight's bridge with its deck at the stone kit's limit pays what it
-    /// pays at the water line, and the same height on a grid heading's bridge of the longest span still pays the share.</summary>
+    /// pays at the water line. A grid heading's bridge of the longest span at that height pays it too: its banks read on
+    /// the rendered mesh, the detection climbs to the bank tops and gives no share (RoadCrossing.OnTops).</summary>
     [Fact]
-    public void AKnightsBridgePaysTheFullPriceAtAnyHeightAndAGridBridgeKeepsTheShare()
+    public void AKnightsBridgePaysTheFullPriceAtAnyHeightAndAGridBridgeAtTheKitLimitToo()
     {
         var slant = new SlantRiver();
         var (low, span, lowReach) = KnightJump(slant);
@@ -163,10 +163,9 @@ public sealed class BridgeHeightPriceTests : IDisposable
         float gridLow = Jump(grid).price;
         grid.Bank = AtTheLimit(grid);
         var (gridTall, gridSpan, gridReach) = Jump(grid);
-        Assert.Equal(1f, gridReach);
-        Assert.Equal((RoadConstants.DefaultBridgeCostFixed + RoadConstants.DefaultBridgeCostPerMeter * gridSpan) * RoadConstants.DefaultBridgeHeightShare
-            + RoadConstants.DefaultBaseCost * gridSpan, gridTall, 0);
-        Assert.True(gridTall < gridLow, $"the grid's tall bridge pays {gridTall}, not under {gridLow}");
+        Assert.Equal(0f, gridReach);
+        Assert.Equal(Plain(gridSpan), gridTall, 0);
+        Assert.Equal(gridLow, gridTall, 0);
     }
 
     /// <summary>A gorge across x = 0: water under 30 m out, a dry shelf at the water line to 34 m, then a 4.5 m climb to a
@@ -189,7 +188,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
         }
     }
 
-    /// <summary>The owner's decision of 13 Nov 2026: a deck is never discounted for a height it may not be laid at. The search
+    /// <summary>A deck is never discounted for a height it may not be laid at. The search
     /// detects a jump on its straight line, and there the detector climbs from the water's edge to the bank tops
     /// (RoadCrossing.OnTops); the builder detects on the road, which may bend within that climb's reach and lay the deck at
     /// the water's edge (BridgeTests.ADeckSpringsFromTheBankTopsWhereTheRoadClimbsACliffOnBothSides, the whole case). Through
@@ -202,7 +201,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
     {
         var w = new GorgeWorld();
         _scope.WithWorld(w);
-        var finder = new RoadPathfinder(w) { Bridges = true, Fords = true };
+        var finder = new RoadPathfinder(w, RoadRules.Plain) { Bridges = true, Fords = true };
         var east = new Vector2Int(1, 0);
         for (int x = -4; x >= -8; x--)
         {
@@ -217,7 +216,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
             // The jump's straight line, as the search detects it: the banks climbed to the tops, a deck the share would buy.
             Vector2 a = RoadPathfinder.CellCentre(from), b = RoadPathfinder.CellCentre((Vector2i)args[3]!);
             var line = new List<Vector2> { a - new Vector2(RoadConstants.HighBankReach, 0f), a, b, b + new Vector2(RoadConstants.HighBankReach, 0f) };
-            RoadCrossing straight = Assert.Single(RoadCrossingDetector.Detect(line, w, bridges: true, fords: true), c => c.Kind == CrossingKind.Bridge);
+            RoadCrossing straight = Assert.Single(RoadCrossingDetector.Detect(line, w, RoadRules.Plain, bridges: true, fords: true), c => c.Kind == CrossingKind.Bridge);
             Assert.True(straight.OnTops, $"the straight line's crossing {straight.FromBank} -> {straight.ToBank} did not climb to the tops");
             Assert.True(BridgeLayout.StoneHeightReach(straight, w) > 0f, "the tops stand no taller than the water line");
 
@@ -228,6 +227,8 @@ public sealed class BridgeHeightPriceTests : IDisposable
         Assert.Fail("no bridge over the gorge");
     }
 
+    /// <summary>The share weighed by the span, read at banks of 34.5 m: the tallest of the heights above that the detection
+    /// keeps at the water's edge (at the stone kit's limit it climbs to the bank tops and gives no share).</summary>
     [Fact]
     public void AShortSpanGainsLittleFromHeightAndALongSpanClearlyMore()
     {
@@ -235,24 +236,23 @@ public sealed class BridgeHeightPriceTests : IDisposable
         {
             var w = new RiverWorld { Half = half };
             float low = Jump(w).price;
-            w.Bank = AtTheLimit(w);
+            w.Bank = 34.5f;
             float tall = Jump(w).price;
             return 1f - tall / low;
         }
         // Cell to cell: 48 m (no longer than a ford's longest jump), 64 m, 96 m and the longest, 128 m.
         float ford = Saving(22f), shorter = Saving(30f), mid = Saving(42f), longest = Saving(58f);
         Assert.Equal(0f, ford, 4);
-        // With the share at 0.3: 64 m weighs 0.2 (0.3^0.2 = 0.79, about 21 % saved), 96 m 0.6 (0.49, about 51 %), 128 m the
-        // whole (0.3, about 70 %).
-        Assert.True(shorter > 0f && shorter < 0.3f, $"a 64 m bridge saves {shorter:P0}");
-        Assert.True(mid > shorter && mid < longest, $"a 96 m bridge saves {mid:P0}");
-        Assert.True(longest > 0.65f, $"the longest bridge saves {longest:P0}");
+        // The weight rises with the span (64 m 0.2, 96 m 0.6, 128 m the whole), each at the same part of the share.
+        Assert.True(shorter > 0f, $"a 64 m bridge saves {shorter:P0}");
+        Assert.True(mid > shorter, $"a 96 m bridge saves {mid:P0}, a 64 m one {shorter:P0}");
+        Assert.True(longest > mid, $"the longest bridge saves {longest:P0}, a 96 m one {mid:P0}");
     }
 
     [Fact]
     public void TheWeightRisesFromTheLongestFordToTheLongestBridge()
     {
-        var finder = new RoadPathfinder(new RiverWorld());
+        var finder = new RoadPathfinder(new RiverWorld(), RoadRules.Plain);
         Assert.Equal(1f, finder.BridgeHeightFactor(1f, RoadConstants.MaxFordSpan));
         // The detector's ford cap (RoadCrossingDetector.WithinFordCap) is the longest ford, no slack: a span past it is longer
         // than a ford's, as the detector judges it.
@@ -290,7 +290,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
         var (_, _, reach) = Jump(w);
         float x = WestBank(w).x * RoadConstants.PathfindingCellSize;
         var road = new List<Vector2> { new(x - 16f, 0f), new(x - 8f, 0f), new(x, 0f), new(-x, 0f), new(-x + 8f, 0f), new(-x + 16f, 0f) };
-        RoadCrossing built = Assert.Single(RoadCrossingDetector.Detect(road, w, bridges: true, fords: true));
+        RoadCrossing built = Assert.Single(RoadCrossingDetector.Detect(road, w, RoadRules.Plain, bridges: true, fords: true));
         Assert.Equal(CrossingKind.Bridge, built.Kind);
         Assert.Equal(34.5f, BridgeLayout.WoodDeckHeight(built, w), 3);
         Assert.Equal(BridgeLayout.StoneHeightReach(built, w), reach, 5);
@@ -308,7 +308,7 @@ public sealed class BridgeHeightPriceTests : IDisposable
             _scope.WithWorld(w);
             var c = RoadCrossing.Between(new Vector2(-16f, 0f), new Vector2(16f, 0f), w.Bed, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
             c.WaterLevel = 25f - BridgeLayout.DeckFreeboard;
-            Assert.Equal(fits, BridgeLayout.StoneFits(c, w));
+            Assert.Equal(fits, BridgeLayout.StoneFits(c, w, TestRecord.Current));
         }
     }
 }

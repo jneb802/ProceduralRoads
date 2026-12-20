@@ -29,16 +29,22 @@ public static class StructureGround
     /// earthwork and the staircases' cuts as the terrain writer applies them (<see cref="RoadTerrainModifier.FinishedGround"/>),
     /// from the network as it now stands. NaN inside a location whose own levelling is not known. One caller at a time.
     /// </summary>
-    public static Func<int, int, float> Vertices(WorldGenerator world) =>
-        RoadTerrainModifier.FinishedGround((x, z) => NaturalGround.UnderTheWriter(x, z, world));
+    public static Func<int, int, float> Vertices(WorldGenerator world, RoadRules rules) =>
+        RoadTerrainModifier.FinishedGround((x, z) => NaturalGround.UnderTheWriter(x, z, world), rules);
 
-    /// <summary>Why a structure on ground not known is not laid: the first of its pieces on it, and the location it stands in.</summary>
+    /// <summary>Why a structure on ground not known is not laid: the first of its pieces on it, and the location it stands in
+    /// (the one its ground is read in, <see cref="VerticesUnder"/>: a piece whose origin stands just outside a location can
+    /// stand on its ground).</summary>
     internal static string NotKnown(StructurePiece piece)
     {
         var at = new Vector2(piece.Position.x, piece.Position.z);
-        string location = RoadLocationProtection.NearestFootprint(at, 0f, out RoadLocationProtection.Footprint f)
-            ? FormattableString.Invariant($"{LocationPrefabLevelling.PrefabAt(f.Centre) ?? "a location"} at ({f.Centre.x:F1}, {f.Centre.y:F1})")
-            : "a location";
+        string location = "a location";
+        foreach ((int x, int z) in VerticesUnder(piece.Position))
+            if (RoadLocationProtection.NearestFootprint(new Vector2(x, z), 0f, out RoadLocationProtection.Footprint f))
+            {
+                location = FormattableString.Invariant($"{LocationPrefabLevelling.PrefabAt(f.Centre) ?? "a location"} at ({f.Centre.x:F1}, {f.Centre.y:F1})");
+                break;
+            }
         Vector2s zone = ZoneSystem.GetZone(piece.Position);
         return FormattableString.Invariant(
             $"the finished ground under its piece at ({at.x:F1}, {at.y:F1}) in zone ({zone.x}, {zone.y}) is not known (inside {location}, whose ground is not published)");
@@ -71,9 +77,9 @@ public static class StructureGround
     /// them, which the game never shows. NaN where a vertex round it is inside a location whose ground is not known yet: not
     /// known, never the generator's ground in its stead. One caller at a time.
     /// </summary>
-    public static Func<Vector2, float> At(WorldGenerator world)
+    public static Func<Vector2, float> At(WorldGenerator world, RoadRules rules)
     {
-        Func<int, int, float> finished = Vertices(world);
+        Func<int, int, float> finished = Vertices(world, rules);
         return p => BuriedPieces.MeshHeight(p.x, p.y, finished);
     }
 
@@ -85,7 +91,7 @@ public static class StructureGround
     /// <summary>
     /// A mound: the ground a structure's limiting pier or stair footing stands on raised to <see cref="Top"/>, the least
     /// that brings it within its kit's limit (a viaduct's pier under its ceiling, DvergrViaduct.PierCeiling, DvergrViaduct.Mounds; a stone
-    /// pier's courses and a footing's pillars, BridgeLayout.StoneMounds). Real ground, not road: stored with the road as
+    /// pier's courses, BridgeLayout.StoneMounds). Real ground, not road: stored with the road as
     /// mound points (RoadSpatialGrid.RoadPoint.mound; RoadNetworkGenerator.CrossingGround.Mounds, the one place a road's
     /// crossings change the ground besides the road), one at each of <see cref="Points"/>, where the kit reads its ground,
     /// <see cref="Width"/> wide; the terrain writer raises it and blends it into the ground as its own fill, unpainted
@@ -116,12 +122,13 @@ public static class StructureGround
 
     /// <summary>
     /// Whether ground at <paramref name="ground"/> may be raised to <paramref name="top"/> as a mound
-    /// (<see cref="Mound"/>): by no more than the kit's limit (BridgeSupport.MostMoundOf), within the terrain writer's cap
-    /// (RoadNetworkGenerator.WithinTerrainLimit of RoadConstants.TerrainDeltaMax); water is no limit: a mound may rise above
-    /// the surface, up to its limit. Ground not known (NaN): no.
+    /// (<see cref="Mound"/>): within the one earthwork limit (RoadRules.ShapedLimit, the record passed: the earthwork cap, never past
+    /// the terrain's own RoadConstants.TerrainDeltaMax) that every road, landing and end is held to. A mound is earthwork:
+    /// every kit alike, a viaduct's pier and a stone pier or footing. Water is no limit: a mound may rise above the surface,
+    /// up to it. Ground not known (NaN): no.
     /// </summary>
-    public static bool MayRaise(float ground, float top, BridgeStructures.Kit kit) =>
-        top - ground <= BridgeSupport.MostMoundOf(kit) && RoadNetworkGenerator.WithinTerrainLimit(top, ground, RoadConstants.TerrainDeltaMax);
+    public static bool MayRaise(float ground, float top, RoadRules rules) =>
+        RoadNetworkGenerator.WithinTerrainLimit(top, ground, rules.ShapedLimit);
 
     /// <summary>How far above or below a piece's origin the ground is the ground it stands on: a deck high over a river
     /// holds none of the riverbed.</summary>
@@ -129,6 +136,10 @@ public static class StructureGround
 
     /// <summary>The ground the saved structures were laid on, by whole-metre vertex. Read by every terrain write.</summary>
     private static readonly ConcurrentDictionary<(int, int), float> s_held = new();
+    private static int s_version;
+
+    /// <summary>Monotonic version incremented whenever held ground changes (<see cref="Hold"/>, <see cref="Rebuild"/>).</summary>
+    internal static int Version => System.Threading.Volatile.Read(ref s_version);
 
     /// <summary>The ground a saved structure was laid on at a whole-metre vertex, null where none stands. Any thread.</summary>
     public static float? Held(Vector2 vertex) =>
@@ -174,12 +185,17 @@ public static class StructureGround
     }
 
     /// <summary>Every vertex of <paramref name="vertex"/> ground not known under a piece (<see cref="VerticesUnder"/>,
-    /// <see cref="FirstOnUnknownGround"/>'s test), with the piece, in the pieces' order.</summary>
+    /// <see cref="FirstOnUnknownGround"/>'s test), with the piece, in the pieces' order. A railing's or a parapet's piece (StructurePiece.Railing) has none.</summary>
     internal static IEnumerable<(StructurePiece piece, int x, int z)> UnknownUnder(IEnumerable<StructurePiece> pieces, Func<int, int, float> vertex)
     {
         foreach (StructurePiece piece in pieces)
+        {
+            // A railing's or a parapet's ground is never needed to lay it; it may clip a Location whose
+            // ground is not published (NetworkGround.StructureRefusal).
+            if (piece.Railing) continue;
             foreach ((int x, int z) in VerticesUnder(piece.Position))
                 if (float.IsNaN(vertex(x, z))) yield return (piece, x, z);
+        }
     }
 
     /// <summary>The whole-metre vertices the ground a piece at <paramref name="p"/> stands on is read at: those within
@@ -195,7 +211,10 @@ public static class StructureGround
     /// <summary>A structure's saved ground held from now on; a vertex held already keeps the height it has.</summary>
     public static void Hold(IEnumerable<GroundPin> pins)
     {
-        foreach (GroundPin pin in pins) s_held.TryAdd((pin.X, pin.Z), pin.Height);
+        bool added = false;
+        foreach (GroundPin pin in pins)
+            if (s_held.TryAdd((pin.X, pin.Z), pin.Height)) added = true;
+        if (added) System.Threading.Interlocked.Increment(ref s_version);
     }
 
     /// <summary>The held ground made again from the saved structures: the staircases' layouts, then the built bridges', then
@@ -206,6 +225,8 @@ public static class StructureGround
         foreach (StairRun run in StairStructures.Runs) Hold(run.Ground);
         foreach (BuiltBridge site in BuiltBridges.Sites) Hold(site.Ground);
         foreach (BuiltStair site in BuiltStairs.Sites) Hold(site.Ground);
+        System.Threading.Interlocked.Increment(ref s_version);
+        RoadStairRuns.ForgetFlightBodies();
     }
 }
 

@@ -8,7 +8,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A staircase's grade limit follows its kit, not each step's biome: the search may buy a step up to 2:1 where the kit holds
-/// its flights out from the face (StairSupport). A mostly-Meadows climb is stone now, as every new staircase outside the
+/// its flights out from the face (StairSupport). A mostly-Meadows climb is stone, as every new staircase outside the
 /// Mistlands is, so a Mountain band's steeper step on it is within its kit's grade.
 /// </summary>
 public class StairKitGradeTests : IDisposable

@@ -27,7 +27,7 @@ public class LocationApproachTests
         return path;
     }
     private static List<Vector2> Improve(List<Vector2> path, WorldGenerator world, bool start = false) =>
-        RoadLocationApproach.Improve(path, new Vector2(0, 0), 16, 4, world, start,
+        RoadLocationApproach.Improve(path, new Vector2(0, 0), 16, 4, world, RoadRules.Plain, start,
             _ => 60f, p => world.GetHeight(p.x, p.y));
 
     [Fact]
@@ -43,7 +43,7 @@ public class LocationApproachTests
         Assert.Equal(original[0], better[0]);
         Assert.Equal(original[10], better[10]);
         Assert.InRange(better[better.Count - 1].magnitude, 15.99f, 16.01f);
-        var plan = RoadSpatialGrid.PlanRoadPath(better, 4, world, endGround: 60f)!;
+        var plan = RoadSpatialGrid.PlanRoadPath(better, 4, world, RoadRules.Plain, endGround: 60f)!;
         Assert.NotNull(plan);
         Assert.InRange(RoadGrade.SteepestStep(plan.Points, plan.Heights), 0, 0.3501f);
         Assert.All(plan.Points, p => Assert.True(p.magnitude >= 15.9f));
@@ -107,10 +107,10 @@ public class LocationApproachTests
         var world = new PlatformSlope(); var original = Route();
         float Ground(Vector2 p) => world.GetHeight(p.x,p.y);
         float? Target(Vector2 p) => Mathf.Abs(Ground(p)-60f) <= 1.5f ? 60f : null;
-        var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world,false,Target,Ground,60f);
+        var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world, RoadRules.Plain,false,Target,Ground,60f);
         Assert.NotSame(original,better);
         Assert.InRange(Ground(better[better.Count-1]),58.5f,61.5f);
-        var plan = RoadSpatialGrid.PlanRoadPath(better,4,world,endGround:Target(better[better.Count-1]));
+        var plan = RoadSpatialGrid.PlanRoadPath(better,4,world, RoadRules.Plain,endGround:Target(better[better.Count-1]));
         Assert.NotNull(plan);
         Assert.Equal(60f,plan!.Heights[plan.Heights.Count-1]);
         Assert.True(RoadGrade.SteepestStep(plan.Points,plan.Heights) <= 0.3501f);
@@ -132,10 +132,10 @@ public class LocationApproachTests
         float? Target(Vector2 p) => Mathf.Abs(Ground(p)-60f) <= 1.5f ? 60f : null;
         try
         {
-            var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world,false,Target,Ground,60f);
+            var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world, RoadRules.Plain,false,Target,Ground,60f);
             Assert.NotSame(original,better);
             Assert.InRange(Ground(better[better.Count-1]),58.5f,61.5f);
-            var plan = RoadSpatialGrid.PlanRoadPath(better,4,world,endGround:60f)!;
+            var plan = RoadSpatialGrid.PlanRoadPath(better,4,world, RoadRules.Plain,endGround:60f)!;
             Assert.NotNull(plan);
             Assert.All(plan.Points,p => Assert.True(p.magnitude >= 15.9f));
             Assert.True(RoadGrade.SteepestStep(plan.Points,plan.Heights) <= 0.3501f);
@@ -156,10 +156,10 @@ public class LocationApproachTests
         float? Target(Vector2 p) => Mathf.Abs(Ground(p)-60f) <= 1.5f ? 60f : null;
         try
         {
-            var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world,false,Target,Ground,60f);
+            var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world, RoadRules.Plain,false,Target,Ground,60f);
             Assert.NotSame(original,better);
             Assert.InRange(Ground(better[better.Count-1]),58.5f,61.5f);
-            var plan = RoadSpatialGrid.PlanRoadPath(better,4,world,endGround:60f)!;
+            var plan = RoadSpatialGrid.PlanRoadPath(better,4,world, RoadRules.Plain,endGround:60f)!;
             Assert.NotNull(plan);
             Assert.All(plan.Points,p => {
                 Assert.True(p.magnitude >= 15.9f);
@@ -179,8 +179,8 @@ public class LocationApproachTests
     [Fact]
     public void TheTerrainSearchNeverEndsFurtherOutThanTheNetworkCountsTheLocationReached()
     {
-        // A road the contour search moved further out than the reached test looks counted
-        // its location unreached although it was built to it (two Crypt4s 42.7 and 43.6 m out
+        // A road the contour search moves further out than the reached test looks must not
+        // count its location unreached when it is built to it (Crypt4s 42.7 and 43.6 m out
         // against 42 m reached). Here the only platform height is past that
         // reach (16 m keep-out edge + one 8 m cell), so the road keeps its own end.
         RoadSpatialGrid.Clear();
@@ -189,7 +189,7 @@ public class LocationApproachTests
         var world = new PlatformBeyondACliff(); var original = Route();
         float Ground(Vector2 p) => world.GetHeight(p.x,p.y);
         float? Target(Vector2 p) => Mathf.Abs(Ground(p)-60f) <= 1.5f ? 60f : null;
-        var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world,false,Target,Ground,60f);
+        var better = RoadLocationApproach.Improve(original,new Vector2(),16,4,world, RoadRules.Plain,false,Target,Ground,60f);
         Assert.InRange(better[better.Count-1].magnitude,0f,16f+RoadPathfinder.CellSize+0.01f);
     }
 
@@ -286,7 +286,7 @@ public class LocationApproachTests
     public void InvalidTerrainRetainsTheOldPath()
     {
         var path = Route();
-        Assert.Same(path, RoadLocationApproach.Improve(path, new Vector2(), 16, 4, new Flat(), false,
+        Assert.Same(path, RoadLocationApproach.Improve(path, new Vector2(), 16, 4, new Flat(), RoadRules.Plain, false,
             _ => float.NaN, _ => float.NaN));
     }
 
@@ -296,7 +296,7 @@ public class LocationApproachTests
         var world = new Flat(); var shortPath = new List<Vector2> { new(24, 0), new(16, 0) };
         Assert.Same(shortPath, Improve(shortPath, world));
         var path = Route();
-        Assert.Same(path, RoadLocationApproach.Improve(path, new Vector2(), 0, 4, world, false,
+        Assert.Same(path, RoadLocationApproach.Improve(path, new Vector2(), 0, 4, world, RoadRules.Plain, false,
             _ => 60f, _ => 60f));
     }
 }

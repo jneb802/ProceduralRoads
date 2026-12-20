@@ -7,8 +7,8 @@ namespace ProceduralRoads;
 /// The stone kit: a bridge or a ford's span laid as a hand-built stone bridge was, in vanilla stone pieces on the hammer's
 /// yaw grid, each on its neighbours' snap points. Pure logic. It fills the wooden kits' envelope and changes none of it: the
 /// walking surface at their deck height (<see cref="WoodDeckHeight"/>), the deck as long as theirs
-/// (<see cref="BuiltLength"/>) and 4 m wide, both ends' stairs laid by <see cref="LayEndStairs"/> (stone_stair's rise and run
-/// are the shared stair's: snaps HIGH (+-1, 1, -1), LOW (+-1, 0, 1), origin at the foot). Which crossings get it is
+/// (<see cref="BuiltLength"/>) and 4 m wide; a short end's steps are no kit's but the deck flight's (StructureEnds.ShortFlight, a
+/// staircase). Which crossings get it is
 /// <see cref="BridgeStructures.KitFor"/>'s choice, among the crossings it fits (<see cref="StoneFits"/>).
 ///
 /// <para>In the bridge's own frame (along the deck from its near end, across it to the left, height), on the deck's 2 m
@@ -29,11 +29,7 @@ namespace ProceduralRoads;
 /// level with the deck of the bay's own piece (an arch over an arch bay, a block over a pier bay, none over an open bay,
 /// where nothing would carry it), and a top course of blocks over it, a metre higher, its joints on the bays' middles, over
 /// an open bay resting half on each arch's crown;</item>
-/// <item><b>ends</b>: the stairs as the road meets the end (<see cref="LayEndStairs"/>), two abreast in
-/// <see cref="StoneStairPrefab"/>, each step on a footing of <see cref="StonePillarPrefab"/>s (2 along by 4 across, their
-/// tops at the step's foot) stacked down to the ground, and beside each step on each side a railing block from its foot to
-/// its top, the railing stepping down the run; the top course's last block reaches half over the first step. With no
-/// stairs laid the railing ends at the deck's end.</item>
+/// <item><b>ends</b>: the railing ends at the deck's end; a deck flight off it is a staircase in its own railing.</item>
 /// <item><b>over a river</b>: whole openings and the piers between them left open over the ship's way
 /// (<see cref="StoneNavigationBays"/>) but for the half arch springing from each pier either side, so the opening reads
 /// as a span left open between two arch springings: each half arch's four arches under the deck, the deck over it ending
@@ -70,7 +66,6 @@ public static partial class BridgeLayout
     public const string StoneStairPrefab = "stone_stair";
     /// <summary>The stairs' footing: 1 x 2 x 1 m, origin at its centre, snaps at its eight corners (+-0.5, +-1, +-0.5).</summary>
     public const string StonePillarPrefab = "stone_pillar";
-    public const float StonePillarHeight = 2f;
 
     /// <summary>The deck's depth over a pier's top course and the arches: the floor's metre (the arches and the top course
     /// stand the metre under it).</summary>
@@ -166,8 +161,9 @@ public static partial class BridgeLayout
     /// The bays a stone deck opens over a river from pier face to pier face (<paramref name="first"/>,
     /// <paramref name="count"/>; none with no ship's way), or false where it can open none and the kit does not fit. A stone
     /// deck carries nothing wider than a 6 m opening, so over the ship's way it is open: whole openings and the piers between
-    /// them, the fewest that hold the way, the run nearest the way's centre, as a railed kit's bays (<see cref="OpenBays"/>)
-    /// on the stone kit's own grid. The run's first and last bays are the half arches springing from the piers either side,
+    /// them, as every kit's bays are left open (<see cref="OpenBays(ShipWay, IReadOnlyList{System.ValueTuple{float, float}}, float, System.Func{float, float, bool}?)"/>,
+    /// the one owner: the fewest that hold the way, never a bank's opening where a run between them holds, the run nearest
+    /// the way's centre) on the stone kit's own grid, its openings from pier face to pier face. The run's first and last bays are the half arches springing from the piers either side,
     /// which stand with the deck and railing over them (<see cref="StoneGapHalfArches"/>); the rest is open. The run holds
     /// the way when its span from pier face to pier face holds the way kept free of piers
     /// (<see cref="ShipWay.PierWidth"/>, which the deck's gap is within) and the <see cref="FairwayClearance"/> each side,
@@ -181,33 +177,24 @@ public static partial class BridgeLayout
         first = count = 0;
         if (StoneShipWay(crossing, world) is not ShipWay way) return true;
         if (way.DeckWidth <= 0f) return false;
-        var openings = new List<(int from, int to)>();
+        // The stone kit's grid: each opening from the pier face before it to the pier face after it, in bays.
+        var bays = new List<(int from, int to)>();
         for (int j = 0; j < layout.Length; j++)
         {
             if (layout[j] == StoneBay.Pier) continue;
             int k = j;
             while (k + 1 < layout.Length && layout[k + 1] != StoneBay.Pier) k++;
-            openings.Add((j, k));
+            bays.Add((j, k));
             j = k;
         }
-        float deck = WoodDeckHeight(crossing, world);
-        float lo = way.Centre - way.PierWidth * 0.5f - FairwayClearance, hi = way.Centre + way.PierWidth * 0.5f + FairwayClearance;
-        for (int n = 1; n <= openings.Count; n++)
-        {
-            float best = float.MaxValue;
-            for (int a = 0; a + n <= openings.Count; a++)
-            {
-                float from = openings[a].from * DeckSpan, to = (openings[a + n - 1].to + 1) * DeckSpan;
-                if (from > lo || to < hi || !StoneGapHoldsShip(way, from, to, deck - crossing.WaterLevel)) continue;
-                float off = FloatBits.Abs((from + to) * 0.5f - way.Centre);
-                if (off >= best) continue;
-                best = off;
-                first = openings[a].from;
-                count = openings[a + n - 1].to - first + 1;
-            }
-            if (best < float.MaxValue) return true;
-        }
-        return false;
+        var openings = new (float from, float to)[bays.Count];
+        for (int i = 0; i < bays.Count; i++) openings[i] = (bays[i].from * DeckSpan, (bays[i].to + 1) * DeckSpan);
+        // Nothing reaches past a pier's face at every height; the half arches springing from it are the ship's own pass.
+        float clear = WoodDeckHeight(crossing, world) - crossing.WaterLevel;
+        if (OpenBays(way, openings, 0f, (from, to) => StoneGapHoldsShip(way, from, to, clear)) is not (int a, int n)) return false;
+        first = bays[a].from;
+        count = bays[a + n - 1].to - first + 1;
+        return true;
     }
 
     /// <summary>The half arches a stone deck keeps either side of its opening over a river: the first and last of the bays
@@ -297,57 +284,51 @@ public static partial class BridgeLayout
     /// Whether the stone kit can be laid over a crossing, as the network saved it: a bridge or a ford's span
     /// (<see cref="Railed"/>) whose deck takes the kit's bays (<see cref="StoneBays"/>), over a river with whole openings
     /// left open over the ship's way (<see cref="StoneNavigationBays"/>), every pier that stands within
-    /// <see cref="BridgeSupport.StoneMaxPierCourses"/> and every stair footing within
-    /// <see cref="BridgeSupport.StoneMaxFootingPillars"/>. Where it does not, another kit is chosen
+    /// <see cref="BridgeSupport.StoneMaxPierCourses"/>. Where it does not, another kit is chosen
     /// (<see cref="BridgeStructures.KitFor"/>), as where the support rule breaks a piece of the bridge it admits
     /// (<see cref="BridgeStructures.CheckSupport"/>). An estimate (<see cref="StoneFitMargin"/>).
     /// </summary>
-    public static bool StoneFits(RoadCrossing crossing, WorldGenerator world) => StoneFitMargin(crossing, world) is int margin && margin >= 0;
+    public static bool StoneFits(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => StoneFitMargin(crossing, world, rules) is int margin && margin >= 0;
 
     /// <summary>
-    /// The stone kit's cheap support estimate over a crossing (<see cref="StoneFits"/>'s), as a margin: the fewest courses or
-    /// pillars to spare under <see cref="BridgeSupport.StoneMaxPierCourses"/> and <see cref="BridgeSupport.StoneMaxFootingPillars"/>
-    /// of any pier that stands and any stair footing (negative past them; the estimate refuses the kit); null where the deck
-    /// does not take the kit's bays or openings at all. An estimate, derived from the column arithmetic, not the support rule's
-    /// reading of the bridge (<see cref="BridgeStructures.CheckSupport"/>).
+    /// The stone kit's cheap support estimate over a crossing (<see cref="StoneFits"/>'s), as a margin: the fewest courses
+    /// to spare under <see cref="BridgeSupport.StoneMaxPierCourses"/> of any pier that stands (negative past it; the estimate
+    /// refuses the kit); null where the deck does not take the kit's bays or openings at all. An estimate, derived from the
+    /// column arithmetic, not the support rule's reading of the bridge (<see cref="BridgeStructures.CheckSupport"/>).
     /// </summary>
-    internal static int? StoneFitMargin(RoadCrossing crossing, WorldGenerator world)
+    internal static int? StoneFitMargin(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (!Railed(crossing) || world == null || crossing.Width < DeckSpan) return null;
         int bays = Bays(crossing.Width);
         if (StoneBays(bays) is not StoneBay[] layout) return null;
         if (!StoneNavigationBays(crossing, world, layout, out int open, out int opened)) return null;
-        var f = new StoneFrame(crossing, world);
+        var f = new StoneFrame(crossing, world, rules);
         int margin = int.MaxValue;
         for (int j = 0; j < bays; j++)
             if (layout[j] == StoneBay.Pier && (j < open || j >= open + opened))
                 margin = Mathf.Min(margin, BridgeSupport.StoneMaxPierCourses() - f.PierCourses(j));
-        foreach (StructureEnds.End end in new[] { f.Near, f.Far })
-            for (int k = 0; k < end.Steps; k++)
-                foreach (Vector2 p in StoneFooting(end, f.Side, k))
-                    margin = Mathf.Min(margin, BridgeSupport.StoneMaxFootingPillars() - f.FootingPillars(p, StructureEnds.StepBase(end.Height, k)));
         return margin;
     }
 
     /// <summary>
     /// The mounds that bring the stone kit within its limits over <paramref name="crossing"/> (<see cref="StoneFitMargin"/>'s
-    /// piers and stair footings), on the ground the kit reads (<see cref="RailedGround"/>): under each pier standing more
+    /// piers), on the ground the kit reads (<see cref="RailedGround"/>): under each pier standing more
     /// than <see cref="BridgeSupport.StoneMaxPierCourses"/> courses, its bay's ground raised to where that many reach it
-    /// (the lowest course's foot sunk <see cref="StairSupport.Bury"/>); under each footing of more than
-    /// <see cref="BridgeSupport.StoneMaxFootingPillars"/> pillars, its pillar's ground so; at the very points the kit reads
-    /// them (<see cref="StructureGround.Mound"/>). Null where the kit is not laid there, where a mound may not be made under
+    /// (the lowest course's foot sunk <see cref="StairSupport.Bury"/>), as every kit's pier's ground is raised
+    /// (<see cref="DvergrViaduct.Stand(float, float, float, bool, RoadRules, RoadCrossing?, WorldGenerator?, float)"/>, no
+    /// rock for this kit), at the very points the kit reads them (<see cref="StructureGround.Mound"/>). Null where the kit is not laid there, where a mound may not be made under
     /// one (<see cref="StructureGround.MayRaise"/>), or where the terrain writer's reach round one
     /// (RoadTerrainModifier.MaxInfluenceRadius) meets an opening left over a ship's way (<see cref="StoneNavigationBays"/>):
     /// the opening is kept clear. Empty where none is past its limit. Whether the kit is then drawn is the kit's choice
     /// (BridgeStructures.StoneMounds).
     /// </summary>
-    internal static List<StructureGround.Mound>? StoneMounds(RoadCrossing crossing, WorldGenerator world)
+    internal static List<StructureGround.Mound>? StoneMounds(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (!Railed(crossing) || world == null || crossing.Width < DeckSpan) return null;
         int bays = Bays(crossing.Width);
         if (StoneBays(bays) is not StoneBay[] layout) return null;
         if (!StoneNavigationBays(crossing, world, layout, out int open, out int opened)) return null;
-        var f = new StoneFrame(crossing, world);
+        var f = new StoneFrame(crossing, world, rules);
         var mounds = new List<StructureGround.Mound>();
         float reach = RoadTerrainModifier.MaxInfluenceRadius(StructureGround.Mound.Width);
         bool Clear(List<Vector2> points)
@@ -360,51 +341,74 @@ public static partial class BridgeLayout
             }
             return true;
         }
-        int courses = BridgeSupport.StoneMaxPierCourses(), pillars = BridgeSupport.StoneMaxFootingPillars();
+        int courses = BridgeSupport.StoneMaxPierCourses();
         float top = f.DeckH - StoneFloorDepth;
         for (int j = 0; j < bays; j++)
         {
-            if (layout[j] != StoneBay.Pier || (j >= open && j < open + opened) || f.PierCourses(j) <= courses) continue;
-            float low = f.PierLow(j), raised = top - courses + StairSupport.Bury;
+            if (layout[j] != StoneBay.Pier || (j >= open && j < open + opened)) continue;
+            // The one owner of a pier's ground raised under its deck (DvergrViaduct.Stand), on the ground this kit reads under
+            // its pier bay: the top course's underside to the lowest course's sunk foot at most, no rock (the stone kit lays none).
+            if (DvergrViaduct.Stand(f.PierLow(j), top, courses - StairSupport.Bury, earth: true, rules) is not DvergrViaduct.PierStand stand)
+                return null;
+            if (float.IsNaN(stand.Mound)) continue;
+            float raised = stand.Mound;
             var points = f.PierPoints(j);
-            if (!StructureGround.MayRaise(low, raised, BridgeStructures.Kit.Stone) || StoneFrame.Courses(top, raised) > courses || !Clear(points)) return null;
+            if (StoneFrame.Courses(top, raised) > courses || !Clear(points)) return null;
             mounds.Add(new StructureGround.Mound(points, raised));
         }
-        foreach (StructureEnds.End end in new[] { f.Near, f.Far })
-            for (int k = 0; k < end.Steps; k++)
-            {
-                float foot = StructureEnds.StepBase(end.Height, k);
-                foreach (Vector2 p in StoneFooting(end, f.Side, k))
-                {
-                    if (f.FootingPillars(p, foot) <= pillars) continue;
-                    float raised = foot - StonePillarHeight * pillars + StairSupport.Bury;
-                    var points = new List<Vector2> { p };
-                    if (!StructureGround.MayRaise(f.Ground(p), raised, BridgeStructures.Kit.Stone) || StoneFrame.Pillars(foot, raised) > pillars || !Clear(points)) return null;
-                    mounds.Add(new StructureGround.Mound(points, raised));
-                }
-            }
         return mounds;
     }
 
+    /// <summary>
+    /// The stone bridge's supports a road under its deck keeps out of (BridgeStructures.PassUnder): each pier bay that stands
+    /// (<see cref="StoneBays"/>, but those left open over a ship's way, as SolveStone leaves them), its 2 x 4 m
+    /// (<see cref="StoneFrame.PierPoints"/>) from under the deck down to the ground. The arches' feet, on the piers' tops,
+    /// reach <see cref="StoneDeckDepth"/> under the deck: the floor a road under it clears (BridgeStructures.DeckDepth).
+    /// Empty where no stone bridge is laid.
+    /// </summary>
+    internal static List<BridgeStructures.KeptOut> StoneKeepOut(RoadCrossing crossing, WorldGenerator world)
+    {
+        var kept = new List<BridgeStructures.KeptOut>();
+        if (!Railed(crossing) || world == null || crossing.Width < DeckSpan) return kept;
+        int bays = Bays(crossing.Width);
+        if (StoneBays(bays) is not StoneBay[] layout) return kept;
+        if (!StoneNavigationBays(crossing, world, layout, out int gapFirst, out int gapCount)) return kept;
+        int open = gapCount > 0 ? gapFirst + StoneGapHalfArches : 0, opened = Mathf.Max(0, gapCount - 2 * StoneGapHalfArches);
+        Vector2 dir = crossing.Direction;
+        for (int j = 0; j < bays; j++)
+            if (layout[j] == StoneBay.Pier && !(j >= open && j < open + opened))
+                kept.Add(new BridgeStructures.KeptOut(crossing.FromBank + dir * (j * DeckSpan + DeckSpan * 0.5f), DeckSpan * 0.5f, DeckHalfWidth,
+                    float.NegativeInfinity));
+        return kept;
+    }
+
     /// <summary>The stone bridge as it stands, ruined (the game's plan).</summary>
-    public static List<StructurePiece> SolveStone(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
-        SolveStone(crossing, world, worldSeed, ruin: true);
+    public static List<StructurePiece> SolveStone(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
+        SolveStone(crossing, world, worldSeed, ruin: true, rules);
 
     /// <summary>The stone bridge with nothing missing but its opening over a river: what a player can repair it to, and
-    /// the bridge laid whole where bridges are not weathered (<see cref="StructureWear"/>).</summary>
-    internal static List<StructurePiece> SolveStoneComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
-        SolveStone(crossing, world, worldSeed, ruin: false);
+    /// the bridge laid whole when structures are not weathered (<see cref="StructureWear"/>).</summary>
+    internal static List<StructurePiece> SolveStoneComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
+        SolveStone(crossing, world, worldSeed, ruin: false, rules);
+
+    /// <summary>Dev only (the staircase gallery's stub, StairGallery.ViaductStub): the stone bridge whole as
+    /// <see cref="SolveStoneComplete"/> lays it, its deck's walking surface at <paramref name="deck"/> instead of its banks'
+    /// (<see cref="WoodDeckHeight"/>), over dry ground (its ship's way is read at the banks' deck). No network's bridge is
+    /// laid so.</summary>
+    internal static List<StructurePiece> SolveStoneCompleteAt(RoadCrossing crossing, WorldGenerator world, int worldSeed, float deck, RoadRules rules) =>
+        SolveStone(crossing, world, worldSeed, ruin: false, rules, deck: deck);
 
     /// <summary>
-    /// The stone bridge its cheap estimate refuses, laid as it would stand with no pier or footing stopped at the estimate's
-    /// limits (<see cref="BridgeSupport.StoneMaxPierCourses"/>, <see cref="BridgeSupport.StoneMaxFootingPillars"/>): the
-    /// candidate before its admission, for the support rule to read it in a test's replay of refused candidates (decision 6p's
-    /// calibration). Never built.
+    /// The stone bridge its cheap estimate refuses, laid as it would stand with no pier stopped at the estimate's
+    /// limit (<see cref="BridgeSupport.StoneMaxPierCourses"/>): the
+    /// candidate before its admission, for the support rule to read it in a test's replay of refused candidates
+    /// (its calibration). Never built.
     /// </summary>
-    internal static List<StructurePiece> SolveStoneCandidate(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin) =>
-        SolveStone(crossing, world, worldSeed, ruin, capped: false);
+    internal static List<StructurePiece> SolveStoneCandidate(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin, RoadRules rules) =>
+        SolveStone(crossing, world, worldSeed, ruin, rules, capped: false);
 
-    private static List<StructurePiece> SolveStone(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin, bool capped = true)
+    private static List<StructurePiece> SolveStone(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin, RoadRules rules, bool capped = true,
+        float? deck = null)
     {
         var pieces = new List<StructurePiece>();
         if (!Railed(crossing) || world == null || crossing.Width < DeckSpan) return pieces;
@@ -416,7 +420,7 @@ public static partial class BridgeLayout
         int open = gapCount > 0 ? gapFirst + StoneGapHalfArches : 0, opened = Mathf.Max(0, gapCount - 2 * StoneGapHalfArches);
         // A bay open over a river.
         bool Opened(int j) => j >= open && j < open + opened;
-        var f = new StoneFrame(crossing, world) { Capped = capped };
+        var f = new StoneFrame(crossing, world, rules, deck) { Capped = capped };
         Ruin r = new(worldSeed, crossing);
         float deckH = f.DeckH;
         float mid = bays * 0.5f;
@@ -533,13 +537,8 @@ public static partial class BridgeLayout
                     deckH - StoneFloorDepth * 0.5f, f.AlongYaw, r.Health(j, lane, Ruin.RoleDeckHealth));
             }
 
-        // Both ends as the road meets them: the stairs laid (LayEndStairs), each step on its footing, the railing stepping
-        // down beside it; none where the road meets the end level.
-        int nearSteps = EmitStoneEnd(pieces, f, f.Near, r, 0);
-        int farSteps = EmitStoneEnd(pieces, f, f.Far, r, bays + 1);
-
         // The railing: the course beside the deck (a piece a bay, none over an open bay) and the top course over it (a block
-        // on every bay joint, the end ones half over the first step where there are stairs). In the ruin pieces go missing
+        // on every bay joint). In the ruin pieces go missing
         // toward mid-span at the course share, and the top course over a joint open from side to side, never at a bank's
         // bay. A piece left with no neighbour in its course, or a top block with nothing under it, has one put back (never
         // dropped), so every piece left is on its neighbour's snap points as a player's hammer puts it, and the course
@@ -547,8 +546,8 @@ public static partial class BridgeLayout
         var edge = new bool[bays, 2];
         var top = new bool[bays + 1, 2];
         bool CanEdge(int j) => j >= 0 && j < bays && layout[j] != StoneBay.Open && !Opened(j);
-        bool Laid(int i) => (i > 0 || nearSteps > 0) && (i < bays || farSteps > 0) && (opened == 0 || i < open || i > open + opened);
-        bool CanHold(int i) => (i == 0 && nearSteps > 0) || (i == bays && farSteps > 0) || CanEdge(i - 1) || CanEdge(i);
+        bool Laid(int i) => i > 0 && i < bays && (opened == 0 || i < open || i > open + opened);
+        bool CanHold(int i) => CanEdge(i - 1) || CanEdge(i);
         bool CanTop(int i) => i >= 0 && i <= bays && Laid(i) && CanHold(i);
         void Rail(float edgeRolled)
         {
@@ -569,8 +568,8 @@ public static partial class BridgeLayout
                     changed = false;
                     for (int j = 0; j < bays; j++)
                     {
-                        bool before = (j > 0 && edge[j - 1, k]) || (j == 0 && nearSteps > 0);
-                        bool after = (j < bays - 1 && edge[j + 1, k]) || (j == bays - 1 && farSteps > 0);
+                        bool before = (j > 0 && edge[j - 1, k]);
+                        bool after = (j < bays - 1 && edge[j + 1, k]);
                         if (!edge[j, k] || before || after) continue;
                         int put = Pick(j - 1, j + 1, CanEdge(j - 1), CanEdge(j + 1), j, 2);
                         if (put >= 0) edge[put, k] = true; else edge[j, k] = false;
@@ -579,7 +578,7 @@ public static partial class BridgeLayout
                     for (int i = 0; i <= bays; i++)
                     {
                         if (!top[i, k]) continue;
-                        bool held = (i > 0 && edge[i - 1, k]) || (i < bays && edge[i, k]) || (i == 0 && nearSteps > 0) || (i == bays && farSteps > 0);
+                        bool held = (i > 0 && edge[i - 1, k]) || (i < bays && edge[i, k]);
                         if (!held)
                         {
                             int under = Pick(i - 1, i, CanEdge(i - 1), CanEdge(i), i, 3);
@@ -629,57 +628,19 @@ public static partial class BridgeLayout
                 float u = j * DeckSpan + DeckSpan * 0.5f;
                 bool pier = layout[j] == StoneBay.Pier;
                 f.Lay(pieces, StructurePieceKind.Beam, pier ? StonePierBlock : StoneArchPrefab, u, s * DeckHalfWidth, deckH - 0.5f,
-                    pier ? f.AlongYaw : ArchYaw(layout[j]), r.Health(j, s, RoleRailHealth));
+                    pier ? f.AlongYaw : ArchYaw(layout[j]), r.Health(j, s, RoleRailHealth), railing: true);
             }
             for (int i = 0; i <= bays; i++)
                 if (top[i, k])
                     f.Lay(pieces, StructurePieceKind.Beam, StonePierBlock, i * DeckSpan, s * DeckHalfWidth, deckH + 0.5f, f.AlongYaw,
-                        r.Health(i, s, RoleRailHealth, 1));
+                        r.Health(i, s, RoleRailHealth, 1), railing: true);
         }
         // Its pieces wholly in the ground left out where the bridge stands without them (the one owner), before it is ruined.
-        LeaveOutBuried(pieces, f.Ground, crossing, world, p => f.Laid.Contains(p) || p.Kind == StructurePieceKind.Stair);
+        LeaveOutBuried(pieces, f.Ground, world, p => f.Laid.Contains(p), rules);
+        // What stood on its end steps, judged on the end flights that lay them now (the one support owner).
+        HeldOnTheEndFlights(pieces, crossing, world, rules);
         if (ruin) r.ApplyLocationDamage(pieces);   // vanilla's Location.m_applyRandomDamage, as the viaduct's
         return pieces;
-    }
-
-    /// <summary>
-    /// One end: its stairs as the road meets it (<see cref="LayEndStairs"/>, in <see cref="StoneStairPrefab"/>), each step on
-    /// its footing (<see cref="StoneFooting"/>: stone_pillars, their tops at the step's foot, stacked down to the ground), and
-    /// beside each step on each side a railing block from the step's foot to its top, each on the corner of the one above:
-    /// the railing stepping down the run. Returns the steps laid.
-    /// </summary>
-    private static int EmitStoneEnd(List<StructurePiece> pieces, StoneFrame f, StructureEnds.End end, Ruin r, int bayKey)
-    {
-        int steps = LayEndStairs(pieces, f.Ground, end, f.Side, r, bayKey, StoneStairPrefab, carry: false);
-        for (int k = 0; k < steps; k++)
-        {
-            float foot = StructureEnds.StepBase(end.Height, k);
-            int n = 0;
-            foreach (Vector2 p in StoneFooting(end, f.Side, k))
-            {
-                // Within the support limit, as a pier's courses: the pillars past it, at the foot, are left out.
-                int pillars = Mathf.Min(f.FootingPillars(p, foot), f.MostPillars);
-                for (int m = 0; m < pillars; m++)
-                    f.LayAt(pieces, StructurePieceKind.Post, StonePillarPrefab, p, foot - StonePillarHeight * (m + 0.5f), f.Heading,
-                        r.Health(bayKey, n, Ruin.RolePostHealth, k * 16 + m));
-                n++;
-            }
-            Vector2 c = StructureEnds.StepCentre(end.Edge, end.Up, k);
-            foreach (int s in new[] { Ruin.Left, Ruin.Right })
-                f.LayAt(pieces, StructurePieceKind.Beam, StonePierBlock, c + f.Side * (s * DeckHalfWidth), foot + 0.5f, f.AlongYaw,
-                    r.Health(bayKey, s, RoleRailHealth, k + 2));
-        }
-        return steps;
-    }
-
-    /// <summary>Where the pillars under an end's step <paramref name="k"/> stand: 2 along the step by 4 across the deck,
-    /// each a metre square.</summary>
-    private static IEnumerable<Vector2> StoneFooting(StructureEnds.End end, Vector2 side, int k)
-    {
-        Vector2 c = StructureEnds.StepCentre(end.Edge, end.Up, k);
-        foreach (float along in new[] { -0.5f, 0.5f })
-            foreach (float across in new[] { -1.5f, -0.5f, 0.5f, 1.5f })
-                yield return c + end.Up * along + side * across;
     }
 
     /// <summary>A crossing in the stone kit's frame: its deck, its ends as met, and the ground its piers and footings stand
@@ -700,10 +661,9 @@ public static partial class BridgeLayout
         public bool Capped = true;
         /// <summary>The most courses a pier stands: <see cref="BridgeSupport.StoneMaxPierCourses"/> where <see cref="Capped"/>.</summary>
         public int MostCourses => Capped ? BridgeSupport.StoneMaxPierCourses() : int.MaxValue;
-        /// <summary>The most pillars a footing stacks: <see cref="BridgeSupport.StoneMaxFootingPillars"/> where <see cref="Capped"/>.</summary>
-        public int MostPillars => Capped ? BridgeSupport.StoneMaxFootingPillars() : int.MaxValue;
 
-        public StoneFrame(RoadCrossing crossing, WorldGenerator world)
+        /// <param name="deck">The deck's walking surface; null (every network's bridge): its banks' (<see cref="WoodDeckHeight"/>).</param>
+        public StoneFrame(RoadCrossing crossing, WorldGenerator world, RoadRules rules, float? deck = null)
         {
             World = world;
             From = crossing.FromBank;
@@ -711,9 +671,9 @@ public static partial class BridgeLayout
             Side = new Vector2(-Dir.y, Dir.x);
             Heading = YawDegrees(Dir);
             AlongYaw = Heading + 90f;
-            DeckH = WoodDeckHeight(crossing, world);
-            (Near, Far) = StructureEnds.Of(crossing, world);
-            System.Func<Vector2, float> ground = RailedGround(world);
+            DeckH = deck ?? WoodDeckHeight(crossing, world);
+            (Near, Far) = StructureEnds.Of(crossing, world, rules);
+            System.Func<Vector2, float> ground = RailedGround(world, rules);
             m_ground = ground;
             m_vertex = (i, k) => ground(new Vector2(i, k));
         }
@@ -752,22 +712,10 @@ public static partial class BridgeLayout
             return low;
         }
 
-        /// <summary>The pillars of a step's footing at <paramref name="p"/>: from the step's <paramref name="foot"/> down to
-        /// the first whose foot is sunk <see cref="StairSupport.Bury"/> under the ground, as a staircase's wall is.</summary>
-        public int FootingPillars(Vector2 p, float foot) => Pillars(foot, m_ground(p));
-
-        /// <summary>The pillars from a step's <paramref name="foot"/> down to the first whose foot is sunk
-        /// <see cref="StairSupport.Bury"/> under <paramref name="ground"/> (<see cref="FootingPillars"/>).</summary>
-        public static int Pillars(float foot, float ground)
-        {
-            int pillars = 1;
-            while (foot - StonePillarHeight * pillars > ground - StairSupport.Bury && pillars < 256) pillars++;
-            return pillars;
-        }
-
         /// <summary>A piece in the frame (<see cref="LayAt"/>).</summary>
-        public bool Lay(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, float along, float across, float y, float yaw, float health) =>
-            LayAt(pieces, kind, prefab, At(along, across), y, yaw, health);
+        public bool Lay(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, float along, float across, float y, float yaw, float health,
+            bool railing = false) =>
+            LayAt(pieces, kind, prefab, At(along, across), y, yaw, health, railing);
 
         /// <summary>The pieces laid in the frame (<see cref="LayAt"/>): those left out with the bridge's where wholly in the
         /// ground (BridgeLayout.LeaveOutBuried).</summary>
@@ -776,10 +724,11 @@ public static partial class BridgeLayout
         /// <summary>A piece at <paramref name="at"/>, laid; one wholly under the ground is left out with the bridge's where the
         /// rest stands without it (BridgeLayout.LeaveOutBuried, BuriedPieces.Omit). Whether it stands out of the ground
         /// (<see cref="BuriedPieces.Buried"/>), which the layout reads (a pier's top course).</summary>
-        public bool LayAt(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, Vector2 at, float y, float yaw, float health)
+        public bool LayAt(List<StructurePiece> pieces, StructurePieceKind kind, string prefab, Vector2 at, float y, float yaw, float health,
+            bool railing = false)
         {
             var position = new Vector3(at.x, y, at.y);
-            var piece = new StructurePiece { Kind = kind, Prefab = prefab, Position = position, YawDegrees = yaw, HealthFraction = health };
+            var piece = new StructurePiece { Kind = kind, Prefab = prefab, Position = position, YawDegrees = yaw, HealthFraction = health, Railing = railing };
             pieces.Add(piece);
             Laid.Add(piece);
             return !BuriedPieces.Buried(prefab, position, yaw, m_vertex);

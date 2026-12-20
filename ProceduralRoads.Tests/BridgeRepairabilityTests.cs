@@ -32,7 +32,15 @@ public class BridgeRepairabilityTests
 
     /// <summary>A river of a chosen width between banks of chosen heights.
     /// The bank ground may be given its own profile so the ground under a
-    /// stair's footprint can differ from the ground at the bank point.</summary>
+    /// stair's footprint can differ from the ground at the bank point. Each
+    /// bank's top carries on <see cref="Lip"/> past its bank point (the far
+    /// bank's past the deck's end, which stops short of it) over the
+    /// water: the ground is read as the game renders it (BiomeBlendedHeight,
+    /// the 1 m vertices joined by the mesh's triangles), and a bank point off
+    /// the vertex grid with the bed straight under it put the bed's vertex in
+    /// the mesh cell just outside the deck's end, a sheer cliff falling there
+    /// that no bank has. The lip keeps every vertex of the cells a deck's end
+    /// is walked off on the bank's own.</summary>
     private sealed class CrossingWorld : WorldGenerator
     {
         public Vector2 From, To;
@@ -47,6 +55,8 @@ public class BridgeRepairabilityTests
         /// along it, which is the only way the two lanes -- and the two corners
         /// of one step's foot edge -- can reach the dirt at different steps.</summary>
         public float CrossSlope = 0f;
+        /// <summary>How far each bank's top carries on over the water: a mesh cell's diagonal.</summary>
+        private const float Lip = 1.5f;
 
         public override float GetHeight(float wx, float wy)
         {
@@ -54,10 +64,14 @@ public class BridgeRepairabilityTests
             float w = Vector2.Distance(From, To);
             Vector2 p = new(wx, wy);
             float t = Vector2.Dot(p - From, d);
-            if (t <= 0f) return FromBankH;
-            if (t >= w)
+            float lip = Mathf.Min(Lip, w / 4f);
+            // The deck is built from the near bank in whole bays (BridgeLayout.BuiltLength): its far end stops the remainder
+            // short of the far bank, so the far bank's top carries on the lip past the deck's end, not past the bank point.
+            float farLip = Mathf.Min(Lip + w - BridgeLayout.BuiltLength(w), w / 4f);
+            if (t <= lip) return FromBankH;
+            if (t >= w - farLip)
             {
-                float h = FarApproach != null ? FarApproach(t - w) : ToBankH;
+                float h = FarApproach != null ? FarApproach(Mathf.Max(0f, t - w)) : ToBankH;
                 if (CrossSlope != 0f)
                 {
                     float lateral = Vector2.Dot(p - From, new Vector2(-d.y, d.x));
@@ -195,16 +209,18 @@ public class BridgeRepairabilityTests
         // (Not "the lower bank has MORE steps": a deck end that stops short of
         // the bank spends its first step crossing the remainder, so a run can
         // be long for a reason that is not the drop.)
+        // The ends' steps as the one end owner decides them (StructureEnds.Of): a deck flight lays them, not the
+        // kit.
         (float dropFrom, float dropTo) = BridgeLayout.BankDrop(site.crossing, site.world);
-        float built = BridgeLayout.BuiltLength(site.crossing.Width);
+        var (nearEnd, farEnd) = StructureEnds.Of(site.crossing, site.world, TestRecord.Current);
         foreach ((bool near, float drop) in new[] { (true, dropFrom), (false, dropTo) })
         {
-            int steps = StairSteps(plan, site.crossing, near, built);
+            int steps = near ? nearEnd.Steps : farEnd.Steps;
             int needed = Mathf.CeilToInt(drop / StairLayout.PieceRise - 0.001f);
             Assert.True(steps >= needed,
                 $"the {(near ? "near" : "far")} end drops {drop:F2} m but its run is {steps} step(s)");
         }
-        Assert.Equal((true, true), BridgeLayout.StairRunsLand(site.crossing, site.world));
+        Assert.Equal((true, true), BridgeLayout.StairRunsLand(site.crossing, site.world, TestRecord.Current));
     }
 
     [Fact]
@@ -216,25 +232,7 @@ public class BridgeRepairabilityTests
         var plan = AssertRepairable(site);
         foreach (var d in Of(plan, StructurePieceKind.Deck))
             Assert.InRange(d.Position.y, 33.5f - Tol, 33.5f + Tol);
-        Assert.Equal((true, true), BridgeLayout.StairRunsLand(site.crossing, site.world));
-    }
-
-    /// <summary>Steps in one end's run, per lane (both lanes carry the same count).</summary>
-    private static int StairSteps(List<StructurePiece> plan, RoadCrossing crossing, bool near, float built) =>
-        Of(plan, StructurePieceKind.Stair).Count(st =>
-            Mathf.Abs(LateralOf(crossing, st.Position) - BridgeLayout.LaneOffset) < 0.1f
-            && (near ? AlongOf(crossing, st.Position) < 0f : AlongOf(crossing, st.Position) > built));
-
-    // ---- P2: a run ends where its FOOT lands, not where its centre sits ----
-
-    [Fact]
-    public void AStairRunLandsOnItsFootEdge_NotItsCentre()
-    {
-        // The shelf reaches exactly 1 m past the bank and then drops 2 m: a
-        // step's centre is over the shelf while its foot edge is over the
-        // drop. Terminating on the centre left the bottom step's foot 1.00 m
-        // in the air (the reviewer's reproduction).
-        AssertRepairable(Crossing(76f, farApproach: past => past <= 1f ? 32f : 30f));
+        Assert.Equal((true, true), BridgeLayout.StairRunsLand(site.crossing, site.world, TestRecord.Current));
     }
 
     [Fact]
@@ -245,15 +243,23 @@ public class BridgeRepairabilityTests
         // OUTER foot corner, a metre further out, is a metre below it: the
         // centre rule lands here, the foot-edge rule marches one more step.
         // (At 0.5 the corner comes out exactly level with the foot and the two
-        // rules agree, which is why this case is steep.)
-        AssertRepairable(Crossing(64f, crossSlope: 1f));
+        // rules agree, which is why this case is steep.) The stairs an end takes
+        // are the one end owner's, read along its line (StructureEnds.Decide:
+        // none here); whether a walker steps off it is the walk-onto owner's,
+        // read across the whole edge (StructureEnds.WalksOntoItsRoad): the far
+        // edge's lanes stand a metre over and under the bank, so the end is
+        // not walked onto and a road meeting it is refused, never kept by an
+        // extra stair (reject, never protect).
+        var (crossing, world) = Crossing(64f, crossSlope: 1f);
+        Assert.Equal(0, StructureEnds.Natural(crossing, world, TestRecord.Current).far.Steps);
+        Assert.False(BridgeLayout.StairRunsLand(crossing, world, TestRecord.Current).far, "the far end across a bank falling 1 in 1 is walked onto");
     }
 
     /// <summary>The whole requirement, asserted on the emitted pieces' snaps.</summary>
     private List<StructurePiece> AssertRepairable((RoadCrossing crossing, CrossingWorld world) site)
     {
         (RoadCrossing crossing, CrossingWorld world) = site;
-        var plan = BridgeStructures.SolveComplete(crossing, world, 4242);
+        var plan = BridgeStructures.SolveComplete(crossing, world, 4242, TestRecord.Current);
         Assert.NotEmpty(plan);
 
         float spacing = BridgeLayout.StationSpacing();
@@ -306,53 +312,16 @@ public class BridgeRepairabilityTests
         for (int i = 0; i < bays; i++)
             Assert.True(SharedSnaps(left[i], right[i]) == 2, $"bay {i}: lanes share {SharedSnaps(left[i], right[i])} snaps at the seam");
 
-        // 5. Both ends: the top step of each lane's stair shares its two HIGH
-        //    snaps with the end plate's end edge. This is the check an
-        //    overlap-for-end-gap swap fails.
-        var stairs = Of(plan, StructurePieceKind.Stair);
-        foreach ((float endAlong, StructurePiece lp, StructurePiece rp) in new[]
-                 {
-                     (0f, left[0], right[0]),
-                     (built, left[bays - 1], right[bays - 1]),
-                 })
-        {
-            foreach (var plate in new[] { lp, rp })
-            {
-                var top = stairs
-                    .Where(st => Mathf.Abs(LateralOf(crossing, st.Position) - LateralOf(crossing, plate.Position)) < 0.1f
-                                 && Mathf.Abs(AlongOf(crossing, st.Position) - endAlong) < 2.5f)
-                    .OrderByDescending(st => st.Position.y).FirstOrDefault();
-                Assert.True(top != null, $"no stair beside the {(endAlong == 0f ? "near" : "far")} end of the lane");
-                Assert.True(SharedSnaps(top!, plate) == 2,
-                    $"stair top at end {endAlong:F2} shares {SharedSnaps(top!, plate)} snaps with the deck, not 2");
-            }
-        }
-
-        // 6. Stair to ground: the lowest step of each stair has its LOW snaps
-        //    in the dirt -- at or below the ground sampled at THAT footprint.
-        foreach (float endAlong in new[] { 0f, built })
-        {
-            foreach (float lat in new[] { -BridgeLayout.LaneOffset, BridgeLayout.LaneOffset })
-            {
-                var run = stairs.Where(st => Mathf.Abs(LateralOf(crossing, st.Position) - lat) < 0.1f
-                                             && (endAlong == 0f ? AlongOf(crossing, st.Position) < 0f : AlongOf(crossing, st.Position) > built))
-                                .OrderBy(st => st.Position.y).ToList();
-                Assert.NotEmpty(run);
-                var bottom = run[0];
-                var lows = BridgeLayout.SnapPoints(bottom).Where(s => s.y < bottom.Position.y + 0.5f).ToList();
-                Assert.Equal(2, lows.Count);
-                foreach (var lo in lows)
-                {
-                    // the biome-blended height is the terrain the game builds
-                    float g = BiomeBlendedHeight.GetBlendedHeight(lo.x, lo.z, world);
-                    Assert.True(lo.y <= g + 0.3f, $"the bottom step's foot at ({lo.x:F1},{lo.z:F1}) is {lo.y - g:F2} m above the ground");
-                }
-                // and every step in the run chains: each one's HIGH snaps are
-                // the previous one's LOW snaps
-                for (int i = 0; i + 1 < run.Count; i++)
-                    Assert.Equal(2, SharedSnaps(run[i], run[i + 1]));
-            }
-        }
+        // 5. Both ends: no kit lays an end's stairs (a short end's steps are its deck flight's, StructureEnds.ShortFlight, a
+        //    staircase). An end the
+        //    one end owner takes with no stairs (StructureEnds.Decide: its deck at the ground the road arrives on) is walked
+        //    onto from its end plate, as the one walk-onto owner reads it across the end's edge (StructureEnds.WalksOntoItsRoad,
+        //    through BridgeLayout.StairRunsLand).
+        Assert.Empty(Of(plan, StructurePieceKind.Stair));
+        var (nearEnd, farEnd) = StructureEnds.Of(crossing, world, TestRecord.Current);
+        var (nearLands, farLands) = BridgeLayout.StairRunsLand(crossing, world, TestRecord.Current);
+        if (nearEnd.Steps == 0) Assert.True(nearLands, "the near end has no stairs and is not walked onto from its plate");
+        if (farEnd.Steps == 0) Assert.True(farLands, "the far end has no stairs and is not walked onto from its plate");
 
         // 7. Support: every plate rests on the stringer along its outer edge (its two outer corners on the stringer's two
         //    snaps), and every column's poles chain on their snaps down to the ground beneath it. A free span's stringers
@@ -369,9 +338,12 @@ public class BridgeRepairabilityTests
             for (int i = 0; i + 1 < column.Count; i++)
                 Assert.Equal(1, SharedSnaps(column[i], column[i + 1]));
             var lowest = column[column.Count - 1];
-            // The ground the game shows: its mesh over the finished vertices, not the generator's ground between them.
-            float ground = BuriedPieces.MeshHeight(lowest.Position.x, lowest.Position.z, StructureGround.Vertices(world));
-            Assert.True(lowest.Position.y <= ground + BridgeLayout.PostSegment * 0.5f + 0.01f, "a post column does not reach the ground");
+            // The ground the game shows: its mesh over the finished vertices, not the generator's ground between them. The foot
+            // reaches it as the game grounds a piece (the one terrain contact, SupportGraph.Against: within its grown box).
+            float ground = BuriedPieces.MeshHeight(lowest.Position.x, lowest.Position.z, StructureGround.Vertices(world, TestRecord.Current));
+            float foot = lowest.Position.y - BridgeLayout.PostSegment * 0.5f;
+            Assert.True(SupportGraph.Against(ground, ground, foot, foot) != SupportGraph.Terrain.Over,
+                FormattableString.Invariant($"a post column does not reach the ground: its foot {foot:F2} over the ground {ground:F2} at along {AlongOf(crossing, lowest.Position):F2}"));
         }
 
         // 8. Cart clearance: between the deck's edge lines (where the stringers, rails, posts and columns stand), nothing
@@ -409,9 +381,9 @@ public class BridgeRepairabilityTests
     public void ABridgeNotWeatheredIsLaidWholeAtFullHealthItsGapOverTheRiverStillOpen()
     {
         var (crossing, world) = Crossing(77.51f, fairwayWidth: 30f);
-        var whole = BridgeStructures.Solve(crossing, world, 4242, weathered: false);
-        var ruined = BridgeStructures.Solve(crossing, world, 4242, weathered: true);
-        var complete = BridgeStructures.SolveComplete(crossing, world, 4242);
+        var whole = BridgeStructures.Solve(crossing, world, 4242, weathered: false, TestRecord.Current);
+        var ruined = BridgeStructures.Solve(crossing, world, 4242, weathered: true, TestRecord.Current);
+        var complete = BridgeStructures.SolveComplete(crossing, world, 4242, TestRecord.Current);
         Assert.All(whole, p => Assert.Equal(1f, p.HealthFraction));
         Assert.Contains(ruined, p => p.HealthFraction < 1f);
         bool InGap(StructurePiece p) => BridgeLayout.InNavigationGap(crossing, world, AlongOf(crossing, p.Position));
@@ -433,8 +405,8 @@ public class BridgeRepairabilityTests
         for (int seed = 1; seed <= 40 && (both == 0 || leftOnly == 0 || rightOnly == 0 || neither == 0); seed++)
         {
             var (crossing, world) = Crossing(60f);
-            var plan = BridgeStructures.Solve(crossing, world, seed);
-            var complete = BridgeStructures.SolveComplete(crossing, world, seed);
+            var plan = BridgeStructures.Solve(crossing, world, seed, TestRecord.Current);
+            var complete = BridgeStructures.SolveComplete(crossing, world, seed, TestRecord.Current);
             int bays = BridgeLayout.Bays(crossing.Width);
             var decks = Of(plan, StructurePieceKind.Deck);
             for (int i = 1; i + 1 < bays; i++)
@@ -468,7 +440,7 @@ public class BridgeRepairabilityTests
         for (int seed = 1; seed <= 12; seed++)
         {
             var (crossing, world) = Crossing(77.51f, fairwayWidth: 30f);
-            var plan = BridgeStructures.Solve(crossing, world, seed);
+            var plan = BridgeStructures.Solve(crossing, world, seed, TestRecord.Current);
             var beams = Of(plan, StructurePieceKind.Beam);
             foreach (var plate in Of(plan, StructurePieceKind.Deck))
                 Assert.True(RestsOnItsStringer(plate, beams), $"seed {seed}: a surviving plate at along {AlongOf(crossing, plate.Position):F2} rests on no stringer");
@@ -479,8 +451,8 @@ public class BridgeRepairabilityTests
     public void RuinIsStableUnderReplayAndKeyedByPiece()
     {
         var (crossing, world) = Crossing(77.51f, fairwayWidth: 30f);
-        var a = BridgeStructures.Solve(crossing, world, 99);
-        var b = BridgeStructures.Solve(crossing, world, 99);
+        var a = BridgeStructures.Solve(crossing, world, 99, TestRecord.Current);
+        var b = BridgeStructures.Solve(crossing, world, 99, TestRecord.Current);
         Assert.Equal(a.Count, b.Count);
         for (int i = 0; i < a.Count; i++)
         {
@@ -495,7 +467,7 @@ public class BridgeRepairabilityTests
         Assert.NotEqual(r.Roll(5, BridgeLayout.Ruin.Left, BridgeLayout.Ruin.RoleDeck), r.Roll(5, BridgeLayout.Ruin.Right, BridgeLayout.Ruin.RoleDeck));
         Assert.NotEqual(r.Roll(5, BridgeLayout.Ruin.Left, BridgeLayout.Ruin.RoleDeck), r.Roll(6, BridgeLayout.Ruin.Left, BridgeLayout.Ruin.RoleDeck));
         // and a different seed ruins differently
-        var c = BridgeStructures.Solve(crossing, world, 100);
+        var c = BridgeStructures.Solve(crossing, world, 100, TestRecord.Current);
         Assert.True(c.Count != a.Count || c.Where((p, i) => !Coincide(p.Position, a[i].Position) || p.HealthFraction != a[i].HealthFraction).Any());
     }
 
@@ -503,12 +475,12 @@ public class BridgeRepairabilityTests
     public void TheNavigationGapIsReportedApartFromRuin()
     {
         var (crossing, world) = Crossing(77.51f, fairwayWidth: 30f);
-        var plan = BridgeStructures.Solve(crossing, world, 7);
+        var plan = BridgeStructures.Solve(crossing, world, 7, TestRecord.Current);
         float mid = crossing.Along(crossing.FairwayCenter);
         Assert.True(BridgeLayout.InNavigationGap(crossing, world, mid));
         Assert.False(BridgeLayout.InNavigationGap(crossing, world, 1f));
         Assert.DoesNotContain(plan, p => p.Kind == StructurePieceKind.Deck && BridgeLayout.InNavigationGap(crossing, world, AlongOf(crossing, p.Position)));
-        Assert.Contains(BridgeStructures.SolveComplete(crossing, world, 7), p => p.Kind == StructurePieceKind.Deck && BridgeLayout.InNavigationGap(crossing, world, AlongOf(crossing, p.Position)));
+        Assert.Contains(BridgeStructures.SolveComplete(crossing, world, 7, TestRecord.Current), p => p.Kind == StructurePieceKind.Deck && BridgeLayout.InNavigationGap(crossing, world, AlongOf(crossing, p.Position)));
     }
 
     [Theory]
@@ -516,8 +488,8 @@ public class BridgeRepairabilityTests
     public void EveryPieceTheGameBuildsStandsWhereTheCompletedBridgeHasOne(float width)
     {
         var (crossing, world) = Crossing(width, fairwayWidth: 30f);
-        var complete = BridgeStructures.SolveComplete(crossing, world, 99);
-        var built = BridgeStructures.Solve(crossing, world, 99);
+        var complete = BridgeStructures.SolveComplete(crossing, world, 99, TestRecord.Current);
+        var built = BridgeStructures.Solve(crossing, world, 99, TestRecord.Current);
         Assert.True(complete.Count > built.Count);
         foreach (StructurePiece piece in built.Where(p => p.Kind is StructurePieceKind.Deck or StructurePieceKind.Beam or StructurePieceKind.Stair))
             Assert.True(complete.Any(c => c.Prefab == piece.Prefab && Coincide(c.Position, piece.Position)),
@@ -529,16 +501,20 @@ public class BridgeRepairabilityTests
     [Fact]
     public void AFarStairWhoseGroundDiffersFromTheBankStillReachesTheDirt()
     {
-        // The far stair is anchored one remainder inward of the bank, and it
-        // marches OUTWARD; the ground under its steps is not the ground at the
-        // bank point. Here the approach drops 1.5 m two metres past the bank,
-        // so a step count taken from the bank height would end with a foot in
-        // the air. The stair must keep going until its foot is in the dirt.
+        // The far stair is anchored one remainder inward of the bank; the
+        // ground under its steps is not the ground at the bank point. Here the
+        // approach drops 1.5 m two metres past the bank. The end owner
+        // (StructureEnds.Decide) reads the ground the road arrives on from
+        // each foot outward, not the bank point: one stair, its foot in the
+        // dirt and within half a rise of the road arriving beyond it (never a
+        // second stair to 0.9 m under the road).
         var site = Crossing(77.51f, farApproach: past => past < 2f ? 32f : 30.5f);
         var plan = AssertRepairable(site);
-        var far = Of(plan, StructurePieceKind.Stair).Where(s => AlongOf(site.crossing, s.Position) > 70f).ToList();
-        // more than the one step a flush bank needs
-        Assert.True(far.Count >= 4, $"{far.Count} far-stair pieces");
+        StructureEnds.End end = StructureEnds.Of(site.crossing, site.world, TestRecord.Current).far;
+        // One stair, as the end owner decides it (its deck flight lays it).
+        Assert.Equal(1, end.Steps);
+        float arrival = StructureEnds.Arrival(end.Meet, -end.Up, BridgeLayout.Generator(site.world));
+        Assert.True(Mathf.Abs(end.MeetHeight - arrival) <= StairLayout.StairFitsFrom, $"the foot at {end.MeetHeight:F2} m, the road arriving at {arrival:F2} m");
     }
 
     // ---- migration ----
@@ -557,13 +533,13 @@ public class BridgeRepairabilityTests
         // Layout 9: the Dvergr wood kit on its pieces' measured sizes, damaged like the vanilla harbour, on Mistlands ford spans.
         // Layout 10: both Dvergr kits checked against the vanilla prefabs (stringers into the planks, measured sizes, roll), and flair.
         // Layout 11: a low Meadows, Black Forest or Plains bridge is one of the two railed wooden kits (BridgeLayout.RailedKit).
-        // Layout 12: every bridge and every ford span outside the Mistlands is railed (the plain kit retired), free spans and
+        // Layout 12: every bridge and every ford span outside the Mistlands is railed, free spans and
         // stations over the support ceiling without columns, the navigation gap in whole bays of the kit's grid.
         // Layout 13: from the Black Forest on, a bridge or ford span the stone kit fits may be stone (BridgeLayout.StoneFits).
         // Layout 14: about half the viaducts a step or two over their banks, a river viaduct's deck on past its bay piers.
         // Layout 15: every viaduct piece held by the game's support rule: 8 m bays where 16 m ones fall short, a navigation
         // bay's middle walked on iron, ornaments the rule leaves hanging not laid, piers at most 22 m.
-        // Layout 16: a viaduct's end stairs railed in a stepped black marble parapet (StairRailing.LayParapet).
+        // Layout 16: an end's stairs are its deck flight's, with no stepped black marble parapet of the kit's own.
         // If you are here because this failed, the question
         // is "did the emitted shape move?", and if it did the answer is a bump.
         Assert.Equal(16, BridgeLayout.LayoutVersion);

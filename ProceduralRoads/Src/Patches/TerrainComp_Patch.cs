@@ -29,7 +29,7 @@ public static class TerrainComp_Patch
         [HarmonyPrefix]
         public static void Prefix(TerrainComp __instance, List<float> heights, Heightmap hm)
         {
-            RoadTerrainModifier.ApplyPendingTerrain(__instance, hm, heights);
+            RoadTerrainModifier.ApplyPendingTerrain(__instance, hm, heights, RoadRules.OfNetwork);
         }
     }
 

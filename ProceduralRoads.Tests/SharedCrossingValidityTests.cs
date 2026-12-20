@@ -24,7 +24,6 @@ public class SharedCrossingValidityTests
         registry.Clear();
         try
         {
-            PlainRoads.WithModDefaults(() =>
             {
                 var bridge = RoadCrossing.Between(new Vector2(0, 0), new Vector2(0, 120),
                     27, new Vector2(0, 60), 100, CrossingKind.Bridge);
@@ -41,7 +40,7 @@ public class SharedCrossingValidityTests
                     crossings.Add(second);
                 }
 
-                RoadNetworkGenerator.SnapToExistingCrossings(crossings);
+                RoadNetworkGenerator.SnapToExistingCrossings(crossings, RoadRules.Default);
 
                 var shared = Assert.Single(crossings);
                 Assert.True(shared.Shared);
@@ -54,7 +53,7 @@ public class SharedCrossingValidityTests
                 Assert.False(shared.Invalid);
                 Assert.Null(shared.ShallowNote);
                 Assert.Equal(0, RoadNetworkGenerator.InvalidCrossings(crossings, null));
-            });
+            }
         }
         finally
         {

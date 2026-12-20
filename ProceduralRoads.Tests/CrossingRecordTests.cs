@@ -69,7 +69,9 @@ public sealed class CrossingRecordTests : IDisposable
         else
         {
             End(fault == "unknown end" ? 3 : 1, new Vector2(0f, fault == "end off the line" ? 40f : 0f), fault == "end's way not a direction" ? new Vector2(2f, 0f) : new Vector2(1f, 0f),
-                fault == "end at no height" ? float.NaN : 34f, fault == "more stairs than a kit lays" ? BridgeLayout.MaxStairSteps + 1 : 4);
+                fault == "end at no height" ? float.NaN : 34f, fault == "more stairs than a kit lays" ? RoadConstants.EndStepsMost + 1
+                    : fault == "more stairs up than a kit lays" ? -RoadConstants.EndStepsMost - 1
+                    : fault == "the least number of stairs" ? int.MinValue : 4);
             End(1, new Vector2(20f, 0f), new Vector2(0f, 1f), 34f, 0);
         }
         if (fault == "trailing bytes") w.Write(0x12345678);
@@ -91,6 +93,8 @@ public sealed class CrossingRecordTests : IDisposable
     [InlineData("end's way not a direction")]
     [InlineData("end at no height")]
     [InlineData("more stairs than a kit lays")]
+    [InlineData("more stairs up than a kit lays")]
+    [InlineData("the least number of stairs")]
     [InlineData("long valley")]
     [InlineData("trailing bytes")]
     public void AMalformedCrossingIsNotPublishedAndItsRecordIsKept(string fault)

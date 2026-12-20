@@ -50,14 +50,14 @@ public sealed class DvergrViaductRoadTests : IDisposable
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pathfinder);
 
     private static RoadPathfinder Finder(WorldGenerator world, bool viaducts) =>
-        new(world) { Stairs = true, Viaducts = viaducts, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        new(world, RoadRules.Plain) { Stairs = true, Viaducts = viaducts, TerrainVarianceThreshold = 1000f, Meander = 0f };
 
     /// <summary>Over the ceiling the road goes down (on stairs, or road where it can) to where a viaduct's piers fit, and
     /// crosses there: the rim-level viaduct is never bought. A pier the ceiling still leaves over it fits on its mound.</summary>
     [Fact]
     public void OverTheCeilingTheRoadGoesDownToAViaductWhosePiersFit()
     {
-        var deep = new MistValley { Top = 80f, Depth = 34f };
+        var deep = new MistValley { Top = 80f, Depth = DvergrViaduct.PierCeiling + RoadRules.Ambient.ShapedLimit + 2f };
         _scope.WithWorld(deep);
         RoadPathfinder finder = Finder(deep, viaducts: true);
         List<Vector2>? path = finder.FindPath(new Vector2(-100f, 0f), new Vector2(100f, 0f));
@@ -65,12 +65,12 @@ public sealed class DvergrViaductRoadTests : IDisposable
         Assert.Contains(path!, p => deep.GetHeight(p.x, p.y) < deep.Top - 2f);
         foreach (var (from, to) in finder.LastViaductJumps)
         {
-            RoadCrossing? lower = DvergrViaduct.ValleyCrossing(from, to, deep, out string refused);
+            RoadCrossing? lower = DvergrViaduct.ValleyCrossing(from, to, deep, out string refused, TestRecord.Current);
             Assert.True(lower != null, refused);
             // Its piers fit: under the ceiling, or a pier over it on its mound (DvergrViaduct.Mounds), as the support line reads it.
-            Assert.True(DvergrViaduct.TallestPier(lower!, deep) <= DvergrViaduct.PierCeiling || DvergrViaduct.Mounds(lower!, deep).Count > 0,
-                $"piers of {DvergrViaduct.TallestPier(lower!, deep):F1} m over the ceiling with no mound");
-            Assert.True(DvergrViaduct.DeckHeight(lower!, deep) < deep.Top - 2f, "the deck is below the rim");
+            Assert.True(DvergrViaduct.TallestPier(lower!, deep, TestRecord.Current) <= DvergrViaduct.PierCeiling || DvergrViaduct.Mounds(lower!, deep, TestRecord.Current).Count > 0,
+                $"piers of {DvergrViaduct.TallestPier(lower!, deep, TestRecord.Current):F1} m over the ceiling with no mound");
+            Assert.True(DvergrViaduct.DeckHeight(lower!, deep, TestRecord.Current) < deep.Top - 2f, "the deck is below the rim");
         }
     }
 
@@ -104,21 +104,24 @@ public sealed class DvergrViaductRoadTests : IDisposable
         var world = new MistValley();
         _scope.WithWorld(world);
         SetPathfinder(Finder(world, viaducts: true));
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, "valley"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, TestRecord.Current, "valley"));
         RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
         Assert.True(viaduct.ValleyJump);
         Assert.Empty(StairStructures.Runs);
-        Assert.True(DvergrViaduct.Applies(viaduct, world));
-        List<StructurePiece> pieces = BridgeStructures.Solve(viaduct, world, world.GetSeed());
+        Assert.True(DvergrViaduct.Applies(viaduct, world, TestRecord.Current));
+        List<StructurePiece> pieces = BridgeStructures.Solve(viaduct, world, world.GetSeed(), TestRecord.Current);
         Assert.All(pieces, p => Assert.True(IsDvergr(p), p.Prefab));
-        // Nothing of the road is built between the banks: the deck carries it.
-        for (float x = -16f; x <= 16f; x += 2f)
-            Assert.False(RoadSpatialGrid.TryGetRoadWithin(new Vector2(x, 0f), 1f, out _), $"road under the deck at x = {x}");
+        // Nothing of the road is built past either end's joint (StructureEnds.End.Joint: the road ends JoinOverlap past its
+        // meeting point, under the joining piece): the deck carries it between them.
+        var (near, far) = StructureEnds.Of(viaduct, world, TestRecord.Current);
+        foreach (var rp in RoadSpatialGrid.SnapshotAllRoadPoints())
+            Assert.False(Vector2.Dot(rp.p - near.Joint, near.RoadUp) > 0.01f && Vector2.Dot(rp.p - far.Joint, far.RoadUp) > 0.01f,
+                $"road under the deck at {rp.p}, past the joints {near.Joint} and {far.Joint} (banks {viaduct.FromBank} to {viaduct.ToBank})");
         // And it survives a save: a crossing of the saved format, the same viaduct planned again.
         var loaded = new List<RoadCrossing>();
         Assert.True(RoadNetworkPersistence.DeserializeRoadCrossings(RoadNetworkPersistence.SerializeRoadCrossings(new[] { viaduct }), loaded));
-        Assert.True(DvergrViaduct.Applies(loaded[0], world));
-        Assert.Equal(pieces.Count, BridgeStructures.Solve(loaded[0], world, world.GetSeed()).Count);
+        Assert.True(DvergrViaduct.Applies(loaded[0], world, TestRecord.Current));
+        Assert.Equal(pieces.Count, BridgeStructures.Solve(loaded[0], world, world.GetSeed(), TestRecord.Current).Count);
     }
 
     [Fact]
@@ -127,7 +130,7 @@ public sealed class DvergrViaductRoadTests : IDisposable
         var world = new MistScarp();
         _scope.WithWorld(world);
         SetPathfinder(Finder(world, viaducts: true));
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-80f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, "scarp"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-80f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, TestRecord.Current, "scarp"));
         Assert.DoesNotContain(RoadNetworkGenerator.GetRoadCrossings(), c => c.ValleyJump);
         Assert.NotEmpty(StairStructures.Runs);
     }
@@ -149,7 +152,7 @@ public sealed class DvergrViaductRoadTests : IDisposable
         var world = new MistValley();
         _scope.WithWorld(world);
         // A road along the valley's floor, north to south, from sea to sea.
-        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -198f), new(0f, 198f) }, 4f, world));
+        Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, -198f), new(0f, 198f) }, 4f, world, RoadRules.Plain));
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadPathfinder finder = Finder(world, viaducts: true);
         finder.FindPath(new Vector2(-100f, 0f), new Vector2(100f, 0f));
@@ -162,7 +165,7 @@ public sealed class DvergrViaductRoadTests : IDisposable
         var world = new MistValley();
         _scope.WithWorld(world);
         SetPathfinder(Finder(world, viaducts: true));
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, "valley"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-100f, 0f, 0f), 0f, new Vector3(100f, 0f, 0f), 0f, 4f, TestRecord.Current, "valley"));
         RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
         // Every cell under the deck between the banks is closed to road; the banks' cells stay open.
         (int, int) Cell(Vector2 p) => (Mathf.RoundToInt(p.x / RoadPathfinder.CellSize), Mathf.RoundToInt(p.y / RoadPathfinder.CellSize));
@@ -202,9 +205,9 @@ public sealed class DvergrViaductRoadTests : IDisposable
         try
         {
             SetPathfinder(Finder(world, viaducts: true));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-68f, 0f, 0f), 0f, new Vector3(132f, 0f, 0f), 0f, 4f, "valley"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-68f, 0f, 0f), 0f, new Vector3(132f, 0f, 0f), 0f, 4f, TestRecord.Current, "valley"));
             RoadCrossing viaduct = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
-            Assert.True(DvergrViaduct.Applies(viaduct, world));
+            Assert.True(DvergrViaduct.Applies(viaduct, world, TestRecord.Current));
             var zones = StructurePlans.PlannedZones;
             Assert.True(zones.Count >= 2, "the fixture must put the viaduct in more than one zone");
             foreach (Vector2s z in zones)
@@ -212,12 +215,12 @@ public sealed class DvergrViaductRoadTests : IDisposable
                     if (ZNetScene.instance!.GetPrefab(p.Prefab) == null) ZNetScene.instance.AddPrefab(p.Prefab);
             Vector2s kept = zones[0], other = zones[1];
             NetworkCutoff.SnapshotWorld(new[] { kept });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            Assert.Equal(0, StructurePlacement.OnZoneSpawned(kept, ZoneSystem.SpawnMode.Full));
-            Assert.Equal(0, StructurePlacement.SpawnGhostInZone(kept));
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            Assert.Equal(0, StructurePlacement.OnZoneSpawned(kept, ZoneSystem.SpawnMode.Full, TestRecord.Current));
+            Assert.Equal(0, StructurePlacement.SpawnGhostInZone(kept, TestRecord.Current));
             Assert.False(StructurePlans.IsSpawned(kept));
             Assert.DoesNotContain(ZDOMan.instance!.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1 && z.GetSector() == kept);
-            Assert.Equal(0, StructurePlacement.OnZoneSpawned(other, ZoneSystem.SpawnMode.Full));
+            Assert.Equal(0, StructurePlacement.OnZoneSpawned(other, ZoneSystem.SpawnMode.Full, TestRecord.Current));
             Assert.False(StructurePlans.IsSpawned(other));
             Assert.DoesNotContain(ZDOMan.instance.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1);
         }

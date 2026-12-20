@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Valheim.Testing;
 using Valheim.Testing.Doubles;
 using Xunit;
 
@@ -165,22 +166,22 @@ public class JunctionCornerFillTests
     {
         var world = new Ground();
         using var scope = new ValheimWorldScope().WithWorld(world);
-        float before = RoadJunctionFillet.Radius;
+        var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = RoadSwitchbacks.DefaultMinBendRadius;
             RoadSpatialGrid.Commit(Piece(Trunk));
-            return RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(Nw) }, world).SelectMany(f => f.Points).ToList();
+            return RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(Nw) }, world, rules).SelectMany(f => f.Points).ToList();
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
     }
 
     /// <summary>Every point of the fill lies within a road's width of the road it fills against, or within half a width of
-    /// the trunk: none on open ground between them where the road had curved away from the line its last metres pointed
-    /// along (the old fill's lanes reached 4.6 m off the road with 2.3 m to the trunk, and ran on to the location's door).
-    /// Its arc now runs out onto both roads as they lie.</summary>
+    /// the trunk: none on open ground between them where the road curves away from the line its last metres point
+    /// along (never lanes 4.6 m off the road with 2.3 m to the trunk, running on to the location's door). Its arc runs out
+    /// onto both roads as they lie.</summary>
     [Fact]
     public void ACornerFillLiesAgainstTheRoadAsItCurvesNotItsEndsStraightLine()
     {

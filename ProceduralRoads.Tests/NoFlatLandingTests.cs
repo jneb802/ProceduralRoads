@@ -19,9 +19,9 @@ namespace ProceduralRoads.Tests;
 public partial class NoFlatLandingTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    /// <summary>The suite's plain roads have no landing (PlainRoads): the mod's own landing, pitches and ground-following.</summary>
-    private readonly IDisposable _landing = StaticOverride.Keep(() => RoadPitches.Enabled).AndKeep(() => RoadPitches.JunctionLanding)
-        .AndKeep(() => RoadSpatialGrid.FollowGround);
+    /// <summary>The suite's plain roads have no landing (RoadRules.Plain): the mod's own landing, pitches and ground-following.</summary>
+    private static readonly RoadRules Rules = RoadRules.Plain with { FollowGround = true, Pitches = true, JunctionLanding = 6f };
+    private readonly IDisposable _landing = StaticOverride.Set(() => RoadRules.AmbientForTests, Rules);
 
     /// <summary>Ground rising north at <see cref="Slope"/> from 50 m at the origin, out to 200 m; sea beyond. Black Forest: no
     /// approach staircase onto a location.</summary>
@@ -46,9 +46,6 @@ public partial class NoFlatLandingTests : IDisposable
     public NoFlatLandingTests()
     {
         _scope.WithWorld(_world);
-        RoadPitches.Enabled = true;
-        RoadPitches.JunctionLanding = 6f;
-        RoadSpatialGrid.FollowGround = true;
     }
 
     public void Dispose()
@@ -77,7 +74,7 @@ public partial class NoFlatLandingTests : IDisposable
         PlacedLocations.Preload(new Vector2(0f, 0f));
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 20f, Radius) });
         LocationLevelling.Source = c => c.magnitude < 0.5f ? ops : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, Rules) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
     }
 
     /// <summary>The road's own points near the location at the origin after a road between it and <see cref="Far"/>, the location
@@ -86,8 +83,8 @@ public partial class NoFlatLandingTests : IDisposable
     {
         Setup(ops);
         bool built = locationAtStart
-            ? RoadNetworkGenerator.GenerateRoad(Origin, Radius, Far, 0f, Width, "from the location")
-            : RoadNetworkGenerator.GenerateRoad(Far, 0f, Origin, Radius, Width, "to the location");
+            ? RoadNetworkGenerator.GenerateRoad(Origin, Radius, Far, 0f, Width, TestRecord.Current, "from the location")
+            : RoadNetworkGenerator.GenerateRoad(Far, 0f, Origin, Radius, Width, TestRecord.Current, "to the location");
         Assert.True(built, "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         var near = RoadSpatialGrid.GetRoadPointsNearPosition(Vector3.zero, 40f).Where(p => p.IsRoad).OrderBy(p => p.p.magnitude).ToList();
         return (near, RoadSpatialGrid.LocationLandingsStored);
@@ -110,7 +107,7 @@ public partial class NoFlatLandingTests : IDisposable
     private static IEnumerable<float> OverTheLanding()
     {
         float ring = RoadNetworkGenerator.KeepOutEdge(Origin, Radius, Width);
-        for (float d = Radius; d <= ring + RoadPitches.JunctionLanding - 1f + 1e-3f; d += 1f) yield return d;
+        for (float d = Radius; d <= ring + Rules.JunctionLanding - 1f + 1e-3f; d += 1f) yield return d;
     }
 
     /// <summary>The road is level from the location's edge, at the location's ground there, out over its landing: within the
@@ -169,7 +166,7 @@ public partial class NoFlatLandingTests : IDisposable
         Assert.Null(RoadNetworkGenerator.ApproachGround(off, Origin, Radius));
     }
 
-    /// <summary>A location with a flat is unchanged: its end held at its ground only within StairLayout.StairFitsFrom of its flat, as before.</summary>
+    /// <summary>A location with a flat is unchanged: its end held at its ground only within StairLayout.StairFitsFrom of its flat.</summary>
     [Fact]
     public void ALocationWithAFlatIsUnchanged()
     {

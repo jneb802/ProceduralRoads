@@ -60,7 +60,7 @@ public sealed class FootprintRimTests : IDisposable
         Assert.Equal(inside, RoadLocationProtection.BlocksSegment(vertex, vertex, 0f, default));
         Assert.Equal(inside, RoadLocationProtection.NearestFootprint(vertex, 0f, out _));
         Assert.Equal(placed, PlacedLocations.GroundAt(vertex));
-        var finished = RoadTerrainModifier.FinishedGround((_, _) => NaturalHeight);
+        var finished = RoadTerrainModifier.FinishedGround((_, _) => NaturalHeight, TestRecord.Current);
         Assert.Equal(inside ? PlacedHeight : NaturalHeight, finished((int)Radius, 0));
     }
 
@@ -70,10 +70,10 @@ public sealed class FootprintRimTests : IDisposable
     {
         Assert.True(RoadLocationProtection.BlocksSegment(new Vector2(-4f, Radius), new Vector2(4f, Radius), 0f, default));
 
-        float clearance = RoadLocationProtection.Clearance(RoadConstants.DefaultRoadWidth);
+        float clearance = RoadLocationProtection.Clearance(RoadConstants.RoadWidth);
         float edge = Radius + clearance;
         Assert.True(RoadLocationProtection.BlocksSegment(new Vector2(-4f, edge), new Vector2(4f, edge), clearance, default));
-        Assert.True(RoadLocationProtection.BlocksRoad(new Vector2(-4f, edge), new Vector2(4f, edge), RoadConstants.DefaultRoadWidth,
+        Assert.True(RoadLocationProtection.BlocksRoad(new Vector2(-4f, edge), new Vector2(4f, edge), RoadConstants.RoadWidth,
             new Vector2(-100f, edge), new Vector2(100f, edge), default));
     }
 

@@ -29,7 +29,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         RoadNetworkSync.Reset();
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         NetworkCutoff.UseNewNetwork();
         RoadNetworkSync.Register(peer => _modded.Contains(peer.m_uid));
     }
@@ -53,7 +53,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
     private static void ServerNetwork(float height = 40f)
     {
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(-16f, 0f), new(0f, 0f), new(16f, 0f) },
-            new List<float> { height, height, height }, RoadConstants.DefaultRoadWidth);
+            new List<float> { height, height, height }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkPersistence.EnsureMetadataInstance();
         RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2, string)> { (new Vector2(-16f, 0f), "Road to the test location") },
@@ -118,7 +118,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         RoadNetworkSync.Publish();
         int before = RoadSpatialGrid.RoadNetworkVersion;
         // A change of the network (a regeneration publishes a new version).
-        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.DefaultRoadWidth);
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Assert.NotEqual(before, RoadSpatialGrid.RoadNetworkVersion);
         RoadNetworkSync.Publish(); RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
@@ -188,7 +188,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Equal(new[] { first }, _changes);
         Assert.Equal(1, Sent);
         // One change: one event, one send per validated peer.
-        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.DefaultRoadWidth);
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         int second = RoadSpatialGrid.RoadNetworkVersion;
         RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
@@ -372,7 +372,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         ClientWithReceivedNetwork();
         var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.RefuseOnReleasedNetwork());
         Assert.Equal(RoadLifecycleManager.NotTheServer, refused.Message);
-        Assert.Equal(RoadLifecycleManager.NotTheServer, RoadLifecycleManager.BeginForOperator(null, _ => { }));
+        Assert.Equal(RoadLifecycleManager.NotTheServer, RoadLifecycleManager.BeginForOperator(RoadRules.Plain, null, _ => { }));
     }
 
     /// <summary>

@@ -10,6 +10,11 @@ public static class RoadConstants
     public const float HalfZoneSize = ZoneSize / 2f;
     /// <summary>The zone a world coordinate falls in along one axis: the game's ZoneSystem.GetZone. The one owner of Zone, grid and cell arithmetic (docs/OWNERS.md).</summary>
     public static int ZoneIndex(float coordinate) => Mathf.FloorToInt((coordinate + HalfZoneSize) / ZoneSize);
+    /// <summary>The zones a square of half side <paramref name="reach"/> round <paramref name="p"/> may touch, x0..x1 by y0..y1: a
+    /// candidate range with a zone of slack each way (floor and ceiling of the bare division), for the caller to filter.</summary>
+    public static (int x0, int x1, int y0, int y1) ZonesWithin(Vector2 p, float reach) =>
+        (Mathf.FloorToInt((p.x - reach) / ZoneSize), Mathf.CeilToInt((p.x + reach) / ZoneSize),
+            Mathf.FloorToInt((p.y - reach) / ZoneSize), Mathf.CeilToInt((p.y + reach) / ZoneSize));
     public const float SeaLevel = 30f;
     // The water lines are read through RoadWater everywhere else (BannedSymbols.txt, RS0030); here is their home.
 #pragma warning disable RS0030
@@ -21,6 +26,10 @@ public static class RoadConstants
 #pragma warning restore RS0030
     public const float DeepWaterHeight = 28f;
     public const float ShallowWaterHeight = 30.5f;
+    /// <summary>THE most steps a structure's end is met by, up or down, for every kit (one cap of
+    /// 4, the Dvergr wood stair's): read through StructureEnds.MostEndSteps; past it
+    /// an end is met by a flight off its deck or not at all.</summary>
+    public const int EndStepsMost = 4;
     public const float TerrainDeltaMin = -8f;
     public const float TerrainDeltaMax = 8f;
     
@@ -92,15 +101,14 @@ public static class RoadConstants
     /// (BridgeLayout.StoneHeightReach 1), where a stone deck belongs (BridgeStructures.StoneBelongs). The price falls
     /// geometrically to it with the deck's height, as a viaduct's falls with its piers' (DvergrViaduct.HeightFactor), and the
     /// fall is weighted by the span from nothing at the longest ford (<see cref="MaxFordSpan"/>) to the whole at the longest
-    /// bridge (RoadPathfinder.BridgeHeightFactor): a short bridge may sit low, a long one is bought tall. 0.3: the maintainer's
-    /// choice (12 Nov 2026), milder than the viaduct's tenth at its price ceiling (DvergrViaduct.DefaultCeilingPriceShare), so
+    /// bridge (RoadPathfinder.BridgeHeightFactor): a short bridge may sit low, a long one is bought tall. 0.3: milder than the viaduct's tenth at its price ceiling (DvergrViaduct.DefaultCeilingPriceShare), so
     /// a tall crossing wins among a river's sites while few detours turn into new long bridges.</summary>
     public const float DefaultBridgeHeightShare = 0.3f;
     /// <summary>Starting a staircase in the Mountains (other biomes multiply it,
     /// RoadRules.StairPrice and its biome overrides): about a 1 km detour of easy road. Swept
     /// on RoadSeedA with stairs only where road cannot climb:
     /// 300/6 gave 457 staircases, 1000/10 371, 2000/10 243, 3000/20 183;
-    /// 1000/10 was picked; fixed in code, no config.</summary>
+    /// 1000/10 is used; fixed in code, no config.</summary>
     public const float DefaultStairCostFixed = 1000f;
     /// <summary>Per metre a staircase climbs, in the Mountains.</summary>
     public const float DefaultStairCostPerMeterClimbed = 10f;
@@ -129,7 +137,7 @@ public static class RoadConstants
     /// <summary>Per metre of a viaduct's end stairs, bank to deck, each end (stairs to or from a
     /// viaduct cost much more than ordinary stairs, so viaducts whose banks are both at about deck height are preferred): ten
     /// times an ordinary staircase's metre (<see cref="DefaultStairCostPerMeterClimbed"/>), so the 3 m most at both
-    /// ends (DvergrViaduct.MaxEndStairRise) adds 600, about a 64 m viaduct's own price, and a level pair of banks is
+    /// ends (StructureEnds.MostEndRise) adds 600, about a 64 m viaduct's own price, and a level pair of banks is
     /// bought over a stepped one wherever there is a choice.</summary>
     public const float DefaultViaductEndStairCostPerMeter = 100f;
 
@@ -186,6 +194,12 @@ public static class RoadConstants
     // is lost for it. Below the knee the losses arrive quickly - 25% loses
     // thirteen, 20% loses twenty-one, 15% loses thirty-nine - while above it
     // 50% saves nothing more and leaves roads at half again the grade.
+    //
+    // No road steps past the cap, with one written exception:
+    // the last-resort pitch, at most
+    // RoadPitches.PitchLength (8 m) at up to RoadPitches.PitchGrade (50 %),
+    // within RoadPitches.PitchBudget (1 km) per world. Those three are its
+    // only numbers; the offline grade gate exempts a pitch by them alone.
     public const float DefaultMaxRoadGrade = 0.35f;
 
     /// <summary>
@@ -228,7 +242,7 @@ public static class RoadConstants
     public static bool InWorld(Vector2 p) => ManualRoadDraft.IsFinite(p.x) && ManualRoadDraft.IsFinite(p.y) && p.sqrMagnitude < WorldRadius * WorldRadius;
 
     public const float SpatialGridSize = ZoneSize;
-    public const float DefaultRoadWidth = 4f;
+    public const float RoadWidth = 4f;
     public const float EdgeFalloffStart = 0.6f;
     public const int HeightSmoothingWindow = 41;
     public const float OverlapThreshold = 0.3f;

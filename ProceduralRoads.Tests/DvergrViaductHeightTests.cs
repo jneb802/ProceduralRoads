@@ -27,15 +27,15 @@ public sealed class DvergrViaductHeightTests : IDisposable
 
     public void Dispose()
     {
-        DvergrViaduct.CeilingPriceShare = DvergrViaduct.DefaultCeilingPriceShare;
-        DvergrViaduct.MinViaductPier = DvergrViaduct.DefaultMinViaductPier;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ViaductCeilingPriceShare = DvergrViaduct.DefaultCeilingPriceShare };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = DvergrViaduct.DefaultMinViaductPier };
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         _scope.Dispose();
     }
 
     private static RoadPathfinder Finder(WorldGenerator world, float approachReach = RoadConstants.DefaultViaductApproachReach) =>
-        new(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f, ViaductApproachReach = approachReach };
+        new(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f, ViaductApproachReach = approachReach };
 
     private static (Vector2 from, Vector2 to)? Jump(StepValley world, float z, float approachReach = RoadConstants.DefaultViaductApproachReach)
     {
@@ -45,7 +45,7 @@ public sealed class DvergrViaductHeightTests : IDisposable
     }
 
     private static float Tallest(StepValley world, (Vector2 from, Vector2 to) jump) =>
-        DvergrViaduct.TallestPier(DvergrViaduct.ValleyCrossing(jump.from, jump.to, world, out _)!, world);
+        DvergrViaduct.TallestPier(DvergrViaduct.ValleyCrossing(jump.from, jump.to, world, out _, TestRecord.Current)!, world, TestRecord.Current);
 
     // ------------------------------------------------- tall first
 
@@ -66,7 +66,7 @@ public sealed class DvergrViaductHeightTests : IDisposable
         // Over 10 m it pays clearly more for height than the inverse price does.
         Assert.True(DvergrViaduct.HeightFactor(14f) < 0.6f && DvergrViaduct.HeightFactor(17f) < 0.4f);
         // At a half share at the ceiling it is the inverse price.
-        DvergrViaduct.CeilingPriceShare = 0.5f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ViaductCeilingPriceShare = 0.5f };
         for (float h = 6f; h <= 26f; h += 0.5f) Assert.Equal(10f / h, DvergrViaduct.HeightFactor(h), 4);
     }
 
@@ -78,9 +78,9 @@ public sealed class DvergrViaductHeightTests : IDisposable
         {
             var w = new DvergrViaductTests.MistValley { Top = 80f, Depth = depth };
             _scope.WithWorld(w);
-            RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), w, out string why)!;
+            RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-32f, 0f), new Vector2(32f, 0f), w, out string why, TestRecord.Current)!;
             Assert.True(c != null, why);
-            return DvergrViaduct.Price(c, w, RoadConstants.DefaultViaductCostFixed, RoadConstants.DefaultViaductCostPerMeter, 0f);
+            return new RoadPathfinder(w, RoadRules.Plain) { ViaductEndStairCostPerMeter = 0f }.ViaductPrice(new DvergrViaduct.GradeDeck(c, w, TestRecord.Current));
         }
         float p12 = PriceAt(12.5f), p17 = PriceAt(16.5f), p22 = PriceAt(21.5f);
         Assert.True(p22 < p17 && p17 < p12, $"22 m {p22:F0}, 17 m {p17:F0}, 12 m {p12:F0}");
@@ -88,7 +88,7 @@ public sealed class DvergrViaductHeightTests : IDisposable
 
     /// <summary>One valley, 22 m deep (well under the 26 m ceiling) south of z = 0 and 13 m north of it, walls too steep to walk;
     /// the road runs along z = 100: it goes 100 m south to the 22 m piers rather than cross where it is. (Walls of 3, not 2:
-    /// as when the ceiling stood at 22 m, on walls of 2 the road takes stairs rather than either viaduct.)</summary>
+    /// on walls of 2 at a 22 m ceiling the road takes stairs rather than either viaduct.)</summary>
     [Fact]
     public void OfATallAndALowCrossingNearTheCeilingTheTallOneIsChosen()
     {
@@ -113,7 +113,7 @@ public sealed class DvergrViaductHeightTests : IDisposable
         Assert.True(Tallest(world, tall!.Value) >= 16f, $"crossed on {Tallest(world, tall.Value):F1} m piers");
 
         // Control: the inverse price (a half share at the ceiling) keeps the low crossing, its jump priced alone.
-        DvergrViaduct.CeilingPriceShare = 0.5f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { ViaductCeilingPriceShare = 0.5f };
         var low = Jump(world, 100f, approachReach: 0f);
         Assert.True(low.HasValue, "no viaduct at the inverse price");
         Assert.True(Tallest(world, low!.Value) < 14f, $"the inverse price crossed on {Tallest(world, low.Value):F1} m piers");
@@ -142,7 +142,7 @@ public sealed class DvergrViaductHeightTests : IDisposable
         var world = new StepValley { Depth = _ => depth };
         _scope.WithWorld(world);
         float half = 8f + depth / 1.2f + 2f;
-        RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out string why);
+        RoadCrossing? c = DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out string why, TestRecord.Current);
         Assert.True((c != null) == viaduct, $"{depth} m: {(c == null ? why : "built")}");
         if (!viaduct) Assert.Contains("floor", why);
         var jump = Jump(world, 0f);
@@ -160,11 +160,11 @@ public sealed class DvergrViaductHeightTests : IDisposable
         var world = new DvergrViaductTests.MistRiver { Bank = bed + height, Bed = bed };
         _scope.WithWorld(world);
         RoadCrossing c = DvergrViaductTests.River();
-        float tallest = DvergrViaduct.TallestPier(c, world);
+        float tallest = DvergrViaduct.TallestPier(c, world, TestRecord.Current);
         Assert.InRange(tallest, height - 0.6f, height + 0.6f);
         Assert.Equal(viaduct, tallest >= DvergrViaduct.MinViaductPier);
-        Assert.Equal(viaduct, DvergrViaduct.Applies(c, world));
-        List<StructurePiece> pieces = BridgeStructures.Solve(c, world, world.GetSeed());
+        Assert.Equal(viaduct, DvergrViaduct.Applies(c, world, TestRecord.Current));
+        List<StructurePiece> pieces = BridgeStructures.Solve(c, world, world.GetSeed(), TestRecord.Current);
         Assert.NotEmpty(pieces);
         Assert.Equal(viaduct, pieces.All(DvergrViaductTests.IsDvergr));
         if (!viaduct) Assert.DoesNotContain(pieces, DvergrViaductTests.IsDvergr);
@@ -177,9 +177,9 @@ public sealed class DvergrViaductHeightTests : IDisposable
         var world = new StepValley { Depth = _ => 13f };
         _scope.WithWorld(world);
         float half = 8f + 13f / 1.2f + 2f;
-        Assert.NotNull(DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out _));
-        DvergrViaduct.MinViaductPier = 15f;
-        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out string why));
+        Assert.NotNull(DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out _, TestRecord.Current));
+        RoadRules.AmbientForTests = RoadRules.Ambient with { MinViaductPier = 15f };
+        Assert.Null(DvergrViaduct.ValleyCrossing(new Vector2(-half, 0f), new Vector2(half, 0f), world, out string why, TestRecord.Current));
         Assert.Contains("under the 15 m floor", why);
         Assert.False(Jump(world, 0f).HasValue);
     }

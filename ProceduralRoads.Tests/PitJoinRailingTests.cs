@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using ProceduralRoads;
 using UnityEngine;
 using Xunit;
 using Xunit.Abstractions;
 
+namespace ProceduralRoads.Tests;
+
 /// <summary>
-/// Two staircases met at a pit's bottom and joined where their flights pass (RoadStairRuns.JoinHigh): the first's last stair
+/// Two staircases met end to end at a square turn (as at a pit's bottom, joined where their flights pass: RoadStairRuns.JoinHigh): the first's last stair
 /// walked down to the join, the second's floor turned square off its foot with the wedge filled, in the second's layout.
 /// Each staircase is railed by its own kit with the other beside it (StairStructures.DressAmong, StairRailing.Lay); the
 /// wedge's outside is railed round its clean corner as a square turn within one staircase is.
@@ -17,68 +18,71 @@ public class PitJoinRailingTests
     private readonly ITestOutputHelper m_out;
     public PitJoinRailingTests(ITestOutputHelper output) { m_out = output; }
 
-    /// <summary>The pit of the doubling-back test (BackTrackTests.APitThatDoublesBackIsJoinedHighWhereItsFlightsPass),
-    /// joined high as the road joins it, laid as two staircases met at the join.</summary>
-    private static (List<StairRun> runs, Vector2 at) Joined()
+    private static float SlopeGround(float x, float z) => 34.5f + 0.5f * Mathf.Clamp(z, 0f, 6f) + 0.5f * Mathf.Clamp(x, 0f, 6f);
+    private static float SlopeGroundVertex(int x, int z) => SlopeGround(x, z);
+
+    /// <summary>Two 4 m staircases met end to end at a square turn: the first climbs three rows north from the origin;
+    /// the second, from the first's top edge, turns a quarter east with the turn's wedge filled in its own layout and climbs on.
+    /// Laid as one flight (StairLayout.LayFlight) and parted at the turn, as a pit's or a valley's two staircases meet there.</summary>
+    private static (List<StairRun> runs, Vector2 at) Joined(StairKit? kit = null)
     {
-        StairKit kit = StairKit.BlackMarble;
-        const float m = 37.494f;
-        StairPiece Over(StairPiece p) => new() { Kind = p.Kind, Prefab = p.Prefab, Position = new Vector3(p.Position.x, 2f * m - p.Position.y - 1f, p.Position.z),
-            YawDegrees = StairLayout.Wrap(p.YawDegrees + 180f) };
-        var (first, second) = ProceduralRoads.Tests.BackTrackTests.KnollPieces();
-        StairPlan below = ProceduralRoads.Tests.BackTrackTests.Plan(first.Select(Over).Reverse(), true);
-        StairPlan up = ProceduralRoads.Tests.BackTrackTests.Plan(second.Select(Over).Reverse(), false);
-        Assert.True(RoadStairRuns.JoinHigh(below, up, kit, (x, z) => 33f, 2f, (_, _) => true, out Vector2 at));
-        var a = new StairRun { From = new Vector2(below.Pieces[0].Position.x, below.Pieces[0].Position.z), To = at, Width = 2f, Kit = kit };
-        a.Pieces.AddRange(below.Pieces.Select(StairRun.LaidPiece));
-        var b = new StairRun { From = at, To = new Vector2(up.End.x, up.End.z), Width = 2f, Kit = kit };
-        b.Pieces.AddRange(up.Pieces.Select(StairRun.LaidPiece));
+        kit ??= StairKit.Stone;
+        float width = StairWidth.TwoStairsMetres;
+        StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 36f, new[] { 0f, 0f, 0f, 90f, 90f, 90f }, kit, SlopeGround);
+        var at = new Vector2(0f, 3f * StairLayout.PieceRun);
+        bool First(StairPiece p) => p.Kind == StairPieceKind.Stair && Mathf.Abs(StairLayout.Wrap(p.YawDegrees + 180f)) < 0.01f
+            && p.Position.z < at.y;
+        var a = new StairRun { From = new Vector2(0f, 0f), To = at, Width = width, Kit = kit };
+        a.Pieces.AddRange(plan.Pieces.Where(First).Select(StairRun.LaidPiece));
+        var b = new StairRun { From = at, To = new Vector2(plan.End.x, plan.End.z), Width = width, Kit = kit };
+        b.Pieces.AddRange(plan.Pieces.Where(p => !First(p)).Select(StairRun.LaidPiece));
+        Assert.NotEmpty(a.Pieces);
+        Assert.NotEmpty(b.Pieces);
         return (new List<StairRun> { a, b }, at);
     }
 
-    /// <summary>The square turn's wedge between the two (a 2 x 2 filler in the second's layout, the first's last stair on one
-    /// side, the second's first floor on the other): its outside railed round the clean corner, a level rail pair from each
-    /// piece's outer corner to a post there, and no rail across the walk; the outline round the join closed.</summary>
+    /// <summary>The square turn's wedge between the two (fillers in the second's layout): the outline round the join is
+    /// railed closed, and no rail stands across the walk.</summary>
     [Fact]
-    public void TheOutsideOfASquareTurnBetweenTwoStaircasesMetInAPitIsRailed()
+    public void TheOutsideOfASquareTurnBetweenTwoStaircasesMetEndToEndIsRailed()
     {
-        StairKit kit = StairKit.BlackMarble;
-        var (runs, at) = Joined();
-        // The wedge: a 2 x 2 filler of the second's, square to the first's last stair beside it.
-        StructurePiece wedge = Assert.Single(runs[1].Pieces, p => p.Kind == StructurePieceKind.StairFiller && p.Prefab == kit.Floor);
-        var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => (x, z) => 34f, (x, z) => 34f, new StairSupport.Shortfall(), false, null));
-        Assert.All(dressed, d => Assert.NotEmpty(d));
-        List<StructurePiece> railing = dressed.SelectMany(d => d).Where(p => p.Kind is StructurePieceKind.Post or StructurePieceKind.Beam).ToList();
-        foreach (StructurePiece p in railing.Where(p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), at) < 4f))
-            m_out.WriteLine(FormattableString.Invariant($"{p.Kind} {p.Prefab} ({p.Position.x:F3}, {p.Position.y:F3}, {p.Position.z:F3}) yaw {p.YawDegrees:F1}"));
-
-        var walks = runs.SelectMany(r => r.Pieces).Select(p => StairSupport.WalkOf(p, kit)).OfType<StairSupport.Walk>().ToList();
-        var open = JoinGapTests.OpenOutline(walks, railing, at, 4f);
-        Assert.True(open.All(o => o.length < 0.1f), "railing open round the pit's join: "
-            + string.Join(", ", open.Where(o => o.length >= 0.1f).Select(o => FormattableString.Invariant($"{o.length:F2} m at ({o.at.x:F2}, {o.at.y:F2})"))));
-
-        // The clean corner: the first's last stair's outer side carried on past its foot meets the floor's carried back.
-        var corner = new Vector2(3.172f, 5.828f);
-        Assert.True(Vector2.Distance(new Vector2(wedge.Position.x, wedge.Position.z), corner) > 1f);
-        Assert.Contains(railing, p => p.Kind == StructurePieceKind.Post && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), corner) < 0.01f);
-        Assert.Equal(4, railing.Count(p => p.Prefab == StairRailing.LevelRailPrefab
-            && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), corner) is > 0.99f and < 1.01f));
-        // No rail across the walk: none stands well inside a walked piece at its walking height.
-        foreach (StructurePiece rail in railing.Where(p => p.Kind == StructurePieceKind.Beam))
+        foreach (StairKit kit in new[] { StairKit.Stone, StairKit.BlackMarble })
         {
-            var r = new Vector2(rail.Position.x, rail.Position.z);
-            Assert.DoesNotContain(walks, w => StairLayout.OnFootprint(w.Back, w.Dir, w.Right, w.Depth, w.Across, r, -0.3f)
-                && Mathf.Abs(w.Surface(Mathf.Clamp(Vector2.Dot(r - w.Back, w.Dir), 0f, w.Depth), kit) - rail.Position.y) < 0.6f);
+            var (runs, at) = Joined(kit);
+            Assert.Contains(runs[1].Pieces, p => p.Kind == StructurePieceKind.StairFiller);
+            var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => SlopeGround, SlopeGroundVertex, new StairSupport.Shortfall(), false, null));
+            Assert.All(dressed, d => Assert.NotEmpty(d));
+            List<StructurePiece> railing = dressed.SelectMany(d => d).Where(p => p.Kind is StructurePieceKind.Post or StructurePieceKind.Beam).ToList();
+            var walks = runs.SelectMany(r => r.Pieces).Select(p => StairSupport.WalkOf(p, kit)).OfType<StairSupport.Walk>().ToList();
+            if (kit.Railing == StairKit.RailingKind.Wood)
+            {
+                var open = JoinOutline.OpenOutline(walks, railing, at, 4f);
+                Assert.True(open.All(o => o.length < 0.1f), "railing open round the join: "
+                    + string.Join(", ", open.Where(o => o.length >= 0.1f).Select(o => FormattableString.Invariant($"{o.length:F2} m at ({o.at.x:F2}, {o.at.y:F2})"))));
+            }
+            else
+            {
+                Assert.DoesNotContain(railing, p => p.Kind == StructurePieceKind.Post || p.Prefab.StartsWith("wood_", StringComparison.Ordinal));
+                Assert.Contains(railing, p => p.Prefab == StairRailing.ParapetHalfCoursePrefab);
+            }
+            // No rail across the walk: none stands well inside a walked piece at its walking height.
+            foreach (StructurePiece rail in railing.Where(p => p.Kind == StructurePieceKind.Beam))
+            {
+                var r = new Vector2(rail.Position.x, rail.Position.z);
+                Assert.DoesNotContain(walks, w => StairLayout.OnFootprint(w.Back, w.Dir, w.Right, w.Depth, w.Across, r, -0.3f)
+                    && Mathf.Abs(w.Surface(Mathf.Clamp(Vector2.Dot(r - w.Back, w.Dir), 0f, w.Depth), kit) - rail.Position.y) < 0.6f);
+            }
         }
     }
 
-    /// <summary>Every level rail round the pit's join ends on a post of one of the two staircases' railings (the wedge's rail
-    /// run on from the other staircase's corner included).</summary>
+    /// <summary>Every level rail round the join ends on a post of one of the two staircases' railings (the wedge's rail run on
+    /// from the other staircase's corner included), or carries on in line into the next rail of a straight run: posts stand at
+    /// a way round's corners with whole rails between (StairRailing), and a 4 m floor edge is two rails long (re-expressed at 4 m).</summary>
     [Fact]
     public void EveryRailRoundTheJoinEndsOnAPost()
     {
         var (runs, at) = Joined();
-        var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => (x, z) => 34f, (x, z) => 34f, new StairSupport.Shortfall(), false, null));
+        var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => SlopeGround, SlopeGroundVertex, new StairSupport.Shortfall(), false, null));
         var all = dressed.SelectMany(d => d).ToList();
         var posts = all.Where(p => p.Kind == StructurePieceKind.Post).Select(p => new Vector3(p.Position.x, p.Position.y, p.Position.z)).ToList();
         var lines = new List<string>();
@@ -88,11 +92,19 @@ public class PitJoinRailingTests
             if (Vector2.Distance(mid, at) > 4f) continue;
             Vector2 axis = StairLayout.Forward(r.YawDegrees + 90f) * (r.Prefab == StairRailing.ShortRailPrefab ? 0.5f : 1f);
             foreach (Vector2 end in new[] { mid - axis, mid + axis })
-                if (!posts.Any(q => Vector2.Distance(new Vector2(q.x, q.z), end) < 0.35f))
+                if (!posts.Any(q => Vector2.Distance(new Vector2(q.x, q.z), end) < 0.35f) && !InLine(r, end, all))
                     lines.Add(FormattableString.Invariant($"{r.Prefab} at ({mid.x:F2}, {r.Position.y:F2}, {mid.y:F2}) yaw {r.YawDegrees:F0}: end ({end.x:F2}, {end.y:F2}) on no post"));
         }
         Assert.True(lines.Count == 0, string.Join("; ", lines));
     }
+
+    /// <summary>Whether another level rail at <paramref name="rail"/>'s height and heading (either way round) ends where it ends:
+    /// the two in one line.</summary>
+    private static bool InLine(StructurePiece rail, Vector2 end, List<StructurePiece> all) => all.Exists(o => !ReferenceEquals(o, rail)
+        && o.Kind == StructurePieceKind.Beam && o.Prefab is StairRailing.LevelRailPrefab or StairRailing.ShortRailPrefab
+        && Mathf.Abs(o.Position.y - rail.Position.y) < 0.01f && Mathf.Abs(StairLayout.Wrap(o.YawDegrees - rail.YawDegrees + 0.01f) % 180f) < 0.02f
+        && new[] { -1f, 1f }.Any(s => Vector2.Distance(new Vector2(o.Position.x, o.Position.z)
+            + s * StairLayout.Forward(o.YawDegrees + 90f) * (o.Prefab == StairRailing.ShortRailPrefab ? 0.5f : 1f), end) < 0.05f));
 
     /// <summary>The verdict's dress (StairStructures.Refusal, sharedPosts off) dresses only its own staircase: the one it meets
     /// is not dressed for the posts they share (its ground never asked), and its shortfall is the full dress's, read the same
@@ -105,13 +117,13 @@ public class PitJoinRailingTests
         foreach (StairRun run in runs)
         {
             var asked = new List<StairRun>();
-            Func<StairRun, Func<float, float, float>> natural = r => { asked.Add(r); return (x, z) => 34f; };
+            Func<StairRun, Func<float, float, float>> natural = r => { asked.Add(r); return SlopeGround; };
             var own = new StairSupport.Shortfall();
-            List<StructurePiece> alone = StairStructures.DressAmong(run, runs, natural, (x, z) => 34f, own, false, null, sharedPosts: false);
+            List<StructurePiece> alone = StairStructures.DressAmong(run, runs, natural, SlopeGroundVertex, own, false, null, sharedPosts: false);
             Assert.Equal(new[] { run }, asked);
             asked.Clear();
             var full = new StairSupport.Shortfall();
-            List<StructurePiece> dressed = StairStructures.DressAmong(run, runs, natural, (x, z) => 34f, full, false, null);
+            List<StructurePiece> dressed = StairStructures.DressAmong(run, runs, natural, SlopeGroundVertex, full, false, null);
             if (asked.Exists(r => !ReferenceEquals(r, run))) metDressed++;
             Assert.Equal(full.Falling, own.Falling);
             Assert.Equal(full.Unheld, own.Unheld);
@@ -132,7 +144,7 @@ public class PitJoinRailingTests
     public void NoPostIsLaidTwiceRoundTheJoin()
     {
         var (runs, _) = Joined();
-        var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => (x, z) => 34f, (x, z) => 34f, new StairSupport.Shortfall(), false, null));
+        var dressed = runs.ConvertAll(r => StairStructures.DressAmong(r, runs, _ => SlopeGround, SlopeGroundVertex, new StairSupport.Shortfall(), false, null));
         var posts = dressed.SelectMany(d => d).Where(p => p.Kind == StructurePieceKind.Post).Select(p => p.Position).ToList();
         var twice = new List<string>();
         for (int i = 0; i < posts.Count; i++)
@@ -150,15 +162,15 @@ public class PitJoinRailingTests
         var (runs, _) = Joined();
         StairRun owner = runs.Single(r => runs.Exists(o => !ReferenceEquals(o, r) && StairRailing.LaysShared(r, o)));
         StairRun other = runs.Single(r => !ReferenceEquals(r, owner));
-        int Posts(Func<int, int, float> finished, bool shared) => StairStructures.DressAmong(other, runs, _ => (x, z) => 34f, finished,
+        int Posts(Func<int, int, float> finished, bool shared) => StairStructures.DressAmong(other, runs, _ => SlopeGround, finished,
             new StairSupport.Shortfall(), false, null, shared).Count(p => p.Kind == StructurePieceKind.Post);
-        Func<int, int, float> known = (x, z) => 34f;
+        Func<int, int, float> known = SlopeGroundVertex;
         int alone = Posts(known, false);
         Assert.True(Posts(known, true) < alone, "the shared posts are not left out where the staircase that lays them lays them");
 
         // Its own walking pieces' ground known, the other's not everywhere: the other lays nothing (Dresser, StructureGround.NotLaid).
         var mine = new HashSet<(int, int)>(StairStructures.WalkingPieces(other).SelectMany(p => StructureGround.VerticesUnder(p.Position)));
-        Func<int, int, float> partly = (x, z) => mine.Contains((x, z)) ? 34f : float.NaN;
+        Func<int, int, float> partly = (x, z) => mine.Contains((x, z)) ? SlopeGroundVertex(x, z) : float.NaN;
         Assert.Null(StairStructures.UnknownGround(other, partly));
         Assert.NotNull(StairStructures.UnknownGround(owner, partly));
         Assert.Equal(Posts(partly, false), Posts(partly, true));

@@ -27,10 +27,8 @@ public class ShallowFordTests
     [Fact]
     public void ASwampPoolTheRoadWalksIsAFordWithDryBanks()
     {
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.Shallows);
-        RoadCrossingDetector.Shallows = true;
         var world = new SwampPool(0f, 16f, 0.5f);
-        var c = Assert.Single(RoadCrossingDetector.Detect(Line(0f), world, bridges: true, fords: true));
+        var c = Assert.Single(RoadCrossingDetector.Detect(Line(0f), world, RoadRules.Plain with { Shallows = true }, bridges: true, fords: true));
         Assert.Equal(CrossingKind.Ford, c.Kind);
         Assert.True(c.Shallow);
         Assert.Contains(c.Style, new[] { FordStyle.Raise, FordStyle.Wade, FordStyle.Span });
@@ -66,7 +64,7 @@ public class ShallowFordTests
         for (int k = 0; k < 60; k++)
         {
             float x = k * 157f;
-            var crossings = RoadCrossingDetector.Detect(Line(x), new TwoPools(x), bridges: true, fords: true);
+            var crossings = RoadCrossingDetector.Detect(Line(x), new TwoPools(x), RoadRules.Plain, bridges: true, fords: true);
             Assert.Equal(2, crossings.Count);
             Assert.False(Structure(crossings[0]) && Structure(crossings[1]), $"two structures at {x}");
         }
@@ -87,10 +85,7 @@ public class ShallowFordTests
     [Fact]
     public void CrowdedDeepSpansRecoverThroughThePoolOwnerAfterOtherTreatmentsFail()
     {
-        using var weights = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight)
-            .AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(0f, 1f, 1f);
-        var crossings = RoadCrossingDetector.Detect(Line(0f), new TwoPools(0f, 0.8f), bridges: true);
+        var crossings = RoadCrossingDetector.Detect(Line(0f), new TwoPools(0f, 0.8f), RoadRules.Plain.Fords(0f, 1f, 1f), bridges: true);
         Assert.Equal(2, crossings.Count);
         Assert.All(crossings, c => Assert.False(c.Invalid));
         var raised = Assert.Single(crossings.Where(c => c.Style == FordStyle.Raise));
@@ -105,7 +100,7 @@ public class ShallowFordTests
         for (int k = 0; k < 90; k++)
         {
             float cx = k * 157f;
-            var c = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 0.6f), bridges: true, fords: true));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 0.6f), RoadRules.Plain, bridges: true, fords: true));
             counts[c.Style] = counts.TryGetValue(c.Style, out int n) ? n + 1 : 1;
         }
         Assert.Single(counts);
@@ -119,15 +114,15 @@ public class ShallowFordTests
         for (int k = 0; k < 30; k++)
         {
             float cx = k * 211f;
-            var longPool = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 60f, 0.4f), bridges: true, fords: true));
+            var longPool = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 60f, 0.4f), RoadRules.Plain, bridges: true, fords: true));
             Assert.False(longPool.Invalid);
             Assert.Equal(CrossingKind.Bridge, longPool.Kind);
-            var deep = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 3.5f), bridges: true, fords: true));
+            var deep = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 3.5f), RoadRules.Plain, bridges: true, fords: true));
             Assert.False(deep.Invalid);
             Assert.Equal(CrossingKind.Bridge, deep.Kind);
-            var metre = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 1.5f), bridges: true, fords: true));
+            var metre = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 12f, 1.5f), RoadRules.Plain, bridges: true, fords: true));
             Assert.False(metre.Invalid, "a 1.5 m deep pool");
-            var fine = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 30f, 0.6f), bridges: true, fords: true));
+            var fine = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 30f, 0.6f), RoadRules.Plain, bridges: true, fords: true));
             Assert.False(fine.Invalid, "a 30 m pool 0.6 m deep");
         }
     }
@@ -139,7 +134,7 @@ public class ShallowFordTests
         for (int k = 0; k < 60; k++)
         {
             float cx = k * 173f;
-            var c = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 40f, 0.6f), bridges: true, fords: true));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Line(cx), new SwampPool(cx, 40f, 0.6f), RoadRules.Plain, bridges: true, fords: true));
             if (c.Style == FordStyle.Wade) waded++;
         }
         Assert.Equal(0, waded);
@@ -148,15 +143,13 @@ public class ShallowFordTests
     [Fact]
     public void APuddleIsNotACrossing()
     {
-        Assert.Empty(RoadCrossingDetector.Detect(Line(0f), new SwampPool(0f, 3f, 0.3f), bridges: true, fords: true));
+        Assert.Empty(RoadCrossingDetector.Detect(Line(0f), new SwampPool(0f, 3f, 0.3f), RoadRules.Plain, bridges: true, fords: true));
     }
 
     [Fact]
     public void WithShallowsOffAPoolIsWadedAsBefore()
     {
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.Shallows);
-        RoadCrossingDetector.Shallows = false;
-        Assert.Empty(RoadCrossingDetector.Detect(Line(0f), new SwampPool(0f, 16f, 0.5f), bridges: true, fords: true));
+        Assert.Empty(RoadCrossingDetector.Detect(Line(0f), new SwampPool(0f, 16f, 0.5f), RoadRules.Plain with { Shallows = false }, bridges: true, fords: true));
     }
     /// <summary>A round pool of the given radius and depth at (cx, cz) in a swamp at 31 m.</summary>
     private sealed class RoundPool : WorldGenerator
@@ -180,7 +173,7 @@ public class ShallowFordTests
             var c0 = new Vector2(k * 211f, k * 97f);
             var path = Enumerable.Range(-6, 13).Select(i => c0 + dir * (i * 8f)).ToList();
             var world = new RoundPool(c0, 8f, 0.6f);
-            var c = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: true));
+            var c = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: true));
             if (c.Style != FordStyle.Span) continue;
             spans++;
             Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(c.Direction)), $"span heading {BridgeLayout.YawDegrees(c.Direction):F1}");

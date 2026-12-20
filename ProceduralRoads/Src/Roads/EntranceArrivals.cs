@@ -51,6 +51,10 @@ internal static class EntranceArrivals
     /// for the log (the last laid wins).</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), string> s_rung = new();
 
+    /// <summary>The ring rung recorded at the location at <paramref name="centre"/> is gone: the end kept there was trimmed back to a
+    /// junction (RoadNetworkGenerator.TrimSecondWaysIn).</summary>
+    internal static void ForgetRing(Vector2 centre) => s_rung.TryRemove(RoadNetworkGenerator.LocationKey(centre), out _);
+
     /// <summary>A road laid with its end kept at <paramref name="location"/>'s ring on <paramref name="rung"/> (none of its ways onto a
     /// landing laid there). A road planned but not laid records nothing: the log reads what was built.</summary>
     public static void Ring(PlacedLocation location, string rung)
@@ -87,7 +91,7 @@ internal static class EntranceArrivals
 
     /// <summary>One line per destination of <paramref name="selected"/> with entrances: reached at an entrance, at its fallback, not
     /// placed first (its entrances not aimed for), or unreached.</summary>
-    public static void Log(List<(string name, Vector3 position, float radius)> selected)
+    public static void Log(List<(string name, Vector3 position, float radius)> selected, RoadRules rules)
     {
         foreach (var d in selected)
         {
@@ -96,7 +100,7 @@ internal static class EntranceArrivals
             string? prefab = ready ? placed.Record.Prefab : LocationPrefabLevelling.PrefabAt(centre);
             // One [ARRIVAL] line per destination: the rung its road arrived on (placed first), else whether it is reached; the same
             // verdict the [ENTRANCE] line prints (ArrivalRung, from what was laid).
-            bool reached = RoadNetworkGenerator.Reached(d.position, d.radius, d.name);
+            bool reached = RoadNetworkGenerator.Reached(d.position, d.radius, rules, d.name);
             var key = RoadNetworkGenerator.LocationKey(centre);
             bool wasLaid = s_laid.TryGetValue(key, out var laid);
             string rungAt = !ready ? (reached ? "notplaced-reached" : "notplaced-unreached") : ArrivalRung(centre, reached, wasLaid, laid);

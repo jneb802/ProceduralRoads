@@ -73,8 +73,8 @@ public class PlacedLocationLandingLevelTests : IDisposable
         PlacedLocationShape.Of(new Vector2(0f, 0f), 0f, Flat, 20f, TowerRocks, TowerGround, root: Root);
 
     /// <summary>Every landing a road or a staircase may be aimed at is level with the tower's entrance: the shelf 1.8 m under
-    /// its flat is not one. Before, a landing could stand 2 m off the entrance (a number of its own), looser than the level
-    /// a road reaches a location at, and a road carried onto the shelf counted the tower reached on its landing.</summary>
+    /// its flat is not one: a landing is held to the level a road reaches a location at, never a looser number of its own, so
+    /// a road carried onto the shelf does not count the tower reached on its landing.</summary>
     [Fact]
     public void NoLandingStandsFurtherOffTheEntranceThanAStepAndAHalf()
     {
@@ -100,10 +100,10 @@ public class PlacedLocationLandingLevelTests : IDisposable
             Centre = new Vector2(0f, 0f), RoadTail = new List<Vector2> { before, end },
         };
 
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, Tower(), 4f, TowerGround, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(request, Tower(), 4f, TowerGround, out string why, TestRecord.Current);
 
         // No road gets past the boulders onto the flat from here: none is laid, and the planner tries a staircase onto it
-        // (the Mountains) or its other routes. Before, the road was laid onto the shelf, ending at 102.67 m.
+        // (the Mountains) or its other routes. No road is laid onto the shelf, ending at 102.67 m.
         if (road != null)
             Assert.InRange(road.Heights[road.Heights.Count - 1], Root - RoadNetworkGenerator.ReachRise, Root + RoadNetworkGenerator.ReachRise);
         else
@@ -127,11 +127,11 @@ public class PlacedLocationLandingLevelTests : IDisposable
         {
             var path = new List<Vector2>();
             for (int i = 0; i <= 12; i++) path.Add(Vector2.Lerp(from, to, i / 12f));
-            RoadSpatialGrid.PlannedPath plan = RoadSpatialGrid.PlanRoadPath(path, 4f, WorldGenerator.instance!)!;
+            RoadSpatialGrid.PlannedPath plan = RoadSpatialGrid.PlanRoadPath(path, 4f, WorldGenerator.instance!, RoadRules.Plain)!;
             Assert.NotNull(plan);
             return ((string refusal, string why)?)endNotLevel.Invoke(null, new object[] {
-                path, new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadStairSpan>(), new List<RoadStairSpan>(),
-                path[0], 0f, new Vector2(0f, 0f), 26f, false, true, true }) is (_, string why) ? why : null;
+                path, new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadStairSpan>(),
+                path[0], 0f, new Vector2(0f, 0f), 26f, false, true, TestRecord.Current, true }) is (_, string why) ? why : null;
         }
 
         Assert.Equal(63.2f, RoadNetworkGenerator.ArrivalHeight(new Vector2(0f, 0f), 26f, new Vector2(-10f, 24.5f))!.Value, 2);

@@ -12,8 +12,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// Crossings on every heading the search walks: a river and a Mistlands valley lying square to a knight's heading (2, 1)
 /// are crossed on that heading by a generated road, and built on the hammer's nearest heading (22.5 degrees), each
-/// structure's line turned about its middle (BridgeLayout.TurnedOntoPlaceableHeading). Before, the search jumped water
-/// and valleys on the grid's eight headings only, so such a site was crossed slantwise on a longer deck or not at all.
+/// structure's line turned about its middle (BridgeLayout.TurnedOntoPlaceableHeading), not only on the grid's eight headings,
+/// so such a site is not crossed slantwise on a longer deck or left uncrossed.
 /// </summary>
 public sealed class KnightHeadingCrossingTests : IDisposable
 {
@@ -79,9 +79,9 @@ public sealed class KnightHeadingCrossingTests : IDisposable
     {
         var world = new SlantRiver();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f };
         SetPathfinder(finder);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-96f, 0f, -48f), 0f, new Vector3(96f, 0f, 48f), 0f, 4f, "knight river"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-96f, 0f, -48f), 0f, new Vector3(96f, 0f, 48f), 0f, 4f, TestRecord.Current, "knight river"));
         RoadCrossing bridge = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
         Assert.Equal(CrossingKind.Bridge, bridge.Kind);
         float heading = BridgeLayout.YawDegrees(bridge.Direction);
@@ -89,29 +89,28 @@ public sealed class KnightHeadingCrossingTests : IDisposable
         // On the hammer's nearest heading to the knight's, not slantwise on a grid heading 18 degrees further round.
         Assert.True(OffKnight(bridge.Direction) < BridgeLayout.PlaceableHeadingStep * 0.5f, $"built at {heading:F2} deg");
         Assert.True(bridge.Width < 64f, $"a {bridge.Width:F1} m deck over a 48 m river");
-        Assert.NotEmpty(BridgeStructures.Solve(bridge, world, 1));
+        Assert.NotEmpty(BridgeStructures.Solve(bridge, world, 1, TestRecord.Current));
     }
 
     /// <summary>Mistlands viaducts only: a valley viaduct is offered on the grid's eight headings, water crossings on all
     /// sixteen (RoadPathfinder.ViaductDirections). A valley square to a knight's heading, which a generated road crosses beside
-    /// the knight's river of the test above, is crossed on a grid heading's viaduct, met at both ends and built of the kit.
-    /// Before, the cheaper knight's viaduct was bought first, at every valley.</summary>
+    /// the knight's river of the test above, is crossed on a grid heading's viaduct, met at both ends and built of the kit.</summary>
     [Fact]
     public void AValleySquareToAKnightsHeadingIsCrossedOnAGridHeadingsViaduct()
     {
         var world = new SlantMistValley();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-96f, 0f, -48f), 0f, new Vector3(96f, 0f, 48f), 0f, 4f, "knight valley"));
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(-96f, 0f, -48f), 0f, new Vector3(96f, 0f, 48f), 0f, 4f, TestRecord.Current, "knight valley"));
         var all = RoadNetworkGenerator.GetRoadCrossings();
         Assert.True(all.Count == 1, $"{all.Count} crossings; jumps {string.Join(";", finder.LastViaductJumps)}; stairs {StairStructures.Runs.Count}");
         RoadCrossing viaduct = all[0];
         Assert.True(viaduct.ValleyJump);
         Assert.False(RoadNetworkGenerator.OnAKnightsHeading(viaduct), $"{viaduct}");
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(viaduct.Direction), 0.5f));
-        Assert.True(DvergrViaduct.Applies(viaduct, world));
-        Assert.All(BridgeStructures.Solve(viaduct, world, world.GetSeed()), p => Assert.True(IsDvergr(p), p.Prefab));
+        Assert.True(DvergrViaduct.Applies(viaduct, world, TestRecord.Current));
+        Assert.All(BridgeStructures.Solve(viaduct, world, world.GetSeed(), TestRecord.Current), p => Assert.True(IsDvergr(p), p.Prefab));
         Assert.True(RoadSpatialGrid.TryGetRoadWithin(viaduct.FromBank, 3f, out _), $"no road at {viaduct.FromBank}");
         Assert.True(RoadSpatialGrid.TryGetRoadWithin(viaduct.ToBank, 3f, out _), $"no road at {viaduct.ToBank}");
     }
@@ -125,14 +124,14 @@ public sealed class KnightHeadingCrossingTests : IDisposable
         var world = new SlantRiver();
         _scope.WithWorld(world);
         Vector2 a = new(-96f, -48f), b = new(96f, 48f);
-        var free = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f }.FindPath(a, b);
-        var kept = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f };
+        var free = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f }.FindPath(a, b);
+        var kept = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f };
         kept.KeepToGridHeadingsAt(new Vector2(0f, 0f), 1000f);
         var square = kept.FindPath(a, b);
         Assert.NotNull(free);
         Assert.NotNull(square);
-        RoadCrossing onKnight = Assert.Single(RoadCrossingDetector.Detect(free!, world, bridges: true, fords: false));
-        RoadCrossing onGrid = Assert.Single(RoadCrossingDetector.Detect(square!, world, bridges: true, fords: false));
+        RoadCrossing onKnight = Assert.Single(RoadCrossingDetector.Detect(free!, world, RoadRules.Plain, bridges: true, fords: false));
+        RoadCrossing onGrid = Assert.Single(RoadCrossingDetector.Detect(square!, world, RoadRules.Plain, bridges: true, fords: false));
         onKnight.Searched = RoadNetworkGenerator.SearchedMoves(free!, onKnight);
         onGrid.Searched = RoadNetworkGenerator.SearchedMoves(square!, onGrid);
         Assert.True(RoadNetworkGenerator.OnAKnightsHeading(onKnight), $"{onKnight}");
@@ -145,7 +144,7 @@ public sealed class KnightHeadingCrossingTests : IDisposable
 
     /// <summary>A knight's crossing refused for an end not met keeps its site to the grid's headings and bans nothing
     /// (RoadNetworkGenerator.BanForTheNextSearch): the next search crosses the same river on a grid heading, the square
-    /// crossing the retry is for. Banned first, as before, the site's square crossing fell under the knight's ban too (a ban
+    /// crossing the retry is for. Banned first, the site's square crossing would fall under the knight's ban too (a ban
     /// matches any crossing within a cell of its banks). With no fallback left it is banned.</summary>
     [Fact]
     public void AKnightsUnmetCrossingIsRetriedOnTheGridBeforeItsSiteIsBanned()
@@ -153,9 +152,9 @@ public sealed class KnightHeadingCrossingTests : IDisposable
         var world = new SlantRiver();
         _scope.WithWorld(world);
         Vector2 a = new(-96f, -48f), b = new(96f, 48f);
-        var finder = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f };
         var first = finder.FindPath(a, b)!;
-        RoadCrossing knight = Assert.Single(RoadCrossingDetector.Detect(first, world, bridges: true, fords: false));
+        RoadCrossing knight = Assert.Single(RoadCrossingDetector.Detect(first, world, RoadRules.Plain, bridges: true, fords: false));
         knight.Searched = RoadNetworkGenerator.SearchedMoves(first, knight);
         Assert.True(RoadNetworkGenerator.OnAKnightsHeading(knight));
         Assert.True(RoadNetworkGenerator.BanForTheNextSearch(finder, new List<RoadCrossing> { knight }, knight, fallbackLeft: true));
@@ -163,20 +162,20 @@ public sealed class KnightHeadingCrossingTests : IDisposable
         Assert.NotNull(again);
         // Within the site only a grid heading crosses now; the knight's jump itself is not banned (nothing is), so a knight's
         // crossing outside the site may still be taken.
-        foreach (RoadCrossing c in RoadCrossingDetector.Detect(again!, world, bridges: true, fords: false))
+        foreach (RoadCrossing c in RoadCrossingDetector.Detect(again!, world, RoadRules.Plain, bridges: true, fords: false))
         {
             c.Searched = RoadNetworkGenerator.SearchedMoves(again!, c);
             if (Vector2.Distance(c.Center, knight.Center) <= knight.Width * 0.5f + RoadPathfinder.CellSize)
                 Assert.False(RoadNetworkGenerator.OnAKnightsHeading(c), $"{c} at the knight's site");
         }
         // The site's square crossing is open: kept to the grid on the whole river, the search crosses square, at the site.
-        var square = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f };
+        var square = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f };
         Assert.True(RoadNetworkGenerator.BanForTheNextSearch(square, new List<RoadCrossing> { knight }, knight, fallbackLeft: true));
         square.KeepToGridHeadingsAt(new Vector2(0f, 0f), 1000f);
-        RoadCrossing onGrid = Assert.Single(RoadCrossingDetector.Detect(square.FindPath(a, b)!, world, bridges: true, fords: false));
+        RoadCrossing onGrid = Assert.Single(RoadCrossingDetector.Detect(square.FindPath(a, b)!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.True(Vector2.Distance(onGrid.Center, knight.Center) <= knight.Width * 0.5f + RoadPathfinder.CellSize, $"{onGrid} not at {knight}");
-        // No fallback left: the knight's crossing is banned as before.
-        var spent = new RoadPathfinder(world) { Bridges = true, Fords = false, Meander = 0f };
+        // No fallback left: the knight's crossing is banned.
+        var spent = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false, Meander = 0f };
         Assert.False(RoadNetworkGenerator.BanForTheNextSearch(spent, new List<RoadCrossing> { knight }, knight, fallbackLeft: false));
     }
 

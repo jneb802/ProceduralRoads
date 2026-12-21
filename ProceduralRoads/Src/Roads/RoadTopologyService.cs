@@ -16,10 +16,14 @@ public static class RoadTopologyService
 {
     private const string RequestRpc = "ProceduralRoads.Topology.Request1";
     private const string DataRpc = "ProceduralRoads.Topology.Data1";
+    private const string JobsRequestRpc = "ProceduralRoads.BridgeJobs.Request1";
+    private const string JobsDataRpc = "ProceduralRoads.BridgeJobs.Data1";
     private const byte KindChunk = 1;
     private const byte KindLinkDelta = 2;
     private const byte KindGeometryDelta = 3;
     private const byte KindOverlay = 4;
+    private const byte KindJobsFull = 1;
+    private const byte KindJobsUpdate = 2;
     /// <summary>The largest piece of a copy sent in one message, under the transport's reliable message size.</summary>
     private const int ChunkBytes = 256 * 1024;
     /// <summary>Maximum number of peers sent a full topology snapshot per server frame so join storms or resyncs never spike a tick.</summary>
@@ -31,6 +35,8 @@ public static class RoadTopologyService
     private static ZRoutedRpc? s_rpc;
     private static Task<RoadTopology>? s_building;
     private static int s_buildingVersion, s_failedVersion;
+    private static int s_builtJobsLinkRevision = -1, s_buildingJobsLinkRevision = -1, s_failedJobsLinkRevision = -1;
+    private static bool s_jobsSubscribed;
     /// <summary>Client: the one initial request of this session has been sent.</summary>
     private static bool s_requested;
     /// <summary>Server: subscribed peers and the topology hash each peer was last sent (0: awaiting full snapshot).</summary>
@@ -38,6 +44,8 @@ public static class RoadTopologyService
     /// <summary>Server: FIFO queue of peers awaiting a paced full snapshot.</summary>
     private static readonly Queue<long> s_fullSendQueue = new();
     private static readonly HashSet<long> s_fullSendQueued = new();
+    /// <summary>Server: modded peers that requested the bridge jobs copy; pushed once on join and once per change.</summary>
+    private static readonly HashSet<long> s_jobPeers = new();
     private static long s_receivingHash;
     private static byte[][]? s_received;
 
@@ -45,11 +53,38 @@ public static class RoadTopologyService
     public static RoadTopology? Current { get; private set; }
     /// <summary>Counts every change of <see cref="Current"/> in this session.</summary>
     public static int Revision { get; private set; }
+    /// <summary>The <see cref="BridgeJobRegistry.LinkRevision"/> reflected in <see cref="Current"/> (-1 when none built yet).</summary>
+    public static int BridgeJobsLinkRevision => s_builtJobsLinkRevision;
     /// <summary>Whether there is a copy with road in it.</summary>
     public static bool Ready => Current != null && Current.PointCount > 0;
+    /// <summary>Diagnostics/tests: how many full background <see cref="RoadTopology.Build"/> runs started in this session.</summary>
+    internal static int FullBuildsStarted { get; private set; }
+    /// <summary>Diagnostics/tests: how many sub-millisecond supernode overlay link deltas applied in this session.</summary>
+    internal static int LinkDeltasApplied { get; private set; }
+    /// <summary>Diagnostics/tests: how many compact <see cref="KindLinkDelta"/> packets were sent in this session.</summary>
+    internal static int LinkDeltaPacketsSent { get; private set; }
+
+    /// <summary>Whether the server needs to rebuild topology for the given network version and bridge-job link revision.</summary>
+    internal static bool NeedsRebuild(int networkVersion, int jobsLinkRevision)
+    {
+        if (Current != null && Current.NetworkVersion == networkVersion && s_builtJobsLinkRevision == jobsLinkRevision)
+            return false;
+        if (s_failedVersion == networkVersion && s_failedJobsLinkRevision == jobsLinkRevision)
+            return false;
+        return true;
+    }
 
 #if ROADS_TESTS
     internal static Action<long, byte, ZPackage>? OnDataSentForTests;
+
+    /// <summary>Tests: installs a topology directly and bumps Revision/BridgeJobsLinkRevision.</summary>
+    internal static void PublishForTests(RoadTopology? topology, int jobsLinkRevision = 0)
+    {
+        s_builtJobsLinkRevision = topology != null ? jobsLinkRevision : -1;
+        Publish(topology);
+    }
+
+    /// <summary>Tests: resets service session, peer state, counters, and current topology.</summary>
     internal static void ResetForTests() { OnDataSentForTests = null; Forget(); }
     internal static void SubscribePeerForTests(long peer, long hash) => s_peerHash[peer] = hash;
     internal static void DispatchForTests(RoadTopology? previous, RoadTopology current)
@@ -74,6 +109,13 @@ public static class RoadTopologyService
             s_rpc = ZRoutedRpc.instance;
             s_rpc.Register<ZPackage>(RequestRpc, OnRequest);
             s_rpc.Register<ZPackage>(DataRpc, OnData);
+            s_rpc.Register<ZPackage>(JobsRequestRpc, OnJobsRequest);
+            s_rpc.Register<ZPackage>(JobsDataRpc, OnJobsData);
+        }
+        if (!s_jobsSubscribed)
+        {
+            s_jobsSubscribed = true;
+            BridgeJobRegistry.Changed += OnBridgeJobsChanged;
         }
         if (RoadLifecycleManager.HoldsTheNetwork) ServerTick();
         else ClientTick();
@@ -81,8 +123,13 @@ public static class RoadTopologyService
 
     private static void Forget()
     {
-        s_session = null; s_rpc = null; s_building = null; s_buildingVersion = s_failedVersion = 0; s_requested = false;
-        s_peerHash.Clear(); s_fullSendQueue.Clear(); s_fullSendQueued.Clear(); s_received = null; s_receivingHash = 0;
+        s_session = null; s_rpc = null; s_building = null;
+        s_buildingVersion = s_failedVersion = 0;
+        s_builtJobsLinkRevision = s_buildingJobsLinkRevision = s_failedJobsLinkRevision = -1;
+        s_requested = false;
+        s_peerHash.Clear(); s_fullSendQueue.Clear(); s_fullSendQueued.Clear(); s_jobPeers.Clear();
+        s_received = null; s_receivingHash = 0;
+        FullBuildsStarted = 0; LinkDeltasApplied = 0; LinkDeltaPacketsSent = 0;
         Publish(null);
     }
 
@@ -98,16 +145,92 @@ public static class RoadTopologyService
     /// <see cref="KindLinkDelta"/> packet to every live subscriber at the prior hash (falling back to paced full
     /// snapshot for any lagging peer). Returns true when the topology updated.
     /// </summary>
-    internal static bool ApplyLinkStates(IReadOnlyDictionary<string, bool> activeByKey)
+    internal static bool ApplyLinkStates(IReadOnlyDictionary<string, bool> activeByKey) =>
+        ApplyLinkStatesCore(activeByKey, requireServer: true);
+
+    private static bool ApplyLinkStatesCore(IReadOnlyDictionary<string, bool> activeByKey, bool requireServer)
     {
-        if (!RoadLifecycleManager.HoldsTheNetwork || activeByKey == null || activeByKey.Count == 0) return false;
+        if ((requireServer && !RoadLifecycleManager.HoldsTheNetwork) || activeByKey == null || activeByKey.Count == 0) return false;
         RoadTopology? previous = Current;
         if (previous == null || !previous.HasOverlay) return false;
         RoadTopology next = previous.WithLinkStates(activeByKey);
         if (ReferenceEquals(next, previous)) return false;
         Publish(next);
+        LinkDeltasApplied++;
         if (ZRoutedRpc.instance != null && ZNet.instance != null)
             BroadcastLinkDelta(previous.Hash, next, activeByKey);
+        return true;
+    }
+
+    /// <summary>
+    /// Splits committed crossings into permanent <see cref="RoadTopology.SourceLink"/>s and bridge-job
+    /// <see cref="RoadTopology.ToggleableLink"/>s (keyed by <see cref="BridgeJobRecord.JobId"/> with initial state
+    /// <c>active: !job.IsUncompleted</c>) so bridge completion and reopening toggle in the supernode overlay.
+    /// </summary>
+    internal static void CollectCrossingLinks(
+        IEnumerable<RoadCrossing> crossings,
+        List<RoadTopology.SourceLink> permanentLinks,
+        List<RoadTopology.ToggleableLink> toggleableLinks)
+    {
+        foreach (RoadCrossing c in crossings)
+        {
+            if (c.Invalid) continue;
+            BridgeJobRecord? job = BridgeJobRegistry.FindForCrossing(c);
+            if (job != null)
+                toggleableLinks.Add(new RoadTopology.ToggleableLink(job.JobId, (c.FromBank, c.ToBank), active: !job.IsUncompleted));
+            else
+                permanentLinks.Add((c.FromBank, c.ToBank));
+        }
+    }
+
+    /// <summary>
+    /// Handles a <see cref="BridgeJobRegistry.LinkRevision"/>-only change (when <see cref="RoadSpatialGrid.RoadNetworkVersion"/>
+    /// has not changed) using <see cref="ApplyLinkStates"/> (&lt;0.5 ms supernode UF + ~60 B <see cref="KindLinkDelta"/>)
+    /// instead of a full <see cref="RoadTopology.Build"/>. Returns false when a full build is still required (e.g. network
+    /// version changed, no overlay, or a newly added bridge job is not yet compiled into the overlay).
+    /// </summary>
+    internal static bool TrySyncBridgeJobLinkStates(int networkVersion, int jobsLinkRevision, bool requireServer = true)
+    {
+        if (requireServer && !RoadLifecycleManager.HoldsTheNetwork) return false;
+        RoadTopology? current = Current;
+        if (current == null || current.NetworkVersion != networkVersion || !current.HasOverlay)
+            return false;
+        if (s_builtJobsLinkRevision == jobsLinkRevision)
+            return true;
+
+        IReadOnlyList<RoadTopology.ToggleableLink> existing = current.ToggleableLinks;
+        var currentStateByKey = new Dictionary<string, bool>(existing.Count, StringComparer.Ordinal);
+        for (int i = 0; i < existing.Count; i++)
+            currentStateByKey[existing[i].Key] = existing[i].Active;
+
+        List<BridgeJobRecord> jobs = BridgeJobRegistry.Snapshot();
+        var desiredByKey = new Dictionary<string, bool>(jobs.Count, StringComparer.Ordinal);
+        for (int i = 0; i < jobs.Count; i++)
+        {
+            BridgeJobRecord job = jobs[i];
+            if (!currentStateByKey.ContainsKey(job.JobId))
+                return false;
+            desiredByKey[job.JobId] = !job.IsUncompleted;
+        }
+
+        var delta = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var kv in currentStateByKey)
+        {
+            bool desired = desiredByKey.TryGetValue(kv.Key, out bool active) ? active : true;
+            if (desired != kv.Value)
+                delta[kv.Key] = desired;
+        }
+
+        if (delta.Count == 0)
+        {
+            s_builtJobsLinkRevision = jobsLinkRevision;
+            return true;
+        }
+
+        if (!ApplyLinkStatesCore(delta, requireServer))
+            return false;
+
+        s_builtJobsLinkRevision = jobsLinkRevision;
         return true;
     }
 
@@ -121,11 +244,13 @@ public static class RoadTopologyService
             if (done.IsFaulted || done.IsCanceled)
             {
                 s_failedVersion = s_buildingVersion;
+                s_failedJobsLinkRevision = s_buildingJobsLinkRevision;
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError("Road topology could not be built: " + done.Exception?.GetBaseException().Message);
                 return;
             }
             RoadTopology? previous = Current;
-            // A network changed while it was built is built again on the next frame.
+            // A network or bridge-job link state changed while it was built is updated on the next frame.
+            s_builtJobsLinkRevision = s_buildingJobsLinkRevision;
             Publish(done.Result);
             Log(done.Result);
             DispatchUpdateToSubscribers(previous, done.Result);
@@ -140,19 +265,22 @@ public static class RoadTopologyService
         if (RoadLifecycleManager.HoldsTheWorld) return;
         if (!RoadLifecycleManager.HasNetwork)
         {
-            if (Current != null) Publish(null);
+            if (Current != null) { s_builtJobsLinkRevision = -1; Publish(null); }
             return;
         }
         int version = RoadSpatialGrid.RoadNetworkVersion;
-        if (Current != null && Current.NetworkVersion == version) return;
-        if (s_failedVersion == version) return;
+        int jobsLinkRevision = BridgeJobRegistry.LinkRevision;
+        if (!NeedsRebuild(version, jobsLinkRevision)) return;
+        // Fast path: when only BridgeJobRegistry.LinkRevision changed, update via supernode overlay (<0.5 ms, ~60 B KindLinkDelta).
+        if (TrySyncBridgeJobLinkStates(version, jobsLinkRevision, requireServer: true))
+            return;
         // Copied here, on the main thread: the grid, the records and the location list are the game's.
         List<RoadTopology.SourcePoint> points = new();
         foreach (RoadSpatialGrid.RoadPoint p in RoadSpatialGrid.SnapshotAllRoadPoints())
             if (!p.cutOnly) points.Add(new RoadTopology.SourcePoint(p.p, p.h, p.w, p.IsRoad));
         List<RoadTopology.SourceLink> links = new();
-        foreach (RoadCrossing c in RoadNetworkGenerator.CopyRoadCrossings())
-            if (!c.Invalid) links.Add((c.FromBank, c.ToBank));
+        List<RoadTopology.ToggleableLink> toggleableLinks = new();
+        CollectCrossingLinks(RoadNetworkGenerator.CopyRoadCrossings(), links, toggleableLinks);
         foreach (StairRun run in StairStructures.Runs)
             links.Add(RoadNetworkGenerator.TopologyLink(run));
         var rules = RoadRules.FromConfig();
@@ -172,7 +300,9 @@ public static class RoadTopologyService
             }
         float reach = RoadRide.Reach;
         s_buildingVersion = version;
-        s_building = Task.Run(() => RoadTopology.Build(version, reach, points, links, locations));
+        s_buildingJobsLinkRevision = jobsLinkRevision;
+        FullBuildsStarted++;
+        s_building = Task.Run(() => RoadTopology.Build(version, reach, points, links, locations, toggleableLinks));
     }
 
     private static void Log(RoadTopology t)
@@ -193,6 +323,9 @@ public static class RoadTopologyService
         if (server == 0) return;
         s_requested = true;
         SendRequest(server);
+        ZPackage jobsRequest = new();
+        jobsRequest.Write(BridgeJobRegistry.FormatVersion);
+        ZRoutedRpc.instance.InvokeRoutedRPC(server, JobsRequestRpc, jobsRequest);
     }
 
     private static void SendRequest(long server)
@@ -276,7 +409,9 @@ public static class RoadTopologyService
         {
             NetworkDeltaCommit commit = chain[0];
             var addedLinks = new List<RoadTopology.SourceLink>();
-            foreach (var (from, to) in commit.AddedCrossingEnds) addedLinks.Add((from, to));
+            foreach (var (from, to) in commit.AddedCrossingEnds)
+                if (!BridgeJobRegistry.BlocksTopologyEnds(from, to))
+                    addedLinks.Add((from, to));
             foreach (var (from, to) in commit.AddedStairRunEnds) addedLinks.Add((from, to));
             var delta = RoadNetworkCommitLog.BuildTopologyDelta(previous.Hash, current, commit, addedLinks, Array.Empty<RoadTopology.SourceLink>());
             byte[] encoded = delta.Serialize();
@@ -317,6 +452,7 @@ public static class RoadTopologyService
             {
                 pkg ??= EncodeLinkDeltaPackage(parentHash, next.Hash, next.NetworkVersion, activeByKey);
                 ZRoutedRpc.instance!.InvokeRoutedRPC(peer, DataRpc, new ZPackage(pkg.GetArray()));
+                LinkDeltaPacketsSent++;
                 s_peerHash[peer] = next.Hash;
             }
             else if (s_peerHash[peer] != next.Hash)
@@ -347,6 +483,78 @@ public static class RoadTopologyService
         msg.Write(networkVersion);
         msg.Write(deltaBytes);
         return msg;
+    }
+
+    /// <summary>Server: a joining modded client asks once for the bridge jobs copy.</summary>
+    private static void OnJobsRequest(long sender, ZPackage package)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || sender == ZNet.GetUID() || ZNet.instance.GetPeer(sender) == null) return;
+        try
+        {
+            if (package.ReadInt() != BridgeJobRegistry.FormatVersion) return;
+            s_jobPeers.Add(sender);
+            SendJobsPacket(sender, KindJobsFull, BridgeJobRegistry.Serialize());
+        }
+        catch (Exception e) when (e is System.IO.EndOfStreamException || e is ArgumentException)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning("Ignored a malformed bridge jobs request: " + e.Message);
+        }
+    }
+
+    /// <summary>Server: pushes a single-record update or full snapshot to subscribed modded clients once per real change.</summary>
+    private static void OnBridgeJobsChanged(bool fullSnapshot, string? changedJobId)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNet.instance == null || ZRoutedRpc.instance == null || s_jobPeers.Count == 0)
+            return;
+        byte kind;
+        byte[] payload;
+        if (!fullSnapshot && changedJobId != null && BridgeJobRegistry.TryGet(changedJobId, out BridgeJobRecord? rec) && rec != null)
+        {
+            kind = KindJobsUpdate;
+            payload = BridgeJobRegistry.SerializeSingle(rec);
+        }
+        else
+        {
+            kind = KindJobsFull;
+            payload = BridgeJobRegistry.Serialize();
+        }
+        List<long>? gone = null;
+        foreach (long peer in s_jobPeers)
+        {
+            if (ZNet.instance.GetPeer(peer) == null)
+            {
+                gone ??= new List<long>();
+                gone.Add(peer);
+                continue;
+            }
+            SendJobsPacket(peer, kind, payload);
+        }
+        if (gone != null) foreach (long peer in gone) s_jobPeers.Remove(peer);
+    }
+
+    private static void SendJobsPacket(long peer, byte kind, byte[] payload)
+    {
+        if (ZRoutedRpc.instance == null) return;
+        ZPackage pkg = new();
+        pkg.Write(kind);
+        pkg.Write(payload);
+        ZRoutedRpc.instance.InvokeRoutedRPC(peer, JobsDataRpc, pkg);
+    }
+
+    private static void OnJobsData(long sender, ZPackage package)
+    {
+        if (RoadLifecycleManager.HoldsTheNetwork || ZRoutedRpc.instance == null || sender != ZRoutedRpc.instance.GetServerPeerID()) return;
+        try
+        {
+            byte kind = package.ReadByte();
+            byte[] payload = package.ReadByteArray();
+            if (kind == KindJobsFull) BridgeJobRegistry.ApplyClientSnapshot(payload);
+            else if (kind == KindJobsUpdate) BridgeJobRegistry.ApplyClientUpdate(payload);
+        }
+        catch (Exception e) when (e is System.IO.EndOfStreamException || e is ArgumentException)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning("Ignored a malformed bridge jobs message: " + e.Message);
+        }
     }
 
     private static void SendTo(long peer, RoadTopology current)

@@ -64,6 +64,9 @@ public static class RoadNetworkPersistence
     /// <summary>The crossing sites whose first zone was built: their pieces and the ground they stand on (BuiltBridges).</summary>
     private static readonly int BuiltBridgesHash = "ProceduralRoads_BuiltBridges".GetStableHashCode();
 
+    /// <summary>The opt-in bridge jobs registry (BridgeJobRegistry): versioned binary record, additive.</summary>
+    private static readonly int BridgeJobsHash = "ProceduralRoads_BridgeJobs".GetStableHashCode();
+
     /// <summary>The staircases whose first zone was built: the pieces their kit laid and the ground they stand on (BuiltStairs).</summary>
     private static readonly int BuiltStairsHash = "ProceduralRoads_BuiltStairs".GetStableHashCode();
 
@@ -345,8 +348,18 @@ public static class RoadNetworkPersistence
         {
             WriteRecord(metadataZdo, BuiltBridgesHash, BuiltBridges.Serialize);
             WriteRecord(metadataZdo, BuiltStairsHash, BuiltStairs.Serialize);
+            WriteRecord(metadataZdo, BridgeJobsHash, BridgeJobRegistry.Serialize);
         }
         WriteRecord(metadataZdo, PlacedLocationsHash, PlacedLocations.Serialize);
+    }
+
+    /// <summary>Persists only the bridge jobs registry record when a job transitions on the server.</summary>
+    public static void SaveBridgeJobs()
+    {
+        if (!AllowsNetworkChanges) return;
+        ZDO? metadataZdo = ClaimedMetadata();
+        if (metadataZdo == null) return;
+        WriteRecord(metadataZdo, BridgeJobsHash, BridgeJobRegistry.Serialize);
     }
 
     /// <summary>
@@ -542,6 +555,7 @@ public static class RoadNetworkPersistence
                 // Unread, no walk on is kept clear (a client is sent none: only the server clears rock).
                 ReadOrKeep(source, WalkOnHash, "walk-on corridors", WalkOn.Load, WalkOn.Reset);
                 ReadOrKeep(source, BuiltBridgesHash, "built bridges", BuiltBridges.Load, BuiltBridges.Reset);
+                ReadOrKeep(source, BridgeJobsHash, "bridge jobs", BridgeJobRegistry.Load, BridgeJobRegistry.Reset);
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
                 // Re-index dressed support standing cells now that BuiltStairs is loaded.
@@ -575,6 +589,7 @@ public static class RoadNetworkPersistence
                 StairStructures.Reset();
                 BuiltBridges.Reset();
                 BuiltStairs.Reset();
+                BridgeJobRegistry.Reset();
                 RoadNetworkGenerator.RestoreReachedLocations();
                 LastLoadUnreadable = true;
                 return false;
@@ -1188,6 +1203,11 @@ internal sealed class StagedQueueRecord
             | System.Reflection.BindingFlags.NonPublic), p => p.CanWrite && p.GetIndexParameters().Length == 0),
         p => p.Name, StringComparer.Ordinal));
 
+    private static readonly System.Reflection.PropertyInfo[] BridgeJobSettings = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OrderBy(
+        System.Linq.Enumerable.Where(typeof(BridgeJobConfig).GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public),
+            p => p.CanWrite && p.GetIndexParameters().Length == 0),
+        p => p.Name, StringComparer.Ordinal));
+
     /// <summary>A setting's value as invariant text: numbers round-trip, an enum by its number, a list of names or rungs
     /// comma-separated. A setting of another type throws (a new kind of setting gets its text here).</summary>
     private static string Text(object value) => value switch
@@ -1198,6 +1218,7 @@ internal sealed class StagedQueueRecord
         Enum e => Convert.ToInt64(e, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture),
         LocationNames names => string.Join(",", System.Linq.Enumerable.OrderBy(names.Names, n => n, StringComparer.Ordinal)),
         RoadNetworkGenerator.ArrivalRung[] rungs => string.Join(",", System.Linq.Enumerable.Select(rungs, r => ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        BridgeJobConfig bj => string.Join(";", System.Linq.Enumerable.Select(BridgeJobSettings, p => p.Name + "=" + Text(p.GetValue(bj)!))),
         _ => throw new InvalidOperationException($"a road setting of type {value.GetType().Name} has no saved text"),
     };
 
@@ -1213,6 +1234,28 @@ internal sealed class StagedQueueRecord
         if (type == typeof(RoadNetworkGenerator.ArrivalRung[]))
             return text.Length == 0 ? Array.Empty<RoadNetworkGenerator.ArrivalRung>()
                 : System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(text.Split(','), r => (RoadNetworkGenerator.ArrivalRung)int.Parse(r, invariant)));
+        if (type == typeof(BridgeJobConfig))
+        {
+            object bj = BridgeJobConfig.Default with { };
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (text.Length > 0)
+            {
+                foreach (string entry in text.Split(';'))
+                {
+                    int eq = entry.IndexOf('=');
+                    if (eq <= 0) throw new InvalidDataException($"a BridgeJobConfig setting of \"{entry}\"");
+                    map[entry.Substring(0, eq)] = entry.Substring(eq + 1);
+                }
+            }
+            foreach (var prop in BridgeJobSettings)
+            {
+                if (!map.TryGetValue(prop.Name, out string? raw)) throw new InvalidDataException($"BridgeJobConfig has no {prop.Name} setting");
+                map.Remove(prop.Name);
+                prop.SetValue(bj, Value(prop.PropertyType, raw));
+            }
+            if (map.Count > 0) throw new InvalidDataException($"BridgeJobConfig has unknown settings: {string.Join(", ", map.Keys)}");
+            return bj;
+        }
         throw new InvalidDataException($"a road setting of type {type.Name} has no saved text");
     }
 

@@ -32,9 +32,13 @@ public static class StructurePlacement
     /// live objects.
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).
     /// </summary>
-    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules) =>
-        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules,
-            regenerating: mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost);
+    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules)
+    {
+        bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
+        if (regenerating && BridgeJobRegistry.Ready)
+            BridgeJobMonitor.OnZoneRegenerated(zoneID, rules);
+        return SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules, regenerating: regenerating);
+    }
 
     /// <summary>
     /// Spawn a zone's plans as ZDOs only, for a zone the server has generated
@@ -571,6 +575,50 @@ public static class StructurePlacement
         foreach (StructurePiece piece in pieces)
             spawned += SpawnPieces(new List<StructurePiece> { piece }, ghost: ghost(piece.Position), loose: (key, value));
         return spawned;
+    }
+
+    /// <summary>Spawns the missing pieces of a restored bridge job through the one placing path, carrying the standard bridge
+    /// marker (<see cref="MarkerHash"/>) and respecting live vs ghost zones.</summary>
+    internal static int SpawnRestoredPieces(List<StructurePiece> pieces, System.Func<Vector3, bool> ghost)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null) return 0;
+        int spawned = 0;
+        foreach (StructurePiece piece in pieces)
+            spawned += SpawnPieces(new List<StructurePiece> { piece }, ghost: ghost(piece.Position));
+        return spawned;
+    }
+
+    /// <summary>Destroys ONLY Procedural Roads' own bridge pieces (<see cref="MarkerHash"/> == 1) inside a bridge job's span
+    /// corridor. Never touches any player-placed piece (<see cref="PlayerChanges.IsPlayers"/>).</summary>
+    internal static int ClearJobOwnedPieces(Vector2 fromBank, Vector2 toBank, ICollection<ZDOID>? condemned = null)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZDOMan.instance == null || ZNetScene.instance == null) return 0;
+        HashSet<Vector2s> zones = BridgeJobEvaluator.CorridorZones(fromBank, toBank);
+        var toDestroy = new List<ZDO>();
+        var zdos = new List<ZDO>();
+        var scratch = new HashSet<ZoneSystem.SectorIndex>();
+        foreach (Vector2s zone in zones)
+        {
+            if (NetworkCutoff.Excludes(zone)) continue;
+            zdos.Clear();
+            scratch.Clear();
+            ZDOMan.instance.FindObjects(zone, zdos, scratch);
+            foreach (ZDO zdo in zdos)
+            {
+                if (zdo.GetInt(MarkerHash) != 1 || PlayerChanges.IsPlayers(zdo)) continue;
+                Vector3 pos = zdo.GetPosition();
+                if (BridgeJobEvaluator.InCorridor(fromBank, toBank, new Vector2(pos.x, pos.z)))
+                    toDestroy.Add(zdo);
+            }
+        }
+        int destroyed = 0;
+        foreach (ZDO zdo in toDestroy)
+        {
+            Destroy(zdo);
+            condemned?.Add(zdo.m_uid);
+            destroyed++;
+        }
+        return destroyed;
     }
 
     /// <summary>Clear-areas round a zone's planned structure pieces, so vegetation

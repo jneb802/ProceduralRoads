@@ -20,7 +20,7 @@ public class NetworkEligibilityTests
         var running = typeof(RoadNetworkGenerator).GetField("m_generationRules", BindingFlags.Static | BindingFlags.NonPublic)!;
         try
         {
-            RoadNetworkGenerator.RegisterLocation("ApiFixture");
+            RoadLocationsApi.RegisterLocation("ApiFixture");
             // A run whose record names the location (the .cfg's CustomLocations at its entry), then the next run's, which does not.
             running.SetValue(null, RoadRules.Plain with { CustomLocations = LocationNames.Parse("ConfigFixture") });
             Assert.True((bool)Call("IsRoadLocation", "ConfigFixture", TestRecord.Current));
@@ -30,7 +30,7 @@ public class NetworkEligibilityTests
         }
         finally
         {
-            RoadNetworkGenerator.UnregisterLocation("ApiFixture");
+            RoadLocationsApi.UnregisterLocation("ApiFixture");
             running.SetValue(null, null);
         }
     }
@@ -48,9 +48,9 @@ public class NetworkEligibilityTests
         {
             var world = new AshWorld();
             scope.WithWorld(world);
-            RoadNetworkGenerator.RegisterLocation("ApiAshFixture");
+            RoadLocationsApi.RegisterLocation("ApiAshFixture");
             // The API is how a content mod opts in; there is no prefix rule.
-            RoadNetworkGenerator.RegisterLocation("MWL_Test");
+            RoadLocationsApi.RegisterLocation("MWL_Test");
             var island = new Island { Min=new Vector2(-10,-10), Max=new Vector2(10,10),
                 CellSize=128, Cells=new() { new Vector2Int(0,0) } };
             var locations = new List<(string,Vector3,float)> {
@@ -59,6 +59,6 @@ public class NetworkEligibilityTests
             Assert.Equal(0, Found(RoadRules.Default));
             Assert.Equal(3, Found(RoadRules.Default with { ExcludedBiomes = 0 }));
         }
-        finally { RoadNetworkGenerator.UnregisterLocation("ApiAshFixture"); RoadNetworkGenerator.UnregisterLocation("MWL_Test"); }
+        finally { RoadLocationsApi.UnregisterLocation("ApiAshFixture"); RoadLocationsApi.UnregisterLocation("MWL_Test"); }
     }
 }

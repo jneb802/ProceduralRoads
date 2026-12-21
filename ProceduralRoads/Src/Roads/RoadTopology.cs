@@ -1312,6 +1312,16 @@ public sealed class RoadTopology
     public bool Connected(string first, string second) =>
         TryParseRoute(first, out int a) && TryParseRoute(second, out int b) && a == b;
 
+    /// <summary>Parses a route name from this copy into its component index (for <see cref="RoadBridgeJobsApi.TryGetBlockingJobs"/>).</summary>
+    internal bool TryGetComponent(string route, out int component) => TryParseRoute(route, out component);
+
+    /// <summary>The component of the nearest road point (walked or paint-only, matching link joins) within <paramref name="radius"/> of <paramref name="at"/>, or -1 if none.</summary>
+    internal int ComponentNear(Vector2 at, float radius)
+    {
+        int index = Nearest(m_points, m_cells, Reach, at, radius, walkedOnly: false);
+        return index >= 0 ? m_component[index] : -1;
+    }
+
     /// <summary>The route name of a component: the copy's hash and the component, so a name never matches across copies.</summary>
     public string RouteName(int component) => Hash.ToString("x16") + ":" + component;
 

@@ -183,6 +183,8 @@ namespace ProceduralRoads
             RoadNetworkCommitLog.TickUndoRollout();
             RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
+            if (RoadLifecycleManager.WritesTheNetwork && BridgeJobRegistry.Ready)
+                BridgeJobMonitor.Tick(Time.unscaledTime, RoadRules.OfNetwork, BridgeJobsAutoCompleteEnabled);
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)
             {

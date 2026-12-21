@@ -6,6 +6,7 @@ ProceduralRoads.Tests.AnyThreadLogTests
 ProceduralRoads.Tests.ApproachEndsGateTests
 ProceduralRoads.Tests.BiomeBlendedHeightTests
 ProceduralRoads.Tests.BiomeRulesSnapshotTests
+ProceduralRoads.Tests.BridgeJobsTests
 ProceduralRoads.Tests.BridgeLifecycleTests
 ProceduralRoads.Tests.CellMapTests
 ProceduralRoads.Tests.CheckpointWriterTests

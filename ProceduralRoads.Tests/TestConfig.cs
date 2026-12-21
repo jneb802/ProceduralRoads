@@ -29,5 +29,18 @@ internal sealed class TestConfig : IDisposable
         ProceduralRoadsPlugin.WeatheredStructures = null!;
         ProceduralRoadsPlugin.StagedGeneration = null!;
         ProceduralRoadsPlugin.StagedFirstLoadRadius = null!;
+        ProceduralRoadsPlugin.BridgeJobs = null!;
+        ProceduralRoadsPlugin.BridgeJobsTargetShare = null!;
+        ProceduralRoadsPlugin.BridgeJobsMaxPerIsland = null!;
+        ProceduralRoadsPlugin.BridgeJobsMinSpacingMeters = null!;
+        ProceduralRoadsPlugin.BridgeJobsMinSpanMeters = null!;
+        ProceduralRoadsPlugin.BridgeJobsMaxSpanMeters = null!;
+        ProceduralRoadsPlugin.BridgeJobsStarterIslandCap = null!;
+        ProceduralRoadsPlugin.BridgeJobsLeaveAbutments = null!;
+        ProceduralRoadsPlugin.BridgeJobsAllowViaducts = null!;
+        ProceduralRoadsPlugin.BridgeJobsIncludeShallowPools = null!;
+        ProceduralRoadsPlugin.BridgeJobsRuinTier = null!;
+        ProceduralRoadsPlugin.BridgeJobsCutPortLinks = null!;
+        ProceduralRoadsPlugin.BridgeJobsAutoComplete = null!;
     }
 }

@@ -587,6 +587,24 @@ public static class StructurePlans
             if (s_plansBySource.TryGetValue(source, out var byZone) && byZone.TryGetValue(zone, out List<StructurePiece>? planned)
                 && Buildable(planned) is { } pieces)
                 source.AddClearAreas(pieces, areas);
+        // Open/claimed bridge jobs keep vegetation clear across their whole span even in zones with no abutment pieces.
+        if (BridgeJobRegistry.HasUncompletedJobs)
+        {
+            int before = areas.Count;
+            BridgeStructures.AddJobClearAreas(zone, areas);
+            // Deduplicate against any clear area already emitted by BridgeStructures.AddClearAreas.
+            for (int i = areas.Count - 1; i >= before; i--)
+            {
+                for (int j = 0; j < before; j++)
+                {
+                    if (Vector3.Distance(areas[i].centre, areas[j].centre) < 0.1f)
+                    {
+                        areas.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+        }
         return areas;
     }
 

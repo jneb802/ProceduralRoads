@@ -26,6 +26,58 @@ public static class ManualRoadCommands
         new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z] [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "connect"), isCheat: true);
         new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "path"), isCheat: true);
         new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [budget <steps>] [force], clear, cancel (stops a manual road search). Clearing removes marks, never built roads." + BudgetHelp + " Host only.", a => Execute(a, "mark"), isCheat: true);
+        new Terminal.ConsoleCommand("road_undo", "Safe git-revert undo of manual road commits: road_undo list | last | <commit-id>. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host only.", ExecuteUndo, isCheat: true);
+    }
+
+    internal static void ExecuteUndo(Terminal.ConsoleEventArgs args)
+    {
+        try
+        {
+            if (!RoadLifecycleManager.HoldsTheNetwork) throw new InvalidOperationException("Run this command on the host or dedicated-server console.");
+            if (RoadLifecycleManager.IsGenerating || ManualRoads.Busy) throw new InvalidOperationException("Road generation or manual road planning is in progress.");
+            string[] words = args.Args.Skip(1).ToArray();
+            if (words.Length == 0 || (words.Length == 1 && words[0] == "list"))
+            {
+                foreach (string line in RoadNetworkCommitLog.FormatCommitList()) args.Context.AddString(line);
+                return;
+            }
+            int targetId;
+            if (words.Length == 1 && words[0] == "last")
+            {
+                NetworkDeltaCommit? latest = RoadNetworkCommitLog.LatestRevertibleManualCommit();
+                if (latest == null) { args.Context.AddString("No revertible manual road commit found."); return; }
+                targetId = latest.CommitId;
+            }
+            else if (words.Length == 1 && int.TryParse(words[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
+            {
+                targetId = parsed;
+            }
+            else
+            {
+                throw new ArgumentException("Usage: road_undo list | road_undo last | road_undo <commit-id>");
+            }
+
+            if (!RoadNetworkCommitLog.TryRevertCommit(targetId, RoadRules.OfNetwork, out RevertResult reverted, out string error))
+            {
+                args.Context.AddString($"Undo refused: {error}");
+                Log.LogInfo($"[UNDO] refused commit #{targetId}: {error}");
+                return;
+            }
+            RoadNetworkSync.Publish();
+            string summary = string.Format(CultureInfo.InvariantCulture,
+                "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} vegetation restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
+                reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,
+                reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos,
+                reverted.RestoredVegetation, reverted.RestoredRocks, reverted.ZonesUpdated,
+                reverted.ParentVersion, reverted.PostVersion);
+            Log.LogInfo($"[UNDO] {summary}");
+            args.Context.AddString(summary);
+        }
+        catch (Exception ex)
+        {
+            args.Context.AddString($"Undo failed: {ex.Message}");
+            Log.LogWarning($"[UNDO] {ex}");
+        }
     }
 
     /// <summary>The word a manual road command's budget follows (<see cref="TakeBudget"/>).</summary>

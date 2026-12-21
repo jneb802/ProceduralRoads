@@ -1287,6 +1287,13 @@ public static class ServerTerrainBake
         return prefab != null ? prefab.transform.localScale.x : 1f;
     }
 
+    private static Vector3 SavedScaleVector(ZDO zdo)
+    {
+        if (PlacedLocationReader.SavedScale(zdo) is Vector3 saved) return saved;
+        GameObject prefab = ZNetScene.instance.GetPrefab(zdo.GetPrefab());
+        return prefab != null ? prefab.transform.localScale : Vector3.one;
+    }
+
     private static bool AnyPeerNear(Vector2s zone)
     {
         Vector3 centre = ZoneSystem.GetZonePos(zone);
@@ -1433,7 +1440,12 @@ public static class ServerTerrainBake
             {
                 // A log lying across the road, turned beside it, or armour turned so the road runs through it, with its lean
                 // kept (VegetationClearing.Lie).
+                Quaternion previousRotation = zdo.GetRotation();
                 Quaternion rotation = Quaternion.Euler(euler.x, turned, euler.z);
+                if (RoadNetworkCommitLog.HasActiveCommits)
+                    RoadNetworkCommitLog.RecordClearedVegetation(
+                        zdo.GetPrefab(), position, rotation, SavedScaleVector(zdo),
+                        wasTurnedLog: true, previousRotation: previousRotation, originalZdoId: zdo.m_uid);
                 if (instance != null) { instance.ClaimOwnership(); instance.transform.rotation = rotation; }
                 else zdo.SetOwner(me);
                 zdo.SetRotation(rotation);
@@ -1442,6 +1454,10 @@ public static class ServerTerrainBake
             }
             if (verdict != VegetationClearing.Lying.Remove)
                 return;
+            if (RoadNetworkCommitLog.HasActiveCommits)
+                RoadNetworkCommitLog.RecordClearedVegetation(
+                    zdo.GetPrefab(), position, zdo.GetRotation(), SavedScaleVector(zdo),
+                    wasTurnedLog: false, previousRotation: zdo.GetRotation(), originalZdoId: zdo.m_uid);
             // As StructurePlacement.ClearSpawnedPieces: through the scene when the
             // object is alive here, straight from the ZDOs otherwise.
             if (instance != null)

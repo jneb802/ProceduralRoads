@@ -179,6 +179,7 @@ namespace ProceduralRoads
             else m_leavingShown = null;
             StagedLogout.Tick();
             ManualRoads.Tick();
+            RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)

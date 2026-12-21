@@ -232,9 +232,108 @@ public static class RoadTerrainModifier
     {
         s_pendingForcedZones.Clear();
         s_pendingWrites.Clear();
+        s_pendingTerrainReverts.Clear();
         s_swept.Clear();
         s_sweepWrites.Clear();
         WriteStats.Reset();
+    }
+
+    /// <summary>Reverted road footprints awaiting terrain restoration per zone (zone -> removed points that touched it).</summary>
+    private static readonly Dictionary<Vector2s, List<RoadSpatialGrid.RoadPoint>> s_pendingTerrainReverts = new();
+
+    /// <summary>Records reverted road points for each affected zone so loaded zones (immediately) and unloaded zones
+    /// (on next load/compiler ready) clear only the reverted road's footprint without wiping player edits elsewhere.</summary>
+    internal static void RecordRevertedZones(IEnumerable<Vector2s> zones, IReadOnlyList<CellPointEntry> removedPoints)
+    {
+        var uniqueRemoved = new List<RoadSpatialGrid.RoadPoint>();
+        var seen = new HashSet<(float x, float y, float h, float w)>();
+        foreach (CellPointEntry e in removedPoints)
+            if (seen.Add((e.Point.p.x, e.Point.p.y, e.Point.h, e.Point.w)))
+                uniqueRemoved.Add(e.Point);
+
+        foreach (Vector2s zone in zones)
+        {
+            if (!s_pendingTerrainReverts.TryGetValue(zone, out var list))
+                s_pendingTerrainReverts[zone] = list = new List<RoadSpatialGrid.RoadPoint>();
+            list.AddRange(uniqueRemoved);
+        }
+    }
+
+    /// <summary>Restores terrain under reverted road footprints in all currently loaded zones and re-applies any remaining roads.</summary>
+    internal static int ApplyRevertedZonesToLoaded()
+    {
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.WritesTheNetwork) return 0;
+        var heightmaps = Heightmap.GetAllHeightmaps();
+        if (heightmaps == null) return 0;
+        int updated = 0;
+        foreach (Heightmap heightmap in heightmaps)
+        {
+            if (heightmap == null) continue;
+            Vector2s zone = ZoneSystem.GetZone(heightmap.transform.position);
+            if (!s_pendingTerrainReverts.TryGetValue(zone, out var removed)) continue;
+            TerrainComp? tc = TerrainComp.FindTerrainCompiler(heightmap.transform.position);
+            if (tc == null || tc.m_nview == null || !tc.m_nview.IsValid() || !TakeIfReleased(tc.m_nview)) continue;
+            ApplyRevertedZoneToCompiler(zone, removed, heightmap, tc);
+            s_pendingTerrainReverts.Remove(zone);
+            updated++;
+        }
+        return updated;
+    }
+
+    private static void ApplyRevertedZoneToCompiler(Vector2s zone, List<RoadSpatialGrid.RoadPoint> removed,
+        Heightmap heightmap, TerrainComp terrainComp)
+    {
+        int gridSize = terrainComp.m_width + 1;
+        float spacing = RoadConstants.ZoneSize / terrainComp.m_width;
+        Vector3 zonePos = heightmap.transform.position;
+        int half = terrainComp.m_width / 2;
+        bool clearedAny = false;
+
+        if (terrainComp.m_levelDelta != null && terrainComp.m_levelDelta.Length == gridSize * gridSize)
+        {
+            for (int vz = 0; vz < gridSize; vz++)
+            {
+                float wz = zonePos.z + (vz - half) * spacing;
+                for (int vx = 0; vx < gridSize; vx++)
+                {
+                    float wx = zonePos.x + (vx - half) * spacing;
+                    bool inRemoved = false;
+                    for (int i = 0; i < removed.Count; i++)
+                    {
+                        float reach = RoadSpatialGrid.ZoneReach(removed[i].w);
+                        float dx = wx - removed[i].p.x, dz = wz - removed[i].p.y;
+                        if (dx * dx + dz * dz <= reach * reach) { inRemoved = true; break; }
+                    }
+                    if (!inRemoved) continue;
+                    int idx = vz * gridSize + vx;
+                    if (terrainComp.m_modifiedHeight != null && terrainComp.m_modifiedHeight[idx])
+                    {
+                        terrainComp.m_levelDelta[idx] = 0f;
+                        if (terrainComp.m_smoothDelta != null) terrainComp.m_smoothDelta[idx] = 0f;
+                        terrainComp.m_modifiedHeight[idx] = false;
+                        clearedAny = true;
+                    }
+                    if (terrainComp.m_modifiedPaint != null && idx < terrainComp.m_modifiedPaint.Length && terrainComp.m_modifiedPaint[idx])
+                    {
+                        terrainComp.m_modifiedPaint[idx] = false;
+                        if (terrainComp.m_paintMask != null && idx < terrainComp.m_paintMask.Length)
+                            terrainComp.m_paintMask[idx] = new Color(0f, 0f, 0f, 0f);
+                        clearedAny = true;
+                    }
+                }
+            }
+        }
+
+        List<RoadSpatialGrid.RoadPoint> remaining = RoadSpatialGrid.GetRoadPointsInZone(zone);
+        if (OwesWrite(zone, remaining))
+        {
+            ApplyRoadTerrainModsWithContext(zone, remaining, heightmap, terrainComp);
+        }
+        else if (clearedAny)
+        {
+            if (SaveTerrain(terrainComp)) Stamp(terrainComp);
+            heightmap.Poke(1);
+        }
     }
 
     /// <summary>
@@ -325,6 +424,12 @@ public static class RoadTerrainModifier
             return;
 
         Vector2s zoneID = ZoneSystem.GetZone(terrainComp.m_hmap.transform.position);
+        if (s_pendingTerrainReverts.TryGetValue(zoneID, out var revertedRemoved) && TakeIfReleased(terrainComp.m_nview))
+        {
+            s_pendingTerrainReverts.Remove(zoneID);
+            ApplyRevertedZoneToCompiler(zoneID, revertedRemoved, terrainComp.m_hmap, terrainComp);
+            return;
+        }
         List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
         // Forced only by ApplyToLoadedZones, which asks it of zones the network
         // may write; otherwise a zone explored before this network is left exactly as it is.
@@ -406,6 +511,7 @@ public static class RoadTerrainModifier
         int version = RoadSpatialGrid.RoadNetworkVersion;
         if (version == 0 || applied == 0) return false;
         if (applied == version) return true;
+        if (RoadSpatialGrid.ZoneRevertedSince(zone, applied)) return false;
         List<RoadSpatialGrid.RoadPoint> points = RoadSpatialGrid.GetRoadPointsInZone(zone);
         if (points.Count > 0 || !OwesWrite(zone, points))
             return RoadSpatialGrid.PendingPoints(points, applied).Count == 0;

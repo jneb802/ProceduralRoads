@@ -445,6 +445,116 @@ public static class StructurePlacement
         }
     }
 
+    private const int UndoImmediateLimit = 128;
+    private const int UndoBatchPerFrame = 64;
+    private static readonly Queue<ZDO> s_pendingUndoZdos = new();
+
+    /// <summary>
+    /// Pure ZDO filter for git-revert structure undo: returns true ONLY for mod-owned procedural structure ZDOs
+    /// (<see cref="StructurePlans.MarkerHash"/> == 1) matching one of <paramref name="targets"/> within
+    /// <paramref name="tolerance"/> metres (or by <see cref="StructurePlans.AppendKeyHash"/>). Strictly returns false
+    /// for every player-built piece (<see cref="PlayerChanges.IsPlayers"/>).
+    /// </summary>
+    internal static bool ShouldUndoStructureZdo(ZDO zdo, IReadOnlyList<StructurePieceRef> targets,
+        float tolerance = RoadNetworkCommitLog.UndoPositionTolerance)
+    {
+        if (zdo == null || targets == null || targets.Count == 0) return false;
+        if (PlayerChanges.IsPlayers(zdo)) return false;
+        if (zdo.GetInt(MarkerHash) != 1) return false;
+        string zdoAppendKey = zdo.GetString(StructurePlans.AppendKeyHash, "");
+        int zdoPrefab = zdo.GetPrefab();
+        Vector3 zdoPos = zdo.GetPosition();
+        float tolSq = tolerance * tolerance;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            StructurePieceRef t = targets[i];
+            if (zdoAppendKey.Length > 0 && t.AppendKey.Length > 0 && zdoAppendKey == t.AppendKey)
+                return true;
+            if (!string.IsNullOrEmpty(t.Prefab) && t.Prefab.GetStableHashCode() == zdoPrefab)
+            {
+                Vector3 d = zdoPos - t.Position;
+                if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Destroys ONLY procedural structure ZDOs belonging to a reverted commit in both loaded and unloaded zones
+    /// (strictly respecting <see cref="PlayerChanges.IsPlayers"/>), pacing large batches across frames, and clears
+    /// <see cref="StructurePlans.SpawnedZones"/> for zones left with no live procedural pieces.
+    /// </summary>
+    internal static int UndoStructureZdos(IReadOnlyList<StructurePieceRef> pieces, IReadOnlyCollection<Vector2s> zones,
+        ICollection<ZDOID>? condemnedOut = null)
+    {
+        if (pieces == null || pieces.Count == 0) return 0;
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+
+        var searchZones = new HashSet<Vector2s>(zones);
+        foreach (StructurePieceRef p in pieces) searchZones.Add(ZoneSystem.GetZone(p.Position));
+
+        var matched = new List<ZDO>();
+        var seenIds = new HashSet<ZDOID>();
+        var zoneZdos = new List<ZDO>();
+        foreach (Vector2s zone in searchZones)
+        {
+            zoneZdos.Clear();
+            ZDOMan.instance.FindObjects(zone, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+            foreach (ZDO zdo in zoneZdos)
+                if (ShouldUndoStructureZdo(zdo, pieces) && seenIds.Add(zdo.m_uid))
+                    matched.Add(zdo);
+        }
+
+        var condemned = new HashSet<ZDOID>();
+        int destroyedNow = 0;
+        for (int i = 0; i < matched.Count; i++)
+        {
+            ZDO zdo = matched[i];
+            condemned.Add(zdo.m_uid);
+            condemnedOut?.Add(zdo.m_uid);
+            if (destroyedNow < UndoImmediateLimit)
+            {
+                Destroy(zdo);
+                destroyedNow++;
+            }
+            else
+            {
+                s_pendingUndoZdos.Enqueue(zdo);
+            }
+        }
+
+        // Update SpawnedZones incrementally: only forget zones that no longer hold any live procedural pieces.
+        foreach (Vector2s zone in searchZones)
+            if (StructurePlans.IsSpawned(zone) && !StructurePlans.ZoneHasLivePieces(zone, condemned))
+                StructurePlans.ForgetSpawned(zone);
+
+        if (matched.Count > 0)
+            Log.LogInfo($"[BRIDGES] git-revert undo: destroyed {destroyedNow} procedural structure piece(s)" +
+                        (s_pendingUndoZdos.Count > 0 ? $" ({s_pendingUndoZdos.Count} queued for paced removal)" : ""));
+        return matched.Count;
+    }
+
+    /// <summary>Drains up to <see cref="UndoBatchPerFrame"/> queued ZDO removals from a large commit revert.</summary>
+    internal static int DrainPendingUndoZdos()
+    {
+        if (s_pendingUndoZdos.Count == 0 || RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+        int count = 0;
+        while (count < UndoBatchPerFrame && s_pendingUndoZdos.Count > 0)
+        {
+            ZDO zdo = s_pendingUndoZdos.Dequeue();
+            if (zdo != null && ZDOMan.instance.GetZDO(zdo.m_uid) == zdo)
+            {
+                Destroy(zdo);
+                count++;
+            }
+        }
+        return count;
+    }
+
     /// <summary>Places a debug gallery's pieces (StairGalleryCommands) by the one placing path, each live, or as its object
     /// only where <paramref name="ghost"/> says (a zone not loaded), carrying <paramref name="value"/> under <paramref name="key"/> and not
     /// the mod's marker. Returns how many were placed.</summary>

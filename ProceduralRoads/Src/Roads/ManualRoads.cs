@@ -1167,6 +1167,10 @@ public static partial class RoadNetworkGenerator
         ManualUndo? undo = null;
         List<StructurePiece> released = new();
         HashSet<Vector2s>? walkedZones = null;
+        string commitLabel = "";
+        var builtPieces = new List<StructurePieceRef>();
+        IReadOnlyList<RoadPitches.Pitch> recordedPitches = Array.Empty<RoadPitches.Pitch>();
+        RoadSpatialGrid.AppendDelta? gridDelta = null;
         void BuildAndRecord(float committed)
         {
             ManualUndo taken = ManualUndo.Take(runs, append.Arrivals.Select(a => a.location.Centre));
@@ -1187,13 +1191,22 @@ public static partial class RoadNetworkGenerator
                 ManualStructuresBuiltForTests?.Invoke();
 #endif
             }
+            builtPieces.Clear();
+            foreach (var (_, sitePieces) in sites)
+                foreach (StructurePiece p in sitePieces)
+                    builtPieces.Add(new StructurePieceRef(p.Prefab, p.Position, StructureAppendQueue.Key(p)));
+            foreach (var stairPieces in dressed)
+                foreach (StructurePiece p in stairPieces)
+                    builtPieces.Add(new StructurePieceRef(p.Prefab, p.Position, StructureAppendQueue.Key(p)));
             // Its pitches in the world's ledger, as its refusals judged them: later roads, manual or generated, keep to the
             // budget and spacing with them (RoadPitches.Record), and a save keeps them.
             taken.Pitches = RoadPitches.Record(append.Pitches);
+            recordedPitches = taken.Pitches;
             foreach (RoadPitches.Pitch p in taken.Pitches)
                 Log.LogInfo(FormattableString.Invariant(
                     $"[PITCH] manual road {RoadSpatialGrid.AppendCount}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1})"));
             string label = $"Manual road {RoadSpatialGrid.AppendCount}";
+            commitLabel = label;
             foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) RoadOwners.Record(label, "manual road", path.Points);
             foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) RoadOwners.Record(label, "manual road into its location", path.Points);
             // The road as stored, in travel order, with its fills' and pads' stretches along its line, for the ridge judge of a later
@@ -1255,18 +1268,39 @@ public static partial class RoadNetworkGenerator
             RoadNetworkPersistence.EnsureMetadataInstance();
             // Published with the zones it owes work, its structures' included (ManualRoads.ZonesReached): the bake and the
             // clearing record take its scope from there (RoadSpatialGrid.ZonesChangedSince).
-            RoadSpatialGrid.CommitAppend(append.WithFills, expectedVersion, intoLocationPlans: append.IntoLocation,
+            RoadSpatialGrid.CommitAppendTracked(append.WithFills, expectedVersion, intoLocationPlans: append.IntoLocation,
                 cuts: new (IReadOnlyList<Vector3>, float)[]
                 {
                     (append.StairCuts, StairLayout.CutWidth), (append.Ground.Cuts, CrossingGround.CutWidth),
                 },
-                raised: append.Ground.Raised, reached: ManualRoads.ZonesReached(append, crossings, rules), built: BuildAndRecord);
+                raised: append.Ground.Raised, reached: ManualRoads.ZonesReached(append, crossings, rules), built: BuildAndRecord,
+                onCommitted: d => gridDelta = d, recordCommit: false);
         }
         catch
         {
             NetworkCutoff.Readmit(explored);
             undo?.PutBack(crossings.Count > 0, rules);
             throw;
+        }
+        if (gridDelta != null)
+        {
+            RoadNetworkCommitLog.Record(new NetworkDeltaCommit
+            {
+                ParentVersion = gridDelta.ParentVersion,
+                PostVersion = gridDelta.PostVersion,
+                AdditionIndex = gridDelta.AdditionIndex,
+                Kind = CommitKind.ManualRoad,
+                Label = commitLabel,
+                AddedLength = gridDelta.AddedLength,
+                AddedCellPoints = gridDelta.AddedCellPoints,
+                RaisedPoints = gridDelta.RaisedPoints,
+                AddedStartPoints = new List<(Vector2, string)> { (start, commitLabel) },
+                AddedCrossingEnds = crossings.Select(c => (c.FromBank, c.ToBank)).ToList(),
+                AddedStairRunEnds = runs.Select(r => (r.run.From, r.run.To)).ToList(),
+                BuiltPieces = builtPieces,
+                ReachedZones = gridDelta.ReachedZones,
+                AddedPitches = new List<RoadPitches.Pitch>(recordedPitches),
+            });
         }
         m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
         if (explored.Count > 0)

@@ -292,6 +292,28 @@ public static partial class RoadSpatialGrid
         }
     }
 
+    /// <summary>Removes the manual laid road with <paramref name="label"/> (called by <see cref="RoadNetworkCommitLog.TryRevertCommit"/>)
+    /// and re-indexes <see cref="s_laidCells"/> cleanly.</summary>
+    internal static bool ForgetLaidByLabel(string label)
+    {
+        if (string.IsNullOrEmpty(label)) return false;
+        lock (m_recordGate)
+        {
+            int idx = -1;
+            for (int i = s_laid.Count - 1; i >= 0; i--)
+                if (s_laid[i].Manual && s_laid[i].Label == label) { idx = i; break; }
+            if (idx < 0) return false;
+            var remaining = new List<LaidRoad>(s_laid.Count - 1);
+            for (int i = 0; i < s_laid.Count; i++)
+                if (i != idx) remaining.Add(s_laid[i]);
+            s_laid.Clear();
+            s_laidCells.Clear();
+            s_laidCount = 0;
+            foreach (LaidRoad r in remaining) AddLaid(r);
+            return true;
+        }
+    }
+
     /// <summary>A save's record that could not be read (RoadNetworkPersistence.ReadOrKeep): none held, as <see cref="ClearLaid"/>,
     /// and the network's committed length no longer summed from it (<see cref="s_laidCoversLength"/>).</summary>
     internal static void ForgetUnreadLaid()

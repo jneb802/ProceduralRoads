@@ -3479,6 +3479,9 @@ public static partial class RoadNetworkGenerator
             StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
             HashSet<Vector2s> reach = prep.Reach;
             folding = true;
+            List<(Vector2 position, string label)> stagedStarts;
+            lock (m_recordGate)
+                stagedStarts = m_stagedStarts.TryGetValue(tag, out var sl) ? new List<(Vector2, string)>(sl) : new List<(Vector2, string)>();
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
             StairStructures.FoldStaged(tag);
@@ -3498,7 +3501,7 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
             work.TakeRouted(tag - 1);
@@ -11869,7 +11872,101 @@ public static partial class RoadNetworkGenerator
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();
         VegetationClearing.Reset();
+        RoadNetworkCommitLog.Reset();
         RoadSpatialGrid.Clear();
+    }
+
+    internal static void MarkNetworkDirty() => m_networkDirty = true;
+
+    /// <summary>Client: applies start-point additions and removals carried by a delta chain.</summary>
+    internal static void ApplyClientStartPointDeltas(IReadOnlyList<NetworkDeltaCommit> chain)
+    {
+        lock (m_recordGate)
+        {
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                foreach (var (pt, label) in commit.RemovedStartPoints)
+                {
+                    int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                    if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+                }
+                foreach (var (pt, label) in commit.AddedStartPoints)
+                    m_roadStartPoints.Add((pt, label));
+            }
+        }
+    }
+
+    /// <summary>Server: removes every metadata record belonging to a reverted manual road commit through each record's owner.</summary>
+    internal static void RevertCommitMetadata(NetworkDeltaCommit target, RoadRules rules)
+    {
+        bool removedCrossings = false;
+        lock (m_recordGate)
+        {
+            foreach (var (pt, label) in target.AddedStartPoints)
+            {
+                int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+            }
+            if (target.AddedCrossingEnds.Count > 0)
+            {
+                float r2 = BridgeLayout.SameSiteRadius * BridgeLayout.SameSiteRadius;
+                int before = m_roadCrossings.Count;
+                m_roadCrossings.RemoveAll(c =>
+                {
+                    foreach (var (from, to) in target.AddedCrossingEnds)
+                        if (((c.FromBank - from).sqrMagnitude <= r2 && (c.ToBank - to).sqrMagnitude <= r2)
+                            || ((c.FromBank - to).sqrMagnitude <= r2 && (c.ToBank - from).sqrMagnitude <= r2))
+                            return true;
+                    return false;
+                });
+                removedCrossings = m_roadCrossings.Count != before;
+            }
+        }
+
+        if (target.AddedCrossingEnds.Count > 0)
+        {
+            var bridgesToForget = new List<BuiltBridge>();
+            foreach (var (from, to) in target.AddedCrossingEnds)
+                if (BuiltBridges.Store.Of(from, to) is BuiltBridge b && !bridgesToForget.Contains(b))
+                    bridgesToForget.Add(b);
+            if (bridgesToForget.Count > 0) BuiltBridges.Forget(bridgesToForget);
+        }
+
+        if (target.AddedStairRunEnds.Count > 0)
+        {
+            float r2 = BuiltStairs.SameRunReach * BuiltStairs.SameRunReach;
+            var runsToForget = new List<StairRun>();
+            foreach (StairRun run in StairStructures.Runs)
+            {
+                foreach (var (from, to) in target.AddedStairRunEnds)
+                    if ((run.From - from).sqrMagnitude <= r2 && (run.To - to).sqrMagnitude <= r2)
+                    {
+                        runsToForget.Add(run);
+                        break;
+                    }
+            }
+            if (runsToForget.Count > 0) StairStructures.Forget(runsToForget);
+            var stairsToForget = new List<BuiltStair>();
+            foreach (var (from, to) in target.AddedStairRunEnds)
+                if (BuiltStairs.Store.Of(from, to) is BuiltStair s && !stairsToForget.Contains(s))
+                    stairsToForget.Add(s);
+            if (stairsToForget.Count > 0) BuiltStairs.Store.Forget(stairsToForget);
+        }
+
+        RoadSpatialGrid.ForgetLaidByLabel(target.Label);
+        RoadOwners.ForgetByRoad(target.Label);
+        RoadPitches.ForgetMatching(target.AddedPitches);
+        StructureAppendQueue.RemovePieces(target.BuiltPieces);
+
+        if (removedCrossings)
+        {
+            ForgetViaducts();
+            KeepClearOfViaducts(CrossingsSnapshot(), rules);
+        }
+        StructureGround.Rebuild();
+        StructurePlans.InvalidatePlans();
+        RoadClearAreaManager.ClearCache();
+        IslandNetworkChanged();
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)
@@ -11980,10 +12077,20 @@ public static partial class RoadNetworkGenerator
         if (IsGenerating || !RoadLifecycleManager.HoldsTheNetwork) return;
         if (!m_networkDirty)
         {
-            Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
+            if (RoadNetworkCommitLog.CommitLogDirty)
+                RoadNetworkPersistence.SaveCommitLog();
+            else
+                Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
             return;
         }
         RoadNetworkPersistence.SaveGlobalRoadData(GetRoadStartPoints(), CrossingsSnapshot(), StructurePlans.SpawnedZones);
+    }
+
+    /// <summary>Saves the commit log alone when lazy vegetation/rock undo snapshots dirtied it on an otherwise unchanged loaded network.</summary>
+    public static void SaveCommitLog()
+    {
+        if (IsGenerating || !RoadLifecycleManager.WritesTheNetwork) return;
+        RoadNetworkPersistence.SaveCommitLog();
     }
 
     /// <summary>

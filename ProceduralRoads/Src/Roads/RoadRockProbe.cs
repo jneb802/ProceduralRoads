@@ -514,6 +514,8 @@ public static partial class RoadRockProbe
     {
         // What stands on it goes with it, read while its colliders still hold it up.
         TakeWhatRestsOn(root, lines);
+        if (RoadNetworkCommitLog.HasActiveCommits)
+            RecordRemovedWholeRock(root);
         // ZNetScene.Destroy only schedules destruction: switch the colliders off now, so no
         // carve later in this pass sees a rock that is about to vanish holding the road.
         foreach (var c in root.GetComponentsInChildren<Collider>()) c.enabled = false;
@@ -523,6 +525,29 @@ public static partial class RoadRockProbe
         Log("Road rocks:" + line + "; removed whole");
         lines?.Add(line);
         return 1;
+    }
+
+    private static float WholeRockAttachSearchRadius(GameObject root)
+    {
+        float margin = RoadRockCarve.WidestRoadHalfWidth + RoadNetworkCommitLog.UndoRoadClearanceMargin;
+        Collider[] parts = root.GetComponentsInChildren<Collider>();
+        if (parts.Length == 0) return margin;
+        Bounds b = parts[0].bounds;
+        for (int i = 1; i < parts.Length; i++) b.Encapsulate(parts[i].bounds);
+        Vector3 p = root.transform.position;
+        float offset = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(b.center.x, b.center.z));
+        return offset + new Vector2(b.extents.x, b.extents.z).magnitude + margin;
+    }
+
+    private static void RecordRemovedWholeRock(GameObject root)
+    {
+        ZNetView? view = root.GetComponent<ZNetView>();
+        ZDO? zdo = view != null && view.IsValid() ? view.GetZDO() : null;
+        if (zdo == null || PlayerChanges.IsPlayers(zdo) || zdo.GetInt(StructurePlans.MarkerHash) == 1) return;
+        float radius = WholeRockAttachSearchRadius(root);
+        RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.RemovedWhole, zdo.GetPrefab(),
+            root.transform.position, root.transform.rotation, root.transform.localScale,
+            zdo.m_uid, zdo.GetString(ZDOVars.s_health), searchRadius: radius);
     }
 
     private static HashSet<string>? s_vegetation;
@@ -604,6 +629,11 @@ public static partial class RoadRockProbe
                 lines?.Add(line + " -> keep: " + kept);
                 continue;
             }
+            if (RoadNetworkCommitLog.HasActiveCommits && view.GetZDO() is ZDO vegZdo && !PlayerChanges.IsPlayers(vegZdo))
+                RoadNetworkCommitLog.RecordClearedVegetation(vegZdo.GetPrefab(), veg.transform.position,
+                    veg.transform.rotation, veg.transform.localScale, wasTurnedLog: false,
+                    previousRotation: veg.transform.rotation, originalZdoId: vegZdo.m_uid,
+                    searchRadius: WholeRockAttachSearchRadius(rock));
             foreach (var c in own) c.enabled = false;
             ZNetScene.instance.Destroy(veg);
             RoadRockStats.RemovedWithRocks++;

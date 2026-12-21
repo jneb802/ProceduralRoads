@@ -334,6 +334,8 @@ public static partial class RoadLifecycleManager
             // A loaded network is unchanged, but the zones that got their
             // bridge pieces this session must be remembered.
             RoadNetworkGenerator.SaveBridgeZones();
+            if (RoadNetworkCommitLog.CommitLogDirty)
+                RoadNetworkGenerator.SaveCommitLog();
         }
         // Either way, the zones whose vegetation now matches the roads, and
         // the zones generated with this network in place.

@@ -1,0 +1,1590 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+namespace ProceduralRoads;
+
+/// <summary>What kind of network change a <see cref="NetworkDeltaCommit"/> represents.</summary>
+public enum CommitKind : byte
+{
+    ManualRoad = 1,
+    StagedIsland = 2,
+    Revert = 3,
+}
+
+/// <summary>One stored road-point record and the 4 m grid cell it lives in.</summary>
+public readonly struct CellPointEntry
+{
+    public readonly Vector2i Cell;
+    public readonly RoadSpatialGrid.RoadPoint Point;
+    public CellPointEntry(Vector2i cell, RoadSpatialGrid.RoadPoint point)
+    { Cell = cell; Point = point; }
+}
+
+/// <summary>
+/// Explicit before/after height and addition ordinal for an existing road point mutated in place by
+/// <see cref="RoadSpatialGrid.SetRoadHeights"/> / an append's raise: live delta clients replace the old height cleanly
+/// (zero duplicate heights) and <see cref="RoadNetworkCommitLog.TryRevertCommit"/> restores exact <see cref="OldHeight"/>
+/// and <see cref="OldAddition"/>.
+/// </summary>
+public readonly struct RaisedPointEntry
+{
+    public readonly Vector2i Cell;
+    public readonly Vector2 Position;
+    public readonly float OldHeight;
+    public readonly int OldAddition;
+    public readonly float NewHeight;
+    public readonly int NewAddition;
+    public RaisedPointEntry(Vector2i cell, Vector2 position, float oldHeight, int oldAddition, float newHeight, int newAddition)
+    {
+        Cell = cell; Position = position;
+        OldHeight = oldHeight; OldAddition = oldAddition;
+        NewHeight = newHeight; NewAddition = newAddition;
+    }
+}
+
+/// <summary>Minimal identity of a procedural structure piece belonging to a commit, used for safe ZDO undo.</summary>
+public readonly struct StructurePieceRef
+{
+    public readonly string Prefab;
+    public readonly Vector3 Position;
+    public readonly string AppendKey;
+    public StructurePieceRef(string prefab, Vector3 position, string appendKey = "")
+    { Prefab = prefab ?? ""; Position = position; AppendKey = appendKey ?? ""; }
+}
+
+/// <summary>
+/// Snapshot of a single vegetation ZDO removed or turned by a logged manual road commit, used to restore it on
+/// <see cref="RoadNetworkCommitLog.TryRevertCommit"/> when the spot is clear of player builds and surviving roads.
+/// Stores <see cref="ZDOID"/> components as scalar <c>long</c>/<c>uint</c> fields so binary persistence is identical
+/// across runtime and test builds.
+/// </summary>
+public readonly struct ClearedVegetationEntry
+{
+    public readonly int PrefabHash;
+    public readonly Vector3 Position;
+    public readonly Quaternion Rotation;
+    public readonly Vector3 Scale;
+    public readonly bool WasTurnedLog;
+    public readonly Quaternion PreviousRotation;
+    public readonly long OriginalZdoUserId;
+    public readonly uint OriginalZdoId;
+
+    public ZDOID OriginalZdo => new(OriginalZdoUserId, OriginalZdoId);
+
+    public ClearedVegetationEntry(int prefabHash, Vector3 position, Quaternion rotation, Vector3 scale,
+        bool wasTurnedLog, Quaternion previousRotation, long originalZdoUserId, uint originalZdoId)
+    {
+        PrefabHash = prefabHash;
+        Position = position;
+        Rotation = rotation;
+        Scale = scale;
+        WasTurnedLog = wasTurnedLog;
+        PreviousRotation = previousRotation;
+        OriginalZdoUserId = originalZdoUserId;
+        OriginalZdoId = originalZdoId;
+    }
+
+    public ClearedVegetationEntry(int prefabHash, Vector3 position, Quaternion rotation, Vector3 scale,
+        bool wasTurnedLog, Quaternion previousRotation, ZDOID originalZdoId)
+        : this(prefabHash, position, rotation, scale, wasTurnedLog, previousRotation, originalZdoId.UserID, originalZdoId.ID)
+    { }
+}
+
+/// <summary>How a natural rock was mutated when cleared or carved for a logged manual road commit.</summary>
+public enum RockUndoKind : byte
+{
+    RemovedWhole = 0,
+    SwappedToFractured = 1,
+    CarvedMineRock5 = 2,
+}
+
+/// <summary>
+/// Snapshot of a natural rock removed whole, swapped from intact <c>Destructible</c> to fractured <c>MineRock5</c>,
+/// or carved in place on an existing <c>MineRock5</c>, used to restore it safely on
+/// <see cref="RoadNetworkCommitLog.TryRevertCommit"/>.
+/// </summary>
+public readonly struct CarvedRockEntry
+{
+    public readonly RockUndoKind Kind;
+    public readonly int OriginalPrefabHash;
+    public readonly Vector3 Position;
+    public readonly Quaternion Rotation;
+    public readonly Vector3 Scale;
+    public readonly long TargetZdoUserId;
+    public readonly uint TargetZdoId;
+    public readonly string PreviousHealthData;
+
+    public ZDOID TargetZdo => new(TargetZdoUserId, TargetZdoId);
+
+    public CarvedRockEntry(RockUndoKind kind, int originalPrefabHash, Vector3 position, Quaternion rotation, Vector3 scale,
+        long targetZdoUserId, uint targetZdoId, string previousHealthData = "")
+    {
+        Kind = kind;
+        OriginalPrefabHash = originalPrefabHash;
+        Position = position;
+        Rotation = rotation;
+        Scale = scale;
+        TargetZdoUserId = targetZdoUserId;
+        TargetZdoId = targetZdoId;
+        PreviousHealthData = previousHealthData ?? "";
+    }
+
+    public CarvedRockEntry(RockUndoKind kind, int originalPrefabHash, Vector3 position, Quaternion rotation, Vector3 scale,
+        ZDOID targetZdoId, string previousHealthData = "")
+        : this(kind, originalPrefabHash, position, rotation, scale, targetZdoId.UserID, targetZdoId.ID, previousHealthData)
+    { }
+}
+
+/// <summary>Immutable Git-style commit record for every append, staged island publish, or revert on the road network.</summary>
+public sealed class NetworkDeltaCommit
+{
+    public int CommitId { get; init; }
+    public int ParentVersion { get; init; }
+    public int PostVersion { get; init; }
+    public int AdditionIndex { get; init; }
+    public CommitKind Kind { get; init; }
+    public string Label { get; init; } = "";
+    public long TimestampUnix { get; init; }
+    public int RevertedCommitId { get; init; }
+    public bool IsReverted { get; internal set; }
+    public float AddedLength { get; init; }
+    public List<CellPointEntry> AddedCellPoints { get; init; } = new();
+    public List<RaisedPointEntry> RaisedPoints { get; init; } = new();
+    public List<CellPointEntry> RemovedCellPoints { get; init; } = new();
+    public List<(Vector2 Point, string Label)> AddedStartPoints { get; init; } = new();
+    public List<(Vector2 Point, string Label)> RemovedStartPoints { get; init; } = new();
+    public List<(Vector2 FromBank, Vector2 ToBank)> AddedCrossingEnds { get; init; } = new();
+    public List<(Vector2 From, Vector2 To)> AddedStairRunEnds { get; init; } = new();
+    public List<StructurePieceRef> BuiltPieces { get; init; } = new();
+    public HashSet<Vector2s> ReachedZones { get; init; } = new();
+    internal List<RoadPitches.Pitch> AddedPitches { get; init; } = new();
+    public List<ClearedVegetationEntry> ClearedVegetation { get; init; } = new();
+    public List<CarvedRockEntry> CarvedRocks { get; init; } = new();
+}
+
+/// <summary>Summary returned when <see cref="RoadNetworkCommitLog.TryRevertCommit"/> succeeds.</summary>
+public readonly struct RevertResult
+{
+    public readonly int TargetCommitId;
+    public readonly int RevertCommitId;
+    public readonly int ParentVersion;
+    public readonly int PostVersion;
+    public readonly int RemovedPoints;
+    public readonly int RestoredHeights;
+    public readonly int DestroyedZdos;
+    public readonly int RestoredVegetation;
+    public readonly int RestoredRocks;
+    public readonly int ZonesUpdated;
+    public readonly string TargetLabel;
+
+    public RevertResult(int targetCommitId, int revertCommitId, int parentVersion, int postVersion,
+        int removedPoints, int restoredHeights, int destroyedZdos, int zonesUpdated, string targetLabel,
+        int restoredVegetation = 0, int restoredRocks = 0)
+    {
+        TargetCommitId = targetCommitId; RevertCommitId = revertCommitId;
+        ParentVersion = parentVersion; PostVersion = postVersion;
+        RemovedPoints = removedPoints; RestoredHeights = restoredHeights;
+        DestroyedZdos = destroyedZdos; ZonesUpdated = zonesUpdated;
+        RestoredVegetation = restoredVegetation; RestoredRocks = restoredRocks;
+        TargetLabel = targetLabel;
+    }
+}
+
+/// <summary>
+/// The single owner of the road network's Git-style commit chain, live delta encoding, additive persistence
+/// (<c>ProceduralRoads_CommitLog</c>), and safe <c>git revert</c>-style road + ZDO undo (docs/OWNERS.md).
+/// </summary>
+public static class RoadNetworkCommitLog
+{
+    /// <summary>Maximum commits kept in memory for fast live and reconnect delta sync.</summary>
+    public const int MaxInMemoryCommits = 128;
+
+    /// <summary>Maximum manual/revert commits persisted in the additive <c>ProceduralRoads_CommitLog</c> ZDO key.</summary>
+    public const int MaxPersistedCommits = 64;
+
+    /// <summary>Legacy v1 binary format version for persisted <c>ProceduralRoads_CommitLog</c> records (no vegetation/rock undo lists).</summary>
+    internal const int PersistFormatV1 = 1;
+
+    /// <summary>Current binary format version for persisted <c>ProceduralRoads_CommitLog</c> records (includes vegetation &amp; rock undo lists).</summary>
+    internal const int PersistFormat = 2;
+
+    /// <summary>Binary format version for wire delta records sent over <see cref="RoadNetworkSync"/>.</summary>
+    internal const int WireDeltaFormat = 1;
+
+    /// <summary>Position match radius (metres) when matching procedural structure ZDOs to a reverted commit's pieces.</summary>
+    public const float UndoPositionTolerance = 0.25f;
+
+    /// <summary>Maximum cleared vegetation snapshots recorded per manual road commit.</summary>
+    public const int MaxUndoVegetationPerCommit = 1024;
+
+    /// <summary>Maximum carved or removed rock snapshots recorded per manual road commit.</summary>
+    public const int MaxUndoRocksPerCommit = 256;
+
+    /// <summary>Minimum horizontal distance (metres) from any player-built piece required to restore cleared vegetation.</summary>
+    public const float VegetationRestorePlayerGuardRadius = 2.5f;
+
+    /// <summary>Minimum horizontal distance (metres) from any player-built piece required to restore a carved or removed rock.</summary>
+    public const float RockRestorePlayerGuardRadius = 3.5f;
+
+    /// <summary>Extra clearance margin (metres) added to half road width when guarding restoration against surviving roads.</summary>
+    public const float UndoRoadClearanceMargin = 1.5f;
+
+    /// <summary>Default horizontal search radius (metres) when attaching a cleared vegetation object to its owning manual commit.</summary>
+    public static float DefaultVegetationAttachRadius => VegetationClearing.TreeReach + RoadConstants.RoadWidth * 0.5f;
+
+    /// <summary>Default horizontal search radius (metres) when attaching a carved/removed rock to its owning manual commit.</summary>
+    public const float DefaultRockAttachRadius = 12f;
+
+    private const int MaxHealthDataLength = 65536;
+
+    private static readonly object s_gate = new();
+    private static readonly List<NetworkDeltaCommit> s_commits = new();
+    private static int s_nextCommitId = 1;
+    private static volatile bool s_hasActiveCommits;
+    private static volatile bool s_commitLogDirty;
+
+    /// <summary>How many commits are currently held in the in-memory ring buffer.</summary>
+    public static int Count { get { lock (s_gate) return s_commits.Count; } }
+
+    /// <summary>
+    /// Fast lock-free guard indicating whether any active (non-reverted) <see cref="CommitKind.ManualRoad"/> commit
+    /// exists in the log. False during base world generation so vegetation/rock clearing pays zero overhead.
+    /// </summary>
+    public static bool HasActiveCommits => s_hasActiveCommits;
+
+    /// <summary>True when lazy vegetation/rock undo snapshots have been attached since the last commit-log save.</summary>
+    public static bool CommitLogDirty => s_commitLogDirty;
+
+    /// <summary>Clears <see cref="CommitLogDirty"/> after <see cref="Serialize"/> has been written to the metadata ZDO.</summary>
+    internal static void ClearDirty() => s_commitLogDirty = false;
+
+    private static void RefreshHasActiveCommitsLocked()
+    {
+        for (int i = s_commits.Count - 1; i >= 0; i--)
+            if (s_commits[i].Kind == CommitKind.ManualRoad && !s_commits[i].IsReverted)
+            {
+                s_hasActiveCommits = true;
+                return;
+            }
+        s_hasActiveCommits = false;
+    }
+
+    /// <summary>Clears the in-memory commit log (called on world unload, network reset, or unreadable load).</summary>
+    public static void Reset()
+    {
+        lock (s_gate)
+        {
+            s_commits.Clear();
+            s_nextCommitId = 1;
+            s_hasActiveCommits = false;
+            s_commitLogDirty = false;
+        }
+    }
+
+    /// <summary>Snapshot of all commits currently in the ring buffer, oldest first.</summary>
+    public static List<NetworkDeltaCommit> GetCommits()
+    {
+        lock (s_gate) return new List<NetworkDeltaCommit>(s_commits);
+    }
+
+    /// <summary>Looks up a commit by its monotonic <see cref="NetworkDeltaCommit.CommitId"/>, or null if not in the log.</summary>
+    public static NetworkDeltaCommit? GetCommit(int commitId)
+    {
+        lock (s_gate)
+        {
+            for (int i = s_commits.Count - 1; i >= 0; i--)
+                if (s_commits[i].CommitId == commitId) return s_commits[i];
+            return null;
+        }
+    }
+
+    /// <summary>The most recent non-reverted <see cref="CommitKind.ManualRoad"/> commit, or null when none exists.</summary>
+    public static NetworkDeltaCommit? LatestRevertibleManualCommit()
+    {
+        lock (s_gate)
+        {
+            for (int i = s_commits.Count - 1; i >= 0; i--)
+                if (s_commits[i].Kind == CommitKind.ManualRoad && !s_commits[i].IsReverted)
+                    return s_commits[i];
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Records an already-committed delta in the ring buffer, assigning the next monotonic
+    /// <see cref="NetworkDeltaCommit.CommitId"/> when <paramref name="commit"/> has <c>CommitId &lt;= 0</c>.
+    /// </summary>
+    internal static NetworkDeltaCommit Record(NetworkDeltaCommit commit)
+    {
+        if (commit == null) throw new ArgumentNullException(nameof(commit));
+        lock (s_gate)
+        {
+            int id = commit.CommitId > 0 ? commit.CommitId : s_nextCommitId++;
+            if (id >= s_nextCommitId) s_nextCommitId = id + 1;
+            NetworkDeltaCommit stored = commit.CommitId == id ? commit : new NetworkDeltaCommit
+            {
+                CommitId = id,
+                ParentVersion = commit.ParentVersion,
+                PostVersion = commit.PostVersion,
+                AdditionIndex = commit.AdditionIndex,
+                Kind = commit.Kind,
+                Label = commit.Label,
+                TimestampUnix = commit.TimestampUnix != 0 ? commit.TimestampUnix : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                RevertedCommitId = commit.RevertedCommitId,
+                IsReverted = commit.IsReverted,
+                AddedLength = commit.AddedLength,
+                AddedCellPoints = commit.AddedCellPoints,
+                RaisedPoints = commit.RaisedPoints,
+                RemovedCellPoints = commit.RemovedCellPoints,
+                AddedStartPoints = commit.AddedStartPoints,
+                RemovedStartPoints = commit.RemovedStartPoints,
+                AddedCrossingEnds = commit.AddedCrossingEnds,
+                AddedStairRunEnds = commit.AddedStairRunEnds,
+                BuiltPieces = commit.BuiltPieces,
+                ReachedZones = commit.ReachedZones,
+                AddedPitches = commit.AddedPitches,
+                ClearedVegetation = commit.ClearedVegetation,
+                CarvedRocks = commit.CarvedRocks,
+            };
+            s_commits.Add(stored);
+            if (s_commits.Count > MaxInMemoryCommits)
+                s_commits.RemoveRange(0, s_commits.Count - MaxInMemoryCommits);
+            RefreshHasActiveCommitsLocked();
+            if (stored.Kind == CommitKind.ManualRoad || stored.Kind == CommitKind.Revert)
+                s_commitLogDirty = true;
+            return stored;
+        }
+    }
+
+    /// <summary>
+    /// Finds a contiguous chain of commits moving from <paramref name="fromVersion"/> to <paramref name="toVersion"/>.
+    /// Returns false when no complete chain exists in the ring buffer (the caller sends a full snapshot).
+    /// </summary>
+    public static bool TryGetDeltaChain(int fromVersion, int toVersion, out List<NetworkDeltaCommit> chain)
+    {
+        chain = new List<NetworkDeltaCommit>();
+        if (fromVersion == 0 || toVersion == 0 || fromVersion == toVersion) return false;
+        lock (s_gate)
+        {
+            // Walk backward from toVersion to fromVersion so a linear tail is found in O(tail).
+            int cursor = toVersion;
+            var reversed = new List<NetworkDeltaCommit>();
+            int guard = s_commits.Count;
+            while (cursor != fromVersion && guard-- > 0)
+            {
+                NetworkDeltaCommit? step = null;
+                for (int i = s_commits.Count - 1; i >= 0; i--)
+                    if (s_commits[i].PostVersion == cursor) { step = s_commits[i]; break; }
+                if (step == null) return false;
+                reversed.Add(step);
+                cursor = step.ParentVersion;
+            }
+            if (cursor != fromVersion || reversed.Count == 0) return false;
+            reversed.Reverse();
+            chain = reversed;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Pure dependency guard for <see cref="TryRevertCommit"/>: returns the earliest later non-reverted commit whose added
+    /// cells overlap <paramref name="target"/>'s added cells or whose raised points touch <paramref name="target"/>'s added
+    /// or raised points; null when <paramref name="target"/> can be safely reverted.
+    /// </summary>
+    public static NetworkDeltaCommit? FindDependentCommit(NetworkDeltaCommit target, IReadOnlyList<NetworkDeltaCommit> allCommits)
+    {
+        if (target == null) throw new ArgumentNullException(nameof(target));
+        var targetCells = new HashSet<Vector2i>();
+        foreach (CellPointEntry e in target.AddedCellPoints) targetCells.Add(e.Cell);
+        var targetRaisedCells = new HashSet<Vector2i>(targetCells);
+        foreach (RaisedPointEntry r in target.RaisedPoints) targetRaisedCells.Add(r.Cell);
+
+        for (int i = 0; i < allCommits.Count; i++)
+        {
+            NetworkDeltaCommit later = allCommits[i];
+            if (later.CommitId <= target.CommitId || later.IsReverted || later.Kind == CommitKind.Revert) continue;
+            foreach (RaisedPointEntry r in later.RaisedPoints)
+                if (r.OldAddition == target.AdditionIndex || targetRaisedCells.Contains(r.Cell))
+                    return later;
+            foreach (CellPointEntry e in later.AddedCellPoints)
+                if (targetCells.Contains(e.Cell))
+                    return later;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Safe <c>git revert</c>-style undo of manual road commit <paramref name="commitId"/>:
+    /// refuses if any later non-reverted commit depends on it; otherwise atomically removes its road points, restores any
+    /// raised points to their exact prior height and addition ordinal, removes its structures/metadata, emits a monotonic
+    /// forward <see cref="CommitKind.Revert"/> commit (never recycling an old <see cref="RoadSpatialGrid.RoadNetworkVersion"/>),
+    /// destroys matching procedural structure ZDOs while strictly preserving player-built pieces (<see cref="PlayerChanges.IsPlayers"/>),
+    /// and restores/re-bakes terrain in affected zones.
+    /// </summary>
+    public static bool TryRevertCommit(int commitId, RoadRules rules, out RevertResult result, out string error)
+    {
+        result = default;
+        error = "";
+        if (!RoadNetworkPersistence.AllowsNetworkChanges)
+        {
+            error = RoadNetworkPersistence.OlderVersionNetworkText;
+            return false;
+        }
+        if (RoadLifecycleManager.IsGenerating || ManualRoads.Busy)
+        {
+            error = "Cannot revert a road while road generation or manual road planning is running.";
+            return false;
+        }
+        if (StagedIslands.ManualRoadRefusal is string stagedBusy)
+        {
+            error = stagedBusy;
+            return false;
+        }
+
+        NetworkDeltaCommit? target;
+        NetworkDeltaCommit? dependent;
+        lock (s_gate)
+        {
+            target = null;
+            for (int i = s_commits.Count - 1; i >= 0; i--)
+                if (s_commits[i].CommitId == commitId) { target = s_commits[i]; break; }
+            if (target == null)
+            {
+                error = $"Commit #{commitId} was not found in the commit log.";
+                return false;
+            }
+            if (target.Kind != CommitKind.ManualRoad)
+            {
+                error = $"Only manual road commits can be reverted (commit #{commitId} is {target.Kind}).";
+                return false;
+            }
+            if (target.IsReverted)
+            {
+                error = $"Commit #{commitId} ({target.Label}) has already been reverted.";
+                return false;
+            }
+            dependent = FindDependentCommit(target, s_commits);
+        }
+
+        if (dependent != null)
+        {
+            error = $"Cannot revert commit #{target.CommitId} ({target.Label}): later commit #{dependent.CommitId} ({dependent.Label}) "
+                + $"depends on or overlaps its road points. Revert commit #{dependent.CommitId} first.";
+            return false;
+        }
+
+        // 1. Atomically revert road grid points & raises, emitting a monotonic forward RoadNetworkVersion.
+        if (!RoadSpatialGrid.CommitRevert(target.AddedCellPoints, target.RaisedPoints, target.AdditionIndex,
+                target.AddedLength, target.ReachedZones, out RoadSpatialGrid.RevertGridResult gridResult, out string gridError))
+        {
+            error = gridError;
+            return false;
+        }
+
+        // 2. Revert network metadata (start points, crossings, stairs, built bridges/stairs, laid roads, owners, pitches, append queue).
+        RoadNetworkGenerator.RevertCommitMetadata(target, rules);
+
+        // 3. Emit monotonic forward Revert commit and mark target as reverted.
+        var revertCommit = Record(new NetworkDeltaCommit
+        {
+            ParentVersion = gridResult.ParentVersion,
+            PostVersion = gridResult.PostVersion,
+            AdditionIndex = gridResult.AdditionIndex,
+            Kind = CommitKind.Revert,
+            Label = $"Revert #{target.CommitId}: {target.Label}",
+            TimestampUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            RevertedCommitId = target.CommitId,
+            AddedLength = -target.AddedLength,
+            RemovedCellPoints = gridResult.RemovedPoints,
+            RaisedPoints = gridResult.RestoredRaises,
+            RemovedStartPoints = new List<(Vector2, string)>(target.AddedStartPoints),
+            ReachedZones = new HashSet<Vector2s>(target.ReachedZones),
+        });
+        lock (s_gate)
+        {
+            target.IsReverted = true;
+            RefreshHasActiveCommitsLocked();
+        }
+
+        // 4. Advance vegetation clearing & mark network dirty for next save.
+        VegetationClearing.AppendPublished(gridResult.ParentVersion);
+        RoadNetworkGenerator.MarkNetworkDirty();
+
+        // 5. Destroy ONLY matching procedural structure ZDOs (strictly skipping PlayerChanges.IsPlayers!).
+        var condemnedStructures = new HashSet<ZDOID>();
+        int destroyedZdos = StructurePlacement.UndoStructureZdos(target.BuiltPieces, target.ReachedZones, condemnedStructures);
+
+        // 6. Restore/re-bake terrain in affected zones without wiping player edits outside the reverted road footprint.
+        RoadTerrainModifier.RecordRevertedZones(target.ReachedZones, target.AddedCellPoints);
+        int zonesUpdated = RoadTerrainModifier.ApplyRevertedZonesToLoaded();
+
+        // 7. Safely restore carved/removed rocks first, then cleared vegetation (skipping spots occupied by player builds
+        //    or surviving roads/structures).
+        RestoreCommitVegetationAndRocks(target, condemnedStructures, out int restoredVegetation, out int restoredRocks);
+
+        result = new RevertResult(target.CommitId, revertCommit.CommitId, gridResult.ParentVersion, gridResult.PostVersion,
+            gridResult.RemovedPoints.Count, gridResult.RestoredRaises.Count, destroyedZdos, zonesUpdated, target.Label,
+            restoredVegetation, restoredRocks);
+        return true;
+    }
+
+    // ---- Lazy post-commit vegetation & rock snapshot attachment + safe restore ----
+
+    /// <summary>
+    /// Resolves which active (non-reverted) <see cref="CommitKind.ManualRoad"/> commit's addition ordinal owns a
+    /// cleared vegetation or carved rock at <paramref name="pos"/> within <paramref name="searchRadius"/>.
+    /// Returns false when no active manual commit covers <paramref name="pos"/>, or when an older base road
+    /// (<c>addition == 0</c>) or non-manual road already covers <paramref name="pos"/> (either directly within its
+    /// half-width or at least as close as the nearest active manual commit).
+    /// </summary>
+    public static bool TryFindCommitAdditionAt(Vector2 pos, float searchRadius, out int additionIndex)
+    {
+        additionIndex = 0;
+        if (!s_hasActiveCommits || searchRadius <= 0f || !RoadConstants.InWorld(pos))
+            return false;
+
+        HashSet<int> activeManualAdditions;
+        List<(int addition, List<StructurePieceRef> pieces)> activePieces;
+        lock (s_gate)
+        {
+            activeManualAdditions = new HashSet<int>();
+            activePieces = new List<(int, List<StructurePieceRef>)>();
+            for (int i = 0; i < s_commits.Count; i++)
+            {
+                NetworkDeltaCommit c = s_commits[i];
+                if (c.Kind != CommitKind.ManualRoad || c.IsReverted || c.AdditionIndex <= 0) continue;
+                activeManualAdditions.Add(c.AdditionIndex);
+                if (c.BuiltPieces.Count > 0)
+                    activePieces.Add((c.AdditionIndex, c.BuiltPieces));
+            }
+        }
+        if (activeManualAdditions.Count == 0) return false;
+
+        float bestNonManualDistSq = float.PositiveInfinity;
+        bool coveredByNonManualWidth = false;
+        float bestManualDistSq = float.PositiveInfinity;
+        int bestManualAddition = 0;
+
+        List<RoadSpatialGrid.RoadPoint> near = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(pos.x, 0f, pos.y), searchRadius);
+        for (int i = 0; i < near.Count; i++)
+        {
+            RoadSpatialGrid.RoadPoint rp = near[i];
+            if (!rp.Walked) continue;
+            float dx = rp.p.x - pos.x, dy = rp.p.y - pos.y;
+            float dSq = dx * dx + dy * dy;
+            if (rp.addition > 0 && activeManualAdditions.Contains(rp.addition))
+            {
+                if (dSq < bestManualDistSq || (dSq == bestManualDistSq && (bestManualAddition == 0 || rp.addition < bestManualAddition)))
+                {
+                    bestManualDistSq = dSq;
+                    bestManualAddition = rp.addition;
+                }
+            }
+            else
+            {
+                if (dSq < bestNonManualDistSq) bestNonManualDistSq = dSq;
+                float halfW = rp.w * 0.5f;
+                if (dSq <= halfW * halfW) coveredByNonManualWidth = true;
+            }
+        }
+
+        // Also check built structure pieces of active manual commits (e.g., bridge deck or staircase with no walked road point under it).
+        float searchRadiusSq = searchRadius * searchRadius;
+        for (int i = 0; i < activePieces.Count; i++)
+        {
+            var (addition, pieces) = activePieces[i];
+            for (int j = 0; j < pieces.Count; j++)
+            {
+                Vector3 p = pieces[j].Position;
+                float dx = p.x - pos.x, dy = p.z - pos.y;
+                float dSq = dx * dx + dy * dy;
+                if (dSq <= searchRadiusSq && (dSq < bestManualDistSq || (dSq == bestManualDistSq && (bestManualAddition == 0 || addition < bestManualAddition))))
+                {
+                    bestManualDistSq = dSq;
+                    bestManualAddition = addition;
+                }
+            }
+        }
+
+        if (bestManualAddition <= 0) return false;
+        if (coveredByNonManualWidth || bestNonManualDistSq <= bestManualDistSq) return false;
+
+        additionIndex = bestManualAddition;
+        return true;
+    }
+
+    /// <summary>
+    /// Snapshot-before-mutate hook for cleared or turned vegetation: resolves the owning active manual commit at
+    /// <paramref name="position"/> (skipping base worldgen <c>addition == 0</c>), deduplicates and caps at
+    /// <see cref="MaxUndoVegetationPerCommit"/>, attaches the snapshot, and sets <see cref="CommitLogDirty"/>.
+    /// </summary>
+    public static bool RecordClearedVegetation(int prefabHash, Vector3 position, Quaternion rotation, Vector3 scale,
+        bool wasTurnedLog, Quaternion previousRotation, ZDOID originalZdoId, float searchRadius = -1f)
+    {
+        if (!s_hasActiveCommits) return false;
+        float radius = searchRadius > 0f ? searchRadius : DefaultVegetationAttachRadius;
+        if (!TryFindCommitAdditionAt(new Vector2(position.x, position.z), radius, out int additionIndex))
+            return false;
+        return AttachClearedVegetation(additionIndex, new ClearedVegetationEntry(
+            prefabHash, position, rotation, SanitizeScale(scale), wasTurnedLog, previousRotation, originalZdoId));
+    }
+
+    /// <summary>Attaches a <see cref="ClearedVegetationEntry"/> directly onto the active manual commit with <paramref name="additionIndex"/>.</summary>
+    internal static bool AttachClearedVegetation(int additionIndex, ClearedVegetationEntry entry)
+    {
+        if (additionIndex <= 0) return false;
+        float dedupeSq = UndoPositionTolerance * UndoPositionTolerance;
+        lock (s_gate)
+        {
+            NetworkDeltaCommit? commit = FindActiveManualCommitByAdditionLocked(additionIndex);
+            if (commit == null || commit.ClearedVegetation.Count >= MaxUndoVegetationPerCommit)
+                return false;
+            bool hasId = entry.OriginalZdoUserId != 0L || entry.OriginalZdoId != 0u;
+            for (int i = 0; i < commit.ClearedVegetation.Count; i++)
+            {
+                ClearedVegetationEntry existing = commit.ClearedVegetation[i];
+                if (hasId && existing.OriginalZdoUserId == entry.OriginalZdoUserId && existing.OriginalZdoId == entry.OriginalZdoId)
+                    return false;
+                if (existing.PrefabHash == entry.PrefabHash)
+                {
+                    Vector3 d = existing.Position - entry.Position;
+                    if (d.x * d.x + d.y * d.y + d.z * d.z <= dedupeSq)
+                        return false;
+                }
+            }
+            commit.ClearedVegetation.Add(entry);
+            s_commitLogDirty = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Snapshot-before-mutate hook for removed, swapped, or carved rocks: resolves the owning active manual commit at
+    /// <paramref name="position"/> (skipping base worldgen <c>addition == 0</c>), deduplicates (preserving the first
+    /// pre-carve snapshot), caps at <see cref="MaxUndoRocksPerCommit"/>, attaches the snapshot, and sets
+    /// <see cref="CommitLogDirty"/>.
+    /// </summary>
+    public static bool RecordCarvedRock(RockUndoKind kind, int originalPrefabHash, Vector3 position, Quaternion rotation,
+        Vector3 scale, ZDOID targetZdoId, string previousHealthData = "", float searchRadius = DefaultRockAttachRadius)
+    {
+        if (!s_hasActiveCommits) return false;
+        float radius = searchRadius > 0f ? searchRadius : DefaultRockAttachRadius;
+        if (!TryFindCommitAdditionAt(new Vector2(position.x, position.z), radius, out int additionIndex))
+            return false;
+        return AttachCarvedRock(additionIndex, new CarvedRockEntry(
+            kind, originalPrefabHash, position, rotation, SanitizeScale(scale), targetZdoId, previousHealthData));
+    }
+
+    /// <summary>Attaches a <see cref="CarvedRockEntry"/> directly onto the active manual commit with <paramref name="additionIndex"/>.</summary>
+    internal static bool AttachCarvedRock(int additionIndex, CarvedRockEntry entry)
+    {
+        if (additionIndex <= 0) return false;
+        float dedupeSq = UndoPositionTolerance * UndoPositionTolerance;
+        lock (s_gate)
+        {
+            NetworkDeltaCommit? commit = FindActiveManualCommitByAdditionLocked(additionIndex);
+            if (commit == null || commit.CarvedRocks.Count >= MaxUndoRocksPerCommit)
+                return false;
+            bool hasId = entry.TargetZdoUserId != 0L || entry.TargetZdoId != 0u;
+            for (int i = 0; i < commit.CarvedRocks.Count; i++)
+            {
+                CarvedRockEntry existing = commit.CarvedRocks[i];
+                if (hasId && existing.TargetZdoUserId == entry.TargetZdoUserId && existing.TargetZdoId == entry.TargetZdoId)
+                    return false;
+                if (existing.OriginalPrefabHash == entry.OriginalPrefabHash)
+                {
+                    Vector3 d = existing.Position - entry.Position;
+                    if (d.x * d.x + d.y * d.y + d.z * d.z <= dedupeSq)
+                        return false;
+                }
+            }
+            commit.CarvedRocks.Add(entry);
+            s_commitLogDirty = true;
+            return true;
+        }
+    }
+
+    private static NetworkDeltaCommit? FindActiveManualCommitByAdditionLocked(int additionIndex)
+    {
+        for (int i = s_commits.Count - 1; i >= 0; i--)
+        {
+            NetworkDeltaCommit c = s_commits[i];
+            if (c.Kind == CommitKind.ManualRoad && !c.IsReverted && c.AdditionIndex == additionIndex)
+                return c;
+        }
+        return null;
+    }
+
+    private static Vector3 SanitizeScale(Vector3 scale)
+    {
+        if (!ManualRoadDraft.IsFinite(scale.x) || !ManualRoadDraft.IsFinite(scale.y) || !ManualRoadDraft.IsFinite(scale.z)
+            || scale.x <= 0f || scale.y <= 0f || scale.z <= 0f)
+            return Vector3.one;
+        return scale;
+    }
+
+    /// <summary>
+    /// Pure restore guard for cleared vegetation: returns false if any player-built object is within
+    /// <see cref="VegetationRestorePlayerGuardRadius"/> (2.5 m) horizontally or if any surviving road or structure
+    /// still occupies <paramref name="position"/>.
+    /// </summary>
+    public static bool ShouldRestoreVegetation(Vector3 position, IReadOnlyList<Vector3> playerPositions,
+        bool survivingRoadAtPosition, bool survivingStructureAtPosition) =>
+        ShouldRestoreAt(position, playerPositions, VegetationRestorePlayerGuardRadius, survivingRoadAtPosition, survivingStructureAtPosition);
+
+    /// <summary>
+    /// Pure restore guard for carved or removed rocks: returns false if any player-built object is within
+    /// <see cref="RockRestorePlayerGuardRadius"/> (3.5 m) horizontally or if any surviving road or structure still
+    /// occupies <paramref name="position"/>.
+    /// </summary>
+    public static bool ShouldRestoreRock(Vector3 position, IReadOnlyList<Vector3> playerPositions,
+        bool survivingRoadAtPosition, bool survivingStructureAtPosition) =>
+        ShouldRestoreAt(position, playerPositions, RockRestorePlayerGuardRadius, survivingRoadAtPosition, survivingStructureAtPosition);
+
+    private static bool ShouldRestoreAt(Vector3 position, IReadOnlyList<Vector3>? playerPositions,
+        float playerGuardRadius, bool survivingRoadAtPosition, bool survivingStructureAtPosition)
+    {
+        if (survivingRoadAtPosition || survivingStructureAtPosition) return false;
+        if (playerPositions != null)
+        {
+            float guardSq = playerGuardRadius * playerGuardRadius;
+            for (int i = 0; i < playerPositions.Count; i++)
+            {
+                Vector3 p = playerPositions[i];
+                float dx = p.x - position.x, dz = p.z - position.z;
+                if (dx * dx + dz * dz <= guardSq) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// World-state restore guard for cleared vegetation at <paramref name="position"/>: checks
+    /// <see cref="PlayerChanges.IsPlayers"/> within <see cref="VegetationRestorePlayerGuardRadius"/>, surviving roads
+    /// within <c>RoadWidth * 0.5f + UndoRoadClearanceMargin</c>, and surviving structures.
+    /// </summary>
+    public static bool ShouldRestoreVegetation(Vector3 position, ICollection<ZDOID>? ignoredStructureZdos = null)
+    {
+        var players = CollectPlayerPositionsNear(ZoneSystem.GetZone(position));
+        return ShouldRestoreVegetation(position, players,
+            HasSurvivingRoadAt(position),
+            HasSurvivingStructureAt(position, VegetationRestorePlayerGuardRadius, ignoredStructureZdos));
+    }
+
+    /// <summary>
+    /// World-state restore guard for carved or removed rocks at <paramref name="position"/>: checks
+    /// <see cref="PlayerChanges.IsPlayers"/> within <see cref="RockRestorePlayerGuardRadius"/>, surviving roads within
+    /// <c>RoadWidth * 0.5f + UndoRoadClearanceMargin</c>, and surviving structures.
+    /// </summary>
+    public static bool ShouldRestoreRock(Vector3 position, ICollection<ZDOID>? ignoredStructureZdos = null)
+    {
+        var players = CollectPlayerPositionsNear(ZoneSystem.GetZone(position));
+        return ShouldRestoreRock(position, players,
+            HasSurvivingRoadAt(position),
+            HasSurvivingStructureAt(position, RockRestorePlayerGuardRadius, ignoredStructureZdos));
+    }
+
+    private static bool HasSurvivingRoadAt(Vector3 position)
+    {
+        float roadReach = RoadConstants.RoadWidth * 0.5f + UndoRoadClearanceMargin;
+        return RoadSpatialGrid.TryGetRoadWithin(new Vector2(position.x, position.z), roadReach, out _);
+    }
+
+    private static bool HasSurvivingStructureAt(Vector3 position, float guardRadius, ICollection<ZDOID>? ignoredStructureZdos)
+    {
+        Vector2s zone = ZoneSystem.GetZone(position);
+        var pos2D = new Vector2(position.x, position.z);
+        float guardSq = guardRadius * guardRadius;
+
+        var walks = StructurePlans.WalksNear(zone);
+        if (walks.Count > 0 && VegetationClearing.OnWalk(walks, pos2D, null))
+            return true;
+
+        var plan = StructurePlans.PlanFor(zone);
+        if (plan != null)
+        {
+            for (int i = 0; i < plan.Count; i++)
+            {
+                Vector3 p = plan[i].Position;
+                float dx = p.x - position.x, dz = p.z - position.z;
+                if (dx * dx + dz * dz <= guardSq) return true;
+            }
+        }
+
+        if (ZDOMan.instance != null)
+        {
+            var zdos = new List<ZDO>();
+            ZDOMan.instance.FindObjects(zone, zdos, new HashSet<ZoneSystem.SectorIndex>());
+            for (int i = 0; i < zdos.Count; i++)
+            {
+                ZDO zdo = zdos[i];
+                if (zdo.GetInt(StructurePlans.MarkerHash) != 1) continue;
+                if (ignoredStructureZdos != null && ignoredStructureZdos.Contains(zdo.m_uid)) continue;
+                Vector3 p = zdo.GetPosition();
+                float dx = p.x - position.x, dz = p.z - position.z;
+                if (dx * dx + dz * dz <= guardSq) return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Vector3> CollectPlayerPositionsNear(Vector2s centerZone)
+    {
+        var result = new List<Vector3>();
+        if (ZDOMan.instance == null) return result;
+        var zdos = new List<ZDO>();
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                zdos.Clear();
+                ZDOMan.instance.FindObjects(new Vector2s(centerZone.x + dx, centerZone.y + dy), zdos,
+                    new HashSet<ZoneSystem.SectorIndex>());
+                for (int i = 0; i < zdos.Count; i++)
+                    if (PlayerChanges.IsPlayers(zdos[i]))
+                        result.Add(zdos[i].GetPosition());
+            }
+        return result;
+    }
+
+    private static void RestoreCommitVegetationAndRocks(NetworkDeltaCommit target, HashSet<ZDOID> condemnedStructures,
+        out int restoredVegetation, out int restoredRocks)
+    {
+        restoredVegetation = 0;
+        restoredRocks = 0;
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return;
+
+        List<CarvedRockEntry> rocks;
+        List<ClearedVegetationEntry> vegetation;
+        lock (s_gate)
+        {
+            rocks = target.CarvedRocks.Count > 0 ? new List<CarvedRockEntry>(target.CarvedRocks) : new List<CarvedRockEntry>(0);
+            vegetation = target.ClearedVegetation.Count > 0 ? new List<ClearedVegetationEntry>(target.ClearedVegetation) : new List<ClearedVegetationEntry>(0);
+        }
+        if (rocks.Count == 0 && vegetation.Count == 0) return;
+
+        // Collect all player-built object positions once across the affected zones + 1-zone halo.
+        var playerPositionsByZone = new Dictionary<Vector2s, List<Vector3>>();
+        List<Vector3> PlayerPositionsFor(Vector2s zone)
+        {
+            if (!playerPositionsByZone.TryGetValue(zone, out var list))
+                playerPositionsByZone[zone] = list = CollectPlayerPositionsNear(zone);
+            return list;
+        }
+
+        // Restore rocks first so any vegetation that rested on a removed whole rock has its rock back first.
+        for (int i = 0; i < rocks.Count; i++)
+        {
+            CarvedRockEntry entry = rocks[i];
+            Vector2s zone = ZoneSystem.GetZone(entry.Position);
+            if (!ShouldRestoreRock(entry.Position, PlayerPositionsFor(zone),
+                    HasSurvivingRoadAt(entry.Position),
+                    HasSurvivingStructureAt(entry.Position, RockRestorePlayerGuardRadius, condemnedStructures)))
+                continue;
+            if (RestoreRockEntry(entry))
+                restoredRocks++;
+        }
+
+        for (int i = 0; i < vegetation.Count; i++)
+        {
+            ClearedVegetationEntry entry = vegetation[i];
+            Vector2s zone = ZoneSystem.GetZone(entry.Position);
+            if (!ShouldRestoreVegetation(entry.Position, PlayerPositionsFor(zone),
+                    HasSurvivingRoadAt(entry.Position),
+                    HasSurvivingStructureAt(entry.Position, VegetationRestorePlayerGuardRadius, condemnedStructures)))
+                continue;
+            if (RestoreVegetationEntry(entry))
+                restoredVegetation++;
+        }
+    }
+
+    private static bool RestoreVegetationEntry(ClearedVegetationEntry entry)
+    {
+        if (entry.WasTurnedLog)
+        {
+            if (entry.OriginalZdo.IsNone()) return false;
+            ZDO? zdo = ZDOMan.instance.GetZDO(entry.OriginalZdo);
+            if (zdo == null || PlayerChanges.IsPlayers(zdo)) return false;
+            ZNetView? instance = ZNetScene.instance.FindInstance(zdo);
+            if (instance != null)
+            {
+                instance.ClaimOwnership();
+                instance.transform.rotation = entry.PreviousRotation;
+            }
+            else
+            {
+                zdo.SetOwner(ZDOMan.GetSessionID());
+            }
+            zdo.SetRotation(entry.PreviousRotation);
+            return true;
+        }
+
+        GameObject? prefab = ZNetScene.instance.GetPrefab(entry.PrefabHash);
+        if (prefab == null) return false;
+        return InstantiateRestoredPrefab(prefab, entry.Position, entry.Rotation, entry.Scale);
+    }
+
+    private static bool RestoreRockEntry(CarvedRockEntry entry)
+    {
+        switch (entry.Kind)
+        {
+            case RockUndoKind.RemovedWhole:
+            {
+                GameObject? prefab = ZNetScene.instance.GetPrefab(entry.OriginalPrefabHash);
+                if (prefab == null) return false;
+                return InstantiateRestoredPrefab(prefab, entry.Position, entry.Rotation, entry.Scale, entry.PreviousHealthData);
+            }
+            case RockUndoKind.SwappedToFractured:
+            {
+                if (entry.TargetZdo.IsNone()) return false;
+                ZDO? fractured = ZDOMan.instance.GetZDO(entry.TargetZdo);
+                if (fractured == null || PlayerChanges.IsPlayers(fractured)) return false;
+                GameObject? originalPrefab = ZNetScene.instance.GetPrefab(entry.OriginalPrefabHash);
+                if (originalPrefab == null) return false;
+                StructurePlacement.Destroy(fractured);
+                return InstantiateRestoredPrefab(originalPrefab, entry.Position, entry.Rotation, entry.Scale);
+            }
+            case RockUndoKind.CarvedMineRock5:
+            {
+                if (entry.TargetZdo.IsNone()) return false;
+                ZDO? zdo = ZDOMan.instance.GetZDO(entry.TargetZdo);
+                if (zdo == null || PlayerChanges.IsPlayers(zdo)) return false;
+                ZNetView? instance = ZNetScene.instance.FindInstance(zdo);
+                if (instance != null) instance.ClaimOwnership();
+                else zdo.SetOwner(ZDOMan.GetSessionID());
+                if (string.IsNullOrEmpty(entry.PreviousHealthData))
+                    zdo.RemoveString(ZDOVars.s_health);
+                else
+                    zdo.Set(ZDOVars.s_health, entry.PreviousHealthData);
+                if (instance != null)
+                    RefreshLiveMineRock5(instance, entry.PreviousHealthData);
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsZoneLoaded(Vector2s zone)
+    {
+        var maps = Heightmap.GetAllHeightmaps();
+        if (maps == null) return false;
+        for (int i = 0; i < maps.Count; i++)
+        {
+            Heightmap hm = maps[i];
+            if (hm != null && !hm.IsDistantLod && ZoneSystem.GetZone(hm.transform.position) == zone)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsUnitScale(Vector3 scale)
+    {
+        const float eps = 1e-4f;
+        return FloatBits.Abs(scale.x - 1f) <= eps && FloatBits.Abs(scale.y - 1f) <= eps && FloatBits.Abs(scale.z - 1f) <= eps;
+    }
+
+    private static bool InstantiateRestoredPrefab(GameObject prefab, Vector3 position, Quaternion rotation, Vector3 scale,
+        string? previousHealthData = null)
+    {
+        bool ghost = !IsZoneLoaded(ZoneSystem.GetZone(position));
+        if (ghost) ZNetView.StartGhostInit();
+        GameObject? go = null;
+        try
+        {
+            go = UnityEngine.Object.Instantiate(prefab, position, rotation);
+            if (go == null) return false;
+            ZNetView? nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (!IsUnitScale(scale))
+            {
+                go.transform.localScale = scale;
+                if (zdo != null) zdo.Set(ZDOVars.s_scaleHash, scale);
+            }
+            if (!string.IsNullOrEmpty(previousHealthData) && zdo != null)
+            {
+                zdo.Set(ZDOVars.s_health, previousHealthData!);
+                if (!ghost && nview != null) RefreshLiveMineRock5(nview, previousHealthData!);
+            }
+            return true;
+        }
+        finally
+        {
+            if (ghost)
+            {
+                if (go != null) UnityEngine.Object.Destroy(go);
+                ZNetView.FinishGhostInit();
+            }
+        }
+    }
+
+    private static void RefreshLiveMineRock5(ZNetView instance, string previousHealthData)
+    {
+        MineRock5? mr5 = instance.GetComponent<MineRock5>();
+        if (mr5 == null) return;
+        bool hasRpc = ZRoutedRpc.instance != null;
+        if (string.IsNullOrEmpty(previousHealthData))
+        {
+            if (mr5.m_hitAreas != null)
+            {
+                for (int i = 0; i < mr5.m_hitAreas.Count; i++)
+                {
+                    if (mr5.m_hitAreas[i].m_health != mr5.m_health)
+                    {
+                        mr5.m_hitAreas[i].m_health = mr5.m_health;
+                        if (hasRpc) instance.InvokeRPC(ZNetView.Everybody, "RPC_SetAreaHealth", i, mr5.m_health);
+                    }
+                }
+            }
+            mr5.LoadHealth();
+            mr5.UpdateMesh();
+        }
+        else
+        {
+            mr5.LoadHealth();
+            if (hasRpc && mr5.m_hitAreas != null)
+            {
+                for (int i = 0; i < mr5.m_hitAreas.Count; i++)
+                    instance.InvokeRPC(ZNetView.Everybody, "RPC_SetAreaHealth", i, mr5.m_hitAreas[i].m_health);
+            }
+            mr5.UpdateMesh();
+        }
+    }
+
+    /// <summary>
+    /// Client-side atomic application of a delta chain received from <see cref="RoadNetworkSync"/>: applies added points,
+    /// raised points, removed points, start-point updates, and verifies <see cref="RoadSpatialGrid.RoadNetworkVersion"/>
+    /// matches <paramref name="expectedVersion"/>. On any mismatch the grid is untouched and false is returned so the client
+    /// requests a full snapshot.
+    /// </summary>
+    internal static bool TryApplyClientDeltaChain(IReadOnlyList<NetworkDeltaCommit> chain, int expectedVersion, out string? error)
+    {
+        error = null;
+        if (chain == null || chain.Count == 0) { error = "empty delta chain"; return false; }
+        if (!RoadSpatialGrid.TryApplyDeltaChain(chain, expectedVersion, out error)) return false;
+        RoadNetworkGenerator.ApplyClientStartPointDeltas(chain);
+        return true;
+    }
+
+    /// <summary>Builds a <see cref="RoadTopology.GeometryDelta"/> from a commit and the resulting server topology.</summary>
+    internal static RoadTopology.GeometryDelta BuildTopologyDelta(long parentHash, RoadTopology nextTopology,
+        NetworkDeltaCommit commit, IReadOnlyList<RoadTopology.SourceLink> addedLinks, IReadOnlyList<RoadTopology.SourceLink> removedLinks)
+    {
+        var addedPoints = new List<RoadTopology.SourcePoint>();
+        var seenAdded = new HashSet<(int x, int z, int h, int w, bool walked)>();
+        foreach (CellPointEntry e in commit.AddedCellPoints)
+        {
+            if (e.Point.cutOnly) continue;
+            var key = (Mathf.RoundToInt(e.Point.p.x * 100f), Mathf.RoundToInt(e.Point.p.y * 100f),
+                Mathf.RoundToInt(e.Point.h * 100f), Mathf.RoundToInt(e.Point.w * 100f), e.Point.IsRoad);
+            if (seenAdded.Add(key))
+                addedPoints.Add(new RoadTopology.SourcePoint(e.Point.p, e.Point.h, e.Point.w, e.Point.IsRoad));
+        }
+
+        var removedPoints = new List<RoadTopology.SourcePoint>();
+        var seenRemoved = new HashSet<(int x, int z, int h, int w, bool walked)>();
+        foreach (CellPointEntry e in commit.RemovedCellPoints)
+        {
+            if (e.Point.cutOnly) continue;
+            var key = (Mathf.RoundToInt(e.Point.p.x * 100f), Mathf.RoundToInt(e.Point.p.y * 100f),
+                Mathf.RoundToInt(e.Point.h * 100f), Mathf.RoundToInt(e.Point.w * 100f), e.Point.IsRoad);
+            if (seenRemoved.Add(key))
+                removedPoints.Add(new RoadTopology.SourcePoint(e.Point.p, e.Point.h, e.Point.w, e.Point.IsRoad));
+        }
+
+        var raisedPoints = new List<RoadTopology.RaisedPointDelta>();
+        var seenRaised = new HashSet<(int x, int z, int oldH, int newH)>();
+        foreach (RaisedPointEntry r in commit.RaisedPoints)
+        {
+            var key = (Mathf.RoundToInt(r.Position.x * 100f), Mathf.RoundToInt(r.Position.y * 100f),
+                Mathf.RoundToInt(r.OldHeight * 100f), Mathf.RoundToInt(r.NewHeight * 100f));
+            if (seenRaised.Add(key))
+                raisedPoints.Add(new RoadTopology.RaisedPointDelta(r.Position, r.OldHeight, r.NewHeight, RoadConstants.RoadWidth, walked: true));
+        }
+
+        return new RoadTopology.GeometryDelta
+        {
+            ParentHash = parentHash,
+            ExpectedHash = nextTopology.Hash,
+            NewNetworkVersion = nextTopology.NetworkVersion,
+            AddedPoints = addedPoints,
+            RaisedPoints = raisedPoints,
+            RemovedPoints = removedPoints,
+            AddedLinks = new List<RoadTopology.SourceLink>(addedLinks),
+            RemovedLinks = new List<RoadTopology.SourceLink>(removedLinks),
+            ReplaceAccesses = true,
+            Accesses = nextTopology.ExportAccessDeltas(),
+        };
+    }
+
+    // ---- Wire delta codec (RoadNetworkSync DeltaKind) ----
+
+    internal static void WriteWireDelta(BinaryWriter w, NetworkDeltaCommit c)
+    {
+        w.Write(WireDeltaFormat);
+        w.Write(c.CommitId);
+        w.Write(c.ParentVersion);
+        w.Write(c.PostVersion);
+        w.Write(c.AdditionIndex);
+        w.Write((byte)c.Kind);
+        w.Write(c.AddedLength);
+        WriteCellPoints(w, c.AddedCellPoints);
+        WriteRaisedPoints(w, c.RaisedPoints);
+        WriteCellPoints(w, c.RemovedCellPoints);
+        WriteStartPoints(w, c.AddedStartPoints);
+        WriteStartPoints(w, c.RemovedStartPoints);
+    }
+
+    internal static NetworkDeltaCommit ReadWireDelta(BinaryReader r)
+    {
+        int format = r.ReadInt32();
+        if (format != WireDeltaFormat) throw new InvalidDataException($"Unknown wire delta format {format}.");
+        int commitId = r.ReadInt32();
+        int parentVersion = r.ReadInt32();
+        int postVersion = r.ReadInt32();
+        int additionIndex = r.ReadInt32();
+        CommitKind kind = (CommitKind)r.ReadByte();
+        if (!Enum.IsDefined(typeof(CommitKind), kind)) throw new InvalidDataException($"Invalid commit kind {(byte)kind}.");
+        float addedLength = r.ReadSingle();
+        if (!ManualRoadDraft.IsFinite(addedLength)) throw new InvalidDataException("Non-finite commit length.");
+        var added = ReadCellPoints(r, received: true);
+        var raised = ReadRaisedPoints(r);
+        var removed = ReadCellPoints(r, received: true);
+        var addedStarts = ReadStartPoints(r);
+        var removedStarts = ReadStartPoints(r);
+        return new NetworkDeltaCommit
+        {
+            CommitId = commitId,
+            ParentVersion = parentVersion,
+            PostVersion = postVersion,
+            AdditionIndex = additionIndex,
+            Kind = kind,
+            AddedLength = addedLength,
+            AddedCellPoints = added,
+            RaisedPoints = raised,
+            RemovedCellPoints = removed,
+            AddedStartPoints = addedStarts,
+            RemovedStartPoints = removedStarts,
+        };
+    }
+
+    // ---- Additive ZDO persistence codec (ProceduralRoads_CommitLog) ----
+
+    /// <summary>Serializes the persisted manual &amp; revert commit history (capped at <see cref="MaxPersistedCommits"/>).</summary>
+    public static byte[] Serialize()
+    {
+        List<(NetworkDeltaCommit Commit, List<ClearedVegetationEntry> Vegetation, List<CarvedRockEntry> Rocks)> persisted;
+        int nextId;
+        lock (s_gate)
+        {
+            nextId = s_nextCommitId;
+            var filtered = new List<NetworkDeltaCommit>();
+            for (int i = 0; i < s_commits.Count; i++)
+                if (s_commits[i].Kind == CommitKind.ManualRoad || s_commits[i].Kind == CommitKind.Revert)
+                    filtered.Add(s_commits[i]);
+            if (filtered.Count > MaxPersistedCommits)
+                filtered.RemoveRange(0, filtered.Count - MaxPersistedCommits);
+            persisted = new List<(NetworkDeltaCommit, List<ClearedVegetationEntry>, List<CarvedRockEntry>)>(filtered.Count);
+            for (int i = 0; i < filtered.Count; i++)
+            {
+                NetworkDeltaCommit c = filtered[i];
+                persisted.Add((c, new List<ClearedVegetationEntry>(c.ClearedVegetation), new List<CarvedRockEntry>(c.CarvedRocks)));
+            }
+        }
+        using var ms = new MemoryStream();
+        using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(PersistFormat);
+            w.Write(nextId);
+            w.Write(persisted.Count);
+            foreach (var (c, vegSnapshot, rockSnapshot) in persisted)
+            {
+                w.Write(c.CommitId);
+                w.Write(c.ParentVersion);
+                w.Write(c.PostVersion);
+                w.Write(c.AdditionIndex);
+                w.Write((byte)c.Kind);
+                w.Write(c.Label ?? "");
+                w.Write(c.TimestampUnix);
+                w.Write(c.RevertedCommitId);
+                w.Write(c.IsReverted);
+                w.Write(c.AddedLength);
+                WriteCellPoints(w, c.AddedCellPoints);
+                WriteRaisedPoints(w, c.RaisedPoints);
+                WriteCellPoints(w, c.RemovedCellPoints);
+                WriteStartPoints(w, c.AddedStartPoints);
+                WriteStartPoints(w, c.RemovedStartPoints);
+                w.Write(c.AddedCrossingEnds.Count);
+                foreach (var (from, to) in c.AddedCrossingEnds) { w.Write(from.x); w.Write(from.y); w.Write(to.x); w.Write(to.y); }
+                w.Write(c.AddedStairRunEnds.Count);
+                foreach (var (from, to) in c.AddedStairRunEnds) { w.Write(from.x); w.Write(from.y); w.Write(to.x); w.Write(to.y); }
+                w.Write(c.BuiltPieces.Count);
+                foreach (StructurePieceRef p in c.BuiltPieces)
+                {
+                    w.Write(p.Prefab); w.Write(p.Position.x); w.Write(p.Position.y); w.Write(p.Position.z); w.Write(p.AppendKey);
+                }
+                w.Write(c.ReachedZones.Count);
+                foreach (Vector2s z in c.ReachedZones) { w.Write((int)z.x); w.Write((int)z.y); }
+                w.Write(c.AddedPitches.Count);
+                foreach (RoadPitches.Pitch p in c.AddedPitches)
+                {
+                    w.Write(p.Length); w.Write(p.Steepest); w.Write(p.Points.Count);
+                    foreach (Vector2 pt in p.Points) { w.Write(pt.x); w.Write(pt.y); }
+                }
+                WriteClearedVegetation(w, vegSnapshot);
+                WriteCarvedRocks(w, rockSnapshot);
+            }
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>Loads persisted commit log bytes (empty/null resets cleanly; corrupt or newer format throws for <see cref="RoadNetworkPersistence.ReadOrKeep"/>).</summary>
+    public static void Load(byte[]? data)
+    {
+        if (data == null || data.Length == 0) { Reset(); return; }
+        using var ms = new MemoryStream(data);
+        using var r = new BinaryReader(ms, Encoding.UTF8);
+        int format = r.ReadInt32();
+        if (format != PersistFormatV1 && format != PersistFormat)
+            throw new InvalidDataException($"Unknown commit log format {format} (expected {PersistFormatV1} or {PersistFormat}).");
+        int nextId = r.ReadInt32();
+        if (nextId < 1) throw new InvalidDataException($"Invalid commit log next id {nextId}.");
+        int count = r.ReadInt32();
+        if (count < 0 || count > MaxPersistedCommits) throw new InvalidDataException($"Commit log count {count} out of range.");
+        RoadSpatialGrid.CheckCount(r, count, sizeof(int) * 5 + sizeof(byte) + sizeof(long) + sizeof(bool) + sizeof(float), "commit log entries");
+
+        var loaded = new List<NetworkDeltaCommit>(count);
+        int maxId = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int id = r.ReadInt32();
+            int parentVersion = r.ReadInt32();
+            int postVersion = r.ReadInt32();
+            int additionIndex = r.ReadInt32();
+            CommitKind kind = (CommitKind)r.ReadByte();
+            if (id < 1 || additionIndex < 0 || !Enum.IsDefined(typeof(CommitKind), kind))
+                throw new InvalidDataException($"Invalid commit header for commit {id}.");
+            string label = r.ReadString();
+            if (label.Length > 1000) throw new InvalidDataException("Commit label too long.");
+            long ts = r.ReadInt64();
+            int revertedId = r.ReadInt32();
+            bool isReverted = r.ReadBoolean();
+            float addedLength = r.ReadSingle();
+            if (!ManualRoadDraft.IsFinite(addedLength)) throw new InvalidDataException("Non-finite commit length.");
+            var added = ReadCellPoints(r, received: false);
+            var raised = ReadRaisedPoints(r);
+            var removed = ReadCellPoints(r, received: false);
+            var addedStarts = ReadStartPoints(r);
+            var removedStarts = ReadStartPoints(r);
+
+            int crossingCount = r.ReadInt32();
+            RoadSpatialGrid.CheckCount(r, crossingCount, sizeof(float) * 4, "crossing ends");
+            var crossings = new List<(Vector2, Vector2)>(crossingCount);
+            for (int j = 0; j < crossingCount; j++)
+            {
+                var a = new Vector2(r.ReadSingle(), r.ReadSingle());
+                var b = new Vector2(r.ReadSingle(), r.ReadSingle());
+                if (!RoadConstants.InWorld(a) || !RoadConstants.InWorld(b)) throw new InvalidDataException("Crossing end outside world.");
+                crossings.Add((a, b));
+            }
+
+            int stairCount = r.ReadInt32();
+            RoadSpatialGrid.CheckCount(r, stairCount, sizeof(float) * 4, "stair run ends");
+            var stairs = new List<(Vector2, Vector2)>(stairCount);
+            for (int j = 0; j < stairCount; j++)
+            {
+                var a = new Vector2(r.ReadSingle(), r.ReadSingle());
+                var b = new Vector2(r.ReadSingle(), r.ReadSingle());
+                if (!RoadConstants.InWorld(a) || !RoadConstants.InWorld(b)) throw new InvalidDataException("Stair end outside world.");
+                stairs.Add((a, b));
+            }
+
+            int pieceCount = r.ReadInt32();
+            RoadSpatialGrid.CheckCount(r, pieceCount, sizeof(float) * 3 + 2, "structure pieces");
+            var pieces = new List<StructurePieceRef>(pieceCount);
+            for (int j = 0; j < pieceCount; j++)
+            {
+                string prefab = r.ReadString();
+                var pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                string appendKey = r.ReadString();
+                if (prefab.Length > RoadNetworkPersistence.MaxSavedPrefabName || !RoadConstants.InWorld(new Vector2(pos.x, pos.z)) || !ManualRoadDraft.IsFinite(pos.y))
+                    throw new InvalidDataException("Invalid commit structure piece.");
+                pieces.Add(new StructurePieceRef(prefab, pos, appendKey));
+            }
+
+            int zoneCount = r.ReadInt32();
+            RoadSpatialGrid.CheckCount(r, zoneCount, sizeof(int) * 2, "reached zones");
+            var zones = new HashSet<Vector2s>();
+            for (int j = 0; j < zoneCount; j++)
+            {
+                int zx = r.ReadInt32(), zy = r.ReadInt32();
+                if (Math.Abs((long)zx) > 500 || Math.Abs((long)zy) > 500) throw new InvalidDataException("Zone out of range.");
+                zones.Add(new Vector2s((short)zx, (short)zy));
+            }
+
+            int pitchCount = r.ReadInt32();
+            RoadSpatialGrid.CheckCount(r, pitchCount, sizeof(float) * 2 + sizeof(int), "commit pitches");
+            var pitches = new List<RoadPitches.Pitch>(pitchCount);
+            for (int j = 0; j < pitchCount; j++)
+            {
+                float len = r.ReadSingle(), steep = r.ReadSingle();
+                int ptCount = r.ReadInt32();
+                if (!ManualRoadDraft.IsFinite(len) || !ManualRoadDraft.IsFinite(steep) || ptCount < 1)
+                    throw new InvalidDataException("Invalid commit pitch.");
+                RoadSpatialGrid.CheckCount(r, ptCount, sizeof(float) * 2, "pitch points");
+                var pts = new List<Vector2>(ptCount);
+                for (int k = 0; k < ptCount; k++) pts.Add(new Vector2(r.ReadSingle(), r.ReadSingle()));
+                pitches.Add(new RoadPitches.Pitch(pts, len, steep));
+            }
+
+            var clearedVegetation = format >= PersistFormat ? ReadClearedVegetation(r) : new List<ClearedVegetationEntry>();
+            var carvedRocks = format >= PersistFormat ? ReadCarvedRocks(r) : new List<CarvedRockEntry>();
+
+            if (id > maxId) maxId = id;
+            loaded.Add(new NetworkDeltaCommit
+            {
+                CommitId = id, ParentVersion = parentVersion, PostVersion = postVersion, AdditionIndex = additionIndex,
+                Kind = kind, Label = label, TimestampUnix = ts, RevertedCommitId = revertedId, IsReverted = isReverted,
+                AddedLength = addedLength, AddedCellPoints = added, RaisedPoints = raised, RemovedCellPoints = removed,
+                AddedStartPoints = addedStarts, RemovedStartPoints = removedStarts, AddedCrossingEnds = crossings,
+                AddedStairRunEnds = stairs, BuiltPieces = pieces, ReachedZones = zones, AddedPitches = pitches,
+                ClearedVegetation = clearedVegetation, CarvedRocks = carvedRocks,
+            });
+        }
+        if (ms.Position != ms.Length) throw new InvalidDataException("Trailing bytes in commit log record.");
+
+        lock (s_gate)
+        {
+            s_commits.Clear();
+            s_commits.AddRange(loaded);
+            s_nextCommitId = Math.Max(nextId, maxId + 1);
+            RefreshHasActiveCommitsLocked();
+            s_commitLogDirty = false;
+        }
+    }
+
+    private static void WriteClearedVegetation(BinaryWriter w, List<ClearedVegetationEntry> entries)
+    {
+        w.Write(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ClearedVegetationEntry e = entries[i];
+            w.Write(e.PrefabHash);
+            w.Write(e.Position.x); w.Write(e.Position.y); w.Write(e.Position.z);
+            w.Write(e.Rotation.x); w.Write(e.Rotation.y); w.Write(e.Rotation.z); w.Write(e.Rotation.w);
+            w.Write(e.Scale.x); w.Write(e.Scale.y); w.Write(e.Scale.z);
+            w.Write(e.WasTurnedLog);
+            w.Write(e.PreviousRotation.x); w.Write(e.PreviousRotation.y); w.Write(e.PreviousRotation.z); w.Write(e.PreviousRotation.w);
+            w.Write(e.OriginalZdoUserId);
+            w.Write(e.OriginalZdoId);
+        }
+    }
+
+    private static List<ClearedVegetationEntry> ReadClearedVegetation(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        if (count < 0 || count > MaxUndoVegetationPerCommit)
+            throw new InvalidDataException($"Cleared vegetation count {count} out of range.");
+        RoadSpatialGrid.CheckCount(r, count, sizeof(int) + sizeof(float) * 14 + sizeof(bool) + sizeof(long) + sizeof(uint),
+            "cleared vegetation entries");
+        var list = new List<ClearedVegetationEntry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int prefabHash = r.ReadInt32();
+            var pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            var rot = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            var scale = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            bool wasTurned = r.ReadBoolean();
+            var prevRot = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            long userId = r.ReadInt64();
+            uint id = r.ReadUInt32();
+            if (!RoadConstants.InWorld(new Vector2(pos.x, pos.z)) || !ManualRoadDraft.IsFinite(pos.y)
+                || !IsFiniteQuaternion(rot) || !IsFiniteQuaternion(prevRot) || !IsValidScale(scale))
+                throw new InvalidDataException("Invalid cleared vegetation entry in commit log.");
+            list.Add(new ClearedVegetationEntry(prefabHash, pos, rot, scale, wasTurned, prevRot, userId, id));
+        }
+        return list;
+    }
+
+    private static void WriteCarvedRocks(BinaryWriter w, List<CarvedRockEntry> entries)
+    {
+        w.Write(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            CarvedRockEntry e = entries[i];
+            w.Write((byte)e.Kind);
+            w.Write(e.OriginalPrefabHash);
+            w.Write(e.Position.x); w.Write(e.Position.y); w.Write(e.Position.z);
+            w.Write(e.Rotation.x); w.Write(e.Rotation.y); w.Write(e.Rotation.z); w.Write(e.Rotation.w);
+            w.Write(e.Scale.x); w.Write(e.Scale.y); w.Write(e.Scale.z);
+            w.Write(e.TargetZdoUserId);
+            w.Write(e.TargetZdoId);
+            w.Write(e.PreviousHealthData ?? "");
+        }
+    }
+
+    private static List<CarvedRockEntry> ReadCarvedRocks(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        if (count < 0 || count > MaxUndoRocksPerCommit)
+            throw new InvalidDataException($"Carved rock count {count} out of range.");
+        RoadSpatialGrid.CheckCount(r, count, sizeof(byte) + sizeof(int) + sizeof(float) * 10 + sizeof(long) + sizeof(uint) + 1,
+            "carved rock entries");
+        var list = new List<CarvedRockEntry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            RockUndoKind kind = (RockUndoKind)r.ReadByte();
+            int prefabHash = r.ReadInt32();
+            var pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            var rot = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            var scale = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            long userId = r.ReadInt64();
+            uint id = r.ReadUInt32();
+            string prevHealth = r.ReadString();
+            if (!Enum.IsDefined(typeof(RockUndoKind), kind)
+                || !RoadConstants.InWorld(new Vector2(pos.x, pos.z)) || !ManualRoadDraft.IsFinite(pos.y)
+                || !IsFiniteQuaternion(rot) || !IsValidScale(scale)
+                || prevHealth.Length > MaxHealthDataLength)
+                throw new InvalidDataException("Invalid carved rock entry in commit log.");
+            list.Add(new CarvedRockEntry(kind, prefabHash, pos, rot, scale, userId, id, prevHealth));
+        }
+        return list;
+    }
+
+    private static bool IsFiniteQuaternion(Quaternion q) =>
+        ManualRoadDraft.IsFinite(q.x) && ManualRoadDraft.IsFinite(q.y)
+        && ManualRoadDraft.IsFinite(q.z) && ManualRoadDraft.IsFinite(q.w);
+
+    private static bool IsValidScale(Vector3 s) =>
+        ManualRoadDraft.IsFinite(s.x) && ManualRoadDraft.IsFinite(s.y) && ManualRoadDraft.IsFinite(s.z)
+        && s.x > 0f && s.y > 0f && s.z > 0f;
+
+    // ---- Shared binary helpers ----
+
+    private static void WriteCellPoints(BinaryWriter w, List<CellPointEntry> entries)
+    {
+        w.Write(entries.Count);
+        foreach (CellPointEntry e in entries)
+        {
+            w.Write(e.Cell.x); w.Write(e.Cell.y);
+            RoadSpatialGrid.RoadPoint rp = e.Point;
+            w.Write(rp.p.x); w.Write(rp.p.y); w.Write(rp.w); w.Write(rp.h);
+            w.Write(rp.paintOnly); w.Write(rp.cutOnly); w.Write(rp.intoLocation); w.Write(rp.unpainted); w.Write(rp.mound);
+            if (rp.intoLocation) { w.Write(rp.savedLocation.x); w.Write(rp.savedLocation.y); }
+            w.Write(rp.addition);
+        }
+    }
+
+    private static List<CellPointEntry> ReadCellPoints(BinaryReader r, bool received)
+    {
+        int count = r.ReadInt32();
+        RoadSpatialGrid.CheckCount(r, count, sizeof(int) * 3 + sizeof(float) * 4 + sizeof(bool) * 5, "cell point entries");
+        var list = new List<CellPointEntry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int cx = r.ReadInt32(), cy = r.ReadInt32();
+            float px = r.ReadSingle(), py = r.ReadSingle(), w = r.ReadSingle(), h = r.ReadSingle();
+            bool paintOnly = r.ReadBoolean(), cutOnly = r.ReadBoolean(), intoLocation = r.ReadBoolean(), unpainted = r.ReadBoolean(), mound = r.ReadBoolean();
+            Vector2? location = null;
+            Vector2 savedLocation = default;
+            if (intoLocation)
+            {
+                float sx = r.ReadSingle(), sy = r.ReadSingle();
+                savedLocation = new Vector2(sx, sy);
+                Vector2 bound = RoadSpatialGrid.RoadPoint.NoLocation;
+                if (!received && !(float.IsNaN(sx) && float.IsNaN(sy)))
+                    bound = LocationPrefabLevelling.LocationOf(savedLocation, out _) ? savedLocation : RoadSpatialGrid.RoadPoint.NoLocation;
+                location = bound;
+            }
+            int addition = r.ReadInt32();
+            if (!ManualRoadDraft.IsFinite(px) || !ManualRoadDraft.IsFinite(py) || !ManualRoadDraft.IsFinite(w) || w <= 0 ||
+                !ManualRoadDraft.IsFinite(h) || addition < 0 || !RoadConstants.InWorld(new Vector2(px, py)))
+                throw new InvalidDataException("Invalid road point in commit delta.");
+            var rp = new RoadSpatialGrid.RoadPoint(new Vector2(px, py), w, h, paintOnly, addition, cutOnly, intoLocation, unpainted, location, mound)
+            { savedLocation = savedLocation };
+            list.Add(new CellPointEntry(new Vector2i(cx, cy), rp));
+        }
+        return list;
+    }
+
+    private static void WriteRaisedPoints(BinaryWriter w, List<RaisedPointEntry> entries)
+    {
+        w.Write(entries.Count);
+        foreach (RaisedPointEntry e in entries)
+        {
+            w.Write(e.Cell.x); w.Write(e.Cell.y);
+            w.Write(e.Position.x); w.Write(e.Position.y);
+            w.Write(e.OldHeight); w.Write(e.OldAddition);
+            w.Write(e.NewHeight); w.Write(e.NewAddition);
+        }
+    }
+
+    private static List<RaisedPointEntry> ReadRaisedPoints(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        RoadSpatialGrid.CheckCount(r, count, sizeof(int) * 4 + sizeof(float) * 4, "raised point entries");
+        var list = new List<RaisedPointEntry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var cell = new Vector2i(r.ReadInt32(), r.ReadInt32());
+            var pos = new Vector2(r.ReadSingle(), r.ReadSingle());
+            float oldH = r.ReadSingle(); int oldAdd = r.ReadInt32();
+            float newH = r.ReadSingle(); int newAdd = r.ReadInt32();
+            if (!RoadConstants.InWorld(pos) || !ManualRoadDraft.IsFinite(oldH) || !ManualRoadDraft.IsFinite(newH) || oldAdd < 0 || newAdd < 0)
+                throw new InvalidDataException("Invalid raised point in commit delta.");
+            list.Add(new RaisedPointEntry(cell, pos, oldH, oldAdd, newH, newAdd));
+        }
+        return list;
+    }
+
+    private static void WriteStartPoints(BinaryWriter w, List<(Vector2 Point, string Label)> entries)
+    {
+        w.Write(entries.Count);
+        foreach (var (pt, label) in entries)
+        {
+            w.Write(pt.x); w.Write(pt.y); w.Write(label ?? "");
+        }
+    }
+
+    private static List<(Vector2 Point, string Label)> ReadStartPoints(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        RoadSpatialGrid.CheckCount(r, count, sizeof(float) * 2 + 1, "start point entries");
+        var list = new List<(Vector2, string)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var pos = new Vector2(r.ReadSingle(), r.ReadSingle());
+            string label = r.ReadString();
+            if (!RoadConstants.InWorld(pos) || label.Length > 1000) throw new InvalidDataException("Invalid start point in commit delta.");
+            list.Add((pos, label));
+        }
+        return list;
+    }
+
+    /// <summary>Formats a human-readable list of manual commits for <c>road_undo list</c>.</summary>
+    public static List<string> FormatCommitList()
+    {
+        var commits = GetCommits();
+        var lines = new List<string>();
+        int shown = 0;
+        for (int i = commits.Count - 1; i >= 0; i--)
+        {
+            NetworkDeltaCommit c = commits[i];
+            if (c.Kind != CommitKind.ManualRoad) continue;
+            shown++;
+            string status = c.IsReverted ? "reverted" : "active";
+            int structures = c.AddedCrossingEnds.Count + c.AddedStairRunEnds.Count;
+            lines.Add(string.Format(CultureInfo.InvariantCulture,
+                "  #{0} [{1}] {2} — {3:F0} m, {4} structure(s), {5} zone(s) (v{6} -> v{7})",
+                c.CommitId, status, c.Label, c.AddedLength, structures, c.ReachedZones.Count, c.ParentVersion, c.PostVersion));
+        }
+        if (shown == 0) lines.Add("No manual road commits recorded.");
+        else lines.Insert(0, $"Manual road commits ({shown}, newest first):");
+        return lines;
+    }
+}

@@ -112,7 +112,7 @@ public static class RoadClearAreaManager
             return new VegetationClearing.ZoneAreas(clearAreas, clearAreas.Count, clearAreas.Count);
         }
         // Opt-in roadside clutter: reserve final candidates for this newly generated zone BEFORE AddRoadAreas
-        // so StructurePlacement.GetClearAreas supplies their exact footprints (RoadClutter plan §1, §5).
+        // so StructurePlacement.GetClearAreas supplies their exact footprints.
         RoadClutterManager.ReserveForNewZone(zoneID, RoadRules.OfNetwork);
         road = GetOrCreateRoadCentres(zoneID);
         VegetationClearing.ZoneAreas areas = AddRoadAreas(zoneID, clearAreas);

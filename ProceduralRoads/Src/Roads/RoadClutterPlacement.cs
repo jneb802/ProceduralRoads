@@ -8,7 +8,7 @@ namespace ProceduralRoads;
 /// <summary>
 /// Server-side lifecycle manager for RoadClutter: lazy per-revision index building, first-generation zone reservation
 /// (called from <see cref="RoadClearAreaManager.ForGeneration"/> before vegetation placement), and post-change
-/// reconciliation (docs/OWNERS.md; RoadClutter plan §1, §5).
+/// reconciliation (docs/OWNERS.md).
 /// </summary>
 public static class RoadClutterManager
 {
@@ -72,7 +72,7 @@ public static class RoadClutterManager
 
     /// <summary>
     /// Ensures the clutter catalog is resolved and the per-revision road index is up to date.
-    /// Skips indexing completely when clutter is off (plan §1).
+    /// Skips indexing completely when clutter is off.
     /// </summary>
     public static RoadClutterIndex? EnsureIndex(RoadRules rules, WorldGenerator? world = null)
     {
@@ -144,9 +144,9 @@ public static class RoadClutterManager
 
     /// <summary>
     /// First-generation reservation entry point called from <see cref="RoadClearAreaManager.ForGeneration"/>
-    /// BEFORE <see cref="RoadClearAreaManager.AddRoadAreas"/> (docs/OWNERS.md; plan §1, §5).
+    /// BEFORE <see cref="RoadClearAreaManager.AddRoadAreas"/> (docs/OWNERS.md).
     /// Only reserves clutter for a newly generated, non-excluded zone when clutter is active and roads exist.
-    /// Never runs for already-decided zones or server bakes.
+    /// Never runs for already-decided zones, islands still waiting in the staged queue, or server bakes.
     /// </summary>
     public static void ReserveForNewZone(Vector2s zoneID, RoadRules rules)
     {
@@ -154,6 +154,9 @@ public static class RoadClutterManager
         if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.WritesTheNetwork) return;
         if (NetworkCutoff.Excludes(zoneID)) return;
         if (RoadClutterState.IsZoneDecided(zoneID)) return;
+        Vector3 zoneCenter = ZoneSystem.GetZonePos(zoneID);
+        if (StagedIslands.ManualRoadRefusalOn(new Vector2(zoneCenter.x, zoneCenter.z)) != null)
+            return;
 
         WorldGenerator? world = WorldGenerator.instance;
         if (world == null) return;
@@ -168,8 +171,10 @@ public static class RoadClutterManager
             return;
         }
 
-        // Finished ground via the one structure-ground owner (exact heightmap triangle mesh over FinishedGround; plan §4.3).
+        // Finished ground via the one structure-ground owner (exact heightmap triangle mesh over FinishedGround).
         Func<Vector2, float> finishedAt = StructureGround.At(world, rules);
+        float reservationReach = RoadClutterPlanner.ComputeMaxReservationReach(activeRules, rules.Clutter);
+        int reservationZoneRadius = Mathf.Max(2, Mathf.CeilToInt(reservationReach / RoadConstants.ZoneSize) + 1);
 
         var ctx = new RoadClutterPlanner.PlanContext
         {
@@ -181,55 +186,103 @@ public static class RoadClutterManager
             Crossings = RoadNetworkGenerator.GetRoadCrossings(),
             Staircases = StairStructures.Runs,
             UncompletedBridgeJobs = RoadClutterBridgeJobs.UncompletedSnapshot(),
-            ExistingReservations = RoadClutterState.GetReservationsNearZone(zoneID, 2),
+            ExistingReservations = RoadClutterState.GetReservationsNearZone(zoneID, reservationZoneRadius),
             FinishedGroundAt = (wx, wz) => finishedAt(new Vector2(wx, wz)),
             BiomeAt = (x, z) => RoadBiome.At(world, x, z),
             OverlapsLocation = (pt, rad) => RoadLocationProtection.BlocksSegment(pt, pt, rad, default),
+            HasNearbyStairPiece = (pt, reach) => StairStructures.PiecesNear(new Vector3(pt.x, 0f, pt.y), reach).Count > 0,
+            HasNearbyStructurePiece = HasPlannedStructurePieceNear,
         };
 
         List<ClutterGroupPlan> planned = RoadClutterPlanner.PlanZone(zoneID, ctx);
         RoadClutterState.RecordZoneDecision(zoneID, planned);
     }
 
+    internal static bool HasPlannedStructurePieceNear(Vector2 point, float reach)
+    {
+        float reachSq = reach * reach;
+        Vector2s centerZone = ZoneSystem.GetZone(new Vector3(point.x, 0f, point.y));
+        Vector3 zonePos = ZoneSystem.GetZonePos(centerZone);
+        int minDx = (point.x - reach < zonePos.x - RoadConstants.HalfZoneSize) ? -1 : 0;
+        int maxDx = (point.x + reach > zonePos.x + RoadConstants.HalfZoneSize) ? 1 : 0;
+        int minDz = (point.y - reach < zonePos.z - RoadConstants.HalfZoneSize) ? -1 : 0;
+        int maxDz = (point.y + reach > zonePos.z + RoadConstants.HalfZoneSize) ? 1 : 0;
+
+        for (int dz = minDz; dz <= maxDz; dz++)
+            for (int dx = minDx; dx <= maxDx; dx++)
+            {
+                List<StructurePiece>? plan = StructurePlans.PlanFor(new Vector2s(centerZone.x + dx, centerZone.y + dz));
+                if (plan == null) continue;
+                for (int i = 0; i < plan.Count; i++)
+                {
+                    Vector3 sp = plan[i].Position;
+                    float ox = point.x - sp.x, oz = point.y - sp.z;
+                    if (ox * ox + oz * oz < reachSq)
+                        return true;
+                }
+            }
+        return false;
+    }
+
     /// <summary>
-    /// Reconciles owned clutter after a road network change or regeneration (plan §1, §5):
-    /// invalidates stale indexes, removes owned clutter ZDOs that now conflict with changed roads or retired signs,
-    /// and leaves unrelated islands, player builds, and excluded zones completely intact.
+    /// Reconciles owned clutter after a road network change or regeneration:
+    /// invalidates stale indexes, removes owned clutter ZDOs that now conflict with changed roads, stairs, crossings,
+    /// planned structures, or closed bridge jobs, and leaves unrelated islands, player builds, and excluded zones intact.
+    /// When <paramref name="changedZones"/> is supplied, scopes group checks to those zones (plus a 1-zone border halo).
     /// </summary>
-    public static int ReconcileAfterNetworkChange(RoadRules rules)
+    public static int ReconcileAfterNetworkChange(RoadRules rules, IReadOnlyCollection<Vector2s>? changedZones = null)
     {
         InvalidateIndex();
-        if (!RoadLifecycleManager.HoldsTheNetwork) return 0;
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork) return 0;
 
-        int removedPieces = 0;
-        List<ClutterGroupPlan> groups = RoadClutterState.SnapshotAllGroups();
+        List<ClutterGroupPlan> groups;
+        if (changedZones != null)
+        {
+            if (changedZones.Count == 0) return 0;
+            var inspectZones = new HashSet<Vector2s>();
+            foreach (Vector2s z in changedZones)
+                for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        inspectZones.Add(new Vector2s(z.x + dx, z.y + dz));
+            groups = new List<ClutterGroupPlan>();
+            foreach (Vector2s z in inspectZones)
+                groups.AddRange(RoadClutterState.GetGroupsInZone(z));
+        }
+        else
+        {
+            groups = RoadClutterState.SnapshotAllGroups();
+        }
         if (groups.Count == 0) return 0;
 
+        int removedPieces = 0;
         float roadCorridor = RoadConstants.RoadWidth * 0.5f + RoadClutterPlanner.CorridorSafetyMarginMeters;
+        IReadOnlyList<RoadCrossing> crossings = RoadNetworkGenerator.GetRoadCrossings();
         foreach (ClutterGroupPlan g in groups)
         {
             if (g.Retired || NetworkCutoff.Excludes(g.OwnerZone)) continue;
 
             bool conflict = false;
-            // Retire temporary BridgeJob clutter once its bridge job is no longer open/claimed (plan §7).
+            // Retire temporary BridgeJob clutter once its bridge job is no longer open/claimed.
             if (g.SlotType == ClutterSlotType.BridgeJob && !string.IsNullOrEmpty(g.BridgeJobId))
             {
                 if (!RoadClutterBridgeJobs.IsJobUncompleted(g.BridgeJobId))
                     conflict = true;
             }
 
-            // Retire stale non-arch pieces that now lie on a changed road driving surface.
+            // Retire stale non-arch pieces that now conflict with changed roads, stairs, crossings, or planned structures.
             if (!conflict)
             {
                 for (int i = 0; i < g.Pieces.Count; i++)
                 {
                     ClutterPiecePlan p = g.Pieces[i];
                     if (p.Role == ClutterPieceRole.OverheadSpan) continue;
+                    Vector2 p2 = new(p.Position.x, p.Position.z);
+
                     var near = RoadSpatialGrid.GetRoadPointsNearPosition(p.Position, roadCorridor + p.Radius);
                     for (int k = 0; k < near.Count; k++)
                     {
                         if (!near[k].Walked) continue;
-                        float dist = Vector2.Distance(new Vector2(p.Position.x, p.Position.z), near[k].p);
+                        float dist = Vector2.Distance(p2, near[k].p);
                         if (dist < near[k].w * 0.5f + RoadClutterPlanner.CorridorSafetyMarginMeters + p.Radius * 0.5f)
                         {
                             conflict = true;
@@ -237,6 +290,26 @@ public static class RoadClutterManager
                         }
                     }
                     if (conflict) break;
+
+                    if (RoadClutterPlanner.OverlapsCrossingEnvelope(p2, p.Radius, g.SlotType, crossings))
+                    {
+                        conflict = true;
+                        break;
+                    }
+
+                    float stairPad = g.SlotType == ClutterSlotType.BridgeEntry ? 1.5f : 3.5f;
+                    if (StairStructures.PiecesNear(p.Position, stairPad + p.Radius).Count > 0)
+                    {
+                        conflict = true;
+                        break;
+                    }
+
+                    float structPad = g.SlotType == ClutterSlotType.BridgeEntry ? 1.25f : 2.5f;
+                    if (HasPlannedStructurePieceNear(p2, p.Radius + structPad))
+                    {
+                        conflict = true;
+                        break;
+                    }
                 }
             }
 
@@ -260,7 +333,7 @@ public static class RoadClutterManager
     /// Cleans up procedural clutter ZDOs and clutter state belonging to a <see cref="RoadNetworkCommitLog.TryRevertCommit"/>
     /// revert, while strictly preserving player-built objects (<see cref="PlayerChanges.IsPlayers"/>), surviving clutter on
     /// remaining roads in the same zone, and excluded zones (<see cref="NetworkCutoff.Excludes"/>). Invalidates and (when
-    /// previously indexed and active) refreshes <see cref="CurrentIndex"/> cleanly (docs/OWNERS.md).
+    /// indexed and active) refreshes <see cref="CurrentIndex"/> cleanly (docs/OWNERS.md).
     /// </summary>
     internal static int OnCommitReverted(
         IReadOnlyCollection<Vector2s> revertedZones,
@@ -323,17 +396,13 @@ public static class RoadClutterManager
             EnsureIndex(rules, WorldGenerator.instance);
 
         if (destroyedZdos > 0 || removedGroups > 0)
-            Log.LogInfo($"[CLUTTER] git-revert undo: destroyed {destroyedZdos} clutter ZDO(s), invalidated {removedGroups} clutter group(s) across {searchZones.Count} zone(s)");
+            Log.LogInfo($"[CLUTTER] road undo: destroyed {destroyedZdos} clutter ZDO(s), invalidated {removedGroups} clutter group(s) across {searchZones.Count} zone(s)");
 
         return destroyedZdos;
     }
 
     internal static bool IsGroupAffectedByRevert(ClutterGroupPlan group, IReadOnlyList<Vector2> revertedWalkedPoints)
     {
-        float distSurviving = NearestSurvivingWalkedRoadDistance(group.Anchor, RevertedFootprintRadiusMeters);
-        bool hasSurviving = distSurviving <= RevertedFootprintRadiusMeters;
-        if (!hasSurviving) return true;
-
         if (revertedWalkedPoints == null || revertedWalkedPoints.Count == 0)
             return false;
 
@@ -347,6 +416,10 @@ public static class RoadClutterManager
 
         if (distReverted > RevertedFootprintRadiusMeters)
             return false;
+
+        float distSurviving = NearestSurvivingWalkedRoadDistance(group.Anchor, RevertedFootprintRadiusMeters);
+        if (distSurviving > RevertedFootprintRadiusMeters)
+            return true;
 
         // Junction signs and over-road arches adjacent to the reverted branch are invalidated even when the main road survives.
         if (group.SlotType == ClutterSlotType.Intersection
@@ -382,7 +455,7 @@ public static class RoadClutterManager
         return float.IsPositiveInfinity(bestSq) ? float.PositiveInfinity : Mathf.Sqrt(bestSq);
     }
 
-    /// <summary>Retires temporary clutter tied to a specific BridgeJob when that job completes or is restored (plan §7).</summary>
+    /// <summary>Retires temporary clutter tied to a specific BridgeJob when that job completes or is restored.</summary>
     public static int RetireBridgeJobClutter(string jobId)
     {
         if (string.IsNullOrEmpty(jobId)) return 0;
@@ -415,7 +488,7 @@ public static class RoadClutterManager
             if (!reached) continue;
             bool required = RoadNetworkGenerator.IsRequiredLocation(name, rules);
             string group = ReadLocationGroup(inst.m_location);
-            bool isPort = RoadClutterIndex.IsFallbackPortLocation(name, group);
+            bool isPort = LocationRules.IsPortLocation(name, group);
             result.Add(new RoadClutterIndex.LocationInput(name, group, inst.m_position, inst.m_location.m_exteriorRadius, required, reached: true, isPort: isPort));
         }
         return result;
@@ -434,7 +507,7 @@ public static class RoadClutterManager
 /// <summary>
 /// Emits reserved clutter batches on zone spawn using <see cref="StructurePlacement"/>'s live/ghost machinery with
 /// separate ownership keys (<see cref="RoadClutterState.ClutterMarkerHash"/>), interruption reconciliation,
-/// player-build vetoes, and scoped cleanup (docs/OWNERS.md; RoadClutter plan §1, §5).
+/// player-build vetoes, and scoped cleanup (docs/OWNERS.md).
 /// </summary>
 public static class RoadClutterPlacement
 {
@@ -442,7 +515,7 @@ public static class RoadClutterPlacement
 
     /// <summary>
     /// Called from <see cref="StructurePlacement.OnZoneSpawned"/> as a separate clutter batch so a road-only zone
-    /// without a bridge plan still spawns its reserved clutter cleanly (docs/OWNERS.md; plan §1, §5).
+    /// without a bridge plan still spawns its reserved clutter cleanly (docs/OWNERS.md).
     /// Finishes pending/interrupted groups; on fresh zone generation (<see cref="ZoneSystem.SpawnMode.Full"/> or
     /// <see cref="ZoneSystem.SpawnMode.Ghost"/>, such as after an Upgrade World <c>zones_reset</c>) when the zone has
     /// no live clutter ZDOs of its groups and no player pieces, resets completed non-retired groups once so they
@@ -461,10 +534,22 @@ public static class RoadClutterPlacement
 
         bool ghost = mode == ZoneSystem.SpawnMode.Ghost;
         bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
-        int totalSpawned = 0;
-        bool stateChanged = false;
+        bool hasPending = false;
+        bool hasCompleted = false;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            ClutterGroupPlan g = groups[i];
+            if (g.Retired) continue;
+            if (g.Completed) hasCompleted = true;
+            else hasPending = true;
+        }
+        // Skip ZDO scanning completely on normal zone reloads when nothing is pending.
+        if (!hasPending && !(regenerating && hasCompleted))
+            return 0;
 
-        // Gather existing ZDOs in this zone once for interruption reconciliation, zone-reset check, and live player-piece veto (plan §1, §5).
+        int totalSpawned = 0;
+
+        // Gather existing ZDOs in this zone once for interruption reconciliation, zone-reset check, and live player-piece veto.
         var zoneZdos = new List<ZDO>();
         ZDOMan.instance.FindObjects(zoneID, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
 
@@ -496,31 +581,36 @@ public static class RoadClutterPlacement
             && RoadClutterState.IsZoneDecided(zoneID)
             && playerPiecePositions.Count == 0
             && !AnyGroupHasLiveZdo(groups, existingClutterGroupIds)
-            && HasCompletedGroup(groups))
+            && hasCompleted)
         {
             if (RoadClutterState.ResetZoneForRegeneration(zoneID) > 0)
             {
                 groups = RoadClutterState.GetGroupsInZone(zoneID);
-                stateChanged = true;
+                hasPending = true;
                 Log.LogInfo($"[CLUTTER] zone {zoneID}: re-emitting clutter groups after zone reset");
             }
         }
+
+        if (!hasPending)
+            return 0;
+
+        // Extend player-piece veto into neighboring zones in the 3x3 halo when any pending piece is near the zone border.
+        GatherBorderNeighborPlayerPieces(zoneID, groups, playerPiecePositions);
 
         for (int i = 0; i < groups.Count; i++)
         {
             ClutterGroupPlan group = groups[i];
             if (group.Completed || group.Retired) continue;
 
-            // Live veto 1: player-placed objects near any piece of this group (plan §4.3, §5).
+            // Live veto 1: player-placed objects near any piece of this group (including cross-border neighbors).
             if (ConflictsWithPlayerPieces(group, playerPiecePositions))
             {
                 ClearGroupPieces(group.GroupId, zoneID);
                 RoadClutterState.RetireGroup(group.GroupId);
-                stateChanged = true;
                 continue;
             }
 
-            // Live veto 2: preflight all prefabs in the pending group before emitting (plan §5).
+            // Live veto 2: preflight all prefabs in the pending group before emitting.
             bool missingPrefab = false;
             for (int p = 0; p < group.Pieces.Count; p++)
             {
@@ -534,7 +624,6 @@ public static class RoadClutterPlacement
             {
                 ClearGroupPieces(group.GroupId, zoneID);
                 RoadClutterState.RetireGroup(group.GroupId);
-                stateChanged = true;
                 continue;
             }
 
@@ -560,30 +649,66 @@ public static class RoadClutterPlacement
 
             if (groupFailed)
             {
-                // Unsafe/failed completion: remove only this unfinished group and retire the slot (plan §5).
+                // Unsafe/failed completion: remove only this unfinished group and retire the slot.
                 ClearGroupPieces(group.GroupId, zoneID);
                 RoadClutterState.RetireGroup(group.GroupId);
-                stateChanged = true;
             }
             else
             {
                 RoadClutterState.MarkGroupCompleted(group.GroupId);
-                stateChanged = true;
             }
         }
 
-        if (stateChanged)
-            RoadNetworkPersistence.SaveClutter();
-
+        // State changes mark RoadClutterState.Dirty and flush at world save (RoadNetworkPersistence.WriteStructureRecords).
         if (totalSpawned > 0)
             Log.LogDebug($"[CLUTTER] zone {zoneID}: spawned {totalSpawned} clutter pieces");
 
         return totalSpawned;
     }
 
+    private static void GatherBorderNeighborPlayerPieces(Vector2s zoneID, List<ClutterGroupPlan> groups, List<Vector2> playerPiecePositions)
+    {
+        Vector3 zoneCenter = ZoneSystem.GetZonePos(zoneID);
+        bool needNegX = false, needPosX = false, needNegZ = false, needPosZ = false;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            ClutterGroupPlan g = groups[i];
+            if (g.Completed || g.Retired) continue;
+            for (int p = 0; p < g.Pieces.Count; p++)
+            {
+                ClutterPiecePlan piece = g.Pieces[p];
+                float clear = piece.Radius + 1.5f;
+                if (piece.Position.x - clear < zoneCenter.x - RoadConstants.HalfZoneSize) needNegX = true;
+                if (piece.Position.x + clear > zoneCenter.x + RoadConstants.HalfZoneSize) needPosX = true;
+                if (piece.Position.z - clear < zoneCenter.z - RoadConstants.HalfZoneSize) needNegZ = true;
+                if (piece.Position.z + clear > zoneCenter.z + RoadConstants.HalfZoneSize) needPosZ = true;
+            }
+        }
+        if (!needNegX && !needPosX && !needNegZ && !needPosZ) return;
+
+        int minDx = needNegX ? -1 : 0;
+        int maxDx = needPosX ? 1 : 0;
+        int minDz = needNegZ ? -1 : 0;
+        int maxDz = needPosZ ? 1 : 0;
+        var neighborZdos = new List<ZDO>();
+        for (int dz = minDz; dz <= maxDz; dz++)
+            for (int dx = minDx; dx <= maxDx; dx++)
+            {
+                if (dx == 0 && dz == 0) continue;
+                neighborZdos.Clear();
+                ZDOMan.instance!.FindObjects(new Vector2s(zoneID.x + dx, zoneID.y + dz), neighborZdos, new HashSet<ZoneSystem.SectorIndex>());
+                for (int k = 0; k < neighborZdos.Count; k++)
+                {
+                    if (!PlayerChanges.IsPlayers(neighborZdos[k])) continue;
+                    Vector3 pp = neighborZdos[k].GetPosition();
+                    playerPiecePositions.Add(new Vector2(pp.x, pp.z));
+                }
+            }
+    }
+
     /// <summary>
     /// Scoped cleanup of owned clutter ZDOs (<see cref="RoadClutterState.ClutterMarkerHash"/> == 1), optionally
-    /// restricted to one <paramref name="packGuid"/> (docs/OWNERS.md; plan §5, §6).
+    /// restricted to one <paramref name="packGuid"/> (docs/OWNERS.md).
     /// Never touches bridge/stair pieces (<see cref="StructurePlans.MarkerHash"/>), player builds
     /// (<see cref="PlayerChanges.IsPlayers"/>), or excluded zones (<see cref="NetworkCutoff.Excludes"/>).
     /// </summary>
@@ -634,7 +759,7 @@ public static class RoadClutterPlacement
     }
 
     /// <summary>
-    /// Pure ZDO filter for git-revert clutter undo: returns true ONLY for mod-owned procedural clutter ZDOs
+    /// Pure ZDO filter for road-revert clutter undo: returns true ONLY for mod-owned procedural clutter ZDOs
     /// (<see cref="RoadClutterState.ClutterMarkerHash"/> == 1) belonging to <paramref name="affectedGroupIds"/> or orphaned
     /// on the reverted road footprint. Strictly returns false for every player-built piece (<see cref="PlayerChanges.IsPlayers"/>)
     /// and every non-clutter ZDO (bridges, stairs, vanilla props).
@@ -656,19 +781,19 @@ public static class RoadClutterPlacement
         if (gid.Length > 0 && RoadClutterState.HasActiveGroup(gid))
             return false;
 
+        if (revertedWalkedPoints == null || revertedWalkedPoints.Count == 0)
+            return false;
+
         Vector3 pos = zdo.GetPosition();
+        float distReverted = RoadClutterManager.NearestPointDistance2D(new Vector2(pos.x, pos.z), revertedWalkedPoints);
+        if (distReverted > RoadClutterManager.RevertedFootprintRadiusMeters)
+            return false;
+
         float distSurviving = RoadClutterManager.NearestSurvivingWalkedRoadDistance(pos, RoadClutterManager.RevertedFootprintRadiusMeters);
         if (distSurviving > RoadClutterManager.RevertedFootprintRadiusMeters)
             return true;
 
-        if (revertedWalkedPoints != null && revertedWalkedPoints.Count > 0)
-        {
-            float distReverted = RoadClutterManager.NearestPointDistance2D(new Vector2(pos.x, pos.z), revertedWalkedPoints);
-            if (distReverted <= RoadClutterManager.RevertedFootprintRadiusMeters && distReverted <= distSurviving + 1f)
-                return true;
-        }
-
-        return false;
+        return distReverted <= distSurviving + 1f;
     }
 
     /// <summary>
@@ -735,14 +860,6 @@ public static class RoadClutterPlacement
         if (existingClutterGroupIds.Count == 0) return false;
         for (int i = 0; i < groups.Count; i++)
             if (existingClutterGroupIds.Contains(groups[i].GroupId))
-                return true;
-        return false;
-    }
-
-    private static bool HasCompletedGroup(List<ClutterGroupPlan> groups)
-    {
-        for (int i = 0; i < groups.Count; i++)
-            if (!groups[i].Retired && groups[i].Completed)
                 return true;
         return false;
     }

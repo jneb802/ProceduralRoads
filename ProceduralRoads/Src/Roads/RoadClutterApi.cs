@@ -4,8 +4,8 @@ using System.Collections.Generic;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The versioned, reflection-safe Road Clutter &amp; Content Pack API for companion mods (MWL and content authors;
-/// RoadClutter plan §2 &amp; BridgeJobs plan §1).
+/// The versioned, reflection-safe Road Clutter &amp; Content Pack API for companion mods and content authors.
+/// In v1, built-in and JSON packs use the audited inert vanilla prefab allowlist for full peer compatibility.
 /// Exposes only reflection-safe flat scalar types and <see cref="IList{T}"/> with zero overloaded public method names.
 /// Bind by reflection and check <see cref="ApiVersion"/>: any change to a member's meaning or signature changes the version.
 /// </summary>
@@ -24,14 +24,14 @@ public static class RoadClutterApi
     public static int Revision => RoadClutterManager.Revision;
 
     /// <summary>
-    /// Validates and registers a JSON road clutter pack under <paramref name="packGuid"/> (plan §2).
+    /// Validates and registers a JSON road clutter pack under <paramref name="packGuid"/>.
     /// Returns false with an actionable <paramref name="reason"/> on schema/validation failure or duplicate ID.
     /// Register during plugin initialization; prefabs are resolved and frozen when the world's scene is ready.
     /// </summary>
     public static bool RegisterPack(string packGuid, string json, out string reason) =>
         RoadClutterCatalog.RegisterPackJson(packGuid, json, out reason, source: "api");
 
-    /// <summary>Unregisters a previously registered pack. Takes effect on next world load or replan.</summary>
+    /// <summary>Unregisters a registered pack. Takes effect on next world load or replan.</summary>
     public static bool UnregisterPack(string packGuid, out string reason) =>
         RoadClutterCatalog.UnregisterPack(packGuid, out reason);
 
@@ -40,7 +40,7 @@ public static class RoadClutterApi
 
     /// <summary>
     /// Returns validation and prefab-resolution status for <paramref name="packGuid"/>: active rule count, skipped rule count,
-    /// and an actionable summary reason (plan §2, §7).
+    /// and an actionable summary reason.
     /// </summary>
     public static bool TryGetPackStatus(string packGuid, out int rules, out int skipped, out string reason) =>
         RoadClutterCatalog.TryGetPackStatus(packGuid, out rules, out skipped, out reason);

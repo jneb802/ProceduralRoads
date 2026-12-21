@@ -8,8 +8,9 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The one owner of RoadClutter pack validation, prefab allowlist/blocklist, embedded-resource &amp; JSON folder discovery,
-/// and per-world prefab resolution (docs/OWNERS.md; RoadClutter plan §2, §5, §7).
+/// The one owner of RoadClutter pack validation, prefab allowlist/blocklist, deferred embedded-resource &amp; JSON folder discovery,
+/// and per-world prefab resolution (docs/OWNERS.md).
+/// In v1, built-in and JSON packs use the audited inert vanilla prefab allowlist for full peer compatibility.
 /// </summary>
 public static class RoadClutterCatalog
 {
@@ -18,12 +19,12 @@ public static class RoadClutterCatalog
     /// <summary>Stable PackGuid of the opt-in built-in vanilla scenery pack.</summary>
     public const string BuiltInPackGuid = "warpalicious.ProceduralRoads.vanilla";
 
-    /// <summary>Embedded resource suffix scanned across loaded plugin assemblies (plan §7).</summary>
+    /// <summary>Embedded resource suffix scanned across loaded plugin assemblies.</summary>
     public const string EmbeddedResourceSuffix = ".roadclutter.json";
 
     /// <summary>
-    /// Audited allowlist of persistent, inert vanilla prefabs with known bounds and safe drops (plan §5).
-    /// Excludes functional containers, loot chests, mobile vehicles (Cart), workstations, spawners, portals, and progression items.
+    /// Audited allowlist of persistent, inert vanilla prefabs with known bounds and safe drops.
+    /// Excludes functional containers, loot chests, mobile vehicles (Cart), workstations, spawners, portals, mist-clearers, and progression items.
     /// Value is the default horizontal clearance radius (metres) when <see cref="BuriedPieces.BoundsOf"/> does not measure the prefab.
     /// </summary>
     private static readonly Dictionary<string, (float radius, bool isLight)> s_vanillaAllowlist = new(StringComparer.Ordinal)
@@ -56,14 +57,13 @@ public static class RoadClutterCatalog
         ["dvergrprops_wood_beam"] = (1.50f, false),
         // Decorative overgrowth
         ["Vines"] = (0.30f, false),
-        // Light prefabs (additionally gated by RoadClutterConfig.AllowLights; plan §5, §6.3)
+        // Light prefabs (additionally gated by RoadClutterConfig.AllowLights)
         ["piece_groundtorch_wood"] = (0.45f, true),
         ["piece_groundtorch"] = (0.45f, true),
         ["piece_brazierfloor01"] = (0.65f, true),
-        ["dverger_demister"] = (0.55f, true),
     };
 
-    /// <summary>Prefabs explicitly forbidden in clutter packs (containers, mobile vehicles, workstations, portals, spawners; plan §5).</summary>
+    /// <summary>Prefabs explicitly forbidden in clutter packs (containers, mobile vehicles, workstations, portals, mist-clearers, spawners).</summary>
     private static readonly string[] s_blockedPrefixes =
     {
         "piece_chest",
@@ -76,6 +76,7 @@ public static class RoadClutterCatalog
         "piece_stonecutter",
         "piece_galdrtable",
         "portal",
+        "dverger_demister",
         "Spawner_",
         "BonePileSpawner",
         "GreydwarfNest",
@@ -86,24 +87,24 @@ public static class RoadClutterCatalog
     private static readonly Dictionary<string, ClutterPackSpec> s_registeredPacks = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, ClutterPackStatus> s_packStatuses = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, byte> s_warnedMissingPrefabs = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> s_scannedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<Assembly> s_scannedAssemblies = new();
     private static List<ClutterRuleSpec> s_frozenActiveRules = new();
+    private static string? s_configuredClutterDirectory;
     private static bool s_worldResolved;
-    private static bool s_discoveredInstalled;
     private static int s_registryRevision;
-
-    /// <summary>
-    /// Whether the server enforces matching custom-prefab asset mods on every joining peer (plan §5).
-    /// False by default: unverified custom prefabs are skipped before reserving space.
-    /// </summary>
-    public static bool CustomPrefabsEnforced { get; set; } = false;
 
 #if ROADS_TESTS
     /// <summary>Test hook overriding live <see cref="ZNetScene"/> prefab availability checks.</summary>
     internal static Func<string, bool>? PrefabExistsOverride { get; set; }
-
-    /// <summary>Test hook overriding MWL PortApi v1 detection (true = PortApi v1 live-scan only, skip first-gen port rules).</summary>
-    internal static Func<bool>? PortApiV1PresentOverride { get; set; }
 #endif
+
+    /// <summary>Records the standalone JSON clutter pack directory for lazy discovery when clutter activates.</summary>
+    public static void ConfigurePackDirectory(string? configClutterDirectory)
+    {
+        lock (s_gate)
+            s_configuredClutterDirectory = string.IsNullOrWhiteSpace(configClutterDirectory) ? null : configClutterDirectory;
+    }
 
     /// <summary>Increments whenever a pack is registered, unregistered, or resolved for a world.</summary>
     public static int RegistryRevision { get { lock (s_gate) return s_registryRevision; } }
@@ -131,8 +132,8 @@ public static class RoadClutterCatalog
         !string.IsNullOrWhiteSpace(prefabName) && s_vanillaAllowlist.TryGetValue(prefabName!.Trim(), out var entry) && entry.isLight;
 
     /// <summary>
-    /// Whether <paramref name="prefabName"/> is allowed to spawn under the current peer-compatibility policy
-    /// (plan §5; docs/OWNERS.md).
+    /// Whether <paramref name="prefabName"/> is allowed to spawn under the v1 inert vanilla prefab allowlist
+    /// (docs/OWNERS.md).
     /// </summary>
     public static bool IsAllowedPrefab(string? prefabName, out string reason)
     {
@@ -144,7 +145,7 @@ public static class RoadClutterCatalog
         string trimmed = prefabName!.Trim();
         if (IsBlockedPrefab(trimmed))
         {
-            reason = $"prefab '{trimmed}' is excluded (functional container, vehicle, workstation, portal, or spawner)";
+            reason = $"prefab '{trimmed}' is excluded (functional container, vehicle, workstation, portal, mist-clearer, or spawner)";
             return false;
         }
         if (IsVanillaAllowedPrefab(trimmed))
@@ -152,13 +153,8 @@ public static class RoadClutterCatalog
             reason = "";
             return true;
         }
-        if (!CustomPrefabsEnforced)
-        {
-            reason = $"custom prefab '{trimmed}' skipped: peer asset compatibility is not enforced";
-            return false;
-        }
-        reason = "";
-        return true;
+        reason = $"prefab '{trimmed}' is not on the audited inert vanilla prefab allowlist";
+        return false;
     }
 
     /// <summary>Horizontal clearance radius in metres for a piece (explicit override, measured bounds, or audited default).</summary>
@@ -193,14 +189,14 @@ public static class RoadClutterCatalog
             s_registeredPacks.Clear();
             s_packStatuses.Clear();
             s_warnedMissingPrefabs.Clear();
+            s_scannedFiles.Clear();
+            s_scannedAssemblies.Clear();
             s_frozenActiveRules.Clear();
+            s_configuredClutterDirectory = null;
             s_worldResolved = false;
-            s_discoveredInstalled = false;
             s_registryRevision++;
         }
-        CustomPrefabsEnforced = false;
         PrefabExistsOverride = null;
-        PortApiV1PresentOverride = null;
     }
 #endif
 
@@ -235,7 +231,7 @@ public static class RoadClutterCatalog
         return RegisterPack(spec, out reason);
     }
 
-    /// <summary>Direct-reference typed overload feeding the same validator and immutable pack registry (plan §2).</summary>
+    /// <summary>Direct-reference typed overload feeding the same validator and immutable pack registry.</summary>
     public static bool RegisterPack(ClutterPackSpec spec, out string reason)
     {
         if (spec == null)
@@ -284,6 +280,42 @@ public static class RoadClutterCatalog
                 RecordRejectedStatus(packGuid, reason);
                 return false;
             }
+            if (!Enum.IsDefined(typeof(ClutterCategory), r.Category))
+            {
+                reason = $"rule '{r.Id}' has invalid Category '{r.Category}'";
+                RecordRejectedStatus(packGuid, reason);
+                return false;
+            }
+            if (!Enum.IsDefined(typeof(ClutterPriority), r.Priority) || (int)r.Priority < 0 || (int)r.Priority > byte.MaxValue)
+            {
+                reason = $"rule '{r.Id}' has invalid Priority '{r.Priority}'";
+                RecordRejectedStatus(packGuid, reason);
+                return false;
+            }
+            if (!Enum.IsDefined(typeof(ClutterSideRule), r.Placement.Side))
+            {
+                reason = $"rule '{r.Id}' has invalid Side '{r.Placement.Side}'";
+                RecordRejectedStatus(packGuid, reason);
+                return false;
+            }
+            for (int s = 0; s < r.Slots.Count; s++)
+            {
+                if (!Enum.IsDefined(typeof(ClutterSlotType), r.Slots[s]))
+                {
+                    reason = $"rule '{r.Id}' has invalid Slot '{r.Slots[s]}'";
+                    RecordRejectedStatus(packGuid, reason);
+                    return false;
+                }
+            }
+            for (int p = 0; p < r.Pieces.Count; p++)
+            {
+                if (!Enum.IsDefined(typeof(ClutterPieceRole), r.Pieces[p].Role))
+                {
+                    reason = $"rule '{r.Id}' piece '{r.Pieces[p].Id}' has invalid Role '{r.Pieces[p].Role}'";
+                    RecordRejectedStatus(packGuid, reason);
+                    return false;
+                }
+            }
         }
 
         lock (s_gate)
@@ -305,7 +337,7 @@ public static class RoadClutterCatalog
         return true;
     }
 
-    /// <summary>Unregisters a previously registered pack. Does not mutate an already-frozen world plan until replan/reload.</summary>
+    /// <summary>Unregisters a registered pack. Does not mutate an already-frozen world plan until replan/reload.</summary>
     public static bool UnregisterPack(string packGuid, out string reason)
     {
         if (string.IsNullOrWhiteSpace(packGuid))
@@ -340,7 +372,7 @@ public static class RoadClutterCatalog
         }
     }
 
-    /// <summary>Returns validation and prefab-resolution status for one pack (plan §2, §7).</summary>
+    /// <summary>Returns validation and prefab-resolution status for one pack.</summary>
     public static bool TryGetPackStatus(string packGuid, out int activeRules, out int skippedRules, out string reason)
     {
         activeRules = 0;
@@ -376,24 +408,31 @@ public static class RoadClutterCatalog
     }
 
     /// <summary>
-    /// Discovers standalone JSON packs in <c>BepInEx/config/ProceduralRoads/clutter/*.json</c> and embedded
-    /// <c>*.roadclutter.json</c> resources from loaded plugin assemblies once (plan §2, §7).
+    /// Lazily discovers standalone JSON packs in <c>BepInEx/config/ProceduralRoads/clutter/*.json</c> and embedded
+    /// <c>*.roadclutter.json</c> resources from all loaded plugin assemblies. Safe to call repeatedly: skips already-scanned
+    /// files and assemblies while picking up plugins loaded after ProceduralRoads.
     /// </summary>
     public static void DiscoverInstalledPacks(string? configClutterDirectory = null)
     {
+        string? dir;
         lock (s_gate)
         {
-            if (s_discoveredInstalled) return;
-            s_discoveredInstalled = true;
+            if (!string.IsNullOrWhiteSpace(configClutterDirectory))
+                s_configuredClutterDirectory = configClutterDirectory;
+            dir = s_configuredClutterDirectory;
         }
 
         // 1. Admin folder JSON packs (sorted by filename for deterministic load order).
-        if (!string.IsNullOrWhiteSpace(configClutterDirectory) && Directory.Exists(configClutterDirectory))
+        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
         {
-            string[] files = Directory.GetFiles(configClutterDirectory, "*.json", SearchOption.TopDirectoryOnly);
+            string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
             Array.Sort(files, StringComparer.OrdinalIgnoreCase);
             foreach (string file in files)
             {
+                lock (s_gate)
+                {
+                    if (!s_scannedFiles.Add(file)) continue;
+                }
                 try
                 {
                     var fi = new FileInfo(file);
@@ -421,7 +460,7 @@ public static class RoadClutterCatalog
             }
         }
 
-        // 2. Generic embedded-resource discovery across loaded BepInEx plugin assemblies (plan §7).
+        // 2. Generic embedded-resource discovery across loaded BepInEx plugin assemblies.
 #if !ROADS_TESTS
         DiscoverEmbeddedPluginPacks();
 #endif
@@ -449,10 +488,14 @@ public static class RoadClutterCatalog
     }
 #endif
 
-    /// <summary>Inspects one assembly for <c>*.roadclutter.json</c> embedded resources and registers them (plan §7).</summary>
+    /// <summary>Inspects one assembly for <c>*.roadclutter.json</c> embedded resources and registers them.</summary>
     public static int DiscoverEmbeddedPacksFromAssembly(Assembly assembly, string providerGuid)
     {
         if (assembly == null || string.IsNullOrWhiteSpace(providerGuid)) return 0;
+        lock (s_gate)
+        {
+            if (!s_scannedAssemblies.Add(assembly)) return 0;
+        }
         string[] names;
         try { names = assembly.GetManifestResourceNames(); }
         catch { return 0; }
@@ -496,15 +539,17 @@ public static class RoadClutterCatalog
     }
 
     /// <summary>
-    /// Resolves all registered packs (plus the opt-in built-in vanilla pack) against <see cref="ZNetScene"/>,
-    /// server controls (<see cref="RoadClutterConfig"/>), prefab allowlist, and MWL PortApi v1 timing rules,
-    /// then freezes the active rule set for the current world (docs/OWNERS.md; plan §2, §5, §7).
+    /// Lazily discovers installed packs when clutter is active, resolves all registered packs (plus the opt-in built-in
+    /// vanilla pack) against <see cref="ZNetScene"/>, server controls (<see cref="RoadClutterConfig"/>), and the audited
+    /// inert vanilla prefab allowlist, then freezes the active rule set for the current world (docs/OWNERS.md).
     /// </summary>
     public static IReadOnlyList<ClutterRuleSpec> ResolveForWorld(RoadClutterConfig config)
     {
+        if (config.IsActive)
+            DiscoverInstalledPacks();
+
         var active = new List<ClutterRuleSpec>();
         HashSet<string> disabled = config.ParseDisabledIds();
-        bool portApiV1Only = IsPortApiV1Present();
 
         var packsToEvaluate = new List<ClutterPackSpec>();
         lock (s_gate)
@@ -557,14 +602,8 @@ public static class RoadClutterCatalog
                     AddUniqueReason(skipReasons, $"rule '{rule.Id}': ClutterAllowSigns is off");
                     continue;
                 }
-                if (string.Equals(rule.RequiresTarget, "Port", StringComparison.OrdinalIgnoreCase) && portApiV1Only)
-                {
-                    packSkipped++;
-                    AddUniqueReason(skipReasons, $"rule '{rule.Id}': skipped on PortApi v1 (live trader scan cannot classify ungenerated port zones)");
-                    continue;
-                }
 
-                // Resolve pieces: missing/disallowed mandatory prefab skips the rule; unavailable optional piece is omitted (plan §2).
+                // Resolve pieces: missing/disallowed mandatory prefab skips the rule; unavailable optional piece is omitted.
                 var resolvedPieces = new List<ClutterPieceSpec>(rule.Pieces.Count);
                 bool ruleValid = true;
                 string failWhy = "";
@@ -664,37 +703,13 @@ public static class RoadClutterCatalog
         return active;
     }
 
-    private static bool PrefabExistsInScene(string prefabName)
+    internal static bool PrefabExistsInScene(string prefabName)
     {
 #if ROADS_TESTS
         if (PrefabExistsOverride != null) return PrefabExistsOverride(prefabName);
 #endif
         if (ZNetScene.instance == null) return IsVanillaAllowedPrefab(prefabName);
         return ZNetScene.instance.GetPrefab(prefabName) != null;
-    }
-
-    /// <summary>
-    /// Checks whether MWL's live-scan PortApi v1 (without a pre-generation location classifier) is installed (plan §7).
-    /// </summary>
-    internal static bool IsPortApiV1Present()
-    {
-#if ROADS_TESTS
-        if (PortApiV1PresentOverride != null) return PortApiV1PresentOverride();
-#endif
-        try
-        {
-            Type? portApi = FindTypeByName("More_World_Locations_AIO.PortApi");
-            if (portApi == null) return false;
-            FieldInfo? verField = portApi.GetField("ApiVersion", BindingFlags.Public | BindingFlags.Static);
-            if (verField == null || !verField.IsLiteral) return false;
-            int version = Convert.ToInt32(verField.GetRawConstantValue());
-            // v1 scans live trader ZDOs only; v2+ would add a static location-center classifier.
-            return version == 1 && portApi.GetMethod("IsPortLocation", BindingFlags.Public | BindingFlags.Static) == null;
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     internal static Type? FindTypeByName(string fullName)
@@ -724,7 +739,7 @@ public static class RoadClutterCatalog
     }
 
     /// <summary>
-    /// Built-in vanilla proof pack using only audited, persistent, inert vanilla prefabs (plan §3, §5, §6).
+    /// Built-in vanilla proof pack using only audited, persistent, inert vanilla prefabs.
     /// Lights and arches are included as rules gated by <see cref="RoadClutterConfig.AllowLights"/> and <see cref="RoadClutterConfig.AllowArches"/>.
     /// </summary>
     private const float VanillaMaxGrade = 0.15f;
@@ -911,7 +926,7 @@ public static class RoadClutterCatalog
                 Pieces = new[]
                 {
                     new ClutterPieceSpec { Id = "pole", Prefab = "dvergrprops_wood_pole", Role = ClutterPieceRole.Prop, Along = 0f, Across = 0f, Y = 1.80f },
-                    new ClutterPieceSpec { Id = "lamp", Prefab = "dverger_demister", Role = ClutterPieceRole.Prop, Along = 0f, Across = -0.35f, Y = 3.60f },
+                    new ClutterPieceSpec { Id = "lamp", Prefab = "piece_groundtorch", Role = ClutterPieceRole.Prop, Along = 0f, Across = -0.35f, Y = 1.95f },
                 },
             },
 

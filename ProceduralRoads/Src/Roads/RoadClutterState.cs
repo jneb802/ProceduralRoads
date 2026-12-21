@@ -8,7 +8,7 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// Server-authoritative persisted state for RoadClutter, strictly separated from structure markers and persistence
-/// (docs/OWNERS.md; RoadClutter plan §1, §5).
+/// (docs/OWNERS.md).
 /// Tracks decided zones (even when empty), pending/completed groups, clear-area footprints, and supports additive
 /// versioned binary persistence (<c>ProceduralRoads_Clutter</c>, magic <c>PRC1</c>).
 /// </summary>
@@ -21,7 +21,7 @@ public static class RoadClutterState
     private const int MaxPiecesPerGroup = 64;
     private const int MaxStringLength = 512;
 
-    /// <summary>Separate ZDO ownership marker for clutter pieces (NEVER sets StructurePlans.MarkerHash == 1; plan §5).</summary>
+    /// <summary>Separate ZDO ownership marker for clutter pieces (NEVER sets StructurePlans.MarkerHash == 1).</summary>
     public static readonly int ClutterMarkerHash = "ProceduralRoads_Clutter".GetStableHashCode();
 
     /// <summary>Stable group ID carried on each spawned clutter piece ZDO.</summary>
@@ -38,9 +38,15 @@ public static class RoadClutterState
     private static readonly Dictionary<Vector2s, List<ClutterGroupPlan>> s_groupsByZone = new();
     private static readonly Dictionary<string, ClutterGroupPlan> s_groupsById = new(StringComparer.Ordinal);
     private static int s_stateRevision;
+    private static volatile bool s_dirty;
 
     /// <summary>Increments whenever decided zones or clutter groups change.</summary>
     public static int Revision { get { lock (s_gate) return s_stateRevision; } }
+
+    /// <summary>True when in-memory clutter state has unpersisted changes to flush at world save.</summary>
+    public static bool Dirty => s_dirty;
+
+    internal static void ClearDirty() => s_dirty = false;
 
     public static int DecidedZoneCount { get { lock (s_gate) return s_decidedZones.Count; } }
 
@@ -81,6 +87,7 @@ public static class RoadClutterState
             s_decidedZones.Clear();
             s_groupsByZone.Clear();
             s_groupsById.Clear();
+            s_dirty = false;
             if (had) s_stateRevision++;
         }
     }
@@ -106,6 +113,7 @@ public static class RoadClutterState
                 list.Add(g);
                 s_groupsById[g.GroupId] = g;
             }
+            s_dirty = true;
             s_stateRevision++;
         }
     }
@@ -130,14 +138,30 @@ public static class RoadClutterState
         lock (s_gate)
         {
             var result = new List<ClutterGroupPlan>();
-            for (int dz = -zoneRadius; dz <= zoneRadius; dz++)
-                for (int dx = -zoneRadius; dx <= zoneRadius; dx++)
+            if (s_groupsByZone.Count == 0 || zoneRadius < 0) return result;
+            long gridCells = (2L * zoneRadius + 1L) * (2L * zoneRadius + 1L);
+            if (gridCells <= s_groupsByZone.Count)
+            {
+                for (int dz = -zoneRadius; dz <= zoneRadius; dz++)
+                    for (int dx = -zoneRadius; dx <= zoneRadius; dx++)
+                    {
+                        if (!s_groupsByZone.TryGetValue(new Vector2s(centerZone.x + dx, centerZone.y + dz), out var list))
+                            continue;
+                        for (int i = 0; i < list.Count; i++)
+                            if (!list[i].Retired) result.Add(list[i]);
+                    }
+            }
+            else
+            {
+                foreach (var kv in s_groupsByZone)
                 {
-                    if (!s_groupsByZone.TryGetValue(new Vector2s(centerZone.x + dx, centerZone.y + dz), out var list))
+                    if (Mathf.Abs(kv.Key.x - centerZone.x) > zoneRadius || Mathf.Abs(kv.Key.y - centerZone.y) > zoneRadius)
                         continue;
+                    List<ClutterGroupPlan> list = kv.Value;
                     for (int i = 0; i < list.Count; i++)
                         if (!list[i].Retired) result.Add(list[i]);
                 }
+            }
             return result;
         }
     }
@@ -154,7 +178,7 @@ public static class RoadClutterState
         }
     }
 
-    /// <summary>Marks a group completed so reload/repair/destruction never re-spawns or farms it (plan §5).</summary>
+    /// <summary>Marks a group completed so reload/repair/destruction never re-spawns or farms it.</summary>
     public static bool MarkGroupCompleted(string groupId)
     {
         lock (s_gate)
@@ -162,6 +186,7 @@ public static class RoadClutterState
             if (!s_groupsById.TryGetValue(groupId, out ClutterGroupPlan? g) || g.Completed)
                 return false;
             g.Completed = true;
+            s_dirty = true;
             s_stateRevision++;
             return true;
         }
@@ -186,7 +211,11 @@ public static class RoadClutterState
                 g.Completed = false;
                 reset++;
             }
-            if (reset > 0) s_stateRevision++;
+            if (reset > 0)
+            {
+                s_dirty = true;
+                s_stateRevision++;
+            }
             return reset;
         }
     }
@@ -259,7 +288,11 @@ public static class RoadClutterState
                 changed = true;
             }
 
-            if (changed) s_stateRevision++;
+            if (changed)
+            {
+                s_dirty = true;
+                s_stateRevision++;
+            }
             return removed;
         }
     }
@@ -273,13 +306,14 @@ public static class RoadClutterState
                 return false;
             g.Retired = true;
             g.Completed = true;
+            s_dirty = true;
             s_stateRevision++;
             return true;
         }
     }
 
     /// <summary>
-    /// Read-only vegetation clear-area lookup for <paramref name="zone"/> (plan §1, §5; docs/OWNERS.md).
+    /// Read-only vegetation clear-area lookup for <paramref name="zone"/> (docs/OWNERS.md).
     /// Returns the exact footprints of reserved or committed clutter groups; NEVER plans new groups!
     /// </summary>
     public static List<(Vector3 centre, float radius)> GetClearAreas(Vector2s zone)
@@ -405,8 +439,14 @@ public static class RoadClutterState
             string packGuid = ReadBoundedString(r, "PackGuid");
             string ruleId = ReadBoundedString(r, "RuleId");
             var category = (ClutterCategory)r.ReadByte();
+            if (!Enum.IsDefined(typeof(ClutterCategory), category))
+                throw new InvalidDataException($"invalid clutter category {(int)category}");
             var slotType = (ClutterSlotType)r.ReadByte();
+            if (!Enum.IsDefined(typeof(ClutterSlotType), slotType))
+                throw new InvalidDataException($"invalid clutter slot type {(int)slotType}");
             var priority = (ClutterPriority)r.ReadByte();
+            if (!Enum.IsDefined(typeof(ClutterPriority), priority))
+                throw new InvalidDataException($"invalid clutter priority {(int)priority}");
             ulong slotHash = r.ReadUInt64();
             var ownerZone = new Vector2s(r.ReadInt32(), r.ReadInt32());
             var anchor = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
@@ -428,6 +468,8 @@ public static class RoadClutterState
                 string pieceId = ReadBoundedString(r, "PieceId");
                 string prefab = ReadBoundedString(r, "Prefab");
                 var role = (ClutterPieceRole)r.ReadByte();
+                if (!Enum.IsDefined(typeof(ClutterPieceRole), role))
+                    throw new InvalidDataException($"invalid clutter piece role {(int)role}");
                 var pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                 float yaw = r.ReadSingle();
                 float pitch = r.ReadSingle();
@@ -460,6 +502,7 @@ public static class RoadClutterState
                     s_groupsByZone[g.OwnerZone] = list = new List<ClutterGroupPlan>();
                 list.Add(g);
             }
+            s_dirty = false;
             s_stateRevision++;
         }
     }

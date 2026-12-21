@@ -5,7 +5,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Server-only per-revision spatial index &amp; along-road distance graph for RoadClutter (docs/OWNERS.md; plan §1, §3, §5).
+/// Server-only per-revision spatial index &amp; along-road distance graph for RoadClutter (docs/OWNERS.md).
 /// Reads <see cref="RoadSpatialGrid.ReadLaidRoads"/> once per revision (never once per zone), normalizes sections into a
 /// canonical direction, clusters verified forks, and computes shortest along-road distances to verified reached destinations
 /// (omitting uncompleted bridge jobs via optional <see cref="RoadClutterBridgeJobs.BlocksTopologyLink"/>).
@@ -161,19 +161,8 @@ public sealed class RoadClutterIndex
         }
     }
 
-    /// <summary>Built-in fallback port location names when MWL PortApi is absent (plan §2: group MWL_Ports + these 3 names).</summary>
-    private static readonly string[] s_fallbackPortNames =
-    {
-        "MWL_Port1", "MWL_Port2", "MWL_Port3", "MWL_Port4", "MWL_Port5", "MWL_Port6",
-        "MWL_PortLocation", "MWL_DragonPort1", "MWL_PortStone1",
-    };
-
-    /// <summary>Traders excluded from shared roadside signs by default (Hildir quest sites are excluded via LocationRules.NeverADestination; plan §3.1, §5).</summary>
-    private static readonly string[] s_unmarkedLocationPrefixes =
-    {
-        "Vendor_",
-        "BogWitch",
-    };
+    /// <summary>Maximum along-road Dijkstra search distance per fork branch (metres) so dead-end branches stay bounded.</summary>
+    public const float MaxSignSearchDistanceMeters = 2000f;
 
     private const float GraphSampleSpacing = 4f;
     private const float ForkHeadingSampleMeters = 10f;
@@ -259,34 +248,20 @@ public sealed class RoadClutterIndex
         }
     }
 
-    /// <summary>Returns whether a location name is a port under the fallback rule (MWL_Ports group or 3 named ports; plan §2).</summary>
-    public static bool IsFallbackPortLocation(string? name, string? group)
-    {
-        if (string.Equals(group, "MWL_Ports", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        string trimmed = name!.Trim();
-        for (int i = 0; i < s_fallbackPortNames.Length; i++)
-            if (string.Equals(trimmed, s_fallbackPortNames[i], StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
-    }
-
-    /// <summary>Returns whether a location may be revealed on a shared roadside signpost or unmarked-target filter (plan §3.1, §5).</summary>
+    /// <summary>Returns whether a location may be revealed on a shared roadside signpost or unmarked-target filter.</summary>
     public static bool IsPermittedSignDestination(string? name, bool isPort)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
-        if (isPort) return false; // Plan §2: never reveal port names/distances/directions on shared signs.
+        if (isPort) return false; // Never reveal port names/distances/directions on shared signs.
         string n = name!.Trim();
+        if (LocationRules.IsPortLocation(n)) return false;
         if (LocationRules.For(n).NeverADestination) return false;
-        for (int i = 0; i < s_unmarkedLocationPrefixes.Length; i++)
-            if (n.StartsWith(s_unmarkedLocationPrefixes[i], StringComparison.OrdinalIgnoreCase))
-                return false;
+        if (LocationRules.IsTraderLocation(n)) return false;
         return true;
     }
 
     /// <summary>
-    /// Builds the server-only road clutter index once per network revision (docs/OWNERS.md; plan §1).
+    /// Builds the server-only road clutter index once per network revision (docs/OWNERS.md).
     /// Reads <see cref="RoadSpatialGrid.ReadLaidRoads"/>, crossings, staircases, bridge jobs, and reached destinations.
     /// </summary>
     public static RoadClutterIndex Build(
@@ -301,7 +276,7 @@ public sealed class RoadClutterIndex
         IReadOnlyList<RoadTopology.ToggleableLink>? topologyLinks = null,
         int topologyRevision = 0)
     {
-        // 1. Extract canonical, gap-free finite-height road sections (never bridge non-finite gaps; plan §1).
+        // 1. Extract canonical, gap-free finite-height road sections (never bridge non-finite gaps).
         var sections = new List<RoadSection>();
         foreach (RoadSpatialGrid.LaidRoadRead road in laidRoads)
         {
@@ -343,7 +318,7 @@ public sealed class RoadClutterIndex
         // 2. Extract bridge/viaduct/staircase threshold anchors and open BridgeJob warning anchors.
         var thresholds = ExtractThresholds(crossings, staircases, bridgeJobs, topologyLinks);
 
-        // 3. Build distance graph & fork clusters only when enabled rules require signs or approaches (plan §1).
+        // 3. Build distance graph & fork clusters only when enabled rules require signs or approaches.
         var graphNodes = new List<Vector3>();
         var graphEdges = new Dictionary<int, List<(int next, float dist)>>();
         var graphCells = new Dictionary<long, List<int>>();
@@ -436,7 +411,7 @@ public sealed class RoadClutterIndex
         var pts = new Vector3[count];
         for (int i = 0; i < count; i++) pts[i] = src[start + i];
 
-        // Canonical orientation: lexicographically smaller quantized endpoint comes first (plan §1).
+        // Canonical orientation: lexicographically smaller quantized endpoint comes first.
         Vector3 first = pts[0];
         Vector3 last = pts[count - 1];
         bool reverse = ComparePointCanonical(last, first) < 0;
@@ -538,7 +513,7 @@ public sealed class RoadClutterIndex
                 float len = dir.magnitude;
                 if (len < 1f) continue;
                 dir = dir * (1f / len);
-                // Place outside the open bridge job's evaluation corridor (+/- 2m past banks; plan §2, §7).
+                // Place outside the open bridge job's evaluation corridor (+/- 2m past banks).
                 Vector2 fromWarn = job.FromBank2D - dir * BridgeJobWarningOffsetMeters;
                 Vector2 toWarn = job.ToBank2D + dir * BridgeJobWarningOffsetMeters;
                 anchors.Add(new ThresholdAnchor(ClutterSlotType.BridgeJob, new Vector3(fromWarn.x, job.FromBank.y, fromWarn.y), dir, job.JobId));
@@ -624,7 +599,7 @@ public sealed class RoadClutterIndex
             }
         }
 
-        // Include actual walk lengths for validated crossings (omitting uncompleted bridge jobs and inactive overlay links; plan §1).
+        // Include actual walk lengths for validated crossings (omitting uncompleted bridge jobs and inactive overlay links).
         if (crossings != null)
         {
             foreach (RoadCrossing c in crossings)
@@ -672,7 +647,7 @@ public sealed class RoadClutterIndex
             int node = FindNearestNodeIn(nodes, cells, loc.Center, searchReach);
             if (node < 0) continue;
 
-            bool isPort = loc.IsPort || IsFallbackPortLocation(loc.Name, loc.Group);
+            bool isPort = loc.IsPort || LocationRules.IsPortLocation(loc.Name, loc.Group);
             bool permittedSign = IsPermittedSignDestination(loc.Name, isPort);
             result.Add(new DestinationTarget(loc.Name, loc.Group, loc.Center, loc.ExteriorRadius, loc.Required, isPort, permittedSign, node));
         }
@@ -741,6 +716,19 @@ public sealed class RoadClutterIndex
         float minBranchCos = Mathf.Cos(ForkMinBranchAngleDegrees * Mathf.Deg2Rad);
         var usedCluster = new HashSet<int>();
 
+        // Index permitted sign targets once per graph build instead of rebuilding per fork branch.
+        var destAtNode = new Dictionary<int, DestinationTarget>();
+        foreach (DestinationTarget d in destinations)
+        {
+            if (!d.PermittedForSigns) continue;
+            if (!destAtNode.TryGetValue(d.GraphNodeId, out DestinationTarget? existing)
+                || (d.Required && !existing.Required)
+                || (d.Required == existing.Required && string.CompareOrdinal(d.Name, existing.Name) < 0))
+            {
+                destAtNode[d.GraphNodeId] = d;
+            }
+        }
+
         for (int u = 0; u < nodes.Count; u++)
         {
             if (usedCluster.Contains(u)) continue;
@@ -773,7 +761,7 @@ public sealed class RoadClutterIndex
             bool hasReq = false;
             foreach (var (dir, firstStep, firstDist) in branchDirs)
             {
-                DestinationTarget? best = FindNearestSignTargetAlongBranch(u, firstStep, firstDist, nodes.Count, edges, destinations, out float bestDist);
+                DestinationTarget? best = FindNearestSignTargetAlongBranch(u, firstStep, firstDist, edges, destAtNode, out float bestDist);
                 if (best != null && best.Required) hasReq = true;
                 branches.Add(new ForkBranch(dir, best, bestDist));
             }
@@ -804,36 +792,23 @@ public sealed class RoadClutterIndex
         int blockedOrigin,
         int firstStep,
         float firstDist,
-        int nodeCount,
         Dictionary<int, List<(int next, float dist)>> edges,
-        List<DestinationTarget> destinations,
+        Dictionary<int, DestinationTarget> destAtNode,
         out float bestDist)
     {
         bestDist = float.PositiveInfinity;
-        if (destinations.Count == 0) return null;
-
-        var destAtNode = new Dictionary<int, DestinationTarget>();
-        foreach (DestinationTarget d in destinations)
-        {
-            if (!d.PermittedForSigns) continue;
-            if (!destAtNode.TryGetValue(d.GraphNodeId, out DestinationTarget? existing)
-                || (d.Required && !existing.Required)
-                || (d.Required == existing.Required && string.CompareOrdinal(d.Name, existing.Name) < 0))
-            {
-                destAtNode[d.GraphNodeId] = d;
-            }
-        }
-        if (destAtNode.Count == 0) return null;
+        if (destAtNode.Count == 0 || firstDist > MaxSignSearchDistanceMeters) return null;
 
         var dist = new Dictionary<int, float> { [firstStep] = firstDist };
         var pq = new MinHeap();
         pq.Push(firstStep, firstDist);
 
         DestinationTarget? bestTarget = null;
+        float cap = MaxSignSearchDistanceMeters;
         while (pq.Count > 0)
         {
             (int u, float du) = pq.Pop();
-            if (du > bestDist + 0.001f) break;
+            if (du > cap || du > bestDist + 0.001f) break;
             if (dist.TryGetValue(u, out float recorded) && du > recorded + 0.001f) continue;
 
             if (destAtNode.TryGetValue(u, out DestinationTarget? target))
@@ -844,6 +819,7 @@ public sealed class RoadClutterIndex
                 {
                     bestDist = du;
                     bestTarget = target;
+                    if (bestDist < cap) cap = bestDist;
                 }
             }
 
@@ -853,7 +829,7 @@ public sealed class RoadClutterIndex
                 (int v, float w) = adj[i];
                 if (v == blockedOrigin) continue;
                 float nd = du + w;
-                if (nd > bestDist + 0.001f) continue;
+                if (nd > cap + 0.001f) continue;
                 if (!dist.TryGetValue(v, out float old) || nd < old - 0.001f)
                 {
                     dist[v] = nd;

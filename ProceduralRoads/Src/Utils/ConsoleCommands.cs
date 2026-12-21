@@ -356,26 +356,6 @@ public static class ConsoleCommands
             allowInDevBuild: true);
 
         new Terminal.ConsoleCommand(
-            "road_clutter_list",
-            "List registered RoadClutter packs, active rules, skipped rules, and skip reasons.",
-            (args) => { if (!GenerationBusy(args)) ClutterListCommand(args); },
-            isCheat: true,
-            isNetwork: false,
-            onlyServer: false,
-            isSecret: false,
-            allowInDevBuild: true);
-
-        new Terminal.ConsoleCommand(
-            "road_clutter_stats",
-            "Show RoadClutter density, index counts, decided zones, and placed group/piece totals.",
-            (args) => { if (!GenerationBusy(args)) ClutterStatsCommand(args); },
-            isCheat: true,
-            isNetwork: false,
-            onlyServer: false,
-            isSecret: false,
-            allowInDevBuild: true);
-
-        new Terminal.ConsoleCommand(
             "road_location",
             "Inspect the closest location at <x> <z>: saved root, platform estimate and protected radius. Read-only.",
             args => InspectRoadLocation(args), isCheat: true);
@@ -1003,7 +983,7 @@ public static class ConsoleCommands
             RoadClutterManager.InvalidateIndex();
             int reconciled = RoadClutterManager.ReconcileAfterNetworkChange(RoadRules.OfNetwork);
             RoadClutterIndex? idx = RoadClutterManager.EnsureIndex(RoadRules.OfNetwork, WorldGenerator.instance);
-            args.Context.AddString($"RoadClutter replanned: reconciled={reconciled} sections={idx?.Sections.Count ?? 0} forks={idx?.Forks.Count ?? 0} activeRules={RoadClutterCatalog.ActiveRules.Count}");
+            args.Context.AddString($"RoadClutter catalog and index rebuilt for future zones (already-decided zones unchanged): reconciled={reconciled} sections={idx?.Sections.Count ?? 0} forks={idx?.Forks.Count ?? 0} activeRules={RoadClutterCatalog.ActiveRules.Count}");
             return;
         }
         args.Context.AddString("Usage: road_clutter [list|stats|inspect [x z]|clear [packGuid]|replan]");
@@ -1011,6 +991,8 @@ public static class ConsoleCommands
 
     private static void ClutterListCommand(Terminal.ConsoleEventArgs args)
     {
+        if (RoadClutterManager.EffectiveConfig().IsActive)
+            RoadClutterCatalog.DiscoverInstalledPacks();
         List<ClutterPackStatus> statuses = RoadClutterCatalog.SnapshotStatuses();
         args.Context.AddString($"RoadClutter packs ({statuses.Count}), resolved={RoadClutterCatalog.IsWorldResolved}, activeRules={RoadClutterCatalog.ActiveRules.Count}:");
         foreach (ClutterPackStatus s in statuses)

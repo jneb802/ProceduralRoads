@@ -89,8 +89,8 @@ namespace ProceduralRoads
             _harmony.PatchAll(assembly);
             SetupWatcher();
 
-            // Discover standalone JSON clutter packs and embedded *.roadclutter.json resources from loaded plugins (plan §2, §7).
-            RoadClutterCatalog.DiscoverInstalledPacks(Path.Combine(Paths.ConfigPath, "ProceduralRoads", "clutter"));
+            // Record the standalone clutter pack folder for lazy discovery when clutter first activates (zero work when off).
+            RoadClutterCatalog.ConfigurePackDirectory(Path.Combine(Paths.ConfigPath, "ProceduralRoads", "clutter"));
 
             Analytics.Init(Config, ModGUID, ModVersion);
             // Every entry is bound: the 1.x settings 2.0 removed are taken out of the file.

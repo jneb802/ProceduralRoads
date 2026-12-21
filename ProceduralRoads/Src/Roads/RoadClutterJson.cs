@@ -6,7 +6,7 @@ using System.Text;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Zero-dependency strict RFC 8259 JSON parser and schema validator for RoadClutter v1 pack files (plan §2, §7).
+/// Zero-dependency strict RFC 8259 JSON parser and schema validator for RoadClutter v1 pack files.
 /// Works identically across net48/Mono and net10.0 with bounded resource size, depth, rule and piece limits.
 /// </summary>
 internal static class RoadClutterJson
@@ -158,7 +158,7 @@ internal static class RoadClutterJson
             reason = $"{ctx}: {reason}";
             return false;
         }
-        if (!Enum.TryParse(catStr.Trim(), ignoreCase: true, out ClutterCategory category))
+        if (!TryParseNamedEnum(catStr, out ClutterCategory category))
         {
             reason = $"{ctx}: unknown Category '{catStr}'";
             return false;
@@ -173,7 +173,7 @@ internal static class RoadClutterJson
         var seenSlots = new HashSet<ClutterSlotType>();
         for (int s = 0; s < slotsList.Count; s++)
         {
-            if (slotsList[s] is not string slotStr || !Enum.TryParse(slotStr.Trim(), ignoreCase: true, out ClutterSlotType slot))
+            if (slotsList[s] is not string slotStr || !TryParseNamedEnum(slotStr, out ClutterSlotType slot))
             {
                 reason = $"{ctx}: unknown slot '{slotsList[s]}'";
                 return false;
@@ -216,7 +216,7 @@ internal static class RoadClutterJson
         ClutterPriority priority = DefaultPriorityFor(slots);
         if (TryReadString(obj, "Priority", out string prioStr, required: false, out _) && !string.IsNullOrWhiteSpace(prioStr))
         {
-            if (!Enum.TryParse(prioStr.Trim(), ignoreCase: true, out priority))
+            if (!TryParseNamedEnum(prioStr, out priority) || (int)priority < 0 || (int)priority > byte.MaxValue)
             {
                 reason = $"{ctx}: unknown Priority '{prioStr}'";
                 return false;
@@ -262,7 +262,7 @@ internal static class RoadClutterJson
             ClutterSideRule side = placement.Side;
             if (TryReadString(plDict, "Side", out string sideStr, required: false, out _) && !string.IsNullOrWhiteSpace(sideStr))
             {
-                if (!Enum.TryParse(sideStr.Trim(), ignoreCase: true, out side))
+                if (!TryParseNamedEnum(sideStr, out side))
                 {
                     reason = $"{ctx}.Placement: unknown Side '{sideStr}'";
                     return false;
@@ -404,7 +404,7 @@ internal static class RoadClutterJson
             ClutterPieceRole role = ClutterPieceRole.Prop;
             if (TryReadString(pObj, "Role", out string roleStr, required: false, out _) && !string.IsNullOrWhiteSpace(roleStr))
             {
-                if (!Enum.TryParse(roleStr.Trim(), ignoreCase: true, out role))
+                if (!TryParseNamedEnum(roleStr, out role))
                 {
                     reason = $"{ctx}.Piece '{pid}': unknown Role '{roleStr}'";
                     return false;
@@ -455,7 +455,7 @@ internal static class RoadClutterJson
             reason = $"{ctx}: rule must have at least one mandatory piece";
             return false;
         }
-        // Reject invalid role/slot combinations (plan §7).
+        // Reject invalid role/slot combinations.
         if (hasSignArm)
         {
             if (category != ClutterCategory.Sign || !slots.Contains(ClutterSlotType.Intersection))
@@ -506,6 +506,22 @@ internal static class RoadClutterJson
             Weight = weight,
         };
         reason = "";
+        return true;
+    }
+
+    private static bool TryParseNamedEnum<TEnum>(string? raw, out TEnum value) where TEnum : struct, Enum
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw!.Trim();
+        char first = trimmed[0];
+        if ((first >= '0' && first <= '9') || first == '-' || first == '+')
+            return false;
+        if (!Enum.TryParse(trimmed, ignoreCase: true, out TEnum parsed))
+            return false;
+        if (!Enum.IsDefined(typeof(TEnum), parsed))
+            return false;
+        value = parsed;
         return true;
     }
 

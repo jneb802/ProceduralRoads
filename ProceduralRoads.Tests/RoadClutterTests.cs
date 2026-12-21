@@ -10,7 +10,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Comprehensive tests for RoadClutter (Post-2.0):
+/// Comprehensive tests for RoadClutter:
 /// planner invariance, zero-impact defaults, JSON schema validation &amp; prefab allowlist/blocklist,
 /// deterministic cross-zone stability &amp; island-order independence, intersection signposts,
 /// Mistlands Dvergr approach lamps, over-road arch headroom/straightness, hard exclusions
@@ -24,6 +24,7 @@ public sealed class RoadClutterTests : IDisposable
 
     public RoadClutterTests()
     {
+        RoadClutterBridgeJobs.ResetBindingForTests();
         RoadClutterCatalog.ResetAllForTests();
         RoadClutterManager.Reset();
     }
@@ -31,6 +32,7 @@ public sealed class RoadClutterTests : IDisposable
     public void Dispose()
     {
         RoadRules.AmbientForTests = _previousAmbient;
+        RoadClutterBridgeJobs.ResetBindingForTests();
         RoadClutterCatalog.ResetAllForTests();
         RoadClutterManager.Reset();
     }
@@ -134,16 +136,20 @@ public sealed class RoadClutterTests : IDisposable
             };
             RoadRules.AmbientForTests = rules;
 
-            var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
-            for (int x = -27; x <= 27; x++)
-                for (int z = -15; z <= 15; z++)
+            var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-128, -48), Max = new Vector2(128, 48) };
+            for (int x = -16; x <= 16; x++)
+                for (int z = -6; z <= 6; z++)
                     island.Cells.Add(new Vector2Int(x, z));
 
-            ManualRoads.Commit(ManualRoads.Prepare(rules, new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }), rules);
+            ManualRoads.Commit(ManualRoads.Prepare(rules, new[] { new Vector2(-112, 0), new Vector2(112, 0) }, false, new[] { island }), rules);
             if (enableClutter)
             {
                 RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
                 RoadClutterManager.EnsureIndex(rules, WorldGenerator.instance);
+                for (int zx = -2; zx <= 2; zx++)
+                    RoadClutterManager.ReserveForNewZone(new Vector2s(zx, 0), rules);
+                Assert.True(RoadClutterState.DecidedZoneCount >= 5);
+                Assert.True(RoadClutterState.TotalGroupCount > 0, "Expected clutter reservation to place groups along the road");
             }
 
             byte[] roadBytes = RoadSpatialGrid.SerializeAllRoadPoints()!;
@@ -158,6 +164,7 @@ public sealed class RoadClutterTests : IDisposable
         byte[] offRoads = RunAndCapture(false, out byte[] offStairs, out var offCrossings);
         byte[] onRoads = RunAndCapture(true, out byte[] onStairs, out var onCrossings);
 
+        Assert.NotEmpty(offCrossings);
         Assert.Equal(offRoads, onRoads);
         Assert.Equal(offStairs, onStairs);
         Assert.Equal(offCrossings, onCrossings);
@@ -175,7 +182,7 @@ public sealed class RoadClutterTests : IDisposable
         Assert.Null(RoadClutterManager.CurrentIndex);
     }
 
-    // --------------------------------------------------------- 2. Schema Validation, Allowlist & PortApi v1 Guard
+    // --------------------------------------------------------- 2. Schema Validation, Allowlist & Location Classification
 
     [Fact]
     public void ValidJsonPackRegistersAndRejectsDuplicateOrMalformedPacks()
@@ -231,19 +238,22 @@ public sealed class RoadClutterTests : IDisposable
     }
 
     [Fact]
-    public void PrefabAllowlistBlocksFunctionalObjectsAndUnverifiedCustomPrefabsAndHonorsPortApiV1()
+    public void PrefabAllowlistBlocksFunctionalObjectsAndCustomPrefabsAndLocationRulesClassifyPortsAndTraders()
     {
         RoadClutterCatalog.PrefabExistsOverride = name => name != "missing_optional_prefab";
-        RoadClutterCatalog.PortApiV1PresentOverride = () => true;
 
-        // Pack containing: (1) functional container (blocked), (2) custom prefab (blocked without enforcement),
-        // (3) valid vanilla piece + missing optional piece (kept with optional omitted), (4) Port rule (skipped on PortApi v1).
+        // Pack containing: (1) functional container (blocked), (2) mist-clearer dverger_demister (blocked),
+        // (3) custom prefab (rejected by v1 vanilla allowlist), (4) valid vanilla piece + missing optional piece (kept with optional omitted).
         string json = @"{
           ""SchemaVersion"": 1, ""Kind"": ""RoadClutter"", ""PackGuid"": ""test.validation"",
           ""Rules"": [
             {
               ""Id"": ""blocked_chest"", ""Category"": ""Scene"", ""Slots"": [""Roadside""],
               ""Pieces"": [{ ""Id"": ""c"", ""Prefab"": ""piece_chest_wood"" }]
+            },
+            {
+              ""Id"": ""blocked_demister"", ""Category"": ""Light"", ""Slots"": [""Roadside""],
+              ""Pieces"": [{ ""Id"": ""d"", ""Prefab"": ""dverger_demister"" }]
             },
             {
               ""Id"": ""custom_unverified"", ""Category"": ""Marker"", ""Slots"": [""Roadside""],
@@ -255,17 +265,12 @@ public sealed class RoadClutterTests : IDisposable
                 { ""Id"": ""post"", ""Prefab"": ""wood_pole"" },
                 { ""Id"": ""opt"", ""Prefab"": ""missing_optional_prefab"", ""OptionalChance"": 0.5 }
               ]
-            },
-            {
-              ""Id"": ""port_only_rule"", ""Category"": ""Marker"", ""Slots"": [""Approach""],
-              ""RequiresTarget"": ""Port"",
-              ""Pieces"": [{ ""Id"": ""post"", ""Prefab"": ""wood_pole"" }]
             }
           ]
         }";
 
         Assert.True(RoadClutterApi.RegisterPack("test.validation", json, out string regErr), regErr);
-        var cfg = RoadClutterConfig.Default with { Enabled = true, UseBuiltInVanillaPack = false };
+        var cfg = RoadClutterConfig.Default with { Enabled = true, AllowLights = true, UseBuiltInVanillaPack = false };
         IReadOnlyList<ClutterRuleSpec> active = RoadClutterCatalog.ResolveForWorld(cfg);
 
         ClutterRuleSpec onlyActive = Assert.Single(active);
@@ -277,8 +282,19 @@ public sealed class RoadClutterTests : IDisposable
         Assert.Equal(1, rules);
         Assert.Equal(3, skipped);
         Assert.Contains("blocked_chest", reason);
+        Assert.Contains("blocked_demister", reason);
         Assert.Contains("custom_unverified", reason);
-        Assert.Contains("PortApi v1", reason);
+
+        // Shared LocationRules classification for ports & traders without false positives.
+        Assert.True(LocationRules.IsPortLocation("MWL_Port1"));
+        Assert.True(LocationRules.IsPortLocation("MeadowsPort"));
+        Assert.True(LocationRules.IsPortLocation("CustomHarbor", "MWL_Ports"));
+        Assert.False(LocationRules.IsPortLocation("PortalStone"));
+        Assert.False(LocationRules.IsPortLocation("TeleportHub"));
+        Assert.False(LocationRules.IsPortLocation("SupportPillar"));
+        Assert.True(LocationRules.IsTraderLocation("Vendor_BlackForest"));
+        Assert.True(LocationRules.IsTraderLocation("BogWitch_Camp"));
+        Assert.False(LocationRules.IsTraderLocation("DraugrVillage1"));
 
         // DisabledIds disables the pack without modifying pack files.
         RoadClutterCatalog.ResetWorldResolution();
@@ -836,7 +852,7 @@ public sealed class RoadClutterTests : IDisposable
         var crossing = RoadCrossing.Between(new Vector2(-10f, 0f), new Vector2(10f, 0f), RoadWater.Surface - 2f,
             new Vector2(0f, 0f), 8f, CrossingKind.Bridge, FordStyle.None);
 
-        // Standalone on 2.0 (without Bridge Jobs compiled in): optional reflection helper safely reports empty/false/0.
+        // When Bridge Jobs is absent: optional reflection helper safely reports empty/false/0.
         Assert.Equal(0, RoadClutterBridgeJobs.LinkRevision);
         Assert.Empty(RoadClutterBridgeJobs.UncompletedSnapshot());
         Assert.False(RoadClutterBridgeJobs.BlocksTopologyLink(crossing));
@@ -932,7 +948,7 @@ public sealed class RoadClutterTests : IDisposable
         Assert.True(unregisterPack("reflect.pack", out _));
     }
 
-    // --------------------------------------------------------- 8. Delta Sync, Topology Deltas & Git-Revert Undo Integration
+    // --------------------------------------------------------- 8. Delta Sync, Topology Deltas & Road Undo Integration
 
     private static RoadSpatialGrid.PlannedPath MakePlannedSegment(Vector2 from, Vector2 to, float height = 35f, float width = 4f)
     {
@@ -964,7 +980,7 @@ public sealed class RoadClutterTests : IDisposable
         RoadTerrainModifier.ResetForWorld();
         RoadNetworkSync.Reset();
         RoadNetworkCommitLog.Reset();
-        RoadTopologyService.Publish(null);
+        RoadTopologyService.PublishForTests(null);
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
         NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
@@ -1110,7 +1126,7 @@ public sealed class RoadClutterTests : IDisposable
         }
         finally
         {
-            RoadTopologyService.Publish(null);
+            RoadTopologyService.PublishForTests(null);
             RoadNetworkCommitLog.Reset();
             RoadNetworkSync.Reset();
             RoadTerrainModifier.ResetForWorld();
@@ -1130,7 +1146,7 @@ public sealed class RoadClutterTests : IDisposable
             .WithNetwork(server: true);
 
         RoadNetworkGenerator.Reset();
-        RoadTopologyService.Publish(null);
+        RoadTopologyService.PublishForTests(null);
 
         try
         {
@@ -1171,7 +1187,7 @@ public sealed class RoadClutterTests : IDisposable
             int netVer = RoadSpatialGrid.RoadNetworkVersion;
             RoadTopology topoOn = RoadTopology.Build(netVer, RoadRide.Reach, topoPoints,
                 Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>(), new[] { toggleLink });
-            RoadTopologyService.Publish(topoOn);
+            RoadTopologyService.PublishForTests(topoOn);
 
             RoadClutterIndex? idxOn = RoadClutterManager.EnsureIndex(clutterRules, WorldGenerator.instance);
             Assert.NotNull(idxOn);
@@ -1215,14 +1231,14 @@ public sealed class RoadClutterTests : IDisposable
             };
             ZPackage geoPkg = new(RoadTopologyService.EncodeGeometryDeltaPackage(v1.Hash, v2.Hash, 101, geoDelta.Serialize()).GetArray());
 
-            RoadTopologyService.Publish(v1);
+            RoadTopologyService.PublishForTests(v1);
             RoadClutterManager.EnsureIndex(clutterRules, WorldGenerator.instance);
             Assert.NotNull(RoadClutterManager.CurrentIndex);
             int revBeforeGeo = RoadClutterApi.Revision;
 
             ZNet.instance!.Server = false;
             Assert.NotNull(ZRoutedRpc.instance);
-            RoadTopologyService.OnData(ZRoutedRpc.instance!.GetServerPeerID(), geoPkg);
+            RoadTopologyService.OnDataForTests(ZRoutedRpc.instance!.GetServerPeerID(), geoPkg);
 
             Assert.Equal(v2.Hash, RoadTopologyService.Current?.Hash);
             Assert.Null(RoadClutterManager.CurrentIndex);
@@ -1238,12 +1254,12 @@ public sealed class RoadClutterTests : IDisposable
                 topoOn.Hash, topoOff.Hash, topoOff.NetworkVersion,
                 new Dictionary<string, bool> { ["bridge_toggle_1"] = false }).GetArray());
 
-            RoadTopologyService.Publish(clientWithOverlay);
+            RoadTopologyService.PublishForTests(clientWithOverlay);
             RoadClutterManager.EnsureIndex(clutterRules, WorldGenerator.instance);
             Assert.NotNull(RoadClutterManager.CurrentIndex);
             int revBeforeLink = RoadClutterApi.Revision;
 
-            RoadTopologyService.OnData(ZRoutedRpc.instance!.GetServerPeerID(), linkPkg);
+            RoadTopologyService.OnDataForTests(ZRoutedRpc.instance!.GetServerPeerID(), linkPkg);
 
             Assert.Equal(topoOff.Hash, RoadTopologyService.Current?.Hash);
             Assert.Null(RoadClutterManager.CurrentIndex);
@@ -1251,8 +1267,487 @@ public sealed class RoadClutterTests : IDisposable
         }
         finally
         {
-            RoadTopologyService.Publish(null);
+            RoadTopologyService.PublishForTests(null);
             RoadNetworkGenerator.Reset();
         }
+    }
+
+    // --------------------------------------------------------- 9. Reload Persistence, Live BridgeJobs Subscription, Pack Rules & Cross-Window Spacing
+
+    [Fact]
+    public void ClutterSettingsSurviveSaveAndReloadAndReserveNewZones()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new FlatMeadowsWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .WithNetwork(server: true);
+
+        RoadNetworkGenerator.Reset();
+        RoadNetworkPersistence.Reset();
+        NetworkCutoff.Forget();
+        NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
+        NetworkCutoff.UseNewNetwork();
+
+        try
+        {
+            RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
+            var savedRules = RoadRules.Plain with
+            {
+                Clutter = RoadClutterConfig.Default with
+                {
+                    Enabled = true,
+                    Density = ClutterDensity.Rich,
+                    AllowArches = true,
+                    AllowLights = true,
+                    AllowSigns = true,
+                    DisabledIds = "some.disabled.pack",
+                },
+            };
+
+            RoadSpatialGrid.PlannedPath road = MakePlannedSegment(new Vector2(-120f, 0f), new Vector2(120f, 0f), height: 34f);
+            RoadSpatialGrid.Commit(road);
+            RoadSpatialGrid.RecordLaid(new[] { road }, "Reload road", manual: false, committed: road.TotalLength);
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            RoadNetworkPersistence.EnsureMetadataInstance();
+            RoadNetworkPersistence.NetworkGenerated(savedRules);
+            RoadNetworkGenerator.MarkNetworkDirty();
+            RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+
+            RoadNetworkGenerator.SaveGlobalRoadData();
+
+            // Simulate full server restart with Ambient clutter turned OFF.
+            RoadClutterManager.Reset();
+            RoadNetworkGenerator.Reset();
+            RoadNetworkPersistence.Reset();
+            RoadRules.AmbientForTests = RoadRules.Plain with { Clutter = RoadClutterConfig.Default };
+
+            Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), RoadSpatialGrid.LastReadRefusal);
+            RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+            Assert.Empty(RoadNetworkPersistence.KeptRecords);
+
+            RoadClutterConfig loaded = RoadRules.OfNetwork.Clutter;
+            Assert.True(loaded.Enabled);
+            Assert.Equal(ClutterDensity.Rich, loaded.Density);
+            Assert.True(loaded.AllowArches);
+            Assert.True(loaded.AllowLights);
+            Assert.True(loaded.AllowSigns);
+            Assert.Equal("some.disabled.pack", loaded.DisabledIds);
+            Assert.True(RoadClutterApi.Ready);
+
+            // Newly generated zones after reload still reserve clutter groups!
+            RoadClutterManager.ReserveForNewZone(new Vector2s(-1, 0), RoadRules.OfNetwork);
+            RoadClutterManager.ReserveForNewZone(new Vector2s(0, 0), RoadRules.OfNetwork);
+            RoadClutterManager.ReserveForNewZone(new Vector2s(1, 0), RoadRules.OfNetwork);
+            Assert.True(RoadClutterState.TotalGroupCount > 0, "Expected clutter groups to be reserved after world reload");
+        }
+        finally
+        {
+            RoadNetworkGenerator.Reset();
+            RoadNetworkPersistence.Reset();
+            NetworkCutoff.Forget();
+        }
+    }
+
+    public static class MockRoadBridgeJobsApi
+    {
+        public static bool Ready { get; set; } = true;
+        public static int Revision { get; set; } = 1;
+        public static string JobStatus { get; set; } = "open";
+        public static int CorridorQueryCalls { get; set; }
+        public static Vector3 JobFrom { get; set; } = new(-10f, 35f, 0f);
+        public static Vector3 JobTo { get; set; } = new(10f, 35f, 0f);
+        public static event Action? JobsChanged;
+
+        public static void Reset()
+        {
+            Ready = true;
+            Revision = 1;
+            JobStatus = "open";
+            CorridorQueryCalls = 0;
+            JobsChanged = null;
+        }
+
+        public static void RaiseJobsChanged()
+        {
+            Revision++;
+            JobsChanged?.Invoke();
+        }
+
+        public static bool IsPointInUncompletedJobCorridor(Vector3 position, float extraPadding)
+        {
+            CorridorQueryCalls++;
+            if (!Ready || (JobStatus != "open" && JobStatus != "claimed")) return false;
+            return position.x >= JobFrom.x - (2f + extraPadding) && position.x <= JobTo.x + (2f + extraPadding)
+                && Mathf.Abs(position.z) <= 4f + extraPadding;
+        }
+
+        public static IList<string> GetJobIds() => Ready ? new[] { "bj_live_1" } : Array.Empty<string>();
+
+        public static bool TryGetJob(
+            string jobId, out Vector3 center, out Vector3 fromBank, out Vector3 toBank,
+            out float spanMeters, out float deckHeight, out int biome, out string crossingType, out string kit, out int priority)
+        {
+            if (jobId == "bj_live_1")
+            {
+                center = (JobFrom + JobTo) * 0.5f;
+                fromBank = JobFrom;
+                toBank = JobTo;
+                spanMeters = 20f;
+                deckHeight = 35f;
+                biome = (int)Heightmap.Biome.Meadows;
+                crossingType = "Bridge";
+                kit = "wooden";
+                priority = 1;
+                return true;
+            }
+            center = fromBank = toBank = default;
+            spanMeters = deckHeight = 0f;
+            biome = priority = 0;
+            crossingType = kit = "";
+            return false;
+        }
+
+        public static bool TryGetJobStatus(string jobId, out string status, out string ownerModGuid, out string assigneeId, out double changedWorldTime)
+        {
+            if (jobId == "bj_live_1")
+            {
+                status = JobStatus;
+                ownerModGuid = "";
+                assigneeId = "";
+                changedWorldTime = 1.0;
+                return true;
+            }
+            status = ownerModGuid = assigneeId = "";
+            changedWorldTime = 0.0;
+            return false;
+        }
+    }
+
+    [Fact]
+    public void BridgeJobsPublicApiSubscriptionRetiresWarningClutterAndDelegatesCorridor()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new FlatMeadowsWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .AsServer();
+
+        MockRoadBridgeJobsApi.Reset();
+        RoadClutterBridgeJobs.ApiTypeOverride = typeof(MockRoadBridgeJobsApi);
+        ZNetScene.instance!.AddPrefab("wood_pole");
+
+        try
+        {
+            Assert.True(RoadClutterBridgeJobs.Ready);
+            Assert.Equal(1, RoadClutterBridgeJobs.LinkRevision);
+            Assert.Single(RoadClutterBridgeJobs.UncompletedSnapshot());
+            Assert.True(RoadClutterBridgeJobs.IsJobUncompleted("bj_live_1"));
+
+            // Corridor check delegates to public RoadBridgeJobsApi.IsPointInUncompletedJobCorridor.
+            Assert.True(RoadClutterBridgeJobs.IsPointInUncompletedJobCorridor(new Vector3(0f, 35f, 3.0f), 0.5f));
+            Assert.False(RoadClutterBridgeJobs.IsPointInUncompletedJobCorridor(new Vector3(0f, 35f, 10.0f), 0.5f));
+            Assert.Equal(2, MockRoadBridgeJobsApi.CorridorQueryCalls);
+
+            // Subscribe via real reflection EventInfo.AddEventHandler on public static event Action? JobsChanged.
+            RoadClutterBridgeJobs.EnsureSubscribed();
+
+            var zone = new Vector2s(0, 0);
+            var warnPiece = new ClutterPiecePlan("rc_bj_live:post", "post", "wood_pole", ClutterPieceRole.Prop,
+                new Vector3(-14f, 35.45f, 4f), 0f, 0f, 0f, 0.7f, 0f, "", 0.35f);
+            var warnGroup = new ClutterGroupPlan(
+                "rc_bj_live", RoadClutterCatalog.BuiltInPackGuid, "vanilla.bridge_job_warning",
+                ClutterCategory.Marker, ClutterSlotType.BridgeJob, ClutterPriority.High, 777UL, zone,
+                new Vector3(-14f, 35f, 4f), 0.6f, 16f, 12f, 8f, "bj_live_1", new[] { warnPiece }, completed: false);
+            RoadClutterState.RecordZoneDecision(zone, new[] { warnGroup });
+            Assert.Equal(1, RoadClutterPlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Ghost, RoadRules.Default));
+            Assert.Single(RoadClutterState.GetGroupsInZone(zone));
+
+            // Prime cached clutter index so we verify JobsChanged also invalidates it.
+            RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
+            var activeRules = RoadRules.Plain with { Clutter = RoadClutterConfig.Default with { Enabled = true } };
+            Assert.NotNull(RoadClutterManager.EnsureIndex(activeRules, WorldGenerator.instance));
+
+            // Complete the job and fire JobsChanged -> warning clutter retires & ZDO destroys automatically!
+            MockRoadBridgeJobsApi.JobStatus = "completed";
+            MockRoadBridgeJobsApi.RaiseJobsChanged();
+
+            Assert.Empty(RoadClutterState.GetGroupsInZone(zone));
+            Assert.Null(RoadClutterManager.CurrentIndex);
+            ZDOMan.instance!.ProcessDestroyed();
+            var remainingZdos = new List<ZDO>();
+            ZDOMan.instance.FindObjects(zone, remainingZdos, new HashSet<ZoneSystem.SectorIndex>());
+            Assert.DoesNotContain(remainingZdos, z => z.GetInt(RoadClutterState.ClutterMarkerHash) == 1);
+        }
+        finally
+        {
+            RoadClutterBridgeJobs.ResetBindingForTests();
+            MockRoadBridgeJobsApi.Reset();
+        }
+    }
+
+    [Fact]
+    public void MinShoulderWidthAndVineChanceChangePlannerOutput()
+    {
+        RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
+        var road = StraightRoad(0, new Vector2(-80f, 0f), new Vector2(80f, 0f), height: 35f);
+        RoadClutterIndex idx = RoadClutterIndex.Build(1, 0, new[] { road }, null, null, null, null, buildDistanceGraph: false);
+
+        // Flat corridor (|z| <= 2.5 m) + 2.5 m flat shoulder (|z| <= 5.0 m), then steep cliff beyond 5.0 m.
+        // Anchor is at |z| = 3.3 m so SampleCrossSlope (1.8..4.8 m) is 0 for both rules; ONLY MinShoulderWidth differentiates them.
+        float NarrowShoulderGround(float x, float z)
+        {
+            float az = Mathf.Abs(z);
+            return az <= 5.0f ? 35f : 35f - (az - 5.0f) * 3.0f;
+        }
+
+        ClutterRuleSpec MakeRule(string id, float minShoulder, float vineChance) => new()
+        {
+            Id = id,
+            PackGuid = "test.contract",
+            Category = ClutterCategory.Marker,
+            Slots = new[] { ClutterSlotType.Roadside },
+            Priority = ClutterPriority.Normal,
+            Weight = 1f,
+            Spacing = new ClutterSpacingSpec { Same = 30f, Category = 20f, Any = 10f },
+            Placement = new ClutterPlacementSpec
+            {
+                Side = ClutterSideRule.Either,
+                EdgeOffset = 0.8f,
+                MaxGrade = 0.15f,
+                MaxCrossSlope = 0.15f,
+                MaxGroundStep = 0.50f,
+                MinShoulderWidth = minShoulder,
+            },
+            RuinProfile = new ClutterRuinProfile { MinHealth = 0.5f, MaxHealth = 0.9f, VineChance = vineChance },
+            Pieces = new[]
+            {
+                new ClutterPieceSpec { Id = "post", Prefab = "wood_pole2", Role = ClutterPieceRole.Prop, Y = 0.9f },
+            },
+        };
+
+        var cfg = RoadClutterConfig.Default with { Enabled = true, Density = ClutterDensity.Rich };
+        var narrowRule = MakeRule("narrow_ok", minShoulder: 1.5f, vineChance: 0f);
+        var wideRule = MakeRule("wide_rejected", minShoulder: 3.5f, vineChance: 0f);
+
+        var ctxNarrow = new RoadClutterPlanner.PlanContext
+        {
+            WorldSeed = 42, Config = cfg, Index = idx, ActiveRules = new[] { narrowRule },
+            FinishedGroundAt = NarrowShoulderGround, BiomeAt = (_, _) => Heightmap.Biome.Meadows,
+        };
+        var ctxWide = new RoadClutterPlanner.PlanContext
+        {
+            WorldSeed = 42, Config = cfg, Index = idx, ActiveRules = new[] { wideRule },
+            FinishedGroundAt = NarrowShoulderGround, BiomeAt = (_, _) => Heightmap.Biome.Meadows,
+        };
+
+        var narrowGroups = new List<ClutterGroupPlan>();
+        var wideGroups = new List<ClutterGroupPlan>();
+        for (int zx = -1; zx <= 1; zx++)
+        {
+            narrowGroups.AddRange(RoadClutterPlanner.PlanZone(new Vector2s(zx, 0), ctxNarrow));
+            wideGroups.AddRange(RoadClutterPlanner.PlanZone(new Vector2s(zx, 0), ctxWide));
+        }
+        Assert.NotEmpty(narrowGroups);
+        Assert.Empty(wideGroups);
+
+        // VineChance = 0 vs VineChance = 1 deterministically omits vs adds decorative Vines piece.
+        var noVineRule = MakeRule("no_vines", minShoulder: 1.0f, vineChance: 0f);
+        var fullVineRule = MakeRule("always_vines", minShoulder: 1.0f, vineChance: 1f);
+
+        var noVineGroups = new List<ClutterGroupPlan>();
+        var fullVineGroups = new List<ClutterGroupPlan>();
+        var noVineCtx = new RoadClutterPlanner.PlanContext
+        {
+            WorldSeed = 42, Config = cfg, Index = idx, ActiveRules = new[] { noVineRule },
+            FinishedGroundAt = (_, _) => 35f, BiomeAt = (_, _) => Heightmap.Biome.Meadows,
+        };
+        var fullVineCtx = new RoadClutterPlanner.PlanContext
+        {
+            WorldSeed = 42, Config = cfg, Index = idx, ActiveRules = new[] { fullVineRule },
+            FinishedGroundAt = (_, _) => 35f, BiomeAt = (_, _) => Heightmap.Biome.Meadows,
+        };
+        for (int zx = -1; zx <= 1; zx++)
+        {
+            noVineGroups.AddRange(RoadClutterPlanner.PlanZone(new Vector2s(zx, 0), noVineCtx));
+            fullVineGroups.AddRange(RoadClutterPlanner.PlanZone(new Vector2s(zx, 0), fullVineCtx));
+        }
+
+        Assert.NotEmpty(noVineGroups);
+        Assert.NotEmpty(fullVineGroups);
+        Assert.All(noVineGroups, g => Assert.DoesNotContain(g.Pieces, p => p.Prefab == "Vines"));
+        Assert.All(fullVineGroups, g => Assert.Contains(g.Pieces, p => p.Prefab == "Vines"));
+    }
+
+    [Fact]
+    public void JsonValidatorRejectsNumericEnumStringsAndOutOfRangePriority()
+    {
+        string PackWith(string category = "Marker", string slot = "Roadside", string priority = "Normal", string side = "Either", string role = "Prop") =>
+            @"{
+              ""SchemaVersion"": 1, ""Kind"": ""RoadClutter"", ""PackGuid"": ""test.enum"",
+              ""Rules"": [{
+                ""Id"": ""r1"", ""Category"": """ + category + @""", ""Slots"": [""" + slot + @"""], ""Priority"": """ + priority + @""",
+                ""Placement"": { ""Side"": """ + side + @""" },
+                ""Pieces"": [{ ""Id"": ""p1"", ""Prefab"": ""wood_pole"", ""Role"": """ + role + @""" }]
+              }]
+            }";
+
+        Assert.False(RoadClutterApi.RegisterPack("bad.prio256", PackWith(priority: "256"), out _));
+        Assert.False(RoadClutterApi.RegisterPack("bad.prioNum", PackWith(priority: "1"), out _));
+        Assert.False(RoadClutterApi.RegisterPack("bad.catNum", PackWith(category: "99"), out _));
+        Assert.False(RoadClutterApi.RegisterPack("bad.slotNum", PackWith(slot: "0"), out _));
+        Assert.False(RoadClutterApi.RegisterPack("bad.sideNum", PackWith(side: "4"), out _));
+        Assert.False(RoadClutterApi.RegisterPack("bad.roleNum", PackWith(role: "0"), out _));
+
+        // Direct typed overload also rejects undefined enum values (e.g. Priority = 256).
+        var badSpec = new ClutterPackSpec
+        {
+            PackGuid = "bad.typed.prio",
+            Rules = new[]
+            {
+                new ClutterRuleSpec
+                {
+                    Id = "r1",
+                    PackGuid = "bad.typed.prio",
+                    Category = ClutterCategory.Marker,
+                    Slots = new[] { ClutterSlotType.Roadside },
+                    Priority = (ClutterPriority)256,
+                    Pieces = new[] { new ClutterPieceSpec { Id = "p1", Prefab = "wood_pole" } },
+                },
+            },
+        };
+        Assert.False(RoadClutterCatalog.RegisterPack(badSpec, out string typedErr));
+        Assert.Contains("Priority", typedErr);
+    }
+
+    [Fact]
+    public void CrossWindowArchSpacingAndOpenRoadBudgetEnforcedAcrossDistantZones()
+    {
+        RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
+        var cfg = RoadClutterConfig.Default with { Enabled = true, Density = ClutterDensity.Normal, AllowArches = true };
+        IReadOnlyList<ClutterRuleSpec> allRules = RoadClutterCatalog.ResolveForWorld(cfg);
+        ClutterRuleSpec archRule = Assert.Single(allRules, r => r.Id == "vanilla.stone_gateway_arch");
+        ClutterRuleSpec milepostRule = Assert.Single(allRules, r => r.Id == "vanilla.milepost_wood");
+
+        // Long 1.9 km straight road spanning zones (-1, 0) through (29, 0).
+        var road = StraightRoad(0, new Vector2(-64f, 0f), new Vector2(1900f, 0f), height: 35f);
+        RoadClutterIndex idx = RoadClutterIndex.Build(1, 0, new[] { road }, null, null, null, null, buildDistanceGraph: false);
+
+        List<ClutterGroupPlan> PlanWithFullReservationRadius(Vector2s zone, IReadOnlyList<ClutterRuleSpec> rules)
+        {
+            float reach = RoadClutterPlanner.ComputeMaxReservationReach(rules, cfg);
+            int zoneRadius = Mathf.Max(2, Mathf.CeilToInt(reach / RoadConstants.ZoneSize) + 1);
+            var ctx = new RoadClutterPlanner.PlanContext
+            {
+                WorldSeed = 2026,
+                Config = cfg,
+                Index = idx,
+                ActiveRules = rules,
+                ExistingReservations = RoadClutterState.GetReservationsNearZone(zone, zoneRadius),
+                FinishedGroundAt = (_, _) => 35f,
+                BiomeAt = (_, _) => Heightmap.Biome.Meadows,
+            };
+            List<ClutterGroupPlan> planned = RoadClutterPlanner.PlanZone(zone, ctx);
+            RoadClutterState.RecordZoneDecision(zone, planned);
+            return planned;
+        }
+
+        // 1. Reserve the first arch along the road. Then plan 4 zones further east (256 m away, > 2 zones, well inside 800 m Normal arch spacing!).
+        ClutterGroupPlan? firstArch = null;
+        for (int zx = 0; zx <= 10 && firstArch == null; zx++)
+            firstArch = PlanWithFullReservationRadius(new Vector2s(zx, 0), new[] { archRule }).FirstOrDefault();
+        Assert.NotNull(firstArch);
+
+        int archZoneX = firstArch!.OwnerZone.x;
+        // Zone (archZoneX + 4, 0) is 256 m away (> 2 zones) -> MUST be blocked by the 800 m arch reservation!
+        Assert.Empty(PlanWithFullReservationRadius(new Vector2s(archZoneX + 4, 0), new[] { archRule }));
+
+        // Zones past 800 m (13..28 zones away) -> allowed to place the next arch!
+        var farArches = new List<ClutterGroupPlan>();
+        for (int zx = archZoneX + 13; zx <= 28; zx++)
+            farArches.AddRange(PlanWithFullReservationRadius(new Vector2s(zx, 0), new[] { archRule }));
+        Assert.NotEmpty(farArches);
+        Assert.All(farArches, a => Assert.True(Vector2.Distance(a.Anchor2D, firstArch.Anchor2D) >= cfg.ArchSpacingMeters - 0.1f));
+
+        // 2. Open-road budget window (280 m at Normal): roadside vignette blocks another 4 zones (256 m) away!
+        RoadClutterState.Reset();
+        ClutterGroupPlan? firstRoadside = null;
+        for (int zx = 0; zx <= 8 && firstRoadside == null; zx++)
+            firstRoadside = PlanWithFullReservationRadius(new Vector2s(zx, 0), new[] { milepostRule }).FirstOrDefault();
+        Assert.NotNull(firstRoadside);
+        Assert.Empty(PlanWithFullReservationRadius(new Vector2s(firstRoadside!.OwnerZone.x + 4, 0), new[] { milepostRule }));
+    }
+
+    [Fact]
+    public void DeferredPackDiscoverySkipsScanWhileOffAndLoadsLatePacksOnActivation()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "pr_clutter_lazy_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            RoadClutterCatalog.ConfigurePackDirectory(tempDir);
+            // Feature off: no disk scan occurred.
+            Assert.Empty(RoadClutterApi.GetPackIds());
+
+            // A pack file added after startup/configuration is discovered lazily when clutter activates.
+            string packFile = Path.Combine(tempDir, "late_pack.json");
+            File.WriteAllText(packFile, SampleMwlHarbourPackJson("late.discovered.pack", requiresTarget: ""));
+
+            Assert.Empty(RoadClutterApi.GetPackIds());
+            RoadClutterCatalog.PrefabExistsOverride = RoadClutterCatalog.IsVanillaAllowedPrefab;
+            IReadOnlyList<ClutterRuleSpec> active = RoadClutterCatalog.ResolveForWorld(
+                RoadClutterConfig.Default with { Enabled = true, UseBuiltInVanillaPack = false });
+
+            Assert.Contains("late.discovered.pack", RoadClutterApi.GetPackIds());
+            Assert.Single(active, r => r.PackGuid == "late.discovered.pack");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CrossBorderPlayerPieceVetoesPendingClutterAndRevertPreservesUnrelatedGroups()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new FlatMeadowsWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .AsServer();
+
+        ZNetScene.instance!.AddPrefab("wood_pole2");
+        var zone00 = new Vector2s(0, 0);
+
+        // Pending clutter piece near east edge of zone (0, 0) at x = 31.2 m (clear radius 0.5 + 1.5 = 2.0 m reaches x = 33.2 m in zone (1, 0)).
+        var edgePiece = new ClutterPiecePlan("rc_edge:p", "p", "wood_pole2", ClutterPieceRole.Prop,
+            new Vector3(31.2f, 35.9f, 0f), 0f, 0f, 0f, 0.8f, 0f, "", 0.5f);
+        var edgeGroup = new ClutterGroupPlan(
+            "rc_edge", "test.pack", "rule.edge", ClutterCategory.Marker, ClutterSlotType.Roadside,
+            ClutterPriority.Low, 111UL, zone00, new Vector3(31.2f, 35f, 0f), 0.6f, 40f, 30f, 10f, "",
+            new[] { edgePiece }, completed: false);
+        RoadClutterState.RecordZoneDecision(zone00, new[] { edgeGroup });
+
+        // Player builds just across the zone boundary in zone (1, 0) at x = 32.3 m (distance 1.1 m < 2.0 m).
+        ZDO neighborPlayerBuild = ZDOMan.instance!.CreateNewZDO(new Vector3(32.3f, 35f, 0f), "wood_wall".GetStableHashCode());
+        neighborPlayerBuild.Set(ZDOVars.s_creator, 55555L);
+        Assert.Equal(new Vector2s(1, 0), neighborPlayerBuild.GetSector());
+
+        Assert.Equal(0, RoadClutterPlacement.OnZoneSpawned(zone00, ZoneSystem.SpawnMode.Ghost, RoadRules.Default));
+        Assert.Empty(RoadClutterState.GetGroupsInZone(zone00));
+        Assert.True(RoadClutterState.Dirty);
+
+        // Unrelated group sitting > 12 m from surviving road AND far from reverted road points is NOT destroyed by revert.
+        var distantGroup = new ClutterGroupPlan(
+            "rc_far", "test.pack", "rule.far", ClutterCategory.Marker, ClutterSlotType.Roadside,
+            ClutterPriority.Low, 222UL, zone00, new Vector3(-25f, 35f, -25f), 0.6f, 40f, 30f, 10f, "",
+            new[] { new ClutterPiecePlan("rc_far:p", "p", "wood_pole2", ClutterPieceRole.Prop, new Vector3(-25f, 35.9f, -25f), 0f, 0f, 0f, 1f, 0f, "", 0.4f) },
+            completed: true);
+        var revertedPts = new[] { new Vector2(10f, 10f), new Vector2(10f, 14f) };
+        Assert.False(RoadClutterManager.IsGroupAffectedByRevert(distantGroup, revertedPts));
     }
 }

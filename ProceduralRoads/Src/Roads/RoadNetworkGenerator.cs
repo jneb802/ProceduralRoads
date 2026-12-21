@@ -3508,7 +3508,7 @@ public static partial class RoadNetworkGenerator
             if (appended)
             {
                 RoadClearAreaManager.ClearCache();
-                RoadClutterManager.ReconcileAfterNetworkChange(rules);
+                RoadClutterManager.ReconcileAfterNetworkChange(rules, reach);
             }
             work.TakeRouted(tag - 1);
             if (appended) RoadNetworkSync.PublishAsync();

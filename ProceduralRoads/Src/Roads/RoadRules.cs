@@ -239,8 +239,8 @@ public sealed record RoadRules
     /// <summary>With <see cref="StagedGeneration"/>: how far from the spawn, metres, a chosen island's nearest land may lie and still
     /// be built on the first load (Roads.StagedFirstLoadRadius). The starter island is always built then.</summary>
     public float StagedFirstLoadRadius { get; init; } = 2000f;
-    /// <summary>Opt-in roadside clutter &amp; props settings (RoadClutter plan §1, §4, §6). Off by default; purely post-generation
-    /// and never alters pathfinding, stairs, or crossing geometry.</summary>
+    /// <summary>Opt-in roadside clutter &amp; props settings. Off by default; purely post-generation
+    /// and never alters pathfinding, stairs, or crossing geometry. Saved with the network (<see cref="SerializeWriter"/>).</summary>
     public RoadClutterConfig Clutter { get; init; } = RoadClutterConfig.Default;
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
@@ -362,6 +362,9 @@ public sealed record RoadRules
             w.Write(rules.SqueezeCorridor); w.Write(rules.ShoreFillDepth); w.Write(rules.CullFarPoints); w.Write(rules.PaintBelow);
             w.Write(rules.PaintFace); w.Write(rules.BatterPerMetre); w.Write(rules.BatterThreshold); w.Write(rules.BatterMaxExtra);
             w.Write(rules.ViaductRaiseShare); w.Write(rules.MinViaductPier); w.Write(rules.DeepWaterLanes); w.Write(rules.Weathered);
+            RoadClutterConfig clutter = rules.Clutter;
+            w.Write(clutter.Enabled); w.Write((int)clutter.Density); w.Write(clutter.AllowArches); w.Write(clutter.AllowLights);
+            w.Write(clutter.AllowSigns); w.Write(clutter.UseBuiltInVanillaPack); w.Write(clutter.DisabledIds ?? "");
         }
         return ms.ToArray();
     }
@@ -388,6 +391,30 @@ public sealed record RoadRules
             ViaductRaiseShare = F(), MinViaductPier = F(), DeepWaterLanes = r.ReadBoolean(), Weathered = r.ReadBoolean(),
         };
         if (rules.ViaductRaiseShare > 1f) throw new System.IO.InvalidDataException($"a viaduct raise share of {rules.ViaductRaiseShare}");
+        bool clutterEnabled = r.ReadBoolean();
+        int densityRaw = r.ReadInt32();
+        if (!Enum.IsDefined(typeof(ClutterDensity), densityRaw))
+            throw new System.IO.InvalidDataException($"a clutter density of {densityRaw}");
+        bool allowArches = r.ReadBoolean();
+        bool allowLights = r.ReadBoolean();
+        bool allowSigns = r.ReadBoolean();
+        bool useBuiltIn = r.ReadBoolean();
+        string disabledIds = r.ReadString();
+        if (disabledIds.Length > 16384)
+            throw new System.IO.InvalidDataException("clutter disabled IDs exceed length limit");
+        rules = rules with
+        {
+            Clutter = new RoadClutterConfig
+            {
+                Enabled = clutterEnabled,
+                Density = (ClutterDensity)densityRaw,
+                AllowArches = allowArches,
+                AllowLights = allowLights,
+                AllowSigns = allowSigns,
+                UseBuiltInVanillaPack = useBuiltIn,
+                DisabledIds = disabledIds,
+            },
+        };
         if (r.BaseStream.Position != r.BaseStream.Length) throw new System.IO.InvalidDataException("terrain writer settings run past their values");
         return rules;
     }
@@ -1000,6 +1027,64 @@ public static class LocationRules
         }
         at = default;
         return null;
+    }
+
+    /// <summary>Location group name identifying port locations.</summary>
+    internal const string PortLocationGroup = "MWL_Ports";
+
+    /// <summary>
+    /// Whether <paramref name="name"/> (or its optional location <paramref name="group"/>) identifies a port location
+    /// (e.g. <c>MWL_Port1</c>, <c>MWL_Port2</c>, <c>MWL_PortLocation</c>, <c>MWL_DragonPort1</c>, <c>Port</c>,
+    /// <c>MeadowsPort</c>) without false positives on words like <c>Portal</c>, <c>Teleport</c>, or <c>Support</c>.
+    /// The one owner of port-location classification (docs/OWNERS.md).
+    /// </summary>
+    public static bool IsPortLocation(string? name, string? group = null)
+    {
+        if (string.Equals(group, PortLocationGroup, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name!.Trim();
+        int idx = 0;
+        while (idx <= trimmed.Length - 4)
+        {
+            int pos = trimmed.IndexOf("port", idx, StringComparison.OrdinalIgnoreCase);
+            if (pos < 0) return false;
+            bool startOk = pos == 0
+                || trimmed[pos - 1] == '_'
+                || trimmed[pos - 1] == '-'
+                || trimmed[pos - 1] == ' '
+                || (char.IsUpper(trimmed[pos]) && char.IsLower(trimmed[pos - 1]));
+            int after = pos + 4;
+            bool endOk = after == trimmed.Length
+                || trimmed[after] == '_'
+                || trimmed[after] == '-'
+                || trimmed[after] == ' '
+                || char.IsDigit(trimmed[after])
+                || (char.IsUpper(trimmed[after]) && !char.IsUpper(trimmed[pos + 1]));
+            if (startOk && endOk) return true;
+            idx = pos + 1;
+        }
+        return false;
+    }
+
+    private static readonly string[] s_traderLocationPrefixes =
+    {
+        "Vendor_",
+        "BogWitch",
+    };
+
+    /// <summary>
+    /// Whether <paramref name="name"/> identifies a trader/vendor location excluded from shared roadside signposts
+    /// (e.g. <c>Vendor_BlackForest</c>, <c>BogWitch_Camp</c>). The one owner of trader-location classification (docs/OWNERS.md).
+    /// </summary>
+    public static bool IsTraderLocation(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name!.Trim();
+        for (int i = 0; i < s_traderLocationPrefixes.Length; i++)
+            if (trimmed.StartsWith(s_traderLocationPrefixes[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     /// <summary>Mistlands Dvergr settlements, towers, and harbours for RoadClutter approach affinity (owned here per LocationRulesTests).</summary>

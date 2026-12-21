@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace ProceduralRoads;
 
-/// <summary>Category of a clutter rule group (used for spacing, controls and reporting; plan §2, §7).</summary>
+/// <summary>Category of a clutter rule group (used for spacing, controls and reporting).</summary>
 public enum ClutterCategory
 {
     Marker = 0,
@@ -15,7 +15,7 @@ public enum ClutterCategory
     Ruin = 5,
 }
 
-/// <summary>Roadside anchor slot types a clutter rule may occupy (plan §2, §7).</summary>
+/// <summary>Roadside anchor slot types a clutter rule may occupy.</summary>
 public enum ClutterSlotType
 {
     Roadside = 0,
@@ -28,7 +28,7 @@ public enum ClutterSlotType
     BiomeBorder = 7,
 }
 
-/// <summary>How a clutter group sits relative to the road (plan §2, §7).</summary>
+/// <summary>How a clutter group sits relative to the road.</summary>
 public enum ClutterSideRule
 {
     Either = 0,
@@ -38,7 +38,7 @@ public enum ClutterSideRule
     SpanRoad = 4,
 }
 
-/// <summary>Role of an individual piece inside a clutter group (plan §7).</summary>
+/// <summary>Role of an individual piece inside a clutter group.</summary>
 public enum ClutterPieceRole
 {
     Prop = 0,
@@ -46,7 +46,7 @@ public enum ClutterPieceRole
     OverheadSpan = 2,
 }
 
-/// <summary>Placement conflict resolution priority (higher wins before hash tie-break; plan §2).</summary>
+/// <summary>Placement conflict resolution priority (higher wins before hash tie-break).</summary>
 public enum ClutterPriority
 {
     Low = 0,
@@ -55,7 +55,7 @@ public enum ClutterPriority
     Critical = 3,
 }
 
-/// <summary>One piece inside a <see cref="ClutterRuleSpec"/> (offsets in metres, angles in degrees; plan §2, §7).</summary>
+/// <summary>One piece inside a <see cref="ClutterRuleSpec"/> (offsets in metres, angles in degrees).</summary>
 public sealed class ClutterPieceSpec
 {
     public string Id { get; init; } = "";
@@ -75,7 +75,7 @@ public sealed class ClutterPieceSpec
     public bool IsMandatory => OptionalChance >= 1f;
 }
 
-/// <summary>Minimum spacing distances in metres (plan §2).</summary>
+/// <summary>Minimum spacing distances in metres.</summary>
 public sealed class ClutterSpacingSpec
 {
     public static readonly ClutterSpacingSpec Default = new();
@@ -84,7 +84,7 @@ public sealed class ClutterSpacingSpec
     public float Any { get; init; } = 10f;
 }
 
-/// <summary>Anchor setback, side rule, slope limits and overhead clearance (plan §2, §3, §4).</summary>
+/// <summary>Anchor setback, side rule, slope limits and overhead clearance.</summary>
 public sealed class ClutterPlacementSpec
 {
     public static readonly ClutterPlacementSpec Default = new();
@@ -100,7 +100,7 @@ public sealed class ClutterPlacementSpec
     public float MinShoulderWidth { get; init; } = 1.0f;
 }
 
-/// <summary>Deterministic weathering, tilt jitter, initial light fuel and vine chance (plan §2, §4.2).</summary>
+/// <summary>Deterministic weathering, tilt jitter, initial light fuel and vine chance.</summary>
 public sealed class ClutterRuinProfile
 {
     public static readonly ClutterRuinProfile Default = new();
@@ -112,7 +112,7 @@ public sealed class ClutterRuinProfile
     public float VineChance { get; init; } = 0.25f;
 }
 
-/// <summary>Optional destination/group affinity weighting with along-road falloff (plan §2).</summary>
+/// <summary>Optional destination/group affinity weighting with along-road falloff.</summary>
 public sealed class ClutterAffinitySpec
 {
     public IReadOnlyList<string> LocationNames { get; init; } = Array.Empty<string>();
@@ -123,7 +123,7 @@ public sealed class ClutterAffinitySpec
     public float FarWeight { get; init; } = 0.2f;
 }
 
-/// <summary>Declarative specification of one roadside clutter rule (plan §2, §7).</summary>
+/// <summary>Declarative specification of one roadside clutter rule.</summary>
 public sealed class ClutterRuleSpec
 {
     public string Id { get; init; } = "";
@@ -152,7 +152,7 @@ public sealed class ClutterRuleSpec
     }
 }
 
-/// <summary>Immutable validated clutter content pack (plan §2, §7).</summary>
+/// <summary>Immutable validated clutter content pack.</summary>
 public sealed class ClutterPackSpec
 {
     public int SchemaVersion { get; init; } = 1;
@@ -225,7 +225,7 @@ public sealed class ClutterPiecePlan
     }
 }
 
-/// <summary>One resolved clutter group assigned to a single owning zone (plan §1, §5).</summary>
+/// <summary>One resolved clutter group assigned to a single owning zone.</summary>
 public sealed class ClutterGroupPlan
 {
     public string GroupId { get; }

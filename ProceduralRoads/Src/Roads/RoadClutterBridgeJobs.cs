@@ -1,14 +1,14 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using BepInEx.Logging;
 using UnityEngine;
 
 namespace ProceduralRoads;
 
 /// <summary>
-/// Standalone projection of an optional Bridge Job site used by RoadClutter indexing and corridor exclusion
-/// without taking a compile-time dependency on Bridge Jobs (PR #60).
+/// Projection of an optional Bridge Job site used by RoadClutter indexing and corridor exclusion
+/// without taking a compile-time dependency on Bridge Jobs.
 /// </summary>
 public sealed class ClutterBridgeJobInfo
 {
@@ -29,35 +29,65 @@ public sealed class ClutterBridgeJobInfo
 }
 
 /// <summary>
-/// Optional runtime reflection bridge to Bridge Jobs (<c>ProceduralRoads.BridgeJobRegistry</c> /
-/// <c>ProceduralRoads.RoadBridgeJobsApi</c>). When Bridge Jobs is not compiled or installed, every query safely
-/// returns empty/false/0 so RoadClutter runs 100% standalone on Procedural Roads 2.0; when Bridge Jobs IS present
-/// at runtime, RoadClutter automatically avoids uncompleted bridge-job build corridors, omits blocked crossings
-/// from sign distances, and retires temporary BridgeJob warning posts when jobs close.
+/// Optional runtime binding to the public <c>ProceduralRoads.RoadBridgeJobsApi</c> contract.
+/// When <c>RoadBridgeJobsApi</c> is absent, queries return empty/false/0 cleanly; when present, RoadClutter binds
+/// strictly to its public members (<c>Ready</c>, <c>Revision</c>, <c>JobsChanged</c>,
+/// <c>IsPointInUncompletedJobCorridor</c>, <c>GetJobIds</c>, <c>TryGetJob</c>, <c>TryGetJobStatus</c>) so uncompleted
+/// bridge-job corridors are delegated to the single Bridge Jobs owner and temporary warning clutter retires on job close.
 /// </summary>
 internal static class RoadClutterBridgeJobs
 {
-    /// <summary>Bank margin along the crossing matching BridgeJobEvaluator's build corridor (metres).</summary>
-    public const float CorridorBankMargin = 2f;
+    private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
-    /// <summary>Half-width across the crossing matching BridgeJobEvaluator's build corridor (metres).</summary>
-    public const float CorridorHalfWidth = 4f;
+    /// <summary>Fallback corridor bank margin (metres) used only when <c>RoadBridgeJobsApi</c> is absent.</summary>
+    public const float FallbackCorridorBankMargin = 2f;
+
+    /// <summary>Fallback corridor half-width (metres) used only when <c>RoadBridgeJobsApi</c> is absent.</summary>
+    public const float FallbackCorridorHalfWidth = 4f;
 
     private static readonly object s_gate = new();
     private static bool s_resolved;
     private static bool s_subscribed;
+    private static bool s_apiPresent;
 
-    private static PropertyInfo? s_linkRevisionProp;
-    private static PropertyInfo? s_apiRevisionProp;
-    private static MethodInfo? s_blocksTopologyLinkMethod;
-    private static MethodInfo? s_uncompletedSnapshotMethod;
-    private static MethodInfo? s_tryGetMethod;
-    private static EventInfo? s_changedEvent;
+    private static PropertyInfo? s_readyProp;
+    private static PropertyInfo? s_revisionProp;
+    private static EventInfo? s_jobsChangedEvent;
+    private static Action? s_jobsChangedHandler;
+    private static MethodInfo? s_isPointInCorridorMethod;
+    private static MethodInfo? s_getJobIdsMethod;
+    private static MethodInfo? s_tryGetJobMethod;
+    private static MethodInfo? s_tryGetJobStatusMethod;
 
-    private static PropertyInfo? s_recJobIdProp;
-    private static PropertyInfo? s_recFromBankProp;
-    private static PropertyInfo? s_recToBankProp;
-    private static PropertyInfo? s_recIsUncompletedProp;
+#if ROADS_TESTS
+    /// <summary>Test hook supplying a public API type matching <c>RoadBridgeJobsApi</c> for live reflection-binding tests.</summary>
+    internal static Type? ApiTypeOverride { get; set; }
+
+    /// <summary>Resets cached reflection bindings and unsubscribes any bound handler (tests only).</summary>
+    internal static void ResetBindingForTests()
+    {
+        lock (s_gate)
+        {
+            if (s_subscribed && s_jobsChangedEvent != null && s_jobsChangedHandler != null)
+            {
+                try { s_jobsChangedEvent.RemoveEventHandler(null, s_jobsChangedHandler); }
+                catch { /* ignore test teardown issues */ }
+            }
+            s_resolved = false;
+            s_subscribed = false;
+            s_apiPresent = false;
+            s_readyProp = null;
+            s_revisionProp = null;
+            s_jobsChangedEvent = null;
+            s_jobsChangedHandler = null;
+            s_isPointInCorridorMethod = null;
+            s_getJobIdsMethod = null;
+            s_tryGetJobMethod = null;
+            s_tryGetJobStatusMethod = null;
+        }
+        ApiTypeOverride = null;
+    }
+#endif
 
     private static void EnsureResolved()
     {
@@ -67,43 +97,37 @@ internal static class RoadClutterBridgeJobs
             if (s_resolved) return;
             try
             {
-                Type? registry = RoadClutterCatalog.FindTypeByName("ProceduralRoads.BridgeJobRegistry");
-                if (registry != null)
+                Type? api =
+#if ROADS_TESTS
+                    ApiTypeOverride ??
+#endif
+                    RoadClutterCatalog.FindTypeByName("ProceduralRoads.RoadBridgeJobsApi");
+
+                if (api != null)
                 {
-                    const BindingFlags StaticAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-                    s_linkRevisionProp = registry.GetProperty("LinkRevision", StaticAny);
-                    s_blocksTopologyLinkMethod = registry.GetMethod("BlocksTopologyLink", StaticAny, null, new[] { typeof(RoadCrossing) }, null);
-                    s_uncompletedSnapshotMethod = registry.GetMethod("UncompletedSnapshot", StaticAny, null, Type.EmptyTypes, null);
-                    s_changedEvent = registry.GetEvent("Changed", StaticAny);
+                    s_apiPresent = true;
+                    const BindingFlags PublicStatic = BindingFlags.Public | BindingFlags.Static;
+                    s_readyProp = api.GetProperty("Ready", PublicStatic);
+                    s_revisionProp = api.GetProperty("Revision", PublicStatic);
+                    s_jobsChangedEvent = api.GetEvent("JobsChanged", PublicStatic);
+                    s_isPointInCorridorMethod = api.GetMethod("IsPointInUncompletedJobCorridor", PublicStatic, null,
+                        new[] { typeof(Vector3), typeof(float) }, null);
+                    s_getJobIdsMethod = api.GetMethod("GetJobIds", PublicStatic, null, Type.EmptyTypes, null);
+                    s_tryGetJobMethod = api.GetMethod("TryGetJob", PublicStatic);
+                    s_tryGetJobStatusMethod = api.GetMethod("TryGetJobStatus", PublicStatic);
 
-                    foreach (MethodInfo m in registry.GetMethods(StaticAny))
+                    if (s_jobsChangedEvent == null || s_isPointInCorridorMethod == null || s_tryGetJobStatusMethod == null)
                     {
-                        if (m.Name != "TryGet") continue;
-                        ParameterInfo[] ps = m.GetParameters();
-                        if (ps.Length == 2 && ps[0].ParameterType == typeof(string) && ps[1].IsOut)
-                        {
-                            s_tryGetMethod = m;
-                            Type? recType = ps[1].ParameterType.GetElementType();
-                            if (recType != null) BindRecordProperties(recType);
-                            break;
-                        }
-                    }
-
-                    if (s_recJobIdProp == null && s_uncompletedSnapshotMethod != null)
-                    {
-                        Type ret = s_uncompletedSnapshotMethod.ReturnType;
-                        if (ret.IsGenericType)
-                            BindRecordProperties(ret.GetGenericArguments()[0]);
+                        Log.LogWarning(
+                            $"[CLUTTER] RoadBridgeJobsApi is present but missing expected public members " +
+                            $"(JobsChanged={s_jobsChangedEvent != null}, IsPointInUncompletedJobCorridor={s_isPointInCorridorMethod != null}, " +
+                            $"TryGetJobStatus={s_tryGetJobStatusMethod != null})");
                     }
                 }
-
-                Type? api = RoadClutterCatalog.FindTypeByName("ProceduralRoads.RoadBridgeJobsApi");
-                if (api != null)
-                    s_apiRevisionProp = api.GetProperty("Revision", BindingFlags.Public | BindingFlags.Static);
             }
-            catch
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Optional integration: never fail clutter if reflection lookup encounters an incompatible build.
+                Log.LogWarning($"[CLUTTER] Failed binding optional RoadBridgeJobsApi members: {ex.Message}");
             }
             finally
             {
@@ -112,32 +136,53 @@ internal static class RoadClutterBridgeJobs
         }
     }
 
-    private static void BindRecordProperties(Type recType)
+    /// <summary>Whether <c>RoadBridgeJobsApi</c> is present and reports <c>Ready == true</c>.</summary>
+    public static bool Ready
     {
-        const BindingFlags InstAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-        s_recJobIdProp = recType.GetProperty("JobId", InstAny);
-        s_recFromBankProp = recType.GetProperty("FromBank", InstAny);
-        s_recToBankProp = recType.GetProperty("ToBank", InstAny);
-        s_recIsUncompletedProp = recType.GetProperty("IsUncompleted", InstAny);
+        get
+        {
+            EnsureResolved();
+            if (!s_apiPresent || s_readyProp == null) return false;
+            try
+            {
+                return s_readyProp.GetValue(null) is bool r && r;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Log.LogWarning($"[CLUTTER] RoadBridgeJobsApi.Ready read failed: {ex.Message}");
+                return false;
+            }
+        }
     }
 
-    /// <summary>Subscribes once to optional BridgeJobRegistry.Changed so closed jobs retire warning clutter automatically.</summary>
+    /// <summary>Subscribes once to public <c>RoadBridgeJobsApi.JobsChanged</c> so closed jobs retire warning clutter automatically.</summary>
     public static void EnsureSubscribed()
     {
         EnsureResolved();
-        if (s_subscribed || s_changedEvent == null) return;
+        if (s_subscribed || !s_apiPresent) return;
         lock (s_gate)
         {
-            if (s_subscribed || s_changedEvent == null) return;
+            if (s_subscribed || !s_apiPresent) return;
             try
             {
-                Action<bool, string?> handler = OnBridgeJobsChanged;
-                if (s_changedEvent.EventHandlerType == typeof(Action<bool, string?>))
-                    s_changedEvent.AddEventHandler(null, handler);
+                if (s_jobsChangedEvent == null)
+                {
+                    Log.LogWarning("[CLUTTER] RoadBridgeJobsApi.JobsChanged event not found; automatic warning retirement unavailable");
+                }
+                else if (s_jobsChangedEvent.EventHandlerType != typeof(Action))
+                {
+                    Log.LogWarning($"[CLUTTER] RoadBridgeJobsApi.JobsChanged has unexpected handler type '{s_jobsChangedEvent.EventHandlerType}' (expected Action)");
+                }
+                else
+                {
+                    Action handler = OnBridgeJobsChanged;
+                    s_jobsChangedEvent.AddEventHandler(null, handler);
+                    s_jobsChangedHandler = handler;
+                }
             }
-            catch
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Ignore if an incompatible event signature is present.
+                Log.LogWarning($"[CLUTTER] Failed subscribing to RoadBridgeJobsApi.JobsChanged: {ex.Message}");
             }
             finally
             {
@@ -146,99 +191,160 @@ internal static class RoadClutterBridgeJobs
         }
     }
 
-    private static void OnBridgeJobsChanged(bool fullSnapshot, string? changedJobId)
+    private static void OnBridgeJobsChanged()
     {
-        if (!string.IsNullOrEmpty(changedJobId) && !IsJobUncompleted(changedJobId!))
-            RoadClutterManager.RetireBridgeJobClutter(changedJobId!);
+        List<ClutterGroupPlan> groups = RoadClutterState.SnapshotAllGroups();
+        HashSet<string>? checkedJobs = null;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            ClutterGroupPlan g = groups[i];
+            if (g.Retired || string.IsNullOrEmpty(g.BridgeJobId)) continue;
+            checkedJobs ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!checkedJobs.Add(g.BridgeJobId)) continue;
+            if (!IsJobUncompleted(g.BridgeJobId))
+                RoadClutterManager.RetireBridgeJobClutter(g.BridgeJobId);
+        }
         RoadClutterManager.InvalidateIndex();
     }
 
-    /// <summary>Current Bridge Jobs link revision when installed; 0 when standalone.</summary>
+    /// <summary>Current Bridge Jobs revision when <c>RoadBridgeJobsApi</c> is present; 0 when absent.</summary>
     public static int LinkRevision
     {
         get
         {
             EnsureResolved();
+            if (!s_apiPresent || s_revisionProp == null) return 0;
             try
             {
-                if (s_linkRevisionProp != null && s_linkRevisionProp.GetValue(null) is int lr)
-                    return lr;
-                if (s_apiRevisionProp != null && s_apiRevisionProp.GetValue(null) is int ar)
-                    return ar;
+                if (s_revisionProp.GetValue(null) is int rev)
+                    return rev;
             }
-            catch
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Fallback to standalone 0.
+                Log.LogWarning($"[CLUTTER] RoadBridgeJobsApi.Revision read failed: {ex.Message}");
             }
             return 0;
         }
     }
 
-    /// <summary>True when Bridge Jobs is installed and <paramref name="crossing"/> is blocked by an uncompleted bridge job.</summary>
+    /// <summary>
+    /// Checks whether <paramref name="position"/> lies inside any uncompleted bridge job's build corridor
+    /// expanded by <paramref name="extraPadding"/> metres. Delegates to <c>RoadBridgeJobsApi.IsPointInUncompletedJobCorridor</c>
+    /// when Bridge Jobs is active; falls back to <paramref name="fallbackJobs"/> only when the API is absent.
+    /// </summary>
+    public static bool IsPointInUncompletedJobCorridor(
+        Vector3 position,
+        float extraPadding,
+        IReadOnlyList<ClutterBridgeJobInfo>? fallbackJobs = null)
+    {
+        EnsureResolved();
+        if (s_apiPresent && s_isPointInCorridorMethod != null && Ready)
+        {
+            try
+            {
+                if (s_isPointInCorridorMethod.Invoke(null, new object[] { position, extraPadding }) is bool hit && hit)
+                    return true;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Log.LogWarning($"[CLUTTER] RoadBridgeJobsApi.IsPointInUncompletedJobCorridor failed: {ex.Message}");
+            }
+        }
+
+        if (fallbackJobs == null || fallbackJobs.Count == 0)
+            return false;
+
+        Vector2 p = new(position.x, position.z);
+        for (int i = 0; i < fallbackJobs.Count; i++)
+        {
+            ClutterBridgeJobInfo job = fallbackJobs[i];
+            if (!job.IsUncompleted) continue;
+            Vector2 dir = job.ToBank2D - job.FromBank2D;
+            float span = dir.magnitude;
+            if (span < 0.1f) continue;
+            dir = dir * (1f / span);
+            Vector2 rel = p - job.FromBank2D;
+            float along = Vector2.Dot(rel, dir);
+            float across = Mathf.Abs(rel.x * (-dir.y) + rel.y * dir.x);
+            if (along >= -(FallbackCorridorBankMargin + extraPadding)
+                && along <= span + FallbackCorridorBankMargin + extraPadding
+                && across <= FallbackCorridorHalfWidth + extraPadding)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>True when <c>RoadBridgeJobsApi</c> is active and <paramref name="crossing"/> matches an uncompleted bridge job.</summary>
     public static bool BlocksTopologyLink(RoadCrossing? crossing)
     {
         if (crossing == null) return false;
-        EnsureResolved();
-        if (s_blocksTopologyLinkMethod == null) return false;
-        try
+        if (!Ready) return false;
+
+        List<ClutterBridgeJobInfo> openJobs = UncompletedSnapshot();
+        if (openJobs.Count == 0) return false;
+        float r2 = BridgeLayout.SameSiteRadius * BridgeLayout.SameSiteRadius;
+        for (int i = 0; i < openJobs.Count; i++)
         {
-            return s_blocksTopologyLinkMethod.Invoke(null, new object[] { crossing }) is bool b && b;
+            ClutterBridgeJobInfo job = openJobs[i];
+            if (((crossing.FromBank - job.FromBank2D).sqrMagnitude <= r2 && (crossing.ToBank - job.ToBank2D).sqrMagnitude <= r2)
+                || ((crossing.FromBank - job.ToBank2D).sqrMagnitude <= r2 && (crossing.ToBank - job.FromBank2D).sqrMagnitude <= r2))
+                return true;
         }
-        catch
-        {
-            return false;
-        }
+        return false;
     }
 
-    /// <summary>Snapshot of currently uncompleted bridge jobs when Bridge Jobs is installed; empty list when standalone.</summary>
+    /// <summary>Snapshot of currently uncompleted bridge jobs via public <c>RoadBridgeJobsApi</c>; empty list when absent or off.</summary>
     public static List<ClutterBridgeJobInfo> UncompletedSnapshot()
     {
         var result = new List<ClutterBridgeJobInfo>();
         EnsureResolved();
-        if (s_uncompletedSnapshotMethod == null) return result;
+        if (!s_apiPresent || !Ready || s_getJobIdsMethod == null || s_tryGetJobMethod == null || s_tryGetJobStatusMethod == null)
+            return result;
+
         try
         {
-            if (s_uncompletedSnapshotMethod.Invoke(null, null) is not IEnumerable list)
+            if (s_getJobIdsMethod.Invoke(null, null) is not IList<string> ids)
                 return result;
-            foreach (object? item in list)
+
+            for (int i = 0; i < ids.Count; i++)
             {
-                if (item == null) continue;
-                if (s_recJobIdProp == null) BindRecordProperties(item.GetType());
-                if (s_recJobIdProp == null || s_recFromBankProp == null || s_recToBankProp == null)
+                string id = ids[i];
+                if (string.IsNullOrEmpty(id) || !IsJobUncompleted(id))
                     continue;
-                string id = s_recJobIdProp.GetValue(item) as string ?? "";
-                if (s_recFromBankProp.GetValue(item) is not Vector3 fromBank) continue;
-                if (s_recToBankProp.GetValue(item) is not Vector3 toBank) continue;
-                bool uncompleted = s_recIsUncompletedProp == null
-                    || (s_recIsUncompletedProp.GetValue(item) is bool u && u);
-                if (uncompleted)
+                object?[] jobArgs = { id, null, null, null, null, null, null, null, null, null };
+                if (s_tryGetJobMethod.Invoke(null, jobArgs) is bool ok && ok
+                    && jobArgs[2] is Vector3 fromBank && jobArgs[3] is Vector3 toBank)
+                {
                     result.Add(new ClutterBridgeJobInfo(id, fromBank, toBank, isUncompleted: true));
+                }
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            Log.LogWarning($"[CLUTTER] Failed reading uncompleted bridge jobs from RoadBridgeJobsApi: {ex.Message}");
             result.Clear();
         }
         return result;
     }
 
-    /// <summary>True when Bridge Jobs is installed and <paramref name="jobId"/> still exists as an uncompleted job.</summary>
+    /// <summary>True when <c>RoadBridgeJobsApi</c> is active and <paramref name="jobId"/> has status <c>open</c> or <c>claimed</c>.</summary>
     public static bool IsJobUncompleted(string jobId)
     {
         if (string.IsNullOrEmpty(jobId)) return false;
         EnsureResolved();
-        if (s_tryGetMethod == null) return false;
+        if (!s_apiPresent || s_tryGetJobStatusMethod == null) return false;
         try
         {
-            object?[] args = { jobId, null };
-            if (s_tryGetMethod.Invoke(null, args) is not bool found || !found || args[1] == null)
+            object?[] args = { jobId, null, null, null, null };
+            if (s_tryGetJobStatusMethod.Invoke(null, args) is not bool found || !found)
                 return false;
-            object record = args[1]!;
-            if (s_recIsUncompletedProp == null) BindRecordProperties(record.GetType());
-            return s_recIsUncompletedProp != null && s_recIsUncompletedProp.GetValue(record) is bool u && u;
+            string status = args[1] as string ?? "";
+            return string.Equals(status, "open", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(status, "claimed", StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            Log.LogWarning($"[CLUTTER] RoadBridgeJobsApi.TryGetJobStatus('{jobId}') failed: {ex.Message}");
             return false;
         }
     }

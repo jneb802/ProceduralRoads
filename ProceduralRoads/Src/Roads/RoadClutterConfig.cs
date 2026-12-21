@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Server-side density tier for roadside clutter (RoadClutter plan §4, §6).
+/// Server-side density tier for roadside clutter.
 /// </summary>
 public enum ClutterDensity
 {
@@ -15,7 +15,7 @@ public enum ClutterDensity
 }
 
 /// <summary>
-/// Opt-in server settings for roadside clutter &amp; props (RoadClutter plan §1, §4, §6).
+/// Opt-in server settings for roadside clutter &amp; props.
 /// Immutable value record carried on <see cref="RoadRules"/>. Off by default; never alters road pathfinding,
 /// staircases, or crossing geometry.
 /// </summary>
@@ -30,10 +30,10 @@ public sealed record RoadClutterConfig
     /// <summary>Rolling density scale applied to open-road clutter budgets when enabled.</summary>
     public ClutterDensity Density { get; init; } = ClutterDensity.Normal;
 
-    /// <summary>Whether over-road arch / gateway rules may spawn (separate server control, plan §6.3). Off by default.</summary>
+    /// <summary>Whether over-road arch / gateway rules may spawn (separate server control). Off by default.</summary>
     public bool AllowArches { get; init; } = false;
 
-    /// <summary>Whether light / lantern / torch / mistlight rules may spawn (separate server control, plan §6.3). Off by default.</summary>
+    /// <summary>Whether light / lantern / torch rules may spawn (separate server control). Off by default.</summary>
     public bool AllowLights { get; init; } = false;
 
     /// <summary>Whether directional intersection signposts may spawn when clutter is enabled.</summary>
@@ -43,8 +43,7 @@ public sealed record RoadClutterConfig
     public bool UseBuiltInVanillaPack { get; init; } = true;
 
     /// <summary>
-    /// Comma-separated list of pack GUIDs or rule IDs disabled by the server host without editing mod packs
-    /// (plan §6.1, §7).
+    /// Comma-separated list of pack GUIDs or rule IDs disabled by the server host without editing mod packs.
     /// </summary>
     public string DisabledIds { get; init; } = "";
 
@@ -66,7 +65,7 @@ public sealed record RoadClutterConfig
         _ => float.PositiveInfinity,
     };
 
-    /// <summary>Open-road rolling vignette window in metres (plan §4.1: max 1 vignette per ~250-350 m at Normal).</summary>
+    /// <summary>Open-road rolling vignette window in metres (max 1 vignette per ~250-350 m at Normal).</summary>
     public float OpenRoadBudgetWindowMeters => EffectiveDensity switch
     {
         ClutterDensity.Sparse => 420f,
@@ -75,7 +74,7 @@ public sealed record RoadClutterConfig
         _ => float.PositiveInfinity,
     };
 
-    /// <summary>Minimum along-road spacing between over-road arches in metres (plan §3.3, §4.1: max 1 per 800 m at Normal).</summary>
+    /// <summary>Minimum along-road spacing between over-road arches in metres (max 1 per 800 m at Normal).</summary>
     public float ArchSpacingMeters => EffectiveDensity switch
     {
         ClutterDensity.Sparse => 1200f,

@@ -348,18 +348,23 @@ public static class RoadNetworkPersistence
         {
             WriteRecord(metadataZdo, BuiltBridgesHash, BuiltBridges.Serialize);
             WriteRecord(metadataZdo, BuiltStairsHash, BuiltStairs.Serialize);
-            WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
+            if (RoadClutterState.Dirty || s_kept.ContainsKey(ClutterHash) || metadataZdo.GetByteArray(ClutterHash) == null)
+            {
+                WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
+                RoadClutterState.ClearDirty();
+            }
         }
         WriteRecord(metadataZdo, PlacedLocationsHash, PlacedLocations.Serialize);
     }
 
-    /// <summary>Persists only the road clutter state record when clutter zones complete or reconcile on the server.</summary>
+    /// <summary>Persists only the road clutter state record when clutter state is dirty on the server.</summary>
     public static void SaveClutter()
     {
-        if (!AllowsNetworkChanges) return;
+        if (!AllowsNetworkChanges || !RoadClutterState.Dirty) return;
         ZDO? metadataZdo = ClaimedMetadata();
         if (metadataZdo == null) return;
         WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
+        RoadClutterState.ClearDirty();
     }
 
     /// <summary>

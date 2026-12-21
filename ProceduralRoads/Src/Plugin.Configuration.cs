@@ -120,26 +120,33 @@ namespace ProceduralRoads
 
             RoadClutterConfig rc = RoadRules.Default.Clutter;
             RoadClutter = config.Bind("RoadClutter", "RoadClutter", rc.Enabled,
-                "Place opt-in roadside clutter and scenery (mileposts, cairns, signposts, arches, lights) in newly generated zones. " +
-                "Off by default. Purely post-generation; never alters road routes, stairs, or crossing geometry." + ServerValue);
+                "Place opt-in roadside clutter and scenery (mileposts, cairns, signposts, arches, lights) in newly generated road zones only " +
+                "(already-explored zones are not retroactively populated). Off by default. Purely post-generation; never alters road routes, " +
+                "stairs, or crossing geometry." + NextGeneration + ServerValue);
 
             ClutterDensity = config.Bind("RoadClutter", "ClutterDensity", rc.Density,
-                "Density scale for roadside clutter when RoadClutter is enabled: Off, Sparse, Normal, or Rich." + ServerValue);
+                "Density scale for roadside clutter when RoadClutter is enabled: Off (disables placement), Sparse, Normal, or Rich." +
+                NextGeneration + ServerValue);
 
             ClutterAllowArches = config.Bind("RoadClutter", "ClutterAllowArches", rc.AllowArches,
-                "Allow over-road gateway arches where full vertical headroom and straight-road checks pass. Off by default." + ServerValue);
+                "Allow over-road gateway arches where full vertical headroom and straight-road checks pass. Off by default." +
+                NextGeneration + ServerValue);
 
             ClutterAllowLights = config.Bind("RoadClutter", "ClutterAllowLights", rc.AllowLights,
-                "Allow roadside torches, braziers, and mistlands approach lamps. Off by default." + ServerValue);
+                "Allow roadside torches and braziers along approaches and bridge entries. Off by default." +
+                NextGeneration + ServerValue);
 
             ClutterAllowSigns = config.Bind("RoadClutter", "ClutterAllowSigns", rc.AllowSigns,
-                "Allow directional signposts at meaningful road forks (arrows and rounded distances only)." + ServerValue);
+                "Allow directional signposts at meaningful road forks (arrows and rounded distances only)." +
+                NextGeneration + ServerValue);
 
             ClutterUseBuiltInPack = config.Bind("RoadClutter", "ClutterUseBuiltInPack", rc.UseBuiltInVanillaPack,
-                "Enable the built-in vanilla roadside scenery pack alongside any installed mod/JSON packs." + ServerValue);
+                "Enable the built-in vanilla roadside scenery pack alongside any installed mod/JSON packs." +
+                NextGeneration + ServerValue);
 
             ClutterDisabledIds = config.Bind("RoadClutter", "ClutterDisabledIds", rc.DisabledIds,
-                "Comma-separated list of clutter pack GUIDs or rule IDs disabled by the host without editing mod files." + ServerValue);
+                "Comma-separated list of clutter pack GUIDs or rule IDs disabled by the host without editing mod files." +
+                NextGeneration + ServerValue);
         }
 
         /// <summary>When the staged-generation entries take effect, said in each one's description (the one home of that

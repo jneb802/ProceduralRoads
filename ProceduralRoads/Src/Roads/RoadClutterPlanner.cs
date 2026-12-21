@@ -6,32 +6,32 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// Deterministic, zone-boundary-stable candidate generator, hard safety/exclusion verifier, and conflict resolver
-/// for RoadClutter (docs/OWNERS.md; RoadClutter plan §1, §3, §4, §5).
+/// for RoadClutter (docs/OWNERS.md).
 /// Pure logic: never reads UnityEngine.Random, never alters road/stair/crossing geometry, and applies static checks
 /// before ranking so live vetoes never promote a neighbour based on zone load order.
 /// </summary>
 public static class RoadClutterPlanner
 {
-    /// <summary>Extra clearance added outside the road's half-width to protect the full travel corridor (plan §4.3: 0.5 m each side).</summary>
+    /// <summary>Extra clearance added outside the road's half-width to protect the full travel corridor (0.5 m each side).</summary>
     public const float CorridorSafetyMarginMeters = 0.5f;
 
-    /// <summary>Minimum vertical headroom above the highest road surface point for over-road arches (plan §3.3).</summary>
+    /// <summary>Minimum vertical headroom above the highest road surface point for over-road arches.</summary>
     public const float MinArchHeadroomMeters = 4.0f;
 
-    /// <summary>Maximum heading change over 12 m along a road section for an over-road arch site (plan §3.3).</summary>
+    /// <summary>Maximum heading change over 12 m along a road section for an over-road arch site.</summary>
     public const float MaxArchHeadingChangeDegrees = 10f;
 
-    /// <summary>Minimum distance from crossings, staircases, and forks for an over-road arch site (plan §3.3).</summary>
+    /// <summary>Minimum distance from crossings, staircases, and forks for an over-road arch site.</summary>
     public const float MinArchStructureClearanceMeters = 20f;
 
     /// <summary>Sample stride along canonical road sections for candidate slot generation (metres).</summary>
     public const float SectionSlotStrideMeters = 16f;
 
-    /// <summary>Approach corridor range along-road from a reached destination (plan §3.1: 15–120 m).</summary>
+    /// <summary>Approach corridor range along-road from a reached destination (15–120 m).</summary>
     public const float ApproachMinMeters = 15f;
     public const float ApproachMaxMeters = 120f;
 
-    /// <summary>Maximum grade qualifying a stretch as a gentle rest landing pull-off (plan §1, §3.5).</summary>
+    /// <summary>Maximum grade qualifying a stretch as a gentle rest landing pull-off.</summary>
     public const float RestLandingMaxGrade = 0.05f;
 
     /// <summary>Half-size of a Valheim zone (32 m) minus safety epsilon so footprints never cross a zone boundary in v1.</summary>
@@ -55,6 +55,10 @@ public static class RoadClutterPlanner
         public Func<float, float, Heightmap.Biome> BiomeAt { get; init; } = (_, _) => Heightmap.Biome.None;
         /// <summary>Optional location-footprint block test (worldXZ, radius) -> true if inside any protected location footprint.</summary>
         public Func<Vector2, float, bool> OverlapsLocation { get; init; } = (_, _) => false;
+        /// <summary>Optional spatial stair-piece query backed by <see cref="StairStructures.PiecesNear"/>.</summary>
+        public Func<Vector2, float, bool>? HasNearbyStairPiece { get; init; }
+        /// <summary>Optional planned-structure piece query backed by <see cref="StructurePlans.PlanFor"/> (piers, abutments, ramps).</summary>
+        public Func<Vector2, float, bool>? HasNearbyStructurePiece { get; init; }
     }
 
     private readonly struct CandidateSlot
@@ -96,7 +100,7 @@ public static class RoadClutterPlanner
     }
 
     /// <summary>
-    /// Deterministically computes all clutter groups owned by <paramref name="targetZone"/> (docs/OWNERS.md; plan §1).
+    /// Deterministically computes all clutter groups owned by <paramref name="targetZone"/> (docs/OWNERS.md).
     /// Evaluates candidates across <paramref name="targetZone"/> plus a symmetric border halo so adjacent zones always
     /// resolve conflicts identically regardless of generation order.
     /// </summary>
@@ -120,7 +124,7 @@ public static class RoadClutterPlanner
         var slots = ExtractCandidateSlots(nearSections, nearForks, nearThresholds, ctx);
         if (slots.Count == 0) return new List<ClutterGroupPlan>();
 
-        // Build statically valid candidate groups BEFORE ranking (plan §1).
+        // Build statically valid candidate groups BEFORE ranking.
         var validCandidates = new List<ClutterGroupPlan>();
         foreach (CandidateSlot slot in slots)
         {
@@ -156,6 +160,27 @@ public static class RoadClutterPlanner
             if (m > max) max = m;
         }
         return Mathf.Min(max, 192f);
+    }
+
+    /// <summary>
+    /// Full search radius (metres) across existing reservations required to enforce rule spacing, open-road density
+    /// windows (180–420 m), and over-road arch spacing (550–1200 m) across distant zones.
+    /// </summary>
+    internal static float ComputeMaxReservationReach(IReadOnlyList<ClutterRuleSpec> rules, RoadClutterConfig config)
+    {
+        float scale = config.SpacingScale;
+        float max = 64f;
+        if (ManualRoadDraft.IsFinite(config.OpenRoadBudgetWindowMeters) && config.OpenRoadBudgetWindowMeters > max)
+            max = config.OpenRoadBudgetWindowMeters;
+        if (config.AllowArches && ManualRoadDraft.IsFinite(config.ArchSpacingMeters) && config.ArchSpacingMeters > max)
+            max = config.ArchSpacingMeters;
+        for (int i = 0; i < rules.Count; i++)
+        {
+            ClutterSpacingSpec sp = rules[i].Spacing;
+            float m = Mathf.Max(sp.Any, Mathf.Max(sp.Category, sp.Same)) * scale;
+            if (ManualRoadDraft.IsFinite(m) && m > max) max = m;
+        }
+        return max;
     }
 
     private static List<CandidateSlot> ExtractCandidateSlots(
@@ -287,7 +312,7 @@ public static class RoadClutterPlanner
             if (slot.Grade > rule.Placement.MaxGrade) continue;
             if (!MatchesRequiresTarget(rule.RequiresTarget, slot.Target, slot.TargetDistanceMeters))
                 continue;
-            // BiomeBorder or Approach nominating an arch must also satisfy full OverRoadArch straightness/structure clearance (plan §7).
+            // BiomeBorder or Approach nominating an arch must also satisfy full OverRoadArch straightness/structure clearance.
             if (rule.Placement.Side == ClutterSideRule.SpanRoad)
             {
                 if (!ctx.Config.AllowArches || !IsClearOfStructuresForArch(slot.RoadCenter, ctx))
@@ -313,7 +338,7 @@ public static class RoadClutterPlanner
             if (ruleDraw <= acc) { chosen = eligible[i].rule; break; }
         }
 
-        // Selective sign gating: roughly 35% of ordinary forks, boosted to 70% for required-destination forks (plan §3.2).
+        // Selective sign gating: roughly 35% of ordinary forks, boosted to 70% for required-destination forks.
         if (slot.SlotType == ClutterSlotType.Intersection && chosen.Category == ClutterCategory.Sign)
         {
             float signChance = slot.Fork != null && slot.Fork.HasRequiredBranch ? 0.70f : 0.35f;
@@ -321,7 +346,7 @@ public static class RoadClutterPlanner
                 return null;
         }
 
-        // Selective rest landing gating (~15% of verified rests; plan §3.5).
+        // Selective rest landing gating (~15% of verified rests).
         if (slot.SlotType == ClutterSlotType.RestLanding)
         {
             if (DrawUnit(baseSlotHash, chosen.PackGuid, chosen.Id, "", "rest-select") > 0.15f)
@@ -358,15 +383,38 @@ public static class RoadClutterPlanner
         if (!ManualRoadDraft.IsFinite(anchorGroundY)) return null;
         if (!RoadWater.BuiltDry(anchorGroundY)) return null;
 
-        // Cross-slope check across the anchor shoulder (plan §3, §4).
+        // Cross-slope check across the anchor shoulder.
         float crossSlope = SampleCrossSlope(anchor2D, right, ctx.FinishedGroundAt);
         if (!ManualRoadDraft.IsFinite(crossSlope) || crossSlope > chosen.Placement.MaxCrossSlope)
             return null;
 
+        // Minimum flat usable shoulder width check outside the travel corridor.
+        if (chosen.Placement.Side != ClutterSideRule.SpanRoad && chosen.Placement.MinShoulderWidth > 0f)
+        {
+            Vector2 roadCenter2D = new(slot.RoadCenter.x, slot.RoadCenter.z);
+            if (chosen.Placement.Side == ClutterSideRule.PairedBothSides)
+            {
+                if (!HasUsableShoulder(roadCenter2D, right, corridorHalf, chosen.Placement.MinShoulderWidth,
+                        chosen.Placement.MaxCrossSlope, chosen.Placement.MaxGroundStep, ctx.FinishedGroundAt)
+                    || !HasUsableShoulder(roadCenter2D, -right, corridorHalf, chosen.Placement.MinShoulderWidth,
+                        chosen.Placement.MaxCrossSlope, chosen.Placement.MaxGroundStep, ctx.FinishedGroundAt))
+                    return null;
+            }
+            else
+            {
+                Vector2 outward = slot.SlotType == ClutterSlotType.Intersection && slot.Fork != null
+                    ? right
+                    : right * sideSign;
+                if (!HasUsableShoulder(roadCenter2D, outward, corridorHalf, chosen.Placement.MinShoulderWidth,
+                        chosen.Placement.MaxCrossSlope, chosen.Placement.MaxGroundStep, ctx.FinishedGroundAt))
+                    return null;
+            }
+        }
+
         Vector3 anchorPos = new(anchor2D.x, anchorGroundY, anchor2D.y);
         Vector2s ownerZone = ZoneSystem.GetZone(anchorPos);
 
-        // Roll optional pieces BEFORE testing final geometry and footprint (plan §1).
+        // Roll optional pieces BEFORE testing final geometry and footprint.
         string groupId = $"rc_{slotHash:x16}";
         List<ClutterPiecePlan>? pieces = ResolveGroupPieces(chosen, slot, groupId, slotHash, anchorPos, tangent, right, sideSign, siteBiome, ctx);
         if (pieces == null || pieces.Count == 0) return null;
@@ -416,7 +464,7 @@ public static class RoadClutterPlanner
         var result = new List<ClutterPiecePlan>();
         float baseYaw = Mathf.Atan2(tangent.x, tangent.y) * Mathf.Rad2Deg;
 
-        // Adjust wear profile based on surroundings (inhabited approach vs harsh wilderness; plan §4.2).
+        // Adjust wear profile based on surroundings (inhabited approach vs harsh wilderness).
         bool inhabitedApproach = slot.SlotType == ClutterSlotType.Approach && slot.TargetDistanceMeters <= 50f;
         bool harshBiome = RoadBiome.IsHarshWilderness(siteBiome);
         float minHp = inhabitedApproach ? Mathf.Max(rule.RuinProfile.MinHealth, 0.70f)
@@ -466,7 +514,7 @@ public static class RoadClutterPlanner
                 ClutterPieceSpec p = rule.Pieces[i];
                 string pieceId = p.Id + sideSuffix;
 
-                // Roll optional pieces deterministically; mandatory pieces are never removed (plan §2, §4.2).
+                // Roll optional pieces deterministically; mandatory pieces are never removed.
                 if (!p.IsMandatory)
                 {
                     float keepChance = p.OptionalChance * (1f - rule.RuinProfile.MissingPieceChance);
@@ -474,7 +522,7 @@ public static class RoadClutterPlanner
                         continue;
                 }
 
-                // Mirror Across offset for the opposite shoulder when not SpanRoad (plan §2).
+                // Mirror Across offset for the opposite shoulder when not SpanRoad.
                 float acrossOffset = rule.Placement.Side == ClutterSideRule.SpanRoad ? p.Across : p.Across * curSide;
                 Vector2 world2D = sideAnchor2D + tangent * p.Along + right * acrossOffset;
 
@@ -538,11 +586,42 @@ public static class RoadClutterPlanner
             }
         }
 
+        // Deterministic optional vine ornament when RuinProfile.VineChance > 0 and Vines prefab is available.
+        if (result.Count > 0 && rule.RuinProfile.VineChance > 0f && RoadClutterCatalog.PrefabExistsInScene("Vines"))
+        {
+            ClutterPiecePlan? hostProp = null;
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result[i].Role == ClutterPieceRole.Prop)
+                {
+                    hostProp = result[i];
+                    break;
+                }
+            }
+            if (hostProp != null && DrawUnit(slotHash, rule.PackGuid, rule.Id, "vine", "vine") <= rule.RuinProfile.VineChance)
+            {
+                float vineYaw = NormalizeAngle(hostProp.YawDegrees + (DrawUnit(slotHash, rule.PackGuid, rule.Id, "vine", "yaw") * 360f));
+                result.Add(new ClutterPiecePlan(
+                    $"{groupId}:vine",
+                    "vine",
+                    "Vines",
+                    ClutterPieceRole.Prop,
+                    new Vector3(hostProp.Position.x, hostProp.Position.y + 0.15f, hostProp.Position.z),
+                    vineYaw,
+                    0f,
+                    0f,
+                    1f,
+                    0f,
+                    "",
+                    0.30f));
+            }
+        }
+
         return result.Count > 0 ? result : null;
     }
 
     /// <summary>
-    /// Safe, localization-neutral directional sign text using simple arrows and rounded walk distances (plan §3.2).
+    /// Safe, localization-neutral directional sign text using simple arrows and rounded walk distances.
     /// Never reveals trader names, Hildir locations, or player-specific port discovery state.
     /// </summary>
     public static string FormatSignText(Vector2 roadForward, Vector2 branchDir, float walkDistanceMeters)
@@ -557,7 +636,7 @@ public static class RoadClutterPlanner
     }
 
     /// <summary>
-    /// The one owner of hard safety and exclusion checks for RoadClutter candidates (docs/OWNERS.md; plan §3, §4, §5):
+    /// The one owner of hard safety and exclusion checks for RoadClutter candidates (docs/OWNERS.md):
     /// single-zone containment, water/ground-step limits, full travel corridor protection, overhead arch headroom,
     /// crossings/viaducts/staircases/uncompleted bridge-job envelopes, and location protection footprints.
     /// </summary>
@@ -582,7 +661,7 @@ public static class RoadClutterPlanner
         IReadOnlyList<RoadClutterIndex.RoadSection> nearSections,
         PlanContext ctx)
     {
-        // 1. Single-zone containment (plan §1: keep entire group and clearance footprint inside one zone).
+        // 1. Single-zone containment: keep entire group and clearance footprint inside one zone.
         Vector3 zoneCenter = ZoneSystem.GetZonePos(ownerZone);
         if (Mathf.Abs(anchorPos.x - zoneCenter.x) + footprintRadius > ZoneHalfInterior
             || Mathf.Abs(anchorPos.z - zoneCenter.z) + footprintRadius > ZoneHalfInterior)
@@ -594,7 +673,7 @@ public static class RoadClutterPlanner
 
         if (rule.Placement.Side == ClutterSideRule.SpanRoad)
         {
-            // Measure highest road surface point across the corridor at the arch center (plan §3.3).
+            // Measure highest road surface point across the corridor at the arch center.
             Vector2 right = new(slot.Tangent.y, -slot.Tangent.x);
             for (float offset = -corridorHalf; offset <= corridorHalf; offset += 1f)
             {
@@ -626,7 +705,7 @@ public static class RoadClutterPlanner
                 if (Mathf.Abs(g - anchorPos.y) > rule.Placement.MaxGroundStep)
                     return false;
 
-                // Protect the full travel corridor of ALL nearby roads (bends, junctions, parallel roads; plan §4.3).
+                // Protect the full travel corridor of ALL nearby roads (bends, junctions, parallel roads).
                 float minDistToRoad = DistanceToNearestRoad(p2, nearSections);
                 if (minDistToRoad < corridorHalf + piece.Radius)
                     return false;
@@ -648,12 +727,17 @@ public static class RoadClutterPlanner
             if (OverlapsCrossingEnvelope(p2, piece.Radius, slot.SlotType, ctx.Crossings))
                 return false;
 
-            // Staircase envelope exclusion.
-            if (OverlapsStaircaseEnvelope(p2, piece.Radius, slot.SlotType, ctx.Staircases))
+            // Staircase envelope exclusion (delegates to StairStructures.PiecesNear when available).
+            if (OverlapsStaircaseEnvelope(p2, piece.Radius, slot.SlotType, ctx))
                 return false;
 
-            // Uncompleted BridgeJob build corridor exclusion (even BridgeJob warning posts stay strictly outside!).
-            if (OverlapsUncompletedBridgeJobEnvelope(p2, piece.Radius, ctx.UncompletedBridgeJobs))
+            // Planned bridge/viaduct/stair piece footprints (piers, abutments, approach ramps).
+            float structPad = slot.SlotType == ClutterSlotType.BridgeEntry ? 1.25f : 2.5f;
+            if (ctx.HasNearbyStructurePiece != null && ctx.HasNearbyStructurePiece(p2, piece.Radius + structPad))
+                return false;
+
+            // Uncompleted BridgeJob build corridor exclusion (delegates to RoadBridgeJobsApi when present).
+            if (RoadClutterBridgeJobs.IsPointInUncompletedJobCorridor(piece.Position, piece.Radius, ctx.UncompletedBridgeJobs))
                 return false;
         }
 
@@ -661,7 +745,7 @@ public static class RoadClutterPlanner
     }
 
     /// <summary>
-    /// Deterministic conflict resolution across a zone + border halo (docs/OWNERS.md; plan §1).
+    /// Deterministic conflict resolution across a zone + border halo (docs/OWNERS.md).
     /// Sorts by <c>(Priority desc, SlotHash asc)</c> and enforces the stricter of the two rules' spacing requirements,
     /// open-road rolling density budgets, and arch spacing, while respecting already-persisted reservations.
     /// </summary>
@@ -715,7 +799,7 @@ public static class RoadClutterPlanner
             if (dist < candidate.FootprintRadius + other.FootprintRadius + 0.5f)
                 return true;
 
-            // Stricter of the two spacing requirements (plan §1).
+            // Stricter of the two spacing requirements.
             float minDist = Mathf.Max(candidate.AnySpacing, other.AnySpacing) * spacingScale;
             if (candidate.Category == other.Category)
             {
@@ -772,54 +856,56 @@ public static class RoadClutterPlanner
         return float.IsPositiveInfinity(bestSq) ? float.PositiveInfinity : Mathf.Sqrt(bestSq);
     }
 
-    private static bool OverlapsCrossingEnvelope(Vector2 p, float radius, ClutterSlotType slotType, IReadOnlyList<RoadCrossing> crossings)
+    internal static bool OverlapsCrossingEnvelope(Vector2 p, float radius, ClutterSlotType slotType, IReadOnlyList<RoadCrossing> crossings)
     {
-        float pad = slotType == ClutterSlotType.BridgeEntry ? 0.25f : 2.5f;
+        float basePad = slotType == ClutterSlotType.BridgeEntry ? 0.25f : 2.5f;
+        float endExtend = slotType == ClutterSlotType.BridgeEntry ? 0f : 2.0f;
         for (int i = 0; i < crossings.Count; i++)
         {
             RoadCrossing c = crossings[i];
-            if (PointToSegmentDistanceSq(p, c.FromBank, c.ToBank) < (RoadConstants.RoadWidth * 0.5f + pad + radius) * (RoadConstants.RoadWidth * 0.5f + pad + radius))
+            bool isViaduct = c.ValleyJump || c.Kit == BridgeStructures.Kit.DvergrViaduct;
+            float viaductExtra = isViaduct ? 2.5f : 0f;
+            float halfW = Mathf.Max(RoadConstants.RoadWidth, c.Width) * 0.5f + basePad + viaductExtra + radius;
+            Vector2 a = c.FromBank;
+            Vector2 b = c.ToBank;
+            if (endExtend > 0f)
+            {
+                Vector2 dir = b - a;
+                float len = dir.magnitude;
+                if (len > 0.1f)
+                {
+                    Vector2 unit = dir * (1f / len);
+                    a -= unit * endExtend;
+                    b += unit * endExtend;
+                }
+            }
+            if (PointToSegmentDistanceSq(p, a, b) < halfW * halfW)
                 return true;
         }
         return false;
     }
 
-    private static bool OverlapsStaircaseEnvelope(Vector2 p, float radius, ClutterSlotType slotType, IReadOnlyList<StairRun> staircases)
+    private static bool OverlapsStaircaseEnvelope(Vector2 p, float radius, ClutterSlotType slotType, PlanContext ctx)
     {
         float pad = slotType == ClutterSlotType.BridgeEntry ? 1.5f : 3.5f;
-        float padSq = (pad + radius) * (pad + radius);
+        float reach = pad + radius;
+        if (ctx.HasNearbyStairPiece != null)
+            return ctx.HasNearbyStairPiece(p, reach);
+
+        float padSq = reach * reach;
+        IReadOnlyList<StairRun> staircases = ctx.Staircases;
         for (int i = 0; i < staircases.Count; i++)
         {
             StairRun run = staircases[i];
-            if (run.Pieces == null) continue;
+            if (run.Pieces == null || run.Pieces.Count == 0) continue;
+            if (Vector2.Distance(p, run.From) > 400f && Vector2.Distance(p, run.To) > 400f)
+                continue;
             for (int k = 0; k < run.Pieces.Count; k++)
             {
                 Vector3 sp = run.Pieces[k].Position;
                 float dx = p.x - sp.x, dz = p.y - sp.z;
                 if (dx * dx + dz * dz < padSq) return true;
             }
-        }
-        return false;
-    }
-
-    private static bool OverlapsUncompletedBridgeJobEnvelope(Vector2 p, float radius, IReadOnlyList<ClutterBridgeJobInfo> jobs)
-    {
-        for (int i = 0; i < jobs.Count; i++)
-        {
-            ClutterBridgeJobInfo job = jobs[i];
-            if (!job.IsUncompleted) continue;
-            // Expand the BridgeJob build corridor slightly by piece radius so the build envelope stays completely clear.
-            Vector2 dir = job.ToBank2D - job.FromBank2D;
-            float span = dir.magnitude;
-            if (span < 0.1f) continue;
-            dir = dir * (1f / span);
-            Vector2 rel = p - job.FromBank2D;
-            float along = Vector2.Dot(rel, dir);
-            float across = Mathf.Abs(rel.x * (-dir.y) + rel.y * dir.x);
-            if (along >= -(RoadClutterBridgeJobs.CorridorBankMargin + radius)
-                && along <= span + RoadClutterBridgeJobs.CorridorBankMargin + radius
-                && across <= RoadClutterBridgeJobs.CorridorHalfWidth + radius)
-                return true;
         }
         return false;
     }
@@ -833,23 +919,71 @@ public static class RoadClutterPlanner
             if (PointToSegmentDistanceSq(p, ctx.Crossings[i].FromBank, ctx.Crossings[i].ToBank) < minSq)
                 return false;
 
-        for (int i = 0; i < ctx.Staircases.Count; i++)
+        if (ctx.HasNearbyStairPiece != null)
         {
-            StairRun run = ctx.Staircases[i];
-            if (run.Pieces == null || run.Pieces.Count == 0) continue;
-            Vector3 a = run.Pieces[0].Position;
-            Vector3 b = run.Pieces[run.Pieces.Count - 1].Position;
-            if (PointToSegmentDistanceSq(p, new Vector2(a.x, a.z), new Vector2(b.x, b.z)) < minSq)
+            if (ctx.HasNearbyStairPiece(p, MinArchStructureClearanceMeters))
                 return false;
         }
-
-        for (int i = 0; i < ctx.Index.Forks.Count; i++)
+        else
         {
-            Vector3 fc = ctx.Index.Forks[i].Center;
+            for (int i = 0; i < ctx.Staircases.Count; i++)
+            {
+                StairRun run = ctx.Staircases[i];
+                if (run.Pieces == null || run.Pieces.Count == 0) continue;
+                Vector3 a = run.Pieces[0].Position;
+                Vector3 b = run.Pieces[run.Pieces.Count - 1].Position;
+                if (PointToSegmentDistanceSq(p, new Vector2(a.x, a.z), new Vector2(b.x, b.z)) < minSq)
+                    return false;
+            }
+        }
+
+        if (ctx.HasNearbyStructurePiece != null && ctx.HasNearbyStructurePiece(p, MinArchStructureClearanceMeters))
+            return false;
+
+        List<RoadClutterIndex.ForkCluster> nearForks = ctx.Index.GetForksNearZone(ZoneSystem.GetZone(center), 1);
+        for (int i = 0; i < nearForks.Count; i++)
+        {
+            Vector3 fc = nearForks[i].Center;
             float dx = p.x - fc.x, dz = p.y - fc.z;
             if (dx * dx + dz * dz < minSq) return false;
         }
 
+        return true;
+    }
+
+    private static bool HasUsableShoulder(
+        Vector2 roadCenter2D,
+        Vector2 outwardDir,
+        float corridorHalf,
+        float minShoulderWidth,
+        float maxCrossSlope,
+        float maxGroundStep,
+        Func<float, float, float> groundAt)
+    {
+        if (outwardDir.sqrMagnitude < 0.0001f) return false;
+        Vector2 dir = outwardDir.normalized;
+        Vector2 startPt = roadCenter2D + dir * corridorHalf;
+        float prevY = groundAt(startPt.x, startPt.y);
+        if (!ManualRoadDraft.IsFinite(prevY) || !RoadWater.BuiltDry(prevY))
+            return false;
+
+        float edgeY = prevY;
+        const float Step = 0.5f;
+        int steps = Mathf.Max(1, Mathf.CeilToInt(minShoulderWidth / Step));
+        float stepLen = minShoulderWidth / steps;
+        for (int i = 1; i <= steps; i++)
+        {
+            float d = corridorHalf + stepLen * i;
+            Vector2 pt = roadCenter2D + dir * d;
+            float y = groundAt(pt.x, pt.y);
+            if (!ManualRoadDraft.IsFinite(y) || !RoadWater.BuiltDry(y))
+                return false;
+            if (Mathf.Abs(y - prevY) / stepLen > maxCrossSlope)
+                return false;
+            if (Mathf.Abs(y - edgeY) > (stepLen * i) * maxCrossSlope + maxGroundStep)
+                return false;
+            prevY = y;
+        }
         return true;
     }
 
@@ -889,7 +1023,7 @@ public static class RoadClutterPlanner
 
     private static Vector2 ComputeOuterWedgeDirection(RoadClutterIndex.ForkCluster fork)
     {
-        // Sort branch angles and pick the bisector of the widest angular gap (outer wedge outside turning sweep; plan §3.2).
+        // Sort branch angles and pick the bisector of the widest angular gap (outer wedge outside turning sweep).
         var angles = new List<float>(fork.Branches.Count);
         for (int i = 0; i < fork.Branches.Count; i++)
             angles.Add(Mathf.Atan2(fork.Branches[i].Direction.y, fork.Branches[i].Direction.x));

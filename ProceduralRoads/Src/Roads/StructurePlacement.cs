@@ -37,7 +37,7 @@ public static class StructurePlacement
         bool ghost = mode == ZoneSystem.SpawnMode.Ghost;
         bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
         int structures = SpawnInZone(zoneID, ghost, rules, regenerating: regenerating);
-        // Separate clutter batch: a road-only zone with no bridge/stair plan still emits its reserved clutter (RoadClutter plan §1).
+        // Separate clutter batch: a road-only zone with no bridge/stair plan still emits its reserved clutter.
         int clutter = RoadClutterPlacement.OnZoneSpawned(zoneID, mode, rules);
         return structures + clutter;
     }
@@ -582,7 +582,7 @@ public static class StructurePlacement
     /// <summary>
     /// Emits one RoadClutter piece through <see cref="StructurePlacement"/>'s live/ghost machinery while carrying
     /// separate clutter ownership keys (<see cref="RoadClutterState.ClutterMarkerHash"/>, NEVER <see cref="MarkerHash"/> == 1)
-    /// so clutter is never confused with bridges/staircases (RoadClutter plan §5).
+    /// so clutter is never confused with bridges/staircases.
     /// </summary>
     internal static bool SpawnClutterPiece(ClutterGroupPlan group, ClutterPiecePlan piece, bool ghost)
     {
@@ -600,6 +600,7 @@ public static class StructurePlacement
             ZNetView.StartGhostInit();
 
         GameObject? go = null;
+        bool committed = false;
         try
         {
             Quaternion rotation = Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
@@ -635,15 +636,17 @@ public static class StructurePlacement
 #endif
             }
 
+            committed = true;
             return true;
         }
         finally
         {
-            if (ghost)
+            if (ghost || !committed)
             {
                 if (go != null) Object.Destroy(go);
-                ZNetView.FinishGhostInit();
             }
+            if (ghost)
+                ZNetView.FinishGhostInit();
         }
     }
 

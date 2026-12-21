@@ -59,7 +59,7 @@ public static class RoadTopologyService
     public static bool Ready => Current != null && Current.PointCount > 0;
     /// <summary>Diagnostics/tests: how many full background <see cref="RoadTopology.Build"/> runs started in this session.</summary>
     internal static int FullBuildsStarted { get; private set; }
-    /// <summary>Diagnostics/tests: how many sub-millisecond supernode overlay link deltas applied in this session.</summary>
+    /// <summary>Diagnostics/tests: how many supernode overlay link deltas applied in this session.</summary>
     internal static int LinkDeltasApplied { get; private set; }
     /// <summary>Diagnostics/tests: how many compact <see cref="KindLinkDelta"/> packets were sent in this session.</summary>
     internal static int LinkDeltaPacketsSent { get; private set; }
@@ -76,6 +76,7 @@ public static class RoadTopologyService
 
 #if ROADS_TESTS
     internal static Action<long, byte, ZPackage>? OnDataSentForTests;
+    internal static Action<long, byte>? OnJobsDataSentForTests;
 
     /// <summary>Tests: installs a topology directly and bumps Revision/BridgeJobsLinkRevision.</summary>
     internal static void PublishForTests(RoadTopology? topology, int jobsLinkRevision = 0)
@@ -85,7 +86,7 @@ public static class RoadTopologyService
     }
 
     /// <summary>Tests: resets service session, peer state, counters, and current topology.</summary>
-    internal static void ResetForTests() { OnDataSentForTests = null; Forget(); }
+    internal static void ResetForTests() { OnDataSentForTests = null; OnJobsDataSentForTests = null; Forget(); }
     internal static void SubscribePeerForTests(long peer, long hash) => s_peerHash[peer] = hash;
     internal static void DispatchForTests(RoadTopology? previous, RoadTopology current)
     {
@@ -185,9 +186,11 @@ public static class RoadTopologyService
 
     /// <summary>
     /// Handles a <see cref="BridgeJobRegistry.LinkRevision"/>-only change (when <see cref="RoadSpatialGrid.RoadNetworkVersion"/>
-    /// has not changed) using <see cref="ApplyLinkStates"/> (&lt;0.5 ms supernode UF + ~60 B <see cref="KindLinkDelta"/>)
-    /// instead of a full <see cref="RoadTopology.Build"/>. Returns false when a full build is still required (e.g. network
-    /// version changed, no overlay, or a newly added bridge job is not yet compiled into the overlay).
+    /// has not changed) using <see cref="ApplyLinkStates"/> (supernode overlay + compact <see cref="KindLinkDelta"/>)
+    /// instead of a full <see cref="RoadTopology.Build"/>. Updates only toggle keys owned by bridge jobs (never altering
+    /// unrelated sibling keys) and skips stale jobs whose crossing is absent or invalid in the network. Returns false when
+    /// a full build is still required (network version changed, no overlay, or a newly added valid crossing needs to enter
+    /// the overlay).
     /// </summary>
     internal static bool TrySyncBridgeJobLinkStates(int networkVersion, int jobsLinkRevision, bool requireServer = true)
     {
@@ -203,22 +206,38 @@ public static class RoadTopologyService
         for (int i = 0; i < existing.Count; i++)
             currentStateByKey[existing[i].Key] = existing[i].Active;
 
-        List<BridgeJobRecord> jobs = BridgeJobRegistry.Snapshot();
-        var desiredByKey = new Dictionary<string, bool>(jobs.Count, StringComparer.Ordinal);
-        for (int i = 0; i < jobs.Count; i++)
+        BridgeJobRecord[] jobs = BridgeJobRegistry.SnapshotArray();
+        RoadCrossing[]? crossings = null;
+        var desiredByKey = new Dictionary<string, bool>(jobs.Length, StringComparer.Ordinal);
+        for (int i = 0; i < jobs.Length; i++)
         {
             BridgeJobRecord job = jobs[i];
             if (!currentStateByKey.ContainsKey(job.JobId))
-                return false;
+            {
+                // Only request a full rebuild if the network actually has a valid crossing for this job to introduce
+                // into the overlay; skip stale/retired jobs whose crossing is absent or invalid.
+                crossings ??= RoadNetworkGenerator.CopyRoadCrossings();
+                if (HasValidCrossingForJob(crossings, job))
+                    return false;
+                continue;
+            }
             desiredByKey[job.JobId] = !job.IsUncompleted;
         }
 
         var delta = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var kv in currentStateByKey)
         {
-            bool desired = desiredByKey.TryGetValue(kv.Key, out bool active) ? active : true;
-            if (desired != kv.Value)
-                delta[kv.Key] = desired;
+            if (desiredByKey.TryGetValue(kv.Key, out bool active))
+            {
+                if (active != kv.Value)
+                    delta[kv.Key] = active;
+            }
+            else if (BridgeJobSelector.IsJobToggleKey(kv.Key))
+            {
+                // Retired bridge job key: restore its crossing link to active without touching unrelated toggle keys.
+                if (!kv.Value)
+                    delta[kv.Key] = true;
+            }
         }
 
         if (delta.Count == 0)
@@ -232,6 +251,17 @@ public static class RoadTopologyService
 
         s_builtJobsLinkRevision = jobsLinkRevision;
         return true;
+    }
+
+    private static bool HasValidCrossingForJob(RoadCrossing[] crossings, BridgeJobRecord job)
+    {
+        for (int i = 0; i < crossings.Length; i++)
+        {
+            RoadCrossing c = crossings[i];
+            if (!c.Invalid && job.MatchesCrossing(c))
+                return true;
+        }
+        return false;
     }
 
     private static void ServerTick()
@@ -249,7 +279,7 @@ public static class RoadTopologyService
                 return;
             }
             RoadTopology? previous = Current;
-            // A network or bridge-job link state changed while it was built is updated on the next frame.
+            // Any network or bridge-job link change that arrived during the background build refreshes on the next frame.
             s_builtJobsLinkRevision = s_buildingJobsLinkRevision;
             Publish(done.Result);
             Log(done.Result);
@@ -271,7 +301,7 @@ public static class RoadTopologyService
         int version = RoadSpatialGrid.RoadNetworkVersion;
         int jobsLinkRevision = BridgeJobRegistry.LinkRevision;
         if (!NeedsRebuild(version, jobsLinkRevision)) return;
-        // Fast path: when only BridgeJobRegistry.LinkRevision changed, update via supernode overlay (<0.5 ms, ~60 B KindLinkDelta).
+        // Fast path: when only BridgeJobRegistry.LinkRevision changed, update via supernode overlay + compact KindLinkDelta.
         if (TrySyncBridgeJobLinkStates(version, jobsLinkRevision, requireServer: true))
             return;
         // Copied here, on the main thread: the grid, the records and the location list are the game's.
@@ -485,10 +515,12 @@ public static class RoadTopologyService
         return msg;
     }
 
-    /// <summary>Server: a joining modded client asks once for the bridge jobs copy.</summary>
-    private static void OnJobsRequest(long sender, ZPackage package)
+    /// <summary>Server: a joining validated modded client asks once for the bridge jobs copy.</summary>
+    internal static void OnJobsRequest(long sender, ZPackage package)
     {
-        if (!RoadLifecycleManager.HoldsTheNetwork || sender == ZNet.GetUID() || ZNet.instance.GetPeer(sender) == null) return;
+        if (!RoadLifecycleManager.HoldsTheNetwork || sender == ZNet.GetUID()) return;
+        ZNetPeer? peer = ZNet.instance != null ? ZNet.instance.GetPeer(sender) : null;
+        if (!RoadNetworkSync.IsValidatedPeer(peer)) return;
         try
         {
             if (package.ReadInt() != BridgeJobRegistry.FormatVersion) return;
@@ -535,6 +567,9 @@ public static class RoadTopologyService
     private static void SendJobsPacket(long peer, byte kind, byte[] payload)
     {
         if (ZRoutedRpc.instance == null) return;
+#if ROADS_TESTS
+        OnJobsDataSentForTests?.Invoke(peer, kind);
+#endif
         ZPackage pkg = new();
         pkg.Write(kind);
         pkg.Write(payload);

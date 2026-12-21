@@ -239,7 +239,7 @@ public sealed record RoadRules
     /// <summary>With <see cref="StagedGeneration"/>: how far from the spawn, metres, a chosen island's nearest land may lie and still
     /// be built on the first load (Roads.StagedFirstLoadRadius). The starter island is always built then.</summary>
     public float StagedFirstLoadRadius { get; init; } = 2000f;
-    /// <summary>Opt-in "Bridges to Be Built" selection and ruin settings (BridgeJobs plan §3). Off by default; never alters
+    /// <summary>Opt-in "Bridges to Be Built" selection and ruin settings. Off by default; never alters
     /// pathfinding, stairs or crossing geometry.</summary>
     public BridgeJobConfig BridgeJobs { get; init; } = BridgeJobConfig.Default;
 
@@ -987,6 +987,44 @@ public static class LocationRules
 #endif
         : Exceptions.TryGetValue(prefab, out Rules? r) ? r
         : prefab.IndexOf(BossEntranceMatch, StringComparison.OrdinalIgnoreCase) >= 0 ? BossEntrance : Global;
+
+    /// <summary>Location group name identifying port locations.</summary>
+    internal const string PortLocationGroup = "MWL_Ports";
+
+    /// <summary>
+    /// Whether <paramref name="name"/> (or its optional location <paramref name="group"/>) identifies a port location
+    /// (e.g. <c>MWL_Port1</c>, <c>MWL_Port2</c>, <c>MWL_PortLocation</c>, <c>MWL_DragonPort1</c>, <c>Port</c>,
+    /// <c>MeadowsPort</c>) without false positives on words like <c>Portal</c>, <c>Teleport</c>, or <c>Support</c>.
+    /// The one owner of port-location classification (docs/OWNERS.md).
+    /// </summary>
+    public static bool IsPortLocation(string? name, string? group = null)
+    {
+        if (string.Equals(group, PortLocationGroup, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name!.Trim();
+        int idx = 0;
+        while (idx <= trimmed.Length - 4)
+        {
+            int pos = trimmed.IndexOf("port", idx, StringComparison.OrdinalIgnoreCase);
+            if (pos < 0) return false;
+            bool startOk = pos == 0
+                || trimmed[pos - 1] == '_'
+                || trimmed[pos - 1] == '-'
+                || trimmed[pos - 1] == ' '
+                || (char.IsUpper(trimmed[pos]) && char.IsLower(trimmed[pos - 1]));
+            int after = pos + 4;
+            bool endOk = after == trimmed.Length
+                || trimmed[after] == '_'
+                || trimmed[after] == '-'
+                || trimmed[after] == ' '
+                || char.IsDigit(trimmed[after])
+                || (char.IsUpper(trimmed[after]) && !char.IsUpper(trimmed[pos + 1]));
+            if (startOk && endOk) return true;
+            idx = pos + 1;
+        }
+        return false;
+    }
 
     /// <summary>Whether a Location's own built piece named <paramref name="name"/> is one a road or staircase clears out of its way
     /// (<see cref="ClearedPiecePrefix"/>): the one reader of the prefix (<c>LocationRock.ClearedForAWay</c> asks it).</summary>

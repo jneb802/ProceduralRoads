@@ -5,7 +5,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The supported "Bridges to Be Built" API for quest, bounty and companion mods (BridgeJobs plan §1 &amp; §5).
+/// The supported "Bridges to Be Built" API for quest, bounty and companion mods.
 /// Read queries answer on both server and synced clients from the same read-only copy; mutations and player-bridge
 /// evaluation are server/host-only and return false with an actionable <c>reason</c> on clients.
 /// Bind by reflection and check <see cref="ApiVersion"/>: any change to a member's meaning or signature changes the version.
@@ -18,11 +18,51 @@ public static class RoadBridgeJobsApi
     /// <summary>The road network version (<see cref="RoadSpatialGrid.RoadNetworkVersion"/>) currently in hand.</summary>
     public static int NetworkVersion => RoadSpatialGrid.RoadNetworkVersion;
 
-    /// <summary>Whether a network with its job registry is in hand on this peer (false when jobs are off).</summary>
+    /// <summary>True when bridge jobs are enabled for the network currently in hand on this peer; false when jobs are off or no network is loaded.</summary>
     public static bool Ready => BridgeJobRegistry.Ready;
 
     /// <summary>Changes whenever any answer here changes: network load, regeneration, staged publication, or a status change.</summary>
     public static int Revision => BridgeJobRegistry.Revision;
+
+    /// <summary>
+    /// Raised whenever the bridge job registry changes (generation, staged publish, load, reset, status transition, or client sync).
+    /// Safe to bind via reflection (<c>EventInfo.AddEventHandler(null, handler)</c>) or direct reference.
+    /// </summary>
+    public static event Action? JobsChanged;
+
+    internal static void NotifyJobsChanged()
+    {
+        Action? handlers = JobsChanged;
+        if (handlers == null) return;
+        foreach (Delegate d in handlers.GetInvocationList())
+        {
+            try { ((Action)d)(); }
+            catch (Exception e) when (!(e is OutOfMemoryException))
+            {
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError("[BRIDGEJOBS] RoadBridgeJobsApi.JobsChanged listener failed: " + e);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="position"/> lies inside any uncompleted (<c>open</c> or <c>claimed</c>) bridge job's
+    /// crossing corridor expanded by <paramref name="extraPadding"/> metres.
+    /// Uses the one <see cref="BridgeJobEvaluator.IsInCorridor"/> owner.
+    /// </summary>
+    public static bool IsPointInUncompletedJobCorridor(Vector3 position, float extraPadding)
+    {
+        if (!BridgeJobRegistry.HasActiveJobs || !BridgeJobRegistry.HasUncompletedJobs) return false;
+        BridgeJobRecord[] records = BridgeJobRegistry.SnapshotArray();
+        Vector2 pos2 = new(position.x, position.z);
+        for (int i = 0; i < records.Length; i++)
+        {
+            BridgeJobRecord rec = records[i];
+            if (!rec.IsUncompleted) continue;
+            if (BridgeJobEvaluator.IsInCorridor(rec.FromBank2D, rec.ToBank2D, pos2, extraPadding))
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>Job ids in a stable world order; empty when not ready.</summary>
     public static IList<string> GetJobIds() => BridgeJobRegistry.GetJobIds();
@@ -156,7 +196,7 @@ public static class RoadBridgeJobsApi
 
     /// <summary>
     /// Open or claimed bridge jobs whose restoration/completion would join the two routes' connected components
-    /// (shortest-path BFS over component adjacency induced by uncompleted bridge jobs; BridgeJobs plan §4–§5).
+    /// (shortest-path BFS over component adjacency induced by uncompleted bridge jobs).
     /// Returns false if not ready, topology is unavailable, either route is invalid/stale, or no bridge jobs connect them.
     /// Returns true with an empty list when the two routes are already connected.
     /// </summary>

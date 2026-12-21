@@ -588,9 +588,14 @@ public static class StructurePlacement
         return spawned;
     }
 
-    /// <summary>Destroys ONLY Procedural Roads' own bridge pieces (<see cref="MarkerHash"/> == 1) inside a bridge job's span
-    /// corridor. Never touches any player-placed piece (<see cref="PlayerChanges.IsPlayers"/>).</summary>
-    internal static int ClearJobOwnedPieces(Vector2 fromBank, Vector2 toBank, ICollection<ZDOID>? condemned = null)
+    /// <summary>Destroys ONLY Procedural Roads' own bridge pieces (<see cref="MarkerHash"/> == 1) belonging to the
+    /// crossing's span (excluding neighboring staircases and never touching any player-placed piece
+    /// <see cref="PlayerChanges.IsPlayers"/>).</summary>
+    internal static int ClearJobOwnedPieces(
+        Vector2 fromBank,
+        Vector2 toBank,
+        ICollection<ZDOID>? condemned = null,
+        IReadOnlyList<StructurePiece>? expectedBridgePieces = null)
     {
         if (!RoadLifecycleManager.HoldsTheNetwork || ZDOMan.instance == null || ZNetScene.instance == null) return 0;
         HashSet<Vector2s> zones = BridgeJobEvaluator.CorridorZones(fromBank, toBank);
@@ -606,9 +611,18 @@ public static class StructurePlacement
             foreach (ZDO zdo in zdos)
             {
                 if (zdo.GetInt(MarkerHash) != 1 || PlayerChanges.IsPlayers(zdo)) continue;
-                Vector3 pos = zdo.GetPosition();
-                if (BridgeJobEvaluator.InCorridor(fromBank, toBank, new Vector2(pos.x, pos.z)))
-                    toDestroy.Add(zdo);
+                if (BridgeJobEvaluator.IsStaircaseZdo(zdo)) continue;
+                if (expectedBridgePieces != null && expectedBridgePieces.Count > 0)
+                {
+                    if (BridgeJobEvaluator.MatchesAnyExpectedPiece(zdo, expectedBridgePieces))
+                        toDestroy.Add(zdo);
+                }
+                else
+                {
+                    Vector3 pos = zdo.GetPosition();
+                    if (BridgeJobEvaluator.InTightCrossingSpan(fromBank, toBank, new Vector2(pos.x, pos.z)))
+                        toDestroy.Add(zdo);
+                }
             }
         }
         int destroyed = 0;

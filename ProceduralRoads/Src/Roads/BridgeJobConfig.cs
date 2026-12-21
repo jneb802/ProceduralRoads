@@ -1,7 +1,7 @@
 namespace ProceduralRoads;
 
 /// <summary>
-/// How much of a bridge is withheld for an uncompleted bridge job (BridgeJobs plan §2).
+/// How much of a bridge is withheld for an uncompleted bridge job.
 /// </summary>
 public enum BridgeJobRuinTier
 {
@@ -12,7 +12,7 @@ public enum BridgeJobRuinTier
 }
 
 /// <summary>
-/// Policy for crossings that are the only road link to a port location (BridgeJobs plan §3).
+/// Policy for crossings that are the only road link to a port location.
 /// </summary>
 public enum BridgeJobPortLinkPolicy
 {
@@ -25,7 +25,7 @@ public enum BridgeJobPortLinkPolicy
 }
 
 /// <summary>
-/// Generation settings for the opt-in "Bridges to Be Built" system (BridgeJobs plan §3).
+/// Generation settings for the opt-in "Bridges to Be Built" system.
 /// Immutable value record carried on <see cref="RoadRules"/> and snapshotted when a network is generated,
 /// so later config edits never strip or restore bridges in an existing world.
 /// </summary>

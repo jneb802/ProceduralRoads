@@ -70,20 +70,24 @@ public readonly struct BridgeEvaluationResult
 /// </summary>
 public static class BridgeJobEvaluator
 {
-    /// <summary>Corridor extension past each bank along the crossing axis (BridgeJobs plan §5).</summary>
+    /// <summary>Corridor extension past each bank along the crossing axis.</summary>
     public const float CorridorBankMargin = 2f;
-    /// <summary>Corridor half-width across the crossing axis (BridgeJobs plan §5).</summary>
+    /// <summary>Corridor half-width across the crossing axis.</summary>
     public const float CorridorHalfWidth = 4f;
-    /// <summary>Slice length along the span for coverage evaluation (BridgeJobs plan §5).</summary>
+    /// <summary>Slice length along the span for coverage evaluation.</summary>
     public const float BucketLength = 1.5f;
-    /// <summary>Minimum continuous walkable width across a slice (BridgeJobs plan §5).</summary>
+    /// <summary>Minimum continuous walkable width across a slice.</summary>
     public const float MinWalkableWidth = 1.8f;
-    /// <summary>Minimum height of walkable deck above water level (BridgeJobs plan §5).</summary>
+    /// <summary>Minimum height of walkable deck above water level.</summary>
     public const float MinAboveWater = 0.3f;
-    /// <summary>Minimum vertical headroom above a walkable deck slice (BridgeJobs plan §5).</summary>
+    /// <summary>Minimum vertical headroom above a walkable deck slice.</summary>
     public const float MinHeadroom = 2.2f;
-    /// <summary>Default span coverage fraction required to pass (BridgeJobs plan §5).</summary>
+    /// <summary>Default span coverage fraction required to pass.</summary>
     public const float DefaultCoverageThreshold = 0.95f;
+    /// <summary>Minimum 3D clearance around any surviving player piece when re-laying ruin pieces after a reopen.</summary>
+    internal const float RuinPlayerClearance = 1.5f;
+    /// <summary>Position match tolerance (metres) when matching live mod structure ZDOs to a crossing's planned pieces.</summary>
+    internal const float ModPieceMatchTolerance = 0.35f;
     /// <summary>Pieces whose bottom sits no more than <see cref="RoadCrossingDetector.DeckClip"/> above the deck surface are treated as part of the deck/kerb, not overhead obstruction.</summary>
     private static float DeckSurfaceTolerance => RoadCrossingDetector.DeckClip;
     /// <summary>Fallback piece half-extents when prefab bounds are not measured.</summary>
@@ -113,22 +117,33 @@ public static class BridgeJobEvaluator
         return zones;
     }
 
-    /// <summary>Whether world point <paramref name="worldXZ"/> lies inside the crossing's oriented corridor.</summary>
-    public static bool InCorridor(Vector2 fromBank, Vector2 toBank, Vector2 worldXZ)
+    /// <summary>
+    /// Whether world point <paramref name="point"/> lies inside the oriented crossing corridor
+    /// <c>[from - (CorridorBankMargin + extraPadding) .. to + (CorridorBankMargin + extraPadding)] x +-(CorridorHalfWidth + extraPadding)</c>.
+    /// The one owner of bridge-job corridor geometry (docs/OWNERS.md).
+    /// </summary>
+    public static bool IsInCorridor(Vector2 from, Vector2 to, Vector2 point, float extraPadding = 0f)
     {
-        Vector2 delta = toBank - fromBank;
+        Vector2 delta = to - from;
         float span = delta.magnitude;
         if (span < 1e-4f) return false;
+        float pad = extraPadding > 0f ? extraPadding : 0f;
         Vector2 dir = delta * (1f / span);
         Vector2 side = new(-dir.y, dir.x);
-        Vector2 rel = worldXZ - fromBank;
+        Vector2 rel = point - from;
         float along = Vector2.Dot(rel, dir);
         float across = FloatBits.Abs(Vector2.Dot(rel, side));
-        return along >= -CorridorBankMargin && along <= span + CorridorBankMargin && across <= CorridorHalfWidth;
+        return along >= -(CorridorBankMargin + pad)
+            && along <= span + CorridorBankMargin + pad
+            && across <= CorridorHalfWidth + pad;
     }
 
+    /// <summary>Whether world point <paramref name="worldXZ"/> lies inside the crossing's oriented corridor.</summary>
+    public static bool InCorridor(Vector2 fromBank, Vector2 toBank, Vector2 worldXZ) =>
+        IsInCorridor(fromBank, toBank, worldXZ, extraPadding: 0f);
+
     /// <summary>
-    /// Pure geometry evaluation of player pieces across <paramref name="job"/>'s span (BridgeJobs plan §5).
+    /// Pure geometry evaluation of player pieces across <paramref name="job"/>'s span.
     /// Slices the span into 1.5 m buckets; checks >= 1.8 m continuous walkable width above water + 0.3 m,
     /// >= 2.2 m headroom, and bank-to-bank step continuity via <see cref="StairLayout.Walkable"/>.
     /// </summary>
@@ -388,11 +403,14 @@ public static class BridgeJobEvaluator
         {
             RoadRules rules = RoadRules.OfNetwork;
             int seed = world.GetSeed();
+            List<StructurePiece> complete = BridgeStructures.SolveComplete(crossing, world, seed, rules);
             var condemned = new HashSet<ZDOID>();
             if (forceClear)
-                StructurePlacement.ClearJobOwnedPieces(job.FromBank2D, job.ToBank2D, condemned);
+            {
+                List<StructurePiece> ownedCandidates = CollectCrossingOwnedPieces(crossing, complete, world, seed, rules);
+                StructurePlacement.ClearJobOwnedPieces(job.FromBank2D, job.ToBank2D, condemned, ownedCandidates);
+            }
 
-            List<StructurePiece> complete = BridgeStructures.SolveComplete(crossing, world, seed, rules);
             if (complete.Count > 0)
             {
                 BridgeStructures.Kit? kit = BridgeStructures.KitFor(crossing, world, rules);
@@ -466,16 +484,99 @@ public static class BridgeJobEvaluator
         return missing;
     }
 
+    private static List<StructurePiece> CollectCrossingOwnedPieces(
+        RoadCrossing crossing,
+        List<StructurePiece> complete,
+        WorldGenerator world,
+        int seed,
+        RoadRules rules)
+    {
+        var all = new List<StructurePiece>(complete.Count + 16);
+        all.AddRange(complete);
+        List<StructurePiece> ruin = BridgeStructures.PiecesOf(crossing, world, seed, rules);
+        if (ruin.Count > 0) all.AddRange(ruin);
+        if (BuiltBridges.Of(crossing) is BuiltBridge built)
+        {
+            List<StructurePiece> saved = built.PiecesFor(crossing);
+            if (saved.Count > 0) all.AddRange(saved);
+        }
+        return all;
+    }
+
+    /// <summary>Whether a live mod ZDO belongs to any laid staircase run near its position.</summary>
+    internal static bool IsStaircaseZdo(ZDO zdo)
+    {
+        Vector3 pos = zdo.GetPosition();
+        List<StructurePiece> nearStairs = StairStructures.PiecesNear(pos, ModPieceMatchTolerance * 2f);
+        if (nearStairs.Count == 0) return false;
+        int prefab = zdo.GetPrefab();
+        for (int i = 0; i < nearStairs.Count; i++)
+        {
+            if (nearStairs[i].Prefab.GetStableHashCode() == prefab
+                && Vector3.Distance(nearStairs[i].Position, pos) <= ModPieceMatchTolerance)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a live mod ZDO matches one of the planned/expected pieces of this crossing.</summary>
+    internal static bool MatchesAnyExpectedPiece(ZDO zdo, IReadOnlyList<StructurePiece> expected)
+    {
+        int prefab = zdo.GetPrefab();
+        Vector3 pos = zdo.GetPosition();
+        for (int i = 0; i < expected.Count; i++)
+        {
+            if (expected[i].Prefab.GetStableHashCode() == prefab
+                && Vector3.Distance(expected[i].Position, pos) <= ModPieceMatchTolerance)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether world point <paramref name="worldXZ"/> sits strictly inside the crossing span's deck footprint (tighter than the player-build corridor).</summary>
+    internal static bool InTightCrossingSpan(Vector2 fromBank, Vector2 toBank, Vector2 worldXZ)
+    {
+        Vector2 delta = toBank - fromBank;
+        float span = delta.magnitude;
+        if (span < 1e-4f) return false;
+        Vector2 dir = delta * (1f / span);
+        Vector2 side = new(-dir.y, dir.x);
+        Vector2 rel = worldXZ - fromBank;
+        float along = Vector2.Dot(rel, dir);
+        float across = FloatBits.Abs(Vector2.Dot(rel, side));
+        return along >= -0.5f && along <= span + 0.5f && across <= BridgeLayout.DeckHalfWidth + 1.5f;
+    }
+
     /// <summary>
-    /// Returns true if any live Procedural Roads bridge piece (<see cref="StructurePlans.MarkerHash"/> == 1,
-    /// not a player piece) stands in the job's crossing corridor.
+    /// Returns true if the restored procedural bridge for <paramref name="job"/> still has its own bridge deck pieces
+    /// standing (<see cref="StructurePlans.MarkerHash"/> == 1, not a player piece, and never counting neighboring staircases
+    /// or a lone surviving bank abutment after the deck is gone).
     /// </summary>
     internal static bool HasLiveModBridgePiecesInSpan(BridgeJobRecord job, ICollection<ZDOID>? condemned = null)
     {
         if (ZDOMan.instance == null) return false;
-        HashSet<Vector2s> zones = CorridorZones(job.FromBank2D, job.ToBank2D);
+        Vector2s[] zones = BridgeJobRegistry.GetCorridorZones(job);
+        RoadCrossing? crossing = FindCrossingForJob(job);
+        List<StructurePiece>? expectedDeck = null;
+        if (crossing != null && WorldGenerator.instance is WorldGenerator world)
+        {
+            List<StructurePiece> complete = BridgeStructures.SolveComplete(crossing, world, world.GetSeed(), RoadRules.OfNetwork);
+            if (complete.Count > 0)
+            {
+                expectedDeck = new List<StructurePiece>();
+                for (int i = 0; i < complete.Count; i++)
+                {
+                    if (complete[i].Kind is StructurePieceKind.Deck or StructurePieceKind.ViaductDeck)
+                        expectedDeck.Add(complete[i]);
+                }
+                if (expectedDeck.Count == 0)
+                    expectedDeck = complete;
+            }
+        }
+
         var zdos = new List<ZDO>();
         var scratch = new HashSet<ZoneSystem.SectorIndex>();
+        int matchedDeck = 0;
         foreach (Vector2s zone in zones)
         {
             zdos.Clear();
@@ -486,10 +587,25 @@ public static class BridgeJobEvaluator
                 ZDO zdo = zdos[i];
                 if (condemned != null && condemned.Contains(zdo.m_uid)) continue;
                 if (zdo.GetInt(StructurePlans.MarkerHash) != 1 || PlayerChanges.IsPlayers(zdo)) continue;
-                Vector3 pos = zdo.GetPosition();
-                if (InCorridor(job.FromBank2D, job.ToBank2D, new Vector2(pos.x, pos.z)))
-                    return true;
+                if (IsStaircaseZdo(zdo)) continue;
+
+                if (expectedDeck != null)
+                {
+                    if (MatchesAnyExpectedPiece(zdo, expectedDeck))
+                        matchedDeck++;
+                }
+                else
+                {
+                    Vector3 pos = zdo.GetPosition();
+                    if (InTightCrossingSpan(job.FromBank2D, job.ToBank2D, new Vector2(pos.x, pos.z)))
+                        return true;
+                }
             }
+        }
+        if (expectedDeck != null)
+        {
+            int requiredDeck = Math.Max(1, Mathf.CeilToInt(expectedDeck.Count * 0.5f));
+            return matchedDeck >= requiredDeck;
         }
         return false;
     }
@@ -569,14 +685,44 @@ public static class BridgeJobEvaluator
         List<StructurePiece> missing = FilterMissingPieces(ruin, job);
         if (missing.Count == 0) return 0;
 
+        // Collect surviving player piece positions in the corridor so ruins never spawn inside/through player pieces.
+        var playerPositions = new List<Vector3>();
+        var zdos = new List<ZDO>();
+        var scratch = new HashSet<ZoneSystem.SectorIndex>();
+        foreach (Vector2s zone in corridorZones)
+        {
+            zdos.Clear();
+            scratch.Clear();
+            ZDOMan.instance.FindObjects(zone, zdos, scratch);
+            for (int i = 0; i < zdos.Count; i++)
+            {
+                ZDO zdo = zdos[i];
+                if (!IsPlayerPieceZdo(zdo)) continue;
+                Vector3 p = zdo.GetPosition();
+                if (InCorridor(job.FromBank2D, job.ToBank2D, new Vector2(p.x, p.z)))
+                    playerPositions.Add(p);
+            }
+        }
+
         var toSpawn = new List<StructurePiece>(missing.Count);
         for (int i = 0; i < missing.Count; i++)
         {
-            Vector2s zone = ZoneSystem.GetZone(missing[i].Position);
+            StructurePiece piece = missing[i];
+            Vector2s zone = ZoneSystem.GetZone(piece.Position);
             if (skipZone is Vector2s skip && zone == skip) continue;
             if (NetworkCutoff.Excludes(zone)) continue;
             if (ZoneSystem.instance != null && !ZoneSystem.instance.IsZoneGenerated(zone)) continue;
-            toSpawn.Add(missing[i]);
+            bool blockedByPlayer = false;
+            for (int j = 0; j < playerPositions.Count; j++)
+            {
+                if (Vector3.Distance(piece.Position, playerPositions[j]) < RuinPlayerClearance)
+                {
+                    blockedByPlayer = true;
+                    break;
+                }
+            }
+            if (blockedByPlayer) continue;
+            toSpawn.Add(piece);
         }
         if (toSpawn.Count == 0) return 0;
 

@@ -6,13 +6,20 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Deterministic, post-generation selection of bridge jobs over committed <see cref="RoadCrossing"/> sites
-/// (BridgeJobs plan §2–§3). Never runs during pathfinding, crossing detection, or island workers:
+/// Deterministic, post-generation selection of bridge jobs over committed <see cref="RoadCrossing"/> sites.
+/// Never runs during pathfinding, crossing detection, or island workers:
 /// enabling or disabling bridge jobs produces bit-identical planned roads, stairs, and crossings.
 /// The one owner of choosing which crossings become bridge jobs (docs/OWNERS.md).
 /// </summary>
 public static class BridgeJobSelector
 {
+    /// <summary>Prefix shared by every bridge job id and topology toggle link key owned by Bridge Jobs.</summary>
+    internal const string JobIdPrefix = "bridge_";
+
+    /// <summary>Whether a topology toggle key is owned by Bridge Jobs.</summary>
+    internal static bool IsJobToggleKey(string? key) =>
+        !string.IsNullOrEmpty(key) && key!.StartsWith(JobIdPrefix, StringComparison.Ordinal);
+
     /// <summary>Crossing type token for Tier 1 river bridges.</summary>
     public const string TypeRiverBridge = "river_bridge";
     /// <summary>Crossing type token for Tier 2 spanned creeks/fords.</summary>
@@ -45,7 +52,7 @@ public static class BridgeJobSelector
         int qx = Mathf.RoundToInt(mid.x);
         int qz = Mathf.RoundToInt(mid.y);
         string seedHex = unchecked((uint)worldSeed).ToString("x8", CultureInfo.InvariantCulture);
-        return string.Format(CultureInfo.InvariantCulture, "bridge_{0}_{1}_{2}", seedHex, qx, qz);
+        return string.Format(CultureInfo.InvariantCulture, "{0}{1}_{2}_{3}", JobIdPrefix, seedHex, qx, qz);
     }
 
     /// <summary>
@@ -113,40 +120,15 @@ public static class BridgeJobSelector
     }
 
     /// <summary>
-    /// Whether <paramref name="locationName"/> identifies a port location (e.g. <c>MWL_Port1</c>, <c>MWL_Port2</c>,
-    /// <c>Port</c>, <c>MeadowsPort</c>) without false positives on words like <c>Portal</c>, <c>Teleport</c>, or <c>Support</c>.
+    /// Whether <paramref name="locationName"/> identifies a port location. Delegates to the one port classifier
+    /// in <see cref="LocationRules.IsPortLocation"/>.
     /// </summary>
-    public static bool IsPortLocationName(string? locationName)
-    {
-        if (string.IsNullOrWhiteSpace(locationName)) return false;
-        string name = locationName!.Trim();
-        int idx = 0;
-        while (idx <= name.Length - 4)
-        {
-            int pos = name.IndexOf("port", idx, StringComparison.OrdinalIgnoreCase);
-            if (pos < 0) return false;
-            bool startOk = pos == 0
-                || name[pos - 1] == '_'
-                || name[pos - 1] == '-'
-                || name[pos - 1] == ' '
-                || (char.IsUpper(name[pos]) && char.IsLower(name[pos - 1]));
-            int after = pos + 4;
-            bool endOk = after == name.Length
-                || name[after] == '_'
-                || name[after] == '-'
-                || name[after] == ' '
-                || char.IsDigit(name[after])
-                || (char.IsUpper(name[after]) && !char.IsUpper(name[pos + 1]));
-            if (startOk && endOk) return true;
-            idx = pos + 1;
-        }
-        return false;
-    }
+    public static bool IsPortLocationName(string? locationName) => LocationRules.IsPortLocation(locationName);
 
     /// <summary>
     /// Identifies crossings that are graph cut-edges (the only road link) to port locations vs non-port required locations,
-    /// using <see cref="RoadTopology.BuildComponents"/> over the finalized road points, stairs, and locations.
-    /// Crossings with an alternate bypass route (cycles) are not classified as only-links.
+    /// using <see cref="RoadTopology.BuildComponents"/> and a single O(V+E) iterative Tarjan bridge + subtree-count pass.
+    /// Crossings with an alternate bypass route (cycles) or unrelated dead-end spurs off a hub holding a port are excluded.
     /// </summary>
     public static (HashSet<RoadCrossing> portOnlyLinks, HashSet<RoadCrossing> requiredOnlyLinks) AnalyzeLinkImportance(
         IEnumerable<RoadTopology.SourcePoint> roadPoints,
@@ -154,7 +136,8 @@ public static class BridgeJobSelector
         IEnumerable<RoadTopology.SourceLink> stairLinks,
         IEnumerable<(string name, Vector2 position, float radius)> locations,
         RoadRules rules,
-        float reach = 0f)
+        float reach = 0f,
+        Vector2? spawnPosition = null)
     {
         float joinReach = reach > 0f ? reach : RoadRide.Reach;
         var portOnly = new HashSet<RoadCrossing>();
@@ -170,16 +153,17 @@ public static class BridgeJobSelector
             if (BridgeStructures.HasDeck(c)) deckSites.Add(c);
         if (deckSites.Count == 0) return (portOnly, requiredOnly);
 
-        var locationList = new List<(string name, Vector2 position, float radius, bool isPort, bool isRequired)>();
+        var locationList = new List<(string name, Vector2 position, float radius, bool isPort, bool isRequired, bool isSpawn)>();
         bool anyPort = false, anyRequired = false;
         foreach (var loc in locations)
         {
             if (string.IsNullOrWhiteSpace(loc.name)) continue;
             bool isPort = IsPortLocationName(loc.name);
             bool isRequired = !isPort && RoadNetworkGenerator.IsRequiredLocation(loc.name, rules);
+            bool isSpawn = string.Equals(loc.name, "StartTemple", StringComparison.OrdinalIgnoreCase);
             if (isPort) anyPort = true;
             if (isRequired) anyRequired = true;
-            locationList.Add((loc.name, loc.position, loc.radius, isPort, isRequired));
+            locationList.Add((loc.name, loc.position, loc.radius, isPort, isRequired, isSpawn));
         }
         if (!anyPort && !anyRequired) return (portOnly, requiredOnly);
 
@@ -194,12 +178,53 @@ public static class BridgeJobSelector
         RoadTopology.ComponentMap baseMap = RoadTopology.BuildComponents(joinReach, roadPoints, stairLinks, sourceLocations);
         if (baseMap.PointCount == 0) return (portOnly, requiredOnly);
 
-        var portComps = new HashSet<int>();
-        var requiredComps = new HashSet<int>();
+        // Map each active baseMap component touched by at least one crossing bank to a dense node index 0..V-1.
+        float fallbackReach = joinReach + RoadConstants.RoadWidth * 0.5f;
+        var compToNode = new Dictionary<int, int>();
+        var edges = new (int u, int v)[deckSites.Count];
+        var adj = new List<List<(int to, int edgeIndex)>>();
+
+        int GetOrAddNode(int comp)
+        {
+            if (compToNode.TryGetValue(comp, out int node)) return node;
+            node = adj.Count;
+            compToNode[comp] = node;
+            adj.Add(new List<(int, int)>());
+            return node;
+        }
+
+        for (int e = 0; e < deckSites.Count; e++)
+        {
+            RoadCrossing site = deckSites[e];
+            int cu = baseMap.ComponentOf(site.FromBank, joinReach, walkedOnly: false);
+            if (cu < 0) cu = baseMap.ComponentOf(site.FromBank, fallbackReach, walkedOnly: false);
+            int cv = baseMap.ComponentOf(site.ToBank, joinReach, walkedOnly: false);
+            if (cv < 0) cv = baseMap.ComponentOf(site.ToBank, fallbackReach, walkedOnly: false);
+            if (cu < 0 || cv < 0 || cu == cv)
+            {
+                edges[e] = (-1, -1);
+                continue;
+            }
+            int u = GetOrAddNode(cu);
+            int v = GetOrAddNode(cv);
+            edges[e] = (u, v);
+            adj[u].Add((v, e));
+            adj[v].Add((u, e));
+        }
+
+        int nodeCount = adj.Count;
+        if (nodeCount < 2) return (portOnly, requiredOnly);
+
+        // Attribute locations and spawn to dense nodes.
+        var nodePorts = new int[nodeCount];
+        var nodeReq = new int[nodeCount];
+        var nodeDests = new int[nodeCount];
+        var nodeSpawn = new int[nodeCount];
+        bool anyMappedPort = false, anyMappedReq = false;
+
         for (int i = 0; i < locationList.Count; i++)
         {
             var loc = locationList[i];
-            if (!loc.isPort && !loc.isRequired) continue;
             HashSet<int> comps = baseMap.ComponentsAtLevel(sourceLocations[i]);
             if (comps.Count == 0)
             {
@@ -208,70 +233,165 @@ public static class BridgeJobSelector
             }
             foreach (int comp in comps)
             {
-                if (loc.isPort) portComps.Add(comp);
-                else if (loc.isRequired) requiredComps.Add(comp);
+                if (!compToNode.TryGetValue(comp, out int node)) continue;
+                nodeDests[node]++;
+                if (loc.isPort) { nodePorts[node]++; anyMappedPort = true; }
+                else if (loc.isRequired) { nodeReq[node]++; anyMappedReq = true; }
+                if (loc.isSpawn) nodeSpawn[node]++;
             }
         }
-        if (portComps.Count == 0 && requiredComps.Count == 0) return (portOnly, requiredOnly);
+        if (!anyMappedPort && !anyMappedReq) return (portOnly, requiredOnly);
 
-        float fallbackReach = joinReach + RoadConstants.RoadWidth * 0.5f;
-        var edges = new (int u, int v)[deckSites.Count];
-        var adj = new Dictionary<int, List<(int next, int edgeIndex)>>();
-        for (int e = 0; e < deckSites.Count; e++)
+        if (spawnPosition is Vector2 sp)
         {
-            RoadCrossing site = deckSites[e];
-            int u = baseMap.ComponentOf(site.FromBank, joinReach, walkedOnly: false);
-            if (u < 0) u = baseMap.ComponentOf(site.FromBank, fallbackReach, walkedOnly: false);
-            int v = baseMap.ComponentOf(site.ToBank, joinReach, walkedOnly: false);
-            if (v < 0) v = baseMap.ComponentOf(site.ToBank, fallbackReach, walkedOnly: false);
-            edges[e] = (u, v);
-            if (u < 0 || v < 0 || u == v) continue;
-            if (!adj.TryGetValue(u, out var listU)) adj[u] = listU = new List<(int, int)>();
-            listU.Add((v, e));
-            if (!adj.TryGetValue(v, out var listV)) adj[v] = listV = new List<(int, int)>();
-            listV.Add((u, e));
+            int spComp = baseMap.ComponentOf(sp, joinReach, walkedOnly: false);
+            if (spComp < 0) spComp = baseMap.ComponentOf(sp, fallbackReach * 2f, walkedOnly: false);
+            if (spComp >= 0 && compToNode.TryGetValue(spComp, out int spNode))
+                nodeSpawn[spNode]++;
         }
 
-        static HashSet<int> ReachableWithout(int start, int skipEdge, Dictionary<int, List<(int next, int edgeIndex)>> graph)
+        // Spatial 2 m bucket index over allCrossings so matching duplicate sites is O(1) instead of O(E * N).
+        const float bucketSize = 2f;
+        var crossingBuckets = new Dictionary<(int bx, int bz), List<RoadCrossing>>(allCrossings.Count);
+        for (int i = 0; i < allCrossings.Count; i++)
         {
-            var visited = new HashSet<int> { start };
-            var queue = new Queue<int>();
-            queue.Enqueue(start);
-            while (queue.Count > 0)
+            RoadCrossing c = allCrossings[i];
+            var key = (Mathf.FloorToInt(c.Center.x / bucketSize), Mathf.FloorToInt(c.Center.y / bucketSize));
+            if (!crossingBuckets.TryGetValue(key, out List<RoadCrossing>? bucket))
+                crossingBuckets[key] = bucket = new List<RoadCrossing>(1);
+            bucket.Add(c);
+        }
+
+        // Single iterative Tarjan bridge-finding + DFS subtree-count pass over the bridge graph: O(V + E).
+        var disc = new int[nodeCount];
+        var low = new int[nodeCount];
+        var parentNode = new int[nodeCount];
+        var parentEdge = new int[nodeCount];
+        var cursor = new int[nodeCount];
+        var subPorts = new int[nodeCount];
+        var subReq = new int[nodeCount];
+        var subDests = new int[nodeCount];
+        var subNodes = new int[nodeCount];
+        var subSpawn = new int[nodeCount];
+        var stack = new List<int>(Math.Min(nodeCount, 256));
+        var compBridges = new List<(int childNode, int edgeIndex)>();
+        int timer = 0;
+
+        static bool IsCutImportant(
+            int markA, int markB,
+            int destsA, int destsB,
+            int nodesA, int nodesB,
+            bool spawnA, bool spawnB)
+        {
+            if (markA > 0 && markB > 0) return true;
+            if (markA == 0 && markB == 0) return false;
+            bool aIsMarked = markA > 0;
+            int destsP = aIsMarked ? destsA : destsB;
+            int destsO = aIsMarked ? destsB : destsA;
+            int nodesP = aIsMarked ? nodesA : nodesB;
+            int nodesO = aIsMarked ? nodesB : nodesA;
+            bool spawnP = aIsMarked ? spawnA : spawnB;
+            bool spawnO = aIsMarked ? spawnB : spawnA;
+            if (spawnO) return true;
+            return !spawnP && destsO > 0 && (destsO > destsP || (destsO == destsP && nodesO >= nodesP));
+        }
+
+        for (int root = 0; root < nodeCount; root++)
+        {
+            if (disc[root] != 0) continue;
+            compBridges.Clear();
+            stack.Clear();
+
+            disc[root] = low[root] = ++timer;
+            parentNode[root] = -1;
+            parentEdge[root] = -1;
+            subPorts[root] = nodePorts[root];
+            subReq[root] = nodeReq[root];
+            subDests[root] = nodeDests[root];
+            subNodes[root] = 1;
+            subSpawn[root] = nodeSpawn[root];
+            stack.Add(root);
+
+            while (stack.Count > 0)
             {
-                int cur = queue.Dequeue();
-                if (!graph.TryGetValue(cur, out var neighbors)) continue;
-                for (int i = 0; i < neighbors.Count; i++)
+                int u = stack[stack.Count - 1];
+                List<(int to, int edgeIndex)> neighbors = adj[u];
+                if (cursor[u] < neighbors.Count)
                 {
-                    if (neighbors[i].edgeIndex == skipEdge) continue;
-                    if (visited.Add(neighbors[i].next))
-                        queue.Enqueue(neighbors[i].next);
+                    (int v, int e) = neighbors[cursor[u]++];
+                    if (e == parentEdge[u]) continue;
+                    if (disc[v] == 0)
+                    {
+                        parentNode[v] = u;
+                        parentEdge[v] = e;
+                        disc[v] = low[v] = ++timer;
+                        subPorts[v] = nodePorts[v];
+                        subReq[v] = nodeReq[v];
+                        subDests[v] = nodeDests[v];
+                        subNodes[v] = 1;
+                        subSpawn[v] = nodeSpawn[v];
+                        stack.Add(v);
+                    }
+                    else if (disc[v] < low[u])
+                    {
+                        low[u] = disc[v];
+                    }
+                }
+                else
+                {
+                    stack.RemoveAt(stack.Count - 1);
+                    int p = parentNode[u];
+                    if (p >= 0)
+                    {
+                        subPorts[p] += subPorts[u];
+                        subReq[p] += subReq[u];
+                        subDests[p] += subDests[u];
+                        subNodes[p] += subNodes[u];
+                        subSpawn[p] += subSpawn[u];
+                        if (low[u] < low[p]) low[p] = low[u];
+                        if (low[u] > disc[p]) compBridges.Add((u, parentEdge[u]));
+                    }
                 }
             }
-            return visited;
-        }
 
-        for (int e = 0; e < deckSites.Count; e++)
-        {
-            (int u, int v) = edges[e];
-            if (u < 0 || v < 0 || u == v) continue;
+            int totPorts = subPorts[root];
+            int totReq = subReq[root];
+            if (totPorts == 0 && totReq == 0) continue;
+            int totDests = subDests[root];
+            int totNodes = subNodes[root];
+            int totSpawn = subSpawn[root];
 
-            HashSet<int> sideU = ReachableWithout(u, e, adj);
-            if (sideU.Contains(v)) continue; // Alternate route exists: not a cut-edge.
-            HashSet<int> sideV = ReachableWithout(v, e, adj);
-
-            bool cutsPort = sideU.Overlaps(portComps) || sideV.Overlaps(portComps);
-            bool cutsRequired = sideU.Overlaps(requiredComps) || sideV.Overlaps(requiredComps);
-            if (!cutsPort && !cutsRequired) continue;
-
-            RoadCrossing site = deckSites[e];
-            for (int i = 0; i < allCrossings.Count; i++)
+            for (int b = 0; b < compBridges.Count; b++)
             {
-                RoadCrossing candidate = allCrossings[i];
-                if (!ReferenceEquals(candidate, site) && !RoadCrossing.SameBanks(candidate, site, BridgeLayout.SameSiteRadius))
-                    continue;
-                if (cutsPort) portOnly.Add(candidate);
-                if (cutsRequired) requiredOnly.Add(candidate);
+                (int child, int edgeIdx) = compBridges[b];
+                int aPorts = subPorts[child], bPorts = totPorts - aPorts;
+                int aReq = subReq[child], bReq = totReq - aReq;
+                int aDests = subDests[child], bDests = totDests - aDests;
+                int aNodes = subNodes[child], bNodes = totNodes - aNodes;
+                bool aSpawn = subSpawn[child] > 0, bSpawn = (totSpawn - subSpawn[child]) > 0;
+
+                bool cutsPort = IsCutImportant(aPorts, bPorts, aDests, bDests, aNodes, bNodes, aSpawn, bSpawn);
+                bool cutsRequired = IsCutImportant(aReq, bReq, aDests, bDests, aNodes, bNodes, aSpawn, bSpawn);
+                if (!cutsPort && !cutsRequired) continue;
+
+                RoadCrossing site = deckSites[edgeIdx];
+                int bx = Mathf.FloorToInt(site.Center.x / bucketSize);
+                int bz = Mathf.FloorToInt(site.Center.y / bucketSize);
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (!crossingBuckets.TryGetValue((bx + dx, bz + dz), out List<RoadCrossing>? bucket)) continue;
+                        for (int i = 0; i < bucket.Count; i++)
+                        {
+                            RoadCrossing candidate = bucket[i];
+                            if (!ReferenceEquals(candidate, site) && !RoadCrossing.SameBanks(candidate, site, BridgeLayout.SameSiteRadius))
+                                continue;
+                            if (cutsPort) portOnly.Add(candidate);
+                            if (cutsRequired) requiredOnly.Add(candidate);
+                        }
+                    }
+                }
             }
         }
 
@@ -444,7 +564,7 @@ public static class BridgeJobSelector
     }
 
     /// <summary>
-    /// Selects bridge jobs for a single newly published island (staged generation, BridgeJobs plan §6).
+    /// Selects bridge jobs for a single newly published island (staged generation).
     /// Produces the exact same selection for that island as full-world <see cref="Select"/>.
     /// </summary>
     public static List<BridgeJobRecord> SelectForIsland(

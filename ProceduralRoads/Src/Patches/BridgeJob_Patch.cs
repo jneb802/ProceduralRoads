@@ -15,7 +15,8 @@ public static class BridgeJob_Patch
         [HarmonyPostfix]
         public static void Postfix(Piece __instance)
         {
-            if (!RoadLifecycleManager.WritesTheNetwork || !BridgeJobRegistry.Ready || __instance == null)
+            if (!BridgeJobRegistry.HasActiveJobs || !RoadLifecycleManager.WritesTheNetwork
+                || ZNetScene.instance == null || ZNet.instance == null || __instance == null)
                 return;
             BridgeJobMonitor.NotifyPieceChange(__instance.transform.position);
         }
@@ -27,7 +28,8 @@ public static class BridgeJob_Patch
         [HarmonyPostfix]
         public static void Postfix(WearNTear __instance)
         {
-            if (!RoadLifecycleManager.WritesTheNetwork || !BridgeJobRegistry.Ready || __instance == null)
+            if (!BridgeJobRegistry.HasActiveJobs || !RoadLifecycleManager.WritesTheNetwork
+                || ZNetScene.instance == null || ZNet.instance == null || __instance == null)
                 return;
             BridgeJobMonitor.NotifyPieceChange(__instance.transform.position);
         }

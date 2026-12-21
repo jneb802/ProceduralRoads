@@ -51,6 +51,9 @@ public static class RoadNetworkSync
     /// RPC (<see cref="Register"/>; the plugin's is RpcHandlers.ValidatedPeers). Before that, no peer is.</summary>
     private static Func<ZNetPeer, bool> s_isValidated = _ => false;
 
+    /// <summary>Whether <paramref name="peer"/> is connected, ready, and validated by the version handshake.</summary>
+    internal static bool IsValidatedPeer(ZNetPeer? peer) => peer != null && peer.IsReady() && s_isValidated(peer);
+
     /// <summary>The network version each peer (by id) was last sent: 0 for "gone". A peer not here was sent nothing yet.</summary>
     private static readonly Dictionary<long, int> s_sent = new();
 

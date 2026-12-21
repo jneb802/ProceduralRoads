@@ -771,7 +771,7 @@ public sealed class BridgeStructures : IStructureSource
     }
 
     /// <summary>
-    /// Filters a crossing's solved pieces down to the bridge job's ruin tier (BridgeJobs plan §2 &amp; §4):
+    /// Filters a crossing's solved pieces down to the bridge job's ruin tier:
     /// <list type="bullet">
     /// <item><see cref="BridgeJobStatus.Completed"/>: empty list (player's bridge stays untouched forever).</item>
     /// <item><see cref="BridgeJobRuinTier.Repair"/>: normal weathered pieces as solved.</item>

@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace ProceduralRoads;
 
-/// <summary>Lifecycle state of a bridge job (BridgeJobs plan §5).</summary>
+/// <summary>Lifecycle state of a bridge job.</summary>
 public enum BridgeJobStatus
 {
     Open = 0,
@@ -38,6 +38,8 @@ public sealed class BridgeJobRecord
     public string OwnerModGuid { get; }
     public string AssigneeId { get; }
     public double ChangedWorldTime { get; }
+    /// <summary>True when a <see cref="BridgeJobStatus.Completed"/> job was completed with player-built pieces in its span (vs API/console completion before zone generation).</summary>
+    public bool CompletedByPlayerPieces { get; }
 
     public Vector2 FromBank2D => new(FromBank.x, FromBank.z);
     public Vector2 ToBank2D => new(ToBank.x, ToBank.z);
@@ -62,7 +64,8 @@ public sealed class BridgeJobRecord
         BridgeJobStatus status,
         string ownerModGuid,
         string assigneeId,
-        double changedWorldTime)
+        double changedWorldTime,
+        bool completedByPlayerPieces = false)
     {
         JobId = jobId ?? "";
         Center = center;
@@ -82,11 +85,14 @@ public sealed class BridgeJobRecord
         OwnerModGuid = ownerModGuid ?? "";
         AssigneeId = assigneeId ?? "";
         ChangedWorldTime = changedWorldTime;
+        CompletedByPlayerPieces = completedByPlayerPieces;
     }
 
-    public BridgeJobRecord WithStatus(BridgeJobStatus status, string ownerModGuid, string assigneeId, double worldTime) =>
+    public BridgeJobRecord WithStatus(BridgeJobStatus status, string ownerModGuid, string assigneeId, double worldTime,
+        bool completedByPlayerPieces = false) =>
         new(JobId, Center, FromBank, ToBank, SpanMeters, DeckHeight, WaterLevel, Biome, CrossingType, Kit, Priority,
-            IslandId, RuinTier, LeaveAbutments, status, ownerModGuid, assigneeId, worldTime);
+            IslandId, RuinTier, LeaveAbutments, status, ownerModGuid, assigneeId, worldTime,
+            status == BridgeJobStatus.Completed && completedByPlayerPieces);
 
     public BridgeJobRecord WithUpdatedGeometry(RoadCrossing crossing, float deckHeight) =>
         new(
@@ -107,7 +113,8 @@ public sealed class BridgeJobRecord
             Status,
             OwnerModGuid,
             AssigneeId,
-            ChangedWorldTime);
+            ChangedWorldTime,
+            CompletedByPlayerPieces);
 
     public bool MatchesCrossing(RoadCrossing crossing, float radius = BridgeLayout.SameSiteRadius) =>
         RoadCrossing.SameBanks(crossing, FromBank2D, ToBank2D, radius);
@@ -134,6 +141,7 @@ public sealed class BridgeJobRecord
 /// </summary>
 public static class BridgeJobRegistry
 {
+    internal const string RecordName = "ProceduralRoads_BridgeJobs";
     internal const int FormatVersion = 1;
     private const int Magic = 0x314A4250; // "PBJ1"
     private const int MaxSavedJobs = 100_000;
@@ -148,6 +156,83 @@ public static class BridgeJobRegistry
     private static int s_linkRevision;
     private static int s_uncompletedCount;
     private static string? s_lastUpdatedJobId;
+    private static volatile bool s_hasActiveJobs;
+    private static volatile HashSet<Vector2s>? s_corridorZones;
+    private static volatile Dictionary<Vector2s, BridgeJobRecord[]>? s_jobsByZone;
+    private static volatile Dictionary<string, Vector2s[]>? s_zonesByJob;
+    private static volatile BridgeJobRecord[] s_recordsArray = Array.Empty<BridgeJobRecord>();
+
+    /// <summary>Lock-free check of whether bridge jobs are active and at least one job is registered.</summary>
+    internal static bool HasActiveJobs => s_hasActiveJobs;
+
+    /// <summary>Lock-free immutable snapshot of all zones intersecting any active job corridor (null when none).</summary>
+    internal static HashSet<Vector2s>? CorridorZonesSnapshot => s_corridorZones;
+
+    /// <summary>Lock-free lookup of registered jobs whose corridor touches <paramref name="zone"/>, or null.</summary>
+    internal static BridgeJobRecord[]? JobsInZone(Vector2s zone)
+    {
+        Dictionary<Vector2s, BridgeJobRecord[]>? byZone = s_jobsByZone;
+        return byZone != null && byZone.TryGetValue(zone, out BridgeJobRecord[]? jobs) ? jobs : null;
+    }
+
+    /// <summary>Returns cached corridor zones for <paramref name="job"/> without per-tick HashSet allocations.</summary>
+    internal static Vector2s[] GetCorridorZones(BridgeJobRecord job)
+    {
+        Dictionary<string, Vector2s[]>? map = s_zonesByJob;
+        if (map != null && map.TryGetValue(job.JobId, out Vector2s[]? cached))
+            return cached;
+        HashSet<Vector2s> computed = BridgeJobEvaluator.CorridorZones(job.FromBank2D, job.ToBank2D);
+        var arr = new Vector2s[computed.Count];
+        computed.CopyTo(arr);
+        return arr;
+    }
+
+    /// <summary>Lock-free immutable snapshot array of all current records in canonical world order.</summary>
+    internal static BridgeJobRecord[] SnapshotArray() => s_recordsArray;
+
+    private static void RebuildSpatialCachesLocked()
+    {
+        if (!s_enabled || !s_hasRegistry || s_records.Count == 0)
+        {
+            s_recordsArray = s_records.Count == 0 ? Array.Empty<BridgeJobRecord>() : s_records.ToArray();
+            s_corridorZones = null;
+            s_jobsByZone = null;
+            s_zonesByJob = null;
+            s_hasActiveJobs = false;
+            return;
+        }
+
+        BridgeJobRecord[] arr = s_records.ToArray();
+        var allZones = new HashSet<Vector2s>();
+        var zonesByJob = new Dictionary<string, Vector2s[]>(arr.Length, StringComparer.Ordinal);
+        var listsByZone = new Dictionary<Vector2s, List<BridgeJobRecord>>();
+        for (int i = 0; i < arr.Length; i++)
+        {
+            BridgeJobRecord rec = arr[i];
+            HashSet<Vector2s> zones = BridgeJobEvaluator.CorridorZones(rec.FromBank2D, rec.ToBank2D);
+            var zoneArr = new Vector2s[zones.Count];
+            int idx = 0;
+            foreach (Vector2s z in zones)
+            {
+                zoneArr[idx++] = z;
+                allZones.Add(z);
+                if (!listsByZone.TryGetValue(z, out List<BridgeJobRecord>? list))
+                    listsByZone[z] = list = new List<BridgeJobRecord>(1);
+                list.Add(rec);
+            }
+            zonesByJob[rec.JobId] = zoneArr;
+        }
+
+        var byZone = new Dictionary<Vector2s, BridgeJobRecord[]>(listsByZone.Count);
+        foreach (var kv in listsByZone)
+            byZone[kv.Key] = kv.Value.ToArray();
+
+        s_recordsArray = arr;
+        s_zonesByJob = zonesByJob;
+        s_jobsByZone = byZone;
+        s_corridorZones = allZones;
+        s_hasActiveJobs = true;
+    }
 
     /// <summary>Whether bridge jobs are enabled for the network currently in hand on this peer.</summary>
     public static bool Enabled { get { lock (s_gate) return s_enabled; } }
@@ -217,6 +302,7 @@ public static class BridgeJobRegistry
             s_hasRegistry = false;
             s_uncompletedCount = 0;
             s_lastUpdatedJobId = null;
+            RebuildSpatialCachesLocked();
             if (hadAny) s_revision++;
             if (hadLinks) s_linkRevision++;
         }
@@ -344,20 +430,22 @@ public static class BridgeJobRegistry
             s_hasRegistry = true;
             s_uncompletedCount = uncompleted;
             s_lastUpdatedJobId = null;
+            RebuildSpatialCachesLocked();
             s_revision++;
             if (bumpLinkRevision) s_linkRevision++;
         }
+        BridgeJobMonitor.Reset();
         RaiseChanged(fullSnapshot: true, null);
     }
 
     /// <summary>
-    /// Reconciles previous bridge jobs against a newly generated network's crossings (BridgeJobs plan §2, §6):
+    /// Reconciles earlier bridge jobs against a newly generated network's crossings:
     /// <list type="bullet">
     /// <item>Keeps <c>completed</c> and <c>restored</c> jobs whose crossing still exists (even when jobs are turned off,
     /// so player bridges are never overwritten).</item>
     /// <item>Keeps jobs in <see cref="NetworkCutoff.Excludes"/> zones whose crossing still exists.</item>
     /// <item>Preserves existing job IDs across minor bank endpoint shifts when matched by bank endpoints.</item>
-    /// <item>Retires jobs whose crossing is no longer in the network.</item>
+    /// <item>Retires jobs whose crossing is absent from the network.</item>
     /// </list>
     /// </summary>
     public static List<BridgeJobRecord> Reconcile(
@@ -453,6 +541,28 @@ public static class BridgeJobRegistry
         return best;
     }
 
+    private static (HashSet<RoadCrossing>? portOnlyLinks, HashSet<RoadCrossing>? requiredOnlyLinks) AnalyzeLinkImportanceOnGrid(
+        IReadOnlyList<RoadCrossing> crossings,
+        IReadOnlyList<(string name, Vector2 position, float radius)> locations,
+        RoadRules rules,
+        Vector2? spawnPosition = null)
+    {
+        if (crossings.Count == 0 || locations.Count == 0)
+            return (null, null);
+
+        var sourcePoints = new List<RoadTopology.SourcePoint>();
+        foreach (RoadSpatialGrid.RoadPoint p in RoadSpatialGrid.SnapshotAllRoadPoints())
+            if (!p.cutOnly) sourcePoints.Add(new RoadTopology.SourcePoint(p.p, p.h, p.w, p.IsRoad));
+        if (sourcePoints.Count == 0)
+            return (null, null);
+
+        var stairLinks = new List<RoadTopology.SourceLink>();
+        foreach (StairRun run in StairStructures.Runs)
+            stairLinks.Add(RoadNetworkGenerator.TopologyLink(run));
+
+        return BridgeJobSelector.AnalyzeLinkImportance(sourcePoints, crossings, stairLinks, locations, rules, spawnPosition: spawnPosition);
+    }
+
     /// <summary>
     /// Post-generation entry called by <see cref="RoadNetworkGenerator.CompleteGeneration"/> after all roads,
     /// stairs and crossings are finalized and canonically sorted.
@@ -467,11 +577,13 @@ public static class BridgeJobRegistry
         BridgeJobConfig config = rules.BridgeJobs;
         int seed = world.GetSeed();
         int starterIslandId = -1;
+        Vector2? spawnPos = null;
         for (int i = 0; i < islands.Count; i++)
         {
-            if (islands[i].Spawn.HasValue)
+            if (islands[i].Spawn is Vector3 sp)
             {
                 starterIslandId = islands[i].Island.Id;
+                spawnPos = new Vector2(sp.x, sp.z);
                 break;
             }
         }
@@ -488,28 +600,13 @@ public static class BridgeJobRegistry
         List<BridgeJobRecord> selected;
         if (config.Enabled)
         {
-            HashSet<RoadCrossing>? portOnlyLinks = null;
-            HashSet<RoadCrossing>? requiredOnlyLinks = null;
-            if (crossings.Count > 0 && islands.Count > 0)
+            var locations = new List<(string name, Vector2 position, float radius)>();
+            for (int i = 0; i < islands.Count; i++)
             {
-                var sourcePoints = new List<RoadTopology.SourcePoint>();
-                foreach (RoadSpatialGrid.RoadPoint p in RoadSpatialGrid.SnapshotAllRoadPoints())
-                    if (!p.cutOnly) sourcePoints.Add(new RoadTopology.SourcePoint(p.p, p.h, p.w, p.IsRoad));
-                if (sourcePoints.Count > 0)
-                {
-                    var stairLinks = new List<RoadTopology.SourceLink>();
-                    foreach (StairRun run in StairStructures.Runs)
-                        stairLinks.Add(RoadNetworkGenerator.TopologyLink(run));
-                    var locations = new List<(string name, Vector2 position, float radius)>();
-                    for (int i = 0; i < islands.Count; i++)
-                    {
-                        foreach (var loc in islands[i].Locations)
-                            locations.Add((loc.name, new Vector2(loc.position.x, loc.position.z), loc.radius));
-                    }
-                    (portOnlyLinks, requiredOnlyLinks) = BridgeJobSelector.AnalyzeLinkImportance(
-                        sourcePoints, crossings, stairLinks, locations, rules);
-                }
+                foreach (var loc in islands[i].Locations)
+                    locations.Add((loc.name, new Vector2(loc.position.x, loc.position.z), loc.radius));
             }
+            var (portOnlyLinks, requiredOnlyLinks) = AnalyzeLinkImportanceOnGrid(crossings, locations, rules, spawnPos);
 
             selected = BridgeJobSelector.Select(
                 crossings,
@@ -539,6 +636,45 @@ public static class BridgeJobRegistry
     }
 
     /// <summary>
+    /// Staged island publication entry called by <see cref="RoadNetworkGenerator.PublishStagedIsland"/>:
+    /// runs the same port-only and required-location link-importance analysis as <see cref="SelectAndReconcile"/>
+    /// so staged islands receive identical bridge jobs to full-world generation.
+    /// </summary>
+    internal static int PublishStagedIslandJobs(
+        WorldGenerator world,
+        RoadRules rules,
+        RoadNetworkGenerator.IslandWork islandWork,
+        IReadOnlyList<RoadCrossing> islandCrossings)
+    {
+        BridgeJobConfig config = rules.BridgeJobs;
+        if (!config.Enabled) return 0;
+
+        var locations = new List<(string name, Vector2 position, float radius)>(islandWork.Locations.Count);
+        foreach (var loc in islandWork.Locations)
+            locations.Add((loc.name, new Vector2(loc.position.x, loc.position.z), loc.radius));
+
+        Vector2? spawnPos = islandWork.Spawn is Vector3 sp ? new Vector2(sp.x, sp.z) : null;
+        var (portOnlyLinks, requiredOnlyLinks) = AnalyzeLinkImportanceOnGrid(islandCrossings, locations, rules, spawnPos);
+        int added = PublishIslandJobs(
+            islandId: islandWork.Island.Id,
+            isStarterIsland: islandWork.Spawn.HasValue,
+            islandCrossings: islandCrossings,
+            worldSeed: world.GetSeed(),
+            config: config,
+            world: world,
+            rules: rules,
+            isImportantLink: requiredOnlyLinks != null ? c => requiredOnlyLinks.Contains(c) : null,
+            isPortOnlyLink: portOnlyLinks != null ? c => portOnlyLinks.Contains(c) : null);
+
+        if (added > 0)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
+                $"[BRIDGEJOBS] Staged island {islandWork.Island.Id}: added {added} bridge job(s) ({Count} total, {s_uncompletedCount} open/claimed).");
+        }
+        return added;
+    }
+
+    /// <summary>
     /// Staged generation helper: scores only a newly published island and appends its chosen jobs deterministically,
     /// bumping Revision and LinkRevision when any record is added.
     /// </summary>
@@ -553,18 +689,20 @@ public static class BridgeJobRegistry
         Func<RoadCrossing, Heightmap.Biome>? biomeOf = null,
         Func<RoadCrossing, bool>? isImportantLink = null,
         Func<Vector2s, bool>? isZoneExcluded = null,
-        Func<RoadCrossing, bool>? isAlreadyBuilt = null)
+        Func<RoadCrossing, bool>? isAlreadyBuilt = null,
+        Func<RoadCrossing, bool>? isPortOnlyLink = null)
     {
         if (!config.Enabled) return 0;
         List<BridgeJobRecord> chosen = BridgeJobSelector.SelectForIsland(
             islandId, isStarterIsland, islandCrossings, worldSeed, config, world, rules,
-            biomeOf, isImportantLink, isZoneExcluded, isAlreadyBuilt, CurrentWorldTime());
+            biomeOf, isImportantLink, isZoneExcluded, isAlreadyBuilt, CurrentWorldTime(), isPortOnlyLink);
         if (chosen.Count == 0)
         {
             lock (s_gate)
             {
                 s_enabled = true;
                 s_hasRegistry = true;
+                RebuildSpatialCachesLocked();
             }
             return 0;
         }
@@ -590,6 +728,7 @@ public static class BridgeJobRegistry
                 s_revision++;
                 s_linkRevision++;
             }
+            RebuildSpatialCachesLocked();
         }
         if (added > 0)
             RaiseChanged(fullSnapshot: true, null);
@@ -637,6 +776,7 @@ public static class BridgeJobRegistry
             s_records[idx] = current.WithStatus(BridgeJobStatus.Claimed, owner, assignee, CurrentWorldTime());
             s_lastUpdatedJobId = jobId;
             s_revision++;
+            RebuildSpatialCachesLocked();
             mutated = true;
         }
 
@@ -681,6 +821,7 @@ public static class BridgeJobRegistry
             s_records[idx] = current.WithStatus(BridgeJobStatus.Open, "", "", CurrentWorldTime());
             s_lastUpdatedJobId = jobId;
             s_revision++;
+            RebuildSpatialCachesLocked();
         }
 
         PersistIfPossible();
@@ -688,7 +829,8 @@ public static class BridgeJobRegistry
         return true;
     }
 
-    internal static bool TryComplete(string? jobId, string? ownerModGuid, string? completedById, out string reason, bool requireServer = true)
+    internal static bool TryComplete(string? jobId, string? ownerModGuid, string? completedById, out string reason,
+        bool requireServer = true, bool? completedByPlayerPieces = null)
     {
         reason = "";
         if (requireServer && !RoadLifecycleManager.HoldsTheNetwork)
@@ -700,6 +842,18 @@ public static class BridgeJobRegistry
 
         string owner = ownerModGuid?.Trim() ?? "";
         string completer = completedById?.Trim() ?? "";
+        BridgeJobRecord? snapshotForCheck;
+        lock (s_gate)
+        {
+            if (!s_indexById.TryGetValue(jobId!, out int idxCheck))
+            {
+                reason = $"unknown bridge job '{jobId}'";
+                return false;
+            }
+            snapshotForCheck = s_records[idxCheck];
+        }
+        bool byPlayerPieces = completedByPlayerPieces ?? BridgeJobEvaluator.HasPlayerPiecesInSpan(snapshotForCheck);
+
         lock (s_gate)
         {
             if (!s_indexById.TryGetValue(jobId!, out int idx))
@@ -722,13 +876,16 @@ public static class BridgeJobRegistry
             s_records[idx] = current.WithStatus(BridgeJobStatus.Completed,
                 owner.Length > 0 ? owner : current.OwnerModGuid,
                 completer.Length > 0 ? completer : current.AssigneeId,
-                CurrentWorldTime());
+                CurrentWorldTime(),
+                completedByPlayerPieces: byPlayerPieces);
             s_uncompletedCount = Math.Max(0, s_uncompletedCount - 1);
             s_lastUpdatedJobId = jobId;
             s_revision++;
             s_linkRevision++;
+            RebuildSpatialCachesLocked();
         }
 
+        BridgeJobMonitor.NotifyJobStatusChanged(jobId!);
         StructurePlans.InvalidatePlans();
         PersistIfPossible();
         RaiseChanged(fullSnapshot: false, jobId);
@@ -767,8 +924,10 @@ public static class BridgeJobRegistry
             s_lastUpdatedJobId = jobId;
             s_revision++;
             s_linkRevision++;
+            RebuildSpatialCachesLocked();
         }
 
+        BridgeJobMonitor.NotifyJobStatusChanged(jobId!);
         StructurePlans.InvalidatePlans();
         PersistIfPossible();
         RaiseChanged(fullSnapshot: false, jobId);
@@ -811,8 +970,10 @@ public static class BridgeJobRegistry
             s_lastUpdatedJobId = jobId;
             s_revision++;
             s_linkRevision++;
+            RebuildSpatialCachesLocked();
         }
 
+        BridgeJobMonitor.NotifyJobStatusChanged(jobId!);
         StructurePlans.InvalidatePlans();
         PersistIfPossible();
         RaiseChanged(fullSnapshot: false, jobId);
@@ -969,7 +1130,9 @@ public static class BridgeJobRegistry
                 s_hasRegistry = true;
                 s_revision++;
                 if (linkChanged) s_linkRevision++;
+                RebuildSpatialCachesLocked();
             }
+            RaiseChanged(fullSnapshot: false, updated.JobId);
             return true;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException)
@@ -999,6 +1162,7 @@ public static class BridgeJobRegistry
         w.Write(rec.OwnerModGuid);
         w.Write(rec.AssigneeId);
         w.Write(rec.ChangedWorldTime);
+        w.Write(rec.CompletedByPlayerPieces);
     }
 
     private static BridgeJobRecord ReadRecord(BinaryReader r)
@@ -1029,11 +1193,12 @@ public static class BridgeJobRegistry
         double changedTime = r.ReadDouble();
         if (double.IsNaN(changedTime) || double.IsInfinity(changedTime))
             throw new InvalidDataException($"non-finite changedWorldTime {changedTime}");
+        bool completedByPlayerPieces = r.ReadBoolean();
 
         return new BridgeJobRecord(
             jobId, center, fromBank, toBank, span, deckHeight, waterLevel, biome,
             crossingType, kit, priority, islandId, (BridgeJobRuinTier)tierRaw, leaveAbutments,
-            (BridgeJobStatus)statusRaw, ownerModGuid, assigneeId, changedTime);
+            (BridgeJobStatus)statusRaw, ownerModGuid, assigneeId, changedTime, completedByPlayerPieces);
     }
 
     private static void WriteVec3(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
@@ -1080,14 +1245,17 @@ public static class BridgeJobRegistry
     private static void RaiseChanged(bool fullSnapshot, string? jobId)
     {
         Action<bool, string?>? handlers = Changed;
-        if (handlers == null) return;
-        foreach (Delegate d in handlers.GetInvocationList())
+        if (handlers != null)
         {
-            try { ((Action<bool, string?>)d)(fullSnapshot, jobId); }
-            catch (Exception e) when (!(e is OutOfMemoryException))
+            foreach (Delegate d in handlers.GetInvocationList())
             {
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError("[BRIDGEJOBS] Change listener failed: " + e);
+                try { ((Action<bool, string?>)d)(fullSnapshot, jobId); }
+                catch (Exception e) when (!(e is OutOfMemoryException))
+                {
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError("[BRIDGEJOBS] Change listener failed: " + e);
+                }
             }
         }
+        RoadBridgeJobsApi.NotifyJobsChanged();
     }
 }

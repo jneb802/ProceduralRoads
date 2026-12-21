@@ -5,9 +5,8 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The versioned location registration and query API shared by companion mods (MWL, RoadClutter, BridgeJobs;
-/// BridgeJobs plan §1 &amp; RoadClutter plan §5). Registration works on every peer; destination reach queries answer
-/// on the server.
+/// The versioned location registration and query API shared by companion mods.
+/// Registration works on every peer before or after generation; destination reach queries answer on the server.
 /// Bind by reflection and check <see cref="ApiVersion"/>: any change to a member's meaning or signature changes the version.
 /// </summary>
 public static class RoadLocationsApi
@@ -15,25 +14,55 @@ public static class RoadLocationsApi
     /// <summary>1: initial shared road locations contract. Changes on any change of member meaning or signature.</summary>
     public const int ApiVersion = 1;
 
+    private static readonly object s_revisionGate = new();
+    private static bool s_revisionInitialized;
+    private static int s_lastRegistrationRevision;
+    private static int s_lastNetworkVersion;
+    private static int s_revision;
+
     /// <summary>The road network version (<see cref="RoadSpatialGrid.RoadNetworkVersion"/>) currently in hand.</summary>
     public static int NetworkVersion => RoadSpatialGrid.RoadNetworkVersion;
 
-    /// <summary>Whether a road network is currently in hand on this peer.</summary>
+    /// <summary>True when a road network is currently in hand on this peer; location registration methods work even before Ready is true.</summary>
     public static bool Ready => RoadLifecycleManager.HasNetwork;
 
-    /// <summary>Changes whenever registrations or the loaded road network change.</summary>
-    public static int Revision => unchecked(RoadNetworkGenerator.LocationRegistrationRevision + RoadSpatialGrid.RoadNetworkVersion);
+    /// <summary>Monotonic revision that advances whenever registrations or the loaded road network version change (never collides across counter pairs).</summary>
+    public static int Revision
+    {
+        get
+        {
+            int reg = RoadNetworkGenerator.LocationRegistrationRevision;
+            int net = RoadSpatialGrid.RoadNetworkVersion;
+            lock (s_revisionGate)
+            {
+                if (!s_revisionInitialized)
+                {
+                    s_revisionInitialized = true;
+                    s_lastRegistrationRevision = reg;
+                    s_lastNetworkVersion = net;
+                    if (reg != 0 || net != 0) s_revision = 1;
+                }
+                else if (reg != s_lastRegistrationRevision || net != s_lastNetworkVersion)
+                {
+                    s_lastRegistrationRevision = reg;
+                    s_lastNetworkVersion = net;
+                    s_revision++;
+                }
+                return s_revision;
+            }
+        }
+    }
 
     /// <summary>Registers a custom candidate location name for future road generation (versioned home of <see cref="RoadNetworkGenerator.RegisterLocation"/>).</summary>
     public static bool RegisterLocation(string locationName) => RoadNetworkGenerator.RegisterLocationInternal(locationName);
 
-    /// <summary>Unregisters a previously registered custom location name.</summary>
+    /// <summary>Unregisters a custom location name.</summary>
     public static bool UnregisterLocation(string locationName) => RoadNetworkGenerator.UnregisterLocationInternal(locationName);
 
     /// <summary>Registers a location name as required for road generation (protected past the island destination quota).</summary>
     public static bool RegisterRequiredLocation(string locationName) => RoadNetworkGenerator.RegisterRequiredLocationInternal(locationName);
 
-    /// <summary>Unregisters a previously registered required location name.</summary>
+    /// <summary>Unregisters a required location name.</summary>
     public static bool UnregisterRequiredLocation(string locationName) => RoadNetworkGenerator.UnregisterRequiredLocationInternal(locationName);
 
     /// <summary>Returns all currently registered and configured (custom + required) location names in sorted order.</summary>

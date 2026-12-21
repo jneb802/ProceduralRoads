@@ -17,7 +17,7 @@ public class UnreadRecordTests : System.IDisposable
 
     public void Dispose()
     {
-        RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); StructureAppendQueue.Reset(); StairStructures.Reset(); BuiltBridges.Reset(); BuiltStairs.Reset();
+        RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); StructureAppendQueue.Reset(); StairStructures.Reset(); BuiltBridges.Reset(); BuiltStairs.Reset(); BridgeJobRegistry.Reset();
         RoadNetworkGenerator.RestoreReachedLocations();
         _world.Dispose();
     }
@@ -110,6 +110,7 @@ public class UnreadRecordTests : System.IDisposable
     [InlineData("ProceduralRoads_ReachedLocations")]
     [InlineData("ProceduralRoads_LaidRoads")]
     [InlineData("ProceduralRoads_CommitLog")]
+    [InlineData(BridgeJobRegistry.RecordName)]
     public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key)
     {
         _world.WithZdos();

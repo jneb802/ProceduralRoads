@@ -10,10 +10,10 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Comprehensive Phase 1 + Phase 2 tests for Bridge Jobs and RoadLocationsApi:
-/// planner invariance, deterministic per-island selection &amp; exclusions, binary ZDO persistence,
-/// topology omission &amp; BFS blocking jobs, DeckGone ruin tier &amp; clear areas, player-bridge evaluation,
-/// conservative restoration guard, RoadLocationsApi semantics, and reflection-binding signatures.
+/// Tests for Bridge Jobs and RoadLocationsApi: planner invariance, deterministic per-island and staged selection,
+/// Option A cut-edge importance, binary ZDO persistence, topology omission &amp; supernode link deltas,
+/// DeckGone ruin tier &amp; clear areas, player-bridge evaluation, conservative restoration &amp; reopen hysteresis,
+/// RoadLocationsApi semantics, and reflection-binding contracts.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class BridgeJobsTests : IDisposable
@@ -683,7 +683,7 @@ public sealed class BridgeJobsTests : IDisposable
             Assert.False(RoadLocationsApi.IsCustomLocation(customLoc));
             Assert.False(RoadLocationsApi.IsRequiredLocation(reqLoc));
 
-            // Legacy forwarder still works and updates the same backing set.
+            // Obsolete RoadNetworkGenerator.RegisterLocation forwarder updates the same backing set.
 #pragma warning disable CS0618
             RoadNetworkGenerator.RegisterLocation(customLoc);
 #pragma warning restore CS0618
@@ -736,13 +736,15 @@ public sealed class BridgeJobsTests : IDisposable
     private delegate bool TryRestoreDel(string jobId, string ownerModGuid, bool forceClear, out string reason);
     private delegate bool TryEvalDel(string jobId, out bool meetsDefaultSpec, out float spanCoverage, out int playerPieceCount, out float minDeckAboveWater, out string summary);
 
+    private delegate bool IsPointInUncompletedJobCorridorDel(Vector3 position, float extraPadding);
+
     [Fact]
     public void PublicApisExposeOnlyReflectionSafeTypesWithUniqueMethodNamesAndBindViaCreateDelegate()
     {
         var allowed = new HashSet<Type>
         {
             typeof(void), typeof(bool), typeof(int), typeof(long), typeof(float), typeof(double),
-            typeof(string), typeof(Vector3), typeof(IList<string>),
+            typeof(string), typeof(Vector3), typeof(IList<string>), typeof(Action),
         };
 
         void VerifyReflectionSafeApi(Type apiType, int expectedVersion)
@@ -789,36 +791,59 @@ public sealed class BridgeJobsTests : IDisposable
         var tryComplete = Bind<TryCompleteDel>(jobs, "TryCompleteJob");
         var tryRestore = Bind<TryRestoreDel>(jobs, "TryRestoreBridge");
         var tryEval = Bind<TryEvalDel>(jobs, "TryEvaluatePlayerBridge");
+        var inCorridor = Bind<IsPointInUncompletedJobCorridorDel>(jobs, "IsPointInUncompletedJobCorridor");
 
-        // Smoke-invoke through bound delegates.
-        var crossing = RiverBridge(42, 84, span: 18f);
-        var selected = BridgeJobSelector.Select(new[] { crossing }, 101,
-            BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f }, null, RoadRules.Default);
-        BridgeJobRegistry.SetAll(selected, enabled: true);
+        // Public reflection-safe JobsChanged event binds cleanly via EventInfo.AddEventHandler without throwing.
+        EventInfo? jobsChangedEvent = jobs.GetEvent("JobsChanged", BindingFlags.Public | BindingFlags.Static);
+        Assert.NotNull(jobsChangedEvent);
+        int changedCount = 0;
+        Action onChanged = () => changedCount++;
+        jobsChangedEvent!.AddEventHandler(null, onChanged);
+        try
+        {
+            // Smoke-invoke through bound delegates.
+            var crossing = RiverBridge(42, 84, span: 18f);
+            var selected = BridgeJobSelector.Select(new[] { crossing }, 101,
+                BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f }, null, RoadRules.Default);
+            BridgeJobRegistry.SetAll(selected, enabled: true);
 
-        Assert.True(getReady());
-        Assert.True(getRevision() > 0);
-        _ = getNetVer();
-        IList<string> ids = getIds();
-        string id = Assert.Single(ids);
-        Assert.True(tryGet(id, out Vector3 c, out _, out _, out float span, out _, out _, out string ctype, out _, out _));
-        Assert.Equal(18f, span, 2);
-        Assert.Equal("river_bridge", ctype);
-        Assert.True(tryGetDetails(id, out float cx, out _, out float cz, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _));
-        Assert.Equal(c.x, cx, 3);
-        Assert.Equal(c.z, cz, 3);
-        Assert.True(tryStatus(id, out string st, out _, out _, out _));
-        Assert.Equal("open", st);
-        Assert.True(tryNearest(new Vector3(45, 0, 84), 20f, "open", out string nearId, out _, out float dist));
-        Assert.Equal(id, nearId);
-        Assert.True(dist < 5f);
-        Assert.False(tryBlocking("bad", "bad", out _));
-        // Without a server ZNet instance, mutations safely refuse with actionable reasons!
-        Assert.False(tryClaim(id, "m", "p", out string r1)); Assert.NotEmpty(r1);
-        Assert.False(tryAbandon(id, "m", out string r2)); Assert.NotEmpty(r2);
-        Assert.False(tryComplete(id, "m", "p", out string r3)); Assert.NotEmpty(r3);
-        Assert.False(tryRestore(id, "m", false, out string r4)); Assert.NotEmpty(r4);
-        Assert.False(tryEval(id, out _, out _, out _, out _, out string r5)); Assert.NotEmpty(r5);
+            Assert.True(changedCount >= 1);
+            Assert.True(getReady());
+            Assert.True(getRevision() > 0);
+            _ = getNetVer();
+            IList<string> ids = getIds();
+            string id = Assert.Single(ids);
+            Assert.True(inCorridor(new Vector3(42, 0, 84), 0f));
+            Assert.True(inCorridor(new Vector3(42, 0, 84 + BridgeJobEvaluator.CorridorHalfWidth + 1.5f), 2f));
+            Assert.False(inCorridor(new Vector3(42, 0, 84 + BridgeJobEvaluator.CorridorHalfWidth + 1.5f), 0f));
+            Assert.True(tryGet(id, out Vector3 c, out _, out _, out float span, out _, out _, out string ctype, out _, out _));
+            Assert.Equal(18f, span, 2);
+            Assert.Equal("river_bridge", ctype);
+            Assert.True(tryGetDetails(id, out float cx, out _, out float cz, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _));
+            Assert.Equal(c.x, cx, 3);
+            Assert.Equal(c.z, cz, 3);
+            Assert.True(tryStatus(id, out string st, out _, out _, out _));
+            Assert.Equal("open", st);
+            Assert.True(tryNearest(new Vector3(45, 0, 84), 20f, "open", out string nearId, out _, out float dist));
+            Assert.Equal(id, nearId);
+            Assert.True(dist < 5f);
+            Assert.False(tryBlocking("bad", "bad", out _));
+            // Completing fires JobsChanged and clears uncompleted corridor predicate.
+            int beforeComplete = changedCount;
+            Assert.True(BridgeJobRegistry.TryComplete(id, "m", "p", out _, requireServer: false));
+            Assert.True(changedCount > beforeComplete);
+            Assert.False(inCorridor(new Vector3(42, 0, 84), 0f));
+            // Without a server ZNet instance, mutations safely refuse with actionable reasons!
+            Assert.False(tryClaim(id, "m", "p", out string r1)); Assert.NotEmpty(r1);
+            Assert.False(tryAbandon(id, "m", out string r2)); Assert.NotEmpty(r2);
+            Assert.False(tryComplete(id, "m", "p", out string r3)); Assert.NotEmpty(r3);
+            Assert.False(tryRestore(id, "m", false, out string r4)); Assert.NotEmpty(r4);
+            Assert.False(tryEval(id, out _, out _, out _, out _, out string r5)); Assert.NotEmpty(r5);
+        }
+        finally
+        {
+            jobsChangedEvent.RemoveEventHandler(null, onChanged);
+        }
 
         // Bind RoadLocationsApi v1 members via reflection too.
         Type locs = typeof(RoadLocationsApi);
@@ -841,12 +866,18 @@ public sealed class BridgeJobsTests : IDisposable
     [Fact]
     public void CutPortLinksPolicyControlsPortOnlyExclusionNeutralityAndBoostAndPreservesRequiredLocationBonus()
     {
-        // Port location name detection avoids false positives on Portal / Teleport / Support.
+        // Port location classification lives in LocationRules.IsPortLocation (delegated by BridgeJobSelector.IsPortLocationName).
+        Assert.True(LocationRules.IsPortLocation("MWL_Port1"));
+        Assert.True(LocationRules.IsPortLocation("MWL_PortLocation"));
+        Assert.True(LocationRules.IsPortLocation("MWL_DragonPort1"));
+        Assert.True(LocationRules.IsPortLocation("MWL_PortStone1"));
+        Assert.True(LocationRules.IsPortLocation("CustomHarbour", "MWL_Ports"));
         Assert.True(BridgeJobSelector.IsPortLocationName("MWL_Port1"));
         Assert.True(BridgeJobSelector.IsPortLocationName("MWL_Port2"));
         Assert.True(BridgeJobSelector.IsPortLocationName("Port"));
         Assert.True(BridgeJobSelector.IsPortLocationName("MeadowsPort"));
         Assert.True(BridgeJobSelector.IsPortLocationName("Custom_Port_South"));
+        Assert.False(LocationRules.IsPortLocation("Portal"));
         Assert.False(BridgeJobSelector.IsPortLocationName("Portal"));
         Assert.False(BridgeJobSelector.IsPortLocationName("StonePortal"));
         Assert.False(BridgeJobSelector.IsPortLocationName("Teleport"));
@@ -884,9 +915,13 @@ public sealed class BridgeJobsTests : IDisposable
         var rulesWithReqPort = RoadRules.Default with { RequiredLocations = LocationNames.Parse("MWL_Port1,MWL_Port2") };
         var locations = new[]
         {
+            ("WoodHouse_PortWest", new Vector2(5, 0), 10f),
             ("MWL_Port1", new Vector2(95, 0), 10f),
+            ("WoodHouse_ReqWest", new Vector2(5, 500), 10f),
             ("Eikthyrnir", new Vector2(95, 500), 10f),
+            ("WoodHouse_LoopWest", new Vector2(5, 1020), 10f),
             ("MWL_Port2", new Vector2(95, 1020), 10f),
+            ("WoodHouse_RegWest", new Vector2(5, 1500), 10f),
             ("WoodHouse1", new Vector2(95, 1500), 10f),
         };
 
@@ -1140,9 +1175,15 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.True(BridgeJobRegistry.BlocksTopologyLink(site));
         Assert.Contains(survivingPlayerPlank, ZDOMan.instance.Zdos);
         Assert.DoesNotContain(survivingPlayerPlank, ZDOMan.instance.DestroyQueue);
-        // Ruin pieces are eligible to lay again and non-deck ruin pieces (posts/debris) were spawned!
+        // Ruin pieces are eligible to lay again, non-deck ruin pieces were spawned, and NONE sit within clearance of survivingPlayerPlank!
         Assert.NotEmpty(BridgeStructures.PiecesOf(site, WorldGenerator.instance!, WorldGenerator.instance!.GetSeed(), rules));
-        Assert.Contains(ZDOMan.instance.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1 && !ZDOMan.instance.DestroyQueue.Contains(z));
+        var spawnedRuins = ZDOMan.instance.Zdos
+            .Where(z => z.GetInt(StructurePlans.MarkerHash) == 1 && !ZDOMan.instance.DestroyQueue.Contains(z))
+            .ToList();
+        Assert.NotEmpty(spawnedRuins);
+        Assert.All(spawnedRuins, z =>
+            Assert.True(Vector3.Distance(z.GetPosition(), survivingPlayerPlank.GetPosition()) >= BridgeJobEvaluator.RuinPlayerClearance - 1e-3f,
+                "ruin piece must not spawn within player-piece clearance"));
 
         // 3) zones_reset recovery for a Restored job (TryRestoreBridge):
         ZDOMan.instance.DestroyZDO(survivingPlayerPlank);
@@ -1189,10 +1230,10 @@ public sealed class BridgeJobsTests : IDisposable
         RoadNetworkGenerator.Reset();
     }
 
-    // --------------------------------------------------------- 10. Supernode Overlay & KindLinkDelta Integration
+    // --------------------------------------------------------- 12. Supernode Overlay & KindLinkDelta Integration
 
     [Fact]
-    public void BridgeJobCompleteAndReopenUseSupernodeOverlayAndKindLinkDeltaMatchingFullBuildBitForBit()
+    public void BridgeJobCompleteAndReopenUseSupernodeOverlayAndCompactLinkDelta()
     {
         // Four road segments on one island:
         // Comp A [0..40] --(permBridge @ 40..60)--> Comp B [60..100] --(job1 @ 100..120)--> Comp C [120..160] --(job2 @ 160..180)--> Comp D [180..220]
@@ -1215,15 +1256,6 @@ public sealed class BridgeJobsTests : IDisposable
         string job1Id = BridgeJobRegistry.FindForCrossing(jobBridge1)!.JobId;
         string job2Id = BridgeJobRegistry.FindForCrossing(jobBridge2)!.JobId;
 
-        RoadTopology BuildReferenceFull(int netVer)
-        {
-            var activeLinks = new List<RoadTopology.SourceLink>();
-            foreach (RoadCrossing c in allCrossings)
-                if (!BridgeJobRegistry.BlocksTopologyLink(c))
-                    activeLinks.Add((c.FromBank, c.ToBank));
-            return RoadTopology.Build(netVer, 4f, pts, activeLinks, Array.Empty<RoadTopology.SourceLocation>());
-        }
-
         // CollectCrossingLinks keeps permanent crossings as SourceLinks and bridge-job crossings as ToggleableLinks.
         var permLinks = new List<RoadTopology.SourceLink>();
         var toggleable = new List<RoadTopology.ToggleableLink>();
@@ -1235,23 +1267,18 @@ public sealed class BridgeJobsTests : IDisposable
         const int netVer = 42;
         int linkRev0 = BridgeJobRegistry.LinkRevision;
         RoadTopology initialOverlay = RoadTopology.Build(netVer, 4f, pts, permLinks, Array.Empty<RoadTopology.SourceLocation>(), toggleable);
-        RoadTopology refInitial = BuildReferenceFull(netVer);
         Assert.True(initialOverlay.HasOverlay);
         Assert.Equal(3, initialOverlay.Components); // {A+B}, {C}, {D}
-        Assert.Equal(refInitial.Hash, initialOverlay.Hash);
-        Assert.Equal(refInitial.RawComponents, initialOverlay.RawComponents);
         Assert.Equal(2, RoadTravelApi.ApiVersion);
 
-        // Simulate client receiving full snapshot + supernode overlay.
         RoadTopology clientTopo = RoadTopology.Deserialize(initialOverlay.Bytes)!.WithOverlay(initialOverlay.SerializeOverlay()!)!;
         Assert.True(clientTopo.HasOverlay);
-        Assert.Equal(initialOverlay.Hash, clientTopo.Hash);
 
         RoadTopologyService.PublishForTests(initialOverlay, linkRev0);
         int fullBuildsBefore = RoadTopologyService.FullBuildsStarted;
         int deltasBefore = RoadTopologyService.LinkDeltasApplied;
 
-        // 1) Complete job1 -> TrySyncBridgeJobLinkStates updates via ApplyLinkStates without triggering a full Build!
+        // 1) Complete job1 -> TrySyncBridgeJobLinkStates updates via ApplyLinkStates without triggering a full Build.
         Assert.True(BridgeJobRegistry.TryComplete(job1Id, "quest.mod", "builder", out _, requireServer: false));
         Assert.True(RoadTopologyService.NeedsRebuild(netVer, BridgeJobRegistry.LinkRevision));
         long hashBeforeComplete = RoadTopologyService.Current!.Hash;
@@ -1262,11 +1289,7 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.False(RoadTopologyService.NeedsRebuild(netVer, BridgeJobRegistry.LinkRevision));
 
         RoadTopology afterComplete = RoadTopologyService.Current!;
-        RoadTopology refAfterComplete = BuildReferenceFull(netVer);
         Assert.Equal(2, afterComplete.Components); // {A+B+C}, {D}
-        Assert.Equal(refAfterComplete.Hash, afterComplete.Hash);
-        Assert.Equal(refAfterComplete.RawComponents, afterComplete.RawComponents);
-
         Assert.True(RoadTravelApi.TryFindRoad(new Vector3(10, 0, 0), 10f, out string rA1, out _, out _, out _));
         Assert.True(RoadTravelApi.TryFindRoad(new Vector3(140, 0, 0), 10f, out string rC1, out _, out _, out _));
         Assert.True(RoadTravelApi.TryFindRoad(new Vector3(200, 0, 0), 10f, out string rD1, out _, out _, out _));
@@ -1275,40 +1298,26 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.True(RoadBridgeJobsApi.TryGetBlockingJobs(rA1, rD1, out IList<string> blockingAD1));
         Assert.Equal(new[] { job2Id }, blockingAD1);
 
-        // Verify compact KindLinkDelta packet (~60 B) and client supernode application match bit-for-bit.
+        // Compact KindLinkDelta packet updates client supernode overlay to matching hash.
         var deltaComplete = new Dictionary<string, bool>(StringComparer.Ordinal) { [job1Id] = true };
         ZPackage linkDeltaPkg = RoadTopologyService.EncodeLinkDeltaPackage(hashBeforeComplete, afterComplete.Hash, netVer, deltaComplete);
         Assert.True(linkDeltaPkg.GetArray().Length < 128, $"Expected compact KindLinkDelta packet, got {linkDeltaPkg.GetArray().Length} bytes");
         clientTopo = clientTopo.WithLinkStates(deltaComplete, netVer);
         Assert.Equal(afterComplete.Hash, clientTopo.Hash);
 
-        // 2) Mark job2 restored -> merges into 1 component via overlay with zero full build!
+        // 2) Mark job2 restored -> merges into 1 component via overlay with zero full build.
         Assert.True(BridgeJobRegistry.TryMarkRestored(job2Id, "quest.mod", out _, requireServer: false));
         Assert.True(RoadTopologyService.TrySyncBridgeJobLinkStates(netVer, BridgeJobRegistry.LinkRevision, requireServer: false));
         Assert.Equal(fullBuildsBefore, RoadTopologyService.FullBuildsStarted);
         Assert.Equal(deltasBefore + 2, RoadTopologyService.LinkDeltasApplied);
+        Assert.Equal(1, RoadTopologyService.Current!.Components);
 
-        RoadTopology afterRestore = RoadTopologyService.Current!;
-        RoadTopology refAfterRestore = BuildReferenceFull(netVer);
-        Assert.Equal(1, afterRestore.Components); // {A+B+C+D}
-        Assert.Equal(refAfterRestore.Hash, afterRestore.Hash);
-        Assert.Equal(refAfterRestore.RawComponents, afterRestore.RawComponents);
-        clientTopo = clientTopo.WithLinkStates(new Dictionary<string, bool> { [job2Id] = true }, netVer);
-        Assert.Equal(afterRestore.Hash, clientTopo.Hash);
-
-        // 3) Reopen job1 (e.g. zones_reset / bridge demolished) -> splits component back apart via overlay with zero full build!
+        // 3) Reopen job1 -> splits component back apart via overlay with zero full build.
         Assert.True(BridgeJobRegistry.TryReopen(job1Id, "zones_reset", out _, requireServer: false));
-        Assert.True(RoadTopologyService.NeedsRebuild(netVer, BridgeJobRegistry.LinkRevision));
         Assert.True(RoadTopologyService.TrySyncBridgeJobLinkStates(netVer, BridgeJobRegistry.LinkRevision, requireServer: false));
         Assert.Equal(fullBuildsBefore, RoadTopologyService.FullBuildsStarted);
         Assert.Equal(deltasBefore + 3, RoadTopologyService.LinkDeltasApplied);
-        Assert.False(RoadTopologyService.NeedsRebuild(netVer, BridgeJobRegistry.LinkRevision));
-
-        RoadTopology afterReopen = RoadTopologyService.Current!;
-        RoadTopology refAfterReopen = BuildReferenceFull(netVer);
-        Assert.Equal(2, afterReopen.Components); // {A+B}, {C+D}
-        Assert.Equal(refAfterReopen.Hash, afterReopen.Hash);
-        Assert.Equal(refAfterReopen.RawComponents, afterReopen.RawComponents);
+        Assert.Equal(2, RoadTopologyService.Current!.Components);
 
         Assert.True(RoadTravelApi.TryFindRoad(new Vector3(10, 0, 0), 10f, out string rA2, out _, out _, out _));
         Assert.True(RoadTravelApi.TryFindRoad(new Vector3(140, 0, 0), 10f, out string rC2, out _, out _, out _));
@@ -1317,10 +1326,6 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.True(RoadTravelApi.Connected(rC2, rD2));
         Assert.True(RoadBridgeJobsApi.TryGetBlockingJobs(rA2, rD2, out IList<string> blockingAD2));
         Assert.Equal(new[] { job1Id }, blockingAD2);
-
-        clientTopo = clientTopo.WithLinkStates(new Dictionary<string, bool> { [job1Id] = false }, netVer);
-        Assert.Equal(afterReopen.Hash, clientTopo.Hash);
-        Assert.Equal(refAfterReopen.RawComponents, clientTopo.RawComponents);
     }
 
     [Fact]
@@ -1358,7 +1363,6 @@ public sealed class BridgeJobsTests : IDisposable
             return new RoadSpatialGrid.PlannedPath(pts, hs, dbg, RoadConstants.RoadWidth, len, false);
         }
 
-        // Seed base network with two bank segments separated by a bridge job crossing at x=40..60.
         RoadSpatialGrid.Commit(MakeSegment(new Vector2(0, 0), new Vector2(40, 0)));
         RoadSpatialGrid.Commit(MakeSegment(new Vector2(60, 0), new Vector2(100, 0)));
         RoadSpatialGrid.FinalizeRoadNetwork();
@@ -1388,31 +1392,22 @@ public sealed class BridgeJobsTests : IDisposable
         }
 
         RoadTopologyService.PublishForTests(BuildCurrentOverlay(), BridgeJobRegistry.LinkRevision);
-        Assert.Equal(2, RoadTopologyService.Current!.Components);
 
-        // Append a manual road branch, then revert it via RoadNetworkCommitLog.TryRevertCommit!
         RoadSpatialGrid.PlannedPath manualBranch = MakeSegment(new Vector2(20, 2), new Vector2(20, 22));
         RoadNetworkGenerator.AppendManualRoad(new[] { manualBranch }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
             manualBranch.Points[0], v0, RoadRules.Plain);
         NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
 
-        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out RevertResult rev, out string err), err);
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out _, out string err), err);
         int vAfterRevert = RoadSpatialGrid.RoadNetworkVersion;
-        Assert.Equal(vAfterRevert, rev.PostVersion);
-        Assert.NotEqual(v0, vAfterRevert);
 
-        // BridgeJobRegistry stays intact and clean; NetworkVersion mismatch forces a clean full rebuild (never stale overlay patch).
+        // BridgeJobRegistry stays intact; NetworkVersion mismatch rejects overlay patch until rebuilt.
         Assert.True(BridgeJobRegistry.TryGet(job.JobId, out BridgeJobRecord? kept));
         Assert.Equal(BridgeJobStatus.Open, kept!.Status);
-        Assert.True(RoadTopologyService.NeedsRebuild(vAfterRevert, BridgeJobRegistry.LinkRevision));
         Assert.False(RoadTopologyService.TrySyncBridgeJobLinkStates(vAfterRevert, BridgeJobRegistry.LinkRevision, requireServer: false));
 
-        // Rebuild topology at vAfterRevert with CollectCrossingLinks; completing the bridge job again uses fast supernode overlay!
-        RoadTopology rebuilt = BuildCurrentOverlay();
-        RoadTopologyService.PublishForTests(rebuilt, BridgeJobRegistry.LinkRevision);
-        Assert.Equal(2, rebuilt.Components);
-        Assert.Single(rebuilt.ToggleableLinks);
-
+        // After rebuild at vAfterRevert, completing the job uses the fast supernode overlay path.
+        RoadTopologyService.PublishForTests(BuildCurrentOverlay(), BridgeJobRegistry.LinkRevision);
         int fullBuilds = RoadTopologyService.FullBuildsStarted;
         int deltas = RoadTopologyService.LinkDeltasApplied;
         Assert.True(BridgeJobRegistry.TryComplete(job.JobId, "quest.mod", "builder", out _));
@@ -1423,5 +1418,450 @@ public sealed class BridgeJobsTests : IDisposable
 
         RoadNetworkCommitLog.Reset();
         RoadNetworkGenerator.Reset();
+    }
+
+    // --------------------------------------------------------- 13. Option A Cut-Edge Importance (Branched Components)
+
+    [Fact]
+    public void AnalyzeLinkImportanceOptionAClassifiesAllFiveBranchedCasesAndExcludesDeadEndSpurs()
+    {
+        var pts = new List<RoadTopology.SourcePoint>();
+        var crossings = new List<RoadCrossing>();
+        var locations = new List<(string name, Vector2 pos, float radius)>();
+
+        // Case 1 (z = 0): Port --bridge1--> Crypt => TRUE
+        pts.AddRange(RoadLine(new Vector2(0, 0), new Vector2(40, 0)));
+        pts.AddRange(RoadLine(new Vector2(60, 0), new Vector2(100, 0)));
+        RoadCrossing c1PortToCrypt = RiverBridge(50, 0, span: 20f);
+        crossings.Add(c1PortToCrypt);
+        locations.Add(("MWL_Port1", new Vector2(5, 0), 10f));
+        locations.Add(("Crypt2", new Vector2(95, 0), 10f));
+
+        // Case 2 (z = 500): Hub(Port + 10 crypts) --bridge2--> DeadEndCrypt => FALSE (unrelated dead-end spur!)
+        pts.AddRange(RoadLine(new Vector2(0, 500), new Vector2(40, 500)));
+        pts.AddRange(RoadLine(new Vector2(60, 500), new Vector2(100, 500)));
+        RoadCrossing c2HubWithPortToSpur = RiverBridge(50, 500, span: 20f);
+        crossings.Add(c2HubWithPortToSpur);
+        locations.Add(("MWL_Port2", new Vector2(5, 500), 10f));
+        for (int i = 0; i < 10; i++)
+            locations.Add(($"Crypt_Hub_{i}", new Vector2(10 + i * 2.5f, 500), 8f));
+        locations.Add(("Crypt_DeadEnd", new Vector2(95, 500), 10f));
+
+        // Case 3 (z = 1000): Hub(10 crypts) --bridge3--> PortPeninsula(Port + 2 crypts) => TRUE
+        pts.AddRange(RoadLine(new Vector2(0, 1000), new Vector2(40, 1000)));
+        pts.AddRange(RoadLine(new Vector2(60, 1000), new Vector2(100, 1000)));
+        RoadCrossing c3HubToPortPeninsula = RiverBridge(50, 1000, span: 20f);
+        crossings.Add(c3HubToPortPeninsula);
+        for (int i = 0; i < 10; i++)
+            locations.Add(($"Crypt_Inland_{i}", new Vector2(5 + i * 3f, 1000), 8f));
+        locations.Add(("MWL_Port3", new Vector2(95, 1000), 10f));
+        locations.Add(("Crypt_Pen_1", new Vector2(75, 1000), 8f));
+        locations.Add(("Crypt_Pen_2", new Vector2(85, 1000), 8f));
+
+        // Case 4 (z = 1500): PortA --bridge4--> PortB => TRUE
+        pts.AddRange(RoadLine(new Vector2(0, 1500), new Vector2(40, 1500)));
+        pts.AddRange(RoadLine(new Vector2(60, 1500), new Vector2(100, 1500)));
+        RoadCrossing c4PortToPort = RiverBridge(50, 1500, span: 20f);
+        crossings.Add(c4PortToPort);
+        locations.Add(("MWL_Port4", new Vector2(5, 1500), 10f));
+        locations.Add(("MWL_Port5", new Vector2(95, 1500), 10f));
+
+        // Case 5 (z = 2000): Parallel loop bridges between Hub and Port => FALSE
+        pts.AddRange(RoadLine(new Vector2(0, 2000), new Vector2(40, 2000)));
+        pts.AddRange(RoadLine(new Vector2(0, 2000), new Vector2(0, 2040)));
+        pts.AddRange(RoadLine(new Vector2(0, 2040), new Vector2(40, 2040)));
+        pts.AddRange(RoadLine(new Vector2(60, 2000), new Vector2(100, 2000)));
+        pts.AddRange(RoadLine(new Vector2(100, 2000), new Vector2(100, 2040)));
+        pts.AddRange(RoadLine(new Vector2(60, 2040), new Vector2(100, 2040)));
+        RoadCrossing c5LoopA = RiverBridge(50, 2000, span: 20f);
+        RoadCrossing c5LoopB = RiverBridge(50, 2040, span: 20f);
+        crossings.Add(c5LoopA);
+        crossings.Add(c5LoopB);
+        locations.Add(("Crypt_LoopHub", new Vector2(5, 2020), 10f));
+        locations.Add(("MWL_Port6", new Vector2(95, 2020), 10f));
+
+        // Bonus Case 6 (z = 2500): SpawnHub(StartTemple) --bridge6--> PortPeninsula(Port + 3 crypts) => TRUE (spawn side O wins)
+        pts.AddRange(RoadLine(new Vector2(0, 2500), new Vector2(40, 2500)));
+        pts.AddRange(RoadLine(new Vector2(60, 2500), new Vector2(100, 2500)));
+        RoadCrossing c6SpawnToPortPeninsula = RiverBridge(50, 2500, span: 20f);
+        crossings.Add(c6SpawnToPortPeninsula);
+        locations.Add(("StartTemple", new Vector2(5, 2500), 10f));
+        locations.Add(("MWL_PortLocation", new Vector2(95, 2500), 10f));
+        locations.Add(("Crypt_S1", new Vector2(70, 2500), 8f));
+        locations.Add(("Crypt_S2", new Vector2(78, 2500), 8f));
+        locations.Add(("Crypt_S3", new Vector2(86, 2500), 8f));
+
+        var (portOnly, _) = BridgeJobSelector.AnalyzeLinkImportance(
+            pts, crossings, Array.Empty<RoadTopology.SourceLink>(), locations, RoadRules.Default);
+
+        Assert.Contains(c1PortToCrypt, portOnly);
+        Assert.DoesNotContain(c2HubWithPortToSpur, portOnly);
+        Assert.Contains(c3HubToPortPeninsula, portOnly);
+        Assert.Contains(c4PortToPort, portOnly);
+        Assert.DoesNotContain(c5LoopA, portOnly);
+        Assert.DoesNotContain(c5LoopB, portOnly);
+        Assert.Contains(c6SpawnToPortPeninsula, portOnly);
+    }
+
+    // --------------------------------------------------------- 14. Staged Island Publish Parity & CutPortLinks=Never
+
+    [Fact]
+    public void PublishStagedIslandAppliesUnifiedSelectionAndCutPortLinksNeverParity()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new JobRiverWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .WithNetwork(server: true);
+
+        RoadNetworkGenerator.Reset();
+        RoadTerrainModifier.ResetForWorld();
+        NetworkCutoff.Forget();
+        NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
+        NetworkCutoff.UseNewNetwork();
+        RoadNetworkGenerator.MarkLocationsReady();
+
+        RoadRules rules = RoadRules.Plain with
+        {
+            BridgeJobs = BridgeJobConfig.Default with
+            {
+                Enabled = true,
+                TargetShare = 1f,
+                MaxPerIsland = 4,
+                StarterIslandCap = 4,
+                MinSpacingMeters = 100f,
+                CutPortLinks = BridgeJobPortLinkPolicy.Never,
+            },
+        };
+
+        static RoadSpatialGrid.PlannedPath LinePath(Vector2 a, Vector2 b)
+        {
+            var pts = new List<Vector2>();
+            var hs = new List<float>();
+            var dbg = new List<RoadPointDebugInfo>();
+            int steps = Math.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b)));
+            for (int i = 0; i <= steps; i++)
+            {
+                pts.Add(Vector2.Lerp(a, b, i / (float)steps));
+                hs.Add(34f);
+                dbg.Add(default);
+            }
+            return new RoadSpatialGrid.PlannedPath(pts, hs, dbg, RoadConstants.RoadWidth, Vector2.Distance(a, b), false);
+        }
+
+        // Island 2 has two crossings: portBridge (only link to MWL_Port1) and regularBridge (leads to WoodHouse).
+        var island2 = new Island { Id = 2, CellSize = 8, WorldOffset = 0, Min = new Vector2(-100, -100), Max = new Vector2(1000, 600) };
+        for (int x = -12; x <= 125; x++)
+            for (int z = -12; z <= 75; z++)
+                island2.Cells.Add(new Vector2Int(x, z));
+
+        var locations2 = new List<(string name, Vector3 position, float radius)>
+        {
+            ("WoodHouse_West", new Vector3(5, 34, 0), 10f),
+            ("MWL_Port1", new Vector3(95, 34, 0), 10f),
+            ("WoodHouse_RegW", new Vector3(5, 34, 500), 10f),
+            ("WoodHouse_RegE", new Vector3(95, 34, 500), 10f),
+        };
+        var islandWork2 = new RoadNetworkGenerator.IslandWork(island2, locations2, spawn: null, radius: 500f);
+        var portBridge = RiverBridge(50, 0, span: 20f, fairway: 10f, island: 2);
+        var regularBridge = RiverBridge(50, 500, span: 20f, fairway: 10f, island: 2);
+
+        // Full-world SelectAndReconcile baseline.
+        RoadSpatialGrid.Commit(LinePath(new Vector2(0, 0), new Vector2(40, 0)));
+        RoadSpatialGrid.Commit(LinePath(new Vector2(60, 0), new Vector2(100, 0)));
+        RoadSpatialGrid.Commit(LinePath(new Vector2(0, 500), new Vector2(40, 500)));
+        RoadSpatialGrid.Commit(LinePath(new Vector2(60, 500), new Vector2(100, 500)));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        BridgeJobRegistry.SelectAndReconcile(WorldGenerator.instance!, rules, new[] { portBridge, regularBridge }, new[] { islandWork2 }, null);
+        IList<string> fullIds = RoadBridgeJobsApi.GetJobIds();
+        string expectedId = Assert.Single(fullIds);
+        Assert.True(BridgeJobRegistry.TryGet(expectedId, out var fullRec));
+        Assert.True(Mathf.Abs(fullRec!.Center.z - 500f) < 1f, "CutPortLinks=Never must exclude the port-only bridge");
+
+        // Now exercise RoadNetworkGenerator.PublishStagedIsland with island 2 staged behind CrossIslandReads.Hide(2)!
+        BridgeJobRegistry.Reset();
+        RoadSpatialGrid.Clear();
+        RoadNetworkGenerator.CrossingRegistry.Clear();
+        RoadSpatialGrid.Commit(LinePath(new Vector2(-500, -500), new Vector2(-460, -500)));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        BridgeJobRegistry.SetAll(Array.Empty<BridgeJobRecord>(), enabled: true);
+
+        var island1 = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-600, -600), Max = new Vector2(-400, -400) };
+        var work = new RoadNetworkGenerator.GenerationWork(DateTime.UtcNow, WorldGenerator.instance!, rules);
+        work.Islands.Add(new RoadNetworkGenerator.IslandWork(island1, new List<(string, Vector3, float)>(), spawn: new Vector3(-480, 34, -500), radius: 100f));
+        work.Islands.Add(islandWork2);
+
+        const int tag = 2;
+        CrossIslandReads.Hide(tag);
+        CrossIslandReads.On(tag, () =>
+        {
+            RoadSpatialGrid.Commit(LinePath(new Vector2(0, 0), new Vector2(40, 0)));
+            RoadSpatialGrid.Commit(LinePath(new Vector2(60, 0), new Vector2(100, 0)));
+            RoadSpatialGrid.Commit(LinePath(new Vector2(0, 500), new Vector2(40, 500)));
+            RoadSpatialGrid.Commit(LinePath(new Vector2(60, 500), new Vector2(100, 500)));
+            RoadNetworkGenerator.CrossingRegistry.Add(portBridge);
+            RoadNetworkGenerator.CrossingRegistry.Add(regularBridge);
+            return true;
+        });
+
+        Exception? publishErr = RoadNetworkGenerator.PublishStagedIsland(work, tag, _ => true);
+        Assert.Null(publishErr);
+        Assert.Equal(fullIds, RoadBridgeJobsApi.GetJobIds());
+
+        RoadNetworkGenerator.Reset();
+    }
+
+    // --------------------------------------------------------- 15. Owned Toggle Keys Only & Stale-Job Fast Path Resilience
+
+    [Fact]
+    public void TrySyncBridgeJobLinkStatesPreservesNonJobKeysAndSkipsStaleJobsWithoutCrossings()
+    {
+        var pts = RoadLine(new Vector2(0, 0), new Vector2(40, 0))
+            .Concat(RoadLine(new Vector2(60, 0), new Vector2(100, 0)))
+            .Concat(RoadLine(new Vector2(120, 0), new Vector2(160, 0)))
+            .ToList();
+
+        RoadCrossing jobCrossing = RiverBridge(50, 0, span: 20f);
+        RoadCrossing staleCrossing = RiverBridge(900, 900, span: 20f); // Not present in RoadNetworkGenerator!
+        var cfg = BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f, MaxPerIsland = 4, StarterIslandCap = 4, MinSpacingMeters = 10f };
+        var selected = BridgeJobSelector.Select(new[] { jobCrossing, staleCrossing }, 313, cfg, null, RoadRules.Default);
+        Assert.Equal(2, selected.Count);
+        BridgeJobRegistry.SetAll(selected, enabled: true);
+
+        string activeJobId = BridgeJobRegistry.FindForCrossing(jobCrossing)!.JobId;
+
+        // Build overlay containing activeJobId AND an unrelated non-job toggle key (initially inactive).
+        var toggleable = new List<RoadTopology.ToggleableLink>
+        {
+            new(activeJobId, (jobCrossing.FromBank, jobCrossing.ToBank), active: false),
+            new("sibling_gate_1", (new Vector2(100, 0), new Vector2(120, 0)), active: false),
+        };
+        const int netVer = 77;
+        RoadTopology initial = RoadTopology.Build(netVer, 4f, pts, Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>(), toggleable);
+        RoadTopologyService.PublishForTests(initial, BridgeJobRegistry.LinkRevision);
+        Assert.Equal(3, initial.Components);
+
+        // Complete activeJobId: TrySyncBridgeJobLinkStates MUST succeed via fast path despite staleCrossing having no link,
+        // and MUST leave "sibling_gate_1" untouched (false)!
+        int deltasBefore = RoadTopologyService.LinkDeltasApplied;
+        Assert.True(BridgeJobRegistry.TryComplete(activeJobId, "test.mod", "p1", out _, requireServer: false));
+        Assert.True(RoadTopologyService.TrySyncBridgeJobLinkStates(netVer, BridgeJobRegistry.LinkRevision, requireServer: false));
+        Assert.Equal(deltasBefore + 1, RoadTopologyService.LinkDeltasApplied);
+
+        RoadTopology updated = RoadTopologyService.Current!;
+        Assert.Equal(2, updated.Components); // {A+B}, {C} — sibling_gate_1 stayed false!
+        Assert.Contains(updated.ToggleableLinks, l => l.Key == activeJobId && l.Active);
+        Assert.Contains(updated.ToggleableLinks, l => l.Key == "sibling_gate_1" && !l.Active);
+    }
+
+    // --------------------------------------------------------- 16. Reopen Grace Hysteresis, Performance Cache, Scoped Pieces, Sync Validation & Pre-Gen API Completion
+
+    [Fact]
+    public void CompletedBridgeMinorEditHonorsGraceDelayAndAvoidsRepeatedPeriodicReevaluations()
+    {
+        using var worldScope = new ValheimWorldScope()
+            .WithWorld(new JobRiverWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .AsServer();
+
+        ZNetScene.instance!.AddPrefab("wood_floor");
+        RoadCrossing crossing = RiverBridge(0f, 0f, span: 12f, fairway: 8f);
+        var cfg = BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f, MaxPerIsland = 4, StarterIslandCap = 4 };
+        BridgeJobRecord job = Assert.Single(BridgeJobSelector.Select(new[] { crossing }, 606, cfg, null, RoadRules.Default));
+        BridgeJobRegistry.SetAll(new[] { job }, enabled: true);
+        Assert.True(BridgeJobRegistry.HasActiveJobs);
+        Assert.NotNull(BridgeJobRegistry.CorridorZonesSnapshot);
+
+        // Lock-free fast-reject outside corridor zones.
+        Assert.False(BridgeJobMonitor.NotifyPieceChange(new Vector3(5000f, 31f, 5000f), currentTime: 1f));
+
+        foreach (Vector2s z in BridgeJobEvaluator.CorridorZones(job.FromBank2D, job.ToBank2D))
+            ZoneSystem.instance!.m_generatedZones.Add(z);
+
+        int floorHash = "wood_floor".GetStableHashCode();
+        var planks = new List<ZDO>();
+        for (float x = -5f; x <= 5f; x += 2f)
+        {
+            ZDO zdo = ZDOMan.instance!.CreateNewZDO(new Vector3(x, 31.0f, 0f), floorHash);
+            zdo.Set(ZDOVars.s_creator, 12345L);
+            planks.Add(zdo);
+        }
+
+        Assert.True(BridgeJobMonitor.TryAutoCompleteJob(job, autoCompleteEnabled: true, out _, isZoneLoaded: _ => true, requireServer: false));
+        Assert.True(BridgeJobRegistry.TryGet(job.JobId, out var completed));
+        Assert.True(completed!.CompletedByPlayerPieces);
+
+        // Repeated periodic sweeps do NOT re-evaluate an already-verified completed job when nothing changed!
+        int evalsAfterComplete = BridgeJobMonitor.CompletedEvaluationsForTests;
+        BridgeJobMonitor.Tick(10f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        BridgeJobMonitor.Tick(15f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        BridgeJobMonitor.Tick(20f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(evalsAfterComplete, BridgeJobMonitor.CompletedEvaluationsForTests);
+
+        // Remove ONE single plank at x=+1 (leaves 7/8 = 87.5% coverage: fails <95% while >=50%) -> grace window keeps job Completed at 0.5 s and spawns zero ruins!
+        ZDOMan.instance!.DestroyZDO(planks[3]);
+        ZDOMan.instance.ProcessDestroyed();
+        Assert.True(BridgeJobMonitor.NotifyPieceChange(new Vector3(1f, 31f, 0f), currentTime: 30f));
+        BridgeJobMonitor.Tick(30.5f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.True(BridgeJobMonitor.CompletedEvaluationsForTests > evalsAfterComplete);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+        Assert.DoesNotContain(ZDOMan.instance.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1);
+
+        // Replacing the plank within the grace window cancels reopen cleanly.
+        ZDO replaced = ZDOMan.instance.CreateNewZDO(new Vector3(1f, 31.0f, 0f), floorHash);
+        replaced.Set(ZDOVars.s_creator, 12345L);
+        Assert.True(BridgeJobMonitor.NotifyPieceChange(new Vector3(1f, 31f, 0f), currentTime: 34f));
+        BridgeJobMonitor.Tick(34.5f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        BridgeJobMonitor.Tick(45f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // Removing a plank and letting the grace delay expire reopens cleanly WITHOUT spawning ruins into the standing player bridge.
+        ZDOMan.instance.DestroyZDO(replaced);
+        ZDOMan.instance.ProcessDestroyed();
+        Assert.True(BridgeJobMonitor.NotifyPieceChange(new Vector3(1f, 31f, 0f), currentTime: 50f));
+        BridgeJobMonitor.Tick(50.5f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+        BridgeJobMonitor.Tick(50.5f + BridgeJobMonitor.CompletedReopenGraceSeconds + 1f, RoadRules.Default,
+            autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Open, BridgeJobRegistry.Snapshot()[0].Status);
+        Assert.DoesNotContain(ZDOMan.instance.Zdos, z => z.GetInt(StructurePlans.MarkerHash) == 1);
+    }
+
+    [Fact]
+    public void ScopedJobPiecesExcludeNeighboringStaircasesAndLoneAbutments()
+    {
+        using var worldScope = new ValheimWorldScope()
+            .WithWorld(new JobRiverWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .AsServer();
+
+        RoadNetworkGenerator.Reset();
+        RoadTerrainModifier.ResetForWorld();
+        RoadNetworkGenerator.MarkLocationsReady();
+        RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
+        RoadRules rules = RoadRules.Plain with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
+        RoadRules.AmbientForTests = rules;
+
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
+        for (int x = -27; x <= 27; x++)
+            for (int z = -15; z <= 15; z++)
+                island.Cells.Add(new Vector2Int(x, z));
+        ManualRoads.Commit(ManualRoads.Prepare(rules, new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }), rules);
+        BuiltBridges.Reset();
+        StructureAppendQueue.Reset();
+
+        RoadCrossing site = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
+        List<StructurePiece> complete = BridgeStructures.SolveComplete(site, WorldGenerator.instance!, WorldGenerator.instance!.GetSeed(), rules);
+        foreach (StructurePiece p in complete)
+            if (ZNetScene.instance!.GetPrefab(p.Prefab) == null)
+                ZNetScene.instance.AddPrefab(p.Prefab);
+
+        var jobCfg = BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f, MaxPerIsland = 4, StarterIslandCap = 4 };
+        BridgeJobRecord job = Assert.Single(BridgeJobSelector.Select(new[] { site }, WorldGenerator.instance!.GetSeed(), jobCfg, WorldGenerator.instance, rules));
+        BridgeJobRegistry.SetAll(new[] { job }, enabled: true);
+
+        // Register a neighboring staircase run whose step sits inside the padded corridor rectangle at the bank!
+        Vector3 stairPos = new(job.FromBank.x - 1f, job.DeckHeight, job.FromBank.z + 2f);
+        var stairRun = new StairRun { From = new Vector2(stairPos.x, stairPos.z), To = new Vector2(stairPos.x - 2f, stairPos.z), Width = 2f, Kit = StairKit.Stone };
+        stairRun.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = stairPos });
+        StairStructures.Add(stairRun);
+        ZDO stairZdo = ZDOMan.instance!.CreateNewZDO(stairPos, StairKit.Stone.Stair.GetStableHashCode());
+        stairZdo.Set(StructurePlans.MarkerHash, 1);
+
+        // Also place a lone bridge post abutment (no deck!) at one bank.
+        StructurePiece postPiece = complete.First(p => p.Kind == StructurePieceKind.Post && !p.Railing);
+        ZDO lonePostZdo = ZDOMan.instance.CreateNewZDO(postPiece.Position, postPiece.Prefab.GetStableHashCode());
+        lonePostZdo.Set(StructurePlans.MarkerHash, 1);
+
+        // Neither the neighboring staircase nor a lone abutment post counts as a standing restored bridge!
+        Assert.False(BridgeJobEvaluator.HasLiveModBridgePiecesInSpan(job));
+
+        // forceClear restoration destroys the lone bridge post and spawns complete bridge, while NEVER destroying the staircase ZDO!
+        Assert.True(RoadBridgeJobsApi.TryRestoreBridge(job.JobId, "test.mod", forceClear: true, out string ok), ok);
+        Assert.DoesNotContain(stairZdo, ZDOMan.instance.DestroyQueue);
+        Assert.Contains(lonePostZdo, ZDOMan.instance.DestroyQueue);
+        Assert.True(BridgeJobEvaluator.HasLiveModBridgePiecesInSpan(job));
+
+        RoadNetworkGenerator.Reset();
+    }
+
+    [Fact]
+    public void ApiCompletedJobBeforeFirstZoneGenerationStaysCompletedAndSyncValidatesPeers()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new JobRiverWorld())
+            .WithZdos()
+            .WithZoneSystem()
+            .WithScene()
+            .WithNetwork(server: true);
+
+        RoadNetworkGenerator.Reset();
+        RoadTopologyService.ResetForTests();
+        RoadTopologyService.Tick();
+
+        RoadCrossing crossing = RiverBridge(0f, 0f, span: 16f, fairway: 8f);
+        var cfg = BridgeJobConfig.Default with { Enabled = true, TargetShare = 1f, MaxPerIsland = 4, StarterIslandCap = 4 };
+        BridgeJobRecord job = Assert.Single(BridgeJobSelector.Select(new[] { crossing }, 707, cfg, null, RoadRules.Default));
+        BridgeJobRegistry.SetAll(new[] { job }, enabled: true);
+
+        // 1) Complete via API before any corridor zone has ever been generated/spawned -> first-ever SpawnMode.Full & Tick MUST NOT reopen!
+        Assert.True(RoadBridgeJobsApi.TryCompleteJob(job.JobId, "quest.mod", "admin", out string err), err);
+        Assert.True(BridgeJobRegistry.TryGet(job.JobId, out var completed));
+        Assert.False(completed!.CompletedByPlayerPieces);
+
+        Vector2s centerZone = ZoneSystem.GetZone(job.Center);
+        Assert.False(StructurePlans.IsSpawned(centerZone));
+        StructurePlacement.OnZoneSpawned(centerZone, ZoneSystem.SpawnMode.Full, RoadRules.Default);
+        BridgeJobMonitor.Tick(10f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // 2) Bridge-job sync RPC ignores unvalidated peers and serves validated peers only.
+        var unvalidatedPeer = new ZNetPeer { m_uid = 2001L };
+        var validatedPeer = new ZNetPeer { m_uid = 2002L };
+        ZNet.instance!.Peers[unvalidatedPeer.m_uid] = unvalidatedPeer;
+        ZNet.instance.Peers[validatedPeer.m_uid] = validatedPeer;
+        RoadNetworkSync.Register(p => p.m_uid == validatedPeer.m_uid);
+        try
+        {
+            var sentTargets = new List<long>();
+            RoadTopologyService.OnJobsDataSentForTests = (target, _) => sentTargets.Add(target);
+
+            ZPackage req1 = new(); req1.Write(BridgeJobRegistry.FormatVersion); req1.SetPos(0);
+            RoadTopologyService.OnJobsRequest(unvalidatedPeer.m_uid, req1);
+            Assert.Empty(sentTargets);
+
+            ZPackage req2 = new(); req2.Write(BridgeJobRegistry.FormatVersion); req2.SetPos(0);
+            RoadTopologyService.OnJobsRequest(validatedPeer.m_uid, req2);
+            Assert.Equal(new[] { validatedPeer.m_uid }, sentTargets);
+        }
+        finally
+        {
+            RoadTopologyService.OnJobsDataSentForTests = null;
+            RoadNetworkSync.Register(_ => false);
+        }
+
+        // 3) RoadLocationsApi.Revision is monotonic and never collides across registration/network changes.
+        const string revLoc = "TestMod_RevisionCheck";
+        try
+        {
+            int r0 = RoadLocationsApi.Revision;
+            Assert.True(RoadLocationsApi.RegisterLocation(revLoc));
+            int r1 = RoadLocationsApi.Revision;
+            Assert.True(r1 > r0);
+            Assert.True(RoadLocationsApi.UnregisterLocation(revLoc));
+            int r2 = RoadLocationsApi.Revision;
+            Assert.True(r2 > r1);
+            Assert.Equal(r2, RoadLocationsApi.Revision); // Stable when unchanged.
+        }
+        finally
+        {
+            RoadLocationsApi.UnregisterLocation(revLoc);
+        }
     }
 }

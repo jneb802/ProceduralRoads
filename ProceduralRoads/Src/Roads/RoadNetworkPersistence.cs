@@ -65,7 +65,7 @@ public static class RoadNetworkPersistence
     private static readonly int BuiltBridgesHash = "ProceduralRoads_BuiltBridges".GetStableHashCode();
 
     /// <summary>The opt-in bridge jobs registry (BridgeJobRegistry): versioned binary record, additive.</summary>
-    private static readonly int BridgeJobsHash = "ProceduralRoads_BridgeJobs".GetStableHashCode();
+    private static readonly int BridgeJobsHash = BridgeJobRegistry.RecordName.GetStableHashCode();
 
     /// <summary>The staircases whose first zone was built: the pieces their kit laid and the ground they stand on (BuiltStairs).</summary>
     private static readonly int BuiltStairsHash = "ProceduralRoads_BuiltStairs".GetStableHashCode();

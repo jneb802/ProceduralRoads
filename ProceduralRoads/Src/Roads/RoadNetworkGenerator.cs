@@ -3576,6 +3576,16 @@ public static partial class RoadNetworkGenerator
             joined = true;
             m_networkDirty = true;
             if (appended) RoadClearAreaManager.ClearCache();
+            if (appended && rules.BridgeJobs.Enabled)
+            {
+                IslandWork islandWork = work.Islands[tag - 1];
+                var islandCrossings = new List<RoadCrossing>();
+                foreach (RoadCrossing c in CrossingsSnapshot())
+                    if (c.Island == tag || islandWork.Island.ContainsPoint(c.Center.x, c.Center.y))
+                        islandCrossings.Add(c);
+                if (BridgeJobRegistry.PublishStagedIslandJobs(work.World, rules, islandWork, islandCrossings) > 0)
+                    StructurePlans.InvalidatePlans();
+            }
             work.TakeRouted(tag - 1);
             if (appended) RoadNetworkSync.PublishAsync();
             sent = true;

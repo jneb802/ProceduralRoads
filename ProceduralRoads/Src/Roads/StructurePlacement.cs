@@ -445,12 +445,17 @@ public static class StructurePlacement
         }
     }
 
-    private const int UndoImmediateLimit = 128;
-    private const int UndoBatchPerFrame = 64;
+    private const int UndoBatchPerFrame = RoadNetworkCommitLog.MaxUndoZdosPerFrame;
     private static readonly Queue<ZDO> s_pendingUndoZdos = new();
 
+    /// <summary>Number of structure ZDOs queued for frame-paced undo removal.</summary>
+    internal static int PendingUndoZdoCount => s_pendingUndoZdos.Count;
+
+    /// <summary>Clears any queued undo ZDO removals on world unload or reset.</summary>
+    internal static void ResetPendingUndoZdos() => s_pendingUndoZdos.Clear();
+
     /// <summary>
-    /// Pure ZDO filter for git-revert structure undo: returns true ONLY for mod-owned procedural structure ZDOs
+    /// Pure ZDO filter for commit structure undo: returns true ONLY for mod-owned procedural structure ZDOs
     /// (<see cref="StructurePlans.MarkerHash"/> == 1) matching one of <paramref name="targets"/> within
     /// <paramref name="tolerance"/> metres (or by <see cref="StructurePlans.AppendKeyHash"/>). Strictly returns false
     /// for every player-built piece (<see cref="PlayerChanges.IsPlayers"/>).
@@ -480,12 +485,13 @@ public static class StructurePlacement
     }
 
     /// <summary>
-    /// Destroys ONLY procedural structure ZDOs belonging to a reverted commit in both loaded and unloaded zones
-    /// (strictly respecting <see cref="PlayerChanges.IsPlayers"/>), pacing large batches across frames, and clears
-    /// <see cref="StructurePlans.SpawnedZones"/> for zones left with no live procedural pieces.
+    /// Finds and destroys (immediately when <paramref name="paced"/> is false, or queued for
+    /// <see cref="RoadNetworkCommitLog.TickUndoRollout"/> when true) ONLY procedural structure ZDOs belonging to a
+    /// reverted commit in both loaded and unloaded zones (strictly respecting <see cref="PlayerChanges.IsPlayers"/>),
+    /// and clears <see cref="StructurePlans.SpawnedZones"/> for zones left with no live procedural pieces.
     /// </summary>
     internal static int UndoStructureZdos(IReadOnlyList<StructurePieceRef> pieces, IReadOnlyCollection<Vector2s> zones,
-        ICollection<ZDOID>? condemnedOut = null)
+        ICollection<ZDOID>? condemnedOut = null, bool paced = false)
     {
         if (pieces == null || pieces.Count == 0) return 0;
         if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
@@ -514,7 +520,7 @@ public static class StructurePlacement
             ZDO zdo = matched[i];
             condemned.Add(zdo.m_uid);
             condemnedOut?.Add(zdo.m_uid);
-            if (destroyedNow < UndoImmediateLimit)
+            if (!paced)
             {
                 Destroy(zdo);
                 destroyedNow++;
@@ -531,20 +537,20 @@ public static class StructurePlacement
                 StructurePlans.ForgetSpawned(zone);
 
         if (matched.Count > 0)
-            Log.LogInfo($"[BRIDGES] git-revert undo: destroyed {destroyedNow} procedural structure piece(s)" +
-                        (s_pendingUndoZdos.Count > 0 ? $" ({s_pendingUndoZdos.Count} queued for paced removal)" : ""));
+            Log.LogInfo($"[BRIDGES] commit undo: {(paced ? $"queued {matched.Count}" : $"destroyed {destroyedNow}")} procedural structure piece(s)");
         return matched.Count;
     }
 
-    /// <summary>Drains up to <see cref="UndoBatchPerFrame"/> queued ZDO removals from a large commit revert.</summary>
-    internal static int DrainPendingUndoZdos()
+    /// <summary>Drains up to <paramref name="maxCount"/> queued ZDO removals from a commit revert, respecting <paramref name="budget"/>.</summary>
+    internal static int DrainPendingUndoZdos(int maxCount = UndoBatchPerFrame, System.Diagnostics.Stopwatch? budget = null, double budgetMs = double.PositiveInfinity)
     {
         if (s_pendingUndoZdos.Count == 0 || RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
             || ZDOMan.instance == null || ZNetScene.instance == null)
             return 0;
         int count = 0;
-        while (count < UndoBatchPerFrame && s_pendingUndoZdos.Count > 0)
+        while (count < maxCount && s_pendingUndoZdos.Count > 0)
         {
+            if (budget != null && count > 0 && budget.Elapsed.TotalMilliseconds >= budgetMs) break;
             ZDO zdo = s_pendingUndoZdos.Dequeue();
             if (zdo != null && ZDOMan.instance.GetZDO(zdo.m_uid) == zdo)
             {

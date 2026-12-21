@@ -62,9 +62,17 @@ public static class RoadNetworkSync
     private static byte[]? s_preparedFullBytes;
     private static int s_preparedFullVersion;
 
-    /// <summary>Per-peer timestamp (Stopwatch seconds) of last honoured client resync request.</summary>
+    /// <summary>Per-peer timestamp (seconds) of last honoured client resync request.</summary>
     private static readonly Dictionary<long, double> s_lastResyncAt = new();
+    /// <summary>Peers whose resync request arrived inside cooldown and must be sent a full snapshot once cooldown expires.</summary>
+    private static readonly Dictionary<long, double> s_deferredResyncDue = new();
     private static readonly System.Diagnostics.Stopwatch s_clock = System.Diagnostics.Stopwatch.StartNew();
+    internal static Func<double> ClockSeconds = () => s_clock.Elapsed.TotalSeconds;
+
+#if ROADS_TESTS
+    internal static System.Threading.Tasks.Task? PendingBackgroundSnapshotForTests => s_preparingFull;
+    internal static bool HasPreparedFullBytesForTests => s_preparedFullBytes != null;
+#endif
 
     /// <summary>Diagnostics/tests: count of automatic full-snapshot resync requests sent by this client.</summary>
     internal static int ResyncRequestsSent { get; private set; }
@@ -129,6 +137,8 @@ public static class RoadNetworkSync
         s_preparedFullBytes = null;
         s_preparedFullVersion = 0;
         s_lastResyncAt.Clear();
+        s_deferredResyncDue.Clear();
+        ClockSeconds = () => s_clock.Elapsed.TotalSeconds;
         ResyncRequestsSent = 0;
         DeltasSent = 0;
     }
@@ -137,6 +147,7 @@ public static class RoadNetworkSync
     {
         s_sent.Remove(uid);
         s_lastResyncAt.Remove(uid);
+        s_deferredResyncDue.Remove(uid);
     }
 
     /// <summary>The server, once anything may have changed what its peers should hold (a peer joined, a generation ended, a
@@ -157,6 +168,8 @@ public static class RoadNetworkSync
     internal static void Tick()
     {
         if (!RoadLifecycleManager.HoldsTheNetwork || s_rpc == null || ZNet.instance == null) return;
+        if (s_deferredResyncDue.Count > 0)
+            PromoteDeferredResyncs();
         if (s_preparingFull != null)
         {
             if (!s_preparingFull.IsCompleted) return;
@@ -168,17 +181,36 @@ public static class RoadNetworkSync
                 Log.LogError($"[SYNC] background road network serialization failed: {done.Exception?.GetBaseException().Message}");
                 return;
             }
-            if (RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == builtVersion)
+            if (RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == builtVersion && s_pacedFullQueue.Count > 0)
             {
                 s_preparedFullBytes = done.Result;
                 s_preparedFullVersion = builtVersion;
             }
+            else
+            {
+                s_preparedFullBytes = null;
+                s_preparedFullVersion = 0;
+            }
         }
-        if (s_pacedFullQueue.Count == 0 || !RoadLifecycleManager.HasNetwork) return;
+        if (s_pacedFullQueue.Count == 0 || !RoadLifecycleManager.HasNetwork)
+        {
+            s_preparedFullBytes = null;
+            s_preparedFullVersion = 0;
+            return;
+        }
         int version = RoadSpatialGrid.RoadNetworkVersion;
-        if (version == 0) { s_pacedFullQueue.Clear(); s_pacedFullQueued.Clear(); return; }
+        if (version == 0)
+        {
+            s_pacedFullQueue.Clear();
+            s_pacedFullQueued.Clear();
+            s_preparedFullBytes = null;
+            s_preparedFullVersion = 0;
+            return;
+        }
         if (s_preparedFullBytes == null || s_preparedFullVersion != version)
         {
+            s_preparedFullBytes = null;
+            s_preparedFullVersion = 0;
             StartBackgroundSnapshot(version);
             return;
         }
@@ -192,9 +224,53 @@ public static class RoadNetworkSync
             if (s_sent.TryGetValue(uid, out int at) && at == version) continue;
             s_rpc.SendPackage(uid, new ZPackage(s_preparedFullBytes));
             s_sent[uid] = version;
+            s_deferredResyncDue.Remove(uid);
             sent++;
             Log.LogInfo($"[SYNC] sent peer {uid} the road network {version} ({s_preparedFullBytes.Length} bytes before compression)");
         }
+        if (s_pacedFullQueue.Count == 0)
+        {
+            s_preparedFullBytes = null;
+            s_preparedFullVersion = 0;
+            PruneStagedPayloadsForLivePeers();
+        }
+    }
+
+    private static void PromoteDeferredResyncs()
+    {
+        double now = ClockSeconds();
+        List<long>? duePeers = null;
+        foreach (var kv in s_deferredResyncDue)
+            if (now >= kv.Value) (duePeers ??= new List<long>()).Add(kv.Key);
+        if (duePeers == null) return;
+        int version = RoadLifecycleManager.HasNetwork ? RoadSpatialGrid.RoadNetworkVersion : 0;
+        foreach (long uid in duePeers)
+        {
+            s_deferredResyncDue.Remove(uid);
+            ZNetPeer? peer = ZNet.instance!.GetPeer(uid);
+            if (peer == null || !peer.IsReady() || !s_isValidated(peer)) continue;
+            s_lastResyncAt[uid] = now;
+            if (version == 0)
+            {
+                s_rpc!.SendPackage(uid, new ZPackage(Package(0, null)));
+                s_sent[uid] = 0;
+                continue;
+            }
+            if (s_pacedFullQueued.Add(uid)) s_pacedFullQueue.Enqueue(uid);
+            StartBackgroundSnapshot(version);
+        }
+    }
+
+    private static void PruneStagedPayloadsForLivePeers()
+    {
+        if (ZNet.instance == null) return;
+        var versions = new List<int>();
+        foreach (ZNetPeer peer in ZNet.instance.GetPeers())
+        {
+            if (peer == null || !peer.IsReady() || !s_isValidated(peer)) continue;
+            if (s_sent.TryGetValue(peer.m_uid, out int v)) versions.Add(v);
+        }
+        RoadNetworkCommitLog.PruneStagedIslandPayloads(versions);
     }
 
     private static void StartBackgroundSnapshot(int version)
@@ -221,15 +297,20 @@ public static class RoadNetworkSync
         if (!RoadLifecycleManager.HoldsTheNetwork) return;
         Changed(version);
         if (s_rpc == null || ZNet.instance == null) return;
-        if (version == 0)
+        if (version == 0 || s_preparedFullVersion != version)
         {
-            s_pacedFullQueue.Clear();
-            s_pacedFullQueued.Clear();
+            if (version == 0)
+            {
+                s_pacedFullQueue.Clear();
+                s_pacedFullQueued.Clear();
+                s_deferredResyncDue.Clear();
+            }
             s_preparedFullBytes = null;
             s_preparedFullVersion = 0;
         }
         byte[]? full = null;
         List<(string name, byte[] bytes)>? extraRecords = null;
+        int extraRecordsBytes = 0;
         int estimatedSnapshotBytes = Math.Max(256, RoadSpatialGrid.StoredPointRecords * 36);
         foreach (ZNetPeer peer in ZNet.instance.GetPeers())
         {
@@ -240,18 +321,26 @@ public static class RoadNetworkSync
             {
                 s_rpc.SendPackage(peer.m_uid, new ZPackage(Package(0, null)));
                 s_sent[peer.m_uid] = 0;
+                s_deferredResyncDue.Remove(peer.m_uid);
                 Log.LogInfo($"[SYNC] told peer {peer.m_uid} the road network is gone");
                 continue;
             }
             if (known && at != 0 && RoadNetworkCommitLog.TryGetDeltaChain(at, version, out List<NetworkDeltaCommit> chain))
             {
-                extraRecords ??= ExtraRecords();
+                if (extraRecords == null)
+                {
+                    extraRecords = ExtraRecords();
+                    extraRecordsBytes = MeasureExtraRecordsBytes(extraRecords);
+                }
                 byte[] deltaBytes = DeltaPackage(at, version, chain, extraRecords);
-                int threshold = full != null ? (int)(full.Length * DeltaMaxSnapshotRatio) : (int)(estimatedSnapshotBytes * DeltaMaxSnapshotRatio);
-                if (deltaBytes.Length < threshold)
+                int deltaNetworkBytes = Math.Max(0, deltaBytes.Length - extraRecordsBytes);
+                int fullNetworkBytes = full != null ? Math.Max(256, full.Length - extraRecordsBytes) : estimatedSnapshotBytes;
+                int threshold = (int)(fullNetworkBytes * DeltaMaxSnapshotRatio);
+                if (deltaNetworkBytes < threshold)
                 {
                     s_rpc.SendPackage(peer.m_uid, new ZPackage(deltaBytes));
                     s_sent[peer.m_uid] = version;
+                    s_deferredResyncDue.Remove(peer.m_uid);
                     DeltasSent++;
                     Log.LogInfo($"[SYNC] sent peer {peer.m_uid} road network delta {at} -> {version} ({chain.Count} commit(s), {deltaBytes.Length} bytes before compression)");
                     continue;
@@ -266,8 +355,19 @@ public static class RoadNetworkSync
             byte[] bytes = full ??= Package(version, Records());
             s_rpc.SendPackage(peer.m_uid, new ZPackage(bytes));
             s_sent[peer.m_uid] = version;
+            s_deferredResyncDue.Remove(peer.m_uid);
             Log.LogInfo($"[SYNC] sent peer {peer.m_uid} the road network {version} ({bytes.Length} bytes before compression)");
         }
+        if (version != 0 && s_pacedFullQueue.Count == 0)
+            PruneStagedPayloadsForLivePeers();
+    }
+
+    private static int MeasureExtraRecordsBytes(IReadOnlyList<(string name, byte[] bytes)> extraRecords)
+    {
+        int total = 0;
+        for (int i = 0; i < extraRecords.Count; i++)
+            total += System.Text.Encoding.UTF8.GetByteCount(extraRecords[i].name) + extraRecords[i].bytes.Length + 8;
+        return total;
     }
 
     /// <summary>The server: the records sent with the network, the road network's own (RoadNetworkGenerator.SentRecords), then
@@ -389,9 +489,15 @@ public static class RoadNetworkSync
             int clientVersion = package.ReadInt();
             byte kind = package.ReadByte();
             if (kind != ResyncRequestKind) return false;
-            double now = s_clock.Elapsed.TotalSeconds;
-            if (s_lastResyncAt.TryGetValue(sender, out double last) && now - last < ResyncCooldownSeconds) return false;
+            double now = ClockSeconds();
+            if (s_lastResyncAt.TryGetValue(sender, out double last) && now - last < ResyncCooldownSeconds)
+            {
+                s_sent.Remove(sender);
+                s_deferredResyncDue[sender] = last + ResyncCooldownSeconds;
+                return false;
+            }
             s_lastResyncAt[sender] = now;
+            s_deferredResyncDue.Remove(sender);
             s_sent.Remove(sender);
             if (!RoadLifecycleManager.HasNetwork)
             {
@@ -490,6 +596,7 @@ public static class RoadNetworkSync
         }
         Log.LogInfo($"[SYNC] received the road network {version}: {RoadSpatialGrid.StoredPointRecords} stored records, " +
                     $"{RoadSpatialGrid.GridCellsWithRoads} cells, {RoadNetworkGenerator.GetRoadStartPoints().Count} start points");
+        RoadClearAreaManager.ClearCache();
         ReadAddedRecords(added);
         Changed(version);
         return true;
@@ -544,6 +651,13 @@ public static class RoadNetworkSync
             Log.LogWarning($"[SYNC] road network delta failed verification ({error}); requesting full snapshot");
             RequestFullSnapshotFromServer();
             return false;
+        }
+
+        for (int i = 0; i < chain.Count; i++)
+        {
+            NetworkDeltaCommit c = chain[i];
+            if (c.Kind == CommitKind.Revert && c.RemovedCellPoints.Count > 0)
+                RoadTerrainModifier.RecordRevertedZones(c.ReachedZones, c.RemovedCellPoints);
         }
 
         Log.LogInfo($"[SYNC] applied road network delta {parentVersion} -> {version} ({chain.Count} commit(s)): " +

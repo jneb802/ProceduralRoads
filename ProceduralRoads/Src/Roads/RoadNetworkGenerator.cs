@@ -3504,8 +3504,9 @@ public static partial class RoadNetworkGenerator
             appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClearAreaManager.ClearCache();
             work.TakeRouted(tag - 1);
-            if (appended) RoadNetworkSync.Publish();
+            if (appended) RoadNetworkSync.PublishAsync();
             sent = true;
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("joined");
@@ -3528,7 +3529,7 @@ public static partial class RoadNetworkGenerator
             // What the fault skipped is still owed and tried once more, each on its own: the peers' one send, and the loaded
             // zones' terrain and bridges (ApplyGeneratedNetworkToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
             // never spawn again while they stay loaded and which the bake leaves to it). Both lay nothing twice.
-            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.Publish);
+            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.PublishAsync);
             if (!applying) Owed(tag, "the loaded zones", () => ApplyGeneratedNetworkToLoadedZones(rules));
         }
         Log.LogInfo($"Staged island {tag} (id {work.Islands[tag - 1].Island.Id}) published" +
@@ -11894,79 +11895,6 @@ public static partial class RoadNetworkGenerator
                     m_roadStartPoints.Add((pt, label));
             }
         }
-    }
-
-    /// <summary>Server: removes every metadata record belonging to a reverted manual road commit through each record's owner.</summary>
-    internal static void RevertCommitMetadata(NetworkDeltaCommit target, RoadRules rules)
-    {
-        bool removedCrossings = false;
-        lock (m_recordGate)
-        {
-            foreach (var (pt, label) in target.AddedStartPoints)
-            {
-                int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
-                if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
-            }
-            if (target.AddedCrossingEnds.Count > 0)
-            {
-                float r2 = BridgeLayout.SameSiteRadius * BridgeLayout.SameSiteRadius;
-                int before = m_roadCrossings.Count;
-                m_roadCrossings.RemoveAll(c =>
-                {
-                    foreach (var (from, to) in target.AddedCrossingEnds)
-                        if (((c.FromBank - from).sqrMagnitude <= r2 && (c.ToBank - to).sqrMagnitude <= r2)
-                            || ((c.FromBank - to).sqrMagnitude <= r2 && (c.ToBank - from).sqrMagnitude <= r2))
-                            return true;
-                    return false;
-                });
-                removedCrossings = m_roadCrossings.Count != before;
-            }
-        }
-
-        if (target.AddedCrossingEnds.Count > 0)
-        {
-            var bridgesToForget = new List<BuiltBridge>();
-            foreach (var (from, to) in target.AddedCrossingEnds)
-                if (BuiltBridges.Store.Of(from, to) is BuiltBridge b && !bridgesToForget.Contains(b))
-                    bridgesToForget.Add(b);
-            if (bridgesToForget.Count > 0) BuiltBridges.Forget(bridgesToForget);
-        }
-
-        if (target.AddedStairRunEnds.Count > 0)
-        {
-            float r2 = BuiltStairs.SameRunReach * BuiltStairs.SameRunReach;
-            var runsToForget = new List<StairRun>();
-            foreach (StairRun run in StairStructures.Runs)
-            {
-                foreach (var (from, to) in target.AddedStairRunEnds)
-                    if ((run.From - from).sqrMagnitude <= r2 && (run.To - to).sqrMagnitude <= r2)
-                    {
-                        runsToForget.Add(run);
-                        break;
-                    }
-            }
-            if (runsToForget.Count > 0) StairStructures.Forget(runsToForget);
-            var stairsToForget = new List<BuiltStair>();
-            foreach (var (from, to) in target.AddedStairRunEnds)
-                if (BuiltStairs.Store.Of(from, to) is BuiltStair s && !stairsToForget.Contains(s))
-                    stairsToForget.Add(s);
-            if (stairsToForget.Count > 0) BuiltStairs.Store.Forget(stairsToForget);
-        }
-
-        RoadSpatialGrid.ForgetLaidByLabel(target.Label);
-        RoadOwners.ForgetByRoad(target.Label);
-        RoadPitches.ForgetMatching(target.AddedPitches);
-        StructureAppendQueue.RemovePieces(target.BuiltPieces);
-
-        if (removedCrossings)
-        {
-            ForgetViaducts();
-            KeepClearOfViaducts(CrossingsSnapshot(), rules);
-        }
-        StructureGround.Rebuild();
-        StructurePlans.InvalidatePlans();
-        RoadClearAreaManager.ClearCache();
-        IslandNetworkChanged();
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)

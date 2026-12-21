@@ -287,6 +287,7 @@ public static partial class RoadSpatialGrid
             AddedStartPoints = addedStartPoints != null ? new List<(Vector2, string)>(addedStartPoints) : new List<(Vector2, string)>(),
             ReachedZones = new HashSet<Vector2s>(reachedZones),
         });
+        RoadClearAreaManager.ClearCache();
         VegetationClearing.AppendPublished(parent);
         return true;
     }
@@ -333,7 +334,11 @@ public static partial class RoadSpatialGrid
                 foreach (RoadPoint rp in cell.Value) addedEntries.Add(new CellPointEntry(cell.Key, rp));
             }
             var raisedEntries = new List<RaisedPointEntry>();
-            if (raised != null && raised.Count > 0) RaiseAndCapture(combined, raised, addition, raisedEntries);
+            if (raised != null && raised.Count > 0)
+            {
+                RaiseAndCapture(combined, raised, addition, raisedEntries);
+                ReconcileSelfRaises(addedEntries, raisedEntries, addition);
+            }
             int added=0;
             foreach(var points in newPoints.Values) added=checked(added+points.Count);
             int total=checked(m_storedPointRecords+added);
@@ -383,6 +388,7 @@ public static partial class RoadSpatialGrid
             }
         }
         // The clearing record moves with the network at once, before any bake or save reads it.
+        RoadClearAreaManager.ClearCache();
         VegetationClearing.AppendPublished(expectedVersion);
 #if ROADS_TESTS
         AfterAppendPublication?.Invoke();
@@ -437,7 +443,6 @@ public static partial class RoadSpatialGrid
                 foreach (RoadPoint target in kv.Value)
                 {
                     int idx = FindMatchingPoint(kept, target, matchAddition: targetAddition);
-                    if (idx < 0) idx = FindMatchingPoint(kept, target, matchAddition: -1);
                     if (idx >= 0)
                     {
                         removedActual.Add(new CellPointEntry(kv.Key, kept[idx]));
@@ -463,7 +468,7 @@ public static partial class RoadSpatialGrid
                 copy[idx].h = r.OldHeight;
                 copy[idx].addition = r.OldAddition;
                 combined[r.Cell] = copy;
-                restoredRaises.Add(new RaisedPointEntry(r.Cell, r.Position, currentH, currentAdd, r.OldHeight, r.OldAddition));
+                restoredRaises.Add(new RaisedPointEntry(r.Cell, r.Position, currentH, currentAdd, r.OldHeight, r.OldAddition, copy[idx].w, copy[idx].IsRoad));
             }
 
             int total = Math.Max(0, m_storedPointRecords - removedActual.Count);
@@ -562,7 +567,6 @@ public static partial class RoadSpatialGrid
                         foreach (RoadPoint target in kv.Value)
                         {
                             int idx = FindMatchingPoint(kept, target, matchAddition: target.addition);
-                            if (idx < 0) idx = FindMatchingPoint(kept, target, matchAddition: -1);
                             if (idx < 0)
                             {
                                 error = $"revert delta could not locate point ({target.p.x:F2},{target.p.y:F2}) in cell ({kv.Key.x},{kv.Key.y})";
@@ -624,6 +628,30 @@ public static partial class RoadSpatialGrid
             return true;
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+    }
+
+    /// <summary>Updates newly added entries raised within the same commit to their final height and removes those
+    /// self-raises from <paramref name="raisedEntries"/> so <see cref="CommitRevert"/> matches exact post-raise heights.</summary>
+    private static void ReconcileSelfRaises(List<CellPointEntry> addedEntries, List<RaisedPointEntry> raisedEntries, int addition)
+    {
+        for (int i = raisedEntries.Count - 1; i >= 0; i--)
+        {
+            RaisedPointEntry r = raisedEntries[i];
+            if (r.OldAddition != addition) continue;
+            for (int j = 0; j < addedEntries.Count; j++)
+            {
+                CellPointEntry e = addedEntries[j];
+                if (e.Cell != r.Cell || !e.Point.IsRoad) continue;
+                if (e.Point.p.x == r.Position.x && e.Point.p.y == r.Position.y && FloatBits.Abs(e.Point.h - r.OldHeight) < 1e-4f)
+                {
+                    RoadPoint updated = e.Point;
+                    updated.h = r.NewHeight;
+                    addedEntries[j] = new CellPointEntry(e.Cell, updated);
+                    break;
+                }
+            }
+            raisedEntries.RemoveAt(i);
+        }
     }
 
     private static int FindMatchingPoint(List<RoadPoint> list, in RoadPoint target, int matchAddition)

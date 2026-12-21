@@ -48,6 +48,17 @@ public static class RoadTopologyService
     /// <summary>Whether there is a copy with road in it.</summary>
     public static bool Ready => Current != null && Current.PointCount > 0;
 
+#if ROADS_TESTS
+    internal static Action<long, byte, ZPackage>? OnDataSentForTests;
+    internal static void ResetForTests() { OnDataSentForTests = null; Forget(); }
+    internal static void SubscribePeerForTests(long peer, long hash) => s_peerHash[peer] = hash;
+    internal static void DispatchForTests(RoadTopology? previous, RoadTopology current)
+    {
+        Publish(current);
+        DispatchUpdateToSubscribers(previous, current);
+    }
+#endif
+
     /// <summary>Called once a frame (ProceduralRoadsPlugin.Update).</summary>
     internal static void Tick()
     {
@@ -83,11 +94,11 @@ public static class RoadTopologyService
     }
 
     /// <summary>
-    /// Server: toggles link states on the current topology's supernode overlay in under a millisecond and broadcasts a
-    /// compact <see cref="KindLinkDelta"/> (~60 B) to every live subscriber at the prior hash (falling back to paced full
+    /// Server: toggles link states on the current topology's supernode overlay and broadcasts a compact
+    /// <see cref="KindLinkDelta"/> packet to every live subscriber at the prior hash (falling back to paced full
     /// snapshot for any lagging peer). Returns true when the topology updated.
     /// </summary>
-    public static bool ApplyLinkStates(IReadOnlyDictionary<string, bool> activeByKey)
+    internal static bool ApplyLinkStates(IReadOnlyDictionary<string, bool> activeByKey)
     {
         if (!RoadLifecycleManager.HoldsTheNetwork || activeByKey == null || activeByKey.Count == 0) return false;
         RoadTopology? previous = Current;
@@ -261,7 +272,7 @@ public static class RoadTopologyService
         byte[]? deltaBytes = null;
         if (previous != null && previous.Hash != current.Hash
             && RoadNetworkCommitLog.TryGetDeltaChain(previous.NetworkVersion, current.NetworkVersion, out List<NetworkDeltaCommit> chain)
-            && chain.Count == 1)
+            && chain.Count == 1 && chain[0].Kind != CommitKind.Revert)
         {
             NetworkDeltaCommit commit = chain[0];
             var addedLinks = new List<RoadTopology.SourceLink>();
@@ -282,7 +293,8 @@ public static class RoadTopologyService
             if (deltaBytes != null && previous != null && have == previous.Hash)
             {
                 ZPackage msg = EncodeGeometryDeltaPackage(previous.Hash, current.Hash, current.NetworkVersion, deltaBytes);
-                ZRoutedRpc.instance.InvokeRoutedRPC(peer, DataRpc, msg);
+                SendDataRpc(peer, KindGeometryDelta, msg);
+                SendOverlayIfPresent(peer, current);
                 s_peerHash[peer] = current.Hash;
             }
             else
@@ -354,15 +366,28 @@ public static class RoadTopologyService
             chunk.Write(part);
             ZRoutedRpc.instance.InvokeRoutedRPC(peer, DataRpc, chunk);
         }
-        // Attach compact supernode overlay when toggleable links exist so subsequent link toggles cost ~60 B.
+        SendOverlayIfPresent(peer, current);
+    }
+
+    private static void SendOverlayIfPresent(long peer, RoadTopology current)
+    {
+        // Attach compact supernode overlay when toggleable links exist so subsequent link toggles use compact link deltas.
         if (current.HasOverlay && current.ToggleableLinks.Count > 0 && current.SerializeOverlay() is byte[] overlay && overlay.Length <= ChunkBytes)
         {
             ZPackage msg = new();
             msg.Write(KindOverlay);
             msg.Write(current.Hash);
             msg.Write(overlay);
-            ZRoutedRpc.instance.InvokeRoutedRPC(peer, DataRpc, msg);
+            SendDataRpc(peer, KindOverlay, msg);
         }
+    }
+
+    private static void SendDataRpc(long peer, byte kind, ZPackage msg)
+    {
+#if ROADS_TESTS
+        OnDataSentForTests?.Invoke(peer, kind, new ZPackage(msg.GetArray()));
+#endif
+        ZRoutedRpc.instance!.InvokeRoutedRPC(peer, DataRpc, msg);
     }
 
     private static void OnData(long sender, ZPackage package)

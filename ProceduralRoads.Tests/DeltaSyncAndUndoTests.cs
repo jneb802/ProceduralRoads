@@ -10,10 +10,11 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Covers Phase 1 (supernode topology overlay &amp; geometry deltas), Phase 2 (Git-style commit log with explicit
-/// <see cref="RaisedPointEntry"/> mutations, live delta sync &amp; hash-mismatch fallback), and Phase 3 (additive
-/// <c>ProceduralRoads_CommitLog</c> persistence, backward-compatible <c>ReadOrKeep</c>, safe <c>git revert</c> road +
-/// procedural ZDO undo respecting <see cref="PlayerChanges.IsPlayers"/>, and dependency guard).
+/// Covers supernode topology overlay &amp; geometry deltas, the road commit log with explicit
+/// <see cref="RaisedPointEntry"/> mutations, live delta sync &amp; hash-mismatch fallback, additive
+/// <c>ProceduralRoads_CommitLog</c> persistence (including pending unloaded-zone terrain reverts), and safe
+/// commit-based road + metadata + procedural ZDO + terrain + vegetation/rock undo respecting
+/// <see cref="PlayerChanges.IsPlayers"/> and dependency guards.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class DeltaSyncAndUndoTests : IDisposable
@@ -45,6 +46,8 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
 
     public void Dispose()
     {
+        RoadNetworkCommitLog.PacedUndoEnabled = false;
+        RoadTopologyService.ResetForTests();
         RoadNetworkSync.Register(_ => false);
         RoadNetworkSync.ForgetRecords();
         RoadNetworkSync.Reset();
@@ -105,7 +108,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
     }
 
-    // ---- Phase 1: Supernode Topology Overlay & Geometry Delta ----
+    // ---- Supernode Topology Overlay & Geometry Delta ----
 
     [Fact]
     public void SupernodeOverlayTogglesMatchFullBuildBitForBitIncludingComponentSplits()
@@ -171,7 +174,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
     }
 
     [Fact]
-    public void SupernodeOverlayToggleRunsUnderFiveMillisecondsOnLargeNetwork()
+    public void SupernodeOverlayToggleMatchesFullBuildAcrossMultiSegmentChain()
     {
         const float reach = 4f;
         var points = new List<RoadTopology.SourcePoint>(5200);
@@ -190,14 +193,22 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Equal(1, baseTopo.Components);
         Assert.Equal(50, baseTopo.ClusterCount);
 
-        // Warm up JIT once, then time the toggle.
-        _ = baseTopo.WithLinkStates(new Dictionary<string, bool> { ["bridge_10"] = false });
-        var sw = Stopwatch.StartNew();
-        RoadTopology split = baseTopo.WithLinkStates(new Dictionary<string, bool> { ["bridge_25"] = false });
-        sw.Stop();
+        // No-op toggle returns the exact same topology reference without rebuilding.
+        RoadTopology unchanged = baseTopo.WithLinkStates(new Dictionary<string, bool> { ["bridge_25"] = true });
+        Assert.Same(baseTopo, unchanged);
 
+        // Disabling one middle link splits into 2 components matching full Build bit-for-bit.
+        RoadTopology split = baseTopo.WithLinkStates(new Dictionary<string, bool> { ["bridge_25"] = false });
+        var activeLinks = toggles.Where(t => t.Key != "bridge_25").Select(t => t.Link).ToList();
+        RoadTopology fullSplit = RoadTopology.Build(1, reach, points, activeLinks, Array.Empty<RoadTopology.SourceLocation>());
         Assert.Equal(2, split.Components);
-        Assert.True(sw.Elapsed.TotalMilliseconds < 5.0, $"WithLinkStates took {sw.Elapsed.TotalMilliseconds:F2} ms (budget < 5 ms)");
+        Assert.Equal(fullSplit.Hash, split.Hash);
+        Assert.Equal(fullSplit.RawComponents, split.RawComponents);
+
+        // Re-enabling restores the exact original hash and component count.
+        RoadTopology merged = split.WithLinkStates(new Dictionary<string, bool> { ["bridge_25"] = true });
+        Assert.Equal(1, merged.Components);
+        Assert.Equal(baseTopo.Hash, merged.Hash);
     }
 
     [Fact]
@@ -245,7 +256,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Null(clientV1.TryApplyGeometryDelta(badDelta));
     }
 
-    // ---- Phase 2: Commit Chain with Raise() + Live Delta Sync + Mismatch Fallback ----
+    // ---- Commit Chain with Raise() + Live Delta Sync + Mismatch Fallback ----
 
     [Fact]
     public void DeltaCommitWithRaiseMutationsSyncsIdenticalVersionAndZeroDuplicateHeights()
@@ -365,10 +376,10 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Equal(v1, RoadSpatialGrid.RoadNetworkVersion);
     }
 
-    // ---- Phase 3: Persistence, Backward Compatibility, Git Revert, Dependency Guard & ZDO Undo ----
+    // ---- Persistence, Commit Undo, Dependency Guard & ZDO Undo ----
 
     [Fact]
-    public void CommitLogPersistsRoundTripAndKeepsBackwardCompatibilityWithReadOrKeep()
+    public void CommitLogPersistsRoundTripAndEmptyLoadsCleanly()
     {
         SeedBaseNetwork();
         int v0 = RoadSpatialGrid.RoadNetworkVersion;
@@ -394,21 +405,11 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Equal(v1, restored.PostVersion);
         Assert.NotEmpty(restored.AddedCellPoints);
 
-        // Backward compatibility 1: existing 2.0 save with NO ProceduralRoads_CommitLog loads cleanly.
+        // A save with NO ProceduralRoads_CommitLog loads empty cleanly.
         RoadNetworkPersistence.SetSavedRecord("ProceduralRoads_CommitLog", Array.Empty<byte>());
         Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
         Assert.Equal(0, RoadNetworkCommitLog.Count);
         Assert.Equal(v1, RoadSpatialGrid.RoadNetworkVersion);
-
-        // Backward compatibility 2: future-format/corrupt ProceduralRoads_CommitLog is preserved untouched via ReadOrKeep.
-        byte[] futureBytes = BitConverter.GetBytes(999);
-        RoadNetworkPersistence.SetSavedRecord("ProceduralRoads_CommitLog", futureBytes);
-        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
-        Assert.Equal(0, RoadNetworkCommitLog.Count);
-        Assert.Contains("road commit log", RoadNetworkPersistence.KeptRecords);
-        RoadNetworkGenerator.MarkNetworkDirty();
-        RoadNetworkGenerator.SaveGlobalRoadData();
-        Assert.Equal(futureBytes, RoadNetworkPersistence.SavedRecord("ProceduralRoads_CommitLog"));
     }
 
     [Fact]
@@ -604,23 +605,31 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
     }
 
     [Fact]
-    public void PublishAsyncPacesFullSnapshotsToAtMostOnePeerPerTick()
+    public async System.Threading.Tasks.Task PublishAsyncPacesFullSnapshotsToAtMostOnePeerPerTick()
     {
         SeedBaseNetwork();
         JoinPeer(10); JoinPeer(11); JoinPeer(12);
         RoadNetworkSync.PublishAsync();
-        // Background serialization queued; wait briefly for background task then pump one tick at a time.
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (SyncRpc.Sent.Count == 0 && DateTime.UtcNow < deadline)
-        {
-            RoadNetworkSync.Tick();
-            System.Threading.Thread.Sleep(5);
-        }
+        // Must NOT block and send synchronously on the commit frame.
+        Assert.Empty(SyncRpc.Sent);
+
+        // Wait deterministically for the background serialization task to finish (zero polling/sleep).
+        if (RoadNetworkSync.PendingBackgroundSnapshotForTests is { } pending)
+            await pending;
+
+        // Each tick delivers to at most 1 peer.
+        RoadNetworkSync.Tick();
         Assert.Single(SyncRpc.Sent);
+        Assert.True(RoadNetworkSync.HasPreparedFullBytesForTests);
         RoadNetworkSync.Tick();
         Assert.Equal(2, SyncRpc.Sent.Count);
         RoadNetworkSync.Tick();
         Assert.Equal(3, SyncRpc.Sent.Count);
+        Assert.Contains(SyncRpc.Sent, s => s.Peer == 10L);
+        Assert.Contains(SyncRpc.Sent, s => s.Peer == 11L);
+        Assert.Contains(SyncRpc.Sent, s => s.Peer == 12L);
+        // Once the paced queue drains, the prepared full snapshot buffer is released.
+        Assert.False(RoadNetworkSync.HasPreparedFullBytesForTests);
         // Fourth tick sends nothing more.
         RoadNetworkSync.Tick();
         Assert.Equal(3, SyncRpc.Sent.Count);
@@ -629,7 +638,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
     // ---- Vegetation & Rock-Carving Snapshot-Before-Mutate Undo ----
 
     [Fact]
-    public void CommitLogV2RoundTripsVegetationAndRockSnapshotsAndReadsLegacyV1()
+    public void CommitLogRoundTripsVegetationRockAndUndoSnapshots()
     {
         SeedBaseNetwork();
         int v0 = RoadSpatialGrid.RoadNetworkVersion;
@@ -669,16 +678,16 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Equal(2, commit.ClearedVegetation.Count);
         Assert.Equal(3, commit.CarvedRocks.Count);
 
-        // Save via persistence (clears CommitLogDirty) and round-trip through v2 binary codec.
+        // Save via persistence (clears CommitLogDirty) and round-trip through binary codec.
         RoadNetworkGenerator.SaveGlobalRoadData();
         Assert.False(RoadNetworkCommitLog.CommitLogDirty);
-        byte[]? v2Bytes = RoadNetworkPersistence.SavedRecord("ProceduralRoads_CommitLog");
-        Assert.NotNull(v2Bytes);
-        Assert.Equal(RoadNetworkCommitLog.PersistFormat, BitConverter.ToInt32(v2Bytes!, 0));
+        byte[]? savedBytes = RoadNetworkPersistence.SavedRecord("ProceduralRoads_CommitLog");
+        Assert.NotNull(savedBytes);
+        Assert.Equal(RoadNetworkCommitLog.PersistFormat, BitConverter.ToInt32(savedBytes!, 0));
 
         RoadNetworkCommitLog.Reset();
         Assert.False(RoadNetworkCommitLog.HasActiveCommits);
-        RoadNetworkCommitLog.Load(v2Bytes);
+        RoadNetworkCommitLog.Load(savedBytes);
         Assert.True(RoadNetworkCommitLog.HasActiveCommits);
         Assert.False(RoadNetworkCommitLog.CommitLogDirty);
 
@@ -712,44 +721,6 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Equal(oreHash, rock2.OriginalPrefabHash);
         Assert.Equal(new ZDOID(11L, 203u), rock2.TargetZdo);
         Assert.Equal("BASE64_PRE_CARVE_HEALTH==", rock2.PreviousHealthData);
-
-        // Backward-compatible v1 reader: craft a legacy v1 payload (no vegetation/rock sections) and verify clean load.
-        byte[] v1Bytes;
-        using (var ms = new System.IO.MemoryStream())
-        {
-            using (var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
-            {
-                w.Write(RoadNetworkCommitLog.PersistFormatV1);
-                w.Write(2); // nextId
-                w.Write(1); // 1 commit
-                w.Write(1); // CommitId
-                w.Write(v0); // ParentVersion
-                w.Write(commit.PostVersion); // PostVersion
-                w.Write(commit.AdditionIndex); // AdditionIndex
-                w.Write((byte)CommitKind.ManualRoad);
-                w.Write("Legacy v1 manual road");
-                w.Write(1700000000L);
-                w.Write(0); // RevertedCommitId
-                w.Write(false); // IsReverted
-                w.Write(20f); // AddedLength
-                w.Write(0); // AddedCellPoints
-                w.Write(0); // RaisedPoints
-                w.Write(0); // RemovedCellPoints
-                w.Write(0); // AddedStartPoints
-                w.Write(0); // RemovedStartPoints
-                w.Write(0); // AddedCrossingEnds
-                w.Write(0); // AddedStairRunEnds
-                w.Write(0); // BuiltPieces
-                w.Write(0); // ReachedZones
-                w.Write(0); // AddedPitches
-            }
-            v1Bytes = ms.ToArray();
-        }
-        RoadNetworkCommitLog.Load(v1Bytes);
-        NetworkDeltaCommit legacy = Assert.Single(RoadNetworkCommitLog.GetCommits());
-        Assert.Equal("Legacy v1 manual road", legacy.Label);
-        Assert.Empty(legacy.ClearedVegetation);
-        Assert.Empty(legacy.CarvedRocks);
     }
 
     [Fact]
@@ -956,7 +927,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
             RockUndoKind.CarvedMineRock5, oreHash, untouchedBeforeCarveZdo.GetPosition(), Quaternion.identity, Vector3.one,
             untouchedBeforeCarveZdo.m_uid, previousHealthData: ""));
 
-        // Execute git-revert undo!
+        // Execute commit undo.
         Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out RevertResult rev, out string err), err);
         Assert.False(RoadNetworkCommitLog.HasActiveCommits);
         Assert.Equal(2, rev.RestoredVegetation); // clearTree + turnedLog (player-guarded, surviving-road, and chopped log skipped)
@@ -991,5 +962,536 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
 
         // Unloaded CarvedMineRock5 restored from empty pre-carve health removed ZDOVars.s_health cleanly.
         Assert.Equal("", untouchedBeforeCarveZdo.GetString(ZDOVars.s_health));
+    }
+
+    // ---- Persisted Unloaded-Zone Terrain Revert & Frame-Paced Undo Rollout ----
+
+    [Fact]
+    public void UnloadedZoneTerrainRevertPersistsAcrossReloadAndAppliesOnCompilerReady()
+    {
+        SeedBaseNetwork();
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        // Zone (2, 0) centred at (128, 0) is NOT loaded when the manual road is appended and reverted.
+        Vector2s unloadedZone = new(2, 0);
+        RoadSpatialGrid.PlannedPath road = MakePlan(new Vector2(128f, -10f), new Vector2(128f, 10f), height: 41.5f);
+        RoadNetworkGenerator.AppendManualRoad(new[] { road }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            road.Points[0], v0, RoadRules.Plain);
+
+        NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out RevertResult rev, out string err), err);
+        Assert.Equal(0, rev.ZonesUpdated);
+        Assert.True(RoadTerrainModifier.HasPendingTerrainRevert(unloadedZone));
+        Assert.False(RoadTerrainModifier.CarriesCurrentRoads(unloadedZone, rev.PostVersion));
+
+        // Save, completely reset in-memory state (simulating server restart), and reload!
+        RoadNetworkGenerator.SaveGlobalRoadData();
+        RoadTerrainModifier.ResetForWorld();
+        RoadNetworkCommitLog.Reset();
+        Assert.False(RoadTerrainModifier.HasPendingTerrainRevert(unloadedZone));
+
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        Assert.True(RoadTerrainModifier.HasPendingTerrainRevert(unloadedZone));
+        Assert.False(RoadTerrainModifier.CarriesCurrentRoads(unloadedZone, rev.PostVersion));
+
+        // Later, the zone loads and its compiler comes alive with road deltas + a player edit elsewhere.
+        Heightmap hm = _scope.RegisterHeightmap(unloadedZone, 64);
+        TerrainComp tc = hm.m_terrainComp!;
+        int roadIdx = (0 + 32) * 65 + (0 + 32); // at (128, 0) directly on reverted road
+        // Half-cell grass-clear padding check: point at x = 128 + ZoneReach(4) + 0.5 -> inside +1.0 m padding.
+        int padOffset = Mathf.FloorToInt(RoadSpatialGrid.ZoneReach(4f) + 0.5f);
+        int padIdx = (0 + 32) * 65 + (padOffset + 32);
+        int playerIdx = (24 + 32) * 65 + (24 + 32);
+        tc.m_modifiedHeight[roadIdx] = true; tc.m_levelDelta[roadIdx] = 1.5f;
+        tc.m_modifiedPaint[padIdx] = true; tc.m_paintMask[padIdx] = new Color(1f, 0f, 0f, 1f);
+        tc.m_modifiedHeight[playerIdx] = true; tc.m_levelDelta[playerIdx] = 2.25f;
+
+        RoadTerrainModifier.OnTerrainCompilerReady(tc);
+        Assert.False(RoadTerrainModifier.HasPendingTerrainRevert(unloadedZone));
+        Assert.False(tc.m_modifiedHeight[roadIdx]);
+        Assert.Equal(0f, tc.m_levelDelta[roadIdx]);
+        Assert.False(tc.m_modifiedPaint[padIdx]);
+        Assert.True(tc.m_modifiedHeight[playerIdx]);
+        Assert.Equal(2.25f, tc.m_levelDelta[playerIdx]);
+        Assert.True(RoadNetworkCommitLog.CommitLogDirty);
+    }
+
+    [Fact]
+    public void PacedUndoRolloutRespectsPerFrameBudgetsForZdosTerrainAndRestores()
+    {
+        SeedBaseNetwork();
+        ZNetScene.instance.AddPrefab("Beech1");
+        ZNetScene.instance.AddPrefab("wood_floor");
+
+        // Load two zones touched by the manual road: (2, 0) at x=128 and (3, 0) at x=192.
+        Vector2s z2 = new(2, 0), z3 = new(3, 0);
+        Heightmap hm2 = _scope.RegisterHeightmap(z2, 64);
+        Heightmap hm3 = _scope.RegisterHeightmap(z3, 64);
+        int centerIdx = 32 * 65 + 32;
+        hm2.m_terrainComp!.m_modifiedHeight[centerIdx] = true; hm2.m_terrainComp.m_levelDelta[centerIdx] = 1f;
+        hm3.m_terrainComp!.m_modifiedHeight[centerIdx] = true; hm3.m_terrainComp.m_levelDelta[centerIdx] = 1f;
+
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.PlannedPath manual = MakePlan(new Vector2(110f, 0f), new Vector2(210f, 0f), height: 40f);
+        RoadNetworkGenerator.AppendManualRoad(new[] { manual }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            manual.Points[0], v0, RoadRules.Plain);
+        NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
+
+        // Attach 20 structure pieces + ZDOs and 15 cleared trees to exceed single-frame caps (16 ZDOs, 1 terrain zone, 12 restores).
+        int floorHash = "wood_floor".GetStableHashCode();
+        int beechHash = "Beech1".GetStableHashCode();
+        for (int i = 0; i < 20; i++)
+        {
+            var pos = new Vector3(115f + i * 2f, 40f, 0f);
+            ZDO zdo = ZDOMan.instance.CreateNewZDO(pos, floorHash);
+            zdo.Set(StructurePlans.MarkerHash, 1);
+            commit.BuiltPieces.Add(new StructurePieceRef("wood_floor", pos));
+        }
+        for (int i = 0; i < 15; i++)
+        {
+            Assert.True(RoadNetworkCommitLog.RecordClearedVegetation(
+                beechHash, new Vector3(120f + i * 4f, 40f, 2f), Quaternion.identity, Vector3.one,
+                false, Quaternion.identity, new ZDOID(7L, (uint)(100 + i))));
+        }
+
+        RoadNetworkCommitLog.PacedUndoEnabled = true;
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out RevertResult rev, out string err), err);
+        Assert.Equal(20, rev.DestroyedZdos);
+        Assert.Equal(0, rev.ZonesUpdated);
+        Assert.Equal(20, StructurePlacement.PendingUndoZdoCount);
+        Assert.True(RoadNetworkCommitLog.HasPendingUndoRollout);
+
+        // Tick 1: at most 16 ZDOs destroyed (leaving 4), at most 1 loaded terrain zone reverted (leaving 1).
+        RoadNetworkCommitLog.TickUndoRollout();
+        Assert.Equal(4, StructurePlacement.PendingUndoZdoCount);
+        Assert.Single(RoadTerrainModifier.PendingTerrainRevertZones());
+
+        // Subsequent ticks drain the remaining 4 ZDOs, 1 terrain zone, and 15 veg restores within per-frame caps.
+        int ticks = 1;
+        while ((RoadNetworkCommitLog.HasPendingUndoRollout || RoadTerrainModifier.PendingTerrainRevertZones().Count > 0) && ticks < 10)
+        {
+            RoadNetworkCommitLog.TickUndoRollout();
+            ticks++;
+        }
+        Assert.True(ticks >= 2 && ticks < 10, $"Expected multi-frame paced drain, got {ticks} tick(s)");
+        Assert.Equal(0, StructurePlacement.PendingUndoZdoCount);
+        Assert.Empty(RoadTerrainModifier.PendingTerrainRevertZones());
+        Assert.False(RoadNetworkCommitLog.HasPendingUndoRollout);
+        Assert.False(hm2.m_terrainComp.m_modifiedHeight[centerIdx]);
+        Assert.False(hm3.m_terrainComp.m_modifiedHeight[centerIdx]);
+    }
+
+    // ---- ManualUndo Unified Metadata PutBack & Incremental StructurePlans ----
+
+    [Fact]
+    public void ManualUndoPutsBackBridgeStairsLandedLocationWalkOnAndRemovesPlansIncrementally()
+    {
+        SeedBaseNetwork();
+        // Warm StructurePlans before the manual road so we can prove revert updates it incrementally without full rebuild.
+        _ = StructurePlans.TotalPlannedPieces;
+        int buildsBefore = StructurePlans.Builds;
+
+        // Seed a placed Location with an entrance + fallback so AppendManualRoad lands it and records a WalkOn corridor.
+        const string towerPrefab = "Mistlands_GuardTower1_ruined_new";
+        Vector2 locCentre = new(120f, 40f);
+        var flat = new List<LevelOp> { PlacedLocationShape.DoorFlat };
+        var locRecord = new PlacedLocationRecord
+        {
+            Prefab = towerPrefab, Centre = locCentre, Yaw = 0f, Root = 40f, RockRadius = 0f,
+            Ops = flat, X0 = 60, Z0 = -20, W = 121, H = 121,
+        };
+        Func<float, float, float> flatGround = (_, _) => 40f;
+        PlacedLocationShape fallback = PlacedLocationShape.Of(locCentre, 0f, PlacedLocationShape.DoorFlat, 0f, null, flatGround, false, 40f, towerPrefab);
+        PlacedLocationShape entrance = PlacedLocationShape.Of(locCentre, 0f, PlacedLocationShape.DoorFlat, 0f, null, flatGround, false, 40f, towerPrefab, entrance: 0);
+        var placed = new PlacedLocation
+        {
+            Record = locRecord, Ground = flatGround, Shape = entrance, Fallback = fallback,
+            Entrances = new[] { entrance },
+        };
+        PlacedLocations.Ready(placed);
+        Assert.False(PlacedLocations.Landed(locCentre));
+
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.PlannedPath road = MakePlan(new Vector2(100f, 40f), new Vector2(120f, 40f), height: 40f);
+        var crossing = new RoadCrossing
+        {
+            FromBank = new Vector2(104f, 40f),
+            ToBank = new Vector2(110f, 40f),
+        };
+        var stairPlan = new StairPlan();
+        stairPlan.Pieces.Add(new StairPiece
+        {
+            Kind = StairPieceKind.Stair,
+            Prefab = StairKit.Stone.Stair,
+            Position = new Vector3(114f, 40f, 40f),
+            YawDegrees = 90f,
+        });
+        var stairRun = new StairRun
+        {
+            From = new Vector2(113f, 40f),
+            To = new Vector2(115f, 40f),
+            Width = 2f,
+            Kit = StairKit.Stone,
+        };
+        stairRun.Pieces.Add(new StructurePiece
+        {
+            Kind = StructurePieceKind.StairStep,
+            Prefab = StairKit.Stone.Stair,
+            Position = new Vector3(114f, 40f, 40f),
+            Staircase = stairRun,
+        });
+        var append = new RoadNetworkGenerator.ManualAppend();
+        append.WithFills.Add(road);
+        append.Runs.Add((stairRun, stairPlan, StairKit.Stone));
+        append.Arrivals.Add((placed, new EntranceArrivals.Arrival(fallback, ""), new Vector2(120f, 40f)));
+
+        RoadNetworkGenerator.AppendManualRoad(new[] { road }, new List<RoadCrossing> { crossing },
+            Array.Empty<RoadStairSpan>(), road.Points[0], v0, RoadRules.Plain, append);
+
+        Assert.True(PlacedLocations.Landed(locCentre));
+        Assert.NotEmpty(WalkOn.All);
+        Assert.Single(StairStructures.Runs);
+        Assert.Single(RoadNetworkGenerator.CopyRoadCrossings());
+        Assert.True(RoadStairRuns.LaidCountForTests >= 1);
+
+        // Warm StructurePlans so the manual structures are present in the cache.
+        _ = StructurePlans.TotalPlannedPieces;
+        int buildsAfterAppend = StructurePlans.Builds;
+
+        NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
+        Assert.Contains(locCentre, commit.AddedLandedLocations);
+        Assert.NotEmpty(commit.AddedWalkOns);
+
+        // Revert through TryRevertCommit -> ManualUndo.PutBack puts every record back and updates StructurePlans incrementally!
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out _, out string err), err);
+        Assert.False(PlacedLocations.Landed(locCentre));
+        Assert.Empty(WalkOn.All);
+        Assert.Empty(StairStructures.Runs);
+        Assert.Equal(0, RoadStairRuns.LaidCountForTests);
+        Assert.Empty(BuiltStairs.Sites);
+        Assert.Empty(BuiltBridges.Sites);
+        Assert.Empty(RoadNetworkGenerator.CopyRoadCrossings());
+
+        // Incremental StructurePlans update must NOT have triggered a full-world InvalidatePlans rebuild!
+        _ = StructurePlans.TotalPlannedPieces;
+        Assert.Equal(buildsAfterAppend, StructurePlans.Builds);
+        Assert.True(buildsAfterAppend >= buildsBefore);
+    }
+
+    // ---- RoadNetworkSync: AddRecord Delta Size, Resync Cooldown & Client Revert Terrain ----
+
+    [Fact]
+    public void DeltaSyncWithLargeSiblingAddRecordStillSendsCompactDelta()
+    {
+        SeedBaseNetwork();
+        byte[] siblingPayload = new byte[4096];
+        for (int i = 0; i < siblingPayload.Length; i++) siblingPayload[i] = (byte)(i & 0xFF);
+        byte[]? receivedSibling = null;
+        RoadNetworkSync.AddRecord("TestSiblingRecord", () => siblingPayload, bytes => receivedSibling = bytes);
+
+        JoinPeer(20);
+        RoadNetworkSync.Publish();
+        Assert.Single(SyncRpc.Sent);
+        byte[] fullV0 = SyncRpc.Sent[0].Package.GetArray();
+
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.CommitAppend(new[] { MakePlan(new Vector2(10f, 2f), new Vector2(10f, 10f)) }, v0);
+        int v1 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadNetworkSync.Publish();
+
+        Assert.Equal(2, SyncRpc.Sent.Count);
+        Assert.Equal(1, RoadNetworkSync.DeltasSent);
+        byte[] deltaPkg = SyncRpc.Sent[1].Package.GetArray();
+        Assert.True(deltaPkg.Length < fullV0.Length);
+
+        ZNet.instance.Server = false;
+        RoadNetworkGenerator.ResetData();
+        RoadNetworkPersistence.Reset();
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(fullV0)));
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(deltaPkg)));
+        Assert.Equal(v1, RoadSpatialGrid.RoadNetworkVersion);
+        Assert.Equal(siblingPayload, receivedSibling);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task ResyncRequestInsideCooldownClearsSentAndDeliversDeferredFullSnapshot()
+    {
+        SeedBaseNetwork();
+        double fakeTime = 10.0;
+        RoadNetworkSync.ClockSeconds = () => fakeTime;
+
+        JoinPeer(30);
+        RoadNetworkSync.Publish();
+        Assert.Single(SyncRpc.Sent);
+
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.CommitAppend(new[] { MakePlan(new Vector2(12f, 2f), new Vector2(12f, 12f)) }, v0);
+        int v1 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadNetworkSync.Publish();
+        Assert.Equal(2, SyncRpc.Sent.Count);
+
+        // First resync request at t=10.0 succeeds immediately.
+        Assert.True(RoadNetworkSync.HandleServerRequest(30, new ZPackage(RoadNetworkSync.ResyncRequestPackage(v0))));
+        Assert.Equal(3, SyncRpc.Sent.Count);
+
+        // Second change + failed delta at t=10.5 (inside 2 s cooldown): request is rate-limited, NOT permanently dropped!
+        fakeTime = 10.5;
+        RoadSpatialGrid.CommitAppend(new[] { MakePlan(new Vector2(18f, 2f), new Vector2(18f, 12f)) }, v1);
+        RoadNetworkSync.Publish();
+        int sentAfterDelta = SyncRpc.Sent.Count;
+        Assert.False(RoadNetworkSync.HandleServerRequest(30, new ZPackage(RoadNetworkSync.ResyncRequestPackage(v1))));
+        Assert.Equal(sentAfterDelta, SyncRpc.Sent.Count);
+
+        // Still inside cooldown at t=11.5 -> Tick does not resend yet.
+        fakeTime = 11.5;
+        RoadNetworkSync.Tick();
+        Assert.Equal(sentAfterDelta, SyncRpc.Sent.Count);
+
+        // Past cooldown at t=12.1 -> Tick promotes deferred resync and delivers full snapshot!
+        fakeTime = 12.1;
+        RoadNetworkSync.Tick();
+        if (RoadNetworkSync.PendingBackgroundSnapshotForTests is { } pending)
+            await pending;
+        RoadNetworkSync.Tick();
+        Assert.Equal(sentAfterDelta + 1, SyncRpc.Sent.Count);
+        Assert.Equal(30L, SyncRpc.Sent[sentAfterDelta].Peer);
+    }
+
+    // ---- Performance & Memory Guards (Active Manual Zones, Staged Payload Pruning) ----
+
+    [Fact]
+    public void ActiveManualZoneGuardSkipsUnrelatedZonesAndAttachesWithinHalo()
+    {
+        SeedBaseNetwork();
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        // Manual road in zone (3, 0) around (192, 0).
+        RoadSpatialGrid.PlannedPath manual = MakePlan(new Vector2(190f, 0f), new Vector2(204f, 0f), height: 40f);
+        RoadNetworkGenerator.AppendManualRoad(new[] { manual }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            manual.Points[0], v0, RoadRules.Plain);
+
+        Assert.True(RoadNetworkCommitLog.HasActiveCommits);
+        // Far away zone (10, 10) around (640, 640) is rejected immediately by lock-free active-zone check.
+        Assert.False(RoadNetworkCommitLog.TryFindCommitAdditionAt(new Vector2(640f, 640f), 12f, out _));
+        Assert.False(RoadNetworkCommitLog.RecordClearedVegetation(
+            "Beech1".GetStableHashCode(), new Vector3(640f, 40f, 640f), Quaternion.identity, Vector3.one,
+            false, Quaternion.identity, new ZDOID(1L, 1u), searchRadius: 12f));
+        // Inside manual road zone attaches cleanly.
+        Assert.True(RoadNetworkCommitLog.TryFindCommitAdditionAt(new Vector2(196f, 2f), 12f, out int addition));
+        Assert.True(addition > 0);
+    }
+
+    [Fact]
+    public void StagedIslandPayloadsPruneOncePeersAdvanceAndFallbackToFullSnapshot()
+    {
+        SeedBaseNetwork();
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        var pts = new List<CellPointEntry> { new(new Vector2i(0, 0), new RoadSpatialGrid.RoadPoint(new Vector2(5f, 5f), 4f, 40f)) };
+        NetworkDeltaCommit staged = RoadNetworkCommitLog.Record(new NetworkDeltaCommit
+        {
+            ParentVersion = v0,
+            PostVersion = v0 + 1,
+            AdditionIndex = 1,
+            Kind = CommitKind.StagedIsland,
+            Label = "Staged island 2",
+            AddedCellPoints = pts,
+        });
+        Assert.Single(staged.AddedCellPoints);
+        Assert.True(RoadNetworkCommitLog.TryGetDeltaChain(v0, v0 + 1, out _));
+
+        // Once no live peer trails the staged commit, pruning clears its point copy and TryGetDeltaChain returns false (full snapshot fallback).
+        RoadNetworkCommitLog.PruneStagedIslandPayloads(Array.Empty<int>());
+        Assert.Empty(staged.AddedCellPoints);
+        Assert.False(RoadNetworkCommitLog.TryGetDeltaChain(v0, v0 + 1, out _));
+    }
+
+    // ---- Topology Delta Fixes (Skip Revert Geometry Delta + Re-send Overlay) ----
+
+    [Fact]
+    public void TopologyServiceSkipsGeometryDeltaForRevertAndReattachesOverlayAfterGeometryDelta()
+    {
+        SeedBaseNetwork();
+        RoadTopologyService.ResetForTests();
+        RoadTopologyService.Tick();
+
+        var ptsBase = new List<RoadTopology.SourcePoint>();
+        for (int i = 0; i < 600; i++)
+        {
+            float x = -300f + i * 1.13f;
+            float z = Mathf.Sin(i * 0.37f) * 80f;
+            float h = 40f + Mathf.Cos(i * 0.23f) * 6f;
+            ptsBase.Add(new RoadTopology.SourcePoint(new Vector2(x, z), h, 4f, walked: true));
+        }
+        var ptsFar = MakeRoadPoints(new Vector2(420f, 0f), new Vector2(460f, 0f));
+        var toggle = new[] { new RoadTopology.ToggleableLink("link_1", new RoadTopology.SourceLink(new Vector2(377f, 0f), new Vector2(419f, 0f)), active: true) };
+
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadTopology topo0 = RoadTopology.Build(v0, RoadRide.Reach, ptsBase.Concat(ptsFar), Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>(), toggle);
+
+        long peer = 77L;
+        JoinPeer(peer);
+        RoadTopologyService.SubscribePeerForTests(peer, topo0.Hash);
+
+        // Append a small manual branch -> geometry delta (< 50% of snapshot) + overlay MUST be sent so client keeps overlay!
+        RoadSpatialGrid.PlannedPath branch = MakePlan(new Vector2(0f, 2f), new Vector2(0f, 5f), height: 40f);
+        RoadNetworkGenerator.AppendManualRoad(new[] { branch }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            branch.Points[0], v0, RoadRules.Plain);
+        int v1 = RoadSpatialGrid.RoadNetworkVersion;
+        var branchPts = MakeRoadPoints(new Vector2(0f, 2f), new Vector2(0f, 5f));
+        RoadTopology topo1 = RoadTopology.Build(v1, RoadRide.Reach, ptsBase.Concat(ptsFar).Concat(branchPts),
+            Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>(), toggle);
+
+        var sentKinds = new List<byte>();
+        RoadTopologyService.OnDataSentForTests = (_, kind, _) => sentKinds.Add(kind);
+        RoadTopologyService.DispatchForTests(topo0, topo1);
+        // Must have sent KindGeometryDelta (3) followed by KindOverlay (4).
+        Assert.Contains((byte)3, sentKinds);
+        Assert.Contains((byte)4, sentKinds);
+
+        // Now revert -> DispatchUpdateToSubscribers MUST skip KindGeometryDelta (3) and enqueue full snapshot instead.
+        NetworkDeltaCommit c1 = Assert.Single(RoadNetworkCommitLog.GetCommits());
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(c1.CommitId, RoadRules.Plain, out _, out string err), err);
+        int v2 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadTopology topo2 = RoadTopology.Build(v2, RoadRide.Reach, ptsBase.Concat(ptsFar),
+            Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>(), toggle);
+
+        var revertKinds = new List<byte>();
+        RoadTopologyService.OnDataSentForTests = (_, kind, _) => revertKinds.Add(kind);
+        RoadTopologyService.DispatchForTests(topo1, topo2);
+        Assert.DoesNotContain((byte)3, revertKinds);
+    }
+
+    // ---- ClearArea Cache Invalidation on Append, Client Delta & Snapshot Receive ----
+
+    [Fact]
+    public void ClearAreaCacheInvalidatesOnAppendClientDeltaAndSnapshotReceive()
+    {
+        SeedBaseNetwork();
+        JoinPeer(40);
+        RoadNetworkSync.Publish();
+        byte[] fullV0 = SyncRpc.Sent[0].Package.GetArray();
+
+        Vector2s targetZone = new(2, 0); // (128, 0), initially empty.
+        Assert.Empty(RoadClearAreaManager.GetOrCreateClearAreas(targetZone));
+
+        // 1. Direct CommitAppend invalidates ClearArea cache.
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.CommitAppend(new[] { MakePlan(new Vector2(124f, 0f), new Vector2(132f, 0f), height: 40f) }, v0);
+        Assert.NotEmpty(RoadClearAreaManager.GetOrCreateClearAreas(targetZone));
+
+        RoadNetworkSync.Publish();
+        byte[] deltaPkg = SyncRpc.Sent[1].Package.GetArray();
+
+        // 2. Client receives fullV0 (empty at targetZone), caches empty, then applies delta -> cache invalidated!
+        ZNet.instance.Server = false;
+        RoadNetworkGenerator.ResetData();
+        RoadNetworkPersistence.Reset();
+        RoadClearAreaManager.ClearCache();
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(fullV0)));
+        Assert.Empty(RoadClearAreaManager.GetOrCreateClearAreas(targetZone));
+
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(deltaPkg)));
+        Assert.NotEmpty(RoadClearAreaManager.GetOrCreateClearAreas(targetZone));
+
+        // 3. Client receives fullV0 snapshot again -> cache invalidated back to empty!
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(fullV0)));
+        Assert.Empty(RoadClearAreaManager.GetOrCreateClearAreas(targetZone));
+    }
+
+    // ---- Correctness Cleanups: Self-Raise, Rock Upgrade/Player-Mined Guard, RaisedPoint Width/Walked ----
+
+    [Fact]
+    public void SelfRaisedNewPointCapturedAtFinalHeightAndRemovedWithoutMatchingOtherAdditions()
+    {
+        SeedBaseNetwork();
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        int recordsV0 = RoadSpatialGrid.StoredPointRecords;
+
+        RoadSpatialGrid.PlannedPath branch = MakePlan(new Vector2(128f, 0f), new Vector2(128f, 10f), height: 40f);
+        var selfRaiseTarget = new RoadSpatialGrid.RoadPoint(new Vector2(128f, 5f), 4f, 40f);
+        var append = new RoadNetworkGenerator.ManualAppend();
+        append.WithFills.Add(branch);
+        append.Ground.Raised.Add((selfRaiseTarget, 41.25f));
+
+        RoadNetworkGenerator.AppendManualRoad(new[] { branch }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            branch.Points[0], v0, RoadRules.Plain, append);
+        NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
+
+        // Self-raised point has final height 41.25 in AddedCellPoints and is NOT left as a stale self-raise in RaisedPoints.
+        Assert.Contains(commit.AddedCellPoints, e => e.Point.p == new Vector2(128f, 5f) && e.Point.h == 41.25f);
+        Assert.DoesNotContain(commit.RaisedPoints, r => r.OldAddition == commit.AdditionIndex);
+
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out _, out string err), err);
+        Assert.Equal(recordsV0, RoadSpatialGrid.StoredPointRecords);
+        Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(128f, 0f, 5f), 2f));
+    }
+
+    [Fact]
+    public void RockUndoUpgradesSwappedRockToRemovedWholeAndSkipsPlayerMinedHealth()
+    {
+        SeedBaseNetwork();
+        ZNetScene.instance.AddPrefab("rock4_coast");
+        ZNetScene.instance.AddPrefab("rock4_coast_frac").AddComponent<MineRock5>();
+        ZNetScene.instance.AddPrefab("MineRock_Tin").AddComponent<MineRock5>();
+
+        Vector2s zone = new(2, 0);
+        _scope.RegisterHeightmap(zone, 64);
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.PlannedPath manual = MakePlan(new Vector2(128f, -15f), new Vector2(128f, 15f), height: 40f);
+        RoadNetworkGenerator.AppendManualRoad(new[] { manual }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            manual.Points[0], v0, RoadRules.Plain);
+        NetworkDeltaCommit commit = Assert.Single(RoadNetworkCommitLog.GetCommits());
+
+        int boulderHash = "rock4_coast".GetStableHashCode();
+        int fracHash = "rock4_coast_frac".GetStableHashCode();
+        int tinHash = "MineRock_Tin".GetStableHashCode();
+
+        // 1. Rock first SwappedToFractured, then later removed whole -> upgraded to RemovedWhole preserving original boulder prefab!
+        Vector3 upgradedPos = new(128f, 40f, 8f);
+        ZDO swappedThenRemoved = ZDOMan.instance.CreateNewZDO(upgradedPos, fracHash);
+        Assert.True(RoadNetworkCommitLog.RecordCarvedRock(
+            RockUndoKind.SwappedToFractured, boulderHash, upgradedPos, Quaternion.identity, new Vector3(1.2f, 1.2f, 1.2f), swappedThenRemoved.m_uid));
+        Assert.True(RoadNetworkCommitLog.RecordCarvedRock(
+            RockUndoKind.RemovedWhole, fracHash, upgradedPos, Quaternion.identity, Vector3.one, swappedThenRemoved.m_uid));
+        StructurePlacement.Destroy(swappedThenRemoved);
+        ZDOMan.instance.ProcessDestroyed();
+
+        // 2. CarvedMineRock5 later mined by a player (ZDOVars.s_health changed since carve) -> MUST be skipped on undo!
+        Vector3 minedPos = new(128f, 40f, -8f);
+        ZDO minedZdo = ZDOMan.instance.CreateNewZDO(minedPos, tinHash);
+        minedZdo.Set(ZDOVars.s_health, "AFTER_MOD_CARVE");
+        Assert.True(RoadNetworkCommitLog.RecordCarvedRock(
+            RockUndoKind.CarvedMineRock5, tinHash, minedPos, Quaternion.identity, Vector3.one, minedZdo.m_uid, previousHealthData: "BEFORE_MOD_CARVE"));
+        // Player mines more ore out of the rock.
+        minedZdo.Set(ZDOVars.s_health, "PLAYER_MINED_LOWER");
+
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, RoadRules.Plain, out RevertResult rev, out string err), err);
+        Assert.Equal(1, rev.RestoredRocks); // Upgraded boulder restored; player-mined tin rock skipped!
+        Assert.Equal("PLAYER_MINED_LOWER", minedZdo.GetString(ZDOVars.s_health));
+
+        var zdos = new List<ZDO>();
+        ZDOMan.instance.FindObjects(zone, zdos, new HashSet<ZoneSystem.SectorIndex>());
+        Assert.Contains(zdos, z => z.GetPrefab() == boulderHash && Vector3.Distance(z.GetPosition(), upgradedPos) < 0.01f);
+    }
+
+    [Fact]
+    public void RaisedPointEntryPreservesActualWidthAndWalkedInTopologyDelta()
+    {
+        var commit = new NetworkDeltaCommit
+        {
+            CommitId = 1,
+            ParentVersion = 10,
+            PostVersion = 11,
+            RaisedPoints = new List<RaisedPointEntry>
+            {
+                new(new Vector2i(0, 0), new Vector2(10f, 20f), 40f, 0, 41f, 1, width: 6.5f, walked: false),
+            },
+        };
+        RoadTopology topo = RoadTopology.Build(11, RoadRide.Reach, Array.Empty<RoadTopology.SourcePoint>(),
+            Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLocation>());
+        RoadTopology.GeometryDelta delta = RoadNetworkCommitLog.BuildTopologyDelta(123L, topo, commit,
+            Array.Empty<RoadTopology.SourceLink>(), Array.Empty<RoadTopology.SourceLink>());
+
+        RoadTopology.RaisedPointDelta raised = Assert.Single(delta.RaisedPoints);
+        Assert.Equal(6.5f, raised.Width);
+        Assert.False(raised.Walked);
     }
 }

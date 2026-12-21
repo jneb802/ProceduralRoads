@@ -996,16 +996,24 @@ public static class ServerTerrainBake
             return Outcome.NotInPlace;
 
         List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        if (!RoadTerrainModifier.OwesWrite(zone, roadPoints))
+        bool owesWrite = RoadTerrainModifier.OwesWrite(zone, roadPoints);
+        bool pendingRevert = RoadTerrainModifier.HasPendingTerrainRevert(zone);
+        if (!owesWrite && !pendingRevert)
         {
             // Nothing to write here at all, so nothing is owed to it either.
             s_ghostRepair.Succeeded(zone);
             return Outcome.Done;
         }
         // Written for its laid walks alone (RoadTerrainModifier.OwesWrite): counted once its write is in.
-        bool walksOnly = roadPoints.Count == 0;
+        bool walksOnly = owesWrite && roadPoints.Count == 0;
 
         List<ZDO> saved = RoadTerrainModifier.SavedTerrainCompilers(zone);
+        if (!owesWrite && pendingRevert && saved.Count == 0)
+        {
+            RoadTerrainModifier.ClearPendingTerrainRevert(zone);
+            s_ghostRepair.Succeeded(zone);
+            return Outcome.Done;
+        }
         ServerBakePlanner.Action action = ServerBakePlanner.Decide(
             s_version, generated, NetworkCutoff.Excludes(zone), loadedHere, Describe(saved, zone), ZDOMan.GetSessionID());
         switch (action)

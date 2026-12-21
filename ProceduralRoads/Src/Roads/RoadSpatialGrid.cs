@@ -1839,7 +1839,7 @@ public static partial class RoadSpatialGrid
         RaiseBy(cells, new Raises(changes), addition);
 
     /// <summary><see cref="Raise"/> that also captures each mutated point's pre-mutation height and addition ordinal for
-    /// live delta sync and git-revert undo.</summary>
+    /// live delta sync and commit undo.</summary>
     private static int RaiseAndCapture(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition,
         List<RaisedPointEntry> captured) =>
         RaiseBy(cells, new Raises(changes), addition, captured);
@@ -1864,7 +1864,7 @@ public static partial class RoadSpatialGrid
                 RoadPoint[] into = copy ??= (RoadPoint[])points.Clone();
                 into[k].h = to;
                 if (addition is int a2) into[k].addition = a2;
-                captured?.Add(new RaisedPointEntry(cell, points[k].p, oldH, oldAddition, to, newAddition));
+                captured?.Add(new RaisedPointEntry(cell, points[k].p, oldH, oldAddition, to, newAddition, points[k].w, points[k].IsRoad));
                 moved++;
             }
             if (copy != null) cells[cell] = copy;
@@ -2021,7 +2021,7 @@ public static partial class RoadSpatialGrid
         if (version == 0)
             version = 1; // 0 means "no network"
 
-        // Guarantee monotonic non-recycled versions (e.g. after a git-revert restores earlier geometry): because
+        // Guarantee monotonic non-recycled versions (e.g. after a commit revert restores earlier geometry): because
         // appendParents is persisted in SavedFormat 4, save/load and live delta clients compute the exact same version.
         if (appendParents != null && appendParents.Count > 0)
         {

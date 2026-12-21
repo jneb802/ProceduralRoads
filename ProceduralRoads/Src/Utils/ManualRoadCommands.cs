@@ -26,7 +26,7 @@ public static class ManualRoadCommands
         new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z] [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "connect"), isCheat: true);
         new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "path"), isCheat: true);
         new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [budget <steps>] [force], clear, cancel (stops a manual road search). Clearing removes marks, never built roads." + BudgetHelp + " Host only.", a => Execute(a, "mark"), isCheat: true);
-        new Terminal.ConsoleCommand("road_undo", "Safe git-revert undo of manual road commits: road_undo list | last | <commit-id>. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host only.", ExecuteUndo, isCheat: true);
+        new Terminal.ConsoleCommand("road_undo", "Safe commit undo of manual road commits: road_undo list | last | <commit-id>. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host only.", ExecuteUndo, isCheat: true);
     }
 
     internal static void ExecuteUndo(Terminal.ConsoleEventArgs args)
@@ -63,7 +63,7 @@ public static class ManualRoadCommands
                 Log.LogInfo($"[UNDO] refused commit #{targetId}: {error}");
                 return;
             }
-            RoadNetworkSync.Publish();
+            RoadNetworkSync.PublishAsync();
             string summary = string.Format(CultureInfo.InvariantCulture,
                 "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} vegetation restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
                 reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,

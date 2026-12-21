@@ -20,7 +20,6 @@ public static class ManualRoadApplication
         private static void Postfix()
         {
             if (RoadLifecycleManager.IsGenerating || !RoadLifecycleManager.HoldsTheNetwork) return;
-            StructurePlacement.DrainPendingUndoZdos();
             if (StructureAppendQueue.Count == 0 || Time.realtimeSinceStartup < nextRetry) return;
             nextRetry = Time.realtimeSinceStartup + 2f;
             try { StructurePlacement.ApplyPendingAppends(); }

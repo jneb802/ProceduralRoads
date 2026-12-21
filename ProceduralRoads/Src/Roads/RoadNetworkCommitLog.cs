@@ -537,28 +537,105 @@ public static class RoadNetworkCommitLog
     }
 
     /// <summary>
-    /// Pure dependency guard for <see cref="TryRevertCommit"/>: returns the earliest later non-reverted commit whose added
-    /// cells overlap <paramref name="target"/>'s added cells or whose raised points touch <paramref name="target"/>'s added
-    /// or raised points; null when <paramref name="target"/> can be safely reverted.
+    /// Pure dependency guard for <see cref="TryRevertCommit"/>: uses 64 m grid cells as a candidate filter and returns
+    /// the earliest later non-reverted commit that actually depends on <paramref name="target"/> — via raised points
+    /// touching <paramref name="target"/>'s addition or raised points, road points joining/overlapping
+    /// <paramref name="target"/>'s road footprint (within combined half-widths plus <see cref="RoadConstants.RoadWidth"/>),
+    /// or shared crossings, stair runs, or built structure pieces. Independent parallel roads in the same 64 m cell
+    /// return null so they may be reverted in any order.
     /// </summary>
     public static NetworkDeltaCommit? FindDependentCommit(NetworkDeltaCommit target, IReadOnlyList<NetworkDeltaCommit> allCommits)
     {
         if (target == null) throw new ArgumentNullException(nameof(target));
-        var targetCells = new HashSet<Vector2i>();
-        foreach (CellPointEntry e in target.AddedCellPoints) targetCells.Add(e.Cell);
-        var targetRaisedCells = new HashSet<Vector2i>(targetCells);
-        foreach (RaisedPointEntry r in target.RaisedPoints) targetRaisedCells.Add(r.Cell);
+        var targetPointsByCell = new Dictionary<Vector2i, List<(Vector2 Pos, float HalfWidth)>>();
+        foreach (CellPointEntry e in target.AddedCellPoints)
+        {
+            if (!targetPointsByCell.TryGetValue(e.Cell, out var list))
+                targetPointsByCell[e.Cell] = list = new List<(Vector2, float)>();
+            list.Add((e.Point.p, e.Point.w * 0.5f));
+        }
+
+        var targetRaisedByCell = new Dictionary<Vector2i, List<Vector2>>();
+        foreach (RaisedPointEntry r in target.RaisedPoints)
+        {
+            if (!targetRaisedByCell.TryGetValue(r.Cell, out var list))
+                targetRaisedByCell[r.Cell] = list = new List<Vector2>();
+            list.Add(r.Position);
+        }
+
+        float crossingR2 = BridgeLayout.SameSiteRadius * BridgeLayout.SameSiteRadius;
+        float stairR2 = BuiltStairs.SameRunReach * BuiltStairs.SameRunReach;
+        float pieceR2 = UndoPositionTolerance * UndoPositionTolerance;
 
         for (int i = 0; i < allCommits.Count; i++)
         {
             NetworkDeltaCommit later = allCommits[i];
             if (later.CommitId <= target.CommitId || later.IsReverted || later.Kind == CommitKind.Revert) continue;
+
+            // 1. Raised points: depends if it raised a point owned by target, or raised the exact same coordinate target raised.
             foreach (RaisedPointEntry r in later.RaisedPoints)
-                if (r.OldAddition == target.AdditionIndex || targetRaisedCells.Contains(r.Cell))
-                    return later;
-            foreach (CellPointEntry e in later.AddedCellPoints)
-                if (targetCells.Contains(e.Cell))
-                    return later;
+            {
+                if (r.OldAddition == target.AdditionIndex) return later;
+                if (targetRaisedByCell.TryGetValue(r.Cell, out var raisedList))
+                {
+                    for (int j = 0; j < raisedList.Count; j++)
+                        if ((raisedList[j] - r.Position).sqrMagnitude <= 1e-4f)
+                            return later;
+                }
+            }
+
+            // 2. Road join / footprint overlap: use cell + 1-cell border neighborhood as candidate filter,
+            //    then verify actual distance <= halfWidthA + halfWidthB + RoadWidth (handles cross-seam joins too).
+            if (targetPointsByCell.Count > 0)
+            {
+                foreach (CellPointEntry e in later.AddedCellPoints)
+                {
+                    float laterHalf = e.Point.w * 0.5f;
+                    Vector2 lp = e.Point.p;
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (!targetPointsByCell.TryGetValue(new Vector2i(e.Cell.x + dx, e.Cell.y + dz), out var candidates))
+                                continue;
+                            for (int j = 0; j < candidates.Count; j++)
+                            {
+                                float reach = candidates[j].HalfWidth + laterHalf + RoadConstants.RoadWidth;
+                                if ((candidates[j].Pos - lp).sqrMagnitude <= reach * reach)
+                                    return later;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Shared crossings, stair runs, or structure pieces.
+            if (target.AddedCrossingEnds.Count > 0 && later.AddedCrossingEnds.Count > 0)
+            {
+                foreach (var (tf, tt) in target.AddedCrossingEnds)
+                    foreach (var (lf, lt) in later.AddedCrossingEnds)
+                        if (((tf - lf).sqrMagnitude <= crossingR2 && (tt - lt).sqrMagnitude <= crossingR2)
+                            || ((tf - lt).sqrMagnitude <= crossingR2 && (tt - lf).sqrMagnitude <= crossingR2))
+                            return later;
+            }
+            if (target.AddedStairRunEnds.Count > 0 && later.AddedStairRunEnds.Count > 0)
+            {
+                foreach (var (tf, tt) in target.AddedStairRunEnds)
+                    foreach (var (lf, lt) in later.AddedStairRunEnds)
+                        if ((tf - lf).sqrMagnitude <= stairR2 && (tt - lt).sqrMagnitude <= stairR2)
+                            return later;
+            }
+            if (target.BuiltPieces.Count > 0 && later.BuiltPieces.Count > 0)
+            {
+                foreach (StructurePieceRef tp in target.BuiltPieces)
+                    foreach (StructurePieceRef lp in later.BuiltPieces)
+                    {
+                        if (!string.Equals(tp.Prefab, lp.Prefab, StringComparison.Ordinal)) continue;
+                        Vector3 d = tp.Position - lp.Position;
+                        if (d.x * d.x + d.y * d.y + d.z * d.z <= pieceR2)
+                            return later;
+                    }
+            }
         }
         return null;
     }

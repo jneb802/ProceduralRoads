@@ -531,6 +531,50 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
     }
 
     [Fact]
+    public void DependencyGuardAllowsIndependentParallelRoadsInSameCellAndBlocksCrossSeamJoin()
+    {
+        SeedBaseNetwork();
+        int v0 = RoadSpatialGrid.RoadNetworkVersion;
+
+        // Commit 1: flat road at z = 0 ending at x = 31 (just inside cell boundary x = 32).
+        RoadSpatialGrid.PlannedPath road1 = MakePlan(new Vector2(-20f, 0f), new Vector2(31f, 0f));
+        RoadNetworkGenerator.AppendManualRoad(new[] { road1 }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            road1.Points[0], v0, RoadRules.Plain);
+        int v1 = RoadSpatialGrid.RoadNetworkVersion;
+
+        // Commit 2: independent parallel road 26 m away at z = 26, sharing the same 64 m grid cell.
+        RoadSpatialGrid.PlannedPath road2 = MakePlan(new Vector2(-20f, 26f), new Vector2(31f, 26f));
+        RoadNetworkGenerator.AppendManualRoad(new[] { road2 }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            road2.Points[0], v1, RoadRules.Plain);
+        int v2 = RoadSpatialGrid.RoadNetworkVersion;
+
+        List<NetworkDeltaCommit> commits = RoadNetworkCommitLog.GetCommits();
+        Assert.Equal(2, commits.Count);
+        NetworkDeltaCommit c1 = commits[0], c2 = commits[1];
+
+        // Parallel road 26 m away does NOT depend on c1, so c1 can revert while c2 stays intact.
+        Assert.Null(RoadNetworkCommitLog.FindDependentCommit(c1, commits));
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(c1.CommitId, RoadRules.Plain, out _, out string err1), err1);
+        Assert.True(c1.IsReverted);
+        Assert.False(c2.IsReverted);
+        Assert.True(RoadSpatialGrid.TryGetRoadWithin(new Vector2(10f, 26f), 1.5f, out _));
+
+        // Commit 3: starts at x = 33, z = 26 (2 m across the x = 32 cell boundary from c2's end at x = 31).
+        int v3 = RoadSpatialGrid.RoadNetworkVersion;
+        RoadSpatialGrid.PlannedPath road3 = MakePlan(new Vector2(33f, 26f), new Vector2(55f, 26f));
+        RoadNetworkGenerator.AppendManualRoad(new[] { road3 }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(),
+            road3.Points[0], v3, RoadRules.Plain);
+
+        List<NetworkDeltaCommit> commitsAfterJoin = RoadNetworkCommitLog.GetCommits();
+        NetworkDeltaCommit c3 = commitsAfterJoin[commitsAfterJoin.Count - 1];
+        NetworkDeltaCommit? dep = RoadNetworkCommitLog.FindDependentCommit(c2, commitsAfterJoin);
+        Assert.NotNull(dep);
+        Assert.Equal(c3.CommitId, dep!.CommitId);
+        Assert.False(RoadNetworkCommitLog.TryRevertCommit(c2.CommitId, RoadRules.Plain, out _, out string refusal));
+        Assert.Contains($"#{c3.CommitId}", refusal);
+    }
+
+    [Fact]
     public void ZdoUndoDeletesOnlyMatchingProceduralStructuresAndNeverPlayerBuiltPieces()
     {
         SeedBaseNetwork();

@@ -83,8 +83,8 @@ public static class ViaductSupport
 
     /// <summary>The support every piece of <paramref name="pieces"/> (a viaduct of <paramref name="crossing"/>, as
     /// DvergrViaduct.Solve laid it) settles at.</summary>
-    public static List<Held> Of(RoadCrossing crossing, WorldGenerator world, IReadOnlyList<StructurePiece> pieces) =>
-        Of(new Grounding(StructureGround.Vertices(world)), pieces);
+    public static List<Held> Of(WorldGenerator world, IReadOnlyList<StructurePiece> pieces, RoadRules rules) =>
+        Of(new Grounding(StructureGround.Vertices(world, rules)), pieces);
 
     /// <summary>The support every piece of <paramref name="pieces"/> settles at, on <paramref name="ground"/>'s ground: each
     /// piece put to the support rule as a staircase's is, from its measured data at its own position and turn

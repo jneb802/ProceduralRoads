@@ -25,7 +25,7 @@ public sealed class PitchLedgerTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new ValheimWorldScope().WithNetwork(server: true);
     private readonly IDisposable _grade = GradeCap.At(0.35f);
-    private readonly IDisposable _budget = StaticOverride.Keep(() => RoadPitches.PitchBudget);
+    private readonly IDisposable _budget = StaticOverride.Keep(() => RoadRules.AmbientForTests);
 
     /// <summary>Meadows level at 40 m out to 700 m; water past.</summary>
     private sealed class Flat : WorldGenerator
@@ -102,8 +102,8 @@ public sealed class PitchLedgerTests : IDisposable
     /// <summary>A road along z on island worker <paramref name="island"/> (0: off any), through GenerateRoad and its commit.</summary>
     private bool Generated(int island, float z, string label)
     {
-        SetPathfinder(RoadNetworkGenerator.NewFinder(_world, 4f));
-        try { return CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-60f, 0f, z), 0f, new Vector3(60f, 0f, z), 0f, 4f, label)); }
+        SetPathfinder(RoadNetworkGenerator.NewFinder(_world, 4f, RoadRules.Plain));
+        try { return CrossIslandReads.On(island, () => RoadNetworkGenerator.GenerateRoad(new Vector3(-60f, 0f, z), 0f, new Vector3(60f, 0f, z), 0f, 4f, TestRecord.Current, label)); }
         finally { SetPathfinder(null); }
     }
 
@@ -112,8 +112,8 @@ public sealed class PitchLedgerTests : IDisposable
     {
         try
         {
-            ManualRoads.Plan plan = ManualRoads.Prepare(new[] { new Vector2(-60f, z), new Vector2(60f, z) }, false, new[] { Everywhere() });
-            ManualRoads.Commit(plan);
+            ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Ambient, new[] { new Vector2(-60f, z), new Vector2(60f, z) }, false, new[] { Everywhere() });
+            ManualRoads.Commit(plan, TestRecord.Current);
             return null;
         }
         catch (InvalidOperationException e) { return e.Message; }
@@ -189,11 +189,11 @@ public sealed class PitchLedgerTests : IDisposable
 
         string? nearManual = Manual(550f);
         Assert.True(nearManual != null && nearManual.Contains(RoadPitches.PitchSpacingRefusal), nearManual ?? "built");
-        RoadPitches.PitchBudget = metres + 1f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PitchBudget = metres + 1f };
         string? past = Manual(-400f);
         Assert.True(past != null && past.Contains(RoadPitches.PitchBudgetRefusal), past ?? "built");
         Assert.Equal(2, RoadPitches.Stored().count);
-        RoadPitches.PitchBudget = 1000f;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { PitchBudget = 1000f };
         string? within = Manual(-400f);
         Assert.True(within is null, within);
         Assert.Equal(3, RoadPitches.Stored().count);

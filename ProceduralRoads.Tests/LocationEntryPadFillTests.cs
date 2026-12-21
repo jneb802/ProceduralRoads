@@ -79,27 +79,27 @@ public class LocationEntryPadFillTests : IDisposable
     [Fact]
     public void AWayInOntoAPadRaisedOverTheRawGroundIsJudgedOverThePadAndAccepted()
     {
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(30f, Natural), Shape(), Width, PadGround, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(30f, Natural), Shape(), Width, PadGround, out string why, TestRecord.Current);
         Assert.True(road != null, why);
-        float overPad = RoadNetworkGenerator.EarthworkAcross(road!, q => PadGround(q.x, q.y), RoadNetworkGenerator.EarthworkLimit).Fill;
-        float overRaw = RoadNetworkGenerator.EarthworkAcross(road, q => RawGround(q.x, q.y), RoadNetworkGenerator.EarthworkLimit).Fill;
+        float overPad = RoadNetworkGenerator.EarthworkAcross(road!, q => PadGround(q.x, q.y), RoadRules.Ambient.EarthworkLimit).Fill;
+        float overRaw = RoadNetworkGenerator.EarthworkAcross(road, q => RawGround(q.x, q.y), RoadRules.Ambient.EarthworkLimit).Fill;
         Assert.True(overPad < overRaw, FormattableString.Invariant($"fill {overPad:F2} over the pad, {overRaw:F2} over the raw ground"));
     }
 
     /// <summary>
     /// The way in planned over the pad is judged by the final check's ridge judge (RoadNetworkGenerator.AlongARidge,
-    /// the one list's) on the same ground: no ridge, where the natural ground it no longer reads lies 5 m under it on both sides
+    /// the one list's) on the same ground: no ridge, where the natural ground it does not read lies 5 m under it on both sides
     /// along the pad (RoadRidges.Find over the raw ground finds one).
     /// </summary>
     [Fact]
     public void TheWayInAndTheFinalChecksRidgeJudgeReadAWayInOnTheSameGround()
     {
         WorldGenerator world = WorldGenerator.instance!;
-        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(30f, Natural), Shape(), Width, PadGround, out string why);
+        RoadSpatialGrid.PlannedPath? road = RoadLocationEntry.Plan(Request(30f, Natural), Shape(), Width, PadGround, out string why, TestRecord.Current);
         Assert.True(road != null, why);
         var plans = new List<RoadSpatialGrid.PlannedPath> { road! };
-        Assert.NotEmpty(RoadRidges.Find(plans, q => RawGround(q.x, q.y)).FindAll(s => s.Kind == RoadRidges.Kind.Ridge));
-        string? ridge = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out Vector2 at, out _);
+        Assert.NotEmpty(RoadRidges.Find(plans, q => RawGround(q.x, q.y), TestRecord.Current).FindAll(s => s.Kind == RoadRidges.Kind.Ridge));
+        string? ridge = RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out Vector2 at, out _, TestRecord.Current);
         Assert.True(ridge == null, FormattableString.Invariant($"{ridge} at ({at.x:F1}, {at.y:F1})"));
     }
 }

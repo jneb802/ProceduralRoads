@@ -34,7 +34,7 @@ public sealed class SavedLocationIdentityTests : IDisposable
     public void APointWithNoLocationRoundTripsWithoutABindingWarning()
     {
         var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(-8f, 0f), new(0f, 0f), new(8f, 0f) },
-            new List<float> { 40f, 40f, 40f }, new List<RoadPointDebugInfo>(), RoadConstants.DefaultRoadWidth, 16f, false);
+            new List<float> { 40f, 40f, 40f }, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 16f, false);
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan }, intoLocation: true, ownChecked: true);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Assert.All(RoadSpatialGrid.SnapshotAllRoadPoints(), p =>
@@ -73,12 +73,12 @@ public sealed class SavedLocationIdentityTests : IDisposable
             { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("TestLocation"), m_exteriorRadius = 12f },
         });
         NetworkCutoff.SnapshotWorld(new[] { protectedZone });
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         NetworkCutoff.UseNewNetwork();
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(location, 12f) });
         PlacedLocations.Preload(location);
         var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(-8f, 0f), new(0f, 0f), new(8f, 0f) },
-            new List<float> { 40f, 40f, 40f }, new List<RoadPointDebugInfo>(), RoadConstants.DefaultRoadWidth, 16f, false)
+            new List<float> { 40f, 40f, 40f }, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 16f, false)
             { Locations = new RoadLocationProtection.Targets(null, location) };
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan }, intoLocation: true, ownChecked: true);
         RoadSpatialGrid.FinalizeRoadNetwork();

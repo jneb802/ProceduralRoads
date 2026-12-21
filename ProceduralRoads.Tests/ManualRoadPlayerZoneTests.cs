@@ -30,15 +30,14 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); NetworkCutoff.Forget(); ManualRoads.Reset();
         _scope.WithWorld(new FlatWorld()).WithZdos().WithZoneSystem(); RoadNetworkGenerator.MarkLocationsReady();
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         // A network far away (along z = -400), generated on this world.
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, -400f), new(40f, -400f) }, 4f, WorldGenerator.instance!);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, -400f), new(40f, -400f) }, 4f, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
         ZDO bench = ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(Base) + new Vector3(10f, 0f, 2f), "piece_workbench".GetStableHashCode());
         bench.Set(ZDOVars.s_creator, 1234L);
     }
@@ -57,12 +56,12 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     }
 
     private static bool Touches(ManualRoads.Plan plan, Vector2s zone) =>
-        ManualRoads.ZonesReached(plan.Paths, plan.Crossings).Contains(zone);
+        ManualRoads.ZonesReached(plan.Paths, plan.Crossings, TestRecord.Current).Contains(zone);
 
     [Fact]
     public void ByDefaultTheRoadGoesRoundAZonePlayersChanged()
     {
-        var plan = ManualRoads.Prepare(new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() });
+        var plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() });
         Assert.False(Touches(plan, Base), "the road or its levelling reaches the player's base");
         Assert.Empty(plan.PlayerZones);
         Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", plan, DateTime.UtcNow), "nothing to confirm");
@@ -73,24 +72,23 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     /// A road past a protected zone keeps its whole footprint out of it, not only its centreline, generated or manual alike:
     /// the terrain writer gathers none of its points for that zone (RoadSpatialGrid.GetRoadPointsInZone, the writer's own
     /// reach). The same zone and the same ends, 8 m beside its border (z = 40): for the manual road a zone players changed
-    /// (the workbench), for the generated one a zone explored before the network (NetworkCutoff.Excludes). Before, the
-    /// manual road kept the writer's reach and the generated one only its centreline: its levelling reached 12 m, into it.
+    /// (the workbench), for the generated one a zone explored before the network (NetworkCutoff.Excludes).
     /// </summary>
     [Fact]
     public void AGeneratedRoadAndAManualRoadKeepTheirWholeFootprintOutOfAProtectedZoneAlike()
     {
         var from = new Vector2(-16f, 40f);
         var to = new Vector2(176f, 40f);
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { from, to }, false, new[] { Island() }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { from, to }, false, new[] { Island() }), TestRecord.Current);
         Assert.True(RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(1, 1)).Count > 0, "the manual road was not laid past the zone");
         Assert.True(RoadSpatialGrid.GetRoadPointsInZone(Base).Count == 0, "manual: the writer gathers road points for the protected zone");
 
         RoadSpatialGrid.Clear();
         NetworkCutoff.SnapshotWorld(new[] { Base });
-        NetworkCutoff.BeginNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .SetValue(null, new RoadPathfinder(WorldGenerator.instance!));
-        try { Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(from.x, 0f, from.y), 0f, new Vector3(to.x, 0f, to.y), 0f, 4f, "past")); }
+            .SetValue(null, new RoadPathfinder(WorldGenerator.instance!, RoadRules.Plain));
+        try { Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector3(from.x, 0f, from.y), 0f, new Vector3(to.x, 0f, to.y), 0f, 4f, TestRecord.Current, "past")); }
         finally
         {
             typeof(RoadNetworkGenerator).GetField("m_pathfinder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.SetValue(null, null);
@@ -105,29 +103,28 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     /// its own road the levelling's reach from that zone, and the end it carries onto the network's centreline reaches into
     /// it, so every road planned writes into it (the one list's last check, RoadNetworkGenerator.RoadRefusal) and none is
     /// built. The operator is told which zone and how to build into it (a mark in it, or force), as a marked road is.
-    /// Before, the refusal said only that it would write into a zone the network leaves as it is.
     /// </summary>
     [Fact]
     public void ARoadConnectRefusedForAZonePlayersChangedNamesTheZoneAndForce()
     {
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(20f, -30f), new(20f, 30f) }, 4f, WorldGenerator.instance!);
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(20f, -30f), new(20f, 30f) }, 4f, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         var from = new Vector2(-40f, 0f);
-        var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(new[] { from }, true, new[] { Island() }));
+        var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, new[] { from }, true, new[] { Island() }));
         Assert.True(refused.Message.StartsWith("no road could be planned from -40, 0 to the network", StringComparison.Ordinal), refused.Message);
-        // The marked road's words, as before the one list of refusals (decision 6a) took the check over.
+        // The marked road's words, as before the one list of refusals took the check over.
         Assert.True(refused.Message.EndsWith(" The road would reach zone(s) players changed (buildings or terrain edits): (1, 0). " +
             "Mark a point in a zone to build into it, or add force. Nothing added.", StringComparison.Ordinal), refused.Message);
         // Forced, it is built through the zone.
-        Assert.Contains(Base, ManualRoads.Prepare(new[] { from }, true, new[] { Island() }, force: true).PlayerZones);
+        Assert.Contains(Base, ManualRoads.Prepare(RoadRules.Plain, new[] { from }, true, new[] { Island() }, force: true).PlayerZones);
     }
 
     [Fact]
     public void AMarkInAChangedZoneBuildsThereOnTheSecondRun()
     {
         var points = new[] { new Vector2(-16f, 0f), new Vector2(64f, 0f) };
-        var plan = ManualRoads.Prepare(points, false, new[] { Island() });
+        var plan = ManualRoads.Prepare(RoadRules.Plain, points, false, new[] { Island() });
         Assert.Equal(new[] { Base }, plan.PlayerZones);
         Assert.True(Touches(plan, Base));
 
@@ -139,7 +136,7 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
         // Another actor's run is not this one's confirmation.
         Assert.False(ManualRoads.ConfirmPlayerZones("console", "path", plan, now.AddSeconds(5)));
         Assert.False(ManualRoads.ConfirmPlayerZones("host", "path", plan, now.AddSeconds(10)), "the warning was replaced, so this is a first run again");
-        Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", ManualRoads.Prepare(points, false, new[] { Island() }), now.AddSeconds(20)));
+        Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", ManualRoads.Prepare(RoadRules.Plain, points, false, new[] { Island() }), now.AddSeconds(20)));
         // Used up: a third run warns again.
         Assert.False(ManualRoads.ConfirmPlayerZones("host", "path", plan, now.AddSeconds(30)));
         // Too late: past the window it is a first run.
@@ -149,11 +146,11 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     [Fact]
     public void ForceBuildsThroughAtOnceAndSaysWhere()
     {
-        var plan = ManualRoads.Prepare(new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() }, force: true);
+        var plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() }, force: true);
         Assert.True(plan.Forced);
         Assert.Contains(Base, plan.PlayerZones);
         Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", plan, DateTime.UtcNow));
-        ManualRoads.Commit(plan);
+        ManualRoads.Commit(plan, TestRecord.Current);
         Assert.Contains("(1, 0)", ManualRoads.PlayerZonesWarning(plan.PlayerZones, built: true));
     }
 
@@ -167,7 +164,7 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
         ZDOMan.instance.CreateNewZDO(ZoneSystem.GetZonePos(networkZone), compiler);
         NetworkCutoff.Forget();
         NetworkCutoff.SnapshotWorld(new[] { dugExplored });
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
 
         HashSet<Vector2s> changed = PlayerChanges.Zones(null, NetworkCutoff.Excludes);
         Assert.Contains(dugExplored, changed);

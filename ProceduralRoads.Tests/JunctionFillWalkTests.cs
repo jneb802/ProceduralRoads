@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Valheim.Testing;
 using Valheim.Testing.Doubles;
 using Xunit;
 
@@ -136,14 +137,14 @@ public class JunctionFillWalkTests
     {
         var world = new Ground();
         using var scope = new ValheimWorldScope().WithWorld(world);
-        float before = RoadJunctionFillet.Radius;
         RoadLocationProtection.Reset();
         RoadSpatialGrid.Clear();
         try
         {
-            RoadJunctionFillet.Radius = RoadSwitchbacks.DefaultMinBendRadius;
+            var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(Piece(Trunk));
-            var fills = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(Joining) }, world);
+            var fills = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { Piece(Joining) }, world, rules);
             var roads = Trunk.Concat(Joining).ToList();
             var fill = fills.SelectMany(f => f.Points.Select((p, i) => new Vector3(p.x, f.Heights[i], p.y))).ToList();
             // The junction keeps the fill that meets both roads (its other corner and its carry onto the trunk).
@@ -157,6 +158,6 @@ public class JunctionFillWalkTests
                         $"fill at ({q.x:F2}, {q.z:F2}) {q.y:F2} m meets a road point at ({r.x:F2}, {r.z:F2}) {r.y:F2} m, {gap:F2} m away");
                 }
         }
-        finally { RoadJunctionFillet.Radius = before; RoadSpatialGrid.Clear(); }
+        finally { RoadSpatialGrid.Clear(); }
     }
 }

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace ProceduralRoads;
@@ -20,11 +21,14 @@ internal static class FloatBits
 
     /// <summary>The bits of <paramref name="value"/> as an int: BitConverter.ToInt32(BitConverter.GetBytes(value), 0) on a
     /// little-endian machine, read in place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int ToInt(float value) => new Bits { Float = value }.Int;
 
     /// <summary><c>Mathf.Abs(value)</c>, the same bits: the sign bit cleared.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static float Abs(float value) => new Bits { Int = new Bits { Float = value }.Int & 0x7FFFFFFF }.Float;
 
     /// <summary><c>Mathf.Abs(value)</c> of an int (System.Math.Abs, which throws for int.MinValue as Mathf.Abs does).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int Abs(int value) => System.Math.Abs(value);
 }

@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_island's), or the host is
+/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_islands's), or the host is
 /// asked about an explored world's first network: hold respawn (and, ZoneSystem_Patch, the server's zone streaming), show
 /// the generation panel, free the pointer for it, and drain the generation before the world shuts down. In the world the
 /// host's player is held where it stands (no input, no autorun) and is not hurt, so it never walks into land the held
@@ -26,9 +26,7 @@ internal static class RoadGeneration_Patch
     /// </summary>
     internal static string? WhyTheWorldCannotHold()
     {
-        int others = ZNet.instance != null ? ZNet.instance.GetPeers().Count : 0;
-        if (others > 0)
-            return $"{others} other player(s) are connected. While roads are built the server makes no new land, so theirs would stay bare: build roads with no one else connected.";
+        if (JoinHold.ConnectedPlayerRefusal() is string refusal) return refusal;
         Player? player = Player.m_localPlayer;
         if (player == null) return null;
         if (player.IsDead()) return "Respawn first: roads are built with you standing in the world.";

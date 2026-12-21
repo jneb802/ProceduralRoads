@@ -19,13 +19,14 @@ namespace ProceduralRoads.Tests;
 public sealed class StairFootApproachTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
-    private readonly IDisposable _cap = StaticOverride.Keep(() => RoadNetworkGenerator.EarthworkCap);
 
     public StairFootApproachTests() => RoadNetworkGenerator.Reset();
 
+    private IDisposable? _earthwork;
+
     public void Dispose()
     {
-        _cap.Dispose();
+        _earthwork?.Dispose();
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
         _scope.Dispose();
@@ -62,14 +63,15 @@ public sealed class StairFootApproachTests : IDisposable
     {
         RoadNetworkGenerator.Reset();
         _scope.WithWorld(world);
-        // The mod's earthwork cap (the suite runs with it off, PlainRoads).
-        RoadNetworkGenerator.EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap;
-        var finder = new RoadPathfinder(world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        // The mod's earthwork cap (the suite runs with it off, RoadRules.Plain).
+        _earthwork?.Dispose();
+        _earthwork = StaticOverride.Set(() => RoadRules.AmbientForTests, RoadRules.Ambient with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap });
+        var finder = new RoadPathfinder(world, RoadRules.Ambient) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
         var path = new List<Vector2>();
         for (float z = -120f; z <= 48f; z += RoadPathfinder.CellSize) path.Add(new Vector2(0f, z));
         for (float z = 0f; z < 24f; z += RoadPathfinder.CellSize) finder.LastStairSteps.Add((new Vector2(0f, z), new Vector2(0f, z + RoadPathfinder.CellSize)));
-        return RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, path[path.Count - 1], 0f, false, false, true, true, 4f);
+        return RoadNetworkGenerator.PlanFromPath(finder, path, path[0], 0f, path[path.Count - 1], 0f, false, false, true, true, 4f, TestRecord.Current);
     }
 
     /// <summary>How far a road stands over the natural ground beside both its edges before it is on a ridge.</summary>
@@ -80,7 +82,7 @@ public sealed class StairFootApproachTests : IDisposable
     private static (float length, Vector2 at, float over) LongestRidge(List<RoadSpatialGrid.PlannedPath> plans, WorldGenerator world)
     {
         float Ground(Vector2 p) => BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, world);
-        float side = RoadNetworkGenerator.RoadWidth / 2f + 1f;
+        float side = RoadConstants.RoadWidth / 2f + 1f;
         (float length, Vector2 at, float over) longest = (0f, default, 0f);
         foreach (RoadSpatialGrid.PlannedPath plan in plans)
         {
@@ -116,10 +118,10 @@ public sealed class StairFootApproachTests : IDisposable
         var path = new List<Vector2>();
         for (int x = 0; x <= 40; x += 2) path.Add(new Vector2(x, 0f));
         float Falling(Vector2 p) => 100f - 0.25f * p.x;
-        Assert.Equal(0f, RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f), 3);
-        using var landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        float under = RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f);
+        Assert.Equal(0f, RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f, TestRecord.Current), 3);
+        var rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        float under = RoadStairRuns.ApproachUnder(path, 0, 1, path.Count - 1, Falling, 0.35f, TestRecord.Current);
         Assert.Equal(1.2f, under, 2);
         Assert.True(under > RoadStairRuns.ApproachFill);
     }
@@ -190,8 +192,8 @@ public sealed class StairFootApproachTests : IDisposable
     public void AStaircaseDoesNotStartLowerOverGroundItsRoadCouldClimb()
     {
         var (path, foot, top) = UpTheRunnels();
-        Assert.True(RoadStairRuns.ApproachUnder(path, foot, -1, 0, RunnelledClimb, RoadGrade.Configured) > RoadStairRuns.ApproachFill);
-        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), RunnelledClimb);
+        Assert.True(RoadStairRuns.ApproachUnder(path, foot, -1, 0, RunnelledClimb, RoadGrade.Configured, TestRecord.Current) > RoadStairRuns.ApproachFill);
+        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), RunnelledClimb, TestRecord.Current);
         Assert.True(stretch == (foot, top), FormattableString.Invariant(
             $"the foot at ({path[foot].x:F1}, {path[foot].y:F1}) ground {RunnelledClimb(path[foot]):F1} started lower at ({path[stretch.from].x:F1}, {path[stretch.from].y:F1}) ground {RunnelledClimb(path[stretch.from]):F1}, {RoadStairRuns.Along(path, stretch.from, foot):F0} m back"));
     }
@@ -203,7 +205,133 @@ public sealed class StairFootApproachTests : IDisposable
     {
         var (path, foot, top) = UpTheRunnels();
         float Deep(Vector2 p) => RunnelledClimb(p) + (6800f - p.y >= 18f ? 15f : 0f);
-        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Deep);
+        var stretch = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Deep, TestRecord.Current);
         Assert.Equal((8, top), stretch);
+    }
+
+    private static float MirroredRunnelledClimb(Vector2 p) => -RunnelledClimb(p);
+
+    /// <summary>The foot pair mirrored for a top (RoadStairRuns.EndHigher): the road leaving
+    /// the search's top (at the old foot's index) over ground that is the old ground negated, so it lies over the line climbing on
+    /// from the top exactly where the foot's lay under the line climbing to it. The road could take that ground at the cap
+    /// (RoadPitches.ClimbToFoot), so the staircase ends where the search put it.</summary>
+    [Fact]
+    public void AStaircaseDoesNotEndHigherUnderGroundItsRoadCouldClimbOn()
+    {
+        var (path, top, end) = UpTheRunnels();
+        Assert.True(RoadStairRuns.ApproachOver(path, top, -1, 0, MirroredRunnelledClimb, RoadGrade.Configured, TestRecord.Current) > RoadStairRuns.ApproachFill);
+        var stretch = RoadStairRuns.EndHigher(path, (top, end), -1, path.Count, Array.Empty<RoadCrossing>(), MirroredRunnelledClimb, TestRecord.Current);
+        Assert.True(stretch == (top, end), FormattableString.Invariant(
+            $"the top at ({path[top].x:F1}, {path[top].y:F1}) ended higher at ({path[stretch.from].x:F1}, {path[stretch.from].y:F1}), {RoadStairRuns.Along(path, stretch.from, top):F0} m on"));
+    }
+
+    /// <summary>The same with the ground 15 m higher past 18 m (a hump the road cannot climb on over): the staircase still ends
+    /// higher, at the first point its road climbs on from.</summary>
+    [Fact]
+    public void AStaircaseStillEndsHigherUnderGroundItsRoadCouldNotClimbOn()
+    {
+        var (path, top, end) = UpTheRunnels();
+        float Deep(Vector2 p) => MirroredRunnelledClimb(p) - (6800f - p.y >= 18f ? 15f : 0f);
+        var stretch = RoadStairRuns.EndHigher(path, (top, end), -1, path.Count, Array.Empty<RoadCrossing>(), Deep, TestRecord.Current);
+        Assert.Equal((8, end), stretch);
+    }
+
+    /// <summary>
+    /// Path parity of the one end mover (RoadStairRuns.MoveToItsGround), the same ground through every path that moves a
+    /// staircase's end to where its road meets it on its ground: a road staircase's foot (StartLower) and the foot of a
+    /// staircase onto a placed Location's landing (EndOnItsGround, foot) move to the same point over the gorge; the same ground
+    /// upside down (a cut for every fill) moves a road staircase's top (EndHigher) and the top of a staircase down onto a landing
+    /// (EndOnItsGround, top: a pit) to that same point too. And where the end meets its ground already, a road staircase keeps
+    /// its stretch and the entry's end is the road's end itself (planned again to its own ground there), on both sides.
+    /// </summary>
+    [Fact]
+    public void TheOneEndMoverMovesAFootAndATopAndAnEntrysEndToTheSamePoint()
+    {
+        StairStructures.Reset();
+        var (path, foot, top) = UpTheRunnels();
+        float Deep(Vector2 p) => RunnelledClimb(p) + (6800f - p.y >= 18f ? 15f : 0f);
+        float Upturned(Vector2 p) => -Deep(p);
+        var toFoot = path.GetRange(0, foot + 1);
+        float reach = RoadNetworkGenerator.PlacedLocationReach;
+
+        var started = RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Deep, TestRecord.Current);
+        int entryFoot = RoadStairRuns.EndOnItsGround(toFoot, false, -1, Deep, reach, RoadStairRuns.StairEndKind.Foot, TestRecord.Current);
+        // Upside down the stretch runs down from its top at the search's foot, the road leaving the top back toward the bank.
+        var ended = RoadStairRuns.EndHigher(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Upturned, TestRecord.Current);
+        int entryTop = RoadStairRuns.EndOnItsGround(toFoot, false, -1, Upturned, reach, RoadStairRuns.StairEndKind.Top, TestRecord.Current);
+        Assert.Equal((8, top), started);
+        Assert.Equal(8, entryFoot);
+        Assert.Equal((8, top), ended);
+        Assert.Equal(8, entryTop);
+
+        // Level ground: every end meets it already.
+        float Level(Vector2 p) => 40f;
+        Assert.Equal((foot, top), RoadStairRuns.StartLower(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Level, TestRecord.Current));
+        Assert.Equal((foot, top), RoadStairRuns.EndHigher(path, (foot, top), -1, path.Count, Array.Empty<RoadCrossing>(), Level, TestRecord.Current));
+        Assert.Equal(foot, RoadStairRuns.EndOnItsGround(toFoot, false, -1, Level, reach, RoadStairRuns.StairEndKind.Foot, TestRecord.Current));
+        Assert.Equal(foot, RoadStairRuns.EndOnItsGround(toFoot, false, -1, Level, reach, RoadStairRuns.StairEndKind.Top, TestRecord.Current));
+        // And the entry's end moves no further than its reach: none within 10 m over the gorge.
+        Assert.Equal(-1, RoadStairRuns.EndOnItsGround(toFoot, false, -1, Deep, 10f, RoadStairRuns.StairEndKind.Foot, TestRecord.Current));
+        Assert.Equal(-1, RoadStairRuns.EndOnItsGround(toFoot, false, -1, Upturned, 10f, RoadStairRuns.StairEndKind.Top, TestRecord.Current));
+    }
+
+    /// <summary>
+    /// The ends of a staircase onto a placed landing are tried in turn (RoadNetworkGenerator.EntrySides): the landing's own side
+    /// first (its top for a landing under the road's end, as into a pit; its foot for one over it), then the other. As at
+    /// GuardTower1_new in the Mistlands (-5628.2,4152.6): the road's end at 42.1 on a hump, its landing at 40.0 just under it;
+    /// the top met its ground at the end already and laid nothing, and the foot, 8 m back down the road at 36.6, under the
+    /// landing, laid the staircase climbing onto it. The same ground through the one mover gives both answers.
+    /// </summary>
+    [Fact]
+    public void AStaircaseOntoALandingJustUnderAHumpedRoadEndIsTriedFromItsFootToo()
+    {
+        Assert.Equal(new[] { RoadStairRuns.StairEndKind.Top, RoadStairRuns.StairEndKind.Foot }, RoadNetworkGenerator.EntrySides(40.0f, 42.1f));
+        Assert.Equal(new[] { RoadStairRuns.StairEndKind.Foot, RoadStairRuns.StairEndKind.Top }, RoadNetworkGenerator.EntrySides(44.0f, 42.1f));
+        Assert.Equal(new[] { RoadStairRuns.StairEndKind.Foot, RoadStairRuns.StairEndKind.Top }, RoadNetworkGenerator.EntrySides(null, 42.1f));
+
+        // The road over a plain at 36.6 climbing 5.5 m in its last 8 m onto a hump's top at 42.1, its end.
+        var path = new List<Vector2>();
+        for (int i = 0; i <= 12; i++) path.Add(new Vector2(-5700f + 4f * i, 4169f));
+        float Hump(Vector2 p) => p.x <= path[10].x ? 36.6f : 36.6f + 5.5f * (p.x - path[10].x) / 8f;
+        float reach = RoadNetworkGenerator.PlacedLocationReach;
+        // Its top meets its ground at the end already (the road leaving it falls away); its foot is moved down off the hump.
+        Assert.Equal(12, RoadStairRuns.EndOnItsGround(path, false, -1, Hump, reach, RoadStairRuns.StairEndKind.Top, TestRecord.Current));
+        int foot = RoadStairRuns.EndOnItsGround(path, false, -1, Hump, reach, RoadStairRuns.StairEndKind.Foot, TestRecord.Current);
+        Assert.InRange(foot, 0, 10);
+        Assert.True(Hump(path[foot]) < 40.0f, $"the foot at {path[foot]} ground {Hump(path[foot])}");
+    }
+
+    /// <summary>
+    /// The end mover judges a point with the road as it is built to it (MoveToItsGround's built: for an entry the refusal's
+    /// own test, RoadStairRuns.RidgeToFoot of the road planned there), its approach (ApproachUnder/Over) only the pre-filter.
+    /// On level ground every point passes the prediction, the end itself included, but a point whose built road is refused is
+    /// passed over for the next one along the road that is not, on both sides; with none, no point is taken. The pre-filter
+    /// still decides first: a point it refuses is never judged as built.
+    /// </summary>
+    [Fact]
+    public void TheEndMoverTakesNoPointWhoseBuiltRoadIsRefusedThoughItsPredictionPasses()
+    {
+        var path = new List<Vector2>();
+        for (int i = 0; i <= 12; i++) path.Add(new Vector2(4f * i, 0f));
+        float Level(Vector2 p) => 40f;
+        float reach = RoadNetworkGenerator.PlacedLocationReach;
+        foreach (var which in new[] { RoadStairRuns.StairEndKind.Foot, RoadStairRuns.StairEndKind.Top })
+        {
+            var judged = new List<int>();
+            // The road built to the end and to the first point back is refused (in a trench, say); built to the next, it is not.
+            int j = RoadStairRuns.EndOnItsGround(path, false, -1, Level, reach, which, TestRecord.Current, i => { judged.Add(i); return i <= 10; });
+            Assert.Equal(10, j);
+            Assert.Equal(new[] { 12, 11, 10 }, judged);
+            Assert.Equal(12, RoadStairRuns.EndOnItsGround(path, false, -1, Level, reach, which, TestRecord.Current));
+            Assert.Equal(-1, RoadStairRuns.EndOnItsGround(path, false, -1, Level, reach, which, TestRecord.Current, _ => false));
+        }
+        // A gorge 15 m deep from 8 m back: the prediction refuses the end and the point over the gorge's lip, and neither is
+        // built; the first point it passes is.
+        float Gorge(Vector2 p) => p.x <= 40f ? 25f : 40f;
+        var asked = new List<int>();
+        int foot = RoadStairRuns.EndOnItsGround(path, false, -1, Gorge, reach, RoadStairRuns.StairEndKind.Foot, TestRecord.Current, i => { asked.Add(i); return true; });
+        Assert.Equal(10, foot);
+        Assert.Equal(foot, RoadStairRuns.EndOnItsGround(path, false, -1, Gorge, reach, RoadStairRuns.StairEndKind.Foot, TestRecord.Current));
+        Assert.Equal(new[] { foot }, asked);
     }
 }

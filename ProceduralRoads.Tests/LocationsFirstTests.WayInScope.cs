@@ -9,14 +9,13 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A way onto a placed Location's landing is judged on its own stretch and joint (RoadNetworkGenerator.PlanWayIn), never vetoed by
-/// a structure the road keeps further back. In game a crypt's road was refused "a bridge end the road does not meet" for its own
-/// bridge 1 km back: the bridge's far end was met by earthwork over its water, so the road's waypoint at that end stood 0.85 m in
-/// from the bank, over the water. The way in's stretch starts at that waypoint, and the detector measured the pool it stood in
-/// whole, back across the bridge to its near bank (a wet end measured as at a through crossing): the road's own bridge found again
-/// as a new one, its near end off the stretch with no road before it, so never met. A crossing found again that the road keeps
+/// a structure the road keeps further back. Here the bridge's far end is met by earthwork over its
+/// water, so the road's waypoint at that end stands 0.85 m in from the bank, over the water. The way in's stretch starts at that
+/// waypoint, and the detector measures the pool it stands in whole, back across the bridge to its near bank: the road's own bridge
+/// is found again, its near end off the stretch with no road before it. A crossing found again that the road keeps
 /// (the same site, RoadNetworkGenerator.SameSite) is that crossing, met as the road was planned.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>Where the lake across the road lies (z), and how far in from its far bank the road's waypoint at the bridge's far end
     /// stands, over the water, as in game (0.85 m).</summary>
@@ -45,7 +44,7 @@ public partial class LocationsFirstTests
         bool was = RoadSpatialGrid.SuppressWiggle;
         RoadSpatialGrid.SuppressWiggle = true;
         RoadNetworkGenerator.RoadPlan plan;
-        try { plan = RoadNetworkGenerator.PlanCandidate(finder, path, path[0], 0f, crypt.Centre, 22f, false, true, false, false, RoadNetworkGenerator.RoadWidth); }
+        try { plan = RoadNetworkGenerator.PlanCandidate(finder, path, path[0], 0f, crypt.Centre, 22f, false, true, false, false, RoadConstants.RoadWidth, TestRecord.Current); }
         finally { RoadSpatialGrid.SuppressWiggle = was; }
         Assert.True(plan.Plans != null, "the road over the lake was not planned: " + RoadSpatialGrid.LastRefusal);
         RoadCrossing bridge = Assert.Single(plan.Crossings);
@@ -67,14 +66,14 @@ public partial class LocationsFirstTests
         StructureEnds.End? fromEnd = bridge.FromEnd, toEnd = bridge.ToEnd;
         Assert.True(fromEnd != null && toEnd != null, "the road's bridge has its ends met");
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 roadEnd = plan.Path[plan.Path.Count - 1];
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, walker);
         var road = RoadNetworkGenerator.WayInRoad.Of(false, plan.Path, plan.Plans!, plan.Stairs, plan.Crossings, 0, null);
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(road, line, crypt.Ground(end.x, end.y), crypt.Centre,
-            RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
 
         Assert.True(wayIn != null && planned != null, why);
         RoadCrossing kept = Assert.Single(planned!.Crossings);
@@ -93,8 +92,8 @@ public partial class LocationsFirstTests
         var (crypt, plan, bridge) = RoadOverALake(1100f, -1000f);
         Assert.True(Vector2.Distance(bridge.ToBank, crypt.Centre) > 900f, $"the bridge's far bank {bridge.ToBank} is near the crypt");
 
-        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, plan.Path, plan.Plans!, plan.Stairs, plan.Crossings, RoadNetworkGenerator.RoadWidth,
-            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why);
+        bool entered = RoadNetworkGenerator.PlanEntry(crypt, false, plan.Path, plan.Plans!, plan.Stairs, plan.Crossings, RoadConstants.RoadWidth,
+            out RoadSpatialGrid.PlannedPath? road, out RoadStairSpan? span, out string why, TestRecord.Current);
 
         Assert.True(entered && road != null && span == null, $"entered {entered}, staircase {span != null}: {why}");
         Assert.Same(bridge, Assert.Single(plan.Crossings));
@@ -110,13 +109,13 @@ public partial class LocationsFirstTests
         Vector2 roadEnd = new(0f, LakeFar - FootOverTheWater);
         Assert.True(RoadWater.Wet(crypt.Ground(roadEnd.x, roadEnd.y)), $"the road's end {roadEnd} is not over the water");
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, walker);
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = CryptDirt, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, crypt.Ground(end.x, end.y),
-            crypt.Centre, RoadNetworkGenerator.RoadWidth, out string why, out _);
+            crypt.Centre, RoadConstants.RoadWidth, out string why, out _, TestRecord.Current);
 
         Assert.Null(wayIn);
         Assert.StartsWith(RoadNetworkGenerator.EndNotMet, why);

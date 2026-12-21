@@ -29,6 +29,11 @@ public interface IStructureSource
     /// source (null where none): what vegetation obstructs when it reaches into one or its headroom (VegetationClearing.Judge).</summary>
     void AddWalksNear(IReadOnlyList<Vector2s> near, System.Func<Vector2s, List<StructurePiece>?> buildable, List<StairSupport.Walk> walks);
 
+    /// <summary>The walking surface of each of these laid pieces of this source, the piece's own footprint and underside
+    /// (StairSupport.Walk), none for a piece nobody walks on: what the road paint keeps grass off
+    /// (StructurePlans.LaidWalksNear).</summary>
+    void AddWalks(List<StructurePiece> pieces, List<StairSupport.Walk> walks);
+
     /// <summary>Where a walker on this source's structures needs rock cleared, within reach of a point.</summary>
     void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances);
 }
@@ -36,7 +41,7 @@ public interface IStructureSource
 /// <summary>
 /// A box of space on a structure that must be clear of rock, turned by <see cref="YawDegrees"/> (its local z along the
 /// walk), over a walking surface at <see cref="Surface"/>: a staircase's stored walking box (StairLayout.AddClearance), or
-/// a bridge's deck or end step (BridgeStructures.AddClearances). <see cref="WholeOnly"/>: a rock here is removed whole,
+/// a bridge's deck (BridgeStructures.AddClearances). <see cref="WholeOnly"/>: a rock here is removed whole,
 /// never carved, and the box is the structure's own, given as it is (RockClearances.Near): a deck's.
 /// <see cref="KeepsLocationRocks"/>: a rock standing in a location's footprint is kept.
 /// </summary>
@@ -48,9 +53,14 @@ public readonly struct StructureClearance
     public readonly float Surface;
     public readonly bool WholeOnly;
     public readonly bool KeepsLocationRocks;
+    /// <summary>Half the walker's corridor through a stair's stretch, centred on it (a staircase row's, StairStructures.RowsOf), in
+    /// place of RockClearances.Corridor of its half width; NaN where not given.</summary>
+    public readonly float CorridorHalf;
 
-    public StructureClearance(Vector3 centre, Vector3 half, float yawDegrees, float surface, bool wholeOnly, bool keepsLocationRocks)
+    public StructureClearance(Vector3 centre, Vector3 half, float yawDegrees, float surface, bool wholeOnly, bool keepsLocationRocks,
+        float corridorHalf = float.NaN)
     {
         Centre = centre; Half = half; YawDegrees = yawDegrees; Surface = surface; WholeOnly = wholeOnly; KeepsLocationRocks = keepsLocationRocks;
+        CorridorHalf = corridorHalf;
     }
 }

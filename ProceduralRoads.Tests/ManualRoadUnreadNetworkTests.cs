@@ -34,7 +34,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         _world = new ValheimWorldScope().WithWorld(_island)
             .WithZdos().WithZoneSystem().WithScene().WithNetwork(server: true).WithCommands().WithCheats();
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); NetworkCutoff.Forget();
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth; RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         ManualRoadCommands.Register();
     }
 
@@ -109,7 +109,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         LegacyWorldTests.OpenWorld();
         Assert.True(RoadNetworkPersistence.LastLoadUnreadable);
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
         Assert.False(RoadNetworkPersistence.LastLoadUnreadable);
 
@@ -138,7 +138,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         Assert.Single(RoadNetworkPersistence.KeptRecords);
 
         _island.Failing = true;
-        Assert.ThrowsAny<Exception>(() => RoadNetworkGenerator.GenerateRoads(force: true));   // road_generate, run as the game runs it
+        Assert.ThrowsAny<Exception>(() => RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true));   // road_generate, run as the game runs it
         _island.Failing = false;
         Assert.False(RoadNetworkGenerator.RoadsGenerated);
         Assert.Single(RoadNetworkPersistence.KeptRecords);
@@ -150,7 +150,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         Assert.Equal(unread, RoadNetworkPersistence.SavedRecord(StairsKey));
 
         // One that succeeds does replace it.
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
         Assert.Empty(RoadNetworkPersistence.KeptRecords);
         RoadLifecycleManager.OnPrepareSave();
@@ -173,7 +173,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         Assert.True(RoadNetworkGenerator.RoadsAvailable);
 
         _island.Failing = true;
-        Assert.ThrowsAny<Exception>(() => RoadNetworkGenerator.GenerateRoads(force: true));   // road_generate, run as the game runs it
+        Assert.ThrowsAny<Exception>(() => RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true));   // road_generate, run as the game runs it
         _island.Failing = false;
         Assert.True(RoadNetworkGenerator.RoadsAvailable);
         Assert.False(RoadNetworkGenerator.RoadsGenerated);
@@ -182,7 +182,7 @@ public sealed class ManualRoadUnreadNetworkTests : IDisposable
         Assert.Equal(saved, RoadNetworkPersistence.SavedRecord(GlobalKey));
         Assert.Contains("Road added", RoadPath());
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
         Assert.Contains("Road added", RoadPath());
         RoadLifecycleManager.OnPrepareSave();

@@ -11,13 +11,13 @@ namespace ProceduralRoads.Tests;
 /// round it down to the natural ground, and the road is laid level with the plateau out over the ring. The terrain writer
 /// levels the ring from the ground the Location leaves (PlacedLocations.GroundAt), whatever heights it is handed. The server's
 /// bake hands it the natural ground (the Location's objects do not stand yet when it writes), as this heightmap double does;
-/// the road's paint read its ground from those heights, so across the ring, where the Location's ground and the natural
-/// ground part by a metre or more per metre, the road looked held over a slope or on a face and was left unpainted: grass
-/// across the road between the paint outside the ring and the paint on the plateau.
+/// the road's paint reads the ground the Location leaves too: read from the handed heights, across the ring, where the
+/// Location's ground and the natural ground part by a metre or more per metre, the road would look held over a slope or
+/// on a face and be left unpainted, grass across the road between the paint outside the ring and the paint on the plateau.
 /// </summary>
 public sealed class ShapedFootprintPaintTests : IDisposable
 {
-    private const float Natural = 34f, Plateau = 40f, Flat = 8f, Ring = 12f, Footprint = 20f, Width = RoadConstants.DefaultRoadWidth;
+    private const float Natural = 34f, Plateau = 40f, Flat = 8f, Ring = 12f, Footprint = 20f, Width = RoadConstants.RoadWidth;
     private static readonly Vector2 Centre = new(0f, 0f);
     private readonly ValheimWorldScope _scope = new();
 

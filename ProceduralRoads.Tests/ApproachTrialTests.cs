@@ -36,14 +36,14 @@ public sealed class ApproachTrialTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         _scope = new ValheimWorldScope().WithWorld(_world);
-        _finder = new RoadPathfinder(_world);
+        _finder = new RoadPathfinder(_world, RoadRules.Plain);
         // The location levels the ground round its centre, so its approach is improved.
         LocationLevelling.Source = c => c.magnitude < 0.5f ? new[] { new LevelOp(0, 0, 0f, 8, false) } : null;
         // Another road south of the ridge: the best-ranked approach round it crosses that road and is refused, the one north
         // of it is built (LocationApproachAcceptanceTests).
         var other = new List<Vector2>();
         for (float t = 0f; t <= 16f; t += 4f) other.Add(new Vector2(32f, -12f - t));
-        RoadSpatialGrid.Commit(RoadSpatialGrid.PlanRoadPath(other, 4, _world)!);
+        RoadSpatialGrid.Commit(RoadSpatialGrid.PlanRoadPath(other, 4, _world, RoadRules.Plain)!);
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 
@@ -61,7 +61,7 @@ public sealed class ApproachTrialTests : IDisposable
     {
         var path = new List<Vector2>();
         for (int x = 200; x >= 0; x -= 8) path.Add(new Vector2(x, 0));
-        return RoadNetworkGenerator.PlanFromPath(_finder, path, path[0], 0f, new Vector2(0f, 0f), 16f, false, false, true, false, 4f);
+        return RoadNetworkGenerator.PlanFromPath(_finder, path, path[0], 0f, new Vector2(0f, 0f), 16f, false, false, true, false, 4f, TestRecord.Current);
     }
 
     /// <summary>A plan as it decides the road: where it stops, its path, and every planned piece's points and heights.</summary>
@@ -122,16 +122,16 @@ public sealed class ApproachTrialTests : IDisposable
     /// its location ends' refusals first): the road from the east to the location, with that very arrival already a way into the
     /// location (LocationWaysIn.Record). Generation's own test of its end (RoadNetworkGenerator.ReEndOnAWayIn) finds that road a
     /// duplicate of the way, dropped; a trial of it (RoadNetworkGenerator.TrialBuilds, what PlanFromPath
-    /// offers each candidate) is refused too. On the parent the trial asked none of the location-end refusals (no way onto a
-    /// landing, the meeting with a landing on a flight, the duplicate, an end not level): it passed, and a candidate so judged
-    /// could push out an approach the road itself was then refused for.
+    /// offers each candidate) is refused too. The trial asks every location-end refusal (no way onto a landing, the meeting
+    /// with a landing on a flight, the duplicate, an end not level), so no candidate passes it to push out an approach the
+    /// road itself would then be refused for.
     /// </summary>
     [Fact]
     public void AnApproachTrialIsRefusedForItsLocationEndAsGenerationRefusesIt()
     {
         // One way in up a face (LocationWaysIn) is the mod's default.
-        using var snap = StaticOverride.Keep(() => RoadNetworkGenerator.CorridorSnap);
-        RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
+        var rules = RoadRules.Plain with { CorridorSnap = RoadRules.Default.CorridorSnap };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
         // Clear of the ridge east of the location (the road along its crest is refused for the ridge, judged with or
         // without an earthwork cap): from the east 24 m north of it, then in from the north.
         var path = new List<Vector2>();
@@ -141,17 +141,17 @@ public sealed class ApproachTrialTests : IDisposable
         bool Trial()
         {
             using (RoadNetworkGenerator.OneRoad())
-                return RoadNetworkGenerator.TrialBuilds(_finder, path, path[0], 0f, location, 16f, false, false, true, false, 4f, 0f, 16f);
+                return RoadNetworkGenerator.TrialBuilds(_finder, path, path[0], 0f, location, 16f, false, false, true, false, 4f, 0f, 16f, TestRecord.Current);
         }
         Assert.True(Trial(), RoadSpatialGrid.LastRefusal);
-        RoadNetworkGenerator.RoadPlan plan = RoadNetworkGenerator.PlanCandidate(_finder, path, path[0], 0f, location, 16f, false, false, true, false, 4f);
+        RoadNetworkGenerator.RoadPlan plan = RoadNetworkGenerator.PlanCandidate(_finder, path, path[0], 0f, location, 16f, false, false, true, false, 4f, TestRecord.Current);
         Assert.True(plan.Plans != null && plan.EndAtLocation, RoadSpatialGrid.LastRefusal);
         LocationWaysIn.Way way = LocationWaysIn.Of(plan.Plans!.SelectMany(p => p.Points).ToList(), plan.Plans!.SelectMany(p => p.Heights).ToList(), location)!;
         Assert.NotNull(way);
         LocationWaysIn.Record(location, way);
         try
         {
-            Assert.NotNull(RoadNetworkGenerator.ReEndOnAWayIn(location, way));
+            Assert.NotNull(RoadNetworkGenerator.ReEndOnAWayIn(location, way, TestRecord.Current));
             Assert.False(Trial(), "the trial passed a road generation sends to end on the location's way in");
         }
         finally { LocationWaysIn.Reset(); }
@@ -195,7 +195,7 @@ public sealed class ApproachTrialTests : IDisposable
             case int i: yield return (name, i + 1); break;
             case float f: yield return (name, f + 0.25f); yield return (name + " by an ulp", Float(Bits(f) + 1)); break;
             case Vector2 v: yield return (name + ".x", new Vector2(v.x + 0.25f, v.y)); yield return (name + ".y", new Vector2(v.x, v.y + 0.25f)); break;
-            case RoadPathfinder: yield return (name, new RoadPathfinder(_world)); break;
+            case RoadPathfinder: yield return (name, new RoadPathfinder(_world, RoadRules.Plain)); break;
             case WorldGenerator: yield return (name, new Hillside()); yield return (name + " none", null); break;
             case List<Vector2> road:
                 yield return (name + " a point fewer", road.Take(road.Count - 1).ToList());

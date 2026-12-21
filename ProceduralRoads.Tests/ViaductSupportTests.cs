@@ -15,7 +15,7 @@ namespace ProceduralRoads.Tests;
 public class ViaductSupportTests
 {
     /// <summary>One piece the game read: cli_piece_support over a river viaduct read in game (from
-    /// (4442, -4992) to (4356.5, -4992), 2 Nov 2026), whose deck between its piers at x 4368, 4384 and 4400 read 100-120
+    /// (4442, -4992) to (4356.5, -4992)), whose deck between its piers at x 4368, 4384 and 4400 read 100-120
     /// against black marble's least of 100 and fell piece by piece.</summary>
     internal readonly struct Reading
     {
@@ -121,8 +121,8 @@ public class ViaductSupportTests
             new() { Kind = StructurePieceKind.ViaductDeck, Prefab = "blackmarble_floor", Position = new Vector3(-100f, ground + 0.4f, 100f), YawDegrees = 90f },
             new() { Kind = StructurePieceKind.Stair, Prefab = DvergrViaduct.StepPrefab, Position = new Vector3(-99.5f, ground + 1f, 100f), YawDegrees = yaw },
         };
-        List<ViaductSupport.Held> stair = StairSupport.Holding(pieces, StructureGround.Vertices(world));
-        List<ViaductSupport.Held> viaduct = ViaductSupport.Of(c, world, pieces);
+        List<ViaductSupport.Held> stair = StairSupport.Holding(pieces, StructureGround.Vertices(world, TestRecord.Current));
+        List<ViaductSupport.Held> viaduct = ViaductSupport.Of(world, pieces, TestRecord.Current);
         Assert.Equal(2, stair.Count);
         Assert.Equal(SupportGraph.Marble.Max, stair[0].Support);
         Assert.InRange(stair[1].Support, SupportGraph.Marble.Min, SupportGraph.Marble.Max - 1f);

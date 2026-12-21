@@ -107,28 +107,6 @@ public sealed class StairPlanningGroundTests : IDisposable
     }
 
     [Fact]
-    public void AnApproachIsHeldUpOnTheGroundItsLocationIsExpectedToLeave()
-    {
-        // A location at the origin, placed after its roads, levelling a flat 4 m over the level ground out to 10 m. An
-        // approach's top stair at x 7 stands on that flat (its underside on it), 4 m over the natural ground: chosen on
-        // the natural ground it was walled down through the fill; on the ground it was laid out on, it needs nothing. (The
-        // finished ground here is the natural ground, the location not being one the writer knows: the kit, finding the stair
-        // falling as chosen, holds it again on that ground, StairKit.Dress.)
-        var world = new LevelWorld();
-        _scope.WithWorld(world);
-        var centre = new Vector2(0f, 0f);
-        IReadOnlyList<LevelOp> ops = new[] { new LevelOp(0f, 0f, 4f, 10f, false, 14f, 3f) };
-        LocationLevelling.Source = c => Vector2.Distance(c, centre) < 0.01f ? ops : null;
-        StairRun run = OneStair(7f, 24f);
-        run.KeepsLocationRocks = true;
-        Assert.Contains(KitDressedOnNatural(run, world), p => p.Kind == StructurePieceKind.StairSupport);
-        run.ExpectedLocation = (centre, 20f);
-        StairSupport.Walk w = StairSupport.WalkOf(run.Pieces[0], StairKit.Stone)!.Value;
-        Assert.Equal(StairSupport.Style.Ground, StairSupport.Choose(StairKit.Stone, w, RoadStairRuns.PlanningGround(run, world)).Style);
-        Assert.Equal(24f, RoadStairRuns.PlanningGround(run, world)(7f, 1f), 3);
-    }
-
-    [Fact]
     public void AWayOntoAPlacedLocationsLandingIsHeldUpOnTheGroundItWasLaidOutOnPastTheFootprint()
     {
         // A location placed before its roads at (12, 0): its footprint 6 m round it, its grid out to x -10, its flat level with
@@ -145,7 +123,7 @@ public sealed class StairPlanningGroundTests : IDisposable
             Prefab = "StoneTowerRuins05", Centre = centre, Root = 20f, Ops = new List<LevelOp> { new LevelOp(0f, 0f, 0f, 3f, false, 0f, 0f) },
             X0 = -10, Z0 = -10, W = 40, H = 21,
         });
-        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world));
+        PlacedLocations.Prepare((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current);
         Assert.True(PlacedLocations.TryGetReady(centre, out PlacedLocation location));
         StairRun run = OneStair(0.5f, 23.5f);
         run.KeepsLocationRocks = true;
@@ -176,44 +154,24 @@ public sealed class StairPlanningGroundTests : IDisposable
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, 12f) });
         StairRun run = OneStair(7f, 19f);
         run.KeepsLocationRocks = true;
-        run.ExpectedLocation = (centre, 20f);
         StairStructures.Reset();
         StairStructures.Add(run);
         try
         {
-            Assert.True(float.IsNaN(StructureGround.Vertices(world)(7, 1)));
+            Assert.True(float.IsNaN(StructureGround.Vertices(world, TestRecord.Current)(7, 1)));
             var lines = new List<string>();
             BepInEx.Logging.ManualLogSource.Captured = lines;
-            try { Assert.Empty(StairStructures.Build(run, world)); }
+            try { Assert.Empty(StairStructures.Build(run, world, TestRecord.Current)); }
             finally { BepInEx.Logging.ManualLogSource.Captured = null; }
             Assert.Null(BuiltStairs.Of(run));
             Assert.True(lines.Exists(l => l.Contains("[STAIRS] staircase") && l.Contains("not laid") && l.Contains("not known")), string.Join(" | ", lines));
             // Its ends are not verified on ground not known, never read off the ground it was laid out on.
-            Assert.Contains(StairEnds.Read(run, StairEnds.GroundOf(run, world)), e => e.Verdict == StairEnds.Verdict.NotVerified && e.Why.Contains("not known"));
+            Assert.Contains(StairEnds.Read(run, StairEnds.GroundOf(world, TestRecord.Current), TestRecord.Current), e => e.Verdict == StairEnds.Verdict.NotVerified && e.Why.Contains("not known"));
 
         }
         finally
         {
             StairStructures.Reset();
         }
-    }
-
-    private static List<StructurePiece> KitDressedOnNatural(StairRun run, WorldGenerator world) =>
-        StairKit.Stone.Dress(run, (x, z) => world.GetHeight(x, z), StructureGround.Vertices(world), false);
-
-    [Fact]
-    public void AnApproachsLocationIsSavedWithIt()
-    {
-        StairRun run = OneStair(7f, 26f);
-        run.KeepsLocationRocks = true;
-        run.ExpectedLocation = (new Vector2(3f, -4f), 21.5f);
-        StairStructures.Reset();
-        StairStructures.Add(run);
-        StairRun read = StairStructures.Parse(StairStructures.Serialize()).Single();
-        Assert.Equal(run.ExpectedLocation, read.ExpectedLocation);
-        StairStructures.Reset();
-        StairStructures.Add(OneStair(0f, 10f));
-        Assert.Null(StairStructures.Parse(StairStructures.Serialize()).Single().ExpectedLocation);
-        StairStructures.Reset();
     }
 }

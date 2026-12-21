@@ -21,12 +21,8 @@ public class ShoreFillRadiiTests
     [InlineData(2.5f)]
     public void TinyReachSamplesOnlyTheHalfAndFullRadiiAcrossCallers(float depth)
     {
-        using var corridor = StaticOverride.Keep(() => RoadPathfinder.SqueezeCorridor);
-        using var fill = StaticOverride.Keep(() => RoadShoreFill.FillDepth);
-        using var spread = StaticOverride.Keep(() => RoadEarthworkNoise.FillSpread);
-        RoadPathfinder.SqueezeCorridor = 12f;
-        RoadShoreFill.FillDepth = 2f;
-        RoadEarthworkNoise.FillSpread = 1f;
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests,
+            RoadRules.Ambient with { SqueezeCorridor = 12f, ShoreFillDepth = 2f, FillSpread = 1f });
         var world = new Shore { Depth = depth };
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f) });
@@ -37,27 +33,32 @@ public class ShoreFillRadiiTests
             Assert.InRange(reach, 0f, 0.002f);
             world.WaterX = p.x + reach;
             // The old tolerance admitted many samples beyond this full radius.
-            Assert.False(RoadShoreFill.Squeezed(world, p, buildable: false, out _));
-            Assert.False(RoadShoreFill.Squeezed(world, p, buildable: true, out _));
-            Assert.False(new RoadPathfinder(world).LocationShoreSqueeze(p));
-            Assert.False(RoadShoreFill.LetThrough(world, p, out _));
+            Assert.False(RoadShoreFill.Squeezed(world, p, buildable: false, out _, TestRecord.Current));
+            Assert.False(RoadShoreFill.Squeezed(world, p, buildable: true, out _, TestRecord.Current));
+            Assert.False(new RoadPathfinder(world, RoadRules.Plain).LocationShoreSqueeze(p));
+            Assert.False(RoadShoreFill.LetThrough(world, p, out _, TestRecord.Current));
             float width = reach * 0.5f;
-            Assert.Equal(0f, RoadShoreFill.Reach(world, p, width));
+            Assert.Equal(0f, RoadShoreFill.Reach(world, p, width, TestRecord.Current));
             var points = new List<RoadSpatialGrid.RoadPoint> { new(p, width, 31f) };
-            Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, world)![0]);
+            Assert.Equal(0f, RoadTerrainModifier.FillExtras(points, world, TestRecord.Current)![0]);
 
             // Both intended radii are still read, including water at the full radius only.
             foreach (float fraction in new[] { 0.25f, 0.75f })
             {
                 world.WaterX = p.x + reach * fraction;
-                Assert.True(RoadShoreFill.Squeezed(world, p, buildable: false, out _));
+                Assert.True(RoadShoreFill.Squeezed(world, p, buildable: false, out _, TestRecord.Current));
                 bool unbuildable = depth > RoadShoreFill.FillDepth;
-                Assert.Equal(unbuildable, RoadShoreFill.Squeezed(world, p, buildable: true, out _));
-                Assert.Equal(unbuildable, new RoadPathfinder(world).LocationShoreSqueeze(p));
-                Assert.Equal(!unbuildable, RoadShoreFill.LetThrough(world, p, out _));
+                Assert.Equal(unbuildable, RoadShoreFill.Squeezed(world, p, buildable: true, out _, TestRecord.Current));
+                Assert.Equal(unbuildable, new RoadPathfinder(world, RoadRules.Plain).LocationShoreSqueeze(p));
+                Assert.Equal(!unbuildable, RoadShoreFill.LetThrough(world, p, out _, TestRecord.Current));
                 float expected = unbuildable ? 0f : reach - width * 0.5f;
-                Assert.Equal(expected, RoadShoreFill.Reach(world, p, width));
-                Assert.Equal(expected, RoadTerrainModifier.FillExtras(points, world)![0]);
+                Assert.Equal(expected, RoadShoreFill.Reach(world, p, width, TestRecord.Current));
+                // One reader: the shore reads the ground the writer levels from (the rendered ground, water a vertex past
+                // the point already ramps it down). The road stands on that ground here, so the fill spread's own share
+                // (a fill over a metre) adds nothing and the shore's shoulder is the whole extra.
+                Assert.Equal(NaturalGround.UnderTheWriter(p.x, p.y, world), RoadWater.Ground(world, p));
+                var onGround = new List<RoadSpatialGrid.RoadPoint> { new(p, width, RoadWater.Ground(world, p)) };
+                Assert.Equal(expected, RoadTerrainModifier.FillExtras(onGround, world, TestRecord.Current)![0]);
             }
         }
         finally { RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>()); }

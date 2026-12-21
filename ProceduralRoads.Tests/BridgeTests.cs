@@ -89,15 +89,43 @@ public class BridgeTests
     /// <summary>The synthetic island's river (<see cref="SyntheticWorld"/>) with the land no higher than <see cref="Top"/>, so
     /// the generated railed bridge over it stands on columns the support rule holds: the tests on it are about what a bridge
     /// does once built (its plans, zones, walk, rocks). On the island's plateau (48 m) its tallest columns stand about 22 m
-    /// over the bed, and the rule breaks the bridge in both railed kits, so it is not built (BridgeStructures.KitAmong).</summary>
+    /// over the bed, and the rule breaks the bridge in both railed kits, so it is not built (BridgeStructures.KitAmong).
+    /// <para>Its land runs <see cref="Strip"/> north and south of the road's line, sea beyond: a search across it floods the near
+    /// bank before it buys a bridge and asks the bridge ends' gates of every jump it reaches, about 820 on the whole island
+    /// (about 9 s) and about 70 on the strip (about 1 s), and finds the same crossing. A test that reads the whole island (its
+    /// locations, a network generated over it, an island regenerated) takes <see cref="HeldRiverIsland"/>.</para></summary>
     internal sealed class HeldRiver : SyntheticWorld
     {
         public const float Top = 38f;
-        public HeldRiver() { HasRiver = true; HasMountain = false; }
-        public override float GetHeight(float x, float z) => Mathf.Min(base.GetHeight(x, z), Top);
+        private readonly float _strip;
+        public HeldRiver(float strip) { _strip = strip; HasRiver = true; HasMountain = false; }
+        public override float GetHeight(float x, float z) => Mathf.Abs(z) > _strip ? 0f : Mathf.Min(base.GetHeight(x, z), Top);
     }
 
-    internal static SyntheticWorld HeldRiverWorld() => new HeldRiver();
+    /// <summary>How far north and south of the road's line the held river's land runs (<see cref="HeldRiver"/>).</summary>
+    internal const float Strip = 40f;
+
+    internal static SyntheticWorld HeldRiverWorld() => new HeldRiver(Strip);
+
+    /// <summary>The held river on the whole island, for the tests that read the island (<see cref="HeldRiver"/>).</summary>
+    internal static SyntheticWorld HeldRiverIsland() => new HeldRiver(float.PositiveInfinity);
+
+    /// <summary>The synthetic island's river (<see cref="SyntheticWorld"/>) with the land no higher than <see cref="Top"/>: its
+    /// straight crossing's columns stand tall enough that the support rule breaks both railed kits (no kit stands in its deck,
+    /// RoadNetworkGenerator.WithNoKit), its banks low enough that the road meets the deck's ends (on the island's plateau,
+    /// 48 m, the crossing's ends are refused first, in a trench: the end site, BridgeTests' trench pin). The tests on it are
+    /// about a deck with no kit. Its land runs <see cref="Strip"/> north and south of the road's line, sea beyond: wide enough
+    /// for the searches round a deck with no kit to cross further along the river (as on the whole island), narrow enough to
+    /// halve the bridge ends' gates the search asks (<see cref="HeldRiver"/>).</summary>
+    internal sealed class NoKitRiver : SyntheticWorld
+    {
+        public const float Top = 41f;
+        public const float Strip = 150f;
+        public NoKitRiver() { HasRiver = true; HasMountain = false; }
+        public override float GetHeight(float x, float z) => Mathf.Abs(z) > Strip ? 0f : Mathf.Min(base.GetHeight(x, z), Top);
+    }
+
+    internal static SyntheticWorld NoKitRiverWorld() => new NoKitRiver();
 
     /// <summary>A lake: 40 m of water with no river under it, across the whole world.</summary>
     private sealed class LakeWorld : WorldGenerator
@@ -108,8 +136,8 @@ public class BridgeTests
     /// <summary>A pathfinder with bridges and fords on or off, at the configured grade cap: the search the generator
     /// runs. CrossingsMoveWhenTheGradeIsCapped records how the cap moves a crossing, and the cap's own behaviour is
     /// tested in RoadGradeRoadTests.</summary>
-    private static RoadPathfinder Pathfinder(WorldGenerator world, bool bridges) =>
-        new RoadPathfinder(world) { Fords = bridges, Bridges = bridges };
+    private static RoadPathfinder Pathfinder(WorldGenerator world, bool bridges, RoadRules? rules = null) =>
+        new RoadPathfinder(world, rules ?? RoadRules.Plain) { Fords = bridges, Bridges = bridges };
 
     /// <summary>The one long segment of a path whose middle lies over river core.</summary>
     private static (Vector2 a, Vector2 b)? FindJump(List<Vector2> path, WorldGenerator world)
@@ -138,7 +166,7 @@ public class BridgeTests
         var world = new WideRiverWorld { EastRise = eastRise };
         var path = Pathfinder(world, true).FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f));
         Assert.NotNull(path);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true));
         crossing.Kit = BridgeLayout.PickKit(crossing, world.GetSeed(), new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.WoodBraced });
         return (crossing, world);
     }
@@ -154,11 +182,28 @@ public class BridgeTests
             .FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f)));
     }
 
+    /// <summary>The synthetic island's river with no mountain, on a strip of land (<see cref="RiverStrip"/>), and the plain search across it with bridges on, made once
+    /// (a pure answer of the world and the rules; about 2 s at 4 m, nearly all of it the bridge ends' gates): the pathfinder's
+    /// jump (<see cref="WithBridgesOnTheRiverIsJumpedInOneSegment"/>) and the detector's crossing on it
+    /// (<see cref="TheCrossingHasDryBanksOnTheJumpAndASailableFairway"/>) read the same path, and so does the pathfinder's own
+    /// river pin (RoadPathfinderTests.ARiverIsFordedOrBridged: the same search, at the pathfinder's defaults).</summary>
+    internal static readonly SyntheticWorld RiverIsland = new RiverStrip();
+
+    /// <summary>The synthetic island's river on land running 150 m north and south of the road's line, sea beyond: the search
+    /// still jumps the river in one segment and asks the bridge ends' gates of fewer jumps (about 2 s, not 8).</summary>
+    private sealed class RiverStrip : SyntheticWorld
+    {
+        public RiverStrip() { HasRiver = true; HasMountain = false; }
+        public override float GetHeight(float x, float z) => Mathf.Abs(z) > 150f ? 0f : base.GetHeight(x, z);
+    }
+    internal static readonly Lazy<List<Vector2>?> RiverIslandPath =
+        new(() => Pathfinder(RiverIsland, true).FindPath(new Vector2(-300f, 0f), new Vector2(400f, 0f)));
+
     [Fact]
     public void WithBridgesOnTheRiverIsJumpedInOneSegment()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
-        var path = Pathfinder(world, true).FindPath(new Vector2(-300f, 0f), new Vector2(400f, 0f));
+        var world = RiverIsland;
+        var path = RiverIslandPath.Value;
         Assert.NotNull(path);
 
         var jump = FindJump(path!, world);
@@ -185,7 +230,9 @@ public class BridgeTests
         Assert.True(jump.HasValue);
         float dx = Mathf.Abs(jump!.Value.a.x - jump.Value.b.x);
         float dy = Mathf.Abs(jump.Value.a.y - jump.Value.b.y);
-        Assert.InRange(dx, 90f, 100f); // dry cells at |x| = 48
+        // The search's gates: its jump lands on the banks' gates, 85 m across, not the dry cells at |x| = 48
+        // (90-100 m) an ungated search would take.
+        Assert.InRange(dx, 84f, 86f);
         Assert.True(dy <= dx * 0.15f, $"Jump is oblique: dx={dx:F0} dy={dy:F0}");
     }
 
@@ -224,7 +271,7 @@ public class BridgeTests
         Assert.True(path!.Any(p => p.y > 600f), "Path did not go around the river's end");
 
         // Cheap bridges are taken where dear ones are not: the lever works.
-        var cheap = new RoadPathfinder(world) { Bridges = true, BridgeCostFixed = 1000f, BridgeCostPerMeter = 10f };
+        var cheap = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, BridgeCostFixed = 1000f, BridgeCostPerMeter = 10f };
         var cheapPath = cheap.FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f));
         Assert.NotNull(cheapPath);
         Assert.True(FindJump(cheapPath!, world).HasValue, "A cheap bridge should be taken");
@@ -233,39 +280,41 @@ public class BridgeTests
     // ---- crossing detection ----
 
     [Fact]
-    public void CrossingsMoveWhenTheGradeIsCapped()
+    public void ACappedSearchCrossesOnceOnDryBanksWhereverTheCapTakesIt()
     {
         // The interaction the crossing fixtures above hold out, stated once
-        // where it can be seen. A capped search cannot take the steep line to
-        // the narrow point, so it meets the river somewhere else and builds a
-        // different crossing there. Both are single crossings with dry banks;
-        // what changes is where, and how wide.
+        // where it can be seen. The search's gates meet a
+        // steep end with its end steps; capped or not, the road crosses the
+        // river once, on dry banks both sides. The cap may move the crossing
+        // (every bank cell pays its water
+        // price, and here the capped road's way onto the uncapped crossing pays
+        // more than a crossing further along the river).
         var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
         var from = new Vector2(-300f, 0f);
         var to = new Vector2(400f, 0f);
 
         // Road only: a staircase would climb the bank where the cap refuses road.
-        var uncapped = new RoadPathfinder(world) { Fords = true, Bridges = true, MaxGrade = 0f, Stairs = false }.FindPath(from, to);
-        var capped = new RoadPathfinder(world) { Fords = true, Bridges = true, MaxGrade = 0.2f, Stairs = false }.FindPath(from, to);
+        var uncapped = new RoadPathfinder(world, RoadRules.Plain) { Fords = true, Bridges = true, MaxGrade = 0f, Stairs = false }.FindPath(from, to);
+        var capped = new RoadPathfinder(world, RoadRules.Plain) { Fords = true, Bridges = true, MaxGrade = 0.2f, Stairs = false }.FindPath(from, to);
         Assert.NotNull(uncapped);
         Assert.NotNull(capped);
 
-        var a = Assert.Single(RoadCrossingDetector.Detect(uncapped!, world, true));
-        var b = Assert.Single(RoadCrossingDetector.Detect(capped!, world, true));
-        Assert.True(RoadCrossingDetector.IsRoadGround(b.FromBank, world), "capped crossing FromBank is not road ground");
-        Assert.True(RoadCrossingDetector.IsRoadGround(b.ToBank, world), "capped crossing ToBank is not road ground");
-        Assert.True(Vector2.Distance(a.Center, b.Center) > 1f,
-            $"the cap left the crossing where it was, at ({a.Center.x:F0},{a.Center.y:F0})");
+        foreach (var (path, which) in new[] { (uncapped!, "uncapped"), (capped!, "capped") })
+        {
+            var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, true));
+            Assert.True(RoadCrossingDetector.IsRoadGround(crossing.FromBank, world), $"{which} crossing FromBank is not road ground");
+            Assert.True(RoadCrossingDetector.IsRoadGround(crossing.ToBank, world), $"{which} crossing ToBank is not road ground");
+        }
     }
 
     [Fact]
     public void TheCrossingHasDryBanksOnTheJumpAndASailableFairway()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
-        var path = Pathfinder(world, true).FindPath(new Vector2(-300f, 0f), new Vector2(400f, 0f));
+        var world = RiverIsland;
+        var path = RiverIslandPath.Value;
         Assert.NotNull(path);
 
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true));
         Assert.True(crossing.ToIndex > crossing.FromIndex);
         Assert.True(RoadCrossingDetector.IsRoadGround(crossing.FromBank, world), "FromBank is not road ground");
         Assert.True(RoadCrossingDetector.IsRoadGround(crossing.ToBank, world), "ToBank is not road ground");
@@ -282,7 +331,7 @@ public class BridgeTests
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(crossing.Direction)),
             $"heading {BridgeLayout.YawDegrees(crossing.Direction):F2} is not a multiple of {BridgeLayout.PlaceableHeadingStep}");
 
-        // So the banks no longer lie ON the road: turning the line walks each
+        // So the banks do not lie ON the road: turning the line walks each
         // bridgehead along the shore, and the painter bends the road out to
         // meet it. A rigid turn moves a bridgehead half the span times
         // sin(half a step); the banks are re-found on the turned line, so the
@@ -303,7 +352,7 @@ public class BridgeTests
                 $"Bank {bank} is {nearest:F2} m off the road; a {crossing.Width:F1} m crossing turned onto a placeable heading allows {rigidTurn:F2} m");
         }
 
-        var again = RoadCrossingDetector.Detect(new List<Vector2>(path), world, true);
+        var again = RoadCrossingDetector.Detect(new List<Vector2>(path), world, RoadRules.Plain, true);
         Assert.Equal(crossing.FromBank, Assert.Single(again).FromBank);
         Assert.Equal(crossing.FairwayWidth, again[0].FairwayWidth);
     }
@@ -314,7 +363,7 @@ public class BridgeTests
         var world = new SyntheticWorld { HasRiver = false, HasMountain = false };
         var path = Pathfinder(world, true).FindPath(new Vector2(-300f, -100f), new Vector2(200f, 150f));
         Assert.NotNull(path);
-        Assert.Empty(RoadCrossingDetector.Detect(path!, world, true));
+        Assert.Empty(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true));
     }
 
     // ---- generation ----
@@ -327,19 +376,18 @@ public class BridgeTests
     {
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
-        RoadCrossingDetector.SetFordStyleWeights(1f, 1f, 1f);
     }
 
     [Fact]
     public void GenerateRoadLeavesTheWaterUnpavedAndRecordsTheCrossing()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = HeldRiverWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
 
             // No road terrain lands in the river...
@@ -367,7 +415,7 @@ public class BridgeTests
             {
                 RoadNetworkGenerator.Reset();
                 SetPathfinder(Pathfinder(dry, bridges));
-                Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, -100f), 0f, new Vector2(200f, 150f), 0f, 4f, "Dry"));
+                Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, -100f), 0f, new Vector2(200f, 150f), 0f, 4f, TestRecord.Current, "Dry"));
                 Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
                 return RoadSpatialGrid.SerializeAllRoadPoints();
             }
@@ -380,7 +428,7 @@ public class BridgeTests
             scope.WithWorld(river);
             RoadNetworkGenerator.Reset();
             SetPathfinder(Pathfinder(river, false));
-            Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Blocked"));
+            Assert.False(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Blocked"));
             Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
         }
         finally { TearDownGeneration(); }
@@ -392,8 +440,8 @@ public class BridgeTests
     public void ThePlanIsDeterministic()
     {
         var (crossing, world) = WideCrossing();
-        var a = BridgeStructures.Solve(crossing, world, 12345);
-        var b = BridgeStructures.Solve(crossing, world, 12345);
+        var a = BridgeStructures.Solve(crossing, world, 12345, TestRecord.Current);
+        var b = BridgeStructures.Solve(crossing, world, 12345, TestRecord.Current);
         Assert.NotEmpty(a);
         Assert.Equal(a.Count, b.Count);
         for (int i = 0; i < a.Count; i++)
@@ -402,7 +450,7 @@ public class BridgeTests
             Assert.Equal(a[i].Position, b[i].Position);
             Assert.Equal(a[i].HealthFraction, b[i].HealthFraction);
         }
-        var c = BridgeStructures.Solve(crossing, world, 99999);
+        var c = BridgeStructures.Solve(crossing, world, 99999, TestRecord.Current);
         Assert.True(c.Count != a.Count || c.Where((p, i) => Vector3.Distance(p.Position, a[i].Position) > 0f || p.HealthFraction != a[i].HealthFraction).Any(),
             "Different seeds should ruin the bridge differently");
     }
@@ -440,10 +488,10 @@ public class BridgeTests
     }
 
     [Fact]
-    public void AWidthOfWholeSpansIsLaidOutExactlyAsBefore()
+    public void AWidthOfWholeSpansIsLaidOutUntrimmed()
     {
-        // The trim must not touch the common case: this is the layout every
-        // in-game bridge measurement to date was taken against.
+        // The trim must not touch the common case: a width of whole spans is
+        // laid out as whole spans, with nothing trimmed.
         foreach (float width in new[] { 8f, 14f, 40f, 64f, 80f })
         {
             float[] alongs = BridgeLayout.StationsAlong(width);
@@ -467,7 +515,7 @@ public class BridgeTests
                 new Vector2(-half, 0f), new Vector2(half, 0f), 26f, new Vector2(0f, 0f), 60f,
                 CrossingKind.Bridge);
             // The stringers on one edge of the deck, end to end.
-            var beams = BridgeStructures.SolveComplete(crossing, world, 4242)
+            var beams = BridgeStructures.SolveComplete(crossing, world, 4242, TestRecord.Current)
                 .Where(p => p.Prefab == BridgeLayout.BeamPrefab && Mathf.Abs(p.Position.y - BridgeLayout.DeckHeight(crossing, world)) < 0.01f && p.Position.z > 0f)
                 .OrderBy(p => p.Position.x).ToList();
             Assert.NotEmpty(beams);
@@ -485,7 +533,7 @@ public class BridgeTests
     {
         var (crossing, world) = WideCrossing();
         Assert.True(crossing.FairwayWidth >= 60f, "The whole 4 m deep bed is sailable");
-        var plan = BridgeStructures.Solve(crossing, world, 42);
+        var plan = BridgeStructures.Solve(crossing, world, 42, TestRecord.Current);
         Assert.NotEmpty(plan);
 
         BridgeLayout.ShipWay? way = BridgeLayout.NavigationGap(crossing, world);
@@ -512,11 +560,13 @@ public class BridgeTests
     public void TheDeckStaysAboveTheWaterAndIsLevelAtTheHigherBank()
     {
         var (crossing, world) = WideCrossing(eastRise: 1.5f);
-        var plan = BridgeStructures.Solve(crossing, world, 7);
+        var plan = BridgeStructures.Solve(crossing, world, 7, TestRecord.Current);
         (float fromH, float toH) = BridgeLayout.DeckEndHeights(crossing, world);
         // Each end at its bank's ground, no lower than a step over the road's floor (BridgeLayout.MinDeck).
         float min = BridgeLayout.MinDeck(crossing.WaterLevel);
-        float fromG = Mathf.Max(world.GetHeight(crossing.FromBank.x, crossing.FromBank.y), min), toG = Mathf.Max(world.GetHeight(crossing.ToBank.x, crossing.ToBank.y), min);
+        // The bank's ground as the game renders it (RoadNetworkGenerator.GroundBeforeRoads: the 1 m vertices joined by the mesh):
+        // a bank point on the ramp between vertices reads the mesh there, not the ramp's own line.
+        float fromG = Mathf.Max(RoadNetworkGenerator.GroundBeforeRoads(crossing.FromBank.x, crossing.FromBank.y, world), min), toG = Mathf.Max(RoadNetworkGenerator.GroundBeforeRoads(crossing.ToBank.x, crossing.ToBank.y, world), min);
         Assert.InRange(fromH, fromG - 0.01f, fromG + 0.01f);
         Assert.InRange(toH, toG - 0.01f, toG + 0.01f);
 
@@ -533,37 +583,27 @@ public class BridgeTests
         }
 
         // Each END OF DECK carries a station, and is met by a stair down into
-        // the bank: the stair's top meets the deck, its foot is in the dirt.
+        // the bank (its deck flight's, a staircase's, not the kit's).
         // The far end of the deck is the last whole span, which is at or just
-        // inside the far bank -- the stair crosses the remainder. Asking for a
-        // beam AT the far bank instead is what the old clamped layout gave, at
-        // the price of stacking two stations there.
+        // inside the far bank -- the stair crosses the remainder, rather than
+        // a beam AT the far bank, which would stack two stations there.
+        // An end whose bank stands at the deck's height (the higher bank's) takes no stairs: the one end owner
+        // (StructureEnds.Decide) meets it flush; the lower bank's end takes the stairs its bank takes.
         Vector2 deckEnd = crossing.FromBank + crossing.Direction * BridgeLayout.BuiltLength(crossing.Width);
+        var (naturalNear, naturalFar) = StructureEnds.Natural(crossing, world, TestRecord.Current);
+        // Neither end takes steps: the deck is read at the higher bank's point on the rendered mesh, part way up its wall,
+        // within a step of the lower bank's land, and the road is cut down to the deck into the higher bank's land.
+        Assert.Equal((0, 0), (naturalNear.Steps, naturalFar.Steps));
         foreach ((Vector2 end, float deckH) in new[] { (crossing.FromBank, deckLevel), (deckEnd, deckLevel) })
         {
             // Each end station carries the deck's two stringers, one on each edge, and the stair comes two abreast.
             Vector2 across = new(-crossing.Direction.y, crossing.Direction.x);
             Assert.Equal(2, plan.Count(p => p.Prefab == BridgeLayout.BeamPrefab && Mathf.Abs(p.Position.y - deckH) < 0.01f
                 && BridgeLayout.SnapPoints(p).Any(q => new[] { -1f, 1f }.Any(e => Vector2.Distance(new Vector2(q.x, q.z), end + across * (e * BridgeLayout.DeckHalfWidth)) < 0.01f))));
-            // The whole run on this side of the end: the stair marches outward
-            // until a step's foot is in the dirt, and on a bank whose ground
-            // near the end differs from the plateau that can be several steps.
+            // No stairs past the end: the end's steps are its deck flight's (a staircase), not the kit's.
             Vector2 outward = end == crossing.FromBank ? -crossing.Direction : crossing.Direction;
-            var stairs = plan.Where(p => p.Kind == StructurePieceKind.Stair
-                                         && Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - end, outward) > 0f
-                                         && Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - end, outward) < 2f * BridgeLayout.MaxStairSteps + 2f).ToList();
-            Assert.NotEmpty(stairs);
-            var top = stairs.OrderByDescending(st => st.Position.y).First();
-            Assert.InRange(top.Position.y + 1f, deckH - 0.05f, deckH + 0.05f);
-            // The stair marches outward until a step's foot is in the dirt at
-            // ITS footprint; that is the lowest step, not necessarily the top.
-            var bottom = stairs.OrderBy(st => st.Position.y).First();
-            // Against the biome-blended height the layout samples -- that is
-            // the terrain the game builds, and the raw profile differs from it
-            // near the shore.
-            float footGround = BiomeBlendedHeight.GetBlendedHeight(bottom.Position.x, bottom.Position.z, world);
-            Assert.True(bottom.Position.y <= footGround + 0.3f,
-                $"the stair's foot is in the dirt: bottom step at ({bottom.Position.x:F1},{bottom.Position.y:F2},{bottom.Position.z:F1}) ground {footGround:F2} raw {world.GetHeight(bottom.Position.x, bottom.Position.z):F2}, {stairs.Count} steps at this end, deckH {deckH:F2}");
+            Assert.DoesNotContain(plan, p => p.Kind == StructurePieceKind.Stair
+                && Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - end, outward) > 0f);
         }
 
         // Ruin flavour across seeds: toppled debris on the bed, never standing.
@@ -574,7 +614,7 @@ public class BridgeTests
         // miss astronomically unlikely without lowering the bar.
         bool anyDebris = false;
         for (int seed = 1; seed <= 100 && !anyDebris; seed++)
-            foreach (var d in BridgeStructures.Solve(crossing, world, seed).Where(p => p.Kind == StructurePieceKind.Debris))
+            foreach (var d in BridgeStructures.Solve(crossing, world, seed, TestRecord.Current).Where(p => p.Kind == StructurePieceKind.Debris))
             {
                 anyDebris = true;
                 Assert.True(d.PitchDegrees > 30f, "Debris should be toppled");
@@ -593,7 +633,7 @@ public class BridgeTests
         var (crossing, world) = WideCrossing(eastRise);
         for (int seed = 1; seed <= 25; seed++)
         {
-            var plan = BridgeStructures.Solve(crossing, world, seed);
+            var plan = BridgeStructures.Solve(crossing, world, seed, TestRecord.Current);
             var floaters = Floaters(plan, world);
             Assert.True(floaters.Count == 0, $"rise {eastRise} seed {seed}: {floaters.Count} of {plan.Count} pieces float: " +
                 string.Join("; ", floaters.Take(4).Select(i => $"{plan[i].Kind} at ({plan[i].Position.x:F1},{plan[i].Position.y:F1},{plan[i].Position.z:F1})")));
@@ -627,8 +667,8 @@ public class BridgeTests
             var aloneJump = FindJump(alone!, world)!.Value;
 
             SetPathfinder(Pathfinder(world, true));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 0f), 0f, new Vector2(160f, 0f), 0f, 4f, "first"));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 40f), 0f, new Vector2(160f, 40f), 0f, 4f, "second"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 0f), 0f, new Vector2(160f, 0f), 0f, 4f, TestRecord.Current, "first"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 40f), 0f, new Vector2(160f, 40f), 0f, 4f, TestRecord.Current, "second"));
 
             // The second road crosses on the first's bridge: one crossing, the first road's (RoadRide: a road riding another
             // builds no crossing of its own there), and none of its own anywhere else; the bridge's banks carry road.
@@ -641,14 +681,14 @@ public class BridgeTests
 
             // Sharing saves half the bridge price: a third road from twice as
             // far away still comes to the first bridge rather than pay for its own.
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 80f), 0f, new Vector2(160f, 80f), 0f, 4f, "third"), RoadSpatialGrid.LastRefusal);
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 80f), 0f, new Vector2(160f, 80f), 0f, 4f, TestRecord.Current, "third"), RoadSpatialGrid.LastRefusal);
             Assert.Single(crossings);
-            Assert.Equal(BridgeStructures.Solve(crossings[0], world, 0).Count, StructurePlans.TotalPlannedPieces);
+            Assert.Equal(BridgeStructures.Solve(crossings[0], world, 0, TestRecord.Current).Count, StructurePlans.TotalPlannedPieces);
         }
         finally { TearDownGeneration(); }
     }
 
-    // ---- review regressions ----
+    // ---- channels and spits ----
 
     /// <summary>Two 4 m deep channels with a low spit between them.</summary>
     private sealed class TwinChannelWorld : WorldGenerator
@@ -689,7 +729,7 @@ public class BridgeTests
     /// </summary>
     internal static List<RoadSpatialGrid.PlannedPath>? PaintWithCrossings(List<Vector2> path, List<RoadCrossing> crossings)
     {
-        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, null, null);
+        var plans = RoadNetworkGenerator.PlanRoadPathWithCrossings(path, crossings, 4f, RoadRules.Plain, null, null);
         if (plans != null) RoadSpatialGrid.CommitRoad(plans);
         return plans;
     }
@@ -711,7 +751,7 @@ public class BridgeTests
         // A bridge's banks walk outward to the bank tops, and a swamp bridge's
         // walk on to dry ground, so one crossing's span on the path can reach
         // past the start of the next one. Painting must not assume the spans
-        // are disjoint: it threw, and a whole world's generation was lost.
+        // are disjoint (a throw there would lose a whole world's generation).
         var world = new TwinChannelWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
@@ -786,14 +826,14 @@ public class BridgeTests
     public void ALongShallowCrossingStaysABridgeEvenWithFordsOff()
     {
         var world = new LongShallowWorld();
-        var pathfinder = new RoadPathfinder(world) { Fords = false, Bridges = true, BridgeCostFixed = 100f, BridgeCostPerMeter = 1f };
+        var pathfinder = new RoadPathfinder(world, RoadRules.Plain) { Fords = false, Bridges = true, BridgeCostFixed = 100f, BridgeCostPerMeter = 1f };
         var path = pathfinder.FindPath(new Vector2(-64f, 0f), new Vector2(64f, 0f));
         Assert.NotNull(path);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: false));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.Equal(CrossingKind.Bridge, crossing.Kind);
         // With fords on it is still a bridge: the jump is longer than a ford.
-        Assert.Equal(CrossingKind.Bridge, Assert.Single(RoadCrossingDetector.Detect(path!, world, bridges: true, fords: true)).Kind);
-        Assert.NotEmpty(BridgeStructures.Solve(crossing, world, 1));
+        Assert.Equal(CrossingKind.Bridge, Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: true)).Kind);
+        Assert.NotEmpty(BridgeStructures.Solve(crossing, world, 1, TestRecord.Current));
     }
 
     [Fact]
@@ -801,12 +841,12 @@ public class BridgeTests
     {
         // An ordinary move whose interior dips into a 4 m channel: with
         // bridges on it is a (small) bridge; with bridges off it is left as
-        // it is today, not raised into a causeway over sailable water.
+        // it is, not raised into a causeway over sailable water.
         var world = new DeepDipWorld();
         var segment = new List<Vector2> { new(-8f, 0f), new(8f, -16f) };
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(segment, world, bridges: true, fords: true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(segment, world, RoadRules.Plain, bridges: true, fords: true));
         Assert.Equal(CrossingKind.Bridge, crossing.Kind);
-        Assert.Empty(RoadCrossingDetector.Detect(segment, world, bridges: false, fords: true));
+        Assert.Empty(RoadCrossingDetector.Detect(segment, world, RoadRules.Plain, bridges: false, fords: true));
     }
 
     /// <summary>A knee-deep gully with a 4 m deep channel at x = 2..6.</summary>
@@ -851,36 +891,36 @@ public class BridgeTests
 
     /// <summary>
     /// A generated wooden bridge the support rule breaks is not built, and no road is stored over it (docs/OWNERS.md, a
-    /// structure's final support): over the synthetic island's river, its tallest columns about 22 m over the bed (under the
-    /// 18 m measured ceiling a station has a column, over it none), the rule breaks pieces of both railed kits, and in the
+    /// structure's final support): over the synthetic island's river with its land no higher than <see cref="NoKitRiver.Top"/>
+    /// (on its plateau the crossing's ends are refused first, in a trench), its tallest columns over the 18 m measured ceiling
+    /// a station has a column under, the rule breaks pieces of both railed kits, and in the
     /// Meadows no other kit fits, so the crossing would have no kit (RoadNetworkGenerator.WithNoKit). The road is searched
     /// again without it (the crossing bans) and crosses elsewhere in a kit that stands, or is refused past the bans: never
     /// stored over a deck with no structure. The same river with its land no higher than <see cref="HeldRiver.Top"/> is built
-    /// where it was. On the parent the road was stored across with no kit: its solve laid nothing, a road over the river
-    /// with no bridge.
+    /// where it is.
     /// </summary>
     [Fact]
     public void AGeneratedWoodenBridgeTheRuleBreaksIsNotBuilt()
     {
         var lines = new List<string>();
         BepInEx.Logging.ManualLogSource.Captured = lines;
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = NoKitRiverWorld();
         using (new ValheimWorldScope().WithWorld(world))
         {
             RoadNetworkGenerator.Reset();
             SetPathfinder(Pathfinder(world, true));
             try
             {
-                bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river");
-                Assert.Equal((1, 0), RoadNetworkGenerator.DecksWithNoKit);
-                // Searched again without it, the road crosses near the island's edge, where the banks are low, in a railed
-                // kit the rule holds: a road with a bridge, never one over a deck with no kit.
+                bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river");
+                Assert.Equal((2, 0), RoadNetworkGenerator.DecksWithNoKit);
+                // Searched again without it (twice on this river), the road crosses further along it, off the straight line by
+                // more than a road's width, in a railed kit the rule holds: a road with a bridge, never one over a deck with no kit.
                 Assert.True(built, RoadSpatialGrid.LastRefusal);
                 RoadCrossing crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), BridgeStructures.HasDeck);
-                Assert.True(Mathf.Abs(crossing.Center.y) > 100f, $"crossed at {crossing.Center}, where the rule breaks every kit");
-                Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(crossing, world)));
-                Assert.False(BridgeStructures.BuiltInNoKit(crossing, world));
-                Assert.NotEmpty(BridgeStructures.Solve(crossing, world, world.GetSeed()));
+                Assert.True(Mathf.Abs(crossing.Center.y) > RoadConstants.RoadWidth, $"crossed at {crossing.Center}, where the rule breaks every kit");
+                Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(crossing, world, TestRecord.Current)));
+                Assert.False(BridgeStructures.BuiltInNoKit(crossing, world, TestRecord.Current));
+                Assert.NotEmpty(BridgeStructures.Solve(crossing, world, world.GetSeed(), TestRecord.Current));
                 // The deck searched round was read before the road was stored, its record not said: the one record is the
                 // built bridge's.
                 string record = Assert.Single(lines, l => l.Contains("[SUPPORT]"));
@@ -895,9 +935,9 @@ public class BridgeTests
         SetPathfinder(Pathfinder(held, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
-            Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(crossing, held)));
+            Assert.NotNull(BridgeStructures.RailedKitOf(BridgeStructures.KitFor(crossing, held, TestRecord.Current)));
             Assert.True(StructurePlans.TotalPlannedPieces > 0);
         }
         finally { TearDownGeneration(); }
@@ -905,24 +945,23 @@ public class BridgeTests
 
     /// <summary>
     /// Generation's crossing ban and the final check read a deck's no-kit verdict on one ground (docs/OWNERS.md, the refusals
-    /// of a road as planned; parity): the ground as the road would be stored, its own earthwork at the deck's ends in it
+    /// of a road as planned): the ground as the road would be stored, its own earthwork at the deck's ends in it
     /// (RoadTerrainModifier.AsStored over the one assembly of what it writes, RoadNetworkGenerator.Written). Over the
     /// synthetic island's river the straight crossing's deck has no kit: the ban that searches the road again round it reads
-    /// it so, and so does every no-kit verdict asked, the ban's and the final check's alike. On the parent the ban read the
-    /// network as it stood, without the road's own earthwork, while the final check read it with.
+    /// it so, and so does every no-kit verdict asked, the ban's and the final check's alike.
     /// </summary>
     [Fact]
     public void TheCrossingBanReadsTheNoKitVerdictOnTheGroundTheFinalCheckReads()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = NoKitRiverWorld();
         using (new ValheimWorldScope().WithWorld(world))
         {
             RoadNetworkGenerator.Reset();
             SetPathfinder(Pathfinder(world, true));
             try
             {
-                RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river");
-                Assert.Equal(1, RoadNetworkGenerator.DecksWithNoKit.searchedRound);
+                RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river");
+                Assert.Equal(2, RoadNetworkGenerator.DecksWithNoKit.searchedRound);
                 Assert.True(RoadNetworkGenerator.CrossingReads.BanAssemblies >= 1, "the ban read no assembly of what the road writes");
                 var (asked, asStored) = RoadNetworkGenerator.CrossingReads.NoKit;
                 Assert.True(asked > RoadNetworkGenerator.CrossingReads.BanAssemblies, $"{asked} verdict(s) asked: the final check asked none");
@@ -941,14 +980,14 @@ public class BridgeTests
     [Fact]
     public void EveryCrossingCheckReadsTheRoadsWrittenGroundOnTheBanAndTheFinalCheck()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = HeldRiverWorld();
         using (new ValheimWorldScope().WithWorld(world))
         {
             RoadNetworkGenerator.Reset();
             SetPathfinder(Pathfinder(world, true));
             try
             {
-                RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river");
+                RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river");
                 int bans = RoadNetworkGenerator.CrossingReads.BanAssemblies;
                 Assert.True(bans >= 1, "the ban read no assembly of what the road writes");
                 foreach (var (name, (asked, asStored)) in new[] { ("built-road", RoadNetworkGenerator.CrossingReads.Built), ("another-location", RoadNetworkGenerator.CrossingReads.InLocation) })
@@ -962,15 +1001,21 @@ public class BridgeTests
     }
 
     /// <summary>
-    /// A deck no kit stands in is refused alike on the paths that store a road (docs/OWNERS.md, a structure's final support;
-    /// parity): over the synthetic island's river, where the rule breaks both railed kits of the straight crossing and no
+    /// A deck no kit stands in is refused alike on the paths that store a road (docs/OWNERS.md, a structure's final support):
+    /// over the synthetic island's river, where the rule breaks both railed kits of the straight crossing and no
     /// other kit fits, a marked manual road, which has no other route, is refused for it by the one list of a road's
     /// refusals as planned (RoadNetworkGenerator.BuiltRoadRefusal, naming WithNoKit), and generation between the same points
     /// searches the road again without it and never stores a road over it nor over any other deck with no kit. Both ask
-    /// BridgeStructures.BuiltInNoKit. On the parent both stored the road over the deck with no kit.
+    /// BridgeStructures.BuiltInNoKit.
+    /// </summary>
+    /// <summary>
+    /// The synthetic island's river on its plateau (48 m, <see cref="SyntheticWorld"/>): the straight crossing's road is
+    /// refused at its ends, in a trench (RoadNetworkGenerator.TrenchRoadRefusal: the end site's earthwork cuts the road
+    /// under the ground on both sides), before any deck is read for a kit: a marked road is refused so, and generation stores
+    /// no road.
     /// </summary>
     [Fact]
-    public void AGeneratedAndAMarkedRoadAreRefusedTheSameDeckWithNoKit()
+    public void OnThePlateauTheRiversCrossingIsRefusedInATrenchAtItsEnds()
     {
         var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
         using var scope = new ValheimWorldScope().WithWorld(world);
@@ -984,7 +1029,34 @@ public class BridgeTests
             for (int x = -50; x <= 60; x++) for (int z = -25; z <= 25; z++) island.Cells.Add(new Vector2Int(x, z));
             RoadTerrainModifier.ResetForWorld();
             RoadNetworkGenerator.MarkLocationsReady();
-            var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(marks, false, new[] { island }));
+            var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, marks, false, new[] { island }));
+            Assert.Contains(RoadNetworkGenerator.TrenchRoadRefusal, refused.Message);
+            Assert.DoesNotContain(RoadNetworkGenerator.DeckWithNoKit, refused.Message);
+
+            RoadNetworkGenerator.Reset();
+            SetPathfinder(Pathfinder(world, true));
+            Assert.False(RoadNetworkGenerator.GenerateRoad(marks[0], 0f, marks[1], 0f, 4f, TestRecord.Current, "Cross river"));
+            Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
+        }
+        finally { TearDownGeneration(); }
+    }
+
+    [Fact]
+    public void AGeneratedAndAMarkedRoadAreRefusedTheSameDeckWithNoKit()
+    {
+        var world = NoKitRiverWorld();
+        using var scope = new ValheimWorldScope().WithWorld(world);
+        scope.WithZoneSystem();
+        scope.WithZdos().WithNetwork(server: true);
+        Vector2[] marks = { new(-300f, 0f), new(400f, 0f) };
+        RoadNetworkGenerator.Reset();
+        try
+        {
+            var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-400f, -200f), Max = new Vector2(480f, 200f) };
+            for (int x = -50; x <= 60; x++) for (int z = -25; z <= 25; z++) island.Cells.Add(new Vector2Int(x, z));
+            RoadTerrainModifier.ResetForWorld();
+            RoadNetworkGenerator.MarkLocationsReady();
+            var refused = Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, marks, false, new[] { island }));
             Assert.Contains(RoadNetworkGenerator.DeckWithNoKit, refused.Message);
             var banks = System.Text.RegularExpressions.Regex.Match(refused.Message,
                 @"\((-?[0-9.]+), (-?[0-9.]+)\) -> \((-?[0-9.]+), (-?[0-9.]+)\)");
@@ -994,11 +1066,11 @@ public class BridgeTests
 
             RoadNetworkGenerator.Reset();
             SetPathfinder(Pathfinder(world, true));
-            RoadNetworkGenerator.GenerateRoad(marks[0], 0f, marks[1], 0f, 4f, "Cross river");
+            RoadNetworkGenerator.GenerateRoad(marks[0], 0f, marks[1], 0f, 4f, TestRecord.Current, "Cross river");
             Assert.True(RoadNetworkGenerator.DecksWithNoKit.searchedRound > 0, "generation did not search round the deck with no kit");
             foreach (RoadCrossing c in RoadNetworkGenerator.GetRoadCrossings().Where(BridgeStructures.HasDeck))
             {
-                Assert.False(BridgeStructures.BuiltInNoKit(c, world), $"stored over a deck with no kit {c.FromBank} -> {c.ToBank}");
+                Assert.False(BridgeStructures.BuiltInNoKit(c, world, TestRecord.Current), $"stored over a deck with no kit {c.FromBank} -> {c.ToBank}");
                 bool same = (Vector2.Distance(c.FromBank, from) < 1f && Vector2.Distance(c.ToBank, to) < 1f)
                     || (Vector2.Distance(c.FromBank, to) < 1f && Vector2.Distance(c.ToBank, from) < 1f);
                 Assert.False(same, $"generation stored the deck the marked road was refused for, {from} -> {to}");
@@ -1016,9 +1088,9 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
-            var plan = BridgeStructures.Solve(crossing, world, world.GetSeed());
+            var plan = BridgeStructures.Solve(crossing, world, world.GetSeed(), TestRecord.Current);
             Assert.NotEmpty(plan);
             Assert.Equal(plan.Count, StructurePlans.TotalPlannedPieces);
             Assert.True(StructurePlans.PlannedZoneCount >= 1);
@@ -1057,7 +1129,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Contains(StructurePlans.Sources, s => s is BridgeStructures);
 
@@ -1078,7 +1150,7 @@ public class BridgeTests
         finally { TearDownGeneration(); }
     }
 
-    // ---- vegetation on a bridge's walk (decisions 6q, 6ab) ----
+    // ---- vegetation on a bridge's walk (6ab) ----
 
     /// <summary>A generated bridge's zone as both clearings read it (RoadClearAreaManager.AddRoadAreas, GetOrCreateRoadCentres),
     /// and the verdicts of generation (RoadClearAreaManager.OnRoad) and the server bake (VegetationClearing.ShouldRemove) for
@@ -1100,8 +1172,7 @@ public class BridgeTests
     /// reaches the walk or its headroom, by how high the vegetation stands (its colliders, VegetationClearing.Body): a bush
     /// or a grown tree under the deck that reaches neither is kept, one reaching up into it goes, one whose height is not
     /// known (no collider) goes where it stands on the walk. A tree in the way of a support only, under the walk, is kept;
-    /// a rock on the walk is the rock clearing's. Generation and the server bake judge alike. Before, a 3.5 m square round
-    /// every piece (supports too) took everything inside it at any height.
+    /// a rock on the walk is the rock clearing's. Generation and the server bake judge alike.
     /// </summary>
     [Fact]
     public void ABridgeClearsVegetationOnItsWalkAndItsHeadroomOnly()
@@ -1112,7 +1183,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             int bush = "Bush01_0".GetStableHashCode();
             bool decks = false, supports = false;
@@ -1161,7 +1232,7 @@ public class BridgeTests
     }
 
     /// <summary>A bridge's walk is each laid piece's own (BridgeStructures.AddWalks): the order the pieces come in changes
-    /// nothing. Before, a piece within 2 m of the last one taken gave no clear area, so the order decided which did.</summary>
+    /// nothing.</summary>
     [Fact]
     public void ABridgesWalkDoesNotHangOnItsPiecesOrder()
     {
@@ -1171,7 +1242,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var source = new BridgeStructures();
             static List<string> Key(List<StairSupport.Walk> walks) => walks.Select(w =>
                 FormattableString.Invariant($"{w.Back.x:R} {w.Back.y:R} {w.Heading:R} {w.Depth:R} {w.Across:R} {w.Underside:R} {w.Walking(w.Depth):R}")).OrderBy(k => k).ToList();
@@ -1189,11 +1260,12 @@ public class BridgeTests
         finally { TearDownGeneration(); }
     }
 
-    /// <summary>What of a bridge is walked (BridgeStructures.WalkOf): every kit's deck pieces and end steps, at their own
-    /// footprint and top; the viaduct's course and its iron walk, not its floors under the course nor the iron plate; never a
-    /// post, beam, pier, parapet, debris or flair.</summary>
+    /// <summary>What of a bridge is walked (BridgeStructures.WalkOf): every kit's deck pieces, at their own footprint and top;
+    /// the viaduct's course and its iron walk, not its floors under the course nor the iron plate; never a post, beam, pier,
+    /// parapet, debris or flair, nor a step: an end's steps are its deck flight's (StructureEnds.ShortFlight), walked as a
+    /// staircase's are (StructurePiece.Walked, StairSupport.WalkOf), so a bridge has no stair walk of its own.</summary>
     [Fact]
-    public void ABridgesWalkIsItsDeckAndItsEndStepsAsLaid()
+    public void ABridgesWalkIsItsDeckAsLaid()
     {
         const float deck = 20f;
         StructurePiece P(StructurePieceKind kind, string prefab, float y, float yaw = 0f) =>
@@ -1209,21 +1281,17 @@ public class BridgeTests
         Assert.Equal(DvergrWoodBridge.BeamLength, plank.Across, 4);
         Assert.Equal(DvergrWoodBridge.BeamWidth, plank.Depth, 4);
         Assert.Equal(deck, plank.Walking(plank.Depth), 4);
-        // An end step: the staircases' stair, rising a step's rise over its run.
-        var step = BridgeStructures.WalkOf(P(StructurePieceKind.Stair, BridgeLayout.StairPrefab, deck - StairLayout.PieceRise), float.NaN)!.Value;
-        Assert.True(step.Stair);
-        Assert.Equal(deck, step.Walking(step.Depth), 4);
         // The viaduct: its course and its iron walk; not its own floors under the course, nor the plate.
         Assert.NotNull(BridgeStructures.WalkOf(P(StructurePieceKind.ViaductDeck, DvergrViaduct.Block, deck - DvergrViaduct.CourseDrop, 90f), deck));
         Assert.NotNull(BridgeStructures.WalkOf(P(StructurePieceKind.ViaductDeck, DvergrViaduct.Floor, deck - DvergrViaduct.IronDeckDrop), deck));
         Assert.Null(BridgeStructures.WalkOf(P(StructurePieceKind.ViaductDeck, DvergrViaduct.Floor, deck - DvergrViaduct.FloorDrop), deck));
         Assert.Null(BridgeStructures.WalkOf(P(StructurePieceKind.ViaductDeck, DvergrViaduct.Screen, deck - DvergrViaduct.CourseDrop), deck));
         foreach (StructurePieceKind other in new[] { StructurePieceKind.Post, StructurePieceKind.Beam, StructurePieceKind.Debris, StructurePieceKind.ViaductPier,
-                     StructurePieceKind.ViaductParapet, StructurePieceKind.Flair })
+                     StructurePieceKind.ViaductParapet, StructurePieceKind.Flair, StructurePieceKind.Stair })
             Assert.Null(BridgeStructures.WalkOf(P(other, DvergrViaduct.Block, deck), deck));
     }
 
-    // ---- rock on a bridge's walk (decision 6r) ----
+    // ---- rock on a bridge's walk ----
 
     private static bool Inside(RockClearance box, Vector3 p)
     {
@@ -1235,9 +1303,8 @@ public class BridgeTests
     /// A bridge's rock clearance is its walk as laid (BridgeStructures.AddClearances over BridgeStructures.WalkOf), given to
     /// the rock pass as it is (RockClearances.Near), rock removed whole: over each deck piece its own footprint, from the
     /// deck's bottom in its kit (BridgeStructures.DeckDepth) to a walker's headroom over its top (RockClearances.Top); over
-    /// each end step its footprint from its foot. A rock touching a rail or a post beside the walk only is in none. Before,
-    /// the deck was sampled bank to bank as road points 4 m wide, read by the road's box at the paint ratio (3.4 m) and lifted
-    /// 0.1 m, from a metre under the deck, and the end stairs had none.
+    /// each end step laid as its flight (StructureEnds.ShortFlight) its staircase's walking box (StairStructures.AddClearances,
+    /// as any staircase's). A rock touching a rail or a post beside the walk only is in none.
     /// </summary>
     [Fact]
     public void BridgeRockClearanceIsItsWalk()
@@ -1246,15 +1313,14 @@ public class BridgeTests
         // A river's bridge (its ends met level), and a ford's footbridge (a step at each end).
         foreach (bool ford in new[] { false, true })
         {
-            WorldGenerator world = ford ? new GullyWorld() : HeldRiverWorld();
+            WorldGenerator world = ford ? new GullyWorld { HalfWidth = SteppedFordHalfWidth } : HeldRiverWorld();
             using var worldScope = new ValheimWorldScope().WithWorld(world);
             RoadNetworkGenerator.Reset();
-            SetPathfinder(Pathfinder(world, true));
-            if (ford) RoadCrossingDetector.SetFordStyleWeights(0f, 0f, 1f);
+            SetPathfinder(Pathfinder(world, true, ford ? RoadRules.Plain.Fords(0f, 0f, 1f) : null));
             try
             {
-                Assert.True(ford ? RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford")
-                    : RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+                Assert.True(ford ? RoadNetworkGenerator.GenerateRoad(SteppedFordFrom, 0f, SteppedFordTo, 0f, 4f, TestRecord.Current, "ford")
+                    : RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
                 CheckRockClearance(ref decks, ref steps, ref rails);
             }
             finally { TearDownGeneration(); }
@@ -1283,12 +1349,19 @@ public class BridgeTests
                         && Mathf.Abs(b.Top - RockClearances.Top(top)) < 1e-3f
                         && Vector2.Distance(new Vector2((b.Turn * new Vector3(0f, 0f, 1f)).x, (b.Turn * new Vector3(0f, 0f, 1f)).z), StairLayout.Forward(walk.Heading)) < 1e-3f);
                 }
-                else if (walked is StairSupport.Walk step && piece.Kind == StructurePieceKind.Stair)
+                else if (piece.Staircase is StairRun && piece.Kind == StructurePieceKind.StairStep)
                 {
-                    // A rock in the middle of the step, a metre over its tread.
+                    // An end's steps laid as its flight (StructureEnds.ShortFlight): its staircase's walking box, a metre over
+                    // the step's foot (StairStructures.AddClearances).
+                    // A 4 m end's lanes are one row box with one walker's corridor through the row's middle (StairStructures.RowsOf).
                     steps++;
-                    Vector2 middle = step.At(step.Depth / 2f, 0f);
-                    Assert.Contains(boxes, b => Inside(b, new Vector3(middle.x, step.Walking(step.Depth / 2f) + 1f, middle.y)));
+                    var run = (StairRun)piece.Staircase;
+                    Vector2 at2 = new(at.x, at.z);
+                    StairClearance row = StairStructures.RowsOf(run, at2, StairLayout.PieceRun).First(r =>
+                        Mathf.Abs(Vector2.Dot(at2 - new Vector2(r.Centre.x, r.Centre.z), StairLayout.Right(r.YawDegrees))) <= r.Half.x + 1e-3f
+                        && Mathf.Abs(Vector2.Dot(at2 - new Vector2(r.Centre.x, r.Centre.z), StairLayout.Forward(r.YawDegrees))) <= r.Half.z + 1e-3f);
+                    var middle = new Vector3(row.Centre.x, at.y + 1f, row.Centre.z);
+                    Assert.Contains(RockClearances.Near(middle, 1f, none, out _), b => Inside(b, middle));
                 }
                 else if (piece.Kind == StructurePieceKind.Post && piece.Position.y > StructurePlans.WalksNear(zone).Min(w => w.Walking(w.Depth)))
                 {
@@ -1308,7 +1381,7 @@ public class BridgeTests
 
     /// <summary>The rock pass's zone gate asks the structure plans, not the zone's road points or its neighbours: a
     /// zone holding only a bridge's middle (no road, far from both banks' zones' centres) is looked at; a zone
-    /// NetworkCutoff leaves alone is not (cliff_mistlands2 rocks were left through a 103 m bridge).</summary>
+    /// NetworkCutoff leaves alone is not (so cliff_mistlands2 rocks under a 103 m bridge's middle are cleared).</summary>
     [Fact]
     public void TheRockPassLooksAtEveryZoneAStructureIsIn_ExceptCutoffZones()
     {
@@ -1318,7 +1391,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(CrossingKind.Bridge, crossing.Kind);
             Vector2 mid = (crossing.FromBank + crossing.ToBank) * 0.5f;
@@ -1328,16 +1401,16 @@ public class BridgeTests
             // Only a structure makes this zone worth a look when it carries no road of its own: a zone with the
             // bridge in reach is looked at, a distant one is not.
             Assert.True(StructurePlans.AnyStructureNear(new Vector3(mid.x, 0f, mid.y), RoadRockPolicy.ZoneCornerReach));
-            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre));
+            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre, RoadRockPolicy.ZoneCornerReach));
             var far = new Vector2s(midZone.x + 40, midZone.y + 40);
-            Assert.False(RoadRockPolicy.ZoneNeedsLook(far, ZoneSystem.GetZonePos(far)));
+            Assert.False(RoadRockPolicy.ZoneNeedsLook(far, ZoneSystem.GetZonePos(far), RoadRockPolicy.ZoneCornerReach));
 
             // A bridge's deck points are published through the plans for the zone's own reach, with no road point.
             var deck = StructurePlans.ClearancesNear(midCentre, RoadRockPolicy.ZoneCornerReach);
             Assert.NotEmpty(deck);
             // Keep the planned bridge while isolating the roadless middle-zone case from its approaches' terrain points.
             RoadSpatialGrid.Clear();
-            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre));
+            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre, RoadRockPolicy.ZoneCornerReach));
             Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(midCentre, RoadRockPolicy.ZoneCornerReach));
             int probes = 0;
             Assert.Equal(1, ServerBakePlanner.ProbeGhostRocks(midCentre, RoadRockPolicy.ZoneCornerReach, settle: false,
@@ -1352,10 +1425,10 @@ public class BridgeTests
 
             // The same zone, left as the players found it: its rocks stay.
             NetworkCutoff.SnapshotWorld(new[] { midZone });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            try { Assert.False(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre)); }
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            try { Assert.False(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre, RoadRockPolicy.ZoneCornerReach)); }
             finally { NetworkCutoff.Forget(); }
-            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre));
+            Assert.True(RoadRockPolicy.ZoneNeedsLook(midZone, midCentre, RoadRockPolicy.ZoneCornerReach));
         }
         finally { TearDownGeneration(); }
     }
@@ -1373,7 +1446,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Vector2 mid = (crossing.FromBank + crossing.ToBank) * 0.5f;
             var midZone = ZoneSystem.GetZone(new Vector3(mid.x, 0f, mid.y));
@@ -1438,8 +1511,8 @@ public class BridgeTests
     /// <summary>A river jump asks the cutoff as every other step of the search does (NetworkCutoff.AvoidsSegment, bank to
     /// bank as built): over the wide river (core |x| &lt; 40, banks at |x| = 48) the zone under the middle of the search's
     /// bridge holds water only. Left alone by the network being planned, the search buys no jump over it, both banks
-    /// outside it, and the road crosses elsewhere. Before, the jump never asked: the search crossed there, and only the
-    /// bridge's refusal when built (its pieces in that zone) could send the generator round again.</summary>
+    /// outside it, and the road crosses elsewhere, rather than relying on the
+    /// bridge's refusal when built (its pieces in that zone) to send the generator round again.</summary>
     [Fact]
     public void ABridgeDoesNotFlyOverAZoneTheNetworkLeavesAlone()
     {
@@ -1466,14 +1539,13 @@ public class BridgeTests
             Assert.NotEqual(middle, Zone(b));
 
             NetworkCutoff.SnapshotWorld(new[] { middle });
-            NetworkCutoff.IncludeExplored(new[] { middle });
-            NetworkCutoff.BeginNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.IncludeExplored(new[] { middle }));
             List<Vector2>? path = Pathfinder(world, true).FindPath(from, to);
             Assert.NotNull(path);
             for (int i = 1; i < path!.Count; i++)
                 Assert.False(Over(path[i - 1], path[i], middle), $"the search's step {path[i - 1]} -> {path[i]} goes over the zone left alone");
             SetPathfinder(Pathfinder(world, true));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(from, 0f, to, 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(from, 0f, to, 0f, 4f, TestRecord.Current, "Cross river"));
             Assert.NotEmpty(RoadNetworkGenerator.GetRoadCrossings());
             Assert.DoesNotContain(RoadNetworkGenerator.GetRoadCrossings(), c => Over(c.FromBank, c.ToBank, middle));
         }
@@ -1487,11 +1559,10 @@ public class BridgeTests
         var world = new GullyWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        SetPathfinder(Pathfinder(world, true));
-        RoadCrossingDetector.SetFordStyleWeights(0f, 0f, 1f);
+        SetPathfinder(Pathfinder(world, true, RoadRules.Plain.Fords(0f, 0f, 1f)));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ford"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(FordStyle.Span, crossing.Style);
             Vector2 mid = (crossing.FromBank + crossing.ToBank) * 0.5f;
@@ -1516,7 +1587,7 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             Assert.True(StructurePlans.PlannedZoneCount >= 1);
             var planned = StructurePlans.PlannedZones;
 
@@ -1546,13 +1617,13 @@ public class BridgeTests
     [Fact]
     public void SpawnedZonesSurviveASaveAndLoadEvenOnALoadedNetwork()
     {
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = HeldRiverWorld();
         using var scope = new ValheimWorldScope().WithWorld(world).WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
             var zoneA = new Vector2s(12, 0);
@@ -1587,7 +1658,7 @@ public class BridgeTests
     [Fact]
     public void ARejectedIslandRegenerationKeepsTheBridges()
     {
-        var world = HeldRiverWorld();
+        var world = HeldRiverIsland();
         using var scope = new ValheimWorldScope().WithWorld(world);
         scope.WithZoneSystem();
         var zones = ZoneSystem.instance!;
@@ -1602,14 +1673,14 @@ public class BridgeTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, "Cross river"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, 0f), 0f, new Vector2(400f, 0f), 0f, 4f, TestRecord.Current, "Cross river"));
             var zone = new Vector2s(12, 0);
             StructurePlans.MarkSpawned(zone);
 
             // Nothing to regenerate here: an ocean point, then an island with no locations.
-            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(new Vector3(3000f, 0f, 3000f), out string ocean));
+            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, new Vector3(3000f, 0f, 3000f), out string ocean));
             Assert.Contains("No island", ocean);
-            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string empty));
+            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string empty));
             Assert.Contains("no road-eligible", empty);
 
             Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
@@ -1627,7 +1698,7 @@ public class BridgeTests
     {
         var (crossing, world) = WideCrossing();
         var path = Pathfinder(world, true).FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f))!;
-        var plan = BridgeStructures.Solve(crossing, world, 42);
+        var plan = BridgeStructures.Solve(crossing, world, 42, TestRecord.Current);
         var paths = new List<(List<Vector2>, byte, byte, byte)> { (path, 220, 40, 40) };
         var markers = new List<(Vector2, byte, byte, byte)>();
         foreach (var piece in plan)
@@ -1656,7 +1727,7 @@ public class BridgeTests
         RoadSpatialGrid.Clear();
         try
         {
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
 
@@ -1686,7 +1757,7 @@ public class BridgeTests
             }
 
             // A network saved without crossings loads back with none.
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-40f, 0f), new(40f, 0f) }, 4f, world, RoadRules.Plain);
             RoadNetworkPersistence.SaveGlobalRoadData(new List<(Vector2 position, string label)>(), new List<RoadCrossing>(), new HashSet<Vector2s>());
             Assert.True(RoadNetworkPersistence.TryLoadGlobalRoadData(new List<(Vector2 position, string label)>(), loaded, zones));
             Assert.Empty(loaded);
@@ -1704,7 +1775,7 @@ public class BridgeTests
     {
         // Spawn temple and boss altar on opposite sides of the synthetic
         // river: the only road between them crosses it.
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
+        var world = HeldRiverIsland();
         using var scope = new ValheimWorldScope().WithWorld(world);
         scope.WithZoneSystem();
         var zones = ZoneSystem.instance!;
@@ -1721,7 +1792,7 @@ public class BridgeTests
         RoadNetworkGenerator.Reset();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(force: true);
+            RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0, "no roads generated");
             var crossings = RoadNetworkGenerator.GetRoadCrossings();
             Assert.NotEmpty(crossings);
@@ -1744,6 +1815,15 @@ public class BridgeTests
 
     /// <summary>A knee-deep gully: bed at Bed for |x| &lt; HalfWidth, banks at 33.
     /// River core under it, so it is a crossing, not a puddle.</summary>
+    /// <summary>A gully whose banks the footbridge's ends step down onto: its walls half a metre off the 1 m vertices, the
+    /// bank read on the rendered mesh a step and more under the span's deck. At 12 m the bank point reads the mesh
+    /// part way up the wall and the ends take no steps.</summary>
+    private const float SteppedFordHalfWidth = 12.5f;
+    /// <summary>The stepped ford's road: across the gully on a slant (its ends 128 m apart along the river), so its banks are
+    /// met off the wall's vertices as above. Straight across, the search crosses square on the cells' line and the bank point
+    /// lands on the wall's top edge: the ends take no steps.</summary>
+    private static readonly Vector2 SteppedFordFrom = new(-80f, -64f), SteppedFordTo = new(80f, 64f);
+
     private sealed class GullyWorld : WorldGenerator
     {
         public float Bed = 29.5f;
@@ -1767,15 +1847,15 @@ public class BridgeTests
     public void ASpannedFordIsALowFootbridgeWithSteps()
     {
         // With bridges on a ford may be spanned: the water stays unpaved and
-        // a footbridge on posts carries the road, a step at each end.
-        var world = new GullyWorld();
+        // a footbridge on posts carries the road, a step at each end. The road
+        // crosses the gully on a slant (SteppedFordFrom/To).
+        var world = new GullyWorld { HalfWidth = SteppedFordHalfWidth };
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        SetPathfinder(Pathfinder(world, true));
-        RoadCrossingDetector.SetFordStyleWeights(0f, 0f, 1f);
+        SetPathfinder(Pathfinder(world, true, RoadRules.Plain.Fords(0f, 0f, 1f)));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(SteppedFordFrom, 0f, SteppedFordTo, 0f, 4f, TestRecord.Current, "ford"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(CrossingKind.Ford, crossing.Kind);
             Assert.Equal(FordStyle.Span, crossing.Style);
@@ -1783,18 +1863,21 @@ public class BridgeTests
 
             // The same seed StructurePlans uses, or the two ruins differ and so
             // do the counts compared below.
-            var plan = BridgeStructures.Solve(crossing, world, world.GetSeed());
+            var plan = BridgeStructures.Solve(crossing, world, world.GetSeed(), TestRecord.Current);
             Assert.Contains(plan, p => p.Kind == StructurePieceKind.Deck);
-            Assert.All(plan.Where(p => p.Kind == StructurePieceKind.Deck), d => Assert.True(d.Position.y >= 33f + RoadConstants.FordSpanDeckRise - 0.01f));
+            // A rise over its bank's ground as the game renders it (RoadNetworkGenerator.GroundBeforeRoads).
+            float deck = RoadNetworkGenerator.GroundBeforeRoads(crossing.FromBank.x, crossing.FromBank.y, world) + RoadConstants.FordSpanDeckRise;
+            Assert.All(plan.Where(p => p.Kind == StructurePieceKind.Deck), d => Assert.True(d.Position.y >= deck - 0.05f, $"deck at {d.Position.y}, under {deck}"));
             // Two abreast at an end with stairs: two top steps meet the deck there. A span is low (StructureEnds.Low): both
             // ends are met by their step.
             Assert.Equal((false, false), MetEnds.Level(crossing, world));
-            Assert.Equal(4, plan.Count(p => p.Kind == StructurePieceKind.Stair && Mathf.Abs(p.Position.y + 1f - 34f) < 0.05f));
+            Assert.Equal(4, StairStructures.Runs.SelectMany(r => r.Pieces).Count(p => p.Kind == StructurePieceKind.StairStep && Mathf.Abs(p.Position.y + 1f - deck) < 0.05f));
             Assert.Empty(Floaters(plan, world));
-            Assert.Equal(plan.Count, StructurePlans.TotalPlannedPieces);
+            // Every planned piece but its ends' flights' (StructureEnds.ShortFlight, staircases').
+            Assert.Equal(plan.Count, StructurePlans.PlannedZones.SelectMany(z => StructurePlans.PlanFor(z)!).Count(p => p.Staircase == null));
 
             // Without bridges the same site is an ordinary ford, no span offered.
-            var fordsOnly = RoadCrossingDetector.Detect(Pathfinder(world, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f))!, world, false);
+            var fordsOnly = RoadCrossingDetector.Detect(Pathfinder(world, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f))!, world, RoadRules.Plain.Fords(0f, 0f, 1f), false);
             Assert.Equal(CrossingKind.Ford, Assert.Single(fordsOnly).Kind);
             Assert.NotEqual(FordStyle.Span, fordsOnly[0].Style);
         }
@@ -1844,9 +1927,9 @@ public class BridgeTests
         {
             var path = Pathfinder(world, true).FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f));
             Assert.NotNull(path);
-            var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, true));
+            var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true));
             Assert.Equal(CrossingKind.Bridge, crossing.Kind);
-            Assert.NotEmpty(BridgeStructures.Solve(crossing, world, 1));
+            Assert.NotEmpty(BridgeStructures.Solve(crossing, world, 1, TestRecord.Current));
         }
 
         // A shallow jump is a ford, and a ford builds nothing by design.
@@ -1885,7 +1968,7 @@ public class BridgeTests
         var world = new GorgeWorld();
         var path = Pathfinder(world, true).FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f));
         Assert.NotNull(path);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true));
         Assert.Equal(CrossingKind.Bridge, crossing.Kind);
         foreach (Vector2 bank in new[] { crossing.FromBank, crossing.ToBank })
             Assert.True(world.GetHeight(bank.x, bank.y) >= 35.9f, $"bank {bank} is at {world.GetHeight(bank.x, bank.y):F1}, not on the top");
@@ -1910,7 +1993,7 @@ public class BridgeTests
             $"the crossing resumes at path[{crossing.ToIndex}], which is not on the top");
         Assert.InRange(crossing.Width, 54f, 62f);
 
-        var plan = BridgeStructures.Solve(crossing, world, 3);
+        var plan = BridgeStructures.Solve(crossing, world, 3, TestRecord.Current);
         (float fromH, float toH) = BridgeLayout.DeckEndHeights(crossing, world);
         Assert.InRange(fromH, 35.9f, 36.1f);
         Assert.InRange(toH, 35.9f, 36.1f);
@@ -2028,10 +2111,9 @@ public class BridgeTests
     [Fact]
     public void AskingWhetherAZoneIsBuiltDoesNotRecordThatItIs()
     {
-        // The old helper called MarkSpawned from inside the question. A zone
-        // could therefore be written off as done by a caller that only wanted
-        // to look, and once written off it is skipped for the rest of the
-        // session. Asking and recording are separate now.
+        // Asking is not recording: a caller that only wants to look must not
+        // write a zone off as done, since a written-off zone is skipped for the
+        // rest of the session.
         using var scope = new ValheimWorldScope().WithZdos();
         try
         {
@@ -2077,10 +2159,10 @@ public class BridgeTests
     {
         // The search measures a jump against MaxBridgeCrossingCells and prices
         // it by its length. In a swamp the banks then get walked outward over
-        // the wade shelf to find dry ground -- and when that happened AFTER the
-        // search, a jump accepted at 41 m came back as a 140.5 m bridge on a
-        // 128 m cap, at a price nobody charged for it. Measured, not supposed:
-        // this fixture built exactly that before the walk moved into routing.
+        // the wade shelf to find dry ground -- were that done AFTER the
+        // search, a jump accepted at 41 m could come back as a 140.5 m bridge on a
+        // 128 m cap, at a price nobody charged for it: this fixture is such a
+        // case, so the walk belongs in routing.
         //
         // Whatever the search accepts, the bridge that gets built fits the cap.
         float cap = RoadConstants.MaxBridgeCrossingCells * RoadPathfinder.CellSize;
@@ -2091,7 +2173,7 @@ public class BridgeTests
             {
                 var path = Pathfinder(world, true).FindPath(new Vector2(-200f, 0f), new Vector2(200f, 0f));
                 Assert.True(path != null, $"shelf {shelf} m: no route at all, so this proves nothing");
-                var crossings = RoadCrossingDetector.Detect(path!, world, true);
+                var crossings = RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true);
                 Assert.NotEmpty(crossings);
                 foreach (RoadCrossing c in crossings)
                 {
@@ -2155,11 +2237,9 @@ public class BridgeTests
         // routing accepted, so the road still gets its bridge.
         var world = new HighRimGorgeWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
-        using var overrides = StaticOverride.Keep(() => RoadPathfinder.MaxIterations);
-        RoadPathfinder.MaxIterations = 100000;
-        var path = Pathfinder(world, true).FindPath(new Vector2(-120f, 0f), new Vector2(120f, 0f));
+        var path = Pathfinder(world, true, RoadRules.Plain with { PathfindingMaxIterations = 100000 }).FindPath(new Vector2(-120f, 0f), new Vector2(120f, 0f));
         Assert.NotNull(path);
-        var crossings = RoadCrossingDetector.Detect(path!, world, true);
+        var crossings = RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, true);
         Assert.NotEmpty(crossings);
         float cap = RoadConstants.MaxBridgeCrossingCells * RoadPathfinder.CellSize;
         foreach (RoadCrossing c in crossings)
@@ -2168,4 +2248,5 @@ public class BridgeTests
         // it does not withdraw the bridge.
         Assert.Contains(crossings, c => c.Kind == CrossingKind.Bridge);
     }
+
 }

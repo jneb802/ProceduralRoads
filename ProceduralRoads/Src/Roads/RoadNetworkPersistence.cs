@@ -36,9 +36,6 @@ public static class RoadNetworkPersistence
     /// </summary>
     private static readonly int RoadCrossingsHash = "ProceduralRoads_Crossings".GetStableHashCode();
 
-    /// <summary>Hash key for the shore landings and whether the network reaches them.</summary>
-    private static readonly int CoastLandingsHash = "ProceduralRoads_CoastLandings".GetStableHashCode();
-
     /// <summary>The network's off-level arrivals and custom-location identities.</summary>
     private static readonly int ReachedLocationsHash = "ProceduralRoads_ReachedLocations".GetStableHashCode();
 
@@ -55,14 +52,14 @@ public static class RoadNetworkPersistence
     /// <summary>Hash key for the bridge pieces owed by manual roads (StructureAppendQueue).</summary>
     private static readonly int AppendBridgesHash = "ProceduralRoads_AppendBridges".GetStableHashCode();
 
-    /// <summary>Map icons of locations placed before their roads, kept off the map until a player comes near (<see cref="HiddenLocationIcons"/>).</summary>
-    private static readonly int HiddenLocationIconsHash = "ProceduralRoads_HiddenLocationIcons".GetStableHashCode();
-
     /// <summary>The locations placed before their roads: their placings, which a load makes ready again (PlacedLocations).</summary>
     private static readonly int PlacedLocationsHash = "ProceduralRoads_PlacedLocations".GetStableHashCode();
 
     /// <summary>The network's staircases: their layouts, clearances and ground (StairStructures).</summary>
     private static readonly int StairRunsHash = "ProceduralRoads_StairRuns".GetStableHashCode();
+
+    /// <summary>The walks on from road ends to a Location's entrance kept clear of rock (WalkOn).</summary>
+    private static readonly int WalkOnHash = "ProceduralRoads_WalkOn".GetStableHashCode();
 
     /// <summary>The crossing sites whose first zone was built: their pieces and the ground they stand on (BuiltBridges).</summary>
     private static readonly int BuiltBridgesHash = "ProceduralRoads_BuiltBridges".GetStableHashCode();
@@ -75,6 +72,10 @@ public static class RoadNetworkPersistence
 
     /// <summary>Each laid road's line in travel order, for the ridge judge of the roads added to it (RoadSpatialGrid.SerializeLaid).</summary>
     private static readonly int LaidRoadsHash = "ProceduralRoads_LaidRoads".GetStableHashCode();
+
+    /// <summary>The terrain writer's settings the network was made with (RoadRules.SerializeWriter): a load writes its ground
+    /// with them, never the config's.</summary>
+    private static readonly int WriterRulesHash = "ProceduralRoads_WriterRules".GetStableHashCode();
 
     /// <summary>Hash key for storing global road network data on the ZDO.</summary>
     private static readonly int GlobalRoadDataHash = "ProceduralRoads_GlobalData".GetStableHashCode();
@@ -96,10 +97,15 @@ public static class RoadNetworkPersistence
     /// </summary>
     public static bool LastLoadUnreadable { get; private set; }
 
-    /// <summary>A network generated this session is the world's from now on: a saved one that could not be read no
+    /// <summary>The settings the network in the world was made with (RoadRules.OfNetwork): its generation's record, or the terrain
+    /// writer's values saved with it (<see cref="WriterRulesHash"/>); null with no network, or one saved without them.</summary>
+    internal static RoadRules? NetworkRules { get; private set; }
+
+    /// <summary>A network generated this session is the world's from now on, made with <paramref name="rules"/>: a saved one that could not be read no
     /// longer stands in the way of roads added to it, and its records are saved afresh in place of the ones kept unread.</summary>
-    public static void NetworkGenerated()
+    public static void NetworkGenerated(RoadRules rules)
     {
+        NetworkRules = rules;
         LastLoadUnreadable = false;
         s_kept.Clear();
     }
@@ -115,6 +121,7 @@ public static class RoadNetworkPersistence
     public static void Reset()
     {
         s_metadataZdo = null;
+        NetworkRules = null;
         LastLoadUnreadable = false;
         s_kept.Clear();
     }
@@ -164,10 +171,20 @@ public static class RoadNetworkPersistence
     /// cannot read, generating another over the world. A released network therefore gets no full save, crossing rewrite,
     /// added road, built bridge or staircase piece record, or terrain writer stamp.
     /// Bookkeeping is still saved: <see cref="WriteStructureRecords"/> writes bridge zones, pending appends, staircase
-    /// plans, hidden icons and placed locations; the clearing, generated-zone and applied-stamp records have their own save
+    /// plans and placed locations; the clearing, generated-zone and applied-stamp records have their own save
     /// paths. Unread records are written back as they were (<see cref="WriteRecord"/>).
     /// </summary>
     internal static bool AllowsNetworkChanges => !RoadSpatialGrid.LoadedFromReleasedFormat;
+
+    /// <summary>
+    /// What the host and the log are told of a network an older version made (<see cref="AllowsNetworkChanges"/>
+    /// false): it stays exactly as it is, and this version does not update it. Said once per
+    /// load (RoadLifecycleManager.DecideOnce), and by every command that would change it (road_regen_islands, road_generate, the
+    /// manual road commands) as its refusal.
+    /// </summary>
+    internal const string OlderVersionNetworkText =
+        "This world's road network was made by an older version of Procedural Roads (1.x). Procedural Roads 2.0 keeps it exactly "
+        + "as it is and does not update it: no road is added to it and none of its roads is built again.";
 
     /// <summary>Set a record, or write back the one kept unread until its tracked state is rewritten (<see cref="ReadOrKeep"/>).</summary>
     private static void WriteRecord(ZDO zdo, int key, Func<byte[]> current)
@@ -238,8 +255,7 @@ public static class RoadNetworkPersistence
     public static void SaveGlobalRoadData(
         IReadOnlyList<(Vector2 position, string label)> roadStartPoints,
         IReadOnlyList<RoadCrossing> roadCrossings,
-        IReadOnlyCollection<Vector2s> bridgeZones,
-        IReadOnlyList<CoastalLanding>? coastalLandings = null)
+        IReadOnlyCollection<Vector2s> bridgeZones)
     {
         Log.LogDebug($"[SAVE] SaveGlobalRoadData called");
         if (!AllowsNetworkChanges)
@@ -282,10 +298,9 @@ public static class RoadNetworkPersistence
         // Always written, so a network regenerated without fords does not
         // keep the crossings of an earlier one.
         WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
+        WriteRecord(metadataZdo, WriterRulesHash, () => RoadRules.SerializeWriter(RoadRules.OfNetwork));
         WriteRecord(metadataZdo, PitchesHash, RoadPitches.Serialize);
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
-        if (coastalLandings != null)
-            WriteRecord(metadataZdo, CoastLandingsHash, () => SerializeCoastalLandings(coastalLandings));
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
 
@@ -294,12 +309,13 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, BridgeZonesHash, () => SerializeBridgeZones(bridgeZones));
         WriteRecord(metadataZdo, AppendBridgesHash, StructureAppendQueue.Serialize);
         WriteRecord(metadataZdo, StairRunsHash, StairStructures.Serialize);
+        // The walk-on corridors (WalkOn), saved with the network.
+        WriteRecord(metadataZdo, WalkOnHash, WalkOn.Serialize);
         if (AllowsNetworkChanges)
         {
             WriteRecord(metadataZdo, BuiltBridgesHash, BuiltBridges.Serialize);
             WriteRecord(metadataZdo, BuiltStairsHash, BuiltStairs.Serialize);
         }
-        WriteRecord(metadataZdo, HiddenLocationIconsHash, HiddenLocationIcons.Serialize);
         WriteRecord(metadataZdo, PlacedLocationsHash, PlacedLocations.Serialize);
     }
 
@@ -388,8 +404,7 @@ public static class RoadNetworkPersistence
     public static bool TryLoadGlobalRoadData(
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones,
-        List<CoastalLanding>? coastalLandings = null)
+        HashSet<Vector2s> bridgeZones)
     {
         Log.LogDebug("[LOAD] TryLoadGlobalRoadData called");
         LastLoadUnreadable = false;
@@ -419,7 +434,7 @@ public static class RoadNetworkPersistence
 
         Log.LogDebug($"[LOAD] Got {data.Length} bytes of road data, deserializing...");
         return ReadNetwork(key => metadataZdo.GetByteArray(key, null), received: false,
-            roadStartPoints, roadCrossings, bridgeZones, coastalLandings);
+            roadStartPoints, roadCrossings, bridgeZones);
     }
 
     /// <summary>Where the network's records are read from, by key: the metadata ZDO on the server, the package the server
@@ -448,13 +463,12 @@ public static class RoadNetworkPersistence
     internal static bool TryLoadReceived(IReadOnlyDictionary<int, byte[]> records,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones,
-        List<CoastalLanding>? coastalLandings = null)
+        HashSet<Vector2s> bridgeZones)
     {
         LastLoadUnreadable = false;
         s_kept.Clear();
         return ReadNetwork(key => records.TryGetValue(key, out byte[]? bytes) ? bytes : null, received: true,
-            roadStartPoints, roadCrossings, bridgeZones, coastalLandings);
+            roadStartPoints, roadCrossings, bridgeZones);
     }
 
     /// <summary>The one reader of a network's records, saved (the metadata ZDO) or received (a client's package): the road
@@ -463,8 +477,7 @@ public static class RoadNetworkPersistence
     private static bool ReadNetwork(RecordSource source, bool received,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones,
-        List<CoastalLanding>? coastalLandings)
+        HashSet<Vector2s> bridgeZones)
     {
         byte[]? data = source(GlobalRoadDataHash);
         if (data == null || data.Length == 0)
@@ -483,23 +496,26 @@ public static class RoadNetworkPersistence
                 ReadOrKeep(source, ReachedLocationsHash, "location arrivals", ReadReachedLocations, () => RoadNetworkGenerator.RestoreReachedLocations(),
                     () => RoadNetworkGenerator.ReachedLocationsRevision);
                 ReadOrKeep(source, RoadCrossingsHash, "river crossings", b => ReadCrossings(b, roadCrossings), roadCrossings.Clear);
+                // Unread or absent, the ground is written with the config's settings.
+                ReadOrKeep(source, WriterRulesHash, "terrain writer settings", b => NetworkRules = RoadRules.ReadWriter(b), () => NetworkRules = null);
                 // Unread, the roads added to it are judged against no pitch of its: as a network with none.
                 ReadOrKeep(source, PitchesHash, "last-resort pitches", RoadPitches.Load, RoadPitches.ForgetStored);
-                // Unread, the roads added to it meet no laid road at their junctions: as a network with none.
-                ReadOrKeep(source, LaidRoadsHash, "laid roads' lines", RoadSpatialGrid.LoadLaid, RoadSpatialGrid.ClearLaid);
-                if (coastalLandings != null)
-                    ReadOrKeep(source, CoastLandingsHash, "shore landings", b => ReadCoastalLandings(b, coastalLandings), coastalLandings.Clear);
+                // Unread, the roads added to it meet no laid road at their junctions: as a network with none; and its length is
+                // not summed from the record when islands are built again (RoadSpatialGrid.ForgetOn).
+                ReadOrKeep(source, LaidRoadsHash, "laid roads' lines", RoadSpatialGrid.LoadLaid, RoadSpatialGrid.ForgetUnreadLaid);
                 ReadOrKeep(source, BridgeZonesHash, "bridge zones", b => ReadBridgeZonesOrStartAfresh(b, bridgeZones), bridgeZones.Clear);
                 ReadOrKeep(source, AppendBridgesHash, "bridge pieces owed by manual roads", StructureAppendQueue.Load, StructureAppendQueue.Reset);
-                // Unread, the locations' icons show: the map as the game would have it once they are placed.
-                ReadOrKeep(source, HiddenLocationIconsHash, "hidden location icons", HiddenLocationIcons.Load, HiddenLocationIcons.Reset);
                 // Unread, the locations are not ready for the roads: as a network saved before they were.
                 ReadOrKeep(source, PlacedLocationsHash, "locations placed before their roads", PlacedLocations.Restore, PlacedLocations.Reset);
                 var read = System.Diagnostics.Stopwatch.StartNew();
                 ReadOrKeep(source, StairRunsHash, "staircases", StairStructures.Load, StairStructures.Reset);
+                // Unread, no walk on is kept clear (a client is sent none: only the server clears rock).
+                ReadOrKeep(source, WalkOnHash, "walk-on corridors", WalkOn.Load, WalkOn.Reset);
                 ReadOrKeep(source, BuiltBridgesHash, "built bridges", BuiltBridges.Load, BuiltBridges.Reset);
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
+                // Re-index dressed support standing cells now that BuiltStairs is loaded.
+                StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
                 Log.LogInfo($"[LOAD] saved structures: {PlacedLocations.Count} location(s) placed before their roads " +
                             $"({source(PlacedLocationsHash)?.Length ?? 0} bytes), {StairStructures.Runs.Count} staircase(s) " +
                             $"({source(StairRunsHash)?.Length ?? 0} bytes), {BuiltBridges.Sites.Count} built bridge(s) " +
@@ -520,10 +536,8 @@ public static class RoadNetworkPersistence
                 roadStartPoints.Clear();
                 roadCrossings.Clear();
                 RoadPitches.ForgetStored();
-                coastalLandings?.Clear();
                 bridgeZones.Clear();
                 StructureAppendQueue.Reset();
-                HiddenLocationIcons.Reset();
                 PlacedLocations.Reset();
                 StairStructures.Reset();
                 BuiltBridges.Reset();
@@ -930,7 +944,7 @@ public static class RoadNetworkPersistence
 
     /// <summary>Why one end of a crossing is not one this build makes, or null (also for none): every number finite, its
     /// edge in the world (<see cref="RoadConstants.InWorld"/>), its way onto the crossing a unit direction, its edge within
-    /// <see cref="EndReach"/> of the crossing's line between its banks, and no more stairs than a kit lays.</summary>
+    /// <see cref="EndReach"/> of the crossing's line between its banks, and no more stairs, down or up, than a kit lays.</summary>
     private static string? EndFault(StructureEnds.End? end, RoadCrossing crossing)
     {
         if (end is not StructureEnds.End e) return null;
@@ -938,7 +952,7 @@ public static class RoadNetworkPersistence
         Vector2 line = crossing.ToBank - crossing.FromBank;
         float t = Mathf.Clamp01(Vector2.Dot(e.Edge - crossing.FromBank, line) / Mathf.Max(line.sqrMagnitude, 1e-6f));
         if (!RoadConstants.InWorld(e.Edge) || !Finite(e.Up.x) || !Finite(e.Up.y) || !Finite(e.Height)
-            || FloatBits.Abs(e.Up.magnitude - 1f) > 0.01f || e.Steps < 0 || e.Steps > BridgeLayout.MaxStairSteps
+            || FloatBits.Abs(e.Up.magnitude - 1f) > 0.01f || e.Steps > StructureEnds.MostEndSteps || e.Steps < -StructureEnds.MostEndSteps
             || Vector2.Distance(e.Edge, crossing.FromBank + line * t) > EndReach)
             return FormattableString.Invariant($"an end {(e.Road ? 2 : 1)} at ({e.Edge.x}, {e.Edge.y}), {e.Steps} steps");
         return null;
@@ -1000,60 +1014,6 @@ public static class RoadNetworkPersistence
         RoadNetworkGenerator.RestoreReachedLocations(locations);
     }
 
-    /// <summary>The shore landings record's format.</summary>
-    internal const int CoastLandingsFormat = 1;
-
-    /// <summary>
-    /// Serialize the shore landings.
-    /// Format: [version=1][count] then per landing [x][y][z] floats, [island id] int, [flags] byte (bit 0 chosen, bit 1 reached).
-    /// </summary>
-    internal static byte[] SerializeCoastalLandings(IReadOnlyList<CoastalLanding> landings)
-    {
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
-        writer.Write(CoastLandingsFormat);
-        writer.Write(landings.Count);
-        foreach (CoastalLanding l in landings)
-        {
-            writer.Write(l.Position.x);
-            writer.Write(l.Position.y);
-            writer.Write(l.Position.z);
-            writer.Write(l.IslandId);
-            writer.Write((byte)((l.Chosen ? 1 : 0) | (l.Reached ? 2 : 0)));
-        }
-        return ms.ToArray();
-    }
-
-    private static void ReadCoastalLandings(byte[]? data, List<CoastalLanding> landings)
-    {
-        landings.Clear();
-        if (data == null || data.Length == 0) return;
-        using var ms = new MemoryStream(data);
-        using var reader = new BinaryReader(ms);
-        int version = reader.ReadInt32();
-        if (version != CoastLandingsFormat) throw new InvalidDataException($"unknown shore landings version {version}");
-        int count = reader.ReadInt32();
-        if (count < 0 || count > 100000) throw new InvalidDataException($"invalid shore landing count {count}");
-        var read = new List<CoastalLanding>(count);
-        int dropped = 0;
-        for (int i = 0; i < count; i++)
-        {
-            var position = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-            int island = reader.ReadInt32();
-            byte flags = reader.ReadByte();
-            if ((flags & ~3) != 0)
-                throw new InvalidDataException($"invalid shore landing at {position}");
-            if (!RoadConstants.InWorld(new Vector2(position.x, position.z)) || !ManualRoadDraft.IsFinite(position.y))
-            {
-                dropped++;
-                continue;
-            }
-            read.Add(new CoastalLanding(position, island, (flags & 1) != 0, (flags & 2) != 0));
-        }
-        if (dropped > 0) Log.LogWarning($"[LOAD] Dropped {dropped} saved shore landings outside the world");
-        landings.AddRange(read);
-    }
-
     /// <summary>
     /// The crossings of a record (<see cref="SerializeRoadCrossings"/>); a record of any other format is refused.
     /// </summary>
@@ -1095,6 +1055,7 @@ public static class RoadNetworkPersistence
                 if ((flags & ~3) != 0) { Log.LogWarning($"Invalid river crossing {i}: flags {flags}"); return false; }
                 RoadCrossing crossing = RoadCrossing.Between(fromBank, toBank, riverbed, fairwayCenter, fairwayWidth, kind, style);
                 crossing.ValleyJump = (flags & 1) != 0;
+                crossing.EndsToWater = RoadRules.Ambient.BridgeEndsToWater;
                 crossing.Shallow = (flags & 2) != 0;
                 if (undecided) crossing.Kit = BridgeStructures.Kit.Undecided;
                 else if (kit > 0) crossing.Kit = (BridgeStructures.Kit)(kit - 1);

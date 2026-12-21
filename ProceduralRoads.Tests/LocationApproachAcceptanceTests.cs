@@ -51,26 +51,25 @@ public sealed class LocationApproachAcceptanceTests : IDisposable
     {
         var path = new List<Vector2>();
         for (int x = 200; x >= 0; x -= 8) path.Add(new Vector2(x, 0));
-        return RoadNetworkGenerator.PlanFromPath(new RoadPathfinder(_world), path, path[0], 0f, new Vector2(0f, 0f), 16f,
-            false, false, true, false, 4f);
+        return RoadNetworkGenerator.PlanFromPath(new RoadPathfinder(_world, RoadRules.Plain), path, path[0], 0f, new Vector2(0f, 0f), 16f,
+            false, false, true, false, 4f, TestRecord.Current);
     }
 
     /// <summary>
     /// The best-ranked approach round the ridge (south of it) crosses another road; the one north of it ranks as well and
-    /// crosses none. The road takes the north one and is built. Before, the best-ranked approach was taken unjudged and the
-    /// whole road was refused for crossing the other road.
+    /// crosses none. The road takes the north one and is built.
     /// </summary>
     [Fact]
     public void AnApproachTheWholeRoadIsRefusedWithGivesWayToOneItIsBuiltWith()
     {
         var other = new List<Vector2>();
         for (float t = 0f; t <= 16f; t += 4f) other.Add(new Vector2(32f, -12f - t));
-        RoadSpatialGrid.Commit(RoadSpatialGrid.PlanRoadPath(other, 4, _world)!);
+        RoadSpatialGrid.Commit(RoadSpatialGrid.PlanRoadPath(other, 4, _world, RoadRules.Plain)!);
         RoadSpatialGrid.FinalizeRoadNetwork();
 
         var planned = Planned();
         Assert.True(planned.Plans != null, RoadSpatialGrid.LastRefusal);
-        string? why = RoadNetworkGenerator.BuiltRoadRefusal(planned.Plans!, planned.Crossings, out Vector2 at);
+        string? why = RoadNetworkGenerator.BuiltRoadRefusal(planned.Plans!, planned.Crossings, out Vector2 at, TestRecord.Current);
         Assert.True(why == null, $"{why} at {at}");
         Vector2 end = planned.Path[planned.Path.Count - 1];
         Assert.True(end.y > 5f, $"the approach ends at {end}, not round the ridge's north side");

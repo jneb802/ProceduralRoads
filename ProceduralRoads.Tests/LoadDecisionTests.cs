@@ -14,8 +14,8 @@ namespace ProceduralRoads.Tests;
 ///
 /// Getting this wrong is expensive and silent: a world that already had roads
 /// generates a second network over the top of the one it saved, and the player
-/// never learns that the first is gone. It happened, and it happened because
-/// the decision was taken too early -- reading an old-format save sets
+/// never learns that the first is gone. The decision
+/// cannot be taken on the locations event alone: reading an old-format save sets
 /// ZoneSystem's LocationsGenerated, and that setter raises
 /// GenerateLocationsCompleted from inside ZNet's load routine, before the
 /// routine has returned and before the mod can rely on finding anything.
@@ -95,7 +95,7 @@ public class LoadDecisionTests : System.IDisposable
             List<Vector2> path = new();
             for (int i = -6; i <= 6; i++)
                 path.Add(new Vector2(i * 8f, 0f));
-            RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance);
+            RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();
             // No crossings and no bridges on this straight road: the decision
@@ -182,14 +182,14 @@ public class LoadDecisionTests : System.IDisposable
     [Fact]
     public void AClientAskedToGenerateRoadsOrRegenerateAnIslandHoldsNoNetwork()
     {
-        // road_generate and road_regen_island ask the same server check as the load decision.
+        // road_generate and road_regen_islands ask the same server check as the load decision.
         ZoneSystem zones = SetUp(savedNetworkExists: false);
         _world.WithNetwork(server: false);
         zones.LocationsGenerated = true;
 
-        RoadNetworkGenerator.GenerateRoads(force: true);
+        RoadNetworkGenerator.GenerateRoads(RoadRules.Plain, force: true);
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
-        Assert.False(RoadNetworkGenerator.RegenerateIslandAt(Vector3.zero, out string summary));
+        Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary));
         Assert.Contains("only on the server", summary);
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
     }

@@ -14,7 +14,7 @@ namespace ProceduralRoads.Tests;
 /// centre ("[ENDS] near end of Ford/Span (1345.79, 2799.13) -> (1336.01, 2822.74), 25.6 m not met"): a bridge end the road does
 /// not meet, the crypt lost. The way in and its crossing end at the landing; the detector judges only the stretch the road walks.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The swamp round a sunken crypt: the shallows (<see cref="SwampShallows"/>) from 30 m out in to 5 m, the crypt's own
     /// low ground under them within 5 m (out of the water, short of the dry line: no bank a wade climbs onto), dry dirt
@@ -34,14 +34,14 @@ public partial class LocationsFirstTests
         PlacedLocation crypt = SunkenCryptInASwamp(SunkenSwamp);
         Vector2 roadEnd = new(0f, -50f);
         PlacedLocationShape door = crypt.Entrances[0];
-        var walker = PlacedLocationShape.Walker.Road(RoadNetworkGenerator.RoadWidth);
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Vector2 end = RoadLocationEntry.WayInEnd(door, roadEnd, walker);
         Assert.True(RoadWater.Wet(crypt.Ground(end.x, end.y)), $"the landing at {end} is in the shallows");
         List<Vector2> line = RoadLocationEntry.Route(roadEnd, door, end, walker);
         var request = new LocationApproachRequest { RoadEnd = roadEnd, RoadHeight = CryptDirt, Centre = crypt.Centre, RoadTail = new List<Vector2> { roadEnd }, Reach = 64f };
 
         RoadSpatialGrid.PlannedPath? wayIn = RoadNetworkGenerator.PlanWayIn(RoadNetworkGenerator.WayInRoad.Alone(request), line, crypt.Ground(end.x, end.y),
-            crypt.Centre, RoadNetworkGenerator.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned);
+            crypt.Centre, RoadConstants.RoadWidth, out string why, out RoadNetworkGenerator.WayInPlan? planned, TestRecord.Current);
 
         Assert.True(wayIn != null && planned != null, why);
         Vector2 last = wayIn!.Points[wayIn.Points.Count - 1];

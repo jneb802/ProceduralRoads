@@ -39,13 +39,13 @@ public sealed class DvergrViaductRuinTests : IDisposable
     {
         var world = new MistValley { Depth = 12f, FloorHalf = 36f, Face = 1f };
         _scope.WithWorld(world);
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-48f, 0f), new Vector2(48f, 0f), world, out string why)!;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-48f, 0f), new Vector2(48f, 0f), world, out string why, TestRecord.Current)!;
         Assert.True(c != null, why);
-        float deck = DvergrViaduct.DeckHeight(c!, world);
+        float deck = DvergrViaduct.DeckHeight(c!, world, TestRecord.Current);
         int floors = 0, allFloors = 0, course = 0, allCourse = 0, arches = 0, allArches = 0, holes = 0, ironShowing = 0;
         foreach (int seed in Enumerable.Range(1, 40))
         {
-            List<StructurePiece> built = DvergrViaduct.Solve(c!, world, seed), complete = DvergrViaduct.SolveComplete(c!, world, seed);
+            List<StructurePiece> built = DvergrViaduct.Solve(c!, world, seed, TestRecord.Current), complete = DvergrViaduct.SolveComplete(c!, world, seed, TestRecord.Current);
             bool IsCourse(StructurePiece p) => p.Prefab == DvergrViaduct.Block && p.Kind == StructurePieceKind.ViaductDeck;
             floors += built.Count(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor); allFloors += complete.Count(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor);
             course += built.Count(IsCourse); allCourse += complete.Count(IsCourse);
@@ -89,20 +89,20 @@ public sealed class DvergrViaductRuinTests : IDisposable
     {
         var world = new MistValley { Depth = 12f, FloorHalf = 36f, Face = 1f };
         _scope.WithWorld(world);
-        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-48f, 0f), new Vector2(48f, 0f), world, out string why)!;
+        RoadCrossing c = DvergrViaduct.ValleyCrossing(new Vector2(-48f, 0f), new Vector2(48f, 0f), world, out string why, TestRecord.Current)!;
         Assert.True(c != null, why);
-        List<StructurePiece> built = DvergrViaduct.Solve(c!, world, 1234);
+        List<StructurePiece> built = DvergrViaduct.Solve(c!, world, 1234, TestRecord.Current);
         Assert.NotEmpty(built);
         Assert.All(built, p => Assert.InRange(p.HealthFraction, 0.1f, 0.6f));
         var healths = built.Select(p => p.HealthFraction).ToList();
         Assert.True(healths.Min() < 0.2f && healths.Max() > 0.5f, $"health {healths.Min():F2}-{healths.Max():F2}: not spread over vanilla's range");
         Assert.True(Math.Abs(healths.Average() - 0.35f) < 0.05f, $"mean health {healths.Average():F2}, vanilla's 0.35");
         string Key(StructurePiece p) => FormattableString.Invariant($"{p.Prefab} {p.Position.x:F2} {p.Position.y:F2} {p.Position.z:F2} {p.HealthFraction:F4}");
-        Assert.Equal(built.Select(Key), DvergrViaduct.Solve(c!, world, 1234).Select(Key));
-        var again = DvergrViaduct.Solve(c!, world, 98765).ToDictionary(p => FormattableString.Invariant($"{p.Prefab} {p.Position.x:F2} {p.Position.y:F2} {p.Position.z:F2}"), p => p.HealthFraction);
+        Assert.Equal(built.Select(Key), DvergrViaduct.Solve(c!, world, 1234, TestRecord.Current).Select(Key));
+        var again = DvergrViaduct.Solve(c!, world, 98765, TestRecord.Current).ToDictionary(p => FormattableString.Invariant($"{p.Prefab} {p.Position.x:F2} {p.Position.y:F2} {p.Position.z:F2}"), p => p.HealthFraction);
         int differ = built.Count(p => again.TryGetValue(FormattableString.Invariant($"{p.Prefab} {p.Position.x:F2} {p.Position.y:F2} {p.Position.z:F2}"), out float h) && Math.Abs(h - p.HealthFraction) > 1e-4f);
         Assert.True(differ > built.Count / 2, $"another world seed changed the health of only {differ} of {built.Count} pieces");
-        Assert.All(DvergrViaduct.SolveComplete(c!, world, 1234), p => Assert.Equal(1f, p.HealthFraction));
+        Assert.All(DvergrViaduct.SolveComplete(c!, world, 1234, TestRecord.Current), p => Assert.Equal(1f, p.HealthFraction));
     }
 
     // ------------------------------------------------- between structures
@@ -113,7 +113,7 @@ public sealed class DvergrViaductRuinTests : IDisposable
     {
         public override float GetHeight(float wx, float wy)
         {
-            if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
+            if (Mathf.Abs(wx) > 140f || Mathf.Abs(wy) > 64f) return 0f;
             float d = Mathf.Min(Mathf.Abs(wx + 27f), Mathf.Abs(wx - 27f));
             return 60f - Mathf.Clamp(18f - (d - 8f) * 1.2f, 0f, 18f);
         }
@@ -136,7 +136,7 @@ public sealed class DvergrViaductRuinTests : IDisposable
 
         var world = new TwinValleys();
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
         Assert.NotNull(finder.FindPath(new Vector2(-110f, 0f), new Vector2(110f, 0f)));
         var jumps = finder.LastViaductJumps;
         Assert.NotEmpty(jumps);
@@ -151,7 +151,7 @@ public sealed class DvergrViaductRuinTests : IDisposable
         DvergrViaduct.MarkLaid(RoadCrossing.Between(a.Item1, a.Item2, 42f, (a.Item1 + a.Item2) * 0.5f, 0f, CrossingKind.Bridge));
         try
         {
-            var other = new RoadPathfinder(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
+            var other = new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f };
             Assert.NotNull(other.FindPath(new Vector2(-110f, 40f), new Vector2(110f, 40f)));
             Assert.All(other.LastViaductJumps, jump => Assert.Null(DvergrViaduct.TooClose(jump.from, jump.to, new[] { a })));
         }
@@ -175,7 +175,7 @@ public sealed class DvergrViaductRuinTests : IDisposable
         Assert.Equal(-DvergrViaduct.ApproachReach, box.Min(v => v.x), 3);
         Assert.Equal(80f + DvergrViaduct.ApproachReach, box.Max(v => v.x), 3);
         Assert.Equal(DvergrViaduct.HalfWidth, box.Max(v => v.y), 3);
-        Assert.Equal(6f + StructureEnds.ApronLength, DvergrViaduct.ApproachReach, 3);
+        Assert.Equal(RoadConstants.EndStepsMost * StairLayout.PieceRun + StructureEnds.ApronLength, DvergrViaduct.ApproachReach, 3);
     }
 
     /// <summary>The search asks <see cref="DvergrViaduct.IsTooClose"/> on every valley jump it looks at, from every island

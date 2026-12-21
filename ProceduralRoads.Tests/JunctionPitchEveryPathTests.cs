@@ -15,7 +15,7 @@ namespace ProceduralRoads.Tests;
 /// a marked manual road's (ManualRoads.Prepare) and a staircase end floor's (BuiltRoadRefusal), each for the three ways a
 /// road meets one: arriving on it, crossing it (refused as any crossing at grade is), and riding it from its landing then
 /// leaving it mid-pitch. The road met is
-/// the junction the owner found in game (a branch meeting a road in the middle of its pitch, the road falling 5 m in 11 m
+/// a junction found in game (a branch meeting a road in the middle of its pitch, the road falling 5 m in 11 m
 /// beside it): here 3 m over 6 m, 50%, between landings at 40 and 43 m, on ground that follows it. Meeting it on its
 /// landing is built on every path.
 /// </summary>
@@ -24,11 +24,12 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
     private readonly IDisposable _grade = GradeCap.At(0.35f);
-    private readonly IDisposable _landing = StaticOverride.Keep(() => RoadPitches.JunctionLanding);
+    /// <summary>The suite's plain roads with the mod's junction landing.</summary>
+    private static readonly RoadRules Rules = RoadRules.Plain with { JunctionLanding = RoadRules.Default.JunctionLanding };
+    private readonly IDisposable _landing = StaticOverride.Set(() => RoadRules.AmbientForTests, Rules);
 
     public JunctionPitchEveryPathTests()
     {
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
         RoadNetworkGenerator.Reset();
         RoadSpatialGrid.Clear();
         NetworkCutoff.Forget();
@@ -113,12 +114,12 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
             line.Zip(line.Skip(1), Vector2.Distance).Sum(), false);
 
     private static RoadPathfinder Finder(WorldGenerator world) =>
-        new(world) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = false };
+        new(world, Rules) { TerrainVarianceThreshold = 1000f, Meander = 0f, Fords = false, Bridges = false, Stairs = false };
 
     /// <summary>Whether a road was stored meeting the pitched road on its pitch: a point of it within a road's width of the
     /// met road between x = -3 and 3, but those of the met road itself.</summary>
     private static bool StoredOnThePitch() =>
-        RoadSpatialGrid.SnapshotAllRoadPoints().Any(p => p.IsRoad && Mathf.Abs(p.p.x) < 3f && Mathf.Abs(p.p.y) > 0.5f && Mathf.Abs(p.p.y) <= RoadNetworkGenerator.RoadWidth);
+        RoadSpatialGrid.SnapshotAllRoadPoints().Any(p => p.IsRoad && Mathf.Abs(p.p.x) < 3f && Mathf.Abs(p.p.y) > 0.5f && Mathf.Abs(p.p.y) <= RoadConstants.RoadWidth);
 
     /// <summary>Generation, an approach trial, a marked road and an end floor, each asked for the road meeting the pitched road
     /// at <paramref name="x"/>: whether each built it.</summary>
@@ -129,7 +130,7 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
 
         WorldGenerator world = Begin();
         SetPathfinder(Finder(world));
-        bool generated = RoadNetworkGenerator.GenerateRoad(marks[0], 0f, marks[marks.Length - 1], 0f, RoadNetworkGenerator.RoadWidth, "meets the pitched road");
+        bool generated = RoadNetworkGenerator.GenerateRoad(marks[0], 0f, marks[marks.Length - 1], 0f, RoadConstants.RoadWidth, TestRecord.Current, "meets the pitched road");
         // Built onto the network away from the pitch is a road the rule lets through; one stored on the pitch is not.
         bool generation = generated && StoredOnThePitch();
         if (!generated) why.Add("generation: " + RoadSpatialGrid.LastRefusal);
@@ -139,15 +140,15 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
         // The searched path a cell at a time through every mark (the road turns where it leaves the road it rides).
         var cells = Line(marks, RoadPathfinder.CellSize);
         bool trial = RoadNetworkGenerator.TrialBuilds(Finder(world), cells, marks[0], 0f, marks[marks.Length - 1], 0f,
-            false, false, false, false, RoadNetworkGenerator.RoadWidth, 0f, 0f);
+            false, false, false, false, RoadConstants.RoadWidth, 0f, 0f, TestRecord.Current);
 
         Begin();
         bool manual;
-        try { ManualRoads.Prepare(marks, false, new[] { Everywhere() }); manual = true; }
+        try { ManualRoads.Prepare(Rules, marks, false, new[] { Everywhere() }); manual = true; }
         catch (InvalidOperationException e) { manual = false; why.Add("manual: " + e.Message); }
 
         Begin();
-        string? endFloor = RoadNetworkGenerator.BuiltRoadRefusal(new List<RoadSpatialGrid.PlannedPath> { Planned(Line(marks)) }, new List<RoadCrossing>(), out _);
+        string? endFloor = RoadNetworkGenerator.BuiltRoadRefusal(new List<RoadSpatialGrid.PlannedPath> { Planned(Line(marks)) }, new List<RoadCrossing>(), out _, TestRecord.Current);
         if (endFloor != null) why.Add("end floor: " + endFloor);
         return (generation, trial, manual, endFloor == null, string.Join("; ", why));
     }
@@ -155,9 +156,9 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
     /// <summary>Arriving on the pitch, or riding the road from its landing and leaving it mid-pitch, is refused on every path
     /// for the junction's grade (generation finds its way onto the landing instead, or none); crossing it there is refused
     /// on every path too, as any road crossing another at grade is. Riding then leaving, the end floor's road rides the
-    /// pitch to the corner where it leaves it, 0.5 m up over the 1.4 m between its stretches either side of that corner: the
-    /// one list names that step first (WalkStep comes before the meeting), and the meeting rule refuses the same road for
-    /// the junction's grade on its own.</summary>
+    /// pitch to the corner where it leaves it: the one list refuses it for the junction's grade (the meeting comes before its
+    /// walk, which is judged on the finished ground once the road would be stored, FinishedRefusal), and the meeting rule
+    /// refuses the same road for the junction's grade on its own.</summary>
     [Theory]
     [InlineData(Meets.Arrives)]
     [InlineData(Meets.Crosses)]
@@ -172,9 +173,9 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
         if (how == Meets.Arrives) Assert.Contains(RoadNetworkGenerator.JunctionOverCapRefusal, why);
         if (how == Meets.RidesThenLeaves)
         {
-            Assert.Contains("end floor: " + RoadNetworkGenerator.WalkStepRefusal, why);
+            Assert.Contains("end floor: " + RoadNetworkGenerator.JunctionOverCapRefusal, why);
             Begin();
-            string? meeting = RoadNetworkGenerator.MeetingRefusal(new List<RoadSpatialGrid.PlannedPath> { Planned(Line(Marks(how, 0f))) }, out _);
+            string? meeting = RoadNetworkGenerator.MeetingRefusal(new List<RoadSpatialGrid.PlannedPath> { Planned(Line(Marks(how, 0f))) }, out _, TestRecord.Current);
             Assert.StartsWith(RoadNetworkGenerator.JunctionOverCapRefusal, meeting);
         }
     }

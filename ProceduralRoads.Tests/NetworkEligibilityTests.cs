@@ -17,23 +17,21 @@ public class NetworkEligibilityTests
     [Fact]
     public void RemovingConfiguredNameDoesNotLeaveItRegisteredOrRemoveApiNames()
     {
-        var previous = ProceduralRoadsPlugin.ConfigLocationNames;
+        var running = typeof(RoadNetworkGenerator).GetField("m_generationRules", BindingFlags.Static | BindingFlags.NonPublic)!;
         try
         {
             RoadNetworkGenerator.RegisterLocation("ApiFixture");
-            ProceduralRoadsPlugin.ConfigLocationNames = new() { "ConfigFixture" };
-            Call("RegisterConfiguredLocations");
-            Assert.True((bool)Call("IsRoadLocation", "ConfigFixture"));
-            ProceduralRoadsPlugin.ConfigLocationNames = new();
-            Call("RegisterConfiguredLocations");
-            Assert.False((bool)Call("IsRoadLocation", "ConfigFixture"));
-            Assert.True((bool)Call("IsRoadLocation", "ApiFixture"));
+            // A run whose record names the location (the .cfg's CustomLocations at its entry), then the next run's, which does not.
+            running.SetValue(null, RoadRules.Plain with { CustomLocations = LocationNames.Parse("ConfigFixture") });
+            Assert.True((bool)Call("IsRoadLocation", "ConfigFixture", TestRecord.Current));
+            running.SetValue(null, RoadRules.Plain);
+            Assert.False((bool)Call("IsRoadLocation", "ConfigFixture", TestRecord.Current));
+            Assert.True((bool)Call("IsRoadLocation", "ApiFixture", TestRecord.Current));
         }
         finally
         {
             RoadNetworkGenerator.UnregisterLocation("ApiFixture");
-            ProceduralRoadsPlugin.ConfigLocationNames = previous;
-            Call("RegisterConfiguredLocations");
+            running.SetValue(null, null);
         }
     }
 
@@ -46,12 +44,10 @@ public class NetworkEligibilityTests
     public void ExcludedBiomeFiltersApiAndRequiredLocationsBeforeSelection()
     {
         using var scope = new ValheimWorldScope();
-        using var overrides = StaticOverride.Keep(() => RoadNetworkGenerator.NetworkOptions);
         try
         {
             var world = new AshWorld();
             scope.WithWorld(world);
-            RoadNetworkGenerator.NetworkOptions = new RoadNetworkOptions();
             RoadNetworkGenerator.RegisterLocation("ApiAshFixture");
             // The API is how a content mod opts in; there is no prefix rule.
             RoadNetworkGenerator.RegisterLocation("MWL_Test");
@@ -59,10 +55,9 @@ public class NetworkEligibilityTests
                 CellSize=128, Cells=new() { new Vector2Int(0,0) } };
             var locations = new List<(string,Vector3,float)> {
                 ("ApiAshFixture",Vector3.zero,1), ("MWL_Test",Vector3.zero,1), ("GoblinKing",Vector3.zero,1) };
-            int Found() => locations.Count(p => (bool)Call("IsIslandDestination", island, p, world, RoadNetworkGenerator.NetworkOptions));
-            Assert.Equal(0, Found());
-            RoadNetworkGenerator.NetworkOptions.ExcludedBiomes = 0;
-            Assert.Equal(3, Found());
+            int Found(RoadRules rules) => locations.Count(p => (bool)Call("IsIslandDestination", island, p, world, rules));
+            Assert.Equal(0, Found(RoadRules.Default));
+            Assert.Equal(3, Found(RoadRules.Default with { ExcludedBiomes = 0 }));
         }
         finally { RoadNetworkGenerator.UnregisterLocation("ApiAshFixture"); RoadNetworkGenerator.UnregisterLocation("MWL_Test"); }
     }

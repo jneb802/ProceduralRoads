@@ -24,11 +24,11 @@ public class ReviewOptionalBankTopTests
         var world = new BentHighBanks();
         // Make the bounded control choose the crossing promptly; geometry
         // limits remain the production defaults.
-        var edgePath = new RoadPathfinder(world)
+        var edgePath = new RoadPathfinder(world, RoadRules.Plain)
             { Bridges = true, Fords = false, BridgeCostFixed = 0f, BridgeCostPerMeter = 0f }
             .FindPath(new Vector2(-16f, 0f), new Vector2(16f, 0f));
         Assert.NotNull(edgePath);
-        var edge = Assert.Single(RoadCrossingDetector.Detect(edgePath!, world, bridges: true, fords: false));
+        var edge = Assert.Single(RoadCrossingDetector.Detect(edgePath!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(edge.Direction)),
             "Control: the original water-edge crossing must be repairable.");
 
@@ -39,7 +39,7 @@ public class ReviewOptionalBankTopTests
             new(-16f, -16f), new(-16f, -8f), new(-16f, 0f),
             new(16f, 0f), new(16f, 8f), new(16f, 16f)
         };
-        var actual = Assert.Single(RoadCrossingDetector.Detect(fullPath, world, bridges: true, fords: false));
+        var actual = Assert.Single(RoadCrossingDetector.Detect(fullPath, world, RoadRules.Plain, bridges: true, fords: false));
         float heading = BridgeLayout.YawDegrees(actual.Direction);
         Assert.True(BridgeLayout.HeadingIsPlaceable(heading),
             $"Optional bank tops changed a repairable {BridgeLayout.YawDegrees(edge.Direction):F3}-degree crossing " +

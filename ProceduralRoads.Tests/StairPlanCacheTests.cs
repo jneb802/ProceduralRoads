@@ -10,8 +10,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road's staircases are laid on copies of the cached layouts: what a road edits (a valley's span cutting a flight back,
 /// a foot dropped into a shared floor, a crest's floor, a top carried out) changes the cache only when the road is accepted
-/// and its staircases laid. Edited in place, a refused road left its edits for its retry
-/// and every later road over the same cells, which then, for one, no longer met in the valley.
+/// and its staircases laid. Edited in place, a refused road would leave its edits for its
+/// retry and every later road over the same cells.
 /// </summary>
 public class StairPlanCacheTests : IDisposable
 {
@@ -55,9 +55,9 @@ public class StairPlanCacheTests : IDisposable
     public void ARoadLaidAgainOverTheSameCellsGetsTheSameStaircasesWhenTheFirstWasNotAccepted()
     {
         var steps = new List<(Vector2 from, Vector2 to)> { (Road[3], Road[4]), (Road[4], Road[5]), (Road[5], Road[6]) };
-        string first = Describe(RoadStairRuns.Lay(Road, steps, new List<RoadCrossing>(), _world));
+        string first = Describe(RoadStairRuns.Lay(Road, steps, new List<RoadCrossing>(), _world, TestRecord.Current));
         // Not accepted: nothing laid, nothing committed. The same road again, as its retry or a later road would lay it.
-        string again = Describe(RoadStairRuns.Lay(Road, steps, new List<RoadCrossing>(), _world));
+        string again = Describe(RoadStairRuns.Lay(Road, steps, new List<RoadCrossing>(), _world, TestRecord.Current));
         Assert.True(first.Contains("|"), "the valley was not laid as two staircases: " + first);
         Assert.Equal(first, again);
     }
@@ -95,7 +95,8 @@ public class StairPlanCacheTests : IDisposable
         plan.Restore(saved);
 
         foreach (var f in typeof(StairPlan).GetFields())
-            if (!f.IsInitOnly) Assert.True(Equals(f.GetValue(saved), f.GetValue(plan)), $"{f.Name}: {f.GetValue(plan)}, saved {f.GetValue(saved)}");
+            if (!f.IsInitOnly)
+                Assert.True(Equals(f.GetValue(saved), f.GetValue(plan)), $"{f.Name}: {f.GetValue(plan)}, saved {f.GetValue(saved)}");
         Assert.NotSame(saved.Pieces, plan.Pieces);
         Assert.Single(plan.Pieces);
         Assert.NotSame(saved.Pieces[0], plan.Pieces[0]);
@@ -114,7 +115,8 @@ public class StairPlanCacheTests : IDisposable
         StairPlan copy = plan.Copy();
 
         foreach (var f in typeof(StairPlan).GetFields())
-            if (!f.IsInitOnly) Assert.Equal(f.GetValue(plan), f.GetValue(copy));
+            if (!f.IsInitOnly)
+                Assert.Equal(f.GetValue(plan), f.GetValue(copy));
         Assert.NotSame(plan.Pieces, copy.Pieces);
         Assert.Equal(plan.Pieces, copy.Pieces);
         Assert.NotSame(plan.Clearances, copy.Clearances);

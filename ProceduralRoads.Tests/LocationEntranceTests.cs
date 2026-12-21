@@ -8,7 +8,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A location's entrances (<see cref="PlacedLocationShape.DoorLandings"/>), measured from the game's prefabs: each turns with its
 /// location, faces out along its own facing and keeps its measured clearance off the location's built pieces on its way in; the
-/// door landing a location had before is its fallback, shaped as before.
+/// location's plain door landing is its fallback.
 /// </summary>
 public class LocationEntranceTests
 {
@@ -79,7 +79,7 @@ public class LocationEntranceTests
         Assert.Contains("at its entrance", entrance.Refusal(landing, 1f, 1f));
         // 2 m further out the piece is 1.5 m off or more: clear.
         Assert.Equal("", entrance.Refusal(landing + new Vector2(-1f, 2f), 1f, 1f));
-        // A door landing measured with no clearance keeps none on its way in, as before.
+        // A door landing measured with no clearance keeps none on its way in.
         Vector2 old = Centre + new Vector2(2.1f, 21.9f);
         var near = new List<LocationRock> { new(old + new Vector2(1.2f, 0f), 0.25f, 0.25f, 0f, 0f, 2f, "piece_dvergr_stair", built: true) };
         PlacedLocationShape before = PlacedLocationShape.Of(Centre, 0f, PlacedLocationShape.DoorFlat, 0f, near, prefab: "Mistlands_DvergrBossEntrance1");
@@ -99,7 +99,7 @@ public class LocationEntranceTests
         Assert.Equal("", entrance.Refusal(landing, 4f, 1f));
         foreach (float d in new[] { 4f, 8f, 13.2f })
             Assert.Equal("", entrance.Refusal(landing + out1 * d, 4f, 1f));
-        // Behind the landing, toward the shaft, the pit is kept as before.
+        // Behind the landing, toward the shaft, the pit is kept.
         Assert.Contains("in the entrance", entrance.Refusal(landing - out1 * 4f, 4f, 1f));
         // The location's fallback (no door landing) keeps its whole pit, measured from the floor.
         PlacedLocationShape fallback = PlacedLocationShape.Of(Centre, 315f, yard, 0f, null, prefab: "Mistlands_DvergrTownEntrance1");
@@ -124,7 +124,7 @@ public class LocationEntranceTests
         // On its way in: its measured clearance (2 m) is kept, not the road's 4 m reach.
         Assert.Equal("", entrance.Refusal(landing, 4f, 1f));
         Assert.Contains("at its mouth's cliff_mistlands1", entrance.Refusal(landing + side * 1.5f + front * 0.5f, 4f, 1f));
-        // Off its way in (behind the landing), the reach is kept as before.
+        // Off its way in (behind the landing), the reach is kept.
         Assert.Contains("at its mouth's cliff_mistlands1", entrance.Refusal(landing - front * 1f, 4f, 1f));
     }
 

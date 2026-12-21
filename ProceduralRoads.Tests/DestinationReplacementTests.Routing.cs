@@ -27,7 +27,7 @@ public partial class DestinationReplacementTests
         LocationLevelling.Source = _ => new[] { new LevelOp(0f, 0f, 15f, 12f, false) };
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(-60f, 0f), 1000f) });
         var finder = typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!;
-        finder.SetValue(null, new RoadPathfinder(world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        finder.SetValue(null, new RoadPathfinder(world, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f });
         var log = scope.CaptureLog();
         try { run(log); }
         finally
@@ -36,7 +36,6 @@ public partial class DestinationReplacementTests
             BepInEx.Logging.ManualLogSource.Captured = null;
             LocationLevelling.Source = null;
             RoadLocationProtection.Reset();
-            RoadNetworkGenerator.LogDestinationAttempts = false;
             PlacedLocations.Reset();
             RoadNetworkGenerator.Reset();
         }
@@ -44,15 +43,13 @@ public partial class DestinationReplacementTests
 
     [Theory]
     [InlineData("Mistlands_DvergrBossEntrance1")]
-    [InlineData(RoadCoastalLandings.Name)]
-    public void ReplaceUnreachedIsOnByDefaultAndReplacesLostBossEntrancesAndCoastLandingsForAtMostTwoRounds(string name)
+    public void ReplacementsReplaceLostBossEntrancesForAtMostTwoRounds(string name)
     {
         WithUnreachableLandings(_ =>
         {
-            Assert.True(RoadNetworkGenerator.ReplaceUnreached);
             var destinations = new List<(string name, Vector3 position, float radius)> { Location(name, 0f, 0f) };
             var candidates = destinations.Concat(Enumerable.Range(1, 3).Select(i => Location("Ruin2", i * 70f, 0f))).ToList();
-            var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!);
+            var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!, RoadRules.Plain);
             work.Islands.Add(new RoadNetworkGenerator.IslandWork(new Island { ApproxArea = Area }, destinations,
                 new Vector3(-120f, 0f, 0f), 0f, candidates));
             work.Compute();
@@ -63,40 +60,25 @@ public partial class DestinationReplacementTests
         });
     }
 
-    /// <summary>The setting Roads.ReplaceUnreachableLocations (RoadNetworkGenerator.ReplaceUnreached), through the island worker
-    /// as generation runs it: off, a destination no road can reach gets no replacement and its island keeps its first pick;
-    /// on (the default), the two rounds replace it as before. The panel's totals are the chosen destination either way.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WithReplacementsOffAnUnreachableDestinationGetsNoReplacementAndItsIslandKeepsItsFirstPicks(bool replace)
+    /// <summary>Replacement is always on (no setting): through the island worker as generation runs it, a destination no road can
+    /// reach is replaced, two rounds; the panel's totals are the chosen destination.</summary>
+    [Fact]
+    public void ReplacementIsAlwaysOn()
     {
         WithUnreachableLandings(log =>
         {
-            using var kept = StaticOverride.Keep(() => RoadNetworkGenerator.ReplaceUnreached);
-            Assert.True(RoadNetworkGenerator.DefaultReplaceUnreached);
-            RoadNetworkGenerator.ReplaceUnreached = replace;
             var first = Location("Ruin2", 0f, 0f);
             var destinations = new List<(string name, Vector3 position, float radius)> { first };
             var candidates = destinations.Concat(Enumerable.Range(1, 3).Select(i => Location("Ruin2", i * 70f, 0f))).ToList();
-            var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!);
+            var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, WorldGenerator.instance!, RoadRules.Plain);
             work.Islands.Add(new RoadNetworkGenerator.IslandWork(new Island { ApproxArea = Area }, destinations,
                 new Vector3(-120f, 0f, 0f), 0f, candidates));
             var activity = new RoadIslandActivity(1, 1);
             work.Activity = activity;
             work.Compute();
-            if (replace)
-            {
-                Assert.Equal(3, destinations.Count);
-                Assert.Equal(2, RoadNetworkGenerator.m_replacementsTried);
-                Assert.Contains(log, line => line.StartsWith("Replacements, island "));
-            }
-            else
-            {
-                Assert.Equal(new[] { first }, destinations);
-                Assert.Equal(0, RoadNetworkGenerator.m_replacementsTried);
-                Assert.DoesNotContain(log, line => line.StartsWith("Replacements, island "));
-            }
+            Assert.Equal(3, destinations.Count);
+            Assert.Equal(2, RoadNetworkGenerator.m_replacementsTried);
+            Assert.Contains(log, line => line.StartsWith("Replacements, island "));
             Assert.Equal(0, RoadNetworkGenerator.m_replacementsReached);
             var row = activity.Snapshot()[0];
             Assert.Equal(1, row.Destinations);
@@ -106,8 +88,7 @@ public partial class DestinationReplacementTests
 
     /// <summary>A replacement round's locations are paired by the planner's one rule: a reached destination 1000 m off that has the
     /// replacement among its own eight nearest is paired with it, though the replacement's own eight nearest are the eight reached
-    /// destinations 50 m round it. Before, the round kept only the replacement's own nearest, so the farther one never reached the
-    /// planner.</summary>
+    /// destinations 50 m round it.</summary>
     [Fact]
     public void AReplacementIsPairedWithAFartherReachedDestinationThatHasItAmongItsNearest()
     {
@@ -128,24 +109,15 @@ public partial class DestinationReplacementTests
     }
 
     [Fact]
-    public void LogDestinationAttemptsStaysOffByDefaultAndLogsRealRoutingAttemptsOnlyWhenEnabled()
+    public void RoutingLogsNoPerDestinationAttemptLine()
     {
         WithUnreachableLandings(log =>
         {
-            Assert.False(RoadNetworkGenerator.LogDestinationAttempts);
             void Route() => RoadNetworkGenerator.GenerateRoutedRoads(new Vector3(-120f, 0f, 0f), 0f,
-                new List<(string name, Vector3 position, float radius)> { Location("Ruin2", 0f, 0f) });
+                new List<(string name, Vector3 position, float radius)> { Location("Ruin2", 0f, 0f) }, TestRecord.Current);
             bool AttemptLine(string line) => line.StartsWith("Destination, island ") || line.StartsWith("[E1] dest island ");
             Route();
             Assert.DoesNotContain(log, AttemptLine);
-            RoadNetworkGenerator.LogDestinationAttempts = true;
-            log.Clear();
-            Route();
-            string attempt = Assert.Single(log, AttemptLine);
-            Assert.Contains("tries ", attempt);
-            Assert.Contains("failed ", attempt);
-            Assert.Contains("unreached", attempt);
-            Assert.DoesNotContain("tries 0,", attempt);
         });
     }
 }

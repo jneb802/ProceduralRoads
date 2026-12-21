@@ -39,8 +39,7 @@ public class RaiseCopyOnWriteTests
     /// A raise is predicted as it is committed (RoadSpatialGrid.Raises, the one rule): what the finished-ground predictor
     /// reads before the road is stored (RoadTerrainModifier.AsStored, through RoadTerrainModifier.PointsNear) is what
     /// RoadSpatialGrid.SetRoadHeights stores. Two raises of one point (12 then 11) leave it at the higher; a raise naming a
-    /// point at another width, or at a height within 1e-4 of the stored one, moves it. Before, the prediction matched exact
-    /// height and width and took the last target.
+    /// point at another width, or at a height within 1e-4 of the stored one, moves it.
     /// </summary>
     [Fact]
     public void ARaiseIsPredictedAsItIsCommitted()
@@ -77,8 +76,7 @@ public class RaiseCopyOnWriteTests
     /// the crossings', then the landing's on the heights they leave), predicted (RoadTerrainModifier.AsStored) as it is
     /// committed (CrossingGround.RaiseOthers, once). Two records at one point, at 38 and 40: the crossing takes the first
     /// 38 to 40 and the landing takes 40 to 42, so both end at 42; another point at 40 the crossing takes to 41 and the
-    /// landing names at 40 stays at 41, as the crossings' raise was written before the landing's. Before, the two lists
-    /// were merged by the max rule for the prediction (40, 42, 42) and the landing raised again at the commit (42, 42, 42).
+    /// landing names at 40 stays at 41, as the crossings' raise was written before the landing's.
     /// </summary>
     [Fact]
     public void ACrossingsAndALandingsRaisesArePredictedAndCommittedInTheirOrder()

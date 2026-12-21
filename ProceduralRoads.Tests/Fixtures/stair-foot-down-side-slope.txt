@@ -1,4 +1,4 @@
-# A staircase's foot finished with a stair down cut into a side slope (assistant-written, 11 Nov 2026): laid offline by roads-maps
+# A staircase's foot finished with a stair down cut into a side slope: laid offline by the maps tool
 # on a dumped world with the stair down taken at its foot (a build forcing it), the ground falling away on its right and a bank
 # on its left; read on the finished ground the end audit reads it on (StairEnds.GroundOf), at whole-metre vertices (x,z,h).
 # run from,to,width,keeps rocks; meets; walked pieces kind,prefab,x,y,z,yaw.

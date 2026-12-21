@@ -10,8 +10,7 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A road end held at a location's ground ends on the same level landing as a road that joins another
 /// (RoadPitches.ApplyJunctionLanding: its last JunctionLanding metres at JunctionLandingGrade), and the pitches treat
-/// the landing as a rest. Before, only a join had one: an end held at the location's ground below ground steeper than the
-/// cap was clamped onto one straight climb at the cap from the end, meeting the location at an angle. Where the landing
+/// the landing as a rest. Where the landing
 /// leaves the climb short of room, the road is refused rather than kept over the cap.
 /// </summary>
 [Collection("RoadStatics")]
@@ -99,17 +98,13 @@ public class LocationEndLandingTests : IDisposable
     [Fact]
     public void ALocationEndHeldAtItsGroundEndsOnALevelLandingWithinTheCap()
     {
+        var rules = RoadRules.Plain with { FollowGround = true, Pitches = true };
         _world.Ground = LiveGround;
-        using var overrides = StaticOverride.Keep(() => RoadPitches.Enabled).AndKeep(() => RoadPitches.JunctionLanding)
-            .AndKeep(() => RoadSpatialGrid.FollowGround);
-        RoadPitches.Enabled = true;
-        RoadSpatialGrid.FollowGround = true;
         const float held = 38.83f;
-        float landing = (float)PlainRoads.ModDefaults["junction landing"];
+        float landing = RoadRules.Default.JunctionLanding;
 
         // As it was: no landing anywhere, the end clamped onto the cap.
-        RoadPitches.JunctionLanding = 0f;
-        var before = RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(64f), new List<RoadCrossing>(), 4f, held, null);
+        var before = RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(64f), new List<RoadCrossing>(), 4f, rules with { JunctionLanding = 0f }, held, null);
         Assert.NotNull(before);
         var b = before![0];
         Assert.Equal(held, b.Heights[0], 2);
@@ -117,8 +112,7 @@ public class LocationEndLandingTests : IDisposable
         Assert.InRange(GradeOver(b, 0f, 36f), 0.25f, RoadGrade.Configured + 0.005f);
 
         // With the landing (the mod's own length).
-        RoadPitches.JunctionLanding = landing;
-        var after = RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(64f), new List<RoadCrossing>(), 4f, held, null);
+        var after = RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(64f), new List<RoadCrossing>(), 4f, rules with { JunctionLanding = landing }, held, null);
         Assert.NotNull(after);
         var a = after![0];
         Assert.Equal(held, a.Heights[0], 2);
@@ -138,14 +132,12 @@ public class LocationEndLandingTests : IDisposable
     public void ALocationEndWhoseLandingLeavesTooLittleRoomIsRefused()
     {
         _world.Ground = x => 40f + x * 0.34f;
-        using var overrides = StaticOverride.Keep(() => RoadPitches.Enabled).AndKeep(() => RoadPitches.JunctionLanding);
-        RoadPitches.Enabled = true;
+        var rules = RoadRules.Plain with { Pitches = true };
 
-        RoadPitches.JunctionLanding = 0f;
-        Assert.NotNull(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, 40f, 46.8f));
+        Assert.NotNull(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, rules, 40f, 46.8f));
 
-        RoadPitches.JunctionLanding = (float)PlainRoads.ModDefaults["junction landing"];
-        Assert.Null(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, 40f, 46.8f));
+        rules = rules with { JunctionLanding = RoadRules.Default.JunctionLanding };
+        Assert.Null(RoadNetworkGenerator.PlanRoadPathWithCrossings(Line(20f), new List<RoadCrossing>(), 4f, rules, 40f, 46.8f));
         Assert.StartsWith("grade:", RoadSpatialGrid.LastRefusal);
     }
 }

@@ -23,22 +23,21 @@ namespace ProceduralRoads;
 /// </summary>
 public static partial class RoadSpatialGrid
 {
-    /// <summary>On while an island's roads are planned on this thread (RoadNetworkGenerator.GenerateRoutedRoads, where the
-    /// generation keeps them: GenerationMemory.KeepsPlans); off, every piece is planned afresh. Turning it on or off forgets
+    /// <summary>On while an island's roads are planned on this thread (RoadNetworkGenerator.GenerateRoutedRoads); off, every
+    /// piece is planned afresh. Turning it on or off forgets
     /// what was remembered, the structure ends met with it too (StructureEnds.ForgetRememberedEnds): at an island's end
     /// nothing of it (no world, no crossing) is left on an idle thread.</summary>
     internal static bool RemembersPlans
     {
         get => t_remembers;
-        set { t_remembers = value; t_remembered = null; t_rememberedNetwork = 0; StructureEnds.ForgetRememberedEnds(); }
+        set { t_remembers = value; t_remembered?.Clear(); StructureEnds.ForgetRememberedEnds(); }
     }
 
     /// <summary>Whether this thread holds remembered pieces (tests).</summary>
     internal static bool HoldsRememberedPieces => t_remembered is { Count: > 0 };
 
     [System.ThreadStatic] private static bool t_remembers;
-    [System.ThreadStatic] private static Dictionary<PieceAsked, PieceAnswered>? t_remembered;
-    [System.ThreadStatic] private static int t_rememberedNetwork;
+    [System.ThreadStatic] private static GenerationCache<PieceAsked, PieceAnswered>? t_remembered;
     /// <summary>The most pieces remembered on one network; past it they are forgotten and remembered again.</summary>
     private const int MostRemembered = 4096;
 
@@ -69,13 +68,14 @@ public static partial class RoadSpatialGrid
     {
         private Vector2[]? m_held, m_wiggleHeld;
         private (Vector2 at, float height)[]? m_levelled;
+        private (Vector2 at, float overlap)[]? m_overlaps;
         private object? m_storing;
         internal int Flags;
 
         internal static PlanningState Now() => new()
         {
             m_held = HeldPoints?.ToArray(), m_wiggleHeld = RoadWiggle.HeldAt?.ToArray(), m_levelled = LevelledEnds?.ToArray(),
-            m_storing = RoadTerrainModifier.StoringNow, Flags = FlagsNow(),
+            m_overlaps = LevelledOverlaps?.ToArray(), m_storing = RoadTerrainModifier.StoringNow, Flags = FlagsNow(),
         };
 
         /// <summary>The switches of what the road being planned has set on this thread (<see cref="Flags"/>), the last resort and
@@ -84,16 +84,23 @@ public static partial class RoadSpatialGrid
             (LocationEnds.start ? 1 : 0) | (LocationEnds.end ? 2 : 0) | (StairStarts.start ? 4 : 0) | (StairStarts.end ? 8 : 0)
                 | (SuppressWiggle ? 16 : 0) | (RoadSwitchbacks.SuppressFillets ? 32 : 0) | (RoadSwitchbacks.SuppressSwitchbacks ? 64 : 0)
                 | (RoadSwitchbacks.SuppressBends ? 128 : 0) | (RoadSwitchbacks.LeastBends ? 256 : 0) | (RoadPitches.LastResort ? 512 : 0)
-                | (RoadGrade.InTrial ? 1024 : 0) | (ShapedBeforeCrossings ? 2048 : 0);
+                | (RoadGrade.InTrial ? 1024 : 0) | (ShapedBeforeCrossings ? 2048 : 0)
+                | (StructureEndsHeld.start ? 4096 : 0) | (StructureEndsHeld.end ? 8192 : 0);
 
         internal bool Same(PlanningState o)
         {
             if (Flags != o.Flags || !ReferenceEquals(m_storing, o.m_storing)) return false;
             if (!RoadSpatialGrid.Same(m_held, o.m_held) || !RoadSpatialGrid.Same(m_wiggleHeld, o.m_wiggleHeld)) return false;
-            if (m_levelled == null || o.m_levelled == null) return m_levelled == o.m_levelled;
-            if (m_levelled.Length != o.m_levelled.Length) return false;
-            for (int i = 0; i < m_levelled.Length; i++)
-                if (!RoadSpatialGrid.Same(m_levelled[i].at, o.m_levelled[i].at) || !RoadSpatialGrid.Same(m_levelled[i].height, o.m_levelled[i].height)) return false;
+            if (!SamePairs(m_levelled, o.m_levelled)) return false;
+            return SamePairs(m_overlaps, o.m_overlaps);
+        }
+
+        private static bool SamePairs((Vector2 a, float b)[]? x, (Vector2 a, float b)[]? y)
+        {
+            if (x == null || y == null) return x == y;
+            if (x.Length != y.Length) return false;
+            for (int i = 0; i < x.Length; i++)
+                if (!RoadSpatialGrid.Same(x[i].a, y[i].a) || !RoadSpatialGrid.Same(x[i].b, y[i].b)) return false;
             return true;
         }
     }
@@ -104,7 +111,7 @@ public static partial class RoadSpatialGrid
         public Vector2[] Path = null!;
         public float Width, MinHeight;
         public float? StartGround, EndGround;
-        public Vector2? LocationStart, LocationEnd;
+        public RoadLocationProtection.Targets Locations;
         public WorldGenerator World = null!;
         public bool FollowTerrain, CheckLocations;
         public PlanningState State = null!;
@@ -114,7 +121,7 @@ public static partial class RoadSpatialGrid
         {
             if (o is null || Hash != o.Hash || FollowTerrain != o.FollowTerrain || CheckLocations != o.CheckLocations || !ReferenceEquals(World, o.World)) return false;
             if (!Same(Width, o.Width) || !Same(MinHeight, o.MinHeight) || !Same(StartGround, o.StartGround) || !Same(EndGround, o.EndGround)) return false;
-            if (!Same(LocationStart, o.LocationStart) || !Same(LocationEnd, o.LocationEnd)) return false;
+            if (!Locations.Same(o.Locations)) return false;
             return Same(Path, o.Path) && State.Same(o.State);
         }
 
@@ -126,7 +133,7 @@ public static partial class RoadSpatialGrid
     {
         public PlannedPath? Plan;
         public string? LastRefusal;
-        public Vector2? RefusedAt;
+        public Vector2? RefusedAt, RefusedPiece;
         public int Filleted;
         /// <summary>Whether it shaped its line (RoadSwitchbacks.Shape, which rewrites the Last* below; a piece that follows the
         /// terrain does not), and whether it found a climb too steep for its rests (which rewrites the last one).</summary>
@@ -146,7 +153,7 @@ public static partial class RoadSpatialGrid
         var asked = new PieceAsked
         {
             Path = path.ToArray(), Width = width, MinHeight = minHeight, StartGround = startGround, EndGround = endGround,
-            LocationStart = locations.Start, LocationEnd = locations.End, World = worldGen, FollowTerrain = followTerrain, CheckLocations = checkLocations,
+            Locations = locations, World = worldGen, FollowTerrain = followTerrain, CheckLocations = checkLocations,
             State = PlanningState.Now(),
         };
         unchecked
@@ -164,17 +171,17 @@ public static partial class RoadSpatialGrid
     /// <summary>The piece (<see cref="PlanRoadPathFresh"/>), or, while this thread remembers its pieces (<see cref="RemembersPlans"/>)
     /// and the piece is planned on the ground itself, the one planned already on the same network with the same asking,
     /// answered as it was.</summary>
-    private static PlannedPath? PlanRoadPath(List<Vector2> path, float width, WorldGenerator worldGen,
+    private static PlannedPath? PlanRoadPath(List<Vector2> path, float width, WorldGenerator worldGen, RoadRules rules,
         float? startGround, float? endGround, bool followTerrain, float minHeight,
         System.Func<Vector2, float>? terrainHeight, bool checkLocations, RoadLocationProtection.Targets locations)
     {
-        if (!t_remembers || terrainHeight != null || path == null || worldGen == null)
-            return PlanRoadPathFresh(path!, width, worldGen!, startGround, endGround, followTerrain, minHeight, terrainHeight, checkLocations, locations);
+        if (!t_remembers || terrainHeight != null || path == null || worldGen == null || Preshaped != null)
+            return PlanRoadPathFresh(path!, width, worldGen!, rules, startGround, endGround, followTerrain, minHeight, terrainHeight, checkLocations, locations);
         int network = RoadNetworkGenerator.IslandNetworkVersion;
-        var remembered = t_remembered ??= new Dictionary<PieceAsked, PieceAnswered>();
-        if (network != t_rememberedNetwork) { remembered.Clear(); t_rememberedNetwork = network; }
+        var remembered = t_remembered ??= new GenerationCache<PieceAsked, PieceAnswered>("pieces", MostRemembered, CacheEviction.ClearAll, 4000);
+        remembered.Enter(network, roadRules: rules);
         PieceAsked asked = Asking(path, width, worldGen, startGround, endGround, followTerrain, minHeight, checkLocations, locations);
-        if (remembered.TryGetValue(asked, out PieceAnswered? known)) return Replay(known);
+        if (remembered.TryGet(asked, out PieceAnswered? known)) return Replay(known);
 
         int rests = RoadPitches.RestsRefusals, shapes = RoadSwitchbacks.Shapes;
         List<Vector2>? restless = RoadPitches.t_tooSteepForRests;
@@ -182,19 +189,18 @@ public static partial class RoadSpatialGrid
         RoadGrade.RecordedSteepest = float.NegativeInfinity;
         PlannedPath? plan;
         float steepest;
-        try { plan = PlanRoadPathFresh(path, width, worldGen, startGround, endGround, followTerrain, minHeight, terrainHeight, checkLocations, locations); }
+        try { plan = PlanRoadPathFresh(path, width, worldGen, rules, startGround, endGround, followTerrain, minHeight, terrainHeight, checkLocations, locations); }
         finally { steepest = RoadGrade.RecordedSteepest; RoadGrade.RecordedSteepest = Mathf.Max(steepestBefore, steepest); }
         // A piece that wrote to the network (none does) or met another network is not remembered.
         if (RoadNetworkGenerator.IslandNetworkVersion != network) return plan;
-        if (remembered.Count >= MostRemembered) remembered.Clear();
-        remembered[asked] = new PieceAnswered
+        remembered.Set(asked, new PieceAnswered
         {
-            Plan = plan?.Copy(), LastRefusal = LastRefusal, RefusedAt = RefusedAt,
+            Plan = plan?.Copy(), LastRefusal = LastRefusal, RefusedAt = RefusedAt, RefusedPiece = t_refusedPiece,
             Filleted = RoadSwitchbacks.LastFilleted, Shaped = RoadSwitchbacks.Shapes != shapes,
             Restless = !ReferenceEquals(RoadPitches.t_tooSteepForRests, restless), Curve = Copy(RoadSwitchbacks.LastCurve), Widths = Copy(RoadSwitchbacks.LastWidths),
             TurnRefusal = RoadSwitchbacks.LastRefusal, TurnRefusedAt = RoadSwitchbacks.LastRefusalAt,
             TooSteepForRests = Copy(RoadPitches.t_tooSteepForRests), RestsRefusals = RoadPitches.RestsRefusals - rests, Steepest = steepest,
-        };
+        });
         return plan;
     }
 
@@ -207,6 +213,7 @@ public static partial class RoadSpatialGrid
         System.Threading.Interlocked.Increment(ref s_recalled);
         LastRefusal = known.LastRefusal;
         RefusedAt = known.RefusedAt;
+        t_refusedPiece = known.RefusedPiece;
         RoadSwitchbacks.LastFilleted = known.Filleted;
         if (known.Shaped)
         {

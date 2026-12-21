@@ -12,67 +12,43 @@ public static partial class RoadNetworkGenerator
     internal delegate List<(string name, Vector3 position, float radius)> Replacer(
         IReadOnlyList<(string name, Vector3 position, float radius)> kept, ISet<(float, float)> tried, int count);
 
-    /// <summary>The shipped Roads.ReplaceUnreachableLocations: on.</summary>
-    internal const bool DefaultReplaceUnreached = true;
-    /// <summary>On by default (the setting Roads.ReplaceUnreachableLocations): a chosen destination that ends unreached is
-    /// replaced by another on its island, drawn by the selection's own rule (<see cref="SelectReplacements"/>), at most one for
-    /// each unreached one and one more round for replacements that end unreached. Off, no replacement round runs and each
-    /// island keeps its first picks; the last resort still runs over them. Set between generations only
-    /// (ProceduralRoadsPlugin.ApplyConfiguration waits for a generation to end), so one generation reads one value.</summary>
-    internal static bool ReplaceUnreached = DefaultReplaceUnreached;
-    /// <summary>Debug switch (off): one log line per destination with its attempts, failures and time.</summary>
-    internal static bool LogDestinationAttempts = false;
     /// <summary>How many rounds of replacements an island takes: the first for its unreached destinations, one more for
     /// replacements that end unreached.</summary>
     internal const int ReplacementRounds = 2;
 
-    /// <summary>One destination's attempts on its island (<see cref="LogDestinationAttempts"/>).</summary>
-    private sealed class DestinationAttempts
-    {
-        internal int Tries, Failed, Round;
-        internal long Ticks;
-    }
-
     internal static int m_replacementsTried, m_replacementsReached;
 
-    internal static void GenerateRoutedRoads(Vector3 start, float radius,
-        List<(string name,Vector3 position,float radius)> locations, Replacer? replace = null, int islandId = 0)
+    /// <summary>One island's roads from its root <paramref name="start"/> (the spawn's Location on its island; null: none, the planner's
+    /// tree starts from a destination, <see cref="RoadConnectionPlanner.Connect"/>).</summary>
+    internal static void GenerateRoutedRoads(Vector3? start, float radius,
+        List<(string name,Vector3 position,float radius)> locations, RoadRules rules, Replacer? replace = null, int islandId = 0)
     {
         // This thread's own: build and join both run inside the parallel
         // island loop, and a pathfinder's AlreadyOnNetwork and LastPathCost are
         // read straight after the call that sets them.
         var finder = Finder;
         if (finder == null) return;
-        // The island's searches remembered while it is planned (RoadPathfinder.RemembersSearches, where the generation keeps
-        // them: GenerationMemory.KeepsSearches): one asked again on the network as it stands is answered as it was made.
-        finder.RemembersSearches = GenerationMemory.KeepsSearches;
-        // And its pieces of road planned (RoadSpatialGrid.RemembersPlans, GenerationMemory.KeepsPlans), as its searches are.
-        RoadSpatialGrid.RemembersPlans = GenerationMemory.KeepsPlans;
+        // The island's searches remembered while it is planned (RoadPathfinder.RemembersSearches): one asked again on the
+        // network as it stands is answered as it was made.
+        finder.RemembersSearches = true;
+        // And its pieces of road planned (RoadSpatialGrid.RemembersPlans), as its searches are.
+        RoadSpatialGrid.RemembersPlans = true;
         t_restsRefusedEnds = new HashSet<(float, float)>();
         // Its start's ways in are recorded and judged as any Location's, the edge point's too (WayEnd).
-        t_islandStart = new Vector2(start.x, start.z);
-        try { RouteIsland(finder, start, radius, locations, replace, islandId); }
+        t_islandStart = start is Vector3 s ? new Vector2(s.x, s.z) : null;
+        try { RouteIsland(finder, start, radius, locations, replace, islandId, rules); }
         finally { finder.RemembersSearches = false; RoadSpatialGrid.RemembersPlans = false; t_restsRefusedEnds = null; t_islandStart = null; }
     }
 
-    private static void RouteIsland(RoadPathfinder finder, Vector3 start, float radius,
-        List<(string name,Vector3 position,float radius)> locations, Replacer? replace, int islandId)
+    private static void RouteIsland(RoadPathfinder finder, Vector3? start, float radius,
+        List<(string name,Vector3 position,float radius)> locations, Replacer? replace, int islandId, RoadRules rules)
     {
         var world = GenerationWorld;
-        var plannerLocations = new List<RoadConnectionPlanner.Location> { new("Start",start,radius) };
+        // Index 0 is the start in every round (the plan, the replacement rounds) and among the off-level anchors; with no root
+        // (start null) it is no location: the planner never prices or builds it, and no anchor is taken from it.
+        bool rooted = start.HasValue;
+        var plannerLocations = new List<RoadConnectionPlanner.Location> { new("Start",start ?? Vector3.zero,radius) };
         int target = locations.Count;
-        var attempts = new Dictionary<(float, float), DestinationAttempts>();
-        DestinationAttempts Of(Vector3 p)
-        {
-            var key = LocationKey(new Vector2(p.x, p.z));
-            if (!attempts.TryGetValue(key, out var a)) attempts[key] = a = new DestinationAttempts();
-            return a;
-        }
-        T Timed<T>(Vector3 p, System.Func<T> run)
-        {
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            try { return run(); } finally { Of(p).Ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; }
-        }
         // A location whose landing turns with it goes onto the roads only placed before them (PlacedLocations.NotPlaced):
         // one not placed is not planned for, and is counted a destination not reached (Reached). Planned locations keep
         // their index among the destinations for the loading panel.
@@ -90,7 +66,7 @@ public static partial class RoadNetworkGenerator
             }
             planned.Add(i);
             plannerLocations.Add(new(location.name,location.position,location.radius));
-            NoteCustomLocation(location.name,location.position);
+            NoteCustomLocation(location.name,location.position, rules);
         }
         // Generation-local samples, released after this island. No route-history
         // recorder or study instrumentation is shipped.
@@ -104,8 +80,12 @@ public static partial class RoadNetworkGenerator
         // own, built exactly as the serial one is; the cost of a pair does not
         // depend on which finder asked.
         var activity=IslandActivity;
+        var sharedCrossings = new RoadPathfinder.IslandCrossingCache();
+        finder.ShareIslandCrossings(sharedCrossings);
         using var pricers = new System.Threading.ThreadLocal<RoadPathfinder>(
-            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadWidth)); f.Activity = activity; return f; }, trackAllValues: true);
+            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), finder.Rules); f.Activity = activity; f.ShareIslandCrossings(sharedCrossings); return f; }, trackAllValues: true);
+        try
+        {
         // Every pair's price, kept for a location's second attempt (ReachOffLevel): its cheapest road from a location already
         // reached, without searching the pairs again.
         var prices = new System.Collections.Concurrent.ConcurrentDictionary<(Vector3, Vector3), float>();
@@ -113,10 +93,11 @@ public static partial class RoadNetworkGenerator
         int island=CrossIslandReads.Current;
         // A pair asked again by a replacement round is not searched again: the price does not depend on the network.
         var asked = new System.Collections.Concurrent.ConcurrentDictionary<(Vector3, Vector3), float?>();
+        int pricingVersion = IslandNetworkVersion;
         float? Price(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
             if (asked.TryGetValue((a.Position, b.Position), out float? known) || asked.TryGetValue((b.Position, a.Position), out known)) return known;
-            float? cost = CrossIslandReads.On(island,()=>PriceAs(a,b));
+            float? cost = WithIslandNetworkVersion(pricingVersion, () => CrossIslandReads.On(island,()=>PriceAs(a,b)));
             asked[(a.Position, b.Position)] = cost;
             return cost;
         }
@@ -126,7 +107,7 @@ public static partial class RoadNetworkGenerator
             Vector2 from=Ground(a),to=Ground(b);
             if (OpenSeaOnLine(world,from,to)) return null;
             var pricer = RoadParallel.PricingWorkers > 1 ? pricers.Value! : finder;
-            var path=pricer.FindPath(from,to,RoadPathfinder.PricingIterations,new RoadLocationProtection.Targets(Location(a),Location(b)));
+            var path=pricer.FindPath(from,to,pricer.PricingIterations,new RoadLocationProtection.Targets(Location(a),Location(b)));
             float? cost = path != null && path.Count>=2 ? pricer.LastPathCost : null;
             if (cost is float c && !float.IsNaN(c) && !float.IsInfinity(c)) prices[(a.Position, b.Position)] = c;
             return cost;
@@ -134,20 +115,21 @@ public static partial class RoadNetworkGenerator
         bool Build(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
             activity?.Connecting(b.Name,Vector3.Distance(a.Position,b.Position));
-            return Timed(b.Position, () => GenerateRoad(a.Position,a.Radius,b.Position,b.Radius,RoadWidth,$"{a.Name} -> {b.Name}",hints));
+            return GenerateRoad(a.Position,a.Radius,b.Position,b.Radius,RoadConstants.RoadWidth,$"{a.Name} -> {b.Name}",hints, rules);
         }
-        bool Join(RoadConnectionPlanner.Location location) => Timed(location.Position, () => JoinLocation(finder,world,hints,location));
+        bool Join(RoadConnectionPlanner.Location location) => JoinLocation(finder,world,hints,location, rules);
         // The planner asks a location's join again with each of its candidate edges; where it failed and nothing was
         // written to the island's network since, it fails again the same way (FailedJoins), so it is not run again.
         var joins = new FailedJoins(Join);
         // One round of the planner over these locations (the start first), then the second attempt for each Location from
         // index `from` on.
-        void Plan(List<RoadConnectionPlanner.Location> round, int from, System.Action<int> settled, int number)
+        void Plan(List<RoadConnectionPlanner.Location> round, int from, System.Action<int> settled)
         {
-            RoadConnectionPlanner.Connect(round,Price,Build,joins.Join,GetLocationPriority,
+            pricingVersion = IslandNetworkVersion;
+            RoadConnectionPlanner.Connect(round,Price,Build,joins.Join,name => GetLocationPriority(name, rules),
                 (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
                 settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"),
-                (index, ok) => { if (index >= from) { var a = Of(round[index].Position); a.Tries++; if (!ok) a.Failed++; } });
+                null, rooted);
             // The second attempt: a location outside the Mountains that no road reaches at height is tried once more
             // without it (ReachOffLevel), only once every location had its first: a road to another may yet pass it level. As the
             // planner tries a location, cheaply: the join to the network (its own retries), then its one cheapest priced road from a
@@ -156,35 +138,36 @@ public static partial class RoadNetworkGenerator
             {
                 RoadLifecycleManager.ThrowIfCancellationRequested();
                 var location = round[k];
-                Of(location.Position).Round = number;
                 ReachOffLevel(location.Name, location.Position, location.Radius, () =>
                 {
-                    Of(location.Position).Tries++;
                     if (Join(location)) return true;
                     int best_from = -1; float best = float.MaxValue;
                     for (int o = 0; o < round.Count; o++)
                     {
                         var other = round[o];
-                        if (o == k || !(prices.TryGetValue((other.Position, location.Position), out float c) || prices.TryGetValue((location.Position, other.Position), out c))
-                            || c >= best || o > 0 && !Reached(other.Position, other.Radius, other.Name)) continue;
+                        if (o == k || o == 0 && !rooted || !(prices.TryGetValue((other.Position, location.Position), out float c) || prices.TryGetValue((location.Position, other.Position), out c))
+                            || c >= best || o > 0 && !Reached(other.Position, other.Radius, rules, other.Name)) continue;
                         best = c; best_from = o;
                     }
                     return best_from >= 0 && Build(round[best_from], location);
-                });
+                }, rules);
             }
         }
-        Plan(plannerLocations, 1, index => { if (index > 0) SettleDestination(locations,planned[index-1]); RefreshDestinationsReached(locations); }, 0);
-        // Replacements (ReplaceUnreached): as many as the destinations left unreached, drawn by the selection's rule, planned as
+        Plan(plannerLocations, 1, index => { if (index > 0) SettleDestination(locations,planned[index-1], rules); RefreshDestinationsReached(locations, rules); });
+        // Replacements (always on; none when a caller gives no replacer): as many as the destinations left unreached, drawn by the selection's rule, planned as
         // the island's own were; then once more for the replacements left unreached.
-        int unreachedFirst = CountUnreached(locations, 0, locations.Count);
+        int unreachedFirst = CountUnreached(locations, 0, locations.Count, rules);
         int[] tried = new int[ReplacementRounds], reached = new int[ReplacementRounds];
         if (replace != null)
-            (tried, reached) = ReplaceUnreachedRounds(locations, d => Reached(d.position, d.radius, d.name), replace, (picks, kept, number) =>
+            (tried, reached) = ReplaceUnreachedRounds(locations, d => Reached(d.position, d.radius, rules, d.name), replace, (picks, kept, number) =>
             {
-                foreach (var d in picks) NoteCustomLocation(d.name, d.position);
+                foreach (var d in picks) NoteCustomLocation(d.name, d.position, rules);
                 var round = ReplacementRound(plannerLocations[0], kept, picks);
-                Plan(round, round.Count - picks.Count, _ => RefreshDestinationsReached(locations), number);
+                Plan(round, round.Count - picks.Count, _ => RefreshDestinationsReached(locations, rules));
             });
+        // Component-stitching post-pass: join genuine same-island disconnected road components via budgeted MSMT-A*
+        // before the last-resort pitch pass.
+        StitchComponents(finder, world, start, radius, locations, hints, islandId, rules);
         // The last resort (RoadPitches.AsLastResort), once every other attempt had its turn: each destination still unreached
         // whose roads were refused with a climb too steep for its rests (t_restsRefusedEnds), in the island's order, tried once
         // more as the planner tries a location (its join, then its one cheapest priced road from a location reached or the
@@ -195,51 +178,44 @@ public static partial class RoadNetworkGenerator
             {
                 RoadLifecycleManager.ThrowIfCancellationRequested();
                 var centre = new Vector2(d.position.x, d.position.z);
-                if (!restless.Contains(LocationKey(centre)) || Reached(d.position, d.radius, d.name)) continue;
+                if (!restless.Contains(LocationKey(centre)) || Reached(d.position, d.radius, rules, d.name)) continue;
                 var location = new RoadConnectionPlanner.Location(d.name, d.position, d.radius);
                 System.Threading.Interlocked.Increment(ref m_lastResortDestinations);
                 bool reachedNow = RoadPitches.AsLastResort("the destination " + d.name + FormattableString.Invariant($" ({d.position.x:F0}, {d.position.z:F0})"), () =>
                 {
-                    Of(d.position).Tries++;
-                    if (Timed(d.position, () => JoinLocation(finder, world, hints, location)) && Reached(d.position, d.radius, d.name)) return true;
+                    if (JoinLocation(finder, world, hints, location, rules) && Reached(d.position, d.radius, rules, d.name)) return true;
                     RoadConnectionPlanner.Location? from = null; float best = float.MaxValue;
-                    var anchors = new List<RoadConnectionPlanner.Location> { plannerLocations[0] };
+                    var anchors = new List<RoadConnectionPlanner.Location>();
+                    if (rooted) anchors.Add(plannerLocations[0]);
                     foreach (var o in locations)
-                        if (!o.position.Equals(d.position) && Reached(o.position, o.radius, o.name)) anchors.Add(new(o.name, o.position, o.radius));
+                        if (!o.position.Equals(d.position) && Reached(o.position, o.radius, rules, o.name)) anchors.Add(new(o.name, o.position, o.radius));
                     for (int o = 0; o < anchors.Count; o++)
                     {
                         var other = anchors[o];
                         if (!(prices.TryGetValue((other.Position, d.position), out float c) || prices.TryGetValue((d.position, other.Position), out c)) || c >= best) continue;
                         best = c; from = other;
                     }
-                    return from is RoadConnectionPlanner.Location anchor && Build(anchor, location) && Reached(d.position, d.radius, d.name);
+                    return from is RoadConnectionPlanner.Location anchor && Build(anchor, location) && Reached(d.position, d.radius, rules, d.name);
                 });
                 if (reachedNow) System.Threading.Interlocked.Increment(ref m_lastResortReached);
             }
         System.Threading.Interlocked.Add(ref m_replacementsTried, tried.Sum());
         System.Threading.Interlocked.Add(ref m_replacementsReached, reached.Sum());
-        if (replace != null || LogDestinationAttempts)
+        if (replace != null)
         {
-            int reachedNow = locations.Count - CountUnreached(locations, 0, locations.Count);
-            Log.LogInfo(FormattableString.Invariant(
+            int reachedNow = locations.Count - CountUnreached(locations, 0, locations.Count, rules);
+            Log.LogDebug(FormattableString.Invariant(
                 $"Replacements, island {islandId}: target {target}, reached first {target - unreachedFirst}, replacements {tried[0]}/{reached[0]} then {tried[1]}/{reached[1]} (tried/reached), chosen reached {reachedNow} of target {target} ({locations.Count} chosen)"));
         }
-        if (LogDestinationAttempts)
-            for (int i = 0; i < locations.Count; i++)
-            {
-                var d = locations[i];
-                var a = Of(d.position);
-                bool r = Reached(d.position, d.radius, d.name);
-                Log.LogInfo(FormattableString.Invariant(
-                    $"Destination, island {islandId} {d.name} at ({d.position.x:F0}, {d.position.z:F0}): round {(i < target ? 0 : a.Round)}, tries {a.Tries}, failed {a.Failed}, {a.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0} ms, {(r ? "reached" : "unreached: " + UnreachedWhy(d.position))}"));
-            }
         // These are thrown away at the end of this island, so their memo
         // counters have to be collected before they go.
         foreach (var pricer in pricers.Values) pricer.FoldTerrainMemoCounters();
+        }
+        finally { finder.ShareIslandCrossings(null); }
     }
 
     /// <summary>
-    /// The replacement rounds (<see cref="ReplaceUnreached"/>): as many replacements as <paramref name="locations"/> left
+    /// The replacement rounds (always on): as many replacements as <paramref name="locations"/> left
     /// unreached, drawn by <paramref name="replace"/> (never one chosen or tried before) and planned by <paramref name="plan"/>
     /// (the replacements, the destinations still standing, the round's number), appended to <paramref name="locations"/>; then,
     /// up to <see cref="ReplacementRounds"/>, as many again as that round's replacements left unreached. Returns, per round,
@@ -286,10 +262,10 @@ public static partial class RoadNetworkGenerator
         return round;
     }
 
-    private static int CountUnreached(List<(string name, Vector3 position, float radius)> locations, int from, int to)
+    private static int CountUnreached(List<(string name, Vector3 position, float radius)> locations, int from, int to, RoadRules rules)
     {
         int n = 0;
-        for (int i = from; i < to; i++) if (!Reached(locations[i].position, locations[i].radius, locations[i].name)) n++;
+        for (int i = from; i < to; i++) if (!Reached(locations[i].position, locations[i].radius, rules, locations[i].name)) n++;
         return n;
     }
 
@@ -298,12 +274,291 @@ public static partial class RoadNetworkGenerator
     /// away from it, up to <see cref="JoinRetries"/> more times. The search returns only its cheapest level junction: a road
     /// there that could not be built (its ends too steep once its turns were flattened, a ridge at the junction, the junction
     /// point itself out of a road search's reach) would cut the location off where another level junction would take it.</summary>
-    internal static bool JoinLocation(RoadPathfinder finder, WorldGenerator world, List<Vector2> hints, RoadConnectionPlanner.Location location)
+    internal static bool JoinLocation(RoadPathfinder finder, WorldGenerator world, List<Vector2> hints, RoadConnectionPlanner.Location location, RoadRules rules)
     {
         if (hints.Count==0) return false;
         Vector2 from=RoadEndpoint.FindGround(world,new Vector2(location.Position.x,location.Position.z),location.Radius);
         return JoinTo(finder,from,hints,location.Name,location.Position,location.Radius,null,
-            () => Reached(location.Position, location.Radius, location.Name),hints);
+            () => Reached(location.Position, location.Radius, rules, location.Name),hints, rules);
+    }
+
+    /// <summary>The five tiers of a Location-to-network join (<see cref="JoinTo"/>), tried in strict order,
+    /// each only if the earlier tier finds no way: (1) entrance/door, (2) landing near entrance, (3) anywhere on landing,
+    /// (4) the Location's ring as <see cref="Reached"/> judges it, (5) forward fallback via <see cref="JoinOnce"/>.</summary>
+    internal enum ReverseLegTier { None = 0, Entrance = 1, LandingNearEntrance = 2, AnywhereOnLanding = 3, Ring = 4, Forward = 5 }
+
+    /// <summary>One start point of a reversed Location-to-network tier (<see cref="ReverseLegStarts"/>).</summary>
+    internal readonly struct ReverseLegStart
+    {
+        public readonly Vector2 At;
+        public readonly float Cost;
+        public readonly PlacedLocationShape? Shape;
+        public ReverseLegStart(Vector2 at, float cost, PlacedLocationShape? shape) { At = at; Cost = cost; Shape = shape; }
+    }
+
+    /// <summary>Active reversed Location-to-network join on this thread (<see cref="JoinTo"/>, read by <see cref="GenerateRoadCore"/>,
+    /// <see cref="PlanSearchedPath"/>, <see cref="PlanCandidate"/>, <see cref="PlanLocationEnds"/> and <see cref="Replan"/>).</summary>
+    private sealed class ReverseJoinContext
+    {
+        public readonly ReverseLegTier Tier;
+        public readonly PlacedLocation? Placed;
+        public readonly ReverseLegStart[] Starts;
+        public readonly (Vector2 at, float cost)[] SearchStarts;
+        public readonly IReadOnlyList<Vector2> Hints;
+        public readonly System.Func<Vector2, bool>? TargetAllowed;
+        public readonly System.Func<bool> IsServed;
+        public readonly RoadPathfinder.InsideLocationDeparture? InsideDeparture;
+        public readonly bool RingUsesDoors;
+        public readonly bool RingRequiresLanding;
+        public Vector2 ChosenStart;
+        public PlacedLocationShape? ChosenShape;
+        public Vector2 ChosenEnd;
+        /// <summary>The choice the road this leg keeps was planned with (<see cref="ChooseReverse"/>).</summary>
+        public ReverseChoice Chosen => new(ChosenStart, ChosenShape, ChosenEnd);
+        public bool FoundRoute;
+        public bool IsLandingTier => Tier is ReverseLegTier.Entrance or ReverseLegTier.LandingNearEntrance or ReverseLegTier.AnywhereOnLanding;
+
+        public ReverseJoinContext(ReverseLegTier tier, PlacedLocation? placed, List<ReverseLegStart> starts, IReadOnlyList<Vector2> hints,
+            System.Func<Vector2, bool>? targetAllowed, System.Func<bool> isServed, RoadPathfinder.InsideLocationDeparture? insideDeparture,
+            bool ringUsesDoors, bool ringRequiresLanding)
+        {
+            Tier = tier;
+            Placed = placed;
+            Starts = starts.ToArray();
+            SearchStarts = new (Vector2 at, float cost)[Starts.Length];
+            for (int i = 0; i < Starts.Length; i++) SearchStarts[i] = (Starts[i].At, Starts[i].Cost);
+            Hints = hints;
+            TargetAllowed = targetAllowed;
+            IsServed = isServed;
+            InsideDeparture = insideDeparture;
+            RingUsesDoors = ringUsesDoors;
+            RingRequiresLanding = ringRequiresLanding;
+        }
+    }
+
+    /// <summary>What a reversed join's search chose (<see cref="ReverseJoinContext"/>): the start it left from, that start's shape,
+    /// and the network point it ends at (the junction it joins at, <see cref="t_joiningAt"/>). Carried by every plan of a reversed
+    /// join (<see cref="RoadPlan.Reverse"/>): its first search's, and each re-route's (<see cref="Replan"/>).</summary>
+    internal readonly record struct ReverseChoice(Vector2 Start, PlacedLocationShape? Shape, Vector2 End);
+
+    /// <summary>The one writer of a reversed join's choice: the leg's chosen start, shape and end, and the junction this thread's
+    /// road joins at (<see cref="t_joiningAt"/>), as the plans planned with it and the road that keeps one read them.</summary>
+    private static void ChooseReverse(ReverseJoinContext rev, ReverseChoice choice)
+    {
+        rev.ChosenStart = choice.Start;
+        rev.ChosenShape = choice.Shape;
+        rev.ChosenEnd = choice.End;
+        t_joiningAt = choice.End;
+    }
+
+    [System.ThreadStatic] private static ReverseJoinContext? t_reverseJoin;
+    [System.ThreadStatic] private static Vector2? t_ringRequiresLanding;
+    /// <summary>Which tier last built a Location-to-network join on this thread (<see cref="ReverseLegTier.None"/> where none did).</summary>
+    [System.ThreadStatic] internal static ReverseLegTier LastReverseLegTier;
+    private static readonly int[] m_reverseTierTried = new int[6];
+    private static readonly int[] m_reverseTierBuilt = new int[6];
+    private static int m_reverseTierFailed;
+
+    private static void ResetReverseLeg()
+    {
+        for (int i = 0; i < m_reverseTierTried.Length; i++) { m_reverseTierTried[i] = 0; m_reverseTierBuilt[i] = 0; }
+        m_reverseTierFailed = 0;
+    }
+
+    private static void LogReverseLeg()
+    {
+        if (!RoadsLog) return;
+        int totalBuilt = m_reverseTierBuilt[1] + m_reverseTierBuilt[2] + m_reverseTierBuilt[3] + m_reverseTierBuilt[4] + m_reverseTierBuilt[5];
+        Log.LogDebug(FormattableString.Invariant(
+            $"  Reverse leg joins (entries: {totalBuilt + m_reverseTierFailed}): built {totalBuilt} [T1-door {m_reverseTierTried[1]}/{m_reverseTierBuilt[1]}, T2-near {m_reverseTierTried[2]}/{m_reverseTierBuilt[2]}, T3-landing {m_reverseTierTried[3]}/{m_reverseTierBuilt[3]}, T4-ring {m_reverseTierTried[4]}/{m_reverseTierBuilt[4]}, T5-forward {m_reverseTierTried[5]}/{m_reverseTierBuilt[5]}]; failed {m_reverseTierFailed}"));
+    }
+
+    /// <summary>The start points for one tier of a reversed Location-to-network join, reusing <see cref="Reached"/>,
+    /// <see cref="LandingReached"/>, <see cref="PlacedLocationShape.DoorLandings"/>, <see cref="PlacedLocationShape.Ends"/>,
+    /// <see cref="RingEnterable"/>, <see cref="OwnLandingOnly"/>, <see cref="OffLevelAt"/>, <see cref="BehindRidge"/> and
+    /// <see cref="DoorsOf"/>. No new reach constant.</summary>
+    internal static List<ReverseLegStart> ReverseLegStarts(ReverseLegTier tier, Vector2 point, float radius, string? name,
+        IReadOnlyList<Vector2>? hints, RoadRules rules, IReadOnlyList<Vector2>? earlierStarts, out PlacedLocation? placed, out bool ringUsesDoors) =>
+        ReverseLegStarts(tier, point, radius, name, hints, rules, earlierStarts, out placed, out ringUsesDoors, out _);
+
+    internal static List<ReverseLegStart> ReverseLegStarts(ReverseLegTier tier, Vector2 point, float radius, string? name,
+        IReadOnlyList<Vector2>? hints, RoadRules rules, IReadOnlyList<Vector2>? earlierStarts, out PlacedLocation? placed,
+        out bool ringUsesDoors, out bool ringRequiresLanding)
+    {
+        placed = radius > 0f && PlacedLocations.TryGetReady(point, out PlacedLocation ready) ? ready : null;
+        ringUsesDoors = false;
+        ringRequiresLanding = false;
+        var starts = new List<ReverseLegStart>();
+        if (radius <= 0f) return starts;
+        var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
+        float clearance = walker.Margin + RoadLocationEntry.EndSlack;
+
+        bool SeenNear(Vector2 p, float dist)
+        {
+            float d2 = dist * dist;
+            if (earlierStarts != null)
+                for (int i = 0; i < earlierStarts.Count; i++)
+                    if ((earlierStarts[i] - p).sqrMagnitude <= d2) return true;
+            for (int i = 0; i < starts.Count; i++)
+                if ((starts[i].At - p).sqrMagnitude <= d2) return true;
+            return false;
+        }
+
+        PlacedLocation? loc = placed;
+        bool WalkableAt(Vector2 p) => GenerationWorld != null
+            ? RoadWater.Walked(GenerationWorld, p)
+            : RoadWater.BuiltDry(loc!.Ground(p.x, p.y));
+
+        switch (tier)
+        {
+            case ReverseLegTier.Entrance:
+                if (placed == null || placed.Entrances.Count == 0) return starts;
+                foreach (PlacedLocationShape e in placed.Entrances)
+                {
+                    if (e.Door is not Vector2 door) continue;
+                    if (!WalkableAt(door) || !e.OnEntranceSide(door)
+                        || e.KeepsOff(door, walker) != "" || e.UnderItsRock(door, walker.Margin, placed.Ground))
+                        continue;
+                    if (!SeenNear(door, RoadLocationEntry.EndSlack))
+                        starts.Add(new ReverseLegStart(door, 0f, e));
+                }
+                return starts;
+
+            case ReverseLegTier.LandingNearEntrance:
+                if (placed == null) return starts;
+                if (placed.Entrances.Count > 0)
+                {
+                    foreach (PlacedLocationShape e in placed.Entrances)
+                    {
+                        if (e.Door is not Vector2 door) continue;
+                        foreach (var (at, _) in e.Ends(placed.Ground, door, clearance, RoadLocationEntry.RoadLandingTries, walker.BodyMargin))
+                            if (e.KeepsOff(at, walker) == "" && !SeenNear(at, RoadLocationEntry.EndSlack))
+                                starts.Add(new ReverseLegStart(at, Vector2.Distance(at, door), e));
+                    }
+                    if (placed.Fallback is PlacedLocationShape fb && fb.Door is Vector2 fbDoor)
+                    {
+                        foreach (var (at, _) in fb.Ends(placed.Ground, fbDoor, clearance, RoadLocationEntry.RoadLandingTries, walker.BodyMargin))
+                            if (fb.KeepsOff(at, walker) == "" && !SeenNear(at, RoadLocationEntry.EndSlack))
+                                starts.Add(new ReverseLegStart(at, Vector2.Distance(at, fbDoor), fb));
+                    }
+                }
+                else
+                {
+                    var ends = placed.Shape.Ends(placed.Ground, placed.Shape.Landing, clearance, RoadLocationEntry.RoadLandingTries, walker.BodyMargin);
+                    if (ends.Count == 0)
+                    {
+                        Vector2 aim = placed.Shape.LandingFor(clearance);
+                        if (WalkableAt(aim) && placed.Shape.KeepsOff(aim, walker) == ""
+                            && !placed.Shape.UnderItsRock(aim, walker.Margin, placed.Ground) && !SeenNear(aim, RoadLocationEntry.EndSlack))
+                            starts.Add(new ReverseLegStart(aim, 0f, placed.Shape));
+                    }
+                    else
+                    {
+                        foreach (var (at, _) in ends)
+                            if (!SeenNear(at, RoadLocationEntry.EndSlack))
+                                starts.Add(new ReverseLegStart(at, Vector2.Distance(at, placed.Shape.Landing), placed.Shape));
+                    }
+                }
+                return starts;
+
+            case ReverseLegTier.AnywhereOnLanding:
+                if (placed == null) return starts;
+                if (placed.Fallback is PlacedLocationShape area && area.LevelledArea)
+                {
+                    Vector2 refPoint = NearestHint(hints, placed.Centre) ?? placed.Centre;
+                    foreach (var (at, _) in area.Ends(placed.Ground, refPoint, clearance, int.MaxValue, walker.BodyMargin))
+                    {
+                        if (placed.BesideAMouth(area, at) != null) continue;
+                        if (!SeenNear(at, PlacedLocationShape.LevelGroundClearance))
+                            starts.Add(new ReverseLegStart(at, 0f, area));
+                    }
+                }
+                else if (placed.Entrances.Count == 0 && placed.Fallback == null)
+                {
+                    foreach (var (at, _) in placed.Shape.Landings(placed.Ground, clearance, int.MaxValue, walker.BodyMargin))
+                        if (!SeenNear(at, PlacedLocationShape.LevelGroundClearance))
+                            starts.Add(new ReverseLegStart(at, 0f, placed.Shape));
+                }
+                return starts;
+
+            case ReverseLegTier.Ring:
+                // Reuses Reached's exact ring eligibility: bosses and !RingEnterable placed locations (Mountain caves, door-only crypts)
+                // may still search from their ring ONLY when PlanArrival lays a 4 m road/approach stair onto their landing
+                // (ringRequiresLanding = true; NoWayOntoTheLanding refuses any road that would stand at their ring).
+                bool ringAllowed;
+                if (placed != null)
+                {
+                    ringAllowed = !OwnLandingOnly(placed.Record.Prefab) && RingEnterable(placed, rules);
+                    ringRequiresLanding = !ringAllowed;
+                }
+                else
+                {
+                    if (PlacedLocations.NotPlaced(point) || (name != null && OwnLandingOnly(name))) return starts;
+                    if (NoLevelDoor(point, radius, RoadConstants.RoadWidth, rules)) return starts;
+                    ringAllowed = true;
+                }
+                IReadOnlyList<RoadDoor> doors = DoorsOf(point, radius, RoadConstants.RoadWidth, rules);
+                if (ringRequiresLanding)
+                {
+                    foreach (RoadDoor d in doors)
+                        starts.Add(new ReverseLegStart(d.At, d.Price, null));
+                    if (starts.Count > 0)
+                    {
+                        ringUsesDoors = true;
+                        return starts;
+                    }
+                    if (GenerationWorld != null)
+                        starts.Add(new ReverseLegStart(RoadEndpoint.FindGround(GenerationWorld, point, radius), 0f, null));
+                    return starts;
+                }
+                float? standOff = StandOffLevel(point, radius, rules, name);
+                bool height = HeightNeeded(point);
+                bool onlyLevel = placed == null && OnlyLevelDoors(point, radius, rules) && doors.Any(d => d.Level);
+                foreach (RoadDoor d in doors)
+                {
+                    if (placed != null)
+                    {
+                        if (!placed.OnEntranceSide(d.At) || !OffLevelAt(point, radius, standOff, d.At, d.Height, rules)) continue;
+                    }
+                    else if (!height)
+                    {
+                        if (!OffLevelAt(point, radius, standOff, d.At, d.Height, rules)) continue;
+                    }
+                    else if (standOff is float own)
+                    {
+                        if (d.Height >= own ? !d.Level : !OffLevelAt(point, radius, standOff, d.At, d.Height, rules)) continue;
+                    }
+                    else
+                    {
+                        if (onlyLevel && !d.Level) continue;
+                    }
+                    starts.Add(new ReverseLegStart(d.At, d.Price, null));
+                }
+                if (starts.Count > 0)
+                {
+                    ringUsesDoors = true;
+                    return starts;
+                }
+                if ((doors.Count == 0 || standOff != null) && GenerationWorld != null)
+                    starts.Add(new ReverseLegStart(RoadEndpoint.FindGround(GenerationWorld, point, radius), 0f, null));
+                return starts;
+
+            default:
+                return starts;
+        }
+    }
+
+    private static Vector2? NearestHint(IReadOnlyList<Vector2>? hints, Vector2 to)
+    {
+        if (hints == null || hints.Count == 0) return null;
+        Vector2 best = hints[0];
+        float bestD2 = (best - to).sqrMagnitude;
+        for (int i = 1; i < hints.Count; i++)
+        {
+            float d2 = (hints[i] - to).sqrMagnitude;
+            if (d2 < bestD2) { bestD2 = d2; best = hints[i]; }
+        }
+        return best;
     }
 
     /// <summary>
@@ -315,37 +570,246 @@ public static partial class RoadNetworkGenerator
     /// a location by <paramref name="served"/> (its <see cref="Reached"/>), a plain point (none given) by
     /// <see cref="Reached(Vector2, System.Func{Vector2, bool})"/>, a way onto the network it walks, never the search's own
     /// junction at its first cell.
-    /// A placed Location is first joined by a road onto an entrance alone (<see cref="RoadOntoAnEntranceOnly"/>): to the junction
-    /// the search finds first, then to junctions on roads already built near an entrance (<see cref="NearAnEntrance"/>), as the
-    /// join retries; only where none gives one, the join as before, its arrival in <see cref="ArrivalOrder"/> (a staircase onto
-    /// an entrance, then the fallback landing, then the ring). So a road onto an entrance from a road near it comes before a
-    /// staircase onto it, and a road onto the fallback landing never does.
+    /// For a Location (<paramref name="radius"/> &gt; 0), searches FROM the Location TO anywhere on the existing road network in
+    /// four strict start-point tiers (<see cref="ReverseLegTier"/>), each tried only if the earlier tier finds no way:
+    /// (1) the entrance (door), (2) the landing near the entrance, (3) anywhere on the landing, (4) the Location's ring as
+    /// <see cref="Reached"/> judges it; when Tiers 1-4 do not connect, falls back once to Tier 5 (<see cref="ReverseLegTier.Forward"/>,
+    /// <see cref="JoinOnce"/>), preserving the landing requirement on !RingEnterable / OwnLandingOnly locations.
     /// The one owner of joining a network (docs/OWNERS.md).
     /// </summary>
     internal static bool JoinTo(RoadPathfinder finder, Vector2 from, IReadOnlyList<Vector2> hints, string name,
-        Vector3 position, float radius, System.Func<Vector2, bool>? allowed, System.Func<bool>? served, List<Vector2>? networkHints)
+        Vector3 position, float radius, System.Func<Vector2, bool>? allowed, System.Func<bool>? served, List<Vector2>? networkHints, RoadRules rules)
     {
-        var point=new Vector2(position.x,position.z);
-        System.Func<bool> isServed=served ?? (() => Reached(point,allowed));
-        if (radius>0f && PlacedLocations.TryGetReady(point, out PlacedLocation placed))
+        var point = new Vector2(position.x, position.z);
+        System.Func<bool> isServed = served ?? (() => Reached(point, allowed, rules));
+        LastReverseLegTier = ReverseLegTier.None;
+        if (isServed()) return true;
+        if (radius <= 0f)
+            return JoinOnce(finder, from, hints, name, point, radius, allowed, null, isServed, networkHints, out _, rules) == true;
+
+        var earlierStarts = new List<Vector2>();
+        var sharedFarTried = new List<Vector2>();
+        bool farOnlyLandingFailure = false;
+        PlacedLocation? lastPlaced = null;
+        bool lastRingRequiresLanding = false;
+        foreach (ReverseLegTier tier in new[] { ReverseLegTier.Entrance, ReverseLegTier.LandingNearEntrance, ReverseLegTier.AnywhereOnLanding, ReverseLegTier.Ring })
         {
-            var prior=t_roadOntoAnEntranceOnly;
-            t_roadOntoAnEntranceOnly=LocationKey(placed.Centre);
+            if (tier != ReverseLegTier.Ring && farOnlyLandingFailure) continue;
+            List<ReverseLegStart> starts = ReverseLegStarts(tier, point, radius, name, hints, rules, earlierStarts, out PlacedLocation? placed, out bool ringUsesDoors, out bool ringRequiresLanding);
+            lastPlaced = placed;
+            if (tier == ReverseLegTier.Ring) lastRingRequiresLanding = ringRequiresLanding;
+            if (starts.Count == 0) continue;
+            if (tier != ReverseLegTier.Ring)
+                for (int i = 0; i < starts.Count; i++) earlierStarts.Add(starts[i].At);
+
+            System.Threading.Interlocked.Increment(ref m_reverseTierTried[(int)tier]);
+            RoadPathfinder.InsideLocationDeparture? departure = null;
+            if (tier != ReverseLegTier.Ring && placed != null)
+            {
+                var shapes = new List<PlacedLocationShape>();
+                for (int i = 0; i < starts.Count; i++)
+                    if (starts[i].Shape is PlacedLocationShape s && !shapes.Contains(s)) shapes.Add(s);
+                if (shapes.Count > 0)
+                    departure = new RoadPathfinder.InsideLocationDeparture(placed, shapes, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
+            }
+            int maxFar = tier == ReverseLegTier.Ring && farOnlyLandingFailure ? 1 : rules.JoinRetries + 1;
+            List<Vector2>? priorFar = tier == ReverseLegTier.Ring && farOnlyLandingFailure ? sharedFarTried : null;
+            if (TryReverseTier(finder, tier, placed, starts, hints, name, point, radius, allowed, isServed, networkHints, departure, ringUsesDoors, ringRequiresLanding, rules,
+                    maxFar, priorFar, out bool tierFarOnly, out List<Vector2>? tierFarTried))
+            {
+                if (!finder.AlreadyOnNetwork)
+                {
+                    LastReverseLegTier = tier;
+                    System.Threading.Interlocked.Increment(ref m_reverseTierBuilt[(int)tier]);
+                }
+                return true;
+            }
+            if (finder.AlreadyOnNetwork) return true;
+            if (tier != ReverseLegTier.Ring && tierFarOnly)
+            {
+                farOnlyLandingFailure = true;
+                if (tierFarTried != null) sharedFarTried.AddRange(tierFarTried);
+            }
+        }
+        // Tier 5 (T5-forward): when Tiers 1-4 did not connect the Location (whether reverse search found no route or every
+        // build trial was refused), fall back cleanly once to the single-owner JoinOnce (FindPathBetween + ImproveLocationApproach
+        // + PlanArrival + joinedThrough), respecting NotPlaced / unplaced OwnLandingOnly / NoLevelDoor and keeping the
+        // landing requirement on !RingEnterable / OwnLandingOnly locations (while still allowing approach stairs in PlanArrival).
+        if (!isServed() && !PlacedLocations.NotPlaced(point)
+            && (lastPlaced != null || (!OwnLandingOnly(name) && !NoLevelDoor(point, radius, RoadConstants.RoadWidth, rules))))
+        {
+            System.Threading.Interlocked.Increment(ref m_reverseTierTried[(int)ReverseLegTier.Forward]);
+            Vector2? priorReq = t_ringRequiresLanding;
+            t_ringRequiresLanding = lastRingRequiresLanding ? point : null;
+            bool fallbackBuilt;
             try
             {
-                if (JoinOnce(finder,from,hints,name,point,radius,allowed,p => NearAnEntrance(placed,p),isServed,networkHints,out int attempt) is bool joined)
+                int forwardRetries = farOnlyLandingFailure ? 0 : rules.JoinRetries;
+                fallbackBuilt = JoinOnce(finder, from, hints, name, point, radius, allowed, null, isServed, networkHints, out int fallbackTry, rules, forwardRetries) == true;
+                if (fallbackBuilt && !finder.AlreadyOnNetwork)
                 {
-                    if (joined && attempt>0)
-                    {
-                        System.Threading.Interlocked.Increment(ref m_roadsOntoAnEntranceFromNearby);
-                        Log.LogInfo(FormattableString.Invariant($"[WAYIN] nearby: {placed.Record.Prefab} at ({placed.Centre.x:F1}, {placed.Centre.y:F1}) joined by a road onto an entrance from a road near it, try {attempt + 1}"));
-                    }
-                    return joined;
+                    LastReverseLegTier = ReverseLegTier.Forward;
+                    System.Threading.Interlocked.Increment(ref m_reverseTierBuilt[(int)ReverseLegTier.Forward]);
+                    if (RoadsLog)
+                        Log.LogInfo(FormattableString.Invariant(
+                            $"[REVERSELEG] built T5-forward: {name} at ({point.x:F1}, {point.y:F1}), try {fallbackTry + 1}"));
                 }
             }
-            finally { t_roadOntoAnEntranceOnly=prior; }
+            finally { t_ringRequiresLanding = priorReq; }
+            if (fallbackBuilt) return true;
+            if (finder.AlreadyOnNetwork) return true;
         }
-        return JoinOnce(finder,from,hints,name,point,radius,allowed,null,isServed,networkHints,out _) == true;
+        System.Threading.Interlocked.Increment(ref m_reverseTierFailed);
+        return false;
+    }
+
+    /// <summary>The radius around <paramref name="placed"/>'s centre within which a reversed landing-tier join checks
+    /// <paramref name="target"/>'s shape and placed ground: the wider of its lead-round ring and its arrival disc
+    /// (<see cref="PlacedLocationShape.LeadRoundRing"/>, <see cref="PlacedLocationShape.ArrivalDisc"/>).</summary>
+    internal static float ReverseShapeRing(PlacedLocation placed, PlacedLocationShape target, PlacedLocationShape.Walker walker)
+    {
+        var (discCentre, discReach) = target.ArrivalDisc();
+        return Mathf.Max(target.LeadRoundRing(walker), Vector2.Distance(placed.Centre, discCentre) + discReach);
+    }
+
+    /// <summary>Whether a refusal on a reversed landing-tier join originated at or near the Location's own start
+    /// (moving ground under its own built piece, shape/landing refusal, or refused within its shape ring),
+    /// so the next try should drop that start point rather than moving the far network junction.</summary>
+    internal static bool IsReverseStartRefusal(PlacedLocation? placed, PlacedLocationShape? shape, string? reason, Vector2? refusedAt)
+    {
+        if (reason == GroundUnderALocationsPieces || reason == NoWayOntoLandingRefusal) return true;
+        if (placed != null && refusedAt is Vector2 at)
+        {
+            float ring = ReverseShapeRing(placed, shape ?? placed.Shape, PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth));
+            if (Vector2.Distance(at, placed.Centre) <= ring) return true;
+        }
+        return false;
+    }
+
+    private static bool TryReverseTier(RoadPathfinder finder, ReverseLegTier tier, PlacedLocation? placed, List<ReverseLegStart> starts,
+        IReadOnlyList<Vector2> hints, string name, Vector2 point, float radius, System.Func<Vector2, bool>? allowed, System.Func<bool> isServed,
+        List<Vector2>? networkHints, RoadPathfinder.InsideLocationDeparture? departure, bool ringUsesDoors, bool ringRequiresLanding, RoadRules rules,
+        int maxFarAttempts, List<Vector2>? priorFarTried, out bool farOnlyFailure, out List<Vector2>? farTried)
+    {
+        var tried = priorFarTried != null && priorFarTried.Count > 0 ? new List<Vector2>(priorFarTried) : new List<Vector2>();
+        farOnlyFailure = false;
+        farTried = null;
+        var activeStarts = new List<ReverseLegStart>(starts);
+        bool Untried(Vector2 p) { foreach (var t in tried) if ((p - t).sqrMagnitude < JoinRetryApart * JoinRetryApart) return false; return true; }
+        bool Retry(Vector2 p) => (allowed == null || allowed(p)) && Untried(p);
+        int farAttempts = 0, startDrops = 0;
+        while (farAttempts < maxFarAttempts && startDrops < RoadLocationEntry.RoadLandingTries && activeStarts.Count > 0)
+        {
+            var ctx = new ReverseJoinContext(tier, placed, activeStarts, hints, tried.Count == 0 ? allowed : Retry, isServed, departure, ringUsesDoors, ringRequiresLanding);
+            int noted = t_capture?.Refusals.Count ?? 0;
+            ReverseJoinContext? prior = t_reverseJoin;
+            Vector2? priorJoining = t_joiningAt;
+            t_reverseJoin = ctx;
+            bool joinedHere;
+            try
+            {
+                joinedHere = GenerateRoad(point, radius, default, 0f, RoadConstants.RoadWidth, $"{name} -> road", networkHints, rules);
+            }
+            finally { t_reverseJoin = prior; t_joiningAt = priorJoining; }
+            if (finder.AlreadyOnNetwork) return true;
+            if (joinedHere)
+            {
+                if (RoadsLog)
+                    Log.LogInfo(FormattableString.Invariant(
+                        $"[REVERSELEG] built T{(int)tier} ({tier}): {name} at ({point.x:F1}, {point.y:F1}) from ({ctx.ChosenStart.x:F1}, {ctx.ChosenStart.y:F1}) -> ({ctx.ChosenEnd.x:F1}, {ctx.ChosenEnd.y:F1}), try {farAttempts + startDrops + 1}"));
+                return true;
+            }
+            if (!ctx.FoundRoute)
+            {
+                if (tried.Count == 0 && startDrops == 0) t_capture?.Refused("no route to the network", activeStarts[0].At, finder.LastSearchRanOut);
+                if (farAttempts > 0 && startDrops == 0) { farOnlyFailure = true; farTried = tried; }
+                return false;
+            }
+            if (t_capture is RoadCapture capture)
+                for (int i = noted; i < capture.Refusals.Count; i++)
+                    if (capture.Refusals[i].at == null) capture.Refusals[i] = (capture.Refusals[i].why, ctx.ChosenEnd);
+
+            Vector2? refAt = t_refusedAt is { Count: > 0 } ra ? ra[0] : RoadSpatialGrid.RefusedAt;
+            if (tier != ReverseLegTier.Ring && IsReverseStartRefusal(placed, ctx.ChosenShape, RoadSpatialGrid.LastRefusal, refAt))
+            {
+                float slack2 = RoadLocationEntry.EndSlack * RoadLocationEntry.EndSlack;
+                int before = activeStarts.Count;
+                activeStarts.RemoveAll(s => (s.At - ctx.ChosenStart).sqrMagnitude <= slack2);
+                if (activeStarts.Count == before) activeStarts.RemoveAll(s => s.At == ctx.ChosenStart);
+                startDrops++;
+                continue;
+            }
+            tried.Add(ctx.ChosenEnd);
+            farAttempts++;
+        }
+        if (farAttempts > 0 && startDrops == 0) { farOnlyFailure = true; farTried = tried; }
+        return false;
+    }
+
+    /// <summary>Whether any planned road point of a reversed landing-tier join violates <paramref name="target"/>'s shape
+    /// within its lead-round ring (<see cref="PlacedLocationShape.KeepsOff"/>, <see cref="PlacedLocationShape.OnTheWayIn"/>).</summary>
+    private static string? ReversePlansOffShape(IReadOnlyList<RoadSpatialGrid.PlannedPath> plans, PlacedLocation placed, PlacedLocationShape target, float width)
+    {
+        PlacedLocationShape.Walker walker = PlacedLocationShape.Walker.Road(width);
+        float ring = ReverseShapeRing(placed, target, walker);
+        for (int p = 0; p < plans.Count; p++)
+        {
+            List<Vector2> pts = plans[p].Points;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                Vector2 q = pts[i];
+                if (Vector2.Distance(q, placed.Centre) > ring) continue;
+                string off = target.KeepsOff(q, walker);
+                if (off != "") return FormattableString.Invariant($"{off} at ({q.x:F1}, {q.y:F1})");
+                if (!target.OnTheWayIn(q)) return FormattableString.Invariant($"off entrance way in at ({q.x:F1}, {q.y:F1})");
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Validates a reversed landing-tier road (Tiers 1-3) against <paramref name="placed"/>'s chosen <paramref name="target"/>:
+    /// road points and staircase walked pieces clear of its shape within its lead-round ring, the actual built start (first planned road
+    /// point or start staircase, never an unbuilt path start clipped by a crossing) arriving on the target (<see cref="PlacedLocationShape.Arrives"/>),
+    /// and not beside an entrance mouth on a levelled-area fallback (<see cref="PlacedLocation.BesideAMouth"/>). Null when valid.</summary>
+    internal static string? ReverseLandingRefusal(PlannedRoad road, PlacedLocation placed, PlacedLocationShape target, float width)
+    {
+        Vector2 end;
+        float height;
+        RoadStairSpan? onStairs = road.Stairs.Find(s => s.FromIndex == 0);
+        if (onStairs != null)
+        {
+            end = onStairs.FromPoint;
+            height = onStairs.FromHeight;
+        }
+        else if (road.Plans.Count > 0 && road.Plans[0].Points.Count > 0)
+        {
+            end = road.Plans[0].Points[0];
+            height = road.Plans[0].Heights[0];
+        }
+        else
+            return "no road at the end";
+        if (ReversePlansOffShape(road.Plans, placed, target, width) is string offRoad)
+            return offRoad;
+        PlacedLocationShape.Walker stairWalker = PlacedLocationShape.Walker.Stairs(0f);
+        float stairRing = ReverseShapeRing(placed, target, stairWalker);
+        foreach (RoadStairSpan st in road.Stairs)
+        {
+            if (st.Existing) continue;
+            foreach (StructurePiece piece in StairRun.FromPlan(st.FromPoint, st.ToPoint, RoadStairRuns.WidthOf(st.Plan), st.Plan).Pieces)
+            {
+                if (piece.Kind != StructurePieceKind.StairStep && piece.Kind != StructurePieceKind.StairFloor) continue;
+                var q = new Vector2(piece.Position.x, piece.Position.z);
+                if (Vector2.Distance(q, placed.Centre) > stairRing) continue;
+                string off = target.KeepsOff(q, stairWalker);
+                if (off != "") return FormattableString.Invariant($"stair {off} at ({q.x:F1}, {q.y:F1})");
+                if (!target.OnTheWayIn(q)) return FormattableString.Invariant($"stair off entrance way in at ({q.x:F1}, {q.y:F1})");
+            }
+        }
+        if (!target.Arrives(end, height))
+            return FormattableString.Invariant($"does not arrive level on {EntranceArrivals.Name(target)} at ({end.x:F1}, {height:F1}, {end.y:F1})");
+        if (placed.BesideAMouth(target, end) is string beside)
+            return beside;
+        return null;
     }
 
     /// <summary>
@@ -357,12 +821,14 @@ public static partial class RoadNetworkGenerator
     /// no further junction was found.
     /// </summary>
     private static bool? JoinOnce(RoadPathfinder finder, Vector2 from, IReadOnlyList<Vector2> hints, string name, Vector2 point, float radius,
-        System.Func<Vector2, bool>? allowed, System.Func<Vector2, bool>? retryAt, System.Func<bool> isServed, List<Vector2>? networkHints, out int attempt)
+        System.Func<Vector2, bool>? allowed, System.Func<Vector2, bool>? retryAt, System.Func<bool> isServed, List<Vector2>? networkHints, out int attempt, RoadRules rules,
+        int? maxRetries = null)
     {
+        int retries = maxRetries ?? rules.JoinRetries;
         var tried=new List<Vector2>();
         bool Untried(Vector2 p) { foreach (var t in tried) if ((p-t).sqrMagnitude<JoinRetryApart*JoinRetryApart) return false; return true; }
         bool Retry(Vector2 p) => (allowed==null || allowed(p)) && Untried(p) && (retryAt==null || retryAt(p));
-        for (attempt=0; attempt<=JoinRetries; attempt++)
+        for (attempt=0; attempt<=retries; attempt++)
         {
             // Served already: the search says so at its start and goes no further.
             var path=finder.FindPathToNetwork(from,RoadPathfinder.CellSize,isServed,hints,tried.Count==0 ? allowed : Retry,
@@ -372,7 +838,7 @@ public static partial class RoadNetworkGenerator
             {
                 // A retry near an entrance not found: the join as before goes on (null), unrefused.
                 if (tried.Count>0 && retryAt!=null) return null;
-                t_capture?.Refused("no route to the network",from);
+                t_capture?.Refused("no route to the network",from,finder.LastSearchRanOut);
                 return tried.Count>0 ? null : false;
             }
             Vector2 end=path[path.Count-1];
@@ -380,47 +846,80 @@ public static partial class RoadNetworkGenerator
             Vector2 through=path[path.Count-2];
             IslandActivity?.Connecting(name,Vector2.Distance(point,end));
             int noted=t_capture?.Refusals.Count ?? 0;
-            if (GenerateRoad(point,radius,end,0,RoadWidth,$"{name} -> road",networkHints,through)) return true;
+            // Join first: the road built to this junction ends where it first meets the network, or is refused
+            // (PassesTheNetwork, asked at its final check), on this try as on every other.
+            Vector2? joining=t_joiningAt;
+            t_joiningAt=end;
+            bool joinedHere;
+            try { joinedHere=GenerateRoad(point,radius,end,0,RoadConstants.RoadWidth,$"{name} -> road",networkHints,rules, through); }
+            finally { t_joiningAt=joining; }
+            if (joinedHere) return true;
             // A refusal that does not say where: on the road to this junction.
             if (t_capture is RoadCapture capture)
                 for (int i=noted; i<capture.Refusals.Count; i++)
                     if (capture.Refusals[i].at==null) capture.Refusals[i]=(capture.Refusals[i].why,end);
             tried.Add(end);
         }
-        attempt=JoinRetries;
+        attempt=retries;
         return null;
     }
 
-    /// <summary>The placed Location (by <see cref="LocationKey"/>) whose road this thread plans may arrive only by a road onto an
-    /// entrance (<see cref="JoinTo"/>'s first pass): <see cref="PlanArrival"/> tries the road onto its entrances alone, never its
-    /// fallback landing, and <see cref="NoWayOntoTheLanding"/> refuses every other arrival.</summary>
-    [System.ThreadStatic] private static (float, float)? t_roadOntoAnEntranceOnly;
+    /// <summary>The junction the road this thread builds for a join ends at (<see cref="JoinOnce"/>), or null
+    /// where the road is no join's.</summary>
+    [System.ThreadStatic] private static Vector2? t_joiningAt;
 
-    /// <summary>Whether the road this thread plans may arrive at <paramref name="placedLocation"/> only by a road onto an entrance.</summary>
-    internal static bool RoadOntoAnEntranceOnly(PlacedLocation placedLocation) =>
-        t_roadOntoAnEntranceOnly is { } key && key == LocationKey(placedLocation.Centre);
+    /// <summary>When building a junction-to-junction road (<see cref="GenerateRoad"/> with <c>fromNetwork: true</c>), the
+    /// departure junction on the existing network so <see cref="PassesTheNetwork"/> allows the symmetric departure margin.</summary>
+    [System.ThreadStatic] private static Vector2? t_joiningFrom;
 
-    /// <summary>Whether <paramref name="p"/>, a network point a join may end at, is near an entrance of <paramref name="placed"/>
-    /// (<see cref="PlacedLocation.EntranceTargets"/>): within <see cref="PlacedLocationReach"/> of its landing, the reach a road's
-    /// end is carried on onto a landing from (PlanEntryFrom), and the road there (its stored height) within the grade cap of that
-    /// landing's height over the distance between (<see cref="RoadGrade.EaseLength"/>), so a road from it could climb to the
-    /// landing at all.</summary>
-    internal static bool NearAnEntrance(PlacedLocation placed, Vector2 p)
+    /// <summary>Why a join's road is refused that meets the network before the junction it ends at (<see cref="PassesTheNetwork"/>).</summary>
+    internal const string PassesTheNetworkRefusal = "passes the network to a junction beyond";
+
+    /// <summary>
+    /// A join ends where it first meets the network, or it is refused.
+    /// Of the road this thread builds for a join (<see cref="t_joiningAt"/>, set by <see cref="JoinOnce"/> on every try), no
+    /// planned point before its last <see cref="JunctionEnd"/> + <see cref="RoadBeside.MostRun"/> (the stretch BraidsNetwork
+    /// judges a road's end by), read from the end nearer its junction, may meet the network: ride it or lie beside it at its
+    /// height, as <see cref="BraidsNetwork"/> reads a road against it (<see cref="NetworkPlaces"/>: RoadRide and RoadBeside, the
+    /// one owner of a road riding or lying beside another, at the road's width). For a junction-to-junction road
+    /// (<see cref="t_joiningFrom"/>), the symmetric departure stretch at the start is allowed too. No new number, no second
+    /// judge. Null where it passes, or where the road is no join's.
+    /// </summary>
+    internal static Refusal? PassesTheNetwork(List<RoadSpatialGrid.PlannedPath> plans)
     {
-        bool known = RoadSpatialGrid.TryGetRoadHeightWithin(p, RoadPathfinder.CellSize, out float road);
-        foreach (PlacedLocationShape target in placed.EntranceTargets)
+        if (t_joiningAt is not Vector2 junction || !RoadSpatialGrid.IsInitialized) return null;
+        var (points, heights, along) = Flatten(plans);
+        if (points.Count < 2) return null;
+        float total = along[points.Count - 1], end = JunctionEnd + RoadBeside.MostRun;
+        bool fromJunction = t_joiningFrom.HasValue;
+        if (total <= (fromJunction ? 2f * end : end)) return null;
+        RoadBeside.Place[] place = NetworkPlaces(points, heights);
+        // Its junction's end last: planned from the location to the junction, else the other way round.
+        bool junctionLast = (points[points.Count - 1] - junction).sqrMagnitude <= (points[0] - junction).sqrMagnitude;
+        for (int k = 0; k < points.Count; k++)
         {
-            float d = Vector2.Distance(p, target.Landing);
-            if (d > PlacedLocationReach) continue;
-            if (!known || RoadGrade.EaseLength(FloatBits.Abs(road - placed.Ground(target.Landing.x, target.Landing.y))) <= d) return true;
+            int i = junctionLast ? k : points.Count - 1 - k;
+            float fromStart = junctionLast ? along[i] : total - along[i];
+            if (fromJunction && fromStart <= end) continue;
+            if (total - fromStart <= end) break;
+            if (place[i] == RoadBeside.Place.Off) continue;
+            Vector2 last = junctionLast ? points[points.Count - 1] : points[0];
+            return new Refusal(PassesTheNetworkRefusal, FormattableString.Invariant(
+                $"{PassesTheNetworkRefusal}: {(place[i] == RoadBeside.Place.On ? "on" : "beside")} it at ({points[i].x:F1}, {points[i].y:F1}), {fromStart:F0} m along, and runs on {total - fromStart:F0} m to ({last.x:F1}, {last.y:F1})"),
+                points[i]);
         }
-        return false;
+        return null;
     }
 
-    /// <summary>The joins that reached a placed Location by a road onto an entrance from a road built near it, not from the
-    /// junction their search found first (<see cref="JoinTo"/>'s first pass), for the summary line.</summary>
-    private static int m_roadsOntoAnEntranceFromNearby;
-    internal static int RoadsOntoAnEntranceFromNearby => m_roadsOntoAnEntranceFromNearby;
+    /// <summary>Whether the road this thread plans is a reversed landing-tier join into <paramref name="placedLocation"/>
+    /// (must land on its chosen entrance/landing, never kept at the ring).</summary>
+    internal static bool RoadOntoAnEntranceOnly(PlacedLocation placedLocation) =>
+        t_reverseJoin is { IsLandingTier: true, Placed: PlacedLocation p } && LocationKey(p.Centre) == LocationKey(placedLocation.Centre);
+
+    /// <summary>Whether the road this thread plans must enter <paramref name="placedLocation"/>'s landing (road or approach stairs)
+    /// and never stand at its ring: Tier 5 forward fallback on a !RingEnterable / OwnLandingOnly location.</summary>
+    private static bool RingRequiresLandingFor(PlacedLocation placedLocation) =>
+        t_ringRequiresLanding is Vector2 req && LocationKey(req) == LocationKey(placedLocation.Centre);
 
     /// <summary>
     /// The planner's joins of one island (<see cref="GenerateRoutedRoads"/>), each failed one remembered while the island's
@@ -450,8 +949,8 @@ public static partial class RoadNetworkGenerator
         }
     }
 
-    /// <summary>How many more junctions a location's join tries once the road to its first is refused or not found. Settable for tests.</summary>
-    internal static int JoinRetries = 2;
+    /// <summary>How many more junctions a location's join tries once the road to its first is refused or not found. As set (RoadRules, the config's; tests vary it).</summary>
+    internal static int JoinRetries => RoadRules.Ambient.JoinRetries;
     /// <summary>A junction tried again is at least this far from every junction already tried.</summary>
     internal const float JoinRetryApart = 24f;
 
@@ -474,8 +973,7 @@ public static partial class RoadNetworkGenerator
             }
             else
             {
-                world.GetRiverWeight(p.x,p.y,out float weight,out _);
-                river|=RoadWater.River(weight);
+                river|=RoadWater.IsRiver(world, p);
                 run+=span/samples;
             }
         }

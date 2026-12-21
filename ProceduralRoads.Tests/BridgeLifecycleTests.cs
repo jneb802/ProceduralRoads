@@ -22,10 +22,10 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         RoadNetworkGenerator.MarkLocationsReady(); RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade; RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
         for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
-        ManualRoads.Commit(ManualRoads.Prepare(new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-160, 0), new Vector2(160, 0) }, false, new[] { island }), TestRecord.Current);
     }
     public void Dispose() { RoadNetworkGenerator.Reset(); _world.Dispose(); }
 
@@ -70,10 +70,10 @@ public sealed class BridgeLifecycleTests : IDisposable
         try
         {
             NetworkCutoff.SnapshotWorld(new[] { kept });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
             Drain(10 * zones.Count);
-            Assert.Equal(0, StructurePlacement.OnZoneSpawned(kept, ZoneSystem.SpawnMode.Full));
-            Assert.Equal(0, StructurePlacement.SpawnGhostInZone(kept));
+            Assert.Equal(0, StructurePlacement.OnZoneSpawned(kept, ZoneSystem.SpawnMode.Full, TestRecord.Current));
+            Assert.Equal(0, StructurePlacement.SpawnGhostInZone(kept, TestRecord.Current));
             Assert.DoesNotContain(Live(), z => z.GetString(AppendKey).Length > 0 && z.GetSector() == kept);
             Assert.False(StructurePlans.IsSpawned(kept));
             Assert.Contains(Live(), z => z.GetString(AppendKey).Length > 0 && z.GetSector() != kept);
@@ -94,20 +94,20 @@ public sealed class BridgeLifecycleTests : IDisposable
         try
         {
             NetworkCutoff.SnapshotWorld(new[] { zones[zones.Count - 1] });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
             foreach (Vector2s zone in zones)
             {
-                Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full));
-                Assert.Equal(0, StructurePlacement.SpawnGhostInZone(zone));
+                Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
+                Assert.Equal(0, StructurePlacement.SpawnGhostInZone(zone, TestRecord.Current));
                 Assert.False(StructurePlans.IsSpawned(zone));
             }
-            Assert.Equal(0, StructurePlacement.SpawnInLoadedZones());
+            Assert.Equal(0, StructurePlacement.SpawnInLoadedZones(TestRecord.Current));
             Assert.DoesNotContain(Live(), z => z.GetInt(StructurePlans.MarkerHash) == 1);
 
             NetworkCutoff.Forget();
             NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            Assert.Equal(StructurePlans.TotalPlannedPieces, zones.Sum(z => StructurePlacement.OnZoneSpawned(z, ZoneSystem.SpawnMode.Full)));
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            Assert.Equal(StructurePlans.TotalPlannedPieces, zones.Sum(z => StructurePlacement.OnZoneSpawned(z, ZoneSystem.SpawnMode.Full, TestRecord.Current)));
         }
         finally { NetworkCutoff.Forget(); }
     }
@@ -121,22 +121,22 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         WorldGenerator world = WorldGenerator.instance!;
         foreach (RoadCrossing c in RoadNetworkGenerator.GetRoadCrossings())
-            if (BridgeStructures.HasDeck(c) && !BridgeStructures.IsViaduct(c, world)) c.Kit = BridgeStructures.Kit.Undecided;
+            if (BridgeStructures.HasDeck(c) && !BridgeStructures.IsViaduct(c, world, TestRecord.Current)) c.Kit = BridgeStructures.Kit.Undecided;
         Reload();
         RoadCrossing site = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
         Assert.Equal(BridgeStructures.Kit.Undecided, site.Kit);
         Assert.False(RoadNetworkGenerator.NetworkDirty);
-        BridgeStructures.Kit? expected = BridgeStructures.KitFor(site, world);
+        BridgeStructures.Kit? expected = BridgeStructures.KitFor(site, world, TestRecord.Current);
         Assert.True(BridgeStructures.Chosen(expected));
 
         List<Vector2s> zones = GeneratedPlanZones();
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         Assert.Equal(expected, site.Kit);
         Assert.All(RoadNetworkGenerator.GetRoadCrossings().Where(c => RoadCrossing.SameBanks(c, site, BridgeLayout.SameSiteRadius)),
             c => Assert.Equal(expected, c.Kit));
-        foreach (Vector2s zone in zones.Skip(1)) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+        foreach (Vector2s zone in zones.Skip(1)) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
         Assert.Equal(expected, site.Kit);
-        Assert.Equal(BridgeStructures.Solve(site, world, world.GetSeed()).Count, Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
+        Assert.Equal(BridgeStructures.Solve(site, world, world.GetSeed(), TestRecord.Current).Count, Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
 
         Reload();
         RoadCrossing loaded = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
@@ -152,48 +152,47 @@ public sealed class BridgeLifecycleTests : IDisposable
     [Fact] public void AHalfBuiltBridgeFinishesAsItWasStartedUnderALaterLayoutAndWriter()
     {
         WorldGenerator world = WorldGenerator.instance!;
-        float batter = RoadTerrainModifier.BatterPerMetre, threshold = RoadTerrainModifier.BatterThreshold;
+        RoadRules? config = RoadRules.AmbientForTests;
         try
         {
             // As generated: no site built yet, its kit undecided.
             BuiltBridges.Reset();
             foreach (RoadCrossing c in RoadNetworkGenerator.GetRoadCrossings())
-                if (BridgeStructures.HasDeck(c) && !BridgeStructures.IsViaduct(c, world)) c.Kit = BridgeStructures.Kit.Undecided;
+                if (BridgeStructures.HasDeck(c) && !BridgeStructures.IsViaduct(c, world, TestRecord.Current)) c.Kit = BridgeStructures.Kit.Undecided;
             Reload();
             Assert.Empty(BuiltBridges.Sites);
             List<Vector2s> zones = GeneratedPlanZones();
             var started = zones.ToDictionary(z => z, z => StructurePlans.PlanFor(z)!.Select(StructureAppendQueue.Key).ToList());
-            Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+            Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
             Reload();
 
             // The later build: the site in another kit, the terrain written by another batter.
             RoadCrossing site = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
             BuiltBridge built = Assert.IsType<BuiltBridge>(BuiltBridges.Of(site));
             Assert.Equal(site.Kit, built.Kit);
-            BridgeStructures.Kit other = BridgeStructures.KitsThatFit(site, world).First(k => k != site.Kit);
+            BridgeStructures.Kit other = BridgeStructures.KitsThatFit(site, world, TestRecord.Current).First(k => k != site.Kit);
             foreach (RoadCrossing c in RoadNetworkGenerator.GetRoadCrossings())
                 if (RoadCrossing.SameBanks(c, site, BridgeLayout.SameSiteRadius)) c.Kit = other;
-            RoadTerrainModifier.BatterThreshold = 0f;
-            RoadTerrainModifier.BatterPerMetre = 4f;
+            RoadRules.AmbientForTests = RoadRules.Ambient with { BatterThreshold = 0f, BatterPerMetre = 4f };
             StructurePlans.InvalidatePlans();
             Assert.NotEqual(started.Values.SelectMany(k => k).OrderBy(k => k),
-                BridgeStructures.Solve(site, world, world.GetSeed()).Select(StructureAppendQueue.Key).OrderBy(k => k));
+                BridgeStructures.Solve(site, world, world.GetSeed(), TestRecord.Current).Select(StructureAppendQueue.Key).OrderBy(k => k));
 
             foreach (Vector2s zone in zones.Skip(1))
             {
                 Assert.Equal(started[zone], StructurePlans.PlanFor(zone)!.Select(StructureAppendQueue.Key).ToList());
-                StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+                StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
             }
             Assert.Equal(started.Values.Sum(k => k.Count), Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
 
             // Its ground: held under the later writer.
             Assert.NotEmpty(built.Ground);
-            Func<int, int, float> finished = StructureGround.Vertices(world);
+            Func<int, int, float> finished = StructureGround.Vertices(world, TestRecord.Current);
             Assert.All(built.Ground, pin => Assert.Equal(pin.Height, finished(pin.X, pin.Z)));
         }
         finally
         {
-            RoadTerrainModifier.BatterPerMetre = batter; RoadTerrainModifier.BatterThreshold = threshold;
+            RoadRules.AmbientForTests = config;
         }
     }
 
@@ -235,7 +234,7 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         RoadCrossing bridge = Assert.Single(RoadNetworkGenerator.GetRoadCrossings(), c => c.Kind == CrossingKind.Bridge);
         Vector2 bank = bridge.ToBank;
-        float reach = RoadNetworkGenerator.RoadWidth * 0.5f;
+        float reach = RoadConstants.RoadWidth * 0.5f;
         Assert.Contains(RoadSpatialGrid.RoadTargets(_ => true), p => Vector2.Distance(p, bank) <= reach);
         List<Vector2> targets = RoadNetworkGenerator.JoinTargets(_ => true);
         Assert.NotEmpty(targets);
@@ -244,15 +243,15 @@ public sealed class BridgeLifecycleTests : IDisposable
     }
 
     /// <summary>A site with pieces standing in a zone whose record was lost is started: reaching another of its zones lays it
-    /// zone by zone as before, saving no fresh solve that could disagree with what stands.</summary>
+    /// zone by zone, saving no fresh solve that could disagree with what stands.</summary>
     [Fact] public void ASiteWithPiecesStandingAndNoRecordIsNotSavedAfresh()
     {
         BuiltBridges.Reset();
         List<Vector2s> zones = GeneratedPlanZones();
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         BuiltBridges.Reset();
         StructurePlans.ForgetSpawned();
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[1], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[1], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         Assert.Empty(BuiltBridges.Sites);
     }
 
@@ -262,7 +261,7 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         BuiltBridges.Reset();
         List<Vector2s> zones = GeneratedPlanZones();
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         GroundPin pin = Assert.Single(BuiltBridges.Sites).Ground[0];
         Assert.NotNull(StructureGround.Held(new Vector2(pin.X, pin.Z)));
         StructurePlacement.ClearSpawnedPieces();
@@ -278,7 +277,7 @@ public sealed class BridgeLifecycleTests : IDisposable
         RoadCrossing site = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
         List<string> planned = zones.SelectMany(z => StructurePlans.PlanFor(z)!).Select(StructureAppendQueue.Key).OrderBy(k => k).ToList();
         int solves = BridgeStructures.Solves;
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         Assert.Equal(solves, BridgeStructures.Solves);
         Assert.Equal(planned, Assert.IsType<BuiltBridge>(BuiltBridges.Of(site)).Pieces.Select(StructureAppendQueue.Key).OrderBy(k => k));
     }
@@ -289,7 +288,7 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         BuiltBridges.Reset();
         List<Vector2s> zones = GeneratedPlanZones();
-        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full) > 0);
+        Assert.True(StructurePlacement.OnZoneSpawned(zones[0], ZoneSystem.SpawnMode.Full, TestRecord.Current) > 0);
         Assert.Equal(BridgeLayout.LayoutVersion, Assert.Single(BuiltBridges.Sites).Layout);
         Reload();
         BuiltBridge saved = Assert.Single(BuiltBridges.Sites);
@@ -313,7 +312,7 @@ public sealed class BridgeLifecycleTests : IDisposable
         BuiltBridges.Reset();
         List<Vector2s> zones = GeneratedPlanZones();
         foreach (Vector2s zone in zones) ZoneSystem.instance!.Generated.Add(zone);
-        foreach (Vector2s zone in zones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+        foreach (Vector2s zone in zones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
         int pieces = Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1);
         Assert.True(pieces > 0);
         var away = new Vector2s(20, 20);
@@ -322,12 +321,12 @@ public sealed class BridgeLifecycleTests : IDisposable
         other.Set(StructurePlans.MarkerHash, 1);
         StructurePlans.MarkSpawned(away);
 
-        Assert.Equal((0, 0), StructurePlacement.RespawnFromPlans(olderLayoutOnly: true));
+        Assert.Equal((0, 0), StructurePlacement.RespawnFromPlans(TestRecord.Current, olderLayoutOnly: true));
         Assert.Empty(ZDOMan.instance.DestroyQueue);
 
         BuiltBridge older = Assert.Single(BuiltBridges.Sites);
         older.Layout = BridgeLayout.LayoutVersion - 1;
-        var (destroyed, respawned) = StructurePlacement.RespawnFromPlans(olderLayoutOnly: true);
+        var (destroyed, respawned) = StructurePlacement.RespawnFromPlans(TestRecord.Current, olderLayoutOnly: true);
         Assert.Equal(pieces, destroyed);
         Assert.Equal(zones.Count, respawned);
         Assert.Equal(pieces, ZDOMan.instance.ProcessDestroyed());
@@ -354,7 +353,7 @@ public sealed class BridgeLifecycleTests : IDisposable
     /// A bridge held back by a zone the network leaves as it is is built only whole, once a manual road opens the last such
     /// zone of it (NetworkCutoff.Admit): a zone of it built meanwhile (recorded spawned by another structure's plan) is owed
     /// its part through the queue, and the opened zone gets its own; never half of it. While any of its zones is left as it
-    /// is, nothing of it is owed. Before, the zone built meanwhile never got its part: half a bridge after the admit.
+    /// is, nothing of it is owed.
     /// </summary>
     [Fact] public void AWithheldBridgeIsBuiltWholeOnceAManualRoadOpensItsLastProtectedZone()
     {
@@ -366,17 +365,17 @@ public sealed class BridgeLifecycleTests : IDisposable
         try
         {
             NetworkCutoff.SnapshotWorld(new[] { kept });
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
             Assert.All(zones, z => Assert.Null(StructurePlans.BuildablePlanFor(z)));
             // Built meanwhile, by another structure's plan there.
             ZoneSystem.instance!.Generated.Add(built);
             StructurePlans.MarkSpawned(built);
 
-            // A manual road in the protected zone (the east bank, beside the road onto the bridge): it opens that zone.
+            // A manual road in the protected zone (the east bank, 24 m beside the road onto the bridge, inside the zone): it opens that zone.
             var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
             for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
-            ManualRoads.Plan plan = ManualRoads.Prepare(new[] { new Vector2(52f, -100f), new Vector2(84f, -100f) }, false, new[] { island });
-            ManualRoads.Commit(plan);
+            ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(52f, -24f), new Vector2(84f, -24f) }, false, new[] { island });
+            ManualRoads.Commit(plan, TestRecord.Current);
             Assert.Contains(kept, plan.ExploredZonesWritten);
             Assert.False(NetworkCutoff.Excludes(kept));
             Assert.NotNull(StructureAppendQueue.ForZone(built));
@@ -386,7 +385,7 @@ public sealed class BridgeLifecycleTests : IDisposable
     }
 
     /// <summary>
-    /// road_generate or road_regen_island in a running session: the new network leaves every zone generated so far
+    /// road_generate or road_regen_islands in a running session: the new network leaves every zone generated so far
     /// as it is, so the respawn that follows destroys none of the bridge pieces standing there and builds no second
     /// copy over them, though the zones are loaded.
     /// </summary>
@@ -398,15 +397,15 @@ public sealed class BridgeLifecycleTests : IDisposable
         try
         {
             NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            foreach (Vector2s zone in zones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            foreach (Vector2s zone in zones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
             var standing = Live().Where(z => z.GetInt(StructurePlans.MarkerHash) == 1).ToList();
             Assert.Equal(StructurePlans.TotalPlannedPieces, standing.Count);
 
             NetworkCutoff.Forget();
             NetworkCutoff.SnapshotWorld(zones);   // every zone of the bridge explored before the next network
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            StructurePlacement.RespawnFromPlans();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            StructurePlacement.RespawnFromPlans(TestRecord.Current);
 
             Assert.All(standing, z => Assert.DoesNotContain(z, ZDOMan.instance!.DestroyQueue));
             Assert.Equal(standing.Count, Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
@@ -414,8 +413,8 @@ public sealed class BridgeLifecycleTests : IDisposable
             // Control: with nothing explored the same respawn destroys the pieces and builds the plan again.
             NetworkCutoff.Forget();
             NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-            NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-            StructurePlacement.RespawnFromPlans();
+            NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+            StructurePlacement.RespawnFromPlans(TestRecord.Current);
             Assert.All(standing, z => Assert.Contains(z, ZDOMan.instance!.DestroyQueue));
             Assert.Equal(StructurePlans.TotalPlannedPieces, Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
         }
@@ -455,14 +454,14 @@ public sealed class BridgeLifecycleTests : IDisposable
         var planned = zones.ToDictionary(z => z, StructurePlans.PlannedPieceCount);
         StructurePlacement.ApplyPendingAppends();
         int partial = Emitted().Values.Sum(); Assert.True(partial > 0);
-        var (destroyed, respawnedZones) = StructurePlacement.RespawnFromPlans();
+        var (destroyed, respawnedZones) = StructurePlacement.RespawnFromPlans(TestRecord.Current);
         Assert.Equal(partial, destroyed); Assert.Equal(zones.Count, respawnedZones);
         Assert.Equal(partial, ZDOMan.instance!.ProcessDestroyed());
         Assert.Equal(0, StructureAppendQueue.Count); Assert.Empty(Emitted());
         foreach (var zone in zones)
             Assert.Equal(planned[zone], Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1 && z.GetSector() == zone));
         // A second respawn replaces, never adds.
-        StructurePlacement.RespawnFromPlans(); ZDOMan.instance.ProcessDestroyed();
+        StructurePlacement.RespawnFromPlans(TestRecord.Current); ZDOMan.instance.ProcessDestroyed();
         Assert.Equal(planned.Values.Sum(), Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
     }
     [Fact] public void AMissingPrefabStallsOnlyTheZonesThatNeedItAndResumesWhenItAppears()
@@ -503,7 +502,7 @@ public sealed class BridgeLifecycleTests : IDisposable
         foreach (var zone in zones)
         {
             ZoneSystem.instance!.Generated.Add(zone);
-            Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full));
+            Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
         }
         Assert.Equal(owed.OrderBy(k => k.Key), Emitted().OrderBy(k => k.Key));
         Assert.Equal(owed.Values.Sum(), Live().Count(z => z.GetInt(StructurePlans.MarkerHash) == 1));
@@ -513,5 +512,44 @@ public sealed class BridgeLifecycleTests : IDisposable
         var owed = Owed(); RegisterPrefabs(); ZNet.instance.Server = false;
         Drain(10);
         Assert.Empty(Emitted()); Assert.Equal(owed.Count, StructureAppendQueue.Zones.Sum(z => StructureAppendQueue.ForZone(z)!.Count));
+    }
+    /// <summary>
+    /// External zone resets (such as Upgrade World zones_reset) remove a zone from generated zones and wipe its ZDOs.
+    /// When the zone regenerates fresh (Full or Ghost), previously spawned structures are re-laid cleanly; normal Client
+    /// reloads after player demolition never re-lay wiped pieces, and a second Full spawn with live pieces standing never duplicates.
+    /// </summary>
+    [Fact] public void AResetZoneRegeneratedFreshReSpawnsItsStructuresWhileClientReloadDoesNot()
+    {
+        var zones = StructureAppendQueue.Zones.ToList(); RegisterPrefabs();
+        Vector2s zone = zones[0];
+        // Clear pending append queue so this zone spawns through its normal StructurePlans plan path.
+        StructureAppendQueue.Reset();
+        List<StructurePiece>? planned = StructurePlans.BuildablePlanFor(zone);
+        Assert.NotNull(planned);
+        Assert.NotEmpty(planned!);
+
+        int initial = StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
+        Assert.Equal(planned!.Count, initial);
+        Assert.True(StructurePlans.IsSpawned(zone));
+        Assert.Equal(planned.Count, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
+
+        // Wipe all ZDOs in the zone (simulating either player demolition or Upgrade World zones_reset).
+        ZDOMan.instance!.Zdos.RemoveAll(z => z.GetSector() == zone);
+        Assert.Equal(0, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
+
+        // Normal Client reload must NOT respawn player-destroyed pieces.
+        Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Client, TestRecord.Current));
+        Assert.True(StructurePlans.IsSpawned(zone));
+        Assert.Equal(0, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
+
+        // Fresh Full regeneration (after Upgrade World zones_reset) clears stale spawned state and re-lays all pieces.
+        int respawned = StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
+        Assert.Equal(planned.Count, respawned);
+        Assert.True(StructurePlans.IsSpawned(zone));
+        Assert.Equal(planned.Count, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
+
+        // Repeated Full spawn while live pieces already stand must not duplicate anything.
+        Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
+        Assert.Equal(planned.Count, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
     }
 }

@@ -57,6 +57,32 @@ public static class BiomeBlendedHeight
     {
         if (worldGen == null)
             return 0f;
+        return Rendered(wx, wy, worldGen, corners);
+    }
+
+    /// <summary>
+    /// The ground the game renders at a point: the blended height at the 1 m heightmap vertices
+    /// (HeightmapBuilder.Build, one vertex a metre, <see cref="AtPoint"/>), joined by the collision and render mesh's two
+    /// triangles a cell (Heightmap.RebuildCollisionMesh: (x, z), (x, z+1), (x+1, z) and (x+1, z), (x, z+1), (x+1, z+1); the one
+    /// owner <see cref="BuriedPieces.BetweenVertices"/>). A vertex is read as <see cref="AtPoint"/> reads it, to the bit; a point between vertices reads
+    /// only its triangle's three. Offline from a 1 m dump, the game's ground exactly.
+    /// </summary>
+    internal static float Rendered(float wx, float wy, WorldGenerator worldGen, Corners? corners)
+    {
+        float x0 = Mathf.Floor(wx), z0 = Mathf.Floor(wy);
+        float fx = wx - x0, fz = wy - z0;
+        if (fx == 0f && fz == 0f) return AtPoint(wx, wy, worldGen, corners);
+        float x1 = x0 + 1f, z1 = z0 + 1f;
+        float h10 = AtPoint(x1, z0, worldGen, corners), h01 = AtPoint(x0, z1, worldGen, corners);
+        return fx + fz <= 1f
+            ? BuriedPieces.BetweenVertices(fx, fz, AtPoint(x0, z0, worldGen, corners), h10, h01, float.NaN)
+            : BuriedPieces.BetweenVertices(fx, fz, float.NaN, h10, h01, AtPoint(x1, z1, worldGen, corners));
+    }
+
+    /// <summary>The blended height at exactly (<paramref name="wx"/>, <paramref name="wy"/>), HeightmapBuilder's formula at that
+    /// point (a vertex's height where the point is one), memoised while a generation's workers run.</summary>
+    private static float AtPoint(float wx, float wy, WorldGenerator worldGen, Corners? corners)
+    {
         // While a generation's workers run in this world: a point this thread read before, the height it read, to the bit (Heights).
         HeightsWindow? window = System.Threading.Volatile.Read(ref s_heightsWindow);
         if (window == null || !ReferenceEquals(window.World, worldGen)) return Blend(wx, wy, worldGen, corners);
@@ -66,13 +92,15 @@ public static class BiomeBlendedHeight
     }
 
     [System.ThreadStatic] private static Heights? t_heights;
+#if ROADS_TESTS
+    internal static RoadNetworkGenerator.GenerationScratch? WorkerCacheForTests => t_heights;
+#endif
     /// <summary>The window the threads keep their heights in (<see cref="BeginHeights"/>), none outside a generation's workers.</summary>
     private static HeightsWindow? s_heightsWindow;
     /// <summary>Counts the openings and closings: a thread's memo from before the last is forgotten.</summary>
     private static int s_heightsEpoch;
 
-    /// <summary>One opening of the height memo (<see cref="BeginHeights"/>): its world, or none where LowMemoryGeneration keeps
-    /// no heights. Only the run that opened it closes it (<see cref="EndHeights"/>).</summary>
+    /// <summary>One opening of the height memo (<see cref="BeginHeights"/>): its world. Only the run that opened it closes it (<see cref="EndHeights"/>).</summary>
     internal sealed class HeightsWindow
     {
         internal readonly WorldGenerator? World;
@@ -81,11 +109,11 @@ public static class BiomeBlendedHeight
 
     /// <summary>A generation's workers start building in <paramref name="world"/> (RoadNetworkGenerator.GenerationWork.Compute,
     /// beside RiverWeightReads): from now on each thread keeps the heights it reads there (<see cref="Heights"/>), read afresh.
-    /// Kept where the generation spends memory for speed (GenerationMemory.KeepsHeights). The window this opened, for
+    /// The window this opened, for
     /// <see cref="EndHeights"/>: it replaces any window open now (a cancelled run still ending).</summary>
     internal static HeightsWindow BeginHeights(WorldGenerator world)
     {
-        var window = new HeightsWindow(GenerationMemory.KeepsHeights ? world : null);
+        var window = new HeightsWindow(world);
         System.Threading.Interlocked.Increment(ref s_heightsEpoch);
         System.Threading.Volatile.Write(ref s_heightsWindow, window);
         return window;
@@ -202,9 +230,18 @@ public static class BiomeBlendedHeight
         /// Lerp(Lerp(h00, h10, tx), Lerp(h01, h11, tx), tz)).</summary>
         internal float Mix(float v00, float v10, float v01, float v11)
         {
-            float bottom = Mathf.Lerp(v00, v10, Tx);
-            float top = Mathf.Lerp(v01, v11, Tx);
-            return Mathf.Lerp(bottom, top, Tz);
+            // HeightmapBuilder's own arithmetic, in doubles rounded where the game rounds (DUtils.Lerp's float overload), so the
+            // same bits under the game's runtime and this one.
+            return GameLerp(GameLerp(v00, v10, Tx), GameLerp(v01, v11, Tx), Tz);
+        }
+
+        /// <summary>DUtils.Lerp(float, float, float) as the game computes it: the ends at t &lt;= 0 and t &gt;= 1, else
+        /// a(1 - t) + bt in doubles, rounded once.</summary>
+        private static float GameLerp(float a, float b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            return (float)((double)a * (1.0 - (double)t) + (double)b * (double)t);
         }
 
         /// <summary>A per-biome value as the ground carries it here: the corner biomes' values mixed by the corners' weights;
@@ -348,8 +385,7 @@ public static class BiomeBlendedHeight
     /// generator each time, as they always were. A flat array over the corner lattice of the world and a margin
     /// (<see cref="Reach"/> corners each way from the centre, about 1.3 MB, let go at <see cref="End"/>); a corner outside it
     /// is read from the generator each time. A slot is written whole (one int) before anyone reads it as known; two threads
-    /// that read the same corner write the same value. Kept where the generation spends memory for speed
-    /// (GenerationMemory.KeepsCornerBiomes).
+    /// that read the same corner write the same value.
     /// </summary>
     internal sealed class CornerGrid
     {
@@ -363,10 +399,10 @@ public static class BiomeBlendedHeight
 
         /// <summary>A generation's workers start building in <paramref name="world"/>: its corners are held from now on, read
         /// afresh. The grid this opened, for <see cref="End"/> (it replaces any grid open now: a cancelled run still ending);
-        /// none where LowMemoryGeneration holds no grid.</summary>
+        /// none for no world.</summary>
         internal static CornerGrid? Begin(WorldGenerator world)
         {
-            if (world == null || !GenerationMemory.KeepsCornerBiomes) return null;
+            if (world == null) return null;
             var grid = new CornerGrid(world);
             System.Threading.Volatile.Write(ref s_grid, grid);
             return grid;
@@ -410,79 +446,9 @@ public static class BiomeBlendedHeight
     /// </summary>
     private static float SmoothStep(float t)
     {
-        t = Mathf.Clamp01(t);
-        return t * t * (3f - 2f * t);
-    }
-    
-    /// <summary>
-    /// Get detailed debug info about height calculations at a point.
-    /// Returns a struct with all the intermediate values for diagnosis.
-    /// </summary>
-    public static BlendDebugInfo GetBlendDebugInfo(float wx, float wy, WorldGenerator worldGen)
-    {
-        var info = new BlendDebugInfo();
-        
-        if (worldGen == null)
-            return info;
-        
-        // Find containing heightmap using same logic as GetBlendedHeight
-        float zoneX = ZoneFloor(wx) * ZoneSize;
-        float zoneZ = ZoneFloor(wy) * ZoneSize;
-        float cornerX = zoneX - HeightmapHalfSize;
-        float cornerZ = zoneZ - HeightmapHalfSize;
-        
-        info.ZoneCenter = new Vector2(zoneX, zoneZ);
-        info.HeightmapCorner = new Vector2(cornerX, cornerZ);
-        
-        // Get corner biomes
-        info.Biome00 = worldGen.GetBiome(cornerX, cornerZ);
-        info.Biome10 = worldGen.GetBiome(cornerX + HeightmapSize, cornerZ);
-        info.Biome01 = worldGen.GetBiome(cornerX, cornerZ + HeightmapSize);
-        info.Biome11 = worldGen.GetBiome(cornerX + HeightmapSize, cornerZ + HeightmapSize);
-        
-        info.IsBiomeBoundary = !(info.Biome00 == info.Biome10 && 
-                                  info.Biome00 == info.Biome01 && 
-                                  info.Biome00 == info.Biome11);
-        
-        // Calculate interpolation parameters
-        float localX = (wx - cornerX) / HeightmapScale;
-        float localZ = (wy - cornerZ) / HeightmapScale;
-        info.LocalPosition = new Vector2(localX, localZ);
-        info.Tx = SmoothStep(localX / HeightmapWidth);
-        info.Tz = SmoothStep(localZ / HeightmapWidth);
-        
-        // Get heights
-        Color mask;
-        info.Height00 = worldGen.GetBiomeHeight(info.Biome00, wx, wy, out mask);
-        info.Height10 = worldGen.GetBiomeHeight(info.Biome10, wx, wy, out mask);
-        info.Height01 = worldGen.GetBiomeHeight(info.Biome01, wx, wy, out mask);
-        info.Height11 = worldGen.GetBiomeHeight(info.Biome11, wx, wy, out mask);
-        
-        info.PointBiome = worldGen.GetBiome(wx, wy);
-        info.RawHeight = worldGen.GetHeight(wx, wy);
-        info.BlendedHeight = GetBlendedHeight(wx, wy, worldGen);
-        info.HeightDifference = info.BlendedHeight - info.RawHeight;
-        
-        return info;
-    }
-    
-    public struct BlendDebugInfo
-    {
-        public Vector2 ZoneCenter;
-        public Vector2 HeightmapCorner;
-        public Vector2 LocalPosition;
-        public float Tx, Tz;
-        
-        public Heightmap.Biome Biome00, Biome10, Biome01, Biome11;
-        /// <summary>The biome WorldGenerator.GetHeight uses at the point. When
-        /// it is not the corners' shared biome, the raw height is a formula
-        /// the rendered terrain does not use here.</summary>
-        public Heightmap.Biome PointBiome;
-        public bool IsBiomeBoundary;
-        
-        public float Height00, Height10, Height01, Height11;
-        public float RawHeight;
-        public float BlendedHeight;
-        public float HeightDifference;
+        // DUtils.SmoothStep(0, 1, t) as the game computes it, in doubles rounded once.
+        double c = t <= 0f ? 0.0 : t >= 1f ? 1.0 : (double)t;
+        float n = (float)c;
+        return (float)((double)n * (double)n * (3.0 - 2.0 * (double)n));
     }
 }

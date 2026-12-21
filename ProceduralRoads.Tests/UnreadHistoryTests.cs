@@ -40,8 +40,8 @@ public sealed class UnreadHistoryTests : IDisposable
     private static void SaveReadableWorld()
     {
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
-        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-8, 0), new(8, 0) }, 4f, WorldGenerator.instance);
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-8, 0), new(8, 0) }, 4f, WorldGenerator.instance, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkPersistence.EnsureMetadataInstance();
         RoadNetworkPersistence.SetSavedRecord("ProceduralRoads_GlobalData", RoadSpatialGrid.SerializeAllRoadPoints()!);

@@ -8,7 +8,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>The join search offers a junction only where the road has room for its junction landing before the stretch it
 /// shares with the road it meets (RoadPathfinder.ArrivesLevel, RoadSpatialGrid.RoomToLandBefore), as the planner lays it
-/// (RoadPitches.AcceptLanding). Before, the search offered shallow merges onto steep trunks that the planner then refused.</summary>
+/// (RoadPitches.AcceptLanding).</summary>
 [Collection("RoadStatics")]
 public class JoinLandingRoomTests : System.IDisposable
 {
@@ -42,14 +42,13 @@ public class JoinLandingRoomTests : System.IDisposable
     [Fact]
     public void AShallowMergeOntoASteepTrunkHasNoRoomToLandAndASquareOneHas()
     {
-        PlainRoads.WithModDefaults(() =>
         {
             _scope.WithWorld(new Slope());
             Trunk();
             // From the junction outward: along the trunk's side, 3 m off it, then away.
-            Assert.False(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, 0f), new(3f, -8f), new(6f, -16f), new(10f, -24f) }, 4f));
-            Assert.True(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, 0f), new(8f, 0f), new(16f, 0f), new(24f, 0f) }, 4f));
-        });
+            Assert.False(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, 0f), new(3f, -8f), new(6f, -16f), new(10f, -24f) }, 4f, RoadRules.Default));
+            Assert.True(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, 0f), new(8f, 0f), new(16f, 0f), new(24f, 0f) }, 4f, RoadRules.Default));
+        }
     }
 
     /// <summary>The production join (RoadPathfinder.FindPathToNetwork, then the planner on the road it found): a road from
@@ -60,31 +59,24 @@ public class JoinLandingRoomTests : System.IDisposable
     [Fact]
     public void AJoinOntoASteepTrunkIsOfferedOnlyWhereItCanLand()
     {
-        float step = RoadPathfinder.JunctionStep;
-        RoadPathfinder.JunctionStep = RoadPathfinder.DefaultJunctionStep;
-        try
+        var rules = RoadRules.Default;   // the mod's defaults
         {
-            PlainRoads.WithModDefaults(() =>
-            {
-                RoadWiggle.Amplitude = 0f;
-                var world = new Slope { BermTo = -20f };
-                _scope.WithWorld(world);
-                RoadSpatialGrid.Clear();
-                Trunk();
-                var from = new Vector2(16f, -56f);
-                // The slanting way in over the berm, junction outward: no room.
-                Assert.False(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, -64f), new(8f, -60f), from }, 4f));
-                var finder = new RoadPathfinder(world) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
-                var path = finder.FindPathToNetwork(from, RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(from, null));
-                Assert.NotNull(path);
-                _output.WriteLine("path: " + string.Join(" ", path!.Select(p => $"({p.x:F1},{p.y:F1})")));
-                var way = new List<Vector2>(path); way.Reverse();
-                Assert.True(RoadSpatialGrid.RoomToLandBefore(way, 4f), "the junction offered has no room to land");
-                Assert.True(path[path.Count - 1].y >= -20f, $"it joins at {path[path.Count - 1]}, beside the berm");
-                var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world);
-                Assert.True(plan != null, $"the road to it is refused: {RoadSpatialGrid.LastRefusal}");
-            });
+            var world = new Slope { BermTo = -20f };
+            _scope.WithWorld(world);
+            RoadSpatialGrid.Clear();
+            Trunk();
+            var from = new Vector2(16f, -56f);
+            // The slanting way in over the berm, junction outward: no room.
+            Assert.False(RoadSpatialGrid.RoomToLandBefore(new List<Vector2> { new(0f, -64f), new(8f, -60f), from }, 4f, RoadRules.Default));
+            var finder = new RoadPathfinder(world, RoadRules.Default with { Sway = 0f }) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
+            var path = finder.FindPathToNetwork(from, RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(from, null, RoadRules.Default));
+            Assert.NotNull(path);
+            _output.WriteLine("path: " + string.Join(" ", path!.Select(p => $"({p.x:F1},{p.y:F1})")));
+            var way = new List<Vector2>(path); way.Reverse();
+            Assert.True(RoadSpatialGrid.RoomToLandBefore(way, 4f, RoadRules.Default), "the junction offered has no room to land");
+            Assert.True(path[path.Count - 1].y >= -20f, $"it joins at {path[path.Count - 1]}, beside the berm");
+            var plan = RoadSpatialGrid.PlanRoadPath(path, 4f, world, rules);
+            Assert.True(plan != null, $"the road to it is refused: {RoadSpatialGrid.LastRefusal}");
         }
-        finally { RoadPathfinder.JunctionStep = step; }
     }
 }

@@ -10,7 +10,7 @@ namespace ProceduralRoads;
 /// each manual road's pieces, kept with the road's label in this process. Staircases are not listed: their pieces are
 /// structures, not stored road points, and their cuts only lower the ground. Nothing is saved or sent: a network loaded
 /// from a save has no record, a network generated here has one until the network is reset (RoadNetworkGenerator.ResetData:
-/// a whole-world generation, road_regen_island, which replaces the whole network, a load). Read with the road_owner command
+/// a whole-world generation, road_regen_islands replaceall, which replaces the whole network, a load; road_regen_islands keeps the rest). Read with the road_owner command
 /// or <see cref="Near"/>.
 /// </summary>
 public static class RoadOwners
@@ -35,8 +35,48 @@ public static class RoadOwners
         lock (s_gate) s_pieces.Add((road ?? "(unlabelled)", kind, copy));
     }
 
+    /// <summary>The kind of a start pad's points a walked piece of its own staircase stands over (RoadEndRing.Pad.UnderAPiece, the pad
+    /// owner's lattice test, RoadSpatialGrid.PlannedPath.UnderAWalkedPiece): walked on the piece, not on the ground, as the finished
+    /// judge reads them (RoadNetworkGenerator.OffItsWalkedPieces). The offline gate reads the same points (<see cref="PointsOf"/>).</summary>
+    public const string PadUnderAWalkedPiece = "start pad under its walked piece";
+
+    /// <summary>Every point recorded as a <paramref name="kind"/>, by any road (empty without the record).</summary>
+    public static List<Vector2> PointsOf(string kind)
+    {
+        var points = new List<Vector2>();
+        lock (s_gate)
+            foreach (var (_, k, ps) in s_pieces)
+                if (k == kind) points.AddRange(ps);
+        return points;
+    }
+
+    /// <summary>The points <paramref name="gone"/> of road <paramref name="road"/> are no longer stored (a stretch trimmed back,
+    /// RoadNetworkGenerator.TrimSecondWaysIn): every piece of that road keeps only its other points, a piece left with none goes.</summary>
+    internal static void Forget(string? road, IReadOnlyCollection<Vector2> gone)
+    {
+        if (!Enabled || gone.Count == 0) return;
+        string name = road ?? "(unlabelled)";
+        var taken = gone as HashSet<Vector2> ?? new HashSet<Vector2>(gone);
+        lock (s_gate)
+            for (int i = s_pieces.Count - 1; i >= 0; i--)
+            {
+                var (r, kind, points) = s_pieces[i];
+                if (r != name || !System.Array.Exists(points, taken.Contains)) continue;
+                Vector2[] kept = System.Array.FindAll(points, p => !taken.Contains(p));
+                if (kept.Length == 0) s_pieces.RemoveAt(i);
+                else s_pieces[i] = (r, kind, kept);
+            }
+    }
+
     /// <summary>Forgets every record, with the network.</summary>
     internal static void Clear() { lock (s_gate) s_pieces.Clear(); }
+
+    /// <summary>The pieces recorded since there were <paramref name="count"/> (<see cref="Count"/>) taken back: a manual road refused after its points
+    /// went in (RoadNetworkGenerator.AppendManualRoad).</summary>
+    internal static void TakeBack(int count)
+    {
+        lock (s_gate) if (s_pieces.Count > count) s_pieces.RemoveRange(count, s_pieces.Count - count);
+    }
 
     /// <summary>One line per stored piece with points within <paramref name="radius"/> of (<paramref name="x"/>,
     /// <paramref name="z"/>), nearest first: its road, what it is, how many of its points are within reach, the nearest, and

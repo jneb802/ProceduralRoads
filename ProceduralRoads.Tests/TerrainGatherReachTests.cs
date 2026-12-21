@@ -21,14 +21,12 @@ public sealed class TerrainGatherReachTests : IDisposable
     [InlineData(4f, 0.7f, 1f)]
     public void ZoneGatherIncludesTheLastStretchReadByTheWriter(float width, float variation, float fill)
     {
-        using var settings = StaticOverride.Keep(() => RoadEarthworkNoise.WidthVariation)
-            .AndKeep(() => RoadEarthworkNoise.FillSpread).AndKeep(() => RoadEarthworkNoise.Amplitude);
-        RoadEarthworkNoise.WidthVariation = variation;
-        RoadEarthworkNoise.FillSpread = fill;
-        RoadEarthworkNoise.Amplitude = 0f;
+        using var settings = StaticOverride.Keep(() => RoadRules.AmbientForTests);
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FaceWidthVariation = variation, FillSpread = fill };
+        RoadRules.AmbientForTests = RoadRules.Ambient with { FaceNoise = 0f };
         float spread = fill > 0f ? RoadEarthworkNoise.FillSpreadMax : 0f;
         float reach = RoadTerrainModifier.FitReach(width + 2f * spread);
-        // Just inside the fit's rounding allowance, beyond the old gather.
+        // Just inside the fit's rounding allowance.
         float x = RoadConstants.HalfZoneSize + reach - 0.001f;
         var far = new RoadSpatialGrid.RoadPoint(new Vector2(x, 0f), width, 44f);
         Assert.True(RoadSpatialGrid.Gathers(Vector3.zero, far), $"fit reaches {x}, zone gather drops it");

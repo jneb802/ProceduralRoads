@@ -19,18 +19,19 @@ namespace ProceduralRoads;
 /// </summary>
 public static class ServerBakePlanner
 {
-    /// <summary>The ghost pass's probe boundary: a roadless zone is still probed when a nearby structure needs rock
-    /// cleared. The callback runs the native rock pass once eligibility is known.</summary>
+    /// <summary>The ghost pass's probe boundary: a roadless zone is still probed when a road point or a structure lies within
+    /// its own rocks' reach (<see cref="RoadRockPolicy.RoadWithin"/>, the live pass's question too). The callback runs the
+    /// native rock pass once eligibility is known.</summary>
     internal static int ProbeGhostRocks(Vector3 centre, float radius, bool settle, Func<int> probe)
     {
-        if (!settle && RoadSpatialGrid.GetRoadPointsNearPosition(centre, radius).Count == 0 &&
-            !StructurePlans.AnyStructureNear(centre, radius)) return 0;
+        if (!settle && !RoadRockPolicy.RoadWithin(centre, radius)) return 0;
         return probe();
     }
 
     /// <summary>Every zone the network owes work: the zones its roads write terrain into (<paramref name="roadZones"/> of them),
     /// those its structures stand in, and those whose vegetation its roads or structures reach (RoadClearAreaManager.ZonesReached,
-    /// StructurePlans.ZonesWithWalks): the bake's queue and road_bake vegetation alike.</summary>
+    /// StructurePlans.ZonesWithWalks), and those a laid walking piece stands over, whose terrain write paints under it
+    /// (StructurePlans.ZonesWithLaidWalks, RoadTerrainModifier.OwesWrite): the bake's queue and road_bake vegetation alike.</summary>
     internal static HashSet<Vector2s> NetworkZones(out int roadZones)
     {
         HashSet<Vector2s> zones = RoadSpatialGrid.GetZonesWithRoadPoints();
@@ -39,6 +40,7 @@ public static class ServerBakePlanner
             zones.Add(zone);
         zones.UnionWith(RoadClearAreaManager.ZonesReached());
         zones.UnionWith(StructurePlans.ZonesWithWalks());
+        zones.UnionWith(StructurePlans.ZonesWithLaidWalks());
         return zones;
     }
 

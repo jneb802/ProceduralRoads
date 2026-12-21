@@ -36,7 +36,7 @@ public class RoadEdgesAndVegetationTests
         var path = new List<Vector2>();
         for (float z = -40f; z <= 40f; z += 8f)
             path.Add(new Vector2(x, z));
-        RoadSpatialGrid.AddRoadPath(path, width, world);
+        RoadSpatialGrid.AddRoadPath(path, width, world, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 
@@ -89,7 +89,7 @@ public class RoadEdgesAndVegetationTests
     public void AZoneSeesPointsAsFarAsTheirFitReaches(float width, float reach)
     {
         // The gather includes the fit's rounding allowance, even with plain earthworks.
-        using (PlainEarthworks.Apply().And(() => RoadTerrainModifier.BatterPerMetre, 0f))
+        using (PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f }))
             Assert.Equal(Mathf.Max(width, RoadTerrainModifier.FitReach(width)), RoadSpatialGrid.ZoneReach(width), 5);
         // With the earthworks a zone sees as far as they can reach.
         Assert.Equal(Mathf.Max(width, RoadTerrainModifier.GatherRadius(width)), RoadSpatialGrid.ZoneReach(width), 5);
@@ -103,9 +103,7 @@ public class RoadEdgesAndVegetationTests
         // whose reach the 3.9 m below is set against.
         var world = new SlopeWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
-        using var plain = PlainEarthworks.Apply()
-            .And(() => RoadTerrainModifier.BatterPerMetre, 0f)
-            .And(() => RoadProfile.FlatCoreRatio, RoadConstants.RoadFlatCoreRatio);
+        using var plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f, FlatCoreRatio = RoadConstants.RoadFlatCoreRatio });
         try
         {
             RoadSpatialGrid.Clear();
@@ -141,9 +139,7 @@ public class RoadEdgesAndVegetationTests
     {
         var world = new SlopeWorld();
         using var scope = new ValheimWorldScope().WithWorld(world);
-        using var plain = PlainEarthworks.Apply()
-            .And(() => RoadTerrainModifier.BatterPerMetre, 0f)
-            .And(() => RoadProfile.FlatCoreRatio, RoadConstants.RoadFlatCoreRatio);
+        using var plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f, FlatCoreRatio = RoadConstants.RoadFlatCoreRatio });
         try
         {
             RoadSpatialGrid.Clear();
@@ -191,9 +187,7 @@ public class RoadEdgesAndVegetationTests
     {
         var world = new SlopeWorld();
         using var scope = new ValheimWorldScope().WithWorld(world).WithZdos();
-        using var plain = PlainEarthworks.Apply()
-            .And(() => RoadTerrainModifier.BatterPerMetre, 0f)
-            .And(() => RoadProfile.FlatCoreRatio, RoadConstants.RoadFlatCoreRatio);
+        using var plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f, FlatCoreRatio = RoadConstants.RoadFlatCoreRatio });
         try
         {
             RoadSpatialGrid.Clear();
@@ -383,7 +377,7 @@ public class RoadEdgesAndVegetationTests
         RoadClearAreaManager.ClearCache();
         try
         {
-            Assert.True(RoadSpatialGrid.AddRoadPath(path, width, world));
+            Assert.True(RoadSpatialGrid.AddRoadPath(path, width, world, RoadRules.Plain));
             RoadSpatialGrid.FinalizeRoadNetwork();
             body();
         }
@@ -580,8 +574,7 @@ public class RoadEdgesAndVegetationTests
     /// <summary>
     /// The game's vegetation list holds stones and boulders alike. A small stone in the middle of the road goes with the
     /// vegetation; a boulder there that the rock clearing takes is the rock clearing's alone (Carve carves it), so the
-    /// vegetation pass never takes it, in any biome (the owner's decision of 14 Nov 2026: no biome keeps a rock from the
-    /// rock clearing).
+    /// vegetation pass never takes it, in any biome (no biome keeps a rock from the rock clearing).
     /// </summary>
     [Fact]
     public void ASmallStoneGoesWithTheVegetationAndALargeRockIsLeftToTheRockClearing()
@@ -601,7 +594,7 @@ public class RoadEdgesAndVegetationTests
 
     /// <summary>
     /// The middle 90 % of the road is inside its clear areas, at every point
-    /// and at any heading: straight along an axis off the old 4 m grid, where
+    /// and at any heading: straight along an axis off a 4 m grid, where
     /// squares have the least reach across the road, and on the diagonal.
     /// </summary>
     [Theory]

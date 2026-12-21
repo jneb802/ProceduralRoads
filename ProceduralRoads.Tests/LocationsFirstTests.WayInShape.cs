@@ -9,10 +9,10 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A way onto a placed Location's landing enters its footprint (RoadLocationProtection.Targets.Into), so the pull and the sway do not
 /// keep it clear of that Location; its shape judges the road as shaped only after it is planned (RoadLocationEntry.PlanTo). A shaped road the shape refuses is
-/// planned again on its plain line (unswayed) before the way in is refused. Before, a sway that moved a ring chord point inside the
-/// Location's keep refused the whole way in, though the same line unswayed passed.
+/// planned again on its plain line (unswayed) before the way in is refused: a sway that moves a ring chord point inside the
+/// Location's keep does not refuse the whole way in where the same line unswayed passes.
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstWayInTests
 {
     /// <summary>The shaped road through one of a crypt's stones, the plain one clear: the plain one is the way in. Refused unswayed
     /// too, the way in is refused for the shape.</summary>
@@ -53,7 +53,7 @@ public partial class LocationsFirstTests
         }
         var request = new LocationApproachRequest { RoadEnd = from, RoadHeight = level, Centre = Crypt3Stones.Centre, RoadTail = new List<Vector2> { from }, Reach = 64f };
 
-        RoadSpatialGrid.PlannedPath? wayIn = RoadLocationEntry.Plan(request, shape, 4f, Crypt3Stones.Ground, out string refused, planner: Planner);
+        RoadSpatialGrid.PlannedPath? wayIn = RoadLocationEntry.Plan(request, shape, 4f, Crypt3Stones.Ground, out string refused, TestRecord.Current, planner: Planner);
 
         Assert.Equal(new[] { true, false }, swayedWith);
         Assert.False(RoadSpatialGrid.SuppressWiggle);

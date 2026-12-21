@@ -23,13 +23,12 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = cave.Record, Ground = ground, Shape = PlacedLocationShape.Of(cave.Centre, 90f, CaveFloor[0], 0f, null, ground, false, cave.Record.Root) };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? CaveFloor : null;
-        var finder = new RoadPathfinder(sea) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
+        var finder = new RoadPathfinder(sea, RoadRules.Plain) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
         SetPathfinder(finder);
-        Vector2 LeadIn(Vector2 a) => a + (a - location.Centre).normalized * RoadNetworkGenerator.LeadInLength;
-        Vector2 aim = RoadNetworkGenerator.DoorsOf(location.Centre, 10f, 4f).OrderBy(d => d.Price).First().At;
+        Vector2 aim = RoadNetworkGenerator.DoorsOf(location.Centre, 10f, 4f, TestRecord.Current).OrderBy(d => d.Price).First().At;
 
-        var retry = RoadNetworkGenerator.Replan(finder, new Vector2(-20f, 120f), LeadIn(aim), new Vector2(-20f, 120f), 0f, location.Centre, 10f, 4f, null, aim,
-            startReached: true, endReached: RoadNetworkGenerator.EndReached(location.Centre, 10f));
+        var retry = RoadNetworkGenerator.Replan(finder, new Vector2(-20f, 120f), aim, new Vector2(-20f, 120f), 0f, location.Centre, 10f, 4f, null, aim,
+            startReached: true, endReached: RoadNetworkGenerator.EndReached(location.Centre, 10f, TestRecord.Current), TestRecord.Current);
 
         Assert.NotNull(retry);
         Vector2 end = retry!.Value.path[retry.Value.path.Count - 1];

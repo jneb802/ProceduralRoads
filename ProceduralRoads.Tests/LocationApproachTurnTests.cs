@@ -13,11 +13,12 @@ public class LocationApproachTurnTests
     private static readonly IReadOnlyList<LevelOp> CaveFloor = new[] { new LevelOp(-0.06f, -4.75f, -4.09f, 4f, false, 7f, 3f) };
 
     /// <summary>Level ground at 50 before a frost cave facing +x (yaw 90), with its floor levelled as the
-    /// game leaves it, and a band across the way in at x 10-26, flat for 4 m in the middle with sides at
-    /// 1:2: a ridge (+) or a valley (-) of <paramref name="bump"/> m.</summary>
+    /// game leaves it, and a band across the way in, its middle at x 18 with sides at 1:2 over 6 m: a ridge (+) flat for 4 m on
+    /// top, or a valley (-) of <paramref name="bump"/> m whose bottom is 8 m wide (a
+    /// 4 m flight up out of a valley no wider than itself is a valid refusal, so the gully is wide enough to turn in).</summary>
     private static System.Func<float, float, float> Ground(float bump) => (x, z) =>
     {
-        float h = 50f + bump * Mathf.Clamp01(1f - (Mathf.Abs(x - 18f) - 2f) / 6f);
+        float h = 50f + bump * Mathf.Clamp01(1f - (Mathf.Abs(x - 18f) - (bump < 0f ? 4f : 2f)) / 6f);
         LevelOp op = CaveFloor[0];
         Vector2 floor = LocationLevelling.OffsetAt(op, 90f);
         float d = Vector2.Distance(new Vector2(x, z), floor);
@@ -36,7 +37,7 @@ public class LocationApproachTurnTests
             RoadEnd = end, RoadHeight = ground(end.x, end.y), Arriving = StairLayout.Bearing(before, end),
             Centre = new Vector2(0f, 0f), RoadTail = new List<Vector2> { before, end },
         };
-        return RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, TestLattice.Of(ground), (x, z) => Heightmap.Biome.Mountain, 77, out why);
+        return RoadStairRuns.PlanPlacedLocationApproach(request, 90f, CaveFloor, TestLattice.Of(ground), (x, z) => Heightmap.Biome.Mountain, 77, out why, TestRecord.Current);
     }
 
     [Fact]
@@ -133,32 +134,32 @@ public class LedgeFinishTests
 
     /// <summary>Over a lip a ledge under its top floor (StairRailing.LedgeDrop), read at the floor's own far corners (the
     /// end rule: up to a ledge, a stair down): the floor itself becomes the step down, back to back, within its own 2 m (back to
-    /// back first, the owner's of 19 Nov 2026, also with room past it); where that does not fit, the floor is kept and the
+    /// back first, also with room past it); where that does not fit, the floor is kept and the
     /// stair down laid off it; within a step, it stays.</summary>
     [Fact]
     public void OverALedgeTheTopFloorBecomesTheStepDown()
     {
         StairPlan landing = TopFloor();
         Assert.Equal(StairLayout.TopFinish.FloorThenDown, RoadStairRuns.FinishOverLedge(landing, (x, z) => 10f - (StairLayout.StepUp + StairRailing.LedgeDrop) / 2f, 2f,
-            p => p.Pieces.Exists(pc => pc.Kind == StairPieceKind.Landing)));
+            p => p.Pieces.Exists(pc => pc.Kind == StairPieceKind.Landing), TestRecord.Current));
         Assert.Single(landing.Pieces, p => p.Kind == StairPieceKind.Landing);
         Assert.Single(landing.Pieces, p => p.Kind == StairPieceKind.Stair && p.Position.x > 2f);
 
         // With room past it: back to back all the same.
         StairPlan room = TopFloor();
-        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(room, (x, z) => 10f - (StairLayout.StepUp + StairRailing.LedgeDrop) / 2f, 2f, _ => true));
+        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(room, (x, z) => 10f - (StairLayout.StepUp + StairRailing.LedgeDrop) / 2f, 2f, _ => true, TestRecord.Current));
         Assert.DoesNotContain(room.Pieces, p => p.Kind == StairPieceKind.Landing);
 
         // Nothing may stand past the landing's front edge: back to back, within the landing's own 2 m.
         StairPlan tight = TopFloor();
         Assert.Equal(StairLayout.TopFinish.BackToBack,
-            RoadStairRuns.FinishOverLedge(tight, (x, z) => 10f - (StairLayout.StepUp + StairRailing.LedgeDrop) / 2f, 2f, p => p.Pieces.All(pc => pc.Position.x <= 2.01f)));
+            RoadStairRuns.FinishOverLedge(tight, (x, z) => 10f - (StairLayout.StepUp + StairRailing.LedgeDrop) / 2f, 2f, p => p.Pieces.All(pc => pc.Position.x <= 2.01f), TestRecord.Current));
         Assert.DoesNotContain(tight.Pieces, p => p.Kind == StairPieceKind.Landing);
         Assert.Single(tight.Pieces, p => p.Kind == StairPieceKind.Stair);
 
         // Level with the lip, within a step: left as it is.
         StairPlan level = TopFloor();
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(level, (x, z) => 10f - StairLayout.StepUp / 2f, 2f, _ => true));
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(level, (x, z) => 10f - StairLayout.StepUp / 2f, 2f, _ => true, TestRecord.Current));
         Assert.Single(level.Pieces);
     }
 }
@@ -207,7 +208,7 @@ public class LocationApproachToppingFloorTests
     /// <summary>A crest (the cantilevered staircase by the mountain cave at 1920,704): its top edge at
     /// 170.08 facing 315, the plateau 0.8 m higher just past it. One more step up and the same step turned round,
     /// back to back, down onto the plateau: hand-laid stone_stairs 54255 (1931.346, 170.077, 702.033) yaw 135 and 54264
-    /// (1929.932, 170.077, 703.447) yaw 315. Without the rule, the top stays 0.8 m under the lip. By the end rule (5 Nov) the
+    /// (1929.932, 170.077, 703.447) yaw 315. Without the rule, the top stays 0.8 m under the lip. By the end rule the
     /// top is short there and climbs the hand-laid up step; the plateau a floor's size on from it within a step of it takes a
     /// floor, else the hand-laid down step (the crest).</summary>
     [Fact]
@@ -223,7 +224,7 @@ public class LocationApproachToppingFloorTests
 
         StairPlan plan = Top();
         bool floor = Mathf.Abs(170.077f + StairLayout.PieceRise - 170.9f) <= StairLayout.StepUp;
-        Assert.Equal(floor ? StairLayout.TopFinish.TopFloor : StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
+        Assert.Equal(floor ? StairLayout.TopFinish.TopFloor : StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
         var stairs = plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair).ToList();
         Assert.Equal(floor ? 1 : 2, stairs.Count);
         Assert.True(Vector3.Distance(new Vector3(1931.346f, 170.077f, 702.033f), stairs[0].Position) < 0.01f, $"up step at {stairs[0].Position}");
@@ -235,14 +236,14 @@ public class LocationApproachToppingFloorTests
         }
 
         // Over a lip more than a rise and a step-up high (and no climbing on), or on level ground, no crest.
-        Assert.NotEqual(StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(Top(), (x, z) => 171.5f, 2f, _ => true));
-        Assert.NotEqual(StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(Top(), (x, z) => 170.2f, 2f, _ => true));
+        Assert.NotEqual(StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(Top(), (x, z) => 171.5f, 2f, _ => true, TestRecord.Current));
+        Assert.NotEqual(StairLayout.TopFinish.Crest, RoadStairRuns.FinishOverLedge(Top(), (x, z) => 170.2f, 2f, _ => true, TestRecord.Current));
     }
 
     /// <summary>A top (the mountain cave entry): its top edge at 172.7 facing +x, the ground past
     /// it rising to the shoulder, 1.1 m over the top 3-4 m on, which the top does not fully make. A crest's ridge, a
-    /// rise over the top, meets it (a lip of a rise and a step-up); before, a lip over a rise was left. By the end rule
-    /// (5 Nov) the top is short, climbs one stair, and the shoulder a floor's size on from it is within a step of it: a
+    /// rise over the top, meets it (a lip of a rise and a step-up); a lip over a rise is not left. By the end rule
+    /// the top is short, climbs one stair, and the shoulder a floor's size on from it is within a step of it: a
     /// floor (0.11 m under it).</summary>
     [Fact]
     public void ACrestMeetsAShoulderARiseAndAStepUpOverTheTop()
@@ -257,7 +258,7 @@ public class LocationApproachToppingFloorTests
         StairPlan Top() => new() { Kit = StairKit.Stone.Name, Reached = true, End = new Vector3(-9292.7f, 172.7f, 706.8f), EndHeading = 90f };
         Assert.Equal(StairEnds.Case.Short, StairLayout.TopCase(Top(), Ground, 2f));
         StairPlan plan = Top();
-        Assert.Equal(StairLayout.TopFinish.TopFloor, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true));
+        Assert.Equal(StairLayout.TopFinish.TopFloor, RoadStairRuns.FinishOverLedge(plan, Ground, 2f, _ => true, TestRecord.Current));
         Assert.Single(plan.Pieces, p => p.Kind == StairPieceKind.Stair);
     }
 

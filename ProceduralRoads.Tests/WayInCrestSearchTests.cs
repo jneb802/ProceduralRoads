@@ -27,11 +27,21 @@ public class WayInCrestSearchTests : IDisposable
     private const float LandingHeight = 39.26f, RoadEndHeight = 38.22f, SpurTop = 45.5f, BesideTop = 40.89f, BesideOff = 11.75f;
 
     /// <summary>A taller spur on the same line, its flank abreast of the top as read (40.89 m 11.75 m out): the straight road
-    /// through its top is refused (along a ridge), so the way in has to go round it.</summary>
+    /// through its top is refused (its cut past the earthwork cap), so the way in has to go round it.</summary>
     private const float TallSpurTop = 66f;
 
     /// <summary>The spur's top in the running test (set by each test's instance; the class's tests run one at a time).</summary>
     private static float s_top = SpurTop;
+
+    /// <summary>When set, the ground is no spur but a steady climb from the landing out to the road's end at this grade (rise per
+    /// metre): no crest and no valley on the straight line in.</summary>
+    private static float s_steady;
+
+    /// <summary>When set, a round hump on a level plane at the landing's height, this much high (<see cref="s_humpAt"/>).</summary>
+    private static float s_hump;
+    private const float HumpSpread = 6f;
+    private const float RockRadius = 8f;
+    private static Vector2 s_humpAt;
 
     /// <summary>The natural ground: a plane from the landing's height to the road end's, and the spur on it, round (a bell), as high
     /// as read at its top and beside it.</summary>
@@ -47,6 +57,8 @@ public class WayInCrestSearchTests : IDisposable
     private static float Natural(float x, float z)
     {
         if (Mathf.Abs(x) > 400f || Mathf.Abs(z) > 400f) return 0f;
+        if (s_steady != 0f) return LandingHeight + s_steady * (x - LandingX);
+        if (s_hump != 0f) return LandingHeight + s_hump * (float)Math.Exp(-((x - s_humpAt.x) * (x - s_humpAt.x) + (z - s_humpAt.y) * (z - s_humpAt.y)) / (2f * HumpSpread * HumpSpread));
         float spurX = LandingX + SpurOut;
         float rise = s_top - Plane(spurX), beside = BesideTop - Plane(spurX);
         // Round: exp(-off^2 / 2 s^2) = beside / rise at BesideOff.
@@ -70,6 +82,8 @@ public class WayInCrestSearchTests : IDisposable
     public WayInCrestSearchTests()
     {
         s_top = SpurTop;
+        s_steady = 0f;
+        s_hump = 0f;
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
         PlacedLocations.Preload(new Vector2(0f, 0f));
     }
@@ -77,6 +91,8 @@ public class WayInCrestSearchTests : IDisposable
     public void Dispose()
     {
         s_top = SpurTop;
+        s_steady = 0f;
+        s_hump = 0f;
         PlacedLocations.Reset();
         RoadTerrainModifier.ResetForWorld();
         RoadLocationProtection.Reset();
@@ -95,14 +111,18 @@ public class WayInCrestSearchTests : IDisposable
     }
 
     /// <summary>The way in onto the Location's landing from the road's end, with this thread's search (as generation plans it) or
-    /// with <paramref name="search"/>.</summary>
+    /// with <paramref name="search"/>, under <paramref name="rules"/> (the test's record when none).</summary>
     private static RoadSpatialGrid.PlannedPath? WayIn(WorldGenerator world, PlacedLocationShape shape, Vector2 end, out string why,
-        RoadLocationEntry.WayInSearch? search = null)
+        RoadLocationEntry.WayInSearch? search = null, RoadRules? rules = null)
     {
-        RoadPathfinder finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(Width));
+        RoadPathfinder finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(Width), rules ?? RoadRules.Plain);
         using (RoadNetworkGenerator.PlanningWith(finder, new RoadNetworkGenerator.RoadCapture()))
-            return RoadLocationEntry.Plan(Request(end), shape, Width, Ground, out why, search: search);
+            return RoadLocationEntry.Plan(Request(end), shape, Width, Ground, out why, rules ?? TestRecord.Current, search: search);
     }
+
+    /// <summary>The test's record under the mod's earthwork cap (RoadNetworkGenerator.DefaultEarthworkCap): with the natural ground
+    /// folded, the straight road through a tall spur's top is a cut deeper than the cap, refused by it.</summary>
+    private static RoadRules Capped => TestRecord.Current with { EarthworkCap = RoadNetworkGenerator.DefaultEarthworkCap };
 
     /// <summary>The deepest the road stands below the natural ground anywhere along it.</summary>
     private static float DeepestCut(RoadSpatialGrid.PlannedPath road) =>
@@ -125,12 +145,12 @@ public class WayInCrestSearchTests : IDisposable
         Assert.True(RoadStairRuns.Turn(end, shape.Landing, Ground) is { crest: true });
         Assert.True(Natural(LandingX + SpurOut, 0f) > TallSpurTop - 0.01f);
 
-        // Straight in alone (no search), the road through the top is refused.
-        RoadSpatialGrid.PlannedPath? straight = WayIn(world, shape, end, out string whyStraight, (a, b) => null);
+        // Straight in alone (no search), the road through the top is refused: its cut is deeper than the earthwork cap.
+        RoadSpatialGrid.PlannedPath? straight = WayIn(world, shape, end, out string whyStraight, (a, b) => null, Capped);
         Assert.True(straight == null, "the straight way in through the tall spur's top was taken");
-        Assert.Contains("along a ridge", whyStraight);
+        Assert.Contains(RoadNetworkGenerator.EarthworkRefusal(Capped), whyStraight);
 
-        RoadSpatialGrid.PlannedPath? road = WayIn(world, shape, end, out string why);
+        RoadSpatialGrid.PlannedPath? road = WayIn(world, shape, end, out string why, rules: Capped);
         Assert.True(road != null, why);
         // Searched, the road leaves the straight line round the spur's flank, well below its top, and ends on the landing.
         Assert.Contains(road!.Points, p => Mathf.Abs(p.y) > RoadPathfinder.CellSize * 0.5f);
@@ -154,6 +174,60 @@ public class WayInCrestSearchTests : IDisposable
         Assert.Equal(0, searches);
     }
 
+    /// <summary>A way in from behind the Location is led round its ring (Route); where that line is refused and its chord, road end
+    /// to landing end, crosses a crest, the gate asks the same crest test of the chord and the way in is searched, as a straight
+    /// line's is. Read in game: a boss entrance and a lighthouse whose landing ends moved so their lines in were led round, and
+    /// the search that reached them over a valley and a crest was never asked.</summary>
+    [Fact]
+    public void AWayInLedRoundTheRingWhoseChordCrossesACrestIsSearchedWhenRefused()
+    {
+        s_hump = 6f;
+        s_humpAt = new Vector2(400f, 400f);
+        _scope.WithWorld(new SpurWorld());
+        // A Location with a rock (a cave's), so a road from behind it is led round.
+        PlacedLocationShape shape = PlacedLocationShape.Of(new Vector2(0f, 0f), 90f, Floor, RockRadius, null, Ground);
+        Vector2 end = new Vector2(-40f, 4f);
+        // The hump on the chord, halfway from the road's end to the landing.
+        s_humpAt = (end + shape.Landing) * 0.5f;
+        Assert.True(RoadStairRuns.Turn(end, shape.Landing, Ground) is { crest: true });
+        var lines = new List<List<Vector2>>();
+        int searches = 0;
+
+        RoadLocationEntry.Plan(Request(end), shape, Width, Ground, out string why,
+            TestRecord.Current, planner: (List<Vector2> line, float h, out string one) => { lines.Add(line); one = "refused"; return null; },
+            search: (a, b) => { searches++; return new List<Vector2> { a, (a + b) * 0.5f + new Vector2(6f, 0f), b }; });
+
+        // Its line in was led round (more than its two ends), refused, then searched between the same ends.
+        Assert.True(lines.Count >= 2, $"{lines.Count} line(s) tried");
+        Assert.True(lines[0].Count > 2, $"the line in from behind the Location was not led round its ring: {string.Join(" ", lines[0])}, landing {shape.Landing}, front {shape.Front}");
+        Assert.True(searches > 0, "the led-round line over a crest was not searched");
+        Assert.Equal(3, lines[1].Count);
+        Assert.Equal(lines[0][0], lines[1][0]);
+        Assert.Equal(lines[0][lines[0].Count - 1], lines[1][2]);
+        Assert.Contains("refused; " + RoadLocationEntry.SearchedRefusal + "refused", why);
+    }
+
+    /// <summary>The gate's other half (the way in's owner, RoadLocationEntry.PlanTo): a refused straight line in that crosses no crest
+    /// and no valley (a mountain face, a pit's slope) is never searched; it is left to the caller's next way, a staircase. Dropping the
+    /// gate turned pit and mountain-face staircases into searched roads.</summary>
+    [Fact]
+    public void AWayInWhoseRefusedStraightLineCrossesNoCrestOrValleyIsNotSearched()
+    {
+        // A steady climb from the landing out to the road's end, twice the road's grade cap: no road climbs it straight.
+        s_steady = 2f * RoadConstants.DefaultMaxRoadGrade;
+        PlacedLocationShape shape = Spur(out SpurWorld world, out Vector2 end);
+        Assert.Null(RoadStairRuns.Turn(end, shape.Landing, Ground));
+        int searches = 0;
+
+        RoadSpatialGrid.PlannedPath? road = WayIn(world, shape, end, out string why, (a, b) => { searches++; return null; });
+
+        Assert.True(road == null, "a straight road up the steady face was taken");
+        Assert.Equal(0, searches);
+        // Its straight line was tried onto the landing (not refused before it) and refused, and the refusal names no search.
+        Assert.Contains("road: to (", why);
+        Assert.DoesNotContain(RoadLocationEntry.SearchedRefusal, why);
+    }
+
     [Fact]
     public void TheStraightLineIsTriedBeforeTheSearchRoundACrest()
     {
@@ -161,7 +235,7 @@ public class WayInCrestSearchTests : IDisposable
         var lines = new List<List<Vector2>>();
 
         RoadLocationEntry.Plan(Request(end), shape, Width, Ground, out string why,
-            planner: (List<Vector2> line, float h, out string one) => { lines.Add(line); one = "refused"; return null; },
+            TestRecord.Current, planner: (List<Vector2> line, float h, out string one) => { lines.Add(line); one = "refused"; return null; },
             search: (a, b) => new List<Vector2> { a, (a + b) * 0.5f + new Vector2(0f, 12f), b });
 
         // At each end tried: its straight line, and only after it is refused the searched line between the same ends.
@@ -185,7 +259,7 @@ public class WayInCrestSearchTests : IDisposable
         var lines = new List<List<Vector2>>();
 
         RoadLocationEntry.Plan(Request(end), shape, Width, Ground, out string why,
-            planner: (List<Vector2> line, float h, out string one) => { lines.Add(line); one = "refused"; return null; },
+            TestRecord.Current, planner: (List<Vector2> line, float h, out string one) => { lines.Add(line); one = "refused"; return null; },
             search: (a, b) => null);
 
         // Every line tried is the straight one, and the refusal says the search found none after it.
@@ -199,7 +273,7 @@ public class WayInCrestSearchTests : IDisposable
     {
         var world = new SpurWorld();
         _scope.WithWorld(world);
-        RoadPathfinder finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(Width));
+        RoadPathfinder finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(Width), RoadRules.Plain);
         finder.LastStairSteps.Add((new Vector2(1f, 2f), new Vector2(3f, 4f)));
         finder.LastViaductJumps.Add((new Vector2(5f, 6f), new Vector2(7f, 8f)));
         bool stairs = finder.Stairs, viaducts = finder.Viaducts;

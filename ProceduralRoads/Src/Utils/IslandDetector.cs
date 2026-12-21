@@ -15,7 +15,6 @@ public class Island
     public List<Vector2Int> Cells { get; set; } = new();
     public float CellSize { get; set; }
     public float WorldOffset { get; set; }
-    public List<Vector3> CoastalLandings { get; set; } = new();
     
     private HashSet<Vector2Int>? _cellSet;
     
@@ -38,7 +37,7 @@ public class Island
     public bool ContainsPoint(Vector3 worldPos) => ContainsPoint(worldPos.x, worldPos.z);
 
     /// <summary>The zones holding any of the island's cells (each cell is far smaller than a zone, so it lies in one): the
-    /// land road_regen_island builds in, every other zone being off the island.</summary>
+    /// land road_regen_islands builds in, every other zone being off the island.</summary>
     public HashSet<Vector2s> Zones()
     {
         var zones = new HashSet<Vector2s>();
@@ -48,32 +47,6 @@ public class Island
             zones.Add(ZoneSystem.GetZone(new Vector3(p.x, 0f, p.y)));
         }
         return zones;
-    }
-    
-    public Vector2 GetEdgePoint()
-    {
-        if (Cells.Count == 0) return Center;
-        
-        float minDistToEdge = float.MaxValue;
-        Vector2Int edgeCell = Cells[0];
-        
-        foreach (var cell in Cells)
-        {
-            Vector2 worldPos = CellToWorld(cell);
-            float distToMinX = FloatBits.Abs(worldPos.x - Min.x);
-            float distToMaxX = FloatBits.Abs(worldPos.x - Max.x);
-            float distToMinY = FloatBits.Abs(worldPos.y - Min.y);
-            float distToMaxY = FloatBits.Abs(worldPos.y - Max.y);
-            float minDist = Mathf.Min(distToMinX, distToMaxX, distToMinY, distToMaxY);
-            
-            if (minDist < minDistToEdge)
-            {
-                minDistToEdge = minDist;
-                edgeCell = cell;
-            }
-        }
-        
-        return CellToWorld(edgeCell);
     }
     
     internal IEnumerable<bool> PrepareMembership(RoadPreparation preparation)
@@ -100,24 +73,23 @@ public static class IslandDetector
     }
     
     /// <summary>The grouping used by road generation, also exposed by road_islands.</summary>
-    public static List<Island> DetectRoadIslands()
+    public static List<Island> DetectRoadIslands(RoadRules rules)
     {
         List<Island>? result=null;
-        using var preparation=new RoadPreparation(p=>DetectRoadIslandsSteps(WorldGenerator.instance,RoadNetworkGenerator.NetworkOptions,p,value=>result=value));
+        using var preparation=new RoadPreparation(p=>DetectRoadIslandsSteps(WorldGenerator.instance,rules,p,value=>result=value));
         preparation.Drain(); return result!;
     }
-    /// <summary>Whether generation's island scan is bounded to the world's land (<see cref="RoadIslandDetector.DetectSteps"/>'s
-    /// toLand): the same islands, scanned faster on a world whose land lies near its centre. Off in the game, which scans
-    /// the whole world; on in the unit suite (PlainRoads), whose small worlds would otherwise each scan 6.25 M cells.</summary>
-    internal static bool BoundedScan = false;
-
-    internal static IEnumerable<bool> DetectRoadIslandsSteps(WorldGenerator world,RoadNetworkOptions options,
+    /// <summary>The islands, scanned to the world's land where the settings say (RoadRules.IslandScanToLand,
+    /// <see cref="RoadIslandDetector.DetectSteps"/>'s toLand): the same islands, scanned faster on a world whose land lies near its
+    /// centre. Off in the game, which scans the whole world; on in the unit suite (RoadRules.Plain), whose small worlds would
+    /// otherwise each scan 6.25 M cells.</summary>
+    internal static IEnumerable<bool> DetectRoadIslandsSteps(WorldGenerator world,RoadRules rules,
         RoadPreparation preparation,System.Action<List<Island>> complete)
     {
         var clock=System.Diagnostics.Stopwatch.StartNew();
         List<Island>? islands=null;
-        foreach(var step in RoadIslandDetector.DetectSteps(world,preparation,value=>islands=value,options:options,toLand:BoundedScan)) yield return step;
-        Log.LogInfo($"Road island detection: {islands!.Count} groups at {RoadIslandDetector.SampleSpacing} m in {clock.Elapsed.TotalSeconds:F1}s");
+        foreach(var step in RoadIslandDetector.DetectSteps(world,preparation,value=>islands=value,rules:rules,toLand:rules.IslandScanToLand)) yield return step;
+        Log.LogDebug($"Road island detection: {islands!.Count} groups at {RoadIslandDetector.SampleSpacing} m in {clock.Elapsed.TotalSeconds:F1}s");
         complete(islands);
     }
 

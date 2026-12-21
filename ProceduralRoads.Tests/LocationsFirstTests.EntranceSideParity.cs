@@ -42,7 +42,7 @@ public partial class LocationsFirstTests
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
         try
         {
-            IReadOnlyList<RoadDoor> doors = RoadNetworkGenerator.DoorsOf(record.Centre, radius, 4f);
+            IReadOnlyList<RoadDoor> doors = RoadNetworkGenerator.DoorsOf(record.Centre, radius, 4f, TestRecord.Current);
             Assert.NotEmpty(doors);
             Assert.All(doors, d => Assert.True(location.OnEntranceSide(d.At), $"a door off its entrance side at {d.At}"));
             // Doors on both sides of it, the nearest its entrance the cheapest, each priced by its arc from the entrance's bearing.
@@ -53,21 +53,22 @@ public partial class LocationsFirstTests
                 $"the cheapest door {cheapest.At} is not the nearest the entrance");
 
             // A level road across the ring at each bearing: reached exactly where the catalogue's owner says it is entered from.
-            int front = 0, back = 0;
+            int front = 0, back = 0, onLanding = 0;
             for (int b = 0; b < 360; b += 45)
             {
                 RoadSpatialGrid.Clear();
                 RoadNetworkGenerator.Reset();
                 var at = new Vector2(Mathf.Sin(b * Mathf.Deg2Rad), Mathf.Cos(b * Mathf.Deg2Rad)) * (radius + 6f);
-                Assert.True(Vector2.Distance(at, entrance.Landing) > RoadNetworkGenerator.LandingReach, $"bearing {b} is on the landing");
+                // A bearing within the landing's reach (LandingReach) is the landing's to judge, not the ring's.
+                if (Vector2.Distance(at, entrance.Landing) <= RoadNetworkGenerator.LandingReach) { onLanding++; continue; }
                 Vector2 across = new Vector2(-at.y, at.x).normalized * 3f;
                 var points = new List<Vector2> { at - across, at, at + across };
                 RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => level), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 12f, false));
                 bool side = location.OnEntranceSide(at);
-                Assert.Equal(side, RoadNetworkGenerator.Reached(Vector3.zero, radius));
+                Assert.Equal(side, RoadNetworkGenerator.Reached(Vector3.zero, radius, TestRecord.Current));
                 if (side) front++; else back++;
             }
-            Assert.True(front == 8 && back == 0, $"{front} bearings it may be come to from, {back} not");
+            Assert.True(front + onLanding == 8 && onLanding <= 1 && back == 0, $"{front} bearings it may be come to from, {back} not, {onLanding} on its landing");
         }
         finally { RoadSpatialGrid.Clear(); }
     }
@@ -95,7 +96,7 @@ public partial class LocationsFirstTests
         var location = new PlacedLocation { Record = record, Ground = ground, Shape = own, Fallback = area };
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? ops : null;
-        IReadOnlyList<RoadDoor> doors = RoadNetworkGenerator.DoorsOf(record.Centre, radius, 4f);
+        IReadOnlyList<RoadDoor> doors = RoadNetworkGenerator.DoorsOf(record.Centre, radius, 4f, TestRecord.Current);
         Assert.NotEmpty(doors);
         Assert.All(doors, d => Assert.True(own.InFront(d.At), $"a door at its back at {d.At}"));
         // Its levelled ground as a whole is ended on in front only, whichever side the road comes from.

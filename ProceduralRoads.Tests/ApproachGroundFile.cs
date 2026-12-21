@@ -52,7 +52,7 @@ public sealed class ApproachGroundFile
             X0 = int.Parse(head["x0"], CultureInfo.InvariantCulture), Z0 = int.Parse(head["z0"], CultureInfo.InvariantCulture),
             W = int.Parse(head["w"], CultureInfo.InvariantCulture), H = int.Parse(head["h"], CultureInfo.InvariantCulture),
             Yaw = F(head["yaw"]),
-            RoadWidth = head.TryGetValue("roadWidth", out string? width) ? F(width) : RoadConstants.DefaultRoadWidth,
+            RoadWidth = head.TryGetValue("roadWidth", out string? width) ? F(width) : RoadConstants.RoadWidth,
             OnStairs = head.TryGetValue("onStairs", out string? on) && on == "True",
         };
         float[] end = head["roadEnd"].Split(';').Select(F).ToArray(), centre = head["centre"].Split(';').Select(F).ToArray();
@@ -120,8 +120,8 @@ public sealed class ApproachGroundFile
         };
         Vector2 c = Request.Centre;
         float reach = FootprintRadius;
-        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, Yaw, Ops, TestLattice.Of(Ground), (x, z) => Heightmap.Biome.Mountain, 0, out why, RockRadius,
-            p => reach > 0f && Vector2.Distance(p, c) <= reach, Rocks, KeepSmallRocks, Root, useTop ? top ?? Top : null, joinedAims);
+        RoadStairSpan? span = RoadStairRuns.PlanPlacedLocationApproach(request, Yaw, Ops, TestLattice.Of(Ground), (x, z) => Heightmap.Biome.Mountain, 0, out why, TestRecord.Current, RockRadius,
+            (p, _) => reach > 0f && Vector2.Distance(p, c) <= reach, Rocks, KeepSmallRocks, Root, useTop ? top ?? Top : null, joinedAims);
         Steps = RoadStairRuns.LastApproachSteps;
         return span;
     }

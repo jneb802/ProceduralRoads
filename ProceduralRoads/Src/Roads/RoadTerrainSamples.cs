@@ -37,7 +37,7 @@ internal sealed class RoadTerrainSamples
     /// <summary>The last heightmap's corner biomes: a search's samples, and a variance ring round one, mostly fall in the
     /// heightmap the one before did (this memo's own, so one thread's).</summary>
     private readonly BiomeBlendedHeight.Corners corners = new();
-    public RoadTerrainSamples(WorldGenerator world) { this.world = world; }
+    public RoadTerrainSamples(WorldGenerator world, RoadRules rules) { this.world = world; QuadVariance = rules.QuadVariance; }
     // How the memo is actually behaving, which a wall-clock second cannot say.
     // A memo belongs to one pathfinder and a pathfinder to one thread, so
     // these are plain fields: one add, on a line the caller already owns, and
@@ -155,7 +155,7 @@ internal sealed class RoadTerrainSamples
                 TerrainCalls++;
                 var p = RoadPathfinder.CellCentre(position);
                 long began = Now;
-                world.GetRiverWeight(p.x, p.y, out sample.River, out _);
+                sample.River = RoadWater.RiverAt(world, p);
                 TerrainTicks += Now - began;
                 SharedTerrain.PutRiver(world, position, sample.River);
             }
@@ -209,8 +209,7 @@ internal sealed class RoadTerrainSamples
     /// ground reads rough (a raw spread reads every smooth sidehill rough, a
     /// plane fit every trough). Off keeps the raw spread. Settable for tests.
     /// </summary>
-    internal static bool DefaultQuadVariance = true;
-    internal bool QuadVariance = DefaultQuadVariance;
+    internal bool QuadVariance;
 
     /// <summary>
     /// Spread of the residuals left by the least-squares fit of
@@ -218,7 +217,7 @@ internal sealed class RoadTerrainSamples
     /// (nine points, six unknowns). A smooth trough, ridge, bowl or slope fits
     /// exactly; a step, spike or broken ground does not.
     /// </summary>
-    internal static float QuadraticRoughness(float centre, float[] ring, float radius)
+    internal static float QuadraticRoughness(float centre, float[] ring)
     {
         QuadraticFit fit = QuadraticFit.For(ring.Length);
         double[] h = t_heights ??= new double[16];
@@ -345,9 +344,8 @@ internal sealed class RoadTerrainSamples
     {
         float centerHeight = Height(position);
         ref Sample sample = ref At(position);
-        // Shared only as the default roughness measure computes it.
-        bool share = QuadVariance == DefaultQuadVariance;
-        if ((sample.Flags & 8) == 0 && share && SharedTerrain.TryVariance(world, position, out float shared))
+        // Shared with the searches that measure roughness the same way (each measure its own shared value).
+        if ((sample.Flags & 8) == 0 && SharedTerrain.TryVariance(world, position, QuadVariance, out float shared))
         {
             Misses++;
             sample.Variance = shared;
@@ -373,11 +371,11 @@ internal sealed class RoadTerrainSamples
             }
             TerrainTicks += Now - began;
             if (QuadVariance)
-                sample.Variance = QuadraticRoughness(centerHeight, ring, radius);
+                sample.Variance = QuadraticRoughness(centerHeight, ring);
             else
                 sample.Variance = max - min;
             sample.Flags |= 8;
-            if (share) SharedTerrain.PutVariance(world, position, sample.Variance);
+            SharedTerrain.PutVariance(world, position, QuadVariance, sample.Variance);
         }
         else Hits++;
         return sample.Variance;
@@ -404,6 +402,7 @@ internal static class SharedTerrain
         public readonly float[] Height = new float[TileCells * TileCells];
         public readonly float[] River = new float[TileCells * TileCells];
         public readonly float[] Variance = new float[TileCells * TileCells];
+        public float[]? RawVariance;
         public readonly int[] Biome = new int[TileCells * TileCells];
         public readonly int[] Flags = new int[TileCells * TileCells];
     }
@@ -427,8 +426,6 @@ internal static class SharedTerrain
         int tx = FloorDiv(cell.x, TileCells);
         int tz = FloorDiv(cell.y, TileCells);
         index = (cell.y - tz * TileCells) * TileCells + (cell.x - tx * TileCells);
-        // Not kept where the generation keeps less (GenerationMemory.SharesTerrain): each pathfinder's own memo, then the world.
-        if (!GenerationMemory.SharesTerrain) return null;
         if (!ReferenceEquals(s_world, world))
         {
             lock (s_gate)
@@ -498,17 +495,20 @@ internal static class SharedTerrain
         System.Threading.Volatile.Write(ref tile.Biome[i], (int)value);
         Mark(tile, i, 4);
     }
-    internal static bool TryVariance(WorldGenerator world, Vector2i cell, out float value)
+    // The roughness as each measure gives it (RoadRules.QuadVariance): the quadratic one (the game's) in Variance, the raw
+    // spread (the suite's plain roads) in RawVariance, made only if asked; never one read for the other.
+    internal static bool TryVariance(WorldGenerator world, Vector2i cell, bool quadratic, out float value)
     {
         Tile? tile = Find(world, cell, false, out int i);
-        bool has = Has(tile, i, 8);
-        value = has ? tile!.Variance[i] : 0f;
+        bool has = Has(tile, i, quadratic ? 8 : 16);
+        value = has ? (quadratic ? tile!.Variance : tile!.RawVariance!)[i] : 0f;
         return has;
     }
-    internal static void PutVariance(WorldGenerator world, Vector2i cell, float value)
+    internal static void PutVariance(WorldGenerator world, Vector2i cell, bool quadratic, float value)
     {
         if (Find(world, cell, true, out int i) is not Tile tile) return;
-        System.Threading.Volatile.Write(ref tile.Variance[i], value);
-        Mark(tile, i, 8);
+        float[] values = quadratic ? tile.Variance : System.Threading.LazyInitializer.EnsureInitialized(ref tile.RawVariance, () => new float[TileCells * TileCells])!;
+        System.Threading.Volatile.Write(ref values[i], value);
+        Mark(tile, i, quadratic ? 8 : 16);
     }
 }

@@ -79,7 +79,7 @@ public sealed class GenerationShortcutTests : IDisposable
         var none = new Vector2i(999, 999);
         var random = new System.Random(3);
         int directions = RoadPathfinder.Directions.Length;
-        foreach (var finder in new[] { new RoadPathfinder(world), new RoadPathfinder(world) })
+        foreach (var finder in new[] { new RoadPathfinder(world, RoadRules.Plain), new RoadPathfinder(world, RoadRules.Plain) })
             for (int round = 0; round < 2; round++)
             {
                 foreach (var (at, dx, dy) in cases.OrderBy(_ => random.Next()))
@@ -96,15 +96,13 @@ public sealed class GenerationShortcutTests : IDisposable
     private static readonly MethodInfo RowMeander = typeof(RoadPathfinder).GetMethod("MeanderCost", BindingFlags.NonPublic | BindingFlags.Instance, null,
         new[] { typeof(Vector2), typeof(Vector2), typeof(Vector2i), typeof(float), typeof(float), typeof(Vector2i), typeof(int) }, null)!;
 
-    /// <summary>The meander rows: a search's meander price of a step is the same to the bit with its rows kept
-    /// (GenerationMemory.KeepsMoveTerrain) and without them, and the same as the five-argument entry's, for every direction
-    /// from many cells, over the whole slope range, asked again and in any order.</summary>
+    /// <summary>The meander rows: a search's meander price of a step, kept in its cell's row, is the five-argument entry's to
+    /// the bit, for every direction from many cells, over the whole slope range, asked again and in any order.</summary>
     [Fact]
-    public void TheMeanderRowsGiveTheSamePricesOnAndOff()
+    public void TheMeanderRowsGiveTheEntrysPrices()
     {
         var world = new Patchy();
         _scope.WithWorld(world);
-        bool keeps = GenerationMemory.KeepsMoveTerrain;
         var steps = new List<(Vector2 from, Vector2 to, Vector2i toCell, float slope, float dist, Vector2i fromCell, int direction)>();
         var random = new System.Random(8);
         for (int cx = -12; cx <= 12; cx += 3)
@@ -118,30 +116,54 @@ public sealed class GenerationShortcutTests : IDisposable
                     float slope = (float)(random.NextDouble() * 0.34);
                     steps.Add((from, to, toCell, slope, Vector2.Distance(from, to), fromCell, d));
                 }
-        try
-        {
-            var prices = new Dictionary<bool, float[]>();
-            foreach (bool on in new[] { true, false })
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Meander = 3f };
+        var got = new float[steps.Count];
+        for (int round = 0; round < 2; round++)
+            foreach (int i in Enumerable.Range(0, steps.Count).OrderBy(_ => random.Next()))
             {
-                GenerationMemory.KeepsMoveTerrain = on;
-                var finder = new RoadPathfinder(world) { Meander = 3f };
-                var got = new float[steps.Count];
-                for (int round = 0; round < 2; round++)
-                    foreach (int i in Enumerable.Range(0, steps.Count).OrderBy(_ => random.Next()))
-                    {
-                        var s = steps[i];
-                        float price = (float)RowMeander.Invoke(finder, new object[] { s.from, s.to, s.toCell, s.slope, s.dist, s.fromCell, s.direction })!;
-                        if (round == 1) Assert.Equal(Bits(got[i]), Bits(price));
-                        got[i] = price;
-                        Assert.Equal(Bits(finder.MeanderCost(s.from, s.to, s.toCell, s.slope, s.dist)), Bits(price));
-                    }
-                prices[on] = got;
+                var s = steps[i];
+                float price = (float)RowMeander.Invoke(finder, new object[] { s.from, s.to, s.toCell, s.slope, s.dist, s.fromCell, s.direction })!;
+                if (round == 1) Assert.Equal(Bits(got[i]), Bits(price));
+                got[i] = price;
+                Assert.Equal(Bits(finder.MeanderCost(s.from, s.to, s.toCell, s.slope, s.dist)), Bits(price));
             }
-            for (int i = 0; i < steps.Count; i++) Assert.Equal(Bits(prices[false][i]), Bits(prices[true][i]));
-            Assert.True(prices[true].Count(p => p > 0f) > steps.Count / 2, "most steps should be priced");
-            Assert.Contains(prices[true], p => p == 0f);
+        Assert.True(got.Count(p => p > 0f) > steps.Count / 2, "most steps should be priced");
+        Assert.Contains(got, p => p == 0f);
+    }
+
+    /// <summary>A step with an exact end (a start's or a goal's point) is priced at its own middle and never kept in the meander
+    /// rows: in both orders (the exact step first, then the centre step, and the reverse) each price is a fresh pathfinder's to
+    /// the bit, so a price does not depend on which search or pricing thread asked first.</summary>
+    [Fact]
+    public void AStepFromAnExactPointLeavesTheMeanderRowsAlone()
+    {
+        var world = new Patchy();
+        _scope.WithWorld(world);
+        RoadPathfinder Fresh() => new(world, RoadRules.Plain) { Meander = 3f };
+        var from = new Vector2i(3, -2);
+        int differ = 0;
+        for (int d = 0; d < RoadPathfinder.Directions.Length; d++)
+        {
+            Vector2Int dir = RoadPathfinder.Directions[d];
+            var to = new Vector2i(from.x + dir.x, from.y + dir.y);
+            Vector2 leaving = RoadPathfinder.CellCentre(from) + new Vector2(2.3f, -1.7f);
+            Vector2 arriving = RoadPathfinder.CellCentre(to) + new Vector2(-1.9f, 2.6f);
+            int direction = d;
+            float Step(RoadPathfinder f, Vector2? l, Vector2? a) => f.RoadStepCost(from, to, direction, 0, out _, out _, out _, l, a);
+            float centre = Step(Fresh(), null, null), left = Step(Fresh(), leaving, null), arrived = Step(Fresh(), null, arriving);
+            if (Bits(centre) != Bits(left) || Bits(centre) != Bits(arrived)) differ++;
+
+            var exactFirst = Fresh();
+            Step(exactFirst, leaving, null);
+            Step(exactFirst, null, arriving);
+            Assert.Equal(Bits(centre), Bits(Step(exactFirst, null, null)));
+
+            var centreFirst = Fresh();
+            Step(centreFirst, null, null);
+            Assert.Equal(Bits(left), Bits(Step(centreFirst, leaving, null)));
+            Assert.Equal(Bits(arrived), Bits(Step(centreFirst, null, arriving)));
         }
-        finally { GenerationMemory.KeepsMoveTerrain = keeps; }
+        Assert.True(differ > RoadPathfinder.Directions.Length / 2, "an exact end should move most steps' meander price");
     }
 
     /// <summary>Ground with ponds: standing water just under sea level between dry humps, so some steps run over water.</summary>
@@ -156,15 +178,14 @@ public sealed class GenerationShortcutTests : IDisposable
 
     private static readonly MethodInfo StepInteriorWater = typeof(RoadPathfinder).GetMethod("StepInteriorWater", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    /// <summary>The cell rows hold a cell's interior water and its meander fields together: kept (GenerationMemory
-    /// KeepsCrossingFacts and KeepsMoveTerrain), each answer is the one worked out without rows, to the bit, whichever of the
-    /// two a cell is asked first, interleaved over every direction of many cells, wet steps and dry.</summary>
+    /// <summary>The cell rows hold a cell's interior water and its meander fields together: each answer is the one worked out
+    /// without rows (the crossing facts' own water verdict, CrossingFactsFor, and the five-argument meander entry), to the bit,
+    /// whichever of the two a cell is asked first, interleaved over every direction of many cells, wet steps and dry.</summary>
     [Fact]
     public void TheCellRowsKeepWaterAndMeanderApart()
     {
         var world = new Ponds();
         _scope.WithWorld(world);
-        bool keepsMove = GenerationMemory.KeepsMoveTerrain, keepsCrossings = GenerationMemory.KeepsCrossingFacts;
         var steps = new List<(Vector2 from, Vector2 to, Vector2i toCell, float slope, float dist, Vector2i fromCell, int direction)>();
         var random = new System.Random(11);
         for (int cx = -14; cx <= 14; cx += 2)
@@ -178,51 +199,43 @@ public sealed class GenerationShortcutTests : IDisposable
                     float slope = (float)(random.NextDouble() * 0.27);
                     steps.Add((from, to, toCell, slope, Vector2.Distance(from, to), fromCell, d));
                 }
-        try
-        {
-            var prices = new Dictionary<bool, float[]>();
-            var wet = new Dictionary<bool, bool[]>();
-            foreach (bool on in new[] { false, true })
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Meander = 3f };
+        var reference = new RoadPathfinder(world, RoadRules.Plain) { Meander = 3f };
+        var price = new float[steps.Count];
+        var water = new bool[steps.Count];
+        for (int round = 0; round < 2; round++)
+            foreach (int i in Enumerable.Range(0, steps.Count).OrderBy(_ => random.Next()))
             {
-                GenerationMemory.KeepsMoveTerrain = GenerationMemory.KeepsCrossingFacts = on;
-                var finder = new RoadPathfinder(world) { Meander = 3f };
-                var price = new float[steps.Count];
-                var water = new bool[steps.Count];
-                for (int round = 0; round < 2; round++)
-                    foreach (int i in Enumerable.Range(0, steps.Count).OrderBy(_ => random.Next()))
-                    {
-                        var s = steps[i];
-                        // Water first on even cells, the meander first on odd ones, so both orders fill a row.
-                        bool waterFirst = ((s.fromCell.x + s.fromCell.y) & 1) == 0;
-                        bool w = false;
-                        if (waterFirst) w = (bool)StepInteriorWater.Invoke(finder, new object[] { s.fromCell, s.direction })!;
-                        float p = (float)RowMeander.Invoke(finder, new object[] { s.from, s.to, s.toCell, s.slope, s.dist, s.fromCell, s.direction })!;
-                        if (!waterFirst) w = (bool)StepInteriorWater.Invoke(finder, new object[] { s.fromCell, s.direction })!;
-                        if (round == 1)
-                        {
-                            Assert.Equal(Bits(price[i]), Bits(p));
-                            Assert.Equal(water[i], w);
-                        }
-                        price[i] = p;
-                        water[i] = w;
-                    }
-                prices[on] = price;
-                wet[on] = water;
+                var s = steps[i];
+                // Water first on even cells, the meander first on odd ones, so both orders fill a row.
+                bool waterFirst = ((s.fromCell.x + s.fromCell.y) & 1) == 0;
+                bool w = false;
+                if (waterFirst) w = (bool)StepInteriorWater.Invoke(finder, new object[] { s.fromCell, s.direction })!;
+                float p = (float)RowMeander.Invoke(finder, new object[] { s.from, s.to, s.toCell, s.slope, s.dist, s.fromCell, s.direction })!;
+                if (!waterFirst) w = (bool)StepInteriorWater.Invoke(finder, new object[] { s.fromCell, s.direction })!;
+                if (round == 1)
+                {
+                    Assert.Equal(Bits(price[i]), Bits(p));
+                    Assert.Equal(water[i], w);
+                }
+                price[i] = p;
+                water[i] = w;
+                Assert.Equal(Bits(reference.MeanderCost(s.from, s.to, s.toCell, s.slope, s.dist)), Bits(p));
+                Assert.Equal(FactsWater(reference, s.fromCell, s.direction), w);
             }
-            for (int i = 0; i < steps.Count; i++)
-            {
-                Assert.Equal(Bits(prices[false][i]), Bits(prices[true][i]));
-                Assert.Equal(wet[false][i], wet[true][i]);
-            }
-            Assert.Contains(wet[true], w => w);
-            Assert.Contains(wet[true], w => !w);
-            Assert.True(prices[true].Count(p => p > 0f) > steps.Count / 2, "most steps should be priced");
-        }
-        finally
-        {
-            GenerationMemory.KeepsMoveTerrain = keepsMove;
-            GenerationMemory.KeepsCrossingFacts = keepsCrossings;
-        }
+        Assert.Contains(water, w => w);
+        Assert.Contains(water, w => !w);
+        Assert.True(price.Count(p => p > 0f) > steps.Count / 2, "most steps should be priced");
+    }
+
+    private static readonly MethodInfo CrossingFactsFor = typeof(RoadPathfinder).GetMethod("CrossingFactsFor", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    /// <summary>A step's interior water as the crossing facts work it out (RoadPathfinder.CrossingFactsFor, whole: false), not
+    /// read from a cell's row.</summary>
+    private static bool FactsWater(RoadPathfinder finder, Vector2i from, int direction)
+    {
+        object facts = CrossingFactsFor.Invoke(finder, new object?[] { from, null, RoadPathfinder.Directions[direction], false })!;
+        return (bool)facts.GetType().GetField("InteriorWater")!.GetValue(facts)!;
     }
 
     private static readonly MethodInfo Lattice =typeof(RoadPathfinder).GetMethod("Lattice", BindingFlags.NonPublic | BindingFlags.Static)!;

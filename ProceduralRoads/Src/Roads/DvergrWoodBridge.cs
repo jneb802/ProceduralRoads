@@ -60,9 +60,7 @@ public static class DvergrWoodBridge
     /// <summary>The pier's pile: a <see cref="PileWidth"/> x <see cref="PileLength"/> x <see cref="PileWidth"/> collider,
     /// origin at its centre.</summary>
     public const string Pile = "dvergrprops_wood_pole";
-    /// <summary>The bank stairs: the Dvergr wooden stair, the same collider and origin as wood_stair, laid on the wooden
-    /// kit's 2 m run and 1 m rise (<see cref="BridgeLayout.NaturalEnds"/>); a step over the ground is carried on a
-    /// <see cref="Pile"/> column (<see cref="BridgeLayout.LayEndStairs"/>).</summary>
+    /// <summary>The Dvergr wooden stair, the same collider and origin as wood_stair (the wooden kit's stair kit, StairKit).</summary>
     public const string StairPrefab = "dvergrprops_wood_stair";
 
     // -------------------------------------------------- the pier, read off
@@ -172,18 +170,18 @@ public static class DvergrWoodBridge
         return along > bents[first] + 1e-3f && along < bents[first + count] - 1e-3f;
     }
 
-    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
-        Solve(crossing, world, worldSeed, ruin: false, openGap: false);
+    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
+        Solve(crossing, world, worldSeed, ruin: false, openGap: false, rules);
 
-    public static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
-        Solve(crossing, world, worldSeed, ruin: true, openGap: true);
+    public static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
+        Solve(crossing, world, worldSeed, ruin: true, openGap: true, rules);
 
-    /// <summary>The bridge whole (<see cref="StructureWear"/>: bridges not weathered): nothing missing, its gap over a ship's way
+    /// <summary>The bridge whole (<see cref="StructureWear"/>: structures not weathered): nothing missing, its gap over a ship's way
     /// still open for boats.</summary>
-    internal static List<StructurePiece> SolveWhole(RoadCrossing crossing, WorldGenerator world, int worldSeed) =>
-        Solve(crossing, world, worldSeed, ruin: false, openGap: true);
+    internal static List<StructurePiece> SolveWhole(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
+        Solve(crossing, world, worldSeed, ruin: false, openGap: true, rules);
 
-    private static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin, bool openGap)
+    private static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin, bool openGap, RoadRules rules)
     {
         var pieces = new List<StructurePiece>();
         if (crossing == null || world == null || !BridgeStructures.HasDeck(crossing)
@@ -203,8 +201,8 @@ public static class DvergrWoodBridge
         bool deckCarried = gap is (_, _, false);
         BridgeLayout.RuinProfile profile = Profile;
         // The finished ground (StructureGround): the piles stand on it, and the end stairs' columns are carried down to it.
-        var (nearEnd, farEnd) = StructureEnds.Of(crossing, world);
-        System.Func<Vector2, float> groundAt = StructureGround.At(world);
+        var (nearEnd, farEnd) = StructureEnds.Of(crossing, world, rules);
+        System.Func<Vector2, float> groundAt = StructureGround.At(world, rules);
 
         float[] bents = BentAlongs(length);
         int n = bents.Length;
@@ -309,14 +307,7 @@ public static class DvergrWoodBridge
             });
         }
 
-        // The bank stairs: the wooden kits' ends as the road meets them (BridgeLayout.LayEndStairs); a step over the ground
-        // stands on a Dvergr pile column, carried to the ground.
-        BridgeLayout.LayEndStairs(pieces, groundAt, nearEnd, side, r, 0, StairPrefab, Pile, PileLength);
-        BridgeLayout.LayEndStairs(pieces, groundAt, farEnd, side, r, BridgeLayout.Bays(crossing.Width) + 1, StairPrefab, Pile, PileLength);
-
         EmitLights(pieces, r, tops, yaw);
-        // Its end stairs wholly in the ground left out where the bridge stands without them (the one owner), before it is ruined.
-        BridgeLayout.LeaveOutBuried(pieces, groundAt, crossing, world, p => p.Kind == StructurePieceKind.Stair);
 
         // Every piece worn as the vanilla harbour's (Location.m_applyRandomDamage), in the one ruin owner.
         if (ruin) r.ApplyLocationDamage(pieces);

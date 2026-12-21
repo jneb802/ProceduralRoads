@@ -25,7 +25,7 @@ public class RingQueryTests : System.IDisposable
         float Next(float lo, float hi) => lo + (float)random.NextDouble() * (hi - lo);
         var path = new List<Vector2>();
         for (int i = -6; i <= 6; i++) path.Add(new Vector2(i * 8f, 0f));
-        Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance));
+        Assert.True(RoadSpatialGrid.AddRoadPath(path, 4f, WorldGenerator.instance, RoadRules.Plain));
         // Roads of several widths, the narrowest 2 m, a few points at a time, and a staircase's cuts.
         float[] widths = { 2f, 2.5f, 4f, 6f, 9f };
         for (int r = 0; r < 60; r++)

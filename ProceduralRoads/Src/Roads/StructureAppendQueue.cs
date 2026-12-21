@@ -17,6 +17,15 @@ public static class StructureAppendQueue
     public static int Count => pending.Count;
     public static void Reset() => pending.Clear();
     public static void Forget(IEnumerable<Vector2s> zones) { foreach (Vector2s zone in zones) pending.Remove(zone); }
+    /// <summary>What is owed now, each zone's list copied (its pieces the same), to put back (<see cref="PutBack"/>).</summary>
+    internal static Dictionary<Vector2s, List<StructurePiece>> Owed() => pending.ToDictionary(e => e.Key, e => new List<StructurePiece>(e.Value));
+    /// <summary>What was owed at <see cref="Owed"/> owed again, nothing else: a manual road refused after its structures were
+    /// queued (RoadNetworkGenerator.AppendManualRoad). Main thread.</summary>
+    internal static void PutBack(Dictionary<Vector2s, List<StructurePiece>> owed)
+    {
+        pending.Clear();
+        foreach (var entry in owed) pending.Add(entry.Key, new List<StructurePiece>(entry.Value));
+    }
     public static List<StructurePiece>? ForZone(Vector2s zone) => pending.TryGetValue(zone, out var p) ? p : null;
     /// <summary>The zone's owed pieces are all out: it owes the queue nothing more. Its own plan is not the queue's to certify
     /// (StructurePlacement marks the zone spawned once its plan is all out, which an append's pieces may or may not be).
@@ -33,9 +42,21 @@ public static class StructureAppendQueue
 
     /// <summary>A manual road's bridges, built now through the queue: each site's pieces saved as its first zone is built
     /// (<see cref="BridgeStructures.Build"/>). The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).</summary>
-    internal static Dictionary<Vector2s, List<StructurePiece>> Prepare(IEnumerable<RoadCrossing> crossings) =>
-        Prepare(BridgeLayout.DistinctSites(crossings.ToList())
-            .SelectMany(crossing => BridgeStructures.Build(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed())));
+    internal static Dictionary<Vector2s, List<StructurePiece>> Prepare(IEnumerable<RoadCrossing> crossings, RoadRules rules) =>
+        Prepare(Solved(crossings, rules), rules);
+
+    /// <summary>Each site of <paramref name="crossings"/> (<see cref="BridgeLayout.DistinctSites"/>) with its pieces as its build
+    /// lays them (<see cref="BridgeStructures.PiecesOf"/>: saved, else solved now), nothing saved yet: what a manual road's
+    /// append solves before anything of it but its points is recorded (RoadNetworkGenerator.AppendManualRoad).</summary>
+    internal static List<(RoadCrossing site, List<StructurePiece> pieces)> Solved(IEnumerable<RoadCrossing> crossings, RoadRules rules) =>
+        BridgeLayout.DistinctSites(crossings.ToList())
+            .Select(crossing => (crossing, BridgeStructures.PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules)))
+            .ToList();
+
+    /// <summary>The sites <see cref="Solved"/> found built now (<see cref="BridgeStructures.Build"/>: their solved pieces saved
+    /// with their ground), their pieces owed through the queue as <see cref="Prepare(IEnumerable{StructurePiece})"/> owes them.</summary>
+    internal static Dictionary<Vector2s, List<StructurePiece>> Prepare(IReadOnlyList<(RoadCrossing site, List<StructurePiece> pieces)> solved, RoadRules rules) =>
+        Prepare(solved.SelectMany(s => BridgeStructures.Build(s.site, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules, s.pieces)));
 
     /// <summary>
     /// The pieces of the requested work, by zone, as the queue owes them: those pieces only. A zone's other structures are
@@ -92,6 +113,7 @@ public static class StructureAppendQueue
             {
                 writer.Write(p.Prefab); writer.Write(p.Position.x); writer.Write(p.Position.y); writer.Write(p.Position.z);
                 writer.Write(p.PitchDegrees); writer.Write(p.YawDegrees); writer.Write(p.RollDegrees); writer.Write(p.HealthFraction);
+                if (StructurePiece.Scaled(p.Prefab)) writer.Write(p.Scale);
             }
         }
         return stream.ToArray();
@@ -117,11 +139,12 @@ public static class StructureAppendQueue
                     string prefab = reader.ReadString();
                     var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                     float pitch = reader.ReadSingle(), yaw = reader.ReadSingle(), roll = reader.ReadSingle(), health = reader.ReadSingle();
+                    float scale = StructurePiece.Scaled(prefab) ? reader.ReadSingle() : 1f;
                     if (prefab.Length > RoadNetworkPersistence.MaxSavedPrefabName || !RoadConstants.InWorld(new Vector2(pos.x, pos.z)) ||
                         !ManualRoadDraft.IsFinite(pos.y) || !ManualRoadDraft.IsFinite(pitch) || !ManualRoadDraft.IsFinite(yaw) ||
-                        !ManualRoadDraft.IsFinite(roll) || !ManualRoadDraft.IsFinite(health) || health < 0 || health > 1)
+                        !ManualRoadDraft.IsFinite(roll) || !ManualRoadDraft.IsFinite(health) || health < 0 || health > 1 || !(scale > 0f && scale <= 1f))
                         throw new InvalidDataException("Invalid pending bridge piece.");
-                    pieces.Add(new StructurePiece { Prefab = prefab, Position = pos, PitchDegrees = pitch, YawDegrees = yaw, RollDegrees = roll, HealthFraction = health });
+                    pieces.Add(new StructurePiece { Prefab = prefab, Position = pos, PitchDegrees = pitch, YawDegrees = yaw, RollDegrees = roll, HealthFraction = health, Scale = scale });
                 }
                 loaded.Add(zone, pieces);
             }

@@ -59,7 +59,7 @@ public class BridgeDeckLineTests
     private static List<Vector2> Jump(float from, float to) => new() { new Vector2(from - 30f, 0f), new Vector2(from, 0f), new Vector2(to, 0f), new Vector2(to + 30f, 0f) };
 
     private void Describe(RoadCrossing c, WorldGenerator world) =>
-        m_out.WriteLine(FormattableString($"{c.Kind}/{c.Style} {c.FromBank} -> {c.ToBank}, {c.Width:F1} m, deck {BridgeStructures.DeckHeight(c, world):F2}, invalid {c.Invalid}, fromLand {c.FromLand}, toLand {c.ToLand}"));
+        m_out.WriteLine(FormattableString($"{c.Kind}/{c.Style} {c.FromBank} -> {c.ToBank}, {c.Width:F1} m, deck {BridgeStructures.DeckHeight(c, world, TestRecord.Current):F2}, invalid {c.Invalid}, fromLand {c.FromLand}, toLand {c.ToLand}"));
 
     private static string FormattableString(System.FormattableString s) => System.FormattableString.Invariant(s);
 
@@ -71,12 +71,12 @@ public class BridgeDeckLineTests
         var world = RidgeBetweenBankAndWater(ridge);
         using (new ValheimWorldScope().WithWorld(world))
         {
-            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, bridges: true, fords: false));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, RoadRules.Plain, bridges: true, fords: false));
             Describe(c, world);
             Assert.Equal(CrossingKind.Bridge, c.Kind);
             Assert.False(c.Invalid);
             // Clear of ground at every 1 m sample.
-            Assert.Null(RoadCrossingDetector.GroundThroughDeck(c.FromBank, c.ToBank, BridgeStructures.DeckHeight(c, world), world));
+            Assert.Null(RoadCrossingDetector.GroundThroughDeck(c.FromBank, c.ToBank, BridgeStructures.DeckHeight(c, world, TestRecord.Current), world));
             // The near end is past the ridge, on the last road ground before the river proper; the road takes the land.
             float near = Mathf.Min(c.FromBank.x, c.ToBank.x);
             Assert.InRange(near, 33f, 37f);
@@ -95,9 +95,9 @@ public class BridgeDeckLineTests
         using (new ValheimWorldScope().WithWorld(world))
         {
             RoadLocationProtection.Set(System.Array.Empty<RoadLocationProtection.Footprint>());
-            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, bridges: true, fords: false));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, RoadRules.Plain, bridges: true, fords: false));
             Assert.NotNull(c.FromBank.x < c.ToBank.x ? c.FromLand : c.ToLand);
-            Assert.True(RoadNetworkGenerator.MeetsTheRoad(c));
+            Assert.True(RoadNetworkGenerator.MeetsTheRoad(c, TestRecord.Current));
         }
     }
 
@@ -110,7 +110,7 @@ public class BridgeDeckLineTests
             -40f, 34.3f, -9f, 34.3f, 0f, 31.3f, 3f, 26f, 27f, 26f, 29f, 37f, 33f, 37f, 35f, 26f, 57f, 26f, 60f, 31.3f, 69f, 34.3f, 140f, 34.3f);
         using (new ValheimWorldScope().WithWorld(world))
         {
-            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 72f), world, bridges: true, fords: false));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 72f), world, RoadRules.Plain, bridges: true, fords: false));
             Describe(c, world);
             Assert.Equal(CrossingKind.Bridge, c.Kind);
             Assert.True(c.Invalid);
@@ -125,12 +125,12 @@ public class BridgeDeckLineTests
         var world = new ProfileWorld(-4f, 92f, -40f, 31.6f, 0f, 31.3f, 4f, 27f, 84f, 27f, 88f, 31.4f, 140f, 31.6f);
         using (new ValheimWorldScope().WithWorld(world))
         {
-            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, bridges: true, fords: false));
+            var c = Assert.Single(RoadCrossingDetector.Detect(Jump(-12f, 104f), world, RoadRules.Plain, bridges: true, fords: false));
             Describe(c, world);
             Assert.False(c.Invalid);
             Assert.Null(c.FromLand);
             Assert.Null(c.ToLand);
-            Assert.Null(RoadCrossingDetector.GroundThroughDeck(c.FromBank, c.ToBank, BridgeStructures.DeckHeight(c, world), world));
+            Assert.Null(RoadCrossingDetector.GroundThroughDeck(c.FromBank, c.ToBank, BridgeStructures.DeckHeight(c, world, TestRecord.Current), world));
         }
     }
 }

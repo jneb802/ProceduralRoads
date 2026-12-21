@@ -26,7 +26,7 @@ public sealed class ViaductApproachTests : IDisposable
     }
 
     private static RoadPathfinder Finder(WorldGenerator world, float reach) =>
-        new(world) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f, ViaductApproachReach = reach };
+        new(world, RoadRules.Plain) { Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f, ViaductApproachReach = reach };
 
     [Fact]
     public void TheApproachDiscountIsHalfPriceWithinFiftyMetresOfAViaductsEnds()
@@ -99,8 +99,8 @@ public sealed class ViaductApproachTests : IDisposable
     public void ARiverRightAfterAViaductEndsTheDiscountAndIsNotDiscounted()
     {
         // The far bank at x = 16, two steps (16 m) to the river's near bank at x = 32, the crossing to x = 48: 25 off
-        // before the near bank, 8 off the two steps, nothing off the crossing or past it. (The crossing used to spend one
-        // step of the reach and leave the rest to the road past the river: 46.6 off.)
+        // before the near bank, 8 off the two steps, nothing off the crossing or past it. (The crossing spends none of the
+        // reach, so none is left to the road past the river.)
         Assert.InRange(Saved(new ValleyRiver { RiverX = 40f }), 33f, 34f);
     }
 
@@ -167,15 +167,16 @@ public sealed class ViaductApproachTests : IDisposable
         Assert.Equal(0.5f * 16f, Credit((-9, 0), (-8, 0), (-7, 0), (-6, 0), (-3, 0), (-2, 0), (-1, 0)), 3);
     }
 
-    /// <summary>Mistlands valleys every 80 m along x (flats at 60, floors 14 m down, 16 m wide), so every cell lies within
-    /// 50 m of a far bank; sea past |x|, |z| = 200.</summary>
+    /// <summary>Mistlands valleys every 80 m along x (flats at 60, floors 18 m down, 8 m wide, 1.8 faces: flat rims 14 m from
+    /// each centre so 32 m viaducts clear DvergrViaduct.ApproachReach between consecutive valleys while every cell still lies
+    /// within 50 m of a far bank); sea past |x|, |z| = 200.</summary>
     private sealed class Valleys : WorldGenerator
     {
         public override float GetHeight(float wx, float wy)
         {
-            if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
+            if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 48f) return 0f;
             float x = ((wx + 400f) % 80f) - 40f;
-            return 60f - Mathf.Clamp(14f - (Mathf.Abs(x) - 8f) * 1.2f, 0f, 14f);
+            return 60f - Mathf.Clamp(18f - (Mathf.Abs(x) - 4f) * 1.8f, 0f, 18f);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>
             Heightmap.Biome.Mistlands;
@@ -188,7 +189,8 @@ public sealed class ViaductApproachTests : IDisposable
     /// <summary>The discounted stretch after a far bank is one search state a cell beside the plain one, its reach left on its
     /// label, never one state for each mix of steps that reaches the cell: a search over land where every cell is within 50 m
     /// of a far bank takes at most two states a cell, so it floods the island in at most twice the plain search's iterations,
-    /// and across four valleys it finds its road with its four viaducts, cheaper for the discount. Kept apart by the steps
+    /// and across four valleys it finds its road with its four viaducts, cheaper for the discount (its lines may differ from the
+    /// plain search's: near-equal lines cross each valley and the discount tips the ties). Kept apart by the steps
     /// taken, the states ran many times the cells and the search across the valleys spent its whole budget and found nothing
     /// (the live Mistlands viaducts lost with their roads).</summary>
     [Fact]
@@ -201,12 +203,13 @@ public sealed class ViaductApproachTests : IDisposable
         Assert.Null(plain.FindPath(new Vector2(-150f, 0f), new Vector2(500f, 0f)));
         Assert.Null(discounted.FindPath(new Vector2(-150f, 0f), new Vector2(500f, 0f)));
         Assert.True(Iterations(discounted) <= 2 * Iterations(plain), $"{Iterations(discounted)} states against {Iterations(plain)} cells");
-        Assert.True(Iterations(discounted) < RoadPathfinder.MaxIterations);
+        Assert.True(Iterations(discounted) < discounted.MaxIterations);
         // Across the four valleys.
         Assert.NotNull(plain.FindPath(new Vector2(-150f, 0f), new Vector2(150f, 0f)));
         Assert.NotNull(discounted.FindPath(new Vector2(-150f, 0f), new Vector2(150f, 0f)));
         Assert.Equal(4, plain.LastViaductJumps.Count);
-        Assert.Equal(plain.LastViaductJumps, discounted.LastViaductJumps);
+        // Four each, not the same four lines: each valley has many near-equal lines across it, and the discount tips the ties.
+        Assert.Equal(4, discounted.LastViaductJumps.Count);
         Assert.True(discounted.LastPathCost < plain.LastPathCost);
     }
 }

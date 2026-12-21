@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace ProceduralRoads;
@@ -19,9 +20,11 @@ public static partial class StairLayout
     /// </summary>
     public const float FootOffRoadWeight = 2f;
 
-    private static float FootOffRoadPrice(float heading, Route route) =>
-        route.Facing.HasValue
-            ? FootOffRoadWeight * Mathf.Round(FloatBits.Abs(Wrap(heading - route.Facing.Value + 180f) - 180f) / HeadingStep) : 0f;
+    /// <summary>The one price of a staircase's road end heading off the road's travel there (<paramref name="facing"/>), its
+    /// foot's first piece (<see cref="Route.Facing"/>) and its top's last (<see cref="Route.TopFacing"/>, TopOffRoadPrice) alike:
+    /// <see cref="FootOffRoadWeight"/> per heading step off it; none where the road's travel is not given.</summary>
+    internal static float OffRoadPrice(float heading, float? facing) =>
+        facing.HasValue ? FootOffRoadWeight * Mathf.Round(FloatBits.Abs(Wrap(heading - facing.Value + 180f) - 180f) / HeadingStep) : 0f;
 
     /// <summary>
     /// A staircase set off freely from a road's end (an approach onto a location's landing) sets off within this many heading
@@ -41,29 +44,147 @@ public static partial class StairLayout
     /// </summary>
     public const int MostSetOffBack = 3;
 
-    /// <summary>A child's <see cref="Node.BackRun"/> and <see cref="Node.FacedStairs"/> setting off on
-    /// <paramref name="heading"/> from <paramref name="node"/>, a <paramref name="kind"/>; null where it may not: back once
-    /// too often, or, having set off back, back again before the first flight (<see cref="FirstFlightStairs"/>) has climbed
-    /// from the first piece that faced the road (back three, then one across, it could turn back along the road again).</summary>
-    private static (int backRun, int faced)? BackRunAfter(Node node, float heading, StairPieceKind kind, Route route)
+    /// <summary>A child's foot state (<see cref="Node.BackRun"/>, <see cref="Node.FacedStairs"/>, <see cref="Node.FirstFlight"/>)
+    /// setting off on <paramref name="heading"/> from <paramref name="node"/>, a <paramref name="kind"/>, turning back there
+    /// where <paramref name="turnsBack"/>: the foot's rule (<see cref="FootStep"/>) asked of a staircase searched up from its foot
+    /// as each piece is tried; null where it may not be laid. Searched down, the root is the top and the foot the search's goal:
+    /// the rule is asked where a finish is found (<see cref="FootHolds"/>), and nothing here holds a piece.</summary>
+    /// <summary>Whether a row laid off a square's side (<see cref="Node.OffSide"/>) is a turn back the foot holds
+    /// (<see cref="FootStep"/>): the 180's rows, its second square (floors off the side) and its flight round off that
+    /// (<see cref="Node.Back180"/>). The 90's flight off a square's side is not: the foot holds switchbacks only, as the 2 m
+    /// search held its pad and left its 90 free (a 4 m flight from a foot in the middle of a 16 m gully at 0.75 turns at a
+    /// wall within its first flight, StairLayoutTests).</summary>
+    internal static bool OffSideTurnsBack(StairPieceKind kind, bool back180) => kind != StairPieceKind.Stair || back180;
+
+    private static FootState? BackRunAfter(Node node, float heading, StairPieceKind kind, Route route, bool turnsBack = false)
     {
-        if (!route.Facing.HasValue) return (-1, -1);
-        bool back = FloatBits.Abs(Wrap(heading - route.Facing.Value + 180f) - 180f) > FacingSteps * HeadingStep + 0.01f;
-        int stair = kind == StairPieceKind.Stair ? 1 : 0;
-        bool root = node.Parent == null;
-        if (root || node.FacedStairs < 0)
-        {
-            // Facing from the foot, it is held no further; turned to face after setting off back, its first flight is.
-            if (!back) return (-1, root ? FirstFlightStairs : stair);
-            int run = root ? 1 : node.BackRun + 1;
-            return run > MostSetOffBack ? null : (run, -1);
-        }
-        if (node.FacedStairs >= FirstFlightStairs) return (-1, FirstFlightStairs);
-        return back ? null : (-1, Math.Min(FirstFlightStairs, node.FacedStairs + stair));
+        if (route.Down) return new FootState(-1, -1, FirstFlightStairs);
+        var at = new FootState(node.BackRun, node.FacedStairs, node.FirstFlight);
+        return FootStep(ref at, node.Parent == null, kind, turnsBack, heading, route.Facing) ? at : null;
     }
 
-    /// <summary>Most stairs <see cref="LowerFoot"/> adds down from a foot.</summary>
-    public const int MostLowered = 2;
+    /// <summary>Where a staircase's foot rule (<see cref="FootStep"/>) stands after a piece climbed from the foot:
+    /// <see cref="Node.BackRun"/>, <see cref="Node.FacedStairs"/> and <see cref="Node.FirstFlight"/>.</summary>
+    private struct FootState
+    {
+        public int BackRun, Faced, Flight;
+        public FootState(int backRun, int faced, int flight) => (BackRun, Faced, Flight) = (backRun, faced, flight);
+    }
+
+    /// <summary>
+    /// How far a flight may swing off its first heading within its first pieces (its first stair against the
+    /// RoadStairRuns.SettledPieces-th from its foot) before it is laid again (RoadStairRuns.SwingsAtItsFoot, a climb laid;
+    /// <see cref="FootHolds"/>, a flight searched down held to it).
+    /// </summary>
+    public const float SwingTolerance = 45f;
+
+    /// <summary>Whether a flight settled on <paramref name="to"/> has swung off <paramref name="from"/>, its first stair's
+    /// heading, by <see cref="SwingTolerance"/> or more: the one reading of a swing at a foot (RoadStairRuns.SwingsAtItsFoot,
+    /// <see cref="FootHolds"/>).</summary>
+    internal static bool Swings(float from, float to) => Geometry2D.YawApart(to, from) >= SwingTolerance;
+
+    /// <summary>
+    /// The foot's one rule (one owner, whichever way a staircase is searched): <paramref name="at"/>, the rule's state after the
+    /// piece below, moved on over the piece climbed next, a <paramref name="kind"/> set off on <paramref name="heading"/> (the
+    /// way it is climbed), the foot's own first piece where <paramref name="first"/>, and a switchback's turn back where
+    /// <paramref name="turnsBack"/> (its pad, or the 180's rows off a square's side, <see cref="OffSideTurnsBack"/>; the 90's flight
+    /// off a square's side is no turn back). False where it may not be
+    /// laid there:
+    /// <list type="bullet">
+    /// <item>held to the road's heading at the foot (<paramref name="facing"/>, <see cref="Route.Facing"/>): the first piece
+    /// sets off within <see cref="FacingSteps"/> of it or back beside the road for at most <see cref="MostSetOffBack"/> pieces,
+    /// and, having set off back, the first flight from the first piece that faces it climbs <see cref="FirstFlightStairs"/>
+    /// stairs with none set off back again (back three, then one across, it could turn back along the road again);</item>
+    /// <item>whatever the staircase's width and whichever way it is searched: no turn back within
+    /// <see cref="FirstFlightStairs"/> stairs of the foot, as no turn back is set off there (<see cref="FootStep"/>),
+    /// the composed 180 off a square's side included, its second square held as its flight is (at the Dvergr boss entrance -6016,-2432 an approach set off its
+    /// foot on a square of floors and turned 135 degrees off a second square one stair up).</item>
+    /// </list>
+    /// Searched up from the foot (<see cref="Build"/>) it is asked of each piece as it is tried (<see cref="BackRunAfter"/>, the
+    /// state kept on the node); searched down to it (<see cref="BuildDown"/>), of the pieces a finish arrives at the foot on,
+    /// read from the foot up (<see cref="FootHolds"/>). A piece carried on from a row already laid is past the foot: a node's
+    /// <see cref="Node.FirstFlight"/> is the whole first flight until a foot's first piece sets it. A swing at the foot is not
+    /// this rule's: it is a preference read on the layout (<see cref="Swings"/>, RoadStairRuns.SwingsAtItsFoot).
+    /// </summary>
+    private static bool FootStep(ref FootState at, bool first, StairPieceKind kind, bool turnsBack, float heading, float? facing)
+    {
+        int stair = kind == StairPieceKind.Stair ? 1 : 0;
+        if (turnsBack && !first && at.Flight < FirstFlightStairs) return false;
+        at.Flight = first ? stair : turnsBack ? FirstFlightStairs : Math.Min(FirstFlightStairs, at.Flight + stair);
+        if (!facing.HasValue) { (at.BackRun, at.Faced) = (-1, -1); return true; }
+        bool back = FloatBits.Abs(Wrap(heading - facing.Value + 180f) - 180f) > FacingSteps * HeadingStep + 0.01f;
+        if (first || at.Faced < 0)
+        {
+            // Facing from the foot, it is held no further; turned to face after setting off back, its first flight is.
+            if (!back) { (at.BackRun, at.Faced) = (-1, first ? FirstFlightStairs : stair); return true; }
+            int run = first ? 1 : at.BackRun + 1;
+            if (run > MostSetOffBack) return false;
+            (at.BackRun, at.Faced) = (run, -1);
+            return true;
+        }
+        if (at.Faced >= FirstFlightStairs) { (at.BackRun, at.Faced) = (-1, FirstFlightStairs); return true; }
+        if (back) return false;
+        (at.BackRun, at.Faced) = (-1, Math.Min(FirstFlightStairs, at.Faced + stair));
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a staircase searched down (<see cref="BuildDown"/>) finishing at
+    /// <paramref name="finish"/> keeps the foot's rule (<see cref="FootStep"/>, the one a climb from its foot keeps as it is
+    /// searched) over the pieces it arrives at the foot on: read from the foot up, each piece as the climb lays it (turned
+    /// round as <see cref="Reverse"/> turns it: its heading back, and the join the search made below it at its start), against
+    /// the road's heading at the foot (<see cref="Route.Facing"/>, where the caller knows it). Where it is laid again for a swing
+    /// at its foot (<see cref="Route.HoldsSwing"/>, RoadStairRuns.RowLay), also none swinging there (<see cref="Swings"/>: its
+    /// first stair against the RoadStairRuns.SettledPieces-th, or, with fewer, against its first piece, as
+    /// RoadStairRuns.SettledHeading reads a laid one). Searched up, the foot's rule was kept piece by piece as it was tried
+    /// (<see cref="BackRunAfter"/>); where it is laid again for a swing at its foot (<see cref="Route.HoldsSwing"/>,
+    /// RoadStairRuns.Unswung), none swinging there either (<see cref="SwingsFromTheRoot"/>, the same reading).
+    /// </summary>
+    private static bool FootHolds(Node finish, Route route)
+    {
+        if (!route.Down) return !route.HoldsSwing || !SwingsFromTheRoot(finish);
+        var at = new FootState(-1, -1, FirstFlightStairs);
+        Node? below = null;
+        int stairs = 0;
+        float firstStair = 0f, firstPiece = 0f;
+        bool swingRead = !route.HoldsSwing;
+        for (Node? d = finish; d != null && !d.Placed; below = d, d = d.Parent)
+        {
+            float heading = Wrap(d.Heading + 180f);
+            bool turnsBack = d.Switchback != 0 || below != null && below.OffSide != 0 && OffSideTurnsBack(below.Kind, below.Back180);
+            if (!FootStep(ref at, below == null, d.Kind, turnsBack, heading, route.Facing)) return false;
+            if (below == null) firstPiece = heading;
+            if (!swingRead && d.Kind == StairPieceKind.Stair)
+            {
+                stairs++;
+                if (stairs == 1) firstStair = heading;
+                if (stairs == RoadStairRuns.SettledPieces) { if (Swings(firstStair, heading)) return false; swingRead = true; }
+            }
+            if (swingRead && at.Flight >= FirstFlightStairs && (!route.Facing.HasValue || at.Faced >= FirstFlightStairs)) return true;
+        }
+        return swingRead || stairs == 0 || !Swings(firstStair, firstPiece);
+    }
+
+    /// <summary>Whether a climb searched up from its foot (the search's root) to <paramref name="finish"/> swings at its foot
+    /// (<see cref="Swings"/>), read as <see cref="FootHolds"/> reads a flight searched down, from the foot up, a row a node: its
+    /// first stair against the RoadStairRuns.SettledPieces-th, or, with fewer, against its first piece.</summary>
+    private static bool SwingsFromTheRoot(Node finish)
+    {
+        var up = new List<Node>();
+        for (Node? d = finish; d != null && d.Parent != null && !d.Placed; d = d.Parent) up.Add(d);
+        int stairs = 0;
+        float firstStair = 0f, firstPiece = 0f;
+        for (int i = up.Count - 1; i >= 0; i--)
+        {
+            Node d = up[i];
+            if (i == up.Count - 1) firstPiece = d.Heading;
+            if (d.Kind != StairPieceKind.Stair) continue;
+            stairs++;
+            if (stairs == 1) firstStair = d.Heading;
+            if (stairs == RoadStairRuns.SettledPieces) return Swings(firstStair, d.Heading);
+        }
+        return stairs > 0 && Swings(firstStair, firstPiece);
+    }
 
     /// <summary>
     /// The one rounding of a foot's drop to whole stairs (docs/OWNERS.md), for a foot over its road's ground
@@ -72,19 +193,39 @@ public static partial class StairLayout
     /// keeps the shorter flight: the foot steps off within a step. One up to half a rise (<see cref="StairFitsFrom"/>) keeps the
     /// shorter flight where the road's landing is raised to the foot by the leftover, so the foot steps off level
     /// (<paramref name="raised"/>, asked with the stairs of the shorter flight and the leftover: the road's earthwork owner's
-    /// verdict, null where nothing may raise the road); else, and past half a rise, the stair is added (rounded up, "a stair a
-    /// bit sunk is fine", the owner, 12 Nov 2026): rounded up alone, a foot 0.21 m over the road its stairs left took a whole
-    /// stair more and its landing was cut 0.8 m into the ground. None for a foot within a step of its road or under it.
+    /// verdict, null where nothing may raise the road); else, and past half a rise, the stair is added (rounded up: a stair a
+    /// bit sunk is fine). Rounded up alone, a foot 0.21 m over the road its stairs left would take a whole stair more and its
+    /// landing be cut 0.8 m into the ground. None for a foot within a step of its road or under it.
     /// </summary>
     internal static int StairsDownTo(float over, Func<int, float, bool>? raised = null)
     {
         if (over <= 0f) return 0;
-        int whole = Mathf.FloorToInt(over / PieceRise);
+        int whole = WholeStairs(over, RiseRounding.Down);
         float left = over - whole * PieceRise;
         if (Walkable(left, 0f)) return whole;
         if (left <= StairFitsFrom && raised != null && raised(whole, left)) return whole;
         return whole + 1;
     }
+
+    /// <summary>Which way a height rounds to whole stairs (<see cref="WholeStairs"/>): to the nearest count (a stair count read
+    /// back from heights that are whole rises apart), up (the stairs a height needs) or down (the whole stairs a height holds).</summary>
+    internal enum RiseRounding { Nearest, Up, Down }
+
+    /// <summary>How near a whole number of rises a height rounded up or down still counts as that whole number (a fraction of a
+    /// rise): the float error of heights summed from rises, never a stair.</summary>
+    internal const float RiseSlack = 0.01f;
+
+    /// <summary>
+    /// The one rounding of a height to whole stairs (rises of <see cref="PieceRise"/>), for every caller (docs/OWNERS.md): the
+    /// way each rounds is its <paramref name="rounding"/>; up and down both count a height within <see cref="RiseSlack"/> of
+    /// a whole number of rises as that number. A foot's drop (<see cref="StairsDownTo"/>) rounds down, then decides its leftover.
+    /// </summary>
+    internal static int WholeStairs(float height, RiseRounding rounding) => rounding switch
+    {
+        RiseRounding.Up => Mathf.CeilToInt(height / PieceRise - RiseSlack),
+        RiseRounding.Down => Mathf.FloorToInt(height / PieceRise + RiseSlack),
+        _ => Mathf.RoundToInt(height / PieceRise),
+    };
 
     /// <summary>
     /// How far off a height must be for one stair to be the nearer fit: half a rise (<see cref="PieceRise"/>). Off by less, no
@@ -100,7 +241,7 @@ public static partial class StairLayout
     /// <summary>
     /// A staircase whose foot (the first step's low edge, at the ground's height there) stands over its road's ground
     /// further back more than the road may climb to it: more stairs on down from the foot toward the road, up to
-    /// <see cref="MostLowered"/>, each a rise lower, cut into the ground, the sunk step under the foot becoming the first of
+    /// <see cref="MostExtended"/>, each a rise lower, cut into the ground, the sunk step under the foot becoming the first of
     /// them (at the foot at -9308.1,690.3 the bottom of the stairs was not walkable, the earthworks too steep for a player
     /// to use to get up to the bottom stair; the road climbed 2.3 m in 5 m to it).
     /// <paramref name="back"/>: the road's ground a few metres back from the foot, <paramref name="run"/> metres away;
@@ -115,18 +256,18 @@ public static partial class StairLayout
     /// The one owner of staircase starts (docs/OWNERS.md).
     /// </summary>
     public static Vector3? LowerFoot(StairPlan plan, Func<float, float, float> ground, float width, float back, float run, float cap,
-        Func<Vector3, float, bool>? raised = null)
+        RoadRules rules, Func<Vector3, float, bool>? raised = null)
     {
         if (plan.Foot is not Vector3 foot || plan.SunkPieces <= 0 || plan.FootLowered > 0) return null;
         float fill = 0f;
-        int down = StairsDownTo(foot.y - back - RoadPitches.ClimbToFoot(run, cap), raised == null ? null : (whole, left) =>
+        int down = StairsDownTo(foot.y - back - RoadPitches.ClimbToFoot(rules, run, cap), raised == null ? null : (whole, left) =>
         {
             Vector2 at = new Vector2(foot.x, foot.z) - Forward(plan.StartHeading) * (whole * PieceRun);
             if (!raised(new Vector3(at.x, foot.y - whole * PieceRise, at.y), left)) return false;
             fill = left;
             return true;
         });
-        int steps = Mathf.Min(MostLowered, down);
+        int steps = Mathf.Min(MostExtended, down);
         Vector3? low = steps <= 0 ? null : AddFootStairs(plan, ground, width, steps);
         if (fill > 0f && steps == down && (steps == 0 || low != null)) plan.FootRaised = fill;
         return low;
@@ -218,7 +359,7 @@ public static partial class StairLayout
     /// them up (<see cref="RowHeld"/>).</summary>
     private static Vector3? AddFootRows(StairPlan plan, Func<float, float, float> ground, float width, int floors, int steps)
     {
-        Vector3 foot = plan.Foot!.Value;
+        Vector3 foot = WalkedFoot(plan)!.Value;
         StairKit kit = StairKit.Of(plan.Kit);
         int lanes = Lanes(width);
         Vector2 dir = Forward(plan.StartHeading), at = new Vector2(foot.x, foot.z);
@@ -266,6 +407,49 @@ public static partial class StairLayout
         return plan.Foot;
     }
 
+    /// <summary>The first walked row of <paramref name="plan"/> (every lane of it, as <see cref="Terminal"/> reads its last
+    /// row); empty where it has no walked piece.</summary>
+    internal static List<StairPiece> FootRow(StairPlan plan)
+    {
+        var row = new List<StairPiece>();
+        int first = plan.Pieces.FindIndex(plan.SunkPieces, p => p.Walked);
+        if (first < 0) return row;
+        StairPiece start = plan.Pieces[first];
+        Vector2 dir = Forward(plan.StartHeading);
+        float Along(Vector3 p) => p.x * dir.x + p.z * dir.y;
+        // AddRow emits a row's lanes together, supports between them: the lanes of the first row, as Terminal reads the last.
+        for (int i = first; i < plan.Pieces.Count; i++)
+        {
+            StairPiece piece = plan.Pieces[i];
+            if (piece.Kind == StairPieceKind.Support) continue;
+            if (piece.Kind != start.Kind || piece.Prefab != start.Prefab || piece.Sunk || FloatBits.Abs(piece.Position.y - start.Position.y) > 0.01f
+                || FloatBits.Abs(Wrap(piece.YawDegrees - start.YawDegrees + 180f) - 180f) > 0.01f
+                || FloatBits.Abs(Along(piece.Position) - Along(start.Position)) > 0.01f) break;
+            row.Add(piece);
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// Where a plan's foot is walked: its first stair's low edge where it has a sunk step under it (<see cref="StairPlan.Foot"/>),
+    /// else its first walked row's back edge's middle (every lane of it, as <see cref="Terminal"/> reads its last row), at that
+    /// edge's walking height (a floor's top, a stair's low edge): a staircase down onto a Location's ground starts on that
+    /// ground with no sunk step. Null where it has no walked piece. The one foot the finish table (<see cref="FinishFoot"/>)
+    /// reads and adds rows below, a road's foot and a Location's alike.
+    /// </summary>
+    internal static Vector3? WalkedFoot(StairPlan plan)
+    {
+        if (plan.Foot is Vector3 foot) return foot;
+        List<StairPiece> row = FootRow(plan);
+        if (row.Count == 0) return null;
+        Vector2 dir = Forward(plan.StartHeading);
+        float Along(Vector3 p) => p.x * dir.x + p.z * dir.y;
+        var surface = row.SelectMany(WalkingSurface).ToList();
+        float back = surface.Min(Along);
+        var edge = surface.Where(p => Along(p) <= back + 0.01f).ToList();
+        return new Vector3(edge.Average(p => p.x), edge.Average(p => p.y), edge.Average(p => p.z));
+    }
+
     /// <summary>How <see cref="FinishFoot"/> finished a foot onto the ground past it.</summary>
     public enum FootFinish { None, Floor, FloorThenDown, DownInPlace, FloorsOn }
 
@@ -274,38 +458,46 @@ public static partial class StairLayout
     /// two corners read different cases, the other corner's after it, as a top's are read (<see cref="TopCases"/>).</summary>
     internal static StairEnds.Case[] FootCases(StairPlan plan, Func<float, float, float> ground, float width)
     {
-        Vector3 foot = plan.Foot!.Value;
-        return Cases(StairEnds.FloorDrops(new Vector2(foot.x, foot.z), -Forward(plan.StartHeading), foot.y, width, ground));
+        Vector3 foot = WalkedFoot(plan)!.Value;
+        return Cases(StairEnds.FloorDrops(new Vector2(foot.x, foot.z), -Forward(plan.StartHeading), foot.y, width, ground), width);
     }
 
     /// <summary>
-    /// The one owner of a staircase's own foot finished onto the ground past it where no road carries on past it
-    /// (RoadStairRuns.FinishFootOntoNothing), in the order a top is finished (<see cref="FinishTop"/>, the owner's, for feet as
-    /// for tops): the end rule read off the foot (<see cref="FootCases"/>), each case in turn. A floor's case, or a short one
-    /// (the ground over its low edge: sunk), is finished as it is, its bare stair stepped off. A stair down's case or a step
-    /// back's (over the ground by more than a ledge), back to back before a landing (the owner's of 19 Nov 2026, replacing
-    /// 12 Nov's landing first: "floor -> stair down in place (back to back) -> floor + stair down -> step back -> bare"): a
-    /// floor at the foot's height out from it (<see cref="FootFinish.Floor"/>); stairs on down in place
-    /// (<see cref="FootFinish.DownInPlace"/>), each one stair, then up to <see cref="MostLowered"/>; the floor and stairs on
-    /// down off its far edge (<see cref="FootFinish.FloorThenDown"/>), the same; then more level floors
-    /// out, up to <see cref="MoreTopFloors"/> more (<see cref="FootFinish.FloorsOn"/>). A foot has no stairs past it to step
-    /// back from (taking stairs off a foot only raises it): no step back is laid at a foot. Each kept only where <paramref name="finished"/> (the end reader on it: a way off, finished as
-    /// its rule chose) and <paramref name="fits"/> say so; with none the plan is as it was (bare, and the audit reads it
-    /// unfinished). The one owner of staircase ends (docs/OWNERS.md).
+    /// The one owner of a staircase's own foot finished onto the ground past it, whatever meets it there: no road carried on
+    /// past it (RoadStairRuns.FinishFootOntoNothing) or a Location's ground it comes down onto (RoadStairRuns.FinishLocationFoot),
+    /// read where it is walked (<see cref="WalkedFoot"/>), by the one finish table a top is finished by (<see cref="FinishOrder"/>,
+    /// for feet as for tops): the end rule read off the foot (<see cref="FootCases"/>), each
+    /// case in turn. A short case (the ground over its low edge: sunk) is finished as it is, its bare stair stepped off. A foot
+    /// that is a floor already (its search's) with a way off, in a floor's case, is kept as it is, as such a top is. Else the
+    /// case's finishes in the table's order, back to back before a landing: a floor at the foot's
+    /// height out from it (<see cref="FootFinish.Floor"/>; a floor's case, as a top's gets its floor); stairs on down in place
+    /// (<see cref="FootFinish.DownInPlace"/>), each one stair, then up to <see cref="MostExtended"/>; the floor and stairs on
+    /// down off its far edge (<see cref="FootFinish.FloorThenDown"/>), the same; then more level floors out, up to
+    /// <see cref="MoreTopFloors"/> more (<see cref="FootFinish.FloorsOn"/>). A foot has no stairs past it to step back from
+    /// (taking stairs off a foot only raises it): the table's step back is left out at a foot. Each kept only where
+    /// <paramref name="finished"/> (the end reader on it: a way off, finished as its rule chose) and <paramref name="fits"/>
+    /// say so; with none the plan is as it was (bare, and the audit reads it unfinished). The one owner of staircase ends
+    /// (docs/OWNERS.md).
     /// </summary>
     public static FootFinish FinishFoot(StairPlan plan, Func<float, float, float> ground, float width, Func<StairPlan, bool> fits,
         Func<StairPlan, bool> finished)
     {
-        if (plan.Foot == null || !plan.Reached) return FootFinish.None;
+        if (WalkedFoot(plan) == null || !plan.Reached) return FootFinish.None;
         StairPlan start = plan.Copy(deepPieces: true);
         foreach (StairEnds.Case rule in FootCases(plan, ground, width))
         {
-            // A floor's or a short case: as it is.
-            if (rule is StairEnds.Case.Floor or StairEnds.Case.Short) return FootFinish.None;
-            var order = new List<(FootFinish finish, int floors, int steps)> { (FootFinish.Floor, 1, 0) };
-            for (int s = 1; s <= MostLowered; s++) order.Add((FootFinish.DownInPlace, 0, s));
-            for (int s = 1; s <= MostLowered; s++) order.Add((FootFinish.FloorThenDown, 1, s));
-            for (int f = 2; f <= MoreTopFloors + 1; f++) order.Add((FootFinish.FloorsOn, f, 0));
+            // A short case: as it is. A floor already, with a way off, in a floor's case: as it is, as a top is (FinishCase).
+            if (rule == StairEnds.Case.Short) return FootFinish.None;
+            if (rule == StairEnds.Case.Floor && plan.StartsOnFloor && finished(plan)) return FootFinish.None;
+            var order = new List<(FootFinish finish, int floors, int steps)>();
+            foreach (Try t in FinishOrder(rule, foot: true))
+                switch (t)
+                {
+                    case Try.Floor: order.Add((FootFinish.Floor, 1, 0)); break;
+                    case Try.DownInPlace: for (int s = 1; s <= MostExtended; s++) order.Add((FootFinish.DownInPlace, 0, s)); break;
+                    case Try.FloorThenDown: for (int s = 1; s <= MostExtended; s++) order.Add((FootFinish.FloorThenDown, 1, s)); break;
+                    case Try.FloorsOn: for (int f = 2; f <= MoreTopFloors + 1; f++) order.Add((FootFinish.FloorsOn, f, 0)); break;
+                }
             foreach (var (finish, floors, steps) in order)
             {
                 plan.Restore(start);
@@ -405,7 +597,7 @@ public static partial class StairLayout
     /// <summary>
     /// A copy of <paramref name="plan"/> with the level floors at one end taken away but the <paramref name="keep"/> floor rows
     /// next to its stair (RoadStairRuns.TopLandings: one landing row at each end), for the road to carry on over to that row
-    /// (RoadStairRuns.CarryRoadOntoStairs judges whether the road can): at its foot (<paramref name="top"/> false) every floor
+    /// (RoadStairRuns.CarryRoadOntoStairs judges whether the road can; at a top as part of the met row): at its foot (<paramref name="top"/> false) every floor
     /// and wedge filler before the first row kept, the foot then starting on that row, which stays as laid; at its top every
     /// floor and filler past the last row kept, level with its end, the top then ending on that row's far edge. Their
     /// clearances and cuts go with them, and the turns counted with them leave its stats; a foot's ring is the caller's to
@@ -417,13 +609,48 @@ public static partial class StairLayout
     {
         if (keep < 1 || !plan.Reached || plan.Pieces.Count == 0) return null;
         int lanes = Lanes(width);
-        static bool Walked(StairPiece p) => p.Kind != StairPieceKind.Support;
+        // A piece with a footprint (a stair, a floor or a filler; a support has none): its level and its cuts go with it. Not
+        // whether it is walked (StairPiece.Walked): a filler's cuts go with it too.
+        static bool HasFootprint(StairPiece p) => p.Kind != StairPieceKind.Support;
         // The walked pieces' clearances follow them in order (AddClearance): a stair's two stretches, a floor's or filler's one.
         static int Stretches(StairPiece p) => p.Kind == StairPieceKind.Stair ? ClearanceStretches : p.Kind == StairPieceKind.Support ? 0 : 1;
         int first = -1, last = -1;
         for (int i = 0; i < plan.Pieces.Count; i++)
             if (plan.Pieces[i].Kind == StairPieceKind.Stair && !plan.Pieces[i].Sunk) { if (first < 0) first = i; last = i; }
         if (first < 0) return null;
+        // A floor row that belongs to a turn square (adjacent to a kept filler, stair, or differently-headed landing)
+        // must never be sliced in half (trimming its first row off would leave a 4 m x 2 m sideways finger sticking
+        // out of its foot square).
+        bool TouchesKeptTurn(int rFrom, int rTo)
+        {
+            for (int i = rFrom; i < rTo; i++)
+            {
+                StairPiece g = plan.Pieces[i];
+                if (g.Kind != StairPieceKind.Landing) continue;
+                var gf = Footprint(g);
+                Vector2 gDir = Forward(gf.heading), gRight = Right(gf.heading);
+                Vector2 gMid = gf.back + gDir * (gf.depth * 0.5f);
+                for (int j = 0; j < plan.Pieces.Count; j++)
+                {
+                    if (j >= rFrom && j < rTo) continue;
+                    StairPiece k = plan.Pieces[j];
+                    if (k.Kind == StairPieceKind.Support) continue;
+                    if (k.Kind == StairPieceKind.Landing && FloatBits.Abs(Mathf.DeltaAngle(k.YawDegrees, g.YawDegrees)) < 68f) continue;
+                    var kf = Footprint(k);
+                    if (FloatBits.Abs(kf.height - gf.height) > 0.35f
+                        && !(k.Kind == StairPieceKind.Stair && FloatBits.Abs(kf.height + PieceRise - gf.height) <= 0.35f)) continue;
+                    Vector2 kDir = Forward(kf.heading), kRight = Right(kf.heading);
+                    for (int e = 0; e < 4; e++)
+                    {
+                        Vector2 outward = e switch { 0 => gRight, 1 => -gRight, 2 => gDir, _ => -gDir };
+                        float reach = (e < 2 ? gf.across : gf.depth) * 0.5f + EndReach;
+                        if (OnFootprint(kf.back, kDir, kRight, kf.depth, kf.across, gMid + outward * reach, 0.05f))
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
         // The pieces that go: [from, to).
         int from, to;
         float level;
@@ -431,23 +658,36 @@ public static partial class StairLayout
         {
             if (plan.SunkPieces > 0 || plan.FootLowered > 0) return null;
             // All but the last keep rows of floors: the foot starts on the first row kept (one of the floors, as laid).
-            int remove = EndFloorRows(plan, top: false, width) - keep, rows = 0, inRow = 0;
-            if (remove <= 0) return null;
+            // Step back if removing a row would slice a turn square walked onto by a kept filler/stair.
+            int remove = EndFloorRows(plan, top: false, width) - keep;
             from = 0; to = -1;
-            for (int i = 0; i < first && to < 0; i++)
-                if (plan.Pieces[i].Kind == StairPieceKind.Landing && ++inRow == lanes) { inRow = 0; if (++rows == remove) to = i + 1; }
-            if (to < 0 || to >= first || plan.Pieces[to].Kind != StairPieceKind.Landing) return null;
+            while (remove > 0)
+            {
+                int rows = 0, inRow = 0, cand = -1;
+                for (int i = 0; i < first && cand < 0; i++)
+                    if (plan.Pieces[i].Kind == StairPieceKind.Landing && ++inRow == lanes) { inRow = 0; if (++rows == remove) cand = i + 1; }
+                if (cand >= 0 && cand < first && plan.Pieces[cand].Kind == StairPieceKind.Landing && !TouchesKeptTurn(0, cand))
+                { to = cand; break; }
+                remove--;
+            }
+            if (to < 0) return null;
             level = Footprint(plan.Pieces[to]).height;
         }
         else
         {
             level = plan.End.y;
-            int rows = 0, inRow = 0;
+            int totalRows = EndFloorRows(plan, top: true, width);
             from = -1;
-            for (int i = last + 1; i < plan.Pieces.Count && from < 0; i++)
+            for (int kKeep = keep; kKeep < totalRows && from < 0; kKeep++)
             {
-                if (plan.Pieces[i].Kind != StairPieceKind.Landing) continue;
-                if (++inRow == lanes) { inRow = 0; if (++rows == keep) from = i + 1; }
+                int rows = 0, inRow = 0, cand = -1;
+                for (int i = last + 1; i < plan.Pieces.Count && cand < 0; i++)
+                {
+                    if (plan.Pieces[i].Kind != StairPieceKind.Landing) continue;
+                    if (++inRow == lanes) { inRow = 0; if (++rows == kKeep) cand = i + 1; }
+                }
+                if (cand >= 0 && cand < plan.Pieces.Count && !TouchesKeptTurn(cand, plan.Pieces.Count))
+                    from = cand;
             }
             if (from < 0) return null;
             to = plan.Pieces.Count;
@@ -456,7 +696,7 @@ public static partial class StairLayout
         for (int i = from; i < to; i++)
         {
             StairPiece p = plan.Pieces[i];
-            if (!Walked(p)) continue;
+            if (!HasFootprint(p)) continue;
             if (p.Kind == StairPieceKind.Stair || FloatBits.Abs(Footprint(p).height - level) > 0.05f) return null;
             if (p.Kind == StairPieceKind.Landing) floors++;
         }
@@ -466,24 +706,13 @@ public static partial class StairLayout
         for (int i = 0; i < to; i++) { if (i < from) clearancesFrom += Stretches(plan.Pieces[i]); clearancesTo += Stretches(plan.Pieces[i]); }
         if (top) clearancesTo = c.Clearances.Count;
         var gone = new List<StairPiece>();
-        for (int i = from; i < to; i++) { if (Walked(plan.Pieces[i])) gone.Add(plan.Pieces[i]); Untally(c, plan.Pieces[i]); }
+        for (int i = from; i < to; i++) { if (HasFootprint(plan.Pieces[i])) gone.Add(plan.Pieces[i]); Untally(c, plan.Pieces[i]); }
         c.Pieces.RemoveRange(from, to - from);
         c.Clearances.RemoveRange(clearancesFrom, clearancesTo - clearancesFrom);
-        // Their cuts: those within a footprint of a piece that went, at its walking height.
-        bool Under(Vector3 cut)
-        {
-            foreach (StairPiece p in gone)
-            {
-                var (back, heading, across, depth, height) = Footprint(p);
-                Vector2 d = new Vector2(cut.x, cut.z) - back;
-                float along = Vector2.Dot(d, Forward(heading)), side = Vector2.Dot(d, Right(heading));
-                if (along >= -0.01f && along <= depth + 0.01f && FloatBits.Abs(side) <= across / 2f + 0.01f && cut.y <= height + 0.01f) return true;
-            }
-            return false;
-        }
-        c.Cuts.RemoveAll(Under);
-        c.Landings = Mathf.Max(0, c.Landings - floors);
-        c.WalkedLength = Mathf.Max(0f, c.WalkedLength - floors / (float)lanes * PieceRun);
+        // Their cuts: those under a piece that went (CutUnder, the cut owner's), no higher than its walking height; their floors
+        // and walk leave its stats by the row (TallyAway, the one owner of what a trim takes, as TrimBelow and TrimAbove).
+        c.Cuts.RemoveAll(cut => gone.Exists(p => CutUnder(p, cut) && cut.y <= Footprint(p).height + 0.01f));
+        TallyAway(c, gone, width);
         if (!top)
         {
             if (c.LastRowPieces >= 0) { c.LastRowPieces -= to - from; c.LastRowClearances -= clearancesTo - clearancesFrom; }
@@ -527,11 +756,11 @@ public static partial class StairLayout
     /// 45 degrees either side, more than a step over the foot plus what its road climbs to it there, RoadPitches.ClimbToFoot:
     /// its level landing), a small level apron cut
     /// there at the foot's height by the road's earthwork: <see cref="ApronDepth"/> back and the foot's width plus a metre
-    /// either side, blended into the bank, and only where no cut is deeper than <see cref="RoadNetworkGenerator.ShapedLimit"/> (foot
+    /// either side, blended into the bank, and only where no cut is deeper than <see cref="RoadRules.ShapedLimit"/> (the record passed) (foot
     /// at -8018,-660 against a bank: minor earthworks give it space). Returns the
     /// cut points added; none for a foot that opens onto flat ground.
     /// </summary>
-    public static int CutFootApron(StairPlan plan, Func<float, float, float> ground, float width, float cap)
+    public static int CutFootApron(StairPlan plan, Func<float, float, float> ground, float width, float cap, RoadRules rules)
     {
         if (plan.Foot is not Vector3 foot || !plan.Reached) return 0;
         Vector2 at = new Vector2(foot.x, foot.z), back = Forward(Wrap(plan.StartHeading + 180f)), across = Right(plan.StartHeading);
@@ -543,7 +772,7 @@ public static partial class StairLayout
             foreach (float d in new[] { 1f, 2f, 4f })
             {
                 Vector2 p = at + dir * d;
-                if (ground(p.x, p.y) > height + StepUp + RoadPitches.ClimbToFoot(d, cap)) bank = true;
+                if (!WithinStepUnder(height + RoadPitches.ClimbToFoot(rules, d, cap), ground(p.x, p.y))) bank = true;
             }
         }
         if (!bank) return 0;
@@ -558,7 +787,7 @@ public static partial class StairLayout
                 deepest = Mathf.Max(deepest, g - target);
                 cuts.Add(new Vector3(p.x, target, p.y));
             }
-        if (cuts.Count == 0 || deepest > RoadNetworkGenerator.ShapedLimit) return 0;
+        if (cuts.Count == 0 || deepest > rules.ShapedLimit) return 0;
         plan.Cuts.AddRange(cuts);
         plan.MaxCut = Mathf.Max(plan.MaxCut, deepest);
         plan.FootApron = cuts.Count;

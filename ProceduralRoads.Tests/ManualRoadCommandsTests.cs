@@ -28,7 +28,7 @@ public sealed class ManualRoadCommandsTests : IDisposable
     public ManualRoadCommandsTests()
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
-        RoadNetworkGenerator.MarkLocationsReady(); RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadNetworkGenerator.MarkLocationsReady();
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         ManualRoadCommands.Register();
     }
@@ -38,7 +38,7 @@ public sealed class ManualRoadCommandsTests : IDisposable
 
     private void BaseRoad()
     {
-        var plan = RoadSpatialGrid.PlanRoadPath(new[] { new Vector2(-40, -16), new Vector2(40, -16) }.ToList(), 4, WorldGenerator.instance!);
+        var plan = RoadSpatialGrid.PlanRoadPath(new[] { new Vector2(-40, -16), new Vector2(40, -16) }.ToList(), 4, WorldGenerator.instance!, RoadRules.Plain);
         RoadSpatialGrid.Commit(plan!); RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
     }
 
@@ -79,7 +79,7 @@ public sealed class ManualRoadCommandsTests : IDisposable
     }
 
     [Theory]
-    [InlineData("road_mark", "Road not added: Use road_mark add, list, undo, build or clear.")]
+    [InlineData("road_mark", "Road not added: Use road_mark add, list, undo, build, clear or cancel.")]
     [InlineData("road_mark list extra", "Road not added: Use road_mark list.")]
     [InlineData("road_mark add 10", "Road not added: Use X Z or player <peer-id>.")]
     [InlineData("road_mark add player seven", "Road not added: Use the connected player's numeric peer ID.")]
@@ -130,9 +130,20 @@ public sealed class ManualRoadCommandsTests : IDisposable
         BaseRoad(); int appends = RoadSpatialGrid.AppendCount;
         Run("road_mark add 0 60"); Run("road_mark add 120 60");
         var output = Run("road_mark build");
-        Assert.Equal("road_path 0,60 120,60", output[0]);
-        Assert.StartsWith("Road added: ", output[1]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { new Vector2(0f, 60f), new Vector2(120f, 60f) }, false), output[0]);
+        Assert.Equal("road_path 0,60 120,60", output[1]);
+        Assert.StartsWith("Road added: ", output[2]);
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
+        Assert.Equal(new[] { "No marks." }, Run("road_mark list"));
+    }
+
+    /// <summary>A mark inside a protected POI is refused as it is made (road_mark add), not later at road_mark build.</summary>
+    [Fact] public void AMarkInsideAProtectedPoiIsRefusedWhenAdded()
+    {
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(30, 30), 8) });
+        var output = Run("road_mark add 30 30");
+        Assert.StartsWith("Road not added: Waypoint", Assert.Single(output));
+        Assert.Contains("inside a protected POI", output[0]);
         Assert.Equal(new[] { "No marks." }, Run("road_mark list"));
     }
 
@@ -148,15 +159,39 @@ public sealed class ManualRoadCommandsTests : IDisposable
     {
         BaseRoad(); int appends = RoadSpatialGrid.AppendCount;
         var output = Run("road_connect 80 80");
-        Assert.Equal(new[] { ManualRoads.ConnectStarting(new Vector2(80f, 80f)) }, output.Take(1));
+        Assert.Equal(new[] { ManualRoads.SearchStarting(new[] { new Vector2(80f, 80f) }, true) }, output.Take(1));
         Assert.StartsWith("Road added: ", Assert.Single(output.Skip(1)));
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
-        Assert.Equal(new[] { ManualRoads.ConnectStarting(new Vector2(0f, -16f)), "Already connected to a road on this island. Nothing added." }, Run("road_connect 0 -16"));
+        Assert.Equal(new[] { ManualRoads.SearchStarting(new[] { new Vector2(0f, -16f) }, true), "Already connected to a road on this island. Nothing added." }, Run("road_connect 0 -16"));
         Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
     }
 
-    [Fact] public void ConnectWithoutANetworkIsRefused()
+    // No road network on the island: each manual command says so up front, from one home (ManualRoads.NoNetworkOn, NoNetworkSaid).
+    [Fact] public void ConnectWithoutANetworkIsRefusedBeforeItsSearch()
     {
-        Assert.Equal(new[] { ManualRoads.ConnectStarting(new Vector2(80f, 80f)), "Road not added: No road network exists on this island." }, Run("road_connect 80 80"));
+        Assert.Equal(new[] { "Road not added: " + ManualRoads.NoNetworkSaid(connect: true) }, Run("road_connect 80 80"));
+        Assert.False(ManualRoads.Busy);
+    }
+
+    [Fact] public void APathOnAnIslandWithoutANetworkSaysItStartsOneFirstAndIsBuilt()
+    {
+        int appends = RoadSpatialGrid.AppendCount;
+        var output = Run("road_path 0,60 120,60");
+        Assert.Equal(ManualRoads.NoNetworkSaid(connect: false), output[0]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { new Vector2(0f, 60f), new Vector2(120f, 60f) }, false), output[1]);
+        Assert.StartsWith("Road added: ", output.Last());
+        Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
+    }
+
+    [Fact] public void MarksBuiltOnAnIslandWithoutANetworkSayItStartsOneFirstAndAreBuilt()
+    {
+        int appends = RoadSpatialGrid.AppendCount;
+        Run("road_mark add 0 60"); Run("road_mark add 120 60");
+        var output = Run("road_mark build");
+        Assert.Equal(ManualRoads.NoNetworkSaid(connect: false), output[0]);
+        Assert.Equal(ManualRoads.SearchStarting(new[] { new Vector2(0f, 60f), new Vector2(120f, 60f) }, false), output[1]);
+        Assert.Equal("road_path 0,60 120,60", output[2]);
+        Assert.StartsWith("Road added: ", output.Last());
+        Assert.Equal(appends + 1, RoadSpatialGrid.AppendCount);
     }
 }

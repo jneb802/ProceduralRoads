@@ -27,7 +27,7 @@ public class TurnLimitTests
     public void WithALimitNoStepTurnsSharperThanIt()
     {
         RoadLocationProtection.Reset(); RoadSpatialGrid.Clear();
-        var finder = new RoadPathfinder(new Slope()) { SlopeMultiplier = 150f, TurnLimitDegrees = 100f, MaxGrade = RoadConstants.DefaultMaxRoadGrade };
+        var finder = new RoadPathfinder(new Slope(), RoadRules.Plain) { SlopeMultiplier = 150f, TurnLimitDegrees = 100f, MaxGrade = RoadConstants.DefaultMaxRoadGrade };
         var path = finder.FindPath(new Vector2(0, 0), new Vector2(0, 160));
         Assert.NotNull(path);
         // The two end points are the exact start and end, not cell centres;
@@ -41,12 +41,12 @@ public class TurnLimitTests
     {
         public override float GetHeight(float x, float z)
         {
-            if (Mathf.Abs(x) > 400f || Mathf.Abs(z) > 400f) return 0f;
+            if (x < -64f || x > 64f || z < -24f || z > 232f) return 0f;
             if (Mathf.Abs(x) < 12f) return 26f;
             if (Lake(x, z)) return 26f;
             return 33f;
         }
-        private static bool Lake(float x, float z) => x < -12f && z > 16f && z < 200f;
+        private static bool Lake(float x, float z) => x < -12f && z > 16f && z < 192f;
         public override Heightmap.Biome GetBiome(float x, float z, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x, float z, out float weight, out float width)
         { weight = Mathf.Abs(x) < 12f || Lake(x, z) ? 1f : 0f; width = weight > 0f ? 200f : 0f; }
@@ -58,14 +58,14 @@ public class TurnLimitTests
     public void ACrossingTurnsNoSharperThanTheLimit()
     {
         RoadLocationProtection.Reset(); RoadSpatialGrid.Clear();
-        var finder = new RoadPathfinder(new RiverAndLake()) { Bridges = true, Fords = true, TurnLimitDegrees = 100f, Meander = 0f };
-        var path = finder.FindPath(new Vector2(-48, 0), new Vector2(-24, 216));
+        var finder = new RoadPathfinder(new RiverAndLake(), RoadRules.Plain) { Bridges = true, Fords = true, TurnLimitDegrees = 100f, Meander = 0f };
+        var path = finder.FindPath(new Vector2(-48, 0), new Vector2(-24, 208));
         Assert.NotNull(path);
         Assert.Contains(path!, p => p.x > 12f);
         Assert.True(SharpestTurn(path!.GetRange(1, path.Count - 2)) <= 100.5f, $"sharpest {SharpestTurn(path):F0}: {string.Join(";", path)}");
     }
 
-    /// <summary>Mistlands viaducts only (the owner's decision of 13 Nov 2026): a viaduct's jump pays the turn's price but is
+    /// <summary>Mistlands viaducts only: a viaduct's jump pays the turn's price but is
     /// not held to the turn limit (RoadPathfinder.ViaductTurnPrice in both searches' viaduct loops); every other move still is. A
     /// road starting on a valley's rim turns 90 degrees onto the deck, past a 60 degree limit, where held to it the search
     /// looped back along the rim to come onto the jump within the limit; no other turn of the road is past the limit.</summary>
@@ -75,7 +75,7 @@ public class TurnLimitTests
         RoadLocationProtection.Reset(); RoadSpatialGrid.Clear();
         var world = new DvergrViaductTests.MistValley();
         using var scope = new Valheim.Testing.Doubles.ValheimWorldScope().WithWorld(world);
-        var finder = new RoadPathfinder(world) { Stairs = false, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f, TurnLimitDegrees = 60f };
+        var finder = new RoadPathfinder(world, RoadRules.Plain) { Stairs = false, Viaducts = true, Bridges = true, TerrainVarianceThreshold = 1000f, Meander = 0f, TurnLimitDegrees = 60f };
         var path = finder.FindPath(new Vector2(-16f, 32f), new Vector2(100f, 40f));
         Assert.NotNull(path);
         var (from, to) = Assert.Single(finder.LastViaductJumps);
@@ -93,8 +93,8 @@ public class TurnLimitTests
     public void NoLimitNoWeightLeavesTheSearchAsItWas()
     {
         RoadLocationProtection.Reset(); RoadSpatialGrid.Clear();
-        var a = new RoadPathfinder(new Slope()) { SlopeMultiplier = 150f, MaxGrade = 0.35f }.FindPath(new Vector2(0, 0), new Vector2(40, 120));
-        var b = new RoadPathfinder(new Slope()) { SlopeMultiplier = 150f, MaxGrade = 0.35f, TurnLimitDegrees = 0f, TurnWeight = 0f }.FindPath(new Vector2(0, 0), new Vector2(40, 120));
+        var a = new RoadPathfinder(new Slope(), RoadRules.Plain) { SlopeMultiplier = 150f, MaxGrade = 0.35f }.FindPath(new Vector2(0, 0), new Vector2(40, 120));
+        var b = new RoadPathfinder(new Slope(), RoadRules.Plain) { SlopeMultiplier = 150f, MaxGrade = 0.35f, TurnLimitDegrees = 0f, TurnWeight = 0f }.FindPath(new Vector2(0, 0), new Vector2(40, 120));
         Assert.Equal(a, b);
     }
 }

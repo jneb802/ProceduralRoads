@@ -1,8 +1,10 @@
 using System.Collections.Generic;
-using ProceduralRoads;
 using UnityEngine;
 using Valheim.Testing.Doubles;
 using Xunit;
+
+namespace ProceduralRoads.Tests;
+
 public class EmptySaveTests : System.IDisposable
 {
     private readonly ValheimWorldScope _world = new ValheimWorldScope();

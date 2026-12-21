@@ -10,8 +10,8 @@ namespace ProceduralRoads.Tests;
 /// <summary>
 /// A swamp bridge's banks are walked out over the shelf to dry ground (RoadRules.ShelfReach) where the crossing is a
 /// swamp's, and the search and the detector read that biome at the same place: the middle of the jump's two shores
-/// (RoadCrossingDetector.ShoreBiome; the owner's decision of 13 Nov 2026). The search used to read it at the middle of its
-/// two cells, so at a biome edge it priced a bridge the detector then built at another length.
+/// (RoadCrossingDetector.ShoreBiome). Read at the middle of the search's
+/// two cells instead, a bridge at a biome edge would be priced at one length and built at another.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class SwampShelfParityTests : System.IDisposable
@@ -64,11 +64,11 @@ public sealed class SwampShelfParityTests : System.IDisposable
     {
         var world = new EdgeWorld { Edge = edge };
         _scope.WithWorld(world);
-        var finder = new RoadPathfinder(world);
+        var finder = new RoadPathfinder(world, RoadRules.Plain);
         var banks = SearchBanks(finder, new Vector2i(-2, 0));
         Assert.True(banks.HasValue, "the search finds a crossing east from the shelf");
         var (from, to, landing) = banks!.Value;
-        var built = RoadCrossingDetector.Detect(new List<Vector2> { RoadPathfinder.CellCentre(new Vector2i(-2, 0)), landing }, world, bridges: true);
+        var built = RoadCrossingDetector.Detect(new List<Vector2> { RoadPathfinder.CellCentre(new Vector2i(-2, 0)), landing }, world, RoadRules.Plain, bridges: true);
         RoadCrossing c = Assert.Single(built);
         _out.WriteLine($"edge {edge}: search {from}..{to}, detector {c.Kind} {c.FromBank}..{c.ToBank}");
         Assert.Equal(CrossingKind.Bridge, c.Kind);
@@ -76,6 +76,26 @@ public sealed class SwampShelfParityTests : System.IDisposable
         bool searchWalked = from.x <= -39.5f, detectorWalked = c.FromBank.x <= -39.5f;
         Assert.True(searchWalked == detectorWalked,
             $"edge {edge}: the search priced banks {from}..{to} (walked out: {searchWalked}), the detector built {c.FromBank}..{c.ToBank} (walked out: {detectorWalked})");
+    }
+
+    /// <summary>The river's water between a bridge's bank and the shelf beside it is one crossing with the shelf
+    /// (RoadCrossingDetector.JoinStripsToShallows): on a road whose cells reach the bank past the shelf's own edge, the detector
+    /// makes no short river ford of the strip, only the bridge and the shelf's run beside it.</summary>
+    [Fact]
+    public void TheRiverStripBetweenABridgesBankAndTheShelfIsOneCrossingWithTheShelf()
+    {
+        var world = new EdgeWorld { Edge = 13f };
+        _scope.WithWorld(world);
+        var path = new List<Vector2>();
+        for (float x = -64f; x <= -16f; x += 8f) path.Add(new Vector2(x, 0f));
+        path.Add(new Vector2(-11.5f, 0f));
+        path.Add(new Vector2(40f, 0f));
+        path.Add(new Vector2(48f, 0f));
+        var found = RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: true, fords: true);
+        foreach (RoadCrossing c in found) _out.WriteLine($"{c} idx {c.FromIndex}..{c.ToIndex} shallow {c.Shallow}");
+        Assert.Single(found, c => c.Kind == CrossingKind.Bridge);
+        Assert.Single(found, c => c.Shallow);
+        Assert.DoesNotContain(found, c => c.Kind == CrossingKind.Ford && !c.Shallow);
     }
 
     private static void SetPathfinder(RoadPathfinder? pathfinder) =>
@@ -99,12 +119,16 @@ public sealed class SwampShelfParityTests : System.IDisposable
         try
         {
             RoadNetworkGenerator.PieceCommitted = (plan, _) => pieces.Add(plan);
-            SetPathfinder(new RoadPathfinder(world) { Fords = true, Bridges = true });
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(120f, 0f), 0f, 4f, "swamp edge"),
+            SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Fords = true, Bridges = true });
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(120f, 0f), 0f, 4f, TestRecord.Current, "swamp edge"),
                 RoadSpatialGrid.LastRefusal);
 
-            RoadCrossing c = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
-            Assert.Equal(CrossingKind.Bridge, c.Kind);
+            // The bridge, and the shelf out to it as one raised ford beside it (one crossing from the bridge's bank out over the
+            // shelf, as the build reads it): road, no structure.
+            var crossings = RoadNetworkGenerator.GetRoadCrossings();
+            RoadCrossing c = Assert.Single(crossings, x => x.Kind == CrossingKind.Bridge);
+            foreach (RoadCrossing other in crossings)
+                if (other != c) Assert.True(other.Kind == CrossingKind.Ford && other.Style == FordStyle.Raise, $"{other} beside the bridge");
             Vector2 wet = c.FromBank.x < c.ToBank.x ? c.FromBank : c.ToBank;
             float wetGround = RoadWater.Ground(world, wet);
             _out.WriteLine($"bridge {c.FromBank}..{c.ToBank}; swamp bank {wet} on {wetGround:F2} m");
@@ -113,7 +137,7 @@ public sealed class SwampShelfParityTests : System.IDisposable
             Assert.Equal(Heightmap.Biome.Meadows, RoadBiome.OfCrossing(c.FromBank, c.ToBank, world));
             Assert.True(wetGround < RoadConstants.DryRoadFloor, $"the swamp bank stands on {wetGround:F2} m, not under the dry floor");
 
-            var (near, far) = StructureEnds.Of(c, world);
+            var (near, far) = StructureEnds.Of(c, world, TestRecord.Current);
             var deck = BridgeLayout.DeckEndHeights(c, world);
             _out.WriteLine($"ends meet {near.MeetHeight:F2} / {far.MeetHeight:F2}; deck ends {deck.from:F2} / {deck.to:F2}");
             Assert.True(near.MeetHeight >= RoadConstants.DryRoadFloor && far.MeetHeight >= RoadConstants.DryRoadFloor,

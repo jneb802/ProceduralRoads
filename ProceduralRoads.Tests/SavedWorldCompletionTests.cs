@@ -21,7 +21,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
     {
         RoadNetworkPersistence.Reset(); RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); NetworkCutoff.Forget();
         RoadNetworkGenerator.MarkLocationsReady(); RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade; RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
     }
 
     public void Dispose()
@@ -100,7 +100,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
     {
         WorldGenerator world = WorldGenerator.instance!;
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
-        NetworkCutoff.BeginNewNetwork(); NetworkCutoff.UseNewNetwork();
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
         StairSiteTests.CommitFixtureRoad();
         StairRun run = StairSiteTests.AddStaircase(world, -100f);
 
@@ -109,7 +109,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
         fixture.Prefabs.AddRange(planned.SelectMany(z => StructurePlans.PlanFor(z)!).Select(p => p.Prefab).Distinct().OrderBy(p => p, StringComparer.Ordinal));
         foreach (string prefab in fixture.Prefabs) ZNetScene.instance!.AddPrefab(prefab);
         RoadCrossing site = Assert.Single(BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()), BridgeStructures.HasDeck);
-        List<Vector2s> bridgeZones = ZonesOf(BridgeStructures.PiecesOf(site, world, world.GetSeed())).OrderBy(z => z.x).ThenBy(z => z.y).ToList();
+        List<Vector2s> bridgeZones = ZonesOf(BridgeStructures.PiecesOf(site, world, world.GetSeed(), TestRecord.Current)).OrderBy(z => z.x).ThenBy(z => z.y).ToList();
         List<Vector2s> stairZones = ZonesOf(StairStructures.PiecesOf(run, world)).OrderBy(z => z.y).ThenBy(z => z.x).ToList();
         Assert.True(bridgeZones.Count >= 2 && stairZones.Count >= 2);
         Assert.Empty(bridgeZones.Intersect(stairZones));
@@ -122,7 +122,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
             Heightmap hm = _world.RegisterHeightmap(zone);
             RoadTerrainModifier.OnZoneSpawned(zone, RoadSpatialGrid.GetRoadPointsInZone(zone));
             Assert.NotNull(hm.m_terrainComp!.m_nview.GetZDO().GetByteArray(ZDOVars.s_TCData));
-            StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+            StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
         }
         Assert.Single(BuiltBridges.Sites);
         Assert.Single(BuiltStairs.Sites);
@@ -133,7 +133,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
         fixture.Zdos.AddRange(ZDOMan.instance!.Zdos.Where(z => z.Persistent && !ZDOMan.instance.DestroyQueue.Contains(z)).Select(Capture));
 
         // The saving build finishing it: every planned zone built.
-        foreach (Vector2s zone in planned) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+        foreach (Vector2s zone in planned) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
         Assert.All(planned, zone => Assert.True(StructurePlans.IsSpawned(zone)));
         fixture.Finished.AddRange(LivePieces());
         return fixture;
@@ -202,7 +202,7 @@ public sealed class SavedWorldCompletionTests : IDisposable
         }
 
         // Every zone built: the half-built structures finish as the saving build would have finished them.
-        foreach (Vector2s zone in StructurePlans.PlannedZones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full);
+        foreach (Vector2s zone in StructurePlans.PlannedZones) StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current);
         Assert.Equal(0, StructureAppendQueue.Count);
         Assert.All(StructurePlans.PlannedZones, zone => Assert.True(StructurePlans.IsSpawned(zone)));
         Assert.Empty(ZDOMan.instance!.DestroyQueue);

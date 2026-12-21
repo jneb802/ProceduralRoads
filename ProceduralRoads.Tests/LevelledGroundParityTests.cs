@@ -10,8 +10,7 @@ namespace ProceduralRoads.Tests;
 /// One ground before our roads (RoadNetworkGenerator.GroundBeforeRoads): a single way onto a placed Location's landing over the
 /// pad its levelling raises is judged on that one ground by every pre-road judge that reads it, and they give one verdict: the
 /// way in planned as the road's own last stretch, the one list's ridge judge (RoadNetworkGenerator.Ridges), the road to a staircase's foot onto a Location placed first (RoadStairRuns.RidgeToFoot over
-/// the ground before roads) and onto one placed after (over its expected ground, RoadNetworkGenerator.ExpectedGroundBeforeRoads),
-/// and the ridge between the road's end and the Location (RoadNetworkGenerator.BehindRidge). The natural ground under the pad,
+/// the ground before roads), and the ridge between the road's end and the Location (RoadNetworkGenerator.BehindRidge). The natural ground under the pad,
 /// with a hump on its batter, reads otherwise: another verdict at the foot.
 /// </summary>
 public class LevelledGroundParityTests : IDisposable
@@ -95,28 +94,25 @@ public class LevelledGroundParityTests : IDisposable
         // The way in, planned on the ground before roads as a way onto a placed-first Location is (the road's own last stretch,
         // its fill judged by the one ridge judge): accepted over that ground.
         RoadSpatialGrid.PlannedPath? way = RoadLocationEntry.Plan(Request(end, Natural), Shape(), Width,
-            (x, z) => RoadNetworkGenerator.GroundBeforeRoads(x, z, world), out string why);
+            (x, z) => RoadNetworkGenerator.GroundBeforeRoads(x, z, world), out string why, TestRecord.Current);
         Assert.True(way != null, why);
         var plans = new List<RoadSpatialGrid.PlannedPath> { way! };
 
         // The one list's ridge judge: no ridge nor trench (LocationEntryPadFillTests: over the flat natural ground, one).
-        Assert.Empty(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>()));
+        Assert.Empty(RoadNetworkGenerator.Ridges(plans, new List<RoadCrossing>(), TestRecord.Current));
 
-        // The road to a staircase's foot at the landing, onto a Location placed first (the ground before roads) and onto one placed
-        // after (its expected ground over it): one verdict, the way in where it is cut down to the cave's sunk floor; over the
-        // natural ground another.
+        // The road to a staircase's foot at the landing, onto a Location placed first (the ground before roads): the way in where it is cut down to the cave's sunk floor; over the
+        // natural ground another verdict.
         string Said(RoadRidges.Stretch? s) => s == null ? "none" : FormattableString.Invariant($"{s.Kind} from {s.Points[0]} for {s.Length:F1} m");
-        string first = Said(RoadStairRuns.RidgeToFoot(way!.Points, way.Heights, footAtStart: false, before));
-        string after = Said(RoadStairRuns.RidgeToFoot(way.Points, way.Heights, footAtStart: false, RoadNetworkGenerator.ExpectedGroundBeforeRoads(Centre, world)));
-        Assert.Equal(first, after);
-        Assert.NotEqual(first, Said(RoadStairRuns.RidgeToFoot(way.Points, way.Heights, footAtStart: false, natural)));
+        string first = Said(RoadStairRuns.RidgeToFoot(way!.Points, way.Heights, footAtStart: false, before, TestRecord.Current));
+        Assert.NotEqual(first, Said(RoadStairRuns.RidgeToFoot(way.Points, way.Heights, footAtStart: false, natural, TestRecord.Current)));
 
         // The ridge between the road's end and the Location's edge (its footprint's, on this side): read on the same ground, the
         // same verdict as the line to its arrival height over the ground before roads, none.
         Vector2 edge = Centre + (end - Centre).normalized * RoadLocationProtection.ArrivalRadiusAt(Centre, PadRadius);
         float level = RoadNetworkGenerator.ArrivalHeight(Centre, PadRadius, end)!.Value;
-        bool behind = RoadNetworkGenerator.RidgeOver(end, Natural, edge, level, before) > RoadNetworkGenerator.RidgeRise;
+        bool behind = RoadNetworkGenerator.RidgeOver(end, Natural, edge, level, before) > RoadNetworkGenerator.RidgeRise(TestRecord.Current);
         Assert.False(behind);
-        Assert.Equal(behind, RoadNetworkGenerator.BehindRidge(Centre, PadRadius, end, Natural));
+        Assert.Equal(behind, RoadNetworkGenerator.BehindRidge(Centre, PadRadius, end, Natural, TestRecord.Current));
     }
 }

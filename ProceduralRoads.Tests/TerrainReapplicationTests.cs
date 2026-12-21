@@ -33,7 +33,7 @@ public class TerrainReapplicationTests : System.IDisposable
         var world = new SyntheticWorld { HasRiver = false, HasMountain = false };
         _world.WithWorld(world);
         RoadSpatialGrid.Clear();
-        RoadSpatialGrid.AddRoadPath(StraightPath(0f), 4f, world);
+        RoadSpatialGrid.AddRoadPath(StraightPath(0f), 4f, world, RoadRules.Plain);
         RoadSpatialGrid.FinalizeRoadNetwork();
 
         Heightmap hm = _world.RegisterHeightmap(Zone, Width);
@@ -133,7 +133,7 @@ public class TerrainReapplicationTests : System.IDisposable
             int oldVersion = RoadSpatialGrid.RoadNetworkVersion;
             Assert.False(tc.m_modifiedHeight[Index(0, 20)]);
 
-            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, world);
+            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             Assert.NotEqual(oldVersion, RoadSpatialGrid.RoadNetworkVersion);
             Assert.False(RoadTerrainModifier.CarriesCurrentRoads(tc));
@@ -152,7 +152,7 @@ public class TerrainReapplicationTests : System.IDisposable
         var (world, _, _, _) = SetUp();
         try
         {
-            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, world);
+            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, world, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             int version = RoadSpatialGrid.RoadNetworkVersion;
             Assert.NotEqual(0, version);
@@ -168,8 +168,8 @@ public class TerrainReapplicationTests : System.IDisposable
             RoadSpatialGrid.Clear();
             var taller = new SyntheticWorld { HasRiver = false, HasMountain = false, IslandPeakHeight = 25f };
             _world.WithWorld(taller);
-            RoadSpatialGrid.AddRoadPath(StraightPath(0f), 4f, taller);
-            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, taller);
+            RoadSpatialGrid.AddRoadPath(StraightPath(0f), 4f, taller, RoadRules.Plain);
+            RoadSpatialGrid.AddRoadPath(StraightPath(20f), 4f, taller, RoadRules.Plain);
             RoadSpatialGrid.FinalizeRoadNetwork();
             Assert.NotEqual(version, RoadSpatialGrid.RoadNetworkVersion);
         }

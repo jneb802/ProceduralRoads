@@ -25,12 +25,51 @@ internal readonly struct RoadRockHit
     /// <summary>A Location's stakes in a way (<see cref="LocationRock.ClearedForAWay"/>): removed whole, never carved, never kept as
     /// the Location's own on its approach.</summary>
     public readonly bool LocationStakes;
+    /// <summary>One of the network's own structure pieces, a viaduct pier's rock (<see cref="Judged"/>'s
+    /// <c>structure</c>), which the pass may carve: only carved, never removed whole (<see cref="RoadRockPolicy.HowTaken"/>),
+    /// its pier standing on what the carve leaves.</summary>
+    public readonly bool Structure;
+    /// <summary>Rooted in a zone generated with the network, its far side reaching a zone explored before it
+    /// (<see cref="RoadRockPolicy.OldLand.FarSide"/>): carved, never removed whole, nothing taken in the explored zone.</summary>
+    public readonly bool FarSideInOldLand;
 
     public RoadRockHit(string name, string verdict, float size, bool listed, RoadRockHitKind kind = RoadRockHitKind.Keep,
-        bool deckTakes = false, bool inLocationArea = false, bool locationStakes = false)
-    { Name = name; Verdict = verdict; Size = size; Listed = listed; Kind = kind; DeckTakes = deckTakes; InLocationArea = inLocationArea; LocationStakes = locationStakes; }
+        bool deckTakes = false, bool inLocationArea = false, bool locationStakes = false, bool structure = false, bool farSideInOldLand = false)
+    {
+        Name = name; Verdict = verdict; Size = size; Listed = listed; Kind = kind; DeckTakes = deckTakes; InLocationArea = inLocationArea;
+        LocationStakes = locationStakes; Structure = structure; FarSideInOldLand = farSideInOldLand;
+    }
 
     public bool Clears => Kind == RoadRockHitKind.Clear;
+
+    /// <summary>
+    /// A rock the first box meets, as it stands to the land explored before the network (<paramref name="oldLand"/>,
+    /// <see cref="RoadRockPolicy.OldLandOf"/>): rooted there, kept whole and never judged (<see cref="RootedInOldLand"/>,
+    /// listed where <paramref name="clearableRock"/>); its far side there, judged (<paramref name="judge"/>) and then never
+    /// removed whole (<see cref="WithFarSideInOldLand"/>); otherwise as judged. The rock pass's (RoadRockProbe) one way in.
+    /// </summary>
+    public static RoadRockHit ByOldLand(RoadRockPolicy.OldLand oldLand, string name, Func<bool> clearableRock, Func<RoadRockHit> judge) =>
+        oldLand switch
+        {
+            RoadRockPolicy.OldLand.Rooted => RootedInOldLand(name, clearableRock()),
+            RoadRockPolicy.OldLand.FarSide => judge().WithFarSideInOldLand(),
+            _ => judge(),
+        };
+
+    /// <summary>An object rooted in a zone explored before the network (<see cref="RoadRockPolicy.OldLand.Rooted"/>): the players'
+    /// landscape, kept whole; a rock the clearing knows (<paramref name="clearableRock"/>, RoadRockPolicy.IsClearableRock) is
+    /// listed, so its line is logged once (a rock left on a road is never silent), anything else is not.</summary>
+    public static RoadRockHit RootedInOldLand(string name, bool clearableRock) =>
+        new RoadRockHit(name, RoadRockPolicy.KeptRootedInOldLand, 0f, clearableRock);
+
+    /// <summary>This judgement of a rock whose far side reaches a zone explored before the network
+    /// (<see cref="RoadRockPolicy.OldLand.FarSide"/>): taken as judged but never whole (<see cref="RoadRockPolicy.HowTaken"/>),
+    /// its line saying so; listed as judged (a known rock is), so a keep is logged once and a carve as every carve.</summary>
+    public RoadRockHit WithFarSideInOldLand() => new RoadRockHit(Name, Verdict + "; " + RoadRockPolicy.FarSideNote, Size, Listed, Kind,
+        DeckTakes, InLocationArea, LocationStakes, Structure, farSideInOldLand: true);
+
+    /// <summary>The verdict on a viaduct pier's rock the pass carves (<see cref="Judged"/>'s <c>structure</c>).</summary>
+    public const string CarvedAsStructure = "a viaduct pier's rock outside its virtual pier: carve";
 
     public static string KeptForApproach(string why) => $"keep: the location's own rock ({why}), on its approach";
 
@@ -43,11 +82,22 @@ internal readonly struct RoadRockHit
     /// (<see cref="LocationRock.ClearedForAWay"/>, the one owner of which Location pieces a way may clear): taken whole by any box
     /// that meets them, a Location's part or not, unless a player placed them (<paramref name="piece"/>: placed by a player) or
     /// another peer owns them. Where a road or staircase goes through the spikes, the spikes go.
+    /// <paramref name="structure"/>: one of the network's own structure pieces (its ZDO carries StructurePlans.MarkerHash),
+    /// such as a viaduct pier's rock (StructurePieceKind.ViaductRock), which the pier stands on: kept by
+    /// every rule, a deck's too, never carved. The pier continued down
+    /// through its rock is a body every walk keeps out of (DvergrViaduct.VirtualPier), so a box meeting the rock meets it
+    /// outside that column: carved by the one carve as any rock (RoadRockCarve.Carve, its chunks in the boxes and what that
+    /// cuts off), never removed whole and never by a deck's rule (<see cref="Structure"/>), where this peer owns it.
     /// </summary>
     public static RoadRockHit Judged(string name, float size, IEnumerable<string> policyNames,
         ICollection<string> natural, bool mist, bool cliffs, bool locationChild, bool inLocationArea, string? keptOnApproach,
-        bool piece, bool hasView, bool validView, bool owned)
+        bool piece, bool hasView, bool validView, bool owned, bool structure = false)
     {
+        if (structure)
+            return validView && owned
+                ? new RoadRockHit(name, CarvedAsStructure, size, false, RoadRockHitKind.Clear, inLocationArea: inLocationArea, structure: true)
+                : new RoadRockHit(name, validView ? "keep: not owner" : "keep: not loaded (no valid network view)", size, false,
+                    validView ? RoadRockHitKind.KeepNotOwner : RoadRockHitKind.Keep, inLocationArea: inLocationArea, structure: true);
         if (LocationRock.ClearedForAWay(name))
         {
             bool free = !piece && (!hasView || (validView && owned));

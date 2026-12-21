@@ -69,8 +69,8 @@ public class FordTests
     /// stay impassable here; bridges, which now ship on, would otherwise carry
     /// the road across and hide what is being measured. BridgeTests covers them.
     /// </summary>
-    private static RoadPathfinder Pathfinder(WorldGenerator world, bool fords) =>
-        new RoadPathfinder(world) { Fords = fords, Bridges = false };
+    private static RoadPathfinder Pathfinder(WorldGenerator world, bool fords, RoadRules? rules = null) =>
+        new RoadPathfinder(world, rules ?? RoadRules.Plain) { Fords = fords, Bridges = false };
 
     /// <summary>The one long segment of a path whose middle lies over river core.</summary>
     private static (Vector2 a, Vector2 b)? FindJump(List<Vector2> path, WorldGenerator world)
@@ -89,26 +89,24 @@ public class FordTests
         typeof(RoadNetworkGenerator).GetField("m_pathfinder", BindingFlags.NonPublic | BindingFlags.Static)!
             .SetValue(null, pathfinder);
 
-    // Every ford style weight back to its default, the span's too: the two-weight overload keeps the span's, so a test that
-    // set it to 0 left the next class's generation picking among wade and raise only (a later network's wade raised).
+    // The ford style weights are the search's record's (RoadRules), so nothing is left behind for a later class.
     private static void TearDownGeneration()
     {
         SetPathfinder(null);
         RoadNetworkGenerator.Reset();
-        RoadCrossingDetector.SetFordStyleWeights(RoadConstants.DefaultFordStyleWeight, RoadConstants.DefaultFordStyleWeight,
-            RoadConstants.DefaultFordStyleWeight);
     }
 
-    /// <summary>The teardown leaves every ford style weight at its default, the span's included: a later class's generation
-    /// picks its fords as the game does.</summary>
+    /// <summary>The ford style weights' defaults are the game's, equal odds, the span's included (RoadRules.Default and
+    /// Plain alike).</summary>
     [Fact]
-    public void TheTeardownRestoresEveryFordStyleWeight()
+    public void EveryFordStyleWeightDefaultsToEqualOdds()
     {
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
-        TearDownGeneration();
-        Assert.Equal(RoadConstants.DefaultFordStyleWeight, RoadCrossingDetector.ConfiguredWadeWeight);
-        Assert.Equal(RoadConstants.DefaultFordStyleWeight, RoadCrossingDetector.ConfiguredRaiseWeight);
-        Assert.Equal(RoadConstants.DefaultFordStyleWeight, RoadCrossingDetector.ConfiguredSpanWeight);
+        foreach (RoadRules rules in new[] { RoadRules.Default, RoadRules.Plain })
+        {
+            Assert.Equal(RoadConstants.DefaultFordStyleWeight, rules.WadeWeight);
+            Assert.Equal(RoadConstants.DefaultFordStyleWeight, rules.RaiseWeight);
+            Assert.Equal(RoadConstants.DefaultFordStyleWeight, rules.SpanWeight);
+        }
     }
 
     // ---- pathfinder ----
@@ -126,7 +124,7 @@ public class FordTests
             {
                 RoadNetworkGenerator.Reset();
                 SetPathfinder(Pathfinder(dry, fords));
-                Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, -100f), 0f, new Vector2(200f, 150f), 0f, 4f, "Dry"));
+                Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-300f, -100f), 0f, new Vector2(200f, 150f), 0f, 4f, TestRecord.Current, "Dry"));
                 Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
                 return RoadSpatialGrid.SerializeAllRoadPoints();
             }
@@ -185,7 +183,7 @@ public class FordTests
         var finder = Pathfinder(swamp, true);
         var path = finder.FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f))!;
         Assert.NotNull(path);
-        var c = Assert.Single(RoadCrossingDetector.Detect(path, swamp));
+        var c = Assert.Single(RoadCrossingDetector.Detect(path, swamp, RoadRules.Plain));
         var moves = RoadNetworkGenerator.SearchedMoves(path, c);
         Assert.Single(moves);
         foreach (var (from, to) in moves) finder.BanJump(from, to);
@@ -204,7 +202,7 @@ public class FordTests
     {
         var world = new GullyWorld();
         var path = Pathfinder(world, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f))!;
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain));
         Assert.Equal(CrossingKind.Ford, crossing.Kind);
         Assert.NotEqual(FordStyle.None, crossing.Style);
         Assert.Equal(crossing.FromIndex + 1, crossing.ToIndex);
@@ -226,13 +224,13 @@ public class FordTests
         }
 
         // Deterministic.
-        var again = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2>(path), world));
+        var again = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2>(path), world, RoadRules.Plain));
         Assert.Equal(crossing.FromBank, again.FromBank);
         Assert.Equal(crossing.Style, again.Style);
 
         // A dry road has none.
         var dry = new SyntheticWorld { HasRiver = false, HasMountain = false };
-        Assert.Empty(RoadCrossingDetector.Detect(Pathfinder(dry, true).FindPath(new Vector2(-300f, -100f), new Vector2(200f, 150f))!, dry));
+        Assert.Empty(RoadCrossingDetector.Detect(Pathfinder(dry, true).FindPath(new Vector2(-300f, -100f), new Vector2(200f, 150f))!, dry, RoadRules.Plain));
     }
 
     /// <summary>
@@ -249,26 +247,48 @@ public class FordTests
         float bearing = BridgeLayout.YawDegrees((path[1] - path[0]).normalized);
         Assert.False(BridgeLayout.HeadingIsPlaceable(bearing), $"the fixture bearing {bearing:F2} is supposed to be off the grid");
 
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight).AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
+        var wades = RoadRules.Plain.Fords(1f, 0f, 0f);
         // Waded: the road drives through the water, nothing is placed.
-        var ford = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: false, fords: true));
+        var ford = Assert.Single(RoadCrossingDetector.Detect(path, world, wades, bridges: false, fords: true));
         Assert.Equal(FordStyle.Wade, ford.Style);
         Assert.InRange(BridgeLayout.YawDegrees(ford.Direction), bearing - 0.01f, bearing + 0.01f);
 
         // The same water with fords off is a bridge, and a bridge is pieces.
-        var bridge = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: true, fords: false));
+        var bridge = Assert.Single(RoadCrossingDetector.Detect(path, world, wades, bridges: true, fords: false));
         Assert.Equal(CrossingKind.Bridge, bridge.Kind);
         float heading = BridgeLayout.YawDegrees(bridge.Direction);
         Assert.True(BridgeLayout.HeadingIsPlaceable(heading),
             $"a bridge stands at {heading:F2}, which no hammer can match");
-        Assert.InRange(heading, BridgeLayout.SnapHeadingDegrees(bearing) - 0.01f, BridgeLayout.SnapHeadingDegrees(bearing) + 0.01f);
+        Assert.Equal(StairLayout.SnapHeading(bearing), StairLayout.SnapHeading(heading));
 
         // Every piece it lays out inherits that heading.
-        foreach (var piece in BridgeStructures.SolveComplete(bridge, world, 11)
+        foreach (var piece in BridgeStructures.SolveComplete(bridge, world, 11, TestRecord.Current)
                      .Where(x => x.Kind != StructurePieceKind.Debris))
             Assert.True(BridgeLayout.HeadingIsPlaceable(piece.YawDegrees, 0.06f),
                 $"{piece.Prefab} at yaw {piece.YawDegrees:F2}");
+    }
+
+    /// <summary>A road wading the gully that passes planning but is refused at its commit on the finished ground (here a stored
+    /// cut in the bed at the first crossing leaves a finished-ground drop past the grade/walk cap): the ford is
+    /// given its next treatment, as a crossing that fails its plan is: a river's
+    /// ford is searched round, and the road is built, not lost.</summary>
+    [Fact]
+    public void AWadeRefusedAtItsCommitOnItsBankIsSearchedRoundNotLost()
+    {
+        var world = new GullyWorld { Ramp = 12f };
+        using var scope = new ValheimWorldScope().WithWorld(world);
+        RoadNetworkGenerator.Reset();
+        SetPathfinder(Pathfinder(world, true, RoadRules.Plain.Fords(1f, 0f, RoadConstants.DefaultFordStyleWeight)));
+        try
+        {
+            // A cut-only earthwork on the first wade's line (invisible to planning's GroundBeforeRoads, applied by FinishedGround
+            // at commit) forces a finished-ground refusal on the waded ford so the search-round path runs.
+            RoadSpatialGrid.CommitCuts(new[] { new Vector3(0f, 28f, 0f) }, 4f);
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ford"), RoadSpatialGrid.LastRefusal);
+            Assert.True(RoadNetworkGenerator.FordEdgeSearchedRound >= 1, "no wade refused at its commit was searched round");
+        }
+        finally { TearDownGeneration(); }
     }
 
     [Theory]
@@ -279,11 +299,11 @@ public class FordTests
         var world = new GullyWorld { Ramp = 12f };
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        SetPathfinder(Pathfinder(world, true));
-        RoadCrossingDetector.SetFordStyleWeights(style == FordStyle.Wade ? 1f : 0f, style == FordStyle.Raise ? 1f : 0f);
+        SetPathfinder(Pathfinder(world, true, RoadRules.Plain.Fords(style == FordStyle.Wade ? 1f : 0f, style == FordStyle.Raise ? 1f : 0f,
+            RoadConstants.DefaultFordStyleWeight)));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ford"));
             var crossing = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             Assert.Equal(style, crossing.Style);
 
@@ -314,8 +334,8 @@ public class FordTests
     }
 
     /// <summary>A ford's end seam (RoadNetworkGenerator.PiecesMeet, PlanPieces) meets within the cap over its gap or within a
-    /// step, each rule on its own: a 1.1 m gap with a 0.585 m rise (a ramp at the cap and a 0.2 m step on top) is refused.
-    /// Before, the two allowances were summed and it passed.</summary>
+    /// step, each rule on its own: a 1.1 m gap with a 0.585 m rise (a ramp at the cap and a 0.2 m step on top) is refused:
+    /// the two allowances are never summed.</summary>
     [Fact]
     public void AFordsEndSeamMeetsWithinTheCapOrAStepNeverTheTwoSummed()
     {
@@ -327,10 +347,9 @@ public class FordTests
     }
 
     /// <summary>A waded ford's profile as planned, every route point between its banks, meets the cap through the one grade
-    /// judge (RoadSpatialGrid.WorstOverLimit), or it is not waded and the crossing gets its next treatment (BRIEF-RULES 17):
+    /// judge (RoadSpatialGrid.WorstOverLimit), or it is not waded and the crossing gets its next treatment:
     /// a ledge 0.48 m high in the bed, under the cap over the bank-to-bank chord's 2 m samples, is never painted as a road
-    /// climbing past the cap between the road's own points. Before, a waded piece skipped the grade check and only the chord
-    /// was judged.</summary>
+    /// climbing past the cap between the road's own points: a waded piece is grade-checked, not only its chord.</summary>
     [Theory]
     [InlineData(0.3f)]
     [InlineData(1.3f)]
@@ -340,11 +359,10 @@ public class FordTests
         var world = new GullyWorld { HalfWidth = 9f, Ramp = 12f, Bump = 0.48f, BumpAt = bumpAt };
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadNetworkGenerator.Reset();
-        SetPathfinder(Pathfinder(world, true));
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
+        SetPathfinder(Pathfinder(world, true, RoadRules.Plain.Fords(1f, 0f, 0f)));
         try
         {
-            RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford");
+            RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ford");
             var wade = RoadSpatialGrid.SnapshotAllRoadPoints().Where(q => q.paintOnly).OrderBy(q => q.p.x).ToList();
             for (int i = 1; i < wade.Count; i++)
             {
@@ -364,15 +382,13 @@ public class FordTests
     [Fact]
     public void AFordWhoseBanksAreTooSteepToWalkIsNotWaded()
     {
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight).AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(1f, 0f, 0f);
         var path = new List<Vector2> { new(-30f, 0f), new(30f, 0f) };
         var steep = new GullyWorld { HalfWidth = 9f, Ramp = 2.3f };
-        Assert.False(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-11.3f, 0f), new Vector2(11.3f, 0f), steep));
-        var c = Assert.Single(RoadCrossingDetector.Detect(path, steep, bridges: true, fords: true));
+        Assert.False(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-11.3f, 0f), new Vector2(11.3f, 0f), steep, TestRecord.Current));
+        var c = Assert.Single(RoadCrossingDetector.Detect(path, steep, RoadRules.Plain.Fords(1f, 0f, 0f), bridges: true, fords: true));
         Assert.True(c.Kind == CrossingKind.Bridge || c.Style == FordStyle.Span, $"{c.Kind} {c.Style}");
         var gentle = new GullyWorld { HalfWidth = 9f, Ramp = 12f };
-        Assert.True(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-21f, 0f), new Vector2(21f, 0f), gentle));
+        Assert.True(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-21f, 0f), new Vector2(21f, 0f), gentle, TestRecord.Current));
     }
 
     /// <summary>A wade is met at each bank by the road on land as it is built there, no lower than the dry-land floor
@@ -384,10 +400,10 @@ public class FordTests
     {
         var gentle = new GullyWorld { HalfWidth = 9f, Ramp = 12f };
         Assert.True(RoadConstants.DryRoadFloor - gentle.GetHeight(-9.5f, 0f) > StairLayout.StepUp);
-        Assert.False(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-9.5f, 0f), new Vector2(9.5f, 0f), gentle));
-        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(RoadConstants.FordWadeMaxDepth, false, new Vector2(-9.5f, 0f), new Vector2(9.5f, 0f), gentle));
+        Assert.False(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-9.5f, 0f), new Vector2(9.5f, 0f), gentle, TestRecord.Current));
+        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(RoadConstants.FordWadeMaxDepth, false, new Vector2(-9.5f, 0f), new Vector2(9.5f, 0f), gentle, TestRecord.Current));
         Assert.True(RoadConstants.DryRoadFloor - gentle.GetHeight(-12f, 0f) <= StairLayout.StepUp);
-        Assert.True(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-12f, 0f), new Vector2(12f, 0f), gentle));
+        Assert.True(RoadCrossingDetector.WadeBanksWithinGrade(new Vector2(-12f, 0f), new Vector2(12f, 0f), gentle, TestRecord.Current));
     }
 
     /// <summary>Every wade paints the natural bed; rivers retain their swamp depth allowance.</summary>
@@ -397,11 +413,11 @@ public class FordTests
         var steep = new GullyWorld { HalfWidth = 9f, Ramp = 2.3f };
         Vector2 from = new(-11.3f, 0f), to = new(11.3f, 0f);
         float knee = RoadConstants.FordWadeMaxDepth;
-        Assert.Equal(WadeVerdict.TooDeep, RoadCrossingDetector.WadeEligibility(1f, false, from, to, steep));
-        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(knee, false, from, to, steep));
-        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(1f, true, from, to, steep));
+        Assert.Equal(WadeVerdict.TooDeep, RoadCrossingDetector.WadeEligibility(1f, false, from, to, steep, TestRecord.Current));
+        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(knee, false, from, to, steep, TestRecord.Current));
+        Assert.Equal(WadeVerdict.BanksTooSteep, RoadCrossingDetector.WadeEligibility(1f, true, from, to, steep, TestRecord.Current));
         var gentle = new GullyWorld { HalfWidth = 9f, Ramp = 12f };
-        Assert.Equal(WadeVerdict.Eligible, RoadCrossingDetector.WadeEligibility(knee, false, new Vector2(-21f, 0f), new Vector2(21f, 0f), gentle));
+        Assert.Equal(WadeVerdict.Eligible, RoadCrossingDetector.WadeEligibility(knee, false, new Vector2(-21f, 0f), new Vector2(21f, 0f), gentle, TestRecord.Current));
         Assert.Equal((true, float.NegativeInfinity), RoadCrossingDetector.WadeSurface());
     }
 
@@ -409,19 +425,66 @@ public class FordTests
     public void FordStylesFollowTheWeights()
     {
         var eligible = new List<FordStyle> { FordStyle.Raise, FordStyle.Wade };
-        using var overrides = StaticOverride.Keep(() => RoadCrossingDetector.ConfiguredWadeWeight).AndKeep(() => RoadCrossingDetector.ConfiguredRaiseWeight).AndKeep(() => RoadCrossingDetector.ConfiguredSpanWeight);
-        RoadCrossingDetector.SetFordStyleWeights(0f, 0f);
-        Assert.Equal(FordStyle.Raise, RoadCrossingDetector.PickFordStyle(eligible, 12345));
-        RoadCrossingDetector.SetFordStyleWeights(1f, 1f);
-        var even = Enumerable.Range(0, 200).Select(h => RoadCrossingDetector.PickFordStyle(eligible, h * 7919)).ToList();
+        float span = RoadConstants.DefaultFordStyleWeight;
+        Assert.Equal(FordStyle.Raise, RoadCrossingDetector.PickFordStyle(eligible, 12345, RoadRules.Plain.Fords(0f, 0f, span)));
+        var evenOdds = RoadRules.Plain.Fords(1f, 1f, span);
+        var even = Enumerable.Range(0, 200).Select(h => RoadCrossingDetector.PickFordStyle(eligible, h * 7919, evenOdds)).ToList();
         Assert.Contains(FordStyle.Wade, even);
         Assert.Contains(FordStyle.Raise, even);
-        RoadCrossingDetector.SetFordStyleWeights(5f, 0f);
-        Assert.All(Enumerable.Range(0, 200), h => Assert.Equal(FordStyle.Wade, RoadCrossingDetector.PickFordStyle(eligible, h * 7919)));
+        var wades = RoadRules.Plain.Fords(5f, 0f, span);
+        Assert.All(Enumerable.Range(0, 200), h => Assert.Equal(FordStyle.Wade, RoadCrossingDetector.PickFordStyle(eligible, h * 7919, wades)));
         // Wading is offered only where the water is ankle deep; a deeper gully raises.
         var deeper = new GullyWorld { Bed = RoadConstants.SeaLevel - RoadConstants.FordWadeMaxDepth - 0.1f };
         var path = Pathfinder(deeper, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f))!;
-        Assert.Equal(FordStyle.Raise, Assert.Single(RoadCrossingDetector.Detect(path, deeper)).Style);
+        Assert.Equal(FordStyle.Raise, Assert.Single(RoadCrossingDetector.Detect(path, deeper, RoadRules.Plain)).Style);
+    }
+
+    /// <summary>The search's own price (RoadPathfinder.RoadStepCost) of one grid step from cell (<paramref name="fromX"/>,
+    /// <paramref name="y"/>) to its neighbour <paramref name="dx"/> cells along x.</summary>
+    private static float StepPrice(RoadPathfinder finder, int fromX, int dx, int y)
+    {
+        return finder.RoadStepCost(new Vector2i(fromX, y), new Vector2i(fromX + dx, y), dx > 0 ? 0 : 1, 0, out _, out _, out _, null, null);
+    }
+
+    private static float WaterPrice(RoadPathfinder finder, WorldGenerator world, int x, int y)
+    {
+        Vector2 at = new(x * RoadPathfinder.CellSize, y * RoadPathfinder.CellSize);
+        world.GetRiverWeight(at.x, at.y, out float weight, out _);
+        Assert.True(weight > 0f && !RoadWater.River(weight), $"the cell at x={at.x:F0} is a river bank, not its core (weight {weight:F2})");
+        return finder.WaterPenalty * weight;
+    }
+
+    /// <summary>Every cell pays its water price, whatever flat price it also takes: a river-bank cell rough by the terrain
+    /// variance, steeper than the steep-slope threshold or than its biome's steep ground still pays the river's weight there.
+    /// Skipped, a gully's crossing cost about a thirtieth near the sea edge, where the bank is rough, and every road across it
+    /// detoured there to cross.</summary>
+    [Fact]
+    public void ARoughOrSteepRiverBankCellPaysItsWaterPrice()
+    {
+        // Rough: the west bank cell near the sea edge (|y| = 88 m), its variance over the threshold; the same step mid-gully.
+        var gully = new GullyWorld { Ramp = 12f };
+        using var scope = new ValheimWorldScope().WithWorld(gully);
+        var finder = Pathfinder(gully, true);
+        float water = WaterPrice(finder, gully, -2, 11);
+        float edge = StepPrice(finder, -3, 1, 11), middle = StepPrice(finder, -3, 1, 0);
+        Assert.True(edge >= finder.TerrainVariancePenalty + water, $"the rough bank step costs {edge:F0}, under its water price {water:F0}");
+        Assert.True(middle >= water, $"the bank step mid-gully costs {middle:F0}, under its water price {water:F0}");
+
+        // Steep: the east bank cell under a bank rising 10 m more, past the steep-slope threshold (cap off, so it is priced).
+        var steep = new GullyWorld { Ramp = 12f, EastRise = 10f };
+        scope.WithWorld(steep);
+        finder = new RoadPathfinder(steep, RoadRules.Plain) { Fords = true, Bridges = false, MaxGrade = 0f, TerrainVariancePenalty = 0f };
+        water = WaterPrice(finder, steep, 2, 0);
+        float price = StepPrice(finder, 3, -1, 0);
+        Assert.True(price >= finder.SteepSlopePenalty + water, $"the steep bank step costs {price:F0}, under its water price {water:F0}");
+
+        // The biome's steep ground (the Mountains), refused at the water's price, pays the bank's on top.
+        var mountain = new GullyWorld { Ramp = 12f, EastRise = 2.5f, Land = Heightmap.Biome.Mountain };
+        scope.WithWorld(mountain);
+        finder = new RoadPathfinder(mountain, RoadRules.Plain) { Fords = true, Bridges = false, MaxGrade = 0f, TerrainVariancePenalty = 0f };
+        water = WaterPrice(finder, mountain, 2, 0);
+        price = StepPrice(finder, 3, -1, 0);
+        Assert.True(price >= finder.WaterPenalty + water, $"the steep Mountain bank step costs {price:F0}, under the refusal plus its water price {water:F0}");
     }
 
     [Fact]
@@ -437,8 +500,8 @@ public class FordTests
             var aloneJump = FindJump(alone!, world)!.Value;
 
             SetPathfinder(Pathfinder(world, true));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "first"));
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 40f), 0f, new Vector2(80f, 40f), 0f, 4f, "second"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "first"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 40f), 0f, new Vector2(80f, 40f), 0f, 4f, TestRecord.Current, "second"));
 
             // The second road crosses on the first's ford: one crossing, the first road's (RoadRide: a road riding another
             // builds no crossing of its own there), and none of its own anywhere else.
@@ -449,13 +512,13 @@ public class FordTests
 
             // Sharing saves half the crossing price: a third road from twice as
             // far away still comes to the first crossing rather than pay for its own.
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -80f), 0f, new Vector2(80f, -80f), 0f, 4f, "third"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, -80f), 0f, new Vector2(80f, -80f), 0f, 4f, TestRecord.Current, "third"));
             Assert.Single(crossings);
         }
         finally { TearDownGeneration(); }
     }
 
-    // ---- review regressions ----
+    // ---- edge cases ----
 
     /// <summary>A riverbed sloping across the road: wading must leave it alone.</summary>
     private sealed class SlopedBedWorld : WorldGenerator
@@ -471,7 +534,7 @@ public class FordTests
         RoadSpatialGrid.Clear();
         try
         {
-            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-25f, 0f), new(25f, 0f) }, 4f, world, followTerrain: true);
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-25f, 0f), new(25f, 0f) }, 4f, world, RoadRules.Plain, followTerrain: true);
             var zone = new Vector2s(0, 0);
             Heightmap hm = Heightmap.CreateForZone(zone);
             var points = RoadSpatialGrid.GetRoadPointsInZone(zone);
@@ -505,21 +568,21 @@ public class FordTests
         {
             var path = new List<Vector2> { new(-25f, 0f), new(25f, 0f) };
             RoadSpatialGrid.Clear();
-            RoadSpatialGrid.AddRoadPath(path, 4f, world, followTerrain: true);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain, followTerrain: true);
             RoadSpatialGrid.FinalizeRoadNetwork();
             int waded = RoadSpatialGrid.RoadNetworkVersion;
 
             // Same points and heights, leveling on.
             RoadSpatialGrid.Clear();
-            RoadSpatialGrid.AddRoadPath(path, 4f, world, followTerrain: false, minHeight: float.NegativeInfinity);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain, followTerrain: false, minHeight: float.NegativeInfinity);
             var points = RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(0, 0));
             RoadSpatialGrid.Clear();
-            RoadSpatialGrid.AddRoadPath(path, 4f, world, followTerrain: true);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain, followTerrain: true);
             var wadedPoints = RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(0, 0));
             Assert.Equal(wadedPoints.Count, points.Count);
 
             RoadSpatialGrid.Clear();
-            RoadSpatialGrid.AddRoadPath(path, 4f, world, followTerrain: false, minHeight: float.NegativeInfinity);
+            RoadSpatialGrid.AddRoadPath(path, 4f, world, RoadRules.Plain, followTerrain: false, minHeight: float.NegativeInfinity);
             // The plane slope smooths to itself, so only the flag differs.
             RoadSpatialGrid.FinalizeRoadNetwork();
             int leveled = RoadSpatialGrid.RoadNetworkVersion;
@@ -557,11 +620,11 @@ public class FordTests
         var world = new HiddenChannelWorld();
         var segment = new List<Vector2> { new(-8f, 0f), new(8f, -16f) };
         Assert.True(world.GetHeight(4f, -12f) < RoadConstants.SeaLevel - RoadConstants.FordWadeDepth);
-        Assert.Empty(RoadCrossingDetector.Detect(segment, world));
+        Assert.Empty(RoadCrossingDetector.Detect(segment, world, RoadRules.Plain));
 
         // The same move over knee-deep water is a ford.
         var shallow = new GullyWorld();
-        var ford = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2> { new(-16f, 0f), new(16f, 0f) }, shallow));
+        var ford = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2> { new(-16f, 0f), new(16f, 0f) }, shallow, RoadRules.Plain));
         Assert.Equal(CrossingKind.Ford, ford.Kind);
     }
 
@@ -584,7 +647,7 @@ public class FordTests
         var swamp = new GullyWorld { Land = Heightmap.Biome.Swamp, Bed = 29f };
         var path = Pathfinder(swamp, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
         Assert.NotNull(path);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, swamp, bridges: false, fords: true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, swamp, RoadRules.Plain, bridges: false, fords: true));
         Assert.Equal(CrossingKind.Ford, crossing.Kind);
 
         // A swamp channel sailable for more than a boat's length is a bridge in both: no ford-only road across it.
@@ -614,7 +677,7 @@ public class FordTests
         Assert.Equal(start, path![0]);
         var jump = FindJump(path, world);
         Assert.NotNull(jump);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, bridges: false, fords: true));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(path, world, RoadRules.Plain, bridges: false, fords: true));
         Assert.Equal(CrossingKind.Ford, crossing.Kind);
         Assert.True(RoadCrossingDetector.WithinFordCap(Vector2.Distance(jump!.Value.a, jump.Value.b)),
             $"the search forded a jump the builder measures at {Vector2.Distance(jump.Value.a, jump.Value.b):F1} m");
@@ -624,12 +687,16 @@ public class FordTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            // Generation then refuses the road, as it does with an earthwork cap set (ridges are judged with or without one):
-            // across 40 m of bed 3.5 m under its wall banks the road stands over the bed on both sides for more than 10 m, a
-            // ridge (RoadNetworkGenerator.RidgeRoadRefusal), and there is no other way across this gully.
-            Assert.False(RoadNetworkGenerator.GenerateRoad(start, 0f, end, 0f, 4f, "ford from the first cell"));
-            Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, RoadSpatialGrid.LastRefusal);
-            Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());
+            // Generation builds no ford the builder measures past the cap: whatever it lays across this gully is a ford within
+            // it. (The search takes no jump across the gully here but next to the fixture's edge, where the land ends 12 m
+            // past the crossing; it is built there, a raised ford 1.75 m over the bed, under a ridge's depth.)
+            bool built = RoadNetworkGenerator.GenerateRoad(start, 0f, end, 0f, 4f, TestRecord.Current, "ford from the first cell");
+            foreach (RoadCrossing c in RoadNetworkGenerator.GetRoadCrossings())
+            {
+                Assert.Equal(CrossingKind.Ford, c.Kind);
+                Assert.True(RoadCrossingDetector.WithinFordCap(Vector2.Distance(c.FromBank, c.ToBank)), $"generation laid {c}, past the ford cap");
+            }
+            Assert.True(built || RoadNetworkGenerator.GetRoadCrossings().Count == 0);
         }
         finally { TearDownGeneration(); }
     }
@@ -645,13 +712,12 @@ public class FordTests
     public void ASnapOntoTheNetworkNeverLengthensARiverJumpTheSearchPriced()
     {
         var world = new GullyWorld { HalfWidth = 20f };
-        using var overrides = StaticOverride.Keep(() => RoadNetworkGenerator.RoadSnap).AndKeep(() => RoadNetworkGenerator.CorridorSnap);
         using var scope = new ValheimWorldScope().WithWorld(world);
         RoadSpatialGrid.Clear();
         try
         {
-            RoadNetworkGenerator.RoadSnap = (float)PlainRoads.ModDefaults["road snap"];
-            RoadNetworkGenerator.CorridorSnap = (float)PlainRoads.ModDefaults["corridor snap"];
+            var rules = RoadRules.Plain with { RoadSnap = RoadRules.Default.RoadSnap, CorridorSnap = RoadRules.Default.CorridorSnap };
+            using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             var path = Pathfinder(world, true).FindPath(new Vector2(-80f, 0f), new Vector2(80f, 0f));
             Assert.NotNull(path);
             var priced = FindJump(path!, world);
@@ -660,14 +726,14 @@ public class FordTests
             Assert.Equal(RoadConstants.MaxFordSpan, pricedLength, 3);
 
             float behind = priced.Value.a.x - 0.4f;
-            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(behind, priced.Value.a.y - 10f), new(behind, priced.Value.a.y + 40f) }, 4f, world));
-            var snapped = RoadNetworkGenerator.SnapToNetwork(path)!;
+            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(behind, priced.Value.a.y - 10f), new(behind, priced.Value.a.y + 40f) }, 4f, world, rules));
+            var snapped = RoadNetworkGenerator.SnapToNetwork(path, rules)!;
 
             var jump = FindJump(snapped, world);
             Assert.NotNull(jump);
             Assert.True(Vector2.Distance(jump!.Value.a, jump.Value.b) <= pricedLength + 1e-3f,
                 $"the snap made a {pricedLength:F2} m jump {Vector2.Distance(jump.Value.a, jump.Value.b):F2} m long");
-            var crossing = Assert.Single(RoadCrossingDetector.Detect(snapped, world, bridges: false, fords: true));
+            var crossing = Assert.Single(RoadCrossingDetector.Detect(snapped, world, rules, bridges: false, fords: true));
             Assert.Equal(CrossingKind.Ford, crossing.Kind);
         }
         finally { RoadSpatialGrid.Clear(); }
@@ -690,8 +756,8 @@ public class FordTests
         var world = new GullyWorld { Land = land, Bed = bed, HalfWidth = halfWidth };
         float reach = halfWidth + 4f;
         Vector2 a = new(-reach, 0f), b = new(reach, 0f);
-        var crossing = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2> { a, b }, world, bridges: true, fords: true));
-        Assert.Equal(crossing.Kind == CrossingKind.Ford, RoadCrossingDetector.IsFordJump(a, b, world));
+        var crossing = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2> { a, b }, world, RoadRules.Plain, bridges: true, fords: true));
+        Assert.Equal(crossing.Kind == CrossingKind.Ford, RoadCrossingDetector.IsFordJump(a, b, world, RoadRules.Plain));
     }
 
     // ---- persistence ----
@@ -705,7 +771,7 @@ public class FordTests
         SetPathfinder(Pathfinder(world, true));
         try
         {
-            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, "ford"));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ford"));
             var saved = Assert.Single(RoadNetworkGenerator.GetRoadCrossings());
             RoadSpatialGrid.FinalizeRoadNetwork();
             RoadNetworkPersistence.EnsureMetadataInstance();

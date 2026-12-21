@@ -12,7 +12,7 @@ namespace ProceduralRoads.Tests;
 /// reached crypts had their road at the door: every road stopped at the edge of everything the crypt paints or levels
 /// (Crypt2 16 m, Crypt3 20 m, Crypt4 38 m from the door, median).
 /// </summary>
-public partial class LocationsFirstTests
+public partial class LocationsFirstOffLevelTests
 {
     /// <summary>Crypt4's levelling as its prefab has it: its mound (3 m up 5 m round its centre, smoothed to 4 m out to 15 m,
     /// cleared out to 30 m) and the three sinks that bring the ground in front of its door back to its root.</summary>
@@ -35,8 +35,8 @@ public partial class LocationsFirstTests
     }
 
     /// <summary>Each crypt's landing is in front of its door, on whichever side of its prefab the door is, and the location faces
-    /// out of it: Crypt4 out of its front, Crypt3 at the top of its own stairs behind, Crypt2 out of its back. Before, a crypt's
-    /// landing (had it been placed) was its flat's edge: Crypt3's on the far side from its stairs.</summary>
+    /// out of it: Crypt4 out of its front, Crypt3 at the top of its own stairs behind, Crypt2 out of its back, never at its
+    /// flat's edge (Crypt3's on the far side from its stairs).</summary>
     [Fact]
     public void ACryptsLandingIsInFrontOfItsDoor()
     {
@@ -75,9 +75,9 @@ public partial class LocationsFirstTests
         PlacedLocation crypt = Crypt("Crypt4", Crypt4Ops, 90f, 18f);
         PlacedLocations.Ready(crypt);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Crypt4Ops : null;
-        SetPathfinder(new RoadPathfinder(_world) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 10f), 0f, new Vector2(0f, 0f), 18f, 4f, "to the crypt"),
+        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 10f), 0f, new Vector2(0f, 0f), 18f, 4f, TestRecord.Current, "to the crypt"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
 
         var road = RoadSpatialGrid.GetRoadPointsNearPosition(Vector3.zero, 60f).Where(p => p.IsRoad).ToList();
@@ -90,11 +90,11 @@ public partial class LocationsFirstTests
             p => Assert.InRange(p.h, landing - RoadNetworkGenerator.ReachRise, landing + RoadNetworkGenerator.ReachRise));
         Assert.Empty(StairStructures.Runs);
         Assert.True(PlacedLocations.Landed(crypt.Centre));
-        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 18f));
+        Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
     }
 
     /// <summary>A road passing a placed crypt within reach of its ring, level with it, does not reach it: only one in front of
-    /// its door does (it reached a crypt before, the road 38 m from the door).</summary>
+    /// its door does (not a road 38 m from the door).</summary>
     [Fact]
     public void ARoadPassingACryptDoesNotReachIt()
     {
@@ -105,7 +105,7 @@ public partial class LocationsFirstTests
         var points = new List<Vector2> { new(-40f, -34f), new(0f, -34f), new(40f, -34f) };
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
 
-        Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f));
+        Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
         RoadSpatialGrid.Clear();
     }
 }

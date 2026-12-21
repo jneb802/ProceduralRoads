@@ -23,23 +23,7 @@ public static partial class RoadStairRuns
         (int from, int to) up, (int from, int to) down, Func<Vector2, float> ground)
     {
         float cap = RoadGrade.Configured;
-        var at = new List<Vector2> { path[up.from] };
-        var along = new List<float> { 0f };
-        var segment = new List<int> { up.from };
-        for (int j = up.from + 1; j <= down.to; j++)
-        {
-            float length = Vector2.Distance(path[j - 1], path[j]);
-            int pieces = Mathf.Max(1, Mathf.CeilToInt(length / StairLayout.PieceRun));
-            for (int i = 1; i <= pieces; i++)
-            {
-                at.Add(Vector2.Lerp(path[j - 1], path[j], (float)i / pieces));
-                along.Add(along[along.Count - 1] + length / pieces);
-                segment.Add(j);
-            }
-        }
-        var height = at.ConvertAll(p => ground(p));
-        int crest = 0;
-        for (int i = 1; i < at.Count; i++) if (height[i] > height[crest]) crest = i;
+        var (at, along, segment, height, crest) = RidgeReadings(path, up, down, ground);
         bool Walkable(int i, int j) => FloatBits.Abs(height[j] - height[i]) <= cap * Mathf.Max(along[j] - along[i], 1e-4f);
         int left = crest, right = crest;
         while (left > 0 && Walkable(left - 1, left)) left--;
@@ -74,18 +58,60 @@ public static partial class RoadStairRuns
         return (at[left], upFoot, at[right], downFoot, width);
     }
 
+    /// <summary>A ridge pair's ground read along the path from the first's foot to the second's, a stair's run
+    /// (<see cref="StairLayout.PieceRun"/>) at a time: each reading's point, metres along, the path index its segment ends at, and
+    /// height, and the highest reading (the first of equals): the crest <see cref="RidgeTop"/> and <see cref="RidgeCrest"/> read.</summary>
+    private static (List<Vector2> at, List<float> along, List<int> segment, List<float> height, int crest) RidgeReadings(List<Vector2> path,
+        (int from, int to) up, (int from, int to) down, Func<Vector2, float> ground)
+    {
+        var at = new List<Vector2> { path[up.from] };
+        var along = new List<float> { 0f };
+        var segment = new List<int> { up.from };
+        for (int j = up.from + 1; j <= down.to; j++)
+        {
+            float length = Vector2.Distance(path[j - 1], path[j]);
+            int pieces = Mathf.Max(1, Mathf.CeilToInt(length / StairLayout.PieceRun));
+            for (int i = 1; i <= pieces; i++)
+            {
+                at.Add(Vector2.Lerp(path[j - 1], path[j], (float)i / pieces));
+                along.Add(along[along.Count - 1] + length / pieces);
+                segment.Add(j);
+            }
+        }
+        var height = at.ConvertAll(p => ground(p));
+        int crest = 0;
+        for (int i = 1; i < at.Count; i++) if (height[i] > height[crest]) crest = i;
+        return (at, along, segment, height, crest);
+    }
+
+    /// <summary>
+    /// Where a ridge pair met top to top (<paramref name="up"/> climbing to the
+    /// path point <paramref name="down"/> comes down from) meets, its crest: the highest reading of the ground along the road
+    /// between the two (<see cref="RidgeReadings"/>, the crest <see cref="RidgeTop"/> takes its rims from), with the last path
+    /// index on the first's foot side of it. Null where the shared path point is the crest within a staircase's arrival
+    /// (<see cref="StairLayout.ReachHeight"/>): the two meet there. Over a hump between two of the path's points, the
+    /// shared point lay on the far slope (the saddle at 5748,-5362: the point 1.9 m under the crest a stair's run beyond it), and
+    /// no staircase of any width reached it, climbing one way only.
+    /// </summary>
+    internal static (Vector2 at, int footSide)? RidgeCrest(List<Vector2> path, (int from, int to) up, (int from, int to) down, Func<Vector2, float> ground)
+    {
+        var (at, _, segment, height, crest) = RidgeReadings(path, up, down, ground);
+        if (height[crest] - ground(path[up.to]) <= StairLayout.ReachHeight) return null;
+        return (at[crest], Mathf.Clamp(segment[crest] - 1, up.from, up.to));
+    }
+
     /// <summary>Whether a ridge pair's top (<see cref="RidgeTop"/>) is wider than a rest: longer between its rims than
     /// <see cref="StairLayout.RestFloors"/> rows of <see cref="StairLayout.PieceRun"/>. Asked where the two were met top to top or
     /// could not be (<see cref="Lay"/>): a top within a rest stays a staircase's, met top to top or not at all.</summary>
-    internal static bool TopWiderThanARest(List<Vector2> path, (int from, int to) up, (int from, int to) down, Func<Vector2, float> ground) =>
-        RidgeTop(path, up, down, ground).width > StairLayout.RestFloors * StairLayout.PieceRun;
+    internal static bool TopWiderThanARest(List<Vector2> path, (int from, int to) up, (int from, int to) down, Func<Vector2, float> ground, RoadRules? rules = null) =>
+        RidgeTop(path, up, down, ground).width > (rules != null ? StairLayout.RestFloorsOf(rules) : StairLayout.RestFloors) * StairLayout.PieceRun;
 
     /// <summary>
     /// The ridge pairs of <paramref name="stretches"/> crossed by road over their top: each first stretch of <paramref name="pairs"/>,
     /// climbing to a crest the next comes down from (<see cref="RidgePair"/>), over a top wider than a rest
     /// (<see cref="TopWiderThanARest"/>; <see cref="Lay"/>): met top to top there, the two would be a boardwalk across a top a road
     /// can cross, or they could not be met within the rules at all. Where the road over the top then cannot be laid, a pair that
-    /// was met stays met as the lay that passed laid it, judged by the road's final check as before (<see cref="Lay"/>). Each is laid instead to its own
+    /// was met stays met as the lay that passed laid it, judged by the road's final check (<see cref="Lay"/>). Each is laid instead to its own
     /// rim (<see cref="RidgeTop"/>) and the road crosses the top between them. Keyed by
     /// stretch: its top at its rim, and the last path index on its foot's side of it.
     /// </summary>
@@ -108,19 +134,19 @@ public static partial class RoadStairRuns
     /// road leaving its top (its upper end) cannot climb on from it following its ground as it is built to (its ground more
     /// than <see cref="ApproachFill"/> over the line climbing on from the top, <see cref="ApproachOver"/>: a face's rim the
     /// search's step from the top cell crossed at under the cap end to end), the top moves on along the road to the nearest
-    /// path point whose own way on is within it, so the flight is laid to the rim and the road leaves it at the ground. The
-    /// mirror of <see cref="StartLower"/> at the foot, with its limits: not onto the path's ends, past a crossing, nor within
+    /// path point whose own way on is within it (<see cref="MoveToItsGround"/>, its top), so the flight is laid to the rim and the road
+    /// leaves it at the ground. The mirror of <see cref="StartLower"/> at the foot, with its limits and its skip of ground (the
+    /// road could climb on at the cap, RoadPitches.ClimbToFoot, passed over): not onto the path's ends, past a crossing, nor within
     /// <see cref="StoneGap"/> of the stretch before (<paramref name="before"/>, its last index, -1 for none) or after
     /// (<paramref name="after"/>, its first index, the path's count for none); nor for a run an earlier road laid between the
     /// stretch's ends. The stretch as it was where no such point is; the layout then lays it within its rules or refuses it.
     /// </summary>
     internal static (int from, int to) EndHigher(List<Vector2> path, (int from, int to) stretch, int before, int after,
-        IReadOnlyList<RoadCrossing> crossings, Func<Vector2, float> ground)
+        IReadOnlyList<RoadCrossing> crossings, Func<Vector2, float> ground, RoadRules rules)
     {
         var (from, to) = stretch;
-        if (StairStructures.Between(path[from], path[to], SameRunReach) != null || StairStructures.Carrying(path[from], path[to], OnStairReach).HasValue)
+        if (WalkedRun(path[from], path[to], rules) != null || StairStructures.Carrying(path[from], path[to], OnStairReach).HasValue)
             return stretch;
-        float cap = RoadGrade.Configured;
         bool up = ground(path[to]) >= ground(path[from]);
         int top = up ? to : from, step = up ? 1 : -1;
         // The way on runs to the structure after it: the stretch's neighbour, a crossing, or the path's end.
@@ -131,37 +157,80 @@ public static partial class RoadStairRuns
             if (up && c.FromIndex >= top && c.FromIndex < stop) { stop = c.FromIndex; neighbour = true; }
             if (!up && c.ToIndex <= top && c.ToIndex > stop) { stop = c.ToIndex; neighbour = true; }
         }
-        if (ApproachOver(path, top, step, stop, ground, cap) <= ApproachFill) return stretch;
-        for (int j = top + step; up ? j < stop && j <= path.Count - 2 : j > stop && j >= 1; j += step)
-        {
-            if (neighbour && Along(path, j, stop) < StoneGap) break;
-            if (ApproachOver(path, j, step, stop, ground, cap) <= ApproachFill) return up ? (from, j) : (j, to);
-        }
-        return stretch;
+        int j = MoveToItsGround(path, top, step, stop, neighbour, ground, StairEndKind.Top, rules, climbable: true);
+        return j < 0 || j == top ? stretch : up ? (from, j) : (j, to);
     }
 
     /// <summary>
     /// A road staircase whose top stops under the ground it leads onto (more than a step-up under it at the end reader's corners, the
-    /// way the road carries on) is carried out over the lip, up to <see cref="StairLayout.MostClimbedOn"/> stairs, and
+    /// way the road carries on) is carried out over the lip, up to <see cref="StairLayout.MostExtended"/> stairs, and
     /// finished with the back-to-back crest pair landing on the surface; the road then starts on the surface past the
-    /// crest (at 6468.3,-1522.5 the top is better a bit out, doing the double stair ridge to land on the
-    /// surface). Where the ground past the top is level with it or under it, the road's earthwork meets it as before.
+    /// crest (at 6468.3,-1522.5 the top lands a bit out, the double stair over the ridge landing on the
+    /// surface). Where the ground past the top is level with it or under it, the road's earthwork meets it.
     /// Only where the road carries on within 60 degrees of the top's heading, and once per plan (a plan is shared
     /// between the roads that walk it). Not at a top the road was carried on to (<see cref="StairPlan.TopFloorsTrimmed"/>): the
     /// road there was judged starting where it is. <paramref name="next"/>: the path index the road carries on from.
+    /// Tests' entry to <see cref="FinishRoadTop"/> with no trim and no fits (a road staircase's top is finished by RoadStairRuns.Lay
+    /// through FinishRoadTop itself; a deck flight's top is met by its road as laid, StructureEnds.Laid).
     /// </summary>
-    internal static bool TopOntoSurface(StairPlan plan, List<Vector2> path, int next, Func<float, float, float> ground, out Vector2 past, out float pastHeight,
-        Func<StairPlan, int, bool>? fits = null)
+    internal static bool TopOntoSurface(StairPlan plan, List<Vector2> path, int next, Func<float, float, float> ground, Func<StairPlan, bool>? met,
+        out Vector2 past, out float pastHeight, RoadRules rules) =>
+        FinishRoadTop(ref plan, path, next, ground, null, met, finish: true, out past, out pastHeight, rules);
+
+    /// <summary>
+    /// The one finisher of a road staircase's top its road meets (RoadStairRuns.Lay; tests through
+    /// <see cref="TopOntoSurface"/>): the one finish table's rows in its order (StairLayout.EndHead, then StairLayout.FinishTop's
+    /// case rows). The met row first (StairLayout.Try.Met: its road's own owners passing the road leaving it from its height,
+    /// <see cref="WhyTopNotMet"/>), and a met top keeps one landing row: the top as it stands with its extra level floor rows
+    /// trimmed to its landing row (<paramref name="trim"/>, CarryRoadOntoStairs's top, judged by the met row's own judge; null
+    /// where its floors are not trimmed there), <paramref name="plan"/> then the trimmed plan, nothing more laid; else the top
+    /// as laid (<paramref name="met"/>; null where none is asked), nothing laid. Else, with <paramref name="finish"/>, the case
+    /// rows (<see cref="TopOntoSurface"/>'s doc). Returns whether the road starts past the top (<paramref name="past"/> at
+    /// <paramref name="pastHeight"/>).
+    /// </summary>
+    internal static bool FinishRoadTop(ref StairPlan plan, List<Vector2> path, int next, Func<float, float, float> ground, Func<StairPlan, StairPlan?>? trim,
+        Func<StairPlan, bool>? met, bool finish, out Vector2 past, out float pastHeight, RoadRules rules, Func<StairPlan, int, bool>? fits = null)
+    {
+        past = default; pastHeight = 0f;
+        StairPlan laid = plan;
+        // One plan is shared between the roads that walk it: its top is finished once, the rows read under its lock.
+        lock (laid)
+        {
+            foreach (StairLayout.Try row in StairLayout.EndHead(foot: false))
+            {
+                if (row != StairLayout.Try.Met) continue;
+                // Met with its extra floor rows trimmed to its landing row: the road judged where the trimmed top now ends.
+                if (trim?.Invoke(laid) is StairPlan trimmed && !ReferenceEquals(trimmed, laid)) { plan = trimmed; return false; }
+                // Met as laid.
+                if (finish && FinishesHere(laid, path, next) && met?.Invoke(laid) == true) return false;
+            }
+            return finish && TopCaseRows(laid, path, next, ground, out past, out pastHeight, fits, rules);
+        }
+    }
+
+    /// <summary>Whether a road's top is finished where its road carries on (<see cref="FinishRoadTop"/>): reached, not carried
+    /// onto, the road carrying on from <paramref name="next"/> within 60 degrees of its heading, and not finished already (a
+    /// plan shared between roads is finished once: <see cref="StairPlan.TopCrested"/>).</summary>
+    private static bool FinishesHere(StairPlan plan, List<Vector2> path, int next)
+    {
+        if (!plan.Reached || plan.TopFloorsTrimmed > 0 || next < 0 || next >= path.Count || plan.TopCrested != null) return false;
+        Vector2 top = new Vector2(plan.End.x, plan.End.z), dir = StairLayout.Forward(plan.EndHeading);
+        Vector2 toRoad = path[next] - top;
+        return toRoad.sqrMagnitude >= 1e-4f && Vector2.Dot(dir, toRoad.normalized) >= 0.5f; // more than 60 degrees off: not here
+    }
+
+
+    /// <summary>The case rows of a road's top's finish (<see cref="FinishRoadTop"/>, after its head rows), under its plan's lock.</summary>
+    private static bool TopCaseRows(StairPlan plan, List<Vector2> path, int next, Func<float, float, float> ground, out Vector2 past, out float pastHeight,
+        Func<StairPlan, int, bool>? fits, RoadRules rules)
     {
         past = default; pastHeight = 0f;
         if (!plan.Reached || plan.TopFloorsTrimmed > 0 || next < 0 || next >= path.Count) return false;
-        lock (plan)
         {
             if (plan.TopCrested is Vector3 done) { past = new Vector2(done.x, done.z); pastHeight = done.y; return true; }
             Vector2 top = new Vector2(plan.End.x, plan.End.z), dir = StairLayout.Forward(plan.EndHeading);
             Vector2 toRoad = path[next] - top;
             if (toRoad.sqrMagnitude < 1e-4f || Vector2.Dot(dir, toRoad.normalized) < 0.5f) return false; // more than 60 degrees off
-            if (StairEnds.OverAhead(top, dir, plan.End.y, Width, ground) <= StairLayout.TopFloorBand) return false;
             int pieces = plan.Pieces.Count, clearances = plan.Clearances.Count;
             Vector3 end = plan.End;
             int stairs = plan.Stairs;
@@ -176,7 +245,7 @@ public static partial class RoadStairRuns
             // as an approach's top asks it), else the top's other case is tried, and with none the top stays as laid; a top left
             // unfinished then refuses its road at the end gate (NoWayOff, TopUnfinished), as an unfinished foot does.
             StairLayout.TopFinish finish = StairLayout.FinishTop(plan, ground, Width, StairCover.RoadStaircase, p => fits == null || fits(p, pieces), out _,
-                wayOff: p => TopFinished(p, ground));
+                wayOff: p => TopFinished(p, ground, rules));
             if (finish == StairLayout.TopFinish.TopFloor)
             {
                 Vector2 floorEnd = new Vector2(plan.End.x, plan.End.z) + StairLayout.Forward(plan.EndHeading) * StairLayout.PieceRun;
@@ -195,8 +264,8 @@ public static partial class RoadStairRuns
             }
             // The crest's stair down off the stairs climbed on: the road on from its low end, at its walking height there, as
             // off a top floor (its slope meets the ground a rise over its low edge at most, StairEnds.MeetsLowEdge; a road
-            // starting on that ground stood up to a rise over the stair's end, and its start pad, level with the end, was not
-            // laid: 0.6 m in planning, 1.3 m on the finished ground at 904.1,5220.2).
+            // starting on that ground would stand up to a rise over the stair's end, and its start pad, level with the end,
+            // would not be laid: 0.6 m in planning, 1.3 m on the finished ground at 904.1,5220.2).
             StairLayout.TerminalExit? down = StairLayout.Terminal(plan);
             past = down != null ? new Vector2(down.Edge.x, down.Edge.z)
                 : new Vector2(plan.End.x, plan.End.z) + StairLayout.Forward(plan.EndHeading) * StairLayout.PieceRun;
@@ -213,7 +282,8 @@ public static partial class RoadStairRuns
     /// the additions replace (the road starts again past them), nor inside another staircase). Its own
     /// road is not in the grid yet, so every road the grid holds there is another.
     /// </summary>
-    internal static bool TopFits(StairPlan plan, int added, List<Vector2> path, int from, int to, WorldGenerator world, List<RoadStairSpan> before, Vector2? meet)
+    internal static bool TopFits(StairPlan plan, int added, List<Vector2> path, int from, int to, WorldGenerator world, List<RoadStairSpan> before, Vector2? meet, RoadRules rules,
+        LayRefusal? said)
     {
         var extra = new List<StairPiece>();
         for (int i = added; i < plan.Pieces.Count; i++) extra.Add(plan.Pieces[i]);
@@ -221,14 +291,12 @@ public static partial class RoadStairRuns
         // again as a piece may stand off the road and still be on it: the road starting again at the last piece's far edge is
         // the one it meets, not one it lands on (a top climbed on two stairs and floored, its floor against the next stretch).
         int top = plan.Reversed ? from : to, step = plan.Reversed ? -1 : 1;
-        float reach = 0f;
-        foreach (StairPiece piece in extra)
-            reach = Mathf.Max(reach, Vector2.Distance(new Vector2(piece.Position.x, piece.Position.z), path[top]) + StairLayout.PieceRun / 2f + OnRoad);
-        int end = top + step;
-        while (end + step >= 0 && end + step < path.Count && Vector2.Distance(path[end], path[top]) < reach) end += step;
-        end = Mathf.Clamp(end, 0, path.Count - 1);
+        int end = AddedReach(extra, path, top, step);
         int low = plan.Reversed ? end : from, high = plan.Reversed ? to : end;
-        return AddedFits(extra, path, low, high, world, before, meet, plan.Kit);
+        if (!AddedFits(extra, path, low, high, world, before, meet, rules, said, plan.Kit,
+            JoinEnds.TopOf(plan, path, from, to, (x, z) => GroundAt(x, z, world)))) return false;
+        JudgedToo(plan, extra);
+        return true;
     }
 
     /// <summary>
@@ -238,23 +306,26 @@ public static partial class RoadStairRuns
     /// road away from that stretch, nor inside another staircase. Its own road is not in the grid yet, so every road the grid
     /// holds there is another.
     /// </summary>
+    /// <param name="ends">Where the staircase meets its road (<see cref="JoinEnds"/>): its joining step there may stand on a
+    /// road, as its own pieces' may (<see cref="OverRoad"/>), a foot lowered or carried on at a junction. Null: none added there.</param>
     internal static bool AddedFits(List<StairPiece> added, List<Vector2> path, int low, int high, WorldGenerator world, List<RoadStairSpan> before,
-        Vector2? meet, string kit = "")
+        Vector2? meet, RoadRules rules, LayRefusal? said, string kit = "", JoinEnds? ends = null)
     {
         var extra = new StairPlan { Kit = kit, Reached = true };
         extra.Pieces.AddRange(added);
         // In water or a location: the one test every staircase gets (Blocked), on the ground it is laid on.
-        if (Blocked(extra, world, null, (x, z) => GroundAt(x, z, world)) != "") { LastRefusal = Refusal.WaterOrLocation; return false; }
+        if (Blocked(extra, world, rules, null, (x, z) => GroundAt(x, z, world)) != "") { said?.Judged(Refusal.WaterOrLocation); return false; }
         foreach (StairPiece piece in extra.Pieces)
         {
             if (piece.Kind != StairPieceKind.Stair && piece.Kind != StairPieceKind.Landing) continue;
             var p = new Vector2(piece.Position.x, piece.Position.z);
+            if (ends is JoinEnds joins && joins.Joins(p, false, StairLayout.TopSurface(piece))) continue;
             Refusal why = RoadSpatialGrid.IsInitialized && RoadSpatialGrid.TryGetRoadWithin(p, OnRoad, out _) ? Refusal.OnItsRoad : Refusal.None;
             for (int i = 1; i < path.Count && why == Refusal.None; i++)
-                if ((i <= low || i > high) && DistanceToSegment(p, path[i - 1], path[i]) < OnRoad) why = Refusal.OnItsRoad;
-            if (why != Refusal.None) { LastRefusal = why; return false; }
+                if ((i <= low || i > high) && Geometry2D.DistanceToSegment(p, path[i - 1], path[i]) < OnRoad) why = Refusal.OnItsRoad;
+            if (why != Refusal.None) { said?.Judged(why); return false; }
         }
-        if (OverStairs(extra, before, meet)) { LastRefusal = Refusal.OnAnotherStaircase; return false; }
+        if (OverStairs(extra, before, meet)) { said?.Judged(Refusal.OnAnotherStaircase); return false; }
         return true;
     }
 
@@ -279,7 +350,7 @@ public static partial class RoadStairRuns
     /// </summary>
     private static StairPlan? TopBesideItsRoad(List<Vector2> path, int from, int to, Vector2 a, Vector2 b, StairKit kit,
         LayoutGround laidOn, List<Vector2> corridor, int tops, float? facing, float? topFacing, WorldGenerator world,
-        List<RoadStairSpan> spans, StretchAnswers? answers)
+        List<RoadStairSpan> spans, StretchAnswers? answers, RoadRules rules, LayRefusal said)
     {
         if (topFacing is not float leave) return null;
         Func<float, float, float> ground = laidOn.Read;
@@ -289,16 +360,16 @@ public static partial class RoadStairRuns
         Vector2 right = StairLayout.Right(leave);
         int first = Vector2.Dot(foot - top, right) >= 0f ? 1 : -1;
         // Its edge on the road's edge, carried on along the road.
-        float offset = RoadNetworkGenerator.RoadWidth / 2f + Width / 2f;
+        float offset = RoadConstants.RoadWidth / 2f + Width / 2f;
         foreach (int side in new[] { first, -first })
         {
             Vector2 beside = top + right * (side * offset);
             var line = new List<Vector2>(corridor);
             line[reversed ? 0 : line.Count - 1] = beside;
             StairPlan again = reversed
-                ? Plan(beside, b, kit, laidOn, null, null, line, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, beside, b, ground), answers: answers)
-                : Plan(a, beside, kit, laidOn, null, null, line, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, a, beside, ground), answers: answers);
-            if (Usable(again, path, from, to, world, spans, null)) return again;
+                ? Plan(beside, b, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, beside, b, ground), answers: answers)
+                : Plan(a, beside, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, a, beside, ground), answers: answers);
+            if (Usable(again, path, from, to, world, spans, null, rules, said)) return again;
         }
         return null;
     }

@@ -226,7 +226,7 @@ public class LyingVegetationTests
     [Fact]
     public void ARoadCutThatUncoversAnAncientRootsEndSeesIt()
     {
-        // The road 2.6 m nearer the root's origin, past the end the old footprint kept: level with the ground at its origin,
+        // The road 2.6 m nearer the root's origin, past the end a footprint round the origin alone keeps: level with the ground at its origin,
         // the end lies under it; cut 3 m into that ground (within the earthwork cap), the end stands in the cut.
         Assert.Equal(VegetationClearing.Lying.Clear, RootOnBothPaths(RootRoadAt(_ => RootOrigin, 2.6f)).verdict);
         Assert.NotEqual(VegetationClearing.Lying.Clear, RootOnBothPaths(RootRoadAt(_ => RootOrigin - 3f, 2.6f)).verdict);

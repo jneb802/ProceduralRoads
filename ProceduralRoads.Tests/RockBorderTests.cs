@@ -9,10 +9,10 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// The rock clearing takes every listed rock in every biome alike (the owner's decision of 14 Nov 2026): no biome is read
+/// The rock clearing takes every listed rock in every biome alike: no biome is read
 /// to judge a rock, so a rock at a biome border is cleared as its road's. A 50 m rock2_heath centred just inside the
-/// Mistlands was once left whole beside a Plains road, and Mistlands cliffs centred just inside the Mountains were kept
-/// while the cliffs round them were carved, when the clearing took each kind only in the biomes its centre stood in.
+/// Mistlands is cleared beside a Plains road, and Mistlands cliffs centred just inside the Mountains are carved with the
+/// cliffs round them, whatever biome a rock's centre stands in.
 /// </summary>
 [Collection("RoadStatics")]
 public sealed class RockBorderTests : IDisposable

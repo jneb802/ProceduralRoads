@@ -8,10 +8,8 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// No staircase walks level further than a rest (StairLayout.RestFloors rows, StairLayout.PastARest), anywhere on it: at its
-/// top, at its foot or between its flights. The decision (18 Nov 2026): "Use A, but as a 'want to see in game' to confirm.
-/// And ensure queen still met. I don't think B is strict enough, stairs could just shift where the last stair is." A cap on
-/// the end floors alone (past the last stair) let a staircase dodge it by moving its last stair to the far end of the flat,
-/// so the rule reads every level run. The road's final check refuses such a staircase (RoadStairRuns.NoWayOff, the one list
+/// top, at its foot or between its flights. A cap on the end floors alone (past the last stair) would let a staircase dodge
+/// it by moving its last stair to the far end of the flat, so the rule reads every level run. The road's final check refuses such a staircase (RoadStairRuns.NoWayOff, the one list
 /// every path's refusals go through), and the layout search lays none (StairLayout.Expand).
 /// </summary>
 [Collection("StairLayout")]
@@ -33,6 +31,9 @@ public class StairLevelRunTests : IDisposable
         StairPlan plan = PlanOf(walk, lanes, kit, foot);
         return StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), lanes * StairLayout.PieceRun, plan, kit);
     }
+
+    /// <summary>Pieces abreast in a row of the one staircase width (4 m: two lanes).</summary>
+    private static int Lanes => StairLayout.Lanes(StairWidth.TwoStairsMetres);
 
     /// <summary>The layout <see cref="Straight"/> lays, as a plan ending at its last row's far edge heading +z.</summary>
     private static StairPlan PlanOf(string walk, int lanes, StairKit kit, float foot = 30f)
@@ -62,7 +63,7 @@ public class StairLevelRunTests : IDisposable
     private static Vector2? Refused(StairRun run, out string why, Func<float, float, float>? ground = null)
     {
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
-        return RoadStairRuns.NoWayOff(new[] { run }, _ => ground ?? Slope, out why);
+        return RoadStairRuns.NoWayOff(new[] { run }, _ => ground ?? Slope, out why, TestRecord.Current);
     }
 
     /// <summary>Ground climbing a rise per run along +z from 30 at z = 0: under every floor of these staircases, never a dip.</summary>
@@ -98,7 +99,7 @@ public class StairLevelRunTests : IDisposable
         (x, z) => FaceThenFlat(x, z) - (z > 8f && z < 20f ? depth : 0f);
 
     /// <summary>
-    /// Walkways are exempt (decision, 19 Nov 2026): a level walkway of floors carrying the road over a dip is no staircase, so
+    /// Walkways are exempt: a level walkway of floors carrying the road over a dip is no staircase, so
     /// the rest's length does not bound it. The same 2 m climb and 10 rows of floors, with the ground under the floors dipping
     /// 3 m between ends on ground at their height, is a walkway (StairChain.OverADip, the chain's one rule for a valley crossed
     /// level) and kept. A dip shallower than StairChain.CrestRise is flat ground still, and ground falling away under the
@@ -145,7 +146,7 @@ public class StairLevelRunTests : IDisposable
         (x, z) => FaceThenFlat(x, z) - (z > 12f && z < 14f ? depth : 0f);
 
     /// <summary>
-    /// Only the dip is exempt (decision, 19 Nov 2026: "Yes, only the dip is exempt"): the rows of a level run at grade (within a
+    /// Only the dip is exempt: the rows of a level run at grade (within a
     /// step of the ground, StairLayout.Walkable) still count toward a rest's length, on either side of the dip. The crypt's
     /// 20 m boardwalk on flat ground, with one 1.1 m hollow under a single floor row: a dip by the chain's rule
     /// (StairChain.OverADip), but its other 9 rows walk at grade, so it is no walkway and refused, by the road's final check
@@ -164,7 +165,7 @@ public class StairLevelRunTests : IDisposable
         Assert.NotNull(Refused(run, out string why, ground));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, why);
 
-        var (_, longest, said) = Searched(ground, 28f, 2f * StairLayout.PieceRun);
+        var (_, longest, said) = Searched(ground, 28f, 2f * StairLayout.PieceRun, maxExpansions: 2500);
         Assert.True(longest <= StairLayout.RestFloors, $"laid a level run of {longest} rows: {said}");
     }
 
@@ -172,14 +173,14 @@ public class StairLevelRunTests : IDisposable
     /// A layout with no stair in it is no staircase: the road runs on over the stretch (RoadStairRuns.Lay, "floors only, left to
     /// its road"). The layout search judges a level run past a rest only once a stair has been laid: a stretch of flat ground
     /// 20 m long (10 rows, more than a rest) is laid as floors alone and reached, for the road to run on over it, where judged
-    /// from its first floor on, the search found no layout (not reached) and the road was refused there. Once a stair follows
+    /// from its first floor on, the search would find no layout (not reached) and refuse the road there. Once a stair follows
     /// such a start, it is refused at that stair (<see cref="TheLayoutSearchLaysNoClimbOf2MThenWalking10LevelRowsToItsGoal"/>).
     /// </summary>
     [Fact]
     public void AStairFreeFlatStartLongerThanARestIsLeftToItsRoadNotRefused()
     {
         float Flat(float x, float z) => 40f;
-        StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), Flat, StairLayout.PieceRun, StairKit.Stone);
+        StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20f), Flat, StairWidth.TwoStairsMetres, StairKit.Stone);
 
         Assert.True(plan.Reached, plan.Reason);
         Assert.DoesNotContain(plan.Pieces, p => p.Kind == StairPieceKind.Stair);
@@ -188,7 +189,7 @@ public class StairLevelRunTests : IDisposable
 
     /// <summary>
     /// Floors a finish lays outside the search are judged by the same rule (StairLayout.PastARest), so a finish that would walk
-    /// past a rest is no finish and the end's next case is tried, where before the whole road was refused at the final check
+    /// past a rest is no finish and the end's next case is tried, rather than the whole road being refused at the final check
     /// (RoadStairRuns.NoWayOff). A search ending on 4 top rows (a rest) on flat ground at grade is a finished top; a finish's
     /// floor laid on (5 rows) is not (RoadStairRuns.TopFinished). The same at a foot (RoadStairRuns.FootFinished): 4 rows of
     /// floors before the first stair finished, 5 not.
@@ -198,22 +199,22 @@ public class StairLevelRunTests : IDisposable
     {
         int rest = StairLayout.RestFloors;
         float Top(float x, float z) => 30f + Mathf.Clamp(z, 0f, 6f) * StairLayout.PieceRise / StairLayout.PieceRun;
-        Assert.True(RoadStairRuns.TopFinished(PlanOf(Of(3) + Of(rest, 'F'), 1, StairKit.Stone), Top));
-        StairPlan finished = PlanOf(Of(3) + Of(rest + 1, 'F'), 1, StairKit.Stone);
-        Assert.Equal(StairEnds.Verdict.Ok, RoadStairRuns.TopEnd(finished, Top)!.Verdict);
-        Assert.False(RoadStairRuns.TopFinished(finished, Top));
+        Assert.True(RoadStairRuns.TopFinished(PlanOf(Of(3) + Of(rest, 'F'), Lanes, StairKit.Stone), Top, TestRecord.Current));
+        StairPlan finished = PlanOf(Of(3) + Of(rest + 1, 'F'), Lanes, StairKit.Stone);
+        Assert.Equal(StairEnds.Verdict.Ok, RoadStairRuns.TopEnd(finished, Top, TestRecord.Current)!.Verdict);
+        Assert.False(RoadStairRuns.TopFinished(finished, Top, TestRecord.Current));
 
         // Flat at the floors' height under them (clear of the sea), climbing a rise a run under the flight after them.
         Func<float, float, float> Foot(int floors) => (x, z) => 40f + Mathf.Max(0f, z - floors * StairLayout.PieceRun) * StairLayout.PieceRise / StairLayout.PieceRun;
-        Assert.True(RoadStairRuns.FootFinished(PlanOf(Of(rest, 'F') + Of(3), 1, StairKit.Stone, 40f), Foot(rest)));
-        StairPlan atFoot = PlanOf(Of(rest + 1, 'F') + Of(3), 1, StairKit.Stone, 40f);
-        Assert.Equal(StairEnds.Verdict.Ok, RoadStairRuns.FootEnd(atFoot, Foot(rest + 1))!.Verdict);
-        Assert.False(RoadStairRuns.FootFinished(atFoot, Foot(rest + 1)));
+        Assert.True(RoadStairRuns.FootFinished(PlanOf(Of(rest, 'F') + Of(3), Lanes, StairKit.Stone, 40f), Foot(rest), TestRecord.Current));
+        StairPlan atFoot = PlanOf(Of(rest + 1, 'F') + Of(3), Lanes, StairKit.Stone, 40f);
+        Assert.Equal(StairEnds.Verdict.Ok, RoadStairRuns.FootEnd(atFoot, Foot(rest + 1), TestRecord.Current)!.Verdict);
+        Assert.False(RoadStairRuns.FootFinished(atFoot, Foot(rest + 1), TestRecord.Current));
     }
 
     /// <summary>A staircase whose body carries a walkway (2 stairs, 10 rows of floors, 3 stairs) with its top to be finished: the
     /// floor a top's finish lays has its own level run, and only that run's rest rule judges it (RoadStairRuns.WalksPastARest).</summary>
-    private static StairPlan WalkwayBody() => PlanOf(Of(2) + Of(10, 'F') + Of(3), 1, StairKit.Stone);
+    private static StairPlan WalkwayBody() => PlanOf(Of(2) + Of(10, 'F') + Of(3), Lanes, StairKit.Stone);
 
     /// <summary>Ground under <see cref="WalkwayBody"/>: the face, the walkway's floors at 32 over <paramref name="dip"/> m of dip
     /// between z 8 and 20, the flight after them, then flat at the top's height.</summary>
@@ -221,8 +222,7 @@ public class StairLevelRunTests : IDisposable
         z < 24f ? Dip(dip)(x, z) : 32f + Mathf.Min(z - 24f, 6f) * StairLayout.PieceRise / StairLayout.PieceRun;
 
     /// <summary>
-    /// A walkway in a staircase's body no longer refuses every finish at its top (the fix of "a walkway in a staircase's body refused
-    /// every top finish"), on the production path: a road's top (StairLayout.FinishTop with RoadStairRuns.TopFinished, as
+    /// A walkway in a staircase's body does not refuse every finish at its top, on the production path: a road's top (StairLayout.FinishTop with RoadStairRuns.TopFinished, as
     /// RoadStairRuns.TopOntoSurface asks it) and an approach's (RoadStairRuns.FinishApproachTop). The body's run is kept by the
     /// final check over a dip; over ground that shows none (as the finished ground can) the body's run is past a rest, the road
     /// is refused for it there, and the finish at the top is still laid: it is judged only by the level run its own floor is in.
@@ -238,12 +238,12 @@ public class StairLevelRunTests : IDisposable
 
         StairPlan road = WalkwayBody();
         StairLayout.TopFinish finish = StairLayout.FinishTop(road, ground, RoadStairRuns.Width, StairCover.RoadStaircase, _ => true, out _,
-            wayOff: p => RoadStairRuns.TopFinished(p, ground));
+            wayOff: p => RoadStairRuns.TopFinished(p, ground, TestRecord.Current));
         Assert.Equal(StairLayout.TopFinish.TopFloor, finish);
         Assert.False(RoadStairRuns.WalksPastARest(road, ground, top: true));
 
         StairPlan approach = WalkwayBody();
-        var (approached, _) = RoadStairRuns.FinishApproachTop(approach, ground, _ => true, refuseBare: false);
+        var (approached, _) = RoadStairRuns.FinishApproachTop(approach, ground, _ => true, refuseBare: false, TestRecord.Current);
         Assert.NotEqual(StairLayout.TopFinish.None, approached);
         Assert.False(RoadStairRuns.WalksPastARest(approach, ground, top: true));
     }
@@ -255,10 +255,10 @@ public class StairLevelRunTests : IDisposable
     {
         int rest = StairLayout.RestFloors;
         // The walkway's flight, then a run of rest + 1 floors at the top, over flat ground at their height.
-        StairPlan Body() => PlanOf(Of(2) + Of(10, 'F') + Of(3) + Of(rest + 1, 'F'), 1, StairKit.Stone);
+        StairPlan Body() => PlanOf(Of(2) + Of(10, 'F') + Of(3) + Of(rest + 1, 'F'), Lanes, StairKit.Stone);
         Func<float, float, float> ground = (x, z) => z < 30f ? UnderWalkwayBody(3f)(x, z) : 35f;
         StairPlan plan = Body();
-        Assert.False(RoadStairRuns.TopFinished(plan, ground));
+        Assert.False(RoadStairRuns.TopFinished(plan, ground, TestRecord.Current));
         Assert.True(RoadStairRuns.WalksPastARest(plan, ground, top: true));
     }
 
@@ -277,7 +277,7 @@ public class StairLevelRunTests : IDisposable
         Assert.True(longest > StairLayout.RestFloors, $"laid no walkway over the dip: {said}");
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
         Assert.Null(RoadStairRuns.NoWayOff(new[] { StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 28f), 2f * StairLayout.PieceRun, plan, StairKit.Stone) },
-            _ => ground, out string why));
+            _ => ground, out string why, TestRecord.Current));
         Assert.Equal("", why);
     }
 
@@ -293,27 +293,28 @@ public class StairLevelRunTests : IDisposable
         Assert.NotNull(Refused(Straight(Of(2) + Of(10, 'F') + Of(1), lanes: 2, StairKit.Stone), out string shifted));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, shifted);
 
-        StairRun longRest = Straight(Of(3) + Of(rest + 1, 'F') + Of(3), lanes: 1, StairKit.Stone);
+        StairRun longRest = Straight(Of(3) + Of(rest + 1, 'F') + Of(3), lanes: Lanes, StairKit.Stone);
         Assert.Equal(rest + 1, Assert.Single(StairEnds.LevelRuns(longRest, Slope)).Rows);
         Assert.NotNull(Refused(longRest, out string mid));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, mid);
 
-        StairRun aRest = Straight(Of(3) + Of(rest, 'F') + Of(3), lanes: 1, StairKit.Stone);
+        StairRun aRest = Straight(Of(3) + Of(rest, 'F') + Of(3), lanes: Lanes, StairKit.Stone);
         Assert.Equal(rest, Assert.Single(StairEnds.LevelRuns(aRest, Slope)).Rows);
         Assert.Null(Refused(aRest, out string kept));
         Assert.Equal("", kept);
     }
 
     /// <summary>
-    /// The Dvergr boss entrance's way in, as the offline generator laid it (13 Nov): one blackmarble piece wide, 16 m of climb
+    /// The Dvergr boss entrance's way in, as the offline generator laid it (one blackmarble piece wide; walked here at the one
+    /// width, rows of two lanes): 16 m of climb
     /// in five flights with rests of 4, 2, 4 and 1 rows between them, none longer than a rest (StairLayout.RestFloors): every
     /// level run read as the layout laid it, and the road's final check keeps it.
     /// </summary>
     [Fact]
     public void TheBossEntrancesStaircaseClimbing16MWithRestsOfFourRowsOrFewerIsKept()
     {
-        StairRun run = Straight(Of(2) + Of(4, 'F') + Of(5) + Of(2, 'F') + Of(4) + Of(4, 'F') + Of(4) + Of(1, 'F') + Of(1), lanes: 1, StairKit.BlackMarble);
-        Assert.Equal(16, run.Pieces.Count(p => p.Kind == StructurePieceKind.StairStep));
+        StairRun run = Straight(Of(2) + Of(4, 'F') + Of(5) + Of(2, 'F') + Of(4) + Of(4, 'F') + Of(4) + Of(1, 'F') + Of(1), lanes: Lanes, StairKit.BlackMarble);
+        Assert.Equal(16 * Lanes, run.Pieces.Count(p => p.Kind == StructurePieceKind.StairStep)); // 16 rows of stairs
         Assert.Equal(new[] { 4, 2, 4, 1 }, StairEnds.LevelRuns(run, Slope).OrderBy(l => l.At.y).Select(l => l.Rows).ToArray());
 
         Assert.Null(Refused(run, out string why));
@@ -322,9 +323,9 @@ public class StairLevelRunTests : IDisposable
 
     /// <summary>The layout search's longest level run on <paramref name="ground"/> from z = 0 to <paramref name="to"/>, and the
     /// layout's walk as S (a stair) and Fn (n rows of floors), for the message; -1 where it lays none.</summary>
-    private static (StairPlan plan, int longest, string said) Searched(Func<float, float, float> ground, float to, float width)
+    private static (StairPlan plan, int longest, string said) Searched(Func<float, float, float> ground, float to, float width, int maxExpansions = StairLayout.MaxExpansions)
     {
-        StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, to), ground, width, StairKit.Stone);
+        StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, to), ground, width, StairKit.Stone, maxExpansions: maxExpansions);
         if (!plan.Reached) return (plan, -1, plan.Reason);
         List<StairEnds.LevelRun> runs = StairEnds.LevelRuns(StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, to), width, plan, StairKit.Stone), ground);
         string said = string.Join(" ", runs.OrderBy(l => l.At.y).Select(l => $"F{l.Rows}@{l.At.y:F0}"));
@@ -341,7 +342,7 @@ public class StairLevelRunTests : IDisposable
     {
         float Ground(float x, float z) => 30f + Mathf.Clamp(z - 4f, 0f, 4f) * StairLayout.PieceRise / StairLayout.PieceRun;
 
-        var (plan, longest, said) = Searched(Ground, 28f, 2f * StairLayout.PieceRun);
+        var (plan, longest, said) = Searched(Ground, 28f, 2f * StairLayout.PieceRun, maxExpansions: 2500);
 
         Assert.True(longest <= StairLayout.RestFloors, $"laid a level run of {longest} rows ({(plan.Reached ? "reached" : "not reached")}): {said}");
     }
@@ -357,7 +358,7 @@ public class StairLevelRunTests : IDisposable
         float Face(float z, float from) => Mathf.Clamp(z - from, 0f, 8f) * StairLayout.PieceRise / StairLayout.PieceRun;
         float Ground(float x, float z) => 30f + Face(z, 0f) + Face(z, 20f);
 
-        var (_, longest, said) = Searched(Ground, 28f, StairLayout.PieceRun);
+        var (_, longest, said) = Searched(Ground, 28f, StairWidth.TwoStairsMetres);
 
         Assert.True(longest <= StairLayout.RestFloors, $"laid a level run of {longest} rows: {said}");
     }
@@ -371,14 +372,14 @@ public class StairLevelRunTests : IDisposable
     {
         float Ground(float x, float z) => 30f + Mathf.Clamp(z, 0f, 40f) * 0.4f;
 
-        var (plan, longest, said) = Searched(Ground, 40f, StairLayout.PieceRun);
+        var (plan, longest, said) = Searched(Ground, 40f, StairWidth.TwoStairsMetres);
 
         Assert.True(plan.Reached, said);
         Assert.True(plan.Rise > 15f, $"climbs {plan.Rise:F1} m: {said}");
         Assert.InRange(longest, 0, StairLayout.RestFloors);
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
-        Assert.Null(RoadStairRuns.NoWayOff(new[] { StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 40f), StairLayout.PieceRun, plan, StairKit.Stone) },
-            _ => Ground, out string why));
+        Assert.Null(RoadStairRuns.NoWayOff(new[] { StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 40f), StairWidth.TwoStairsMetres, plan, StairKit.Stone) },
+            _ => Ground, out string why, TestRecord.Current));
         Assert.Equal("", why);
     }
 
@@ -413,7 +414,7 @@ public class StairLevelRunTests : IDisposable
     {
         int rest = StairLayout.RestFloors;
         // The first climbs 3 m from z = 0 and rests 4 rows (z 6-14); the second, its mirror, rests 4 rows (z 14-22) and comes down to z = 28.
-        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), 1, StairKit.Stone);
+        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), Lanes, StairKit.Stone);
         StairPlan second = Mirrored(first, 28f);
         Func<float, float, float> Crest = CrestOf();
         StairRun a = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 14f), RoadStairRuns.Width, first, StairKit.Stone);
@@ -422,18 +423,18 @@ public class StairLevelRunTests : IDisposable
         Assert.Equal(rest, Assert.Single(StairEnds.LevelRuns(a, Crest)).Rows);
         Assert.Equal(rest, Assert.Single(StairEnds.LevelRuns(b, Crest)).Rows);
         // Their pieces as one staircase: one level run of 8 rows, past a rest.
-        StairPlan together = PlanOf(Of(3) + Of(2 * rest, 'F'), 1, StairKit.Stone);
+        StairPlan together = PlanOf(Of(3) + Of(2 * rest, 'F'), Lanes, StairKit.Stone);
         StairEnds.LevelRun joined = Assert.Single(StairEnds.LevelRuns(StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 22f), RoadStairRuns.Width, together, StairKit.Stone), Crest));
         Assert.Equal(2 * rest, joined.Rows);
         Assert.True(joined.PastARest);
 
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
-        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a, b }, _ => Crest, out string why));
+        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a, b }, _ => Crest, out string why, TestRecord.Current));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, why);
-        Assert.Null(RoadStairRuns.NoWayOff(new[] { a }, _ => Crest, out why));
+        Assert.Null(RoadStairRuns.NoWayOff(new[] { a }, _ => Crest, out why, TestRecord.Current));
         // The second already in the network, met end to end at the crest: the first is refused for their level run together.
         StairStructures.Add(b);
-        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a }, _ => Crest, out why));
+        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a }, _ => Crest, out why, TestRecord.Current));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, why);
     }
 
@@ -447,17 +448,17 @@ public class StairLevelRunTests : IDisposable
     public void TwoStaircasesMeetingOverADipOnACrestAreAWalkwayOnlyOverTheDip()
     {
         int rest = StairLayout.RestFloors;
-        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), 1, StairKit.Stone);
+        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), Lanes, StairKit.Stone);
         StairRun a = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 14f), RoadStairRuns.Width, first, StairKit.Stone);
         StairRun b = StairRun.FromPlan(new Vector2(0f, 28f), new Vector2(0f, 14f), RoadStairRuns.Width, Mirrored(first, 28f), StairKit.Stone);
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
-        Assert.Null(RoadStairRuns.NoWayOff(new[] { a, b }, _ => CrestOf(3f), out string why));
+        Assert.Null(RoadStairRuns.NoWayOff(new[] { a, b }, _ => CrestOf(3f), out string why, TestRecord.Current));
         Assert.Equal("", why);
 
         Func<float, float, float> shortDip = (x, z) => CrestOf()(x, z) - (z > 8f && z < 12f ? 3f : 0f);
-        Assert.Null(RoadStairRuns.NoWayOff(new[] { a }, _ => shortDip, out why));
-        Assert.Null(RoadStairRuns.NoWayOff(new[] { b }, _ => shortDip, out why));
-        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a, b }, _ => shortDip, out why));
+        Assert.Null(RoadStairRuns.NoWayOff(new[] { a }, _ => shortDip, out why, TestRecord.Current));
+        Assert.Null(RoadStairRuns.NoWayOff(new[] { b }, _ => shortDip, out why, TestRecord.Current));
+        Assert.NotNull(RoadStairRuns.NoWayOff(new[] { a, b }, _ => shortDip, out why, TestRecord.Current));
         Assert.Equal(RoadStairRuns.LevelRunPastARest, why);
     }
 
@@ -472,7 +473,7 @@ public class StairLevelRunTests : IDisposable
     {
         int rest = StairLayout.RestFloors;
         Func<float, float, float> crest = CrestOf();
-        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), 1, StairKit.Stone);
+        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), Lanes, StairKit.Stone);
         first.LastRowKind = StairPieceKind.Landing;
         var up = new RoadStairSpan { Plan = first, Kit = StairKit.Stone, ToPoint = new Vector2(first.End.x, first.End.z), ToHeight = first.End.y };
         StairContinuation? crestRow = RoadStairRuns.DownFromCrest(up, crest, out bool floored);
@@ -494,12 +495,36 @@ public class StairLevelRunTests : IDisposable
     public void ACrestJoinIsJudgedAsTheFinalCheckJudgesItsTwoStaircases(float dip)
     {
         int rest = StairLayout.RestFloors;
-        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), 1, StairKit.Stone), second = Mirrored(first, 28f);
+        StairPlan first = PlanOf(Of(3) + Of(rest, 'F'), Lanes, StairKit.Stone), second = Mirrored(first, 28f);
         StairRun a = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 14f), RoadStairRuns.Width, first, StairKit.Stone);
         StairRun b = StairRun.FromPlan(new Vector2(0f, 28f), new Vector2(0f, 14f), RoadStairRuns.Width, second, StairKit.Stone);
         RoadStairRuns.EndsJudged = (_, ends) => ends.Clear();
-        bool refused = RoadStairRuns.NoWayOff(new[] { a, b }, _ => CrestOf(dip), out _) != null;
+        bool refused = RoadStairRuns.NoWayOff(new[] { a, b }, _ => CrestOf(dip), out _, TestRecord.Current) != null;
         Assert.Equal(dip == 0f, refused);
         Assert.Equal(refused, RoadStairRuns.JoinedPastARest(second, first, CrestOf(dip)));
+    }
+
+    /// <summary>StairLayout.Route.Leg preserves custom RestFloors across every leg of a multi-leg search rather than
+    /// reverting to StairLayout.RestFloors (RoadRules.Ambient.EaseMax).</summary>
+    [Fact]
+    public void MultiLegSearchHonorsCustomRestFloors()
+    {
+        // Leg 0 climbs z = 0..8 steeper than a stair (4.2 m in 8 m) so (0, 8) is kept as waypoint 0 (Route.Leg(1));
+        // leg 1 walks flat at y = 34.2 to the goal at (0, 18), requiring >= 3 level rows when RestFloors is 4.
+        float Ground(float x, float z) => z <= 8f ? 30f + Mathf.Max(0f, z) * (4.2f / 8f) : 34.2f;
+        var corridor = new List<Vector2> { new(0f, 0f), new(0f, 8f), new(0f, 18f) };
+        StairPlan relaxed = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 18f), Ground,
+            2f * StairLayout.PieceRun, StairKit.Stone, corridor: corridor, restFloors: 4);
+        Assert.True(relaxed.Reached, relaxed.Reason);
+        StairRun relaxedRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 18f), 2f * StairLayout.PieceRun, relaxed, StairKit.Stone);
+        Assert.Contains(StairEnds.LevelRuns(relaxedRun, Ground), l => l.Rows >= 3);
+
+        StairPlan strict = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 18f), Ground,
+            2f * StairLayout.PieceRun, StairKit.Stone, corridor: corridor, restFloors: 2);
+        if (strict.Reached)
+        {
+            StairRun strictRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 18f), 2f * StairLayout.PieceRun, strict, StairKit.Stone);
+            Assert.All(StairEnds.LevelRuns(strictRun, Ground), l => Assert.InRange(l.Rows, 1, 2));
+        }
     }
 }

@@ -383,28 +383,6 @@ public sealed class RiverWeightReadsTests : IDisposable
         Assert.True(onRiver > compared / 2, $"{onRiver} of {compared} points on a river: the points should cover the cell");
     }
 
-    /// <summary>With KeepsRiverIndex off (LowMemoryGeneration) the reads open unindexed and give the game's weight, to the
-    /// bit: every point of a cell read through GetWeight.</summary>
-    [Fact]
-    public void WithoutTheRiverIndexTheReadsAreTheGamesToo()
-    {
-        var world = new GameRivers(26);
-        bool keeps = GenerationMemory.KeepsRiverIndex;
-        GenerationMemory.KeepsRiverIndex = false;
-        try
-        {
-            Open(world);
-            Assert.False(RiverWeightReads.Indexed(world));
-        }
-        finally { GenerationMemory.KeepsRiverIndex = keeps; }
-        AssertTheGames(world, Points(7, 20000));
-        // And with it on, on the same rivers: indexed, the same weights.
-        var indexed = new GameRivers(26);
-        Open(indexed);
-        Assert.True(RiverWeightReads.Indexed(indexed));
-        AssertTheGames(indexed, Points(7, 20000));
-    }
-
     /// <summary>Where the game's method gives other weights than this read at the world's river points, nothing is opened.</summary>
     [Fact]
     public void WhereTheGameReadsOtherwiseTheGamesMethodRuns()

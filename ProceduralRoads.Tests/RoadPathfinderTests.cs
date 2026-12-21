@@ -10,7 +10,7 @@ public class RoadPathfinderTests
     public void FindsPathAcrossOpenMeadows()
     {
         var world = new SyntheticWorld { HasRiver = false, HasMountain = false };
-        var pathfinder = new RoadPathfinder(world);
+        var pathfinder = new RoadPathfinder(world, RoadRules.Plain);
 
         var path = pathfinder.FindPath(new Vector2(-400f, -200f), new Vector2(300f, 250f));
 
@@ -27,7 +27,7 @@ public class RoadPathfinderTests
     public void PathAvoidsSteepMountainRidge()
     {
         var world = new SyntheticWorld { HasRiver = false, HasMountain = true };
-        var pathfinder = new RoadPathfinder(world);
+        var pathfinder = new RoadPathfinder(world, RoadRules.Plain);
 
         // Start and end on opposite sides of the ridge, both in meadows.
         var path = pathfinder.FindPath(new Vector2(-450f, 0f), new Vector2(0f, 0f));
@@ -36,18 +36,17 @@ public class RoadPathfinderTests
     }
 
     [Fact]
-    public void ARiverIsCrossedNowThatRoadsMayFordAndBridge()
+    public void ARiverIsFordedOrBridged()
     {
-        // This was a characterization test for upstream master, where a river
-        // spanning the island made the far side unreachable, and it said the
-        // crossings work should flip the expectation. It has: a road now fords
-        // or bridges the river instead of stopping at it.
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = false };
-
-        Assert.NotNull(new RoadPathfinder(world).FindPath(new Vector2(-300f, 0f), new Vector2(400f, 0f)));
+        // A river spanning the island does not make the far side unreachable:
+        // a road fords or bridges the river instead of stopping at it.
+        // The search at the defaults (fords and bridges on), made once and shared with BridgeTests (about 2 s at 4 m).
+        var world = BridgeTests.RiverIsland;
+        Assert.True(new RoadPathfinder(world, RoadRules.Plain) is { Fords: true, Bridges: true });
+        Assert.NotNull(BridgeTests.RiverIslandPath.Value);
 
         // ...and with neither crossing allowed, the river blocks it as before.
-        var noCrossings = new RoadPathfinder(world) { Fords = false, Bridges = false };
+        var noCrossings = new RoadPathfinder(world, RoadRules.Plain) { Fords = false, Bridges = false };
         Assert.Null(noCrossings.FindPath(new Vector2(-300f, 0f), new Vector2(400f, 0f)));
     }
 
@@ -55,8 +54,8 @@ public class RoadPathfinderTests
     public void PathIsDeterministic()
     {
         var world = new SyntheticWorld { HasRiver = false };
-        var a = new RoadPathfinder(world).FindPath(new Vector2(-400f, 100f), new Vector2(-100f, -300f));
-        var b = new RoadPathfinder(world).FindPath(new Vector2(-400f, 100f), new Vector2(-100f, -300f));
+        var a = new RoadPathfinder(world, RoadRules.Plain).FindPath(new Vector2(-400f, 100f), new Vector2(-100f, -300f));
+        var b = new RoadPathfinder(world, RoadRules.Plain).FindPath(new Vector2(-400f, 100f), new Vector2(-100f, -300f));
 
         Assert.NotNull(a);
         Assert.NotNull(b);
@@ -71,7 +70,7 @@ public class RoadPathfinderTests
         // Not an assertion-heavy test: produces debug-world.bmp next to the
         // test assembly so generation quality can be inspected visually.
         var world = new SyntheticWorld { HasRiver = true, HasMountain = true };
-        var pathfinder = new RoadPathfinder(world);
+        var pathfinder = new RoadPathfinder(world, RoadRules.Plain);
 
         var attempts = new List<(Vector2 from, Vector2 to)>
         {

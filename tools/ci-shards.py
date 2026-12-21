@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Split the test project's classes across CI runners, and prove every test ran exactly once.
 
-  ci-shards.py plan  LIST WEIGHTS NET10_SHARDS NET48_SHARDS OUT_DIR
+  ci-shards.py plan  LIST WEIGHTS NET10_SHARDS NET48_SHARDS OUT_DIR [NET48_SMOKE_LIST]
       LIST is `dotnet test --list-tests` output (net10.0). Writes OUT_DIR/net10-<i>.txt and OUT_DIR/net48-<i>.txt, one class
-      per line, and OUT_DIR/tests.txt (every test method, Namespace.Class.Method). Whole classes go to one shard each,
-      the heaviest first onto the lightest shard (WEIGHTS: class, net10 seconds, net48 seconds; a class it does not list is
-      weighed by its test count at the mean seconds per test).
+      per line, OUT_DIR/tests.txt (every test method, Namespace.Class.Method), and OUT_DIR/mode-net48.txt (full or smoke).
+      When NET48_SMOKE_LIST is provided, only the classes listed in that file are dealt to the net48 shards (each must
+      exist in LIST); net10 always receives every class. Whole classes go to one shard each, the heaviest first onto the
+      lightest shard (WEIGHTS: class, net10 seconds, net48 seconds; a class it does not list is weighed by its test count
+      at the mean seconds per test).
   ci-shards.py ran   TRX_OR_XML OUT
       The tests one shard ran (a net10 trx or a net48 xunit v2 xml), one "Class<TAB>Method<TAB>seconds<TAB>outcome" per result.
   ci-shards.py check TFM PLAN_DIR RAN_DIR
@@ -80,7 +82,20 @@ def partition(counts, weights, column, shards):
     return groups, loads
 
 
-def plan(list_path, weights_path, net10_shards, net48_shards, out):
+def read_class_list(path):
+    classes = []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            classes.append(line)
+    if not classes:
+        sys.exit(f'ci-shards: no classes listed in {path}')
+    return classes
+
+
+def plan(list_path, weights_path, net10_shards, net48_shards, out, net48_smoke_path=None):
     methods = read_list(list_path)
     counts = collections.Counter(split(m)[0] for m in methods)
     weights = read_weights(weights_path)
@@ -89,15 +104,29 @@ def plan(list_path, weights_path, net10_shards, net48_shards, out):
         clash = sorted({split(m)[0] for m in methods if cls + '.' in m and split(m)[0] != cls})
         if clash:
             sys.exit(f'ci-shards: the filter for {cls} would also select {" ".join(clash)}; rename one of them')
+    net48_counts = counts
+    net48_mode = 'full'
+    if net48_smoke_path:
+        smoke_classes = read_class_list(net48_smoke_path)
+        missing = [c for c in smoke_classes if c not in counts]
+        if missing:
+            sys.exit(f'ci-shards: {net48_smoke_path} names unknown test classes: {" ".join(missing)}')
+        net48_counts = collections.Counter({c: counts[c] for c in smoke_classes})
+        net48_mode = 'smoke'
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'tests.txt'), 'w', encoding='utf-8') as f:
         f.write(''.join(m + '\n' for m in sorted(methods)))
-    for tfm, column, shards in (('net10', 0, int(net10_shards)), ('net48', 1, int(net48_shards))):
-        groups, loads = partition(counts, weights, column, shards)
+    with open(os.path.join(out, 'mode-net48.txt'), 'w', encoding='utf-8') as f:
+        f.write(net48_mode + '\n')
+    for tfm, column, shards, tfm_counts in (
+        ('net10', 0, int(net10_shards), counts),
+        ('net48', 1, int(net48_shards), net48_counts),
+    ):
+        groups, loads = partition(tfm_counts, weights, column, shards)
         for i, group in enumerate(groups, 1):
             with open(os.path.join(out, f'{tfm}-{i}.txt'), 'w', encoding='utf-8') as f:
                 f.write(''.join(c + '\n' for c in sorted(group)))
-            print(f'{tfm} shard {i}/{shards}: {len(group)} classes, {sum(counts[c] for c in group)} test methods, '
+            print(f'{tfm} shard {i}/{shards}: {len(group)} classes, {sum(tfm_counts[c] for c in group)} test methods, '
                   f'about {loads[i - 1]:.0f} s')
     unweighed = sorted(c for c in counts if c not in weights)
     if unweighed:
@@ -140,7 +169,10 @@ def check(tfm, plan_dir, ran_dir):
     listed = set(open(os.path.join(plan_dir, 'tests.txt'), encoding='utf-8').read().split())
     planned = {}
     for path in glob.glob(os.path.join(plan_dir, f'{tfm}-*.txt')):
-        shard = re.search(r'-(\d+)\.txt$', path).group(1)
+        m = re.search(r'-(\d+)\.txt$', path)
+        if not m:
+            continue
+        shard = m.group(1)
         for cls in open(path, encoding='utf-8').read().split():
             if cls in planned:
                 sys.exit(f'ci-shards: {cls} is planned for {tfm} shards {planned[cls]} and {shard}')
@@ -167,8 +199,11 @@ def check(tfm, plan_dir, ran_dir):
             errors.append(f'{cls} (planned for shard {shard}) ran in shards {" ".join(sorted(got, key=int))}')
     for cls in sorted(set(shards_of) - set(planned)):
         errors.append(f'{cls} ran in shards {" ".join(sorted(shards_of[cls], key=int))} but was never planned')
-    extra = sorted(methods - listed)
-    missing = sorted(listed - methods)
+    mode_path = os.path.join(plan_dir, 'mode-net48.txt')
+    net48_smoke = tfm == 'net48' and os.path.exists(mode_path) and open(mode_path, encoding='utf-8').read().strip() == 'smoke'
+    expected_listed = {m for m in listed if split(m)[0] in planned} if net48_smoke else listed
+    extra = sorted(methods - expected_listed)
+    missing = sorted(expected_listed - methods)
     if extra:
         errors.append(f'{len(extra)} methods ran that were never listed: {" ".join(extra[:20])}')
     if missing and tfm == 'net10':
@@ -194,7 +229,11 @@ def weights(net10_dir, net48_dir, out):
 
 
 if __name__ == '__main__':
-    commands = {'plan': (plan, 5), 'ran': (ran, 2), 'check': (check, 3), 'weights': (weights, 3)}
-    if len(sys.argv) < 2 or sys.argv[1] not in commands or len(sys.argv) - 2 != commands[sys.argv[1]][1]:
+    commands = {'plan': (plan, (5, 6)), 'ran': (ran, (2, 2)), 'check': (check, (3, 3)), 'weights': (weights, (3, 3))}
+    if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
-    commands[sys.argv[1]][0](*sys.argv[2:])
+    fn, (lo, hi) = commands[sys.argv[1]]
+    nargs = len(sys.argv) - 2
+    if not (lo <= nargs <= hi):
+        sys.exit(__doc__)
+    fn(*sys.argv[2:])

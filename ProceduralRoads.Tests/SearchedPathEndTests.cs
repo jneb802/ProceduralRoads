@@ -23,7 +23,7 @@ public sealed class SearchedPathEndTests
 
     private static List<Vector2> Searched(Vector2 from, Vector2 to, bool marked = true)
     {
-        List<Vector2>? path = new RoadPathfinder(new Flat()) { StopsAtItsGoal = marked }.FindPath(from, to);
+        List<Vector2>? path = new RoadPathfinder(new Flat(), RoadRules.Plain) { StopsAtItsGoal = marked }.FindPath(from, to);
         Assert.NotNull(path);
         Assert.Equal(from, path![0]);
         Assert.Equal(to, path[path.Count - 1]);
@@ -62,7 +62,7 @@ public sealed class SearchedPathEndTests
     {
         // The same search as a marked road's, from the east to (18, 0), off a generated road's finder: it ends through its
         // goal cell's centre (16, 0), the last move it priced, and on to the goal.
-        Assert.False(new RoadPathfinder(new Flat()).StopsAtItsGoal);
+        Assert.False(new RoadPathfinder(new Flat(), RoadRules.Plain).StopsAtItsGoal);
         List<Vector2> path = Searched(new Vector2(60f, 0f), new Vector2(18f, 0f), marked: false);
         Assert.Equal(new Vector2(16f, 0f), path[path.Count - 2]);
     }

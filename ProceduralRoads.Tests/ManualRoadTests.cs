@@ -23,8 +23,7 @@ public class ManualRoadTests : IDisposable
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
         _scope.WithWorld(world).WithZdos().WithZoneSystem(); RoadNetworkGenerator.MarkLocationsReady();
-        Heightmap.Registered = null; RoadGrade.Configured = RoadConstants.DefaultMaxRoadGrade;
-        RoadNetworkGenerator.RoadWidth = RoadConstants.DefaultRoadWidth;
+        Heightmap.Registered = null; RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
     }
     public void Dispose()
@@ -41,7 +40,7 @@ public class ManualRoadTests : IDisposable
     }
     private RoadSpatialGrid.PlannedPath Line(float z, float start = -24, float end = 24)
     {
-        var plan = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(start, z), new(end, z) }, 4, world);
+        var plan = RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(start, z), new(end, z) }, 4, world, RoadRules.Plain);
         Assert.NotNull(plan); return plan!;
     }
     private int BaseRoad(float z = -16)
@@ -70,7 +69,7 @@ public class ManualRoadTests : IDisposable
         Assert.Equal("road_path -120.5,450.25 0,-80", d.Command);
         Assert.Equal(d.Points, ManualRoadDraft.ParsePath(d.Command.Split(' ').Skip(1)));
     }
-    /// <summary>A command given a point as its first two words (road_regen_island, road_bridge_repairs) reads it as every typed
+    /// <summary>A command given a point as its first two words (road_regen_islands, road_bridge_repairs) reads it as every typed
     /// coordinate is read (ManualRoadDraft.ParsePoint). Read in the current culture, "120.5" on a de-DE system was 1205 ('.' is
     /// its group separator), and NaN or a point outside the world went through.</summary>
     [Fact] public void ACommandsTypedPointIsReadAsEveryTypedCoordinate()
@@ -80,22 +79,22 @@ public class ManualRoadTests : IDisposable
         var console = new Terminal();
         Vector2? Typed(string line, out bool ok)
         {
-            ok = ManualRoadCommands.TryTypedPoint(new Terminal.ConsoleEventArgs(line, console), "Usage: road_regen_island <x> <z>", out Vector2? point);
+            ok = ManualRoadCommands.TryTypedPoint(new Terminal.ConsoleEventArgs(line, console), "Usage: road_regen_islands <x> <z>", out Vector2? point);
             return point;
         }
-        Assert.Equal(new Vector2(120.5f, -40.25f), Typed("road_regen_island 120.5 -40.25", out bool ok));
+        Assert.Equal(new Vector2(120.5f, -40.25f), Typed("road_regen_islands 120.5 -40.25", out bool ok));
         Assert.True(ok);
-        Assert.Equal(new Vector2(120.5f, -40.25f), Typed("road_regen_island 120.5 -40.25 force", out ok));
+        Assert.Equal(new Vector2(120.5f, -40.25f), Typed("road_regen_islands 120.5 -40.25 force", out ok));
         Assert.True(ok);
         // No point given: the command acts where the player stands.
-        Assert.Null(Typed("road_regen_island", out ok)); Assert.True(ok);
-        Assert.Null(Typed("road_regen_island force", out ok)); Assert.True(ok);
-        foreach (string line in new[] { "road_regen_island NaN 0", "road_regen_island 20000 0", "road_regen_island 120,5 0" })
+        Assert.Null(Typed("road_regen_islands", out ok)); Assert.True(ok);
+        Assert.Null(Typed("road_regen_islands force", out ok)); Assert.True(ok);
+        foreach (string line in new[] { "road_regen_islands NaN 0", "road_regen_islands 20000 0", "road_regen_islands 120,5 0" })
         {
             int from = console.Output.Count;
             Assert.Null(Typed(line, out ok));
             Assert.False(ok);
-            Assert.Equal(new[] { "Usage: road_regen_island <x> <z>: Coordinates must be finite X,Z values inside the playable world." },
+            Assert.Equal(new[] { "Usage: road_regen_islands <x> <z>: Coordinates must be finite X,Z values inside the playable world." },
                 console.Output.Skip(from));
         }
     }
@@ -257,8 +256,8 @@ public class ManualRoadTests : IDisposable
     /// gathers points VegetationClearing.TreeReach past it) is owed clearing as the road's own zones are: the whole network's
     /// zone set holds it (RoadClearAreaManager.ZonesReached, zone for zone as the road centres gather), and an append whose
     /// road comes that near a cleared one owes it again (RoadSpatialGrid.ZonesChangedSince, ZoneChangedSince, the clearing
-    /// record). Before, only the zones a road writes terrain into were, so a tree next door with its trunk over the road was
-    /// never judged by the bake.</summary>
+    /// record): not only the zones a road writes terrain into, so a tree next door with its trunk over the road is judged by
+    /// the bake.</summary>
     [Fact] public void AZoneOnlyTheRoadsTreeReachTakesInIsOwedItsClearing()
     {
         // The road centres are cached per zone for the world: none left from another network.
@@ -346,7 +345,7 @@ public class ManualRoadTests : IDisposable
 
     /// <summary>An appended road written into a zone that already carries the old one must leave
     /// the same heights as a zone written with both at once: written from the new points alone, two
-    /// zones disagreed along their shared edge by 0.43 m, a tear.</summary>
+    /// zones would disagree along their shared edge by 0.43 m, a tear.</summary>
     [Fact] public void AnAppendedRoadIsWrittenAsAFullWriteWouldWhereItReaches()
     {
         BaseRoad(-16f); var zone = new Vector2s(0, 0);
@@ -380,24 +379,34 @@ public class ManualRoadTests : IDisposable
     [Fact] public void StalePlanCannotPublishAndDraftSurvives()
     {
         BaseRoad(); var draft=ManualRoads.Draft("host");draft.Add(new Vector2(0,40));draft.Add(new Vector2(80,40));
-        var plan=ManualRoads.Prepare(draft.Points,false,new[]{Group()}); Add(16);
+        var plan=ManualRoads.Prepare(RoadRules.Plain, draft.Points,false,new[]{Group()}); Add(16);
         var before=RoadSpatialGrid.SerializeAllRoadPoints();
-        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan));
+        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
         Assert.Equal(before,RoadSpatialGrid.SerializeAllRoadPoints()); Assert.Equal(2,draft.Points.Count); Assert.False(ManualRoads.Busy);
     }
     [Fact] public void WorldUnloadInvalidatesAPlanEvenIfTheNetworkHashIsTheSame()
     {
-        BaseRoad(); var plan=ManualRoads.Prepare(new[]{new Vector2(0,40),new Vector2(80,40)},false,new[]{Group()});
-        ManualRoads.Reset(); Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan));
+        BaseRoad(); var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(0,40),new Vector2(80,40)},false,new[]{Group()});
+        ManualRoads.Reset(); Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
+    }
+    /// <summary>A manual road searches on its own budget (RoadRules.ManualPathfindingMaxIterations), not the generation's: starved of
+    /// the manual one it finds nothing, starved of the generation's only it is still planned.</summary>
+    [Fact] public void AManualRoadSearchesOnTheManualBudgetNotTheGenerations()
+    {
+        var points=new[]{new Vector2(-80,0),new Vector2(80,0)};
+        var plan=ManualRoads.Prepare(RoadRules.Plain with { PathfindingMaxIterations = 1 }, points,false,new[]{Group()});
+        Assert.Single(plan.Paths);
+        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Prepare(RoadRules.Plain with { ManualPathfindingMaxIterations = 1 }, points,false,new[]{Group()}));
+        Assert.False(ManualRoads.Busy);
     }
     [Fact] public void OrderedWaypointsArePlannedAsOneContinuousProfile()
     {
         var points=new[]{new Vector2(-80,0),new Vector2(0,40),new Vector2(80,0)};
-        var plan=ManualRoads.Prepare(points,false,new[]{Group()});
+        var plan=ManualRoads.Prepare(RoadRules.Plain, points,false,new[]{Group()});
         Assert.Single(plan.Paths); Assert.False(RoadSpatialGrid.IsInitialized);
         foreach(var p in points) Assert.Contains(plan.Paths[0].Points,q=>Vector2.Distance(p,q)<8);
         Assert.True(RoadGrade.SteepestStep(plan.Paths[0].Points,plan.Paths[0].Heights)<=.351f);
-        ManualRoads.Commit(plan);
+        ManualRoads.Commit(plan, TestRecord.Current);
         Assert.True(RoadNetworkGenerator.NetworkDirty); Assert.Equal(1,RoadSpatialGrid.AppendCount);
         RoadNetworkGenerator.SaveGlobalRoadData(); var bytes=RoadSpatialGrid.SerializeAllRoadPoints();
         RoadNetworkGenerator.Reset(); Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData()); Assert.Equal(bytes,RoadSpatialGrid.SerializeAllRoadPoints());
@@ -428,7 +437,7 @@ public class ManualRoadTests : IDisposable
         append.Ground.Cuts.Add(new Vector3(-500,30,-500));
         append.StairCuts.Add(new Vector3(500,30,-500));
         append.WithFills.Add(Line(0));
-        var zones=ManualRoads.ZonesReached(append,new List<RoadCrossing>());
+        var zones=ManualRoads.ZonesReached(append,new List<RoadCrossing>(), TestRecord.Current);
         foreach(var at in new[]{new Vector3(500,0,500),new Vector3(-500,0,-500),new Vector3(500,0,-500),new Vector3(0,0,0)})
             Assert.Contains(ZoneSystem.GetZone(at),zones);
     }
@@ -444,7 +453,7 @@ public class ManualRoadTests : IDisposable
         {
             var append=new RoadNetworkGenerator.ManualAppend();
             append.StairCuts.Add(new Vector3(x,30f,0f));
-            return ManualRoads.ZonesReached(append,new List<RoadCrossing>());
+            return ManualRoads.ZonesReached(append,new List<RoadCrossing>(), TestRecord.Current);
         }
         float near=32f+reach-0.05f, far=32f+8f;
         Assert.Contains(Zone(near),Written(near));
@@ -457,33 +466,33 @@ public class ManualRoadTests : IDisposable
     [Fact] public void ProtectedWaypointIsRefusedWithoutExemptingItsOwnFootprint()
     {
         RoadLocationProtection.Set(new[]{new RoadLocationProtection.Footprint(new Vector2(0,0),20)});
-        Assert.Throws<ArgumentException>(()=>ManualRoads.Prepare(new[]{new Vector2(0,0),new Vector2(80,0)},false,new[]{Group()}));
+        Assert.Throws<ArgumentException>(()=>ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(0,0),new Vector2(80,0)},false,new[]{Group()}));
         Assert.False(RoadSpatialGrid.IsInitialized); Assert.False(ManualRoads.Busy);
     }
     [Fact] public void ConnectRequiresAnExistingNetworkOnTheSourceIsland()
     {
         BaseRoad();
-        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Prepare(new[]{new Vector2(160,0)},true,new[]{Group(16,32)}));
+        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(160,0)},true,new[]{Group(16,32)}));
     }
     [Fact] public void ConnectionUsesTheSourceIslandEvenIfAnotherRoadIsCloser()
     {
         BaseRoad(); Add(80);
         Assert.True(RoadSpatialGrid.TryGetRoadWithin(new Vector2(0,60),100,out var near,p=>p.y<0));
         Assert.True(near.y<0);
-        var finder=new RoadPathfinder(world);
-        var path=finder.FindPathToNetwork(new Vector2(0,60), RoadPathfinder.CellSize,()=>RoadNetworkGenerator.Reached(new Vector2(0,60),p=>p.y<0),new[]{new Vector2(0,-16)},p=>p.y<0);
+        var finder=new RoadPathfinder(world, RoadRules.Plain);
+        var path=finder.FindPathToNetwork(new Vector2(0,60), RoadPathfinder.CellSize,()=>RoadNetworkGenerator.Reached(new Vector2(0,60),p=>p.y<0, TestRecord.Current),new[]{new Vector2(0,-16)},p=>p.y<0);
         Assert.NotNull(path); Assert.True(path![path.Count-1].y<0);
     }
     [Fact] public void AlreadyConnectedIsANoop()
     {
         BaseRoad(); var before=RoadSpatialGrid.SerializeAllRoadPoints();
-        var plan=ManualRoads.Prepare(new[]{new Vector2(0,-16)},true,new[]{Group()});
-        Assert.True(plan.AlreadyConnected); ManualRoads.Commit(plan); Assert.Equal(before,RoadSpatialGrid.SerializeAllRoadPoints());
+        var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(0,-16)},true,new[]{Group()});
+        Assert.True(plan.AlreadyConnected); ManualRoads.Commit(plan, TestRecord.Current); Assert.Equal(before,RoadSpatialGrid.SerializeAllRoadPoints());
     }
     [Fact] public void RealConnectPlansAndAppendsAJoin()
     {
-        BaseRoad();var plan=ManualRoads.Prepare(new[]{new Vector2(80,80)},true,new[]{Group()});
-        Assert.False(plan.AlreadyConnected);Assert.NotEmpty(plan.Paths);ManualRoads.Commit(plan);Assert.Equal(1,RoadSpatialGrid.AppendCount);
+        BaseRoad();var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(80,80)},true,new[]{Group()});
+        Assert.False(plan.AlreadyConnected);Assert.NotEmpty(plan.Paths);ManualRoads.Commit(plan, TestRecord.Current);Assert.Equal(1,RoadSpatialGrid.AppendCount);
     }
     [Fact] public void AnEmittedPieceIsNotRecreatedIfItIsDestroyedBeforeTheBatchCompletes()
     {
@@ -522,7 +531,7 @@ public class ManualRoadFailureTests : IDisposable
     public ManualRoadFailureTests()
     {
         RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld();
-        RoadNetworkGenerator.MarkLocationsReady();RoadGrade.Configured=.35f;RoadNetworkGenerator.RoadWidth=4;
+        RoadNetworkGenerator.MarkLocationsReady();RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = .35f };
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
     }
     public void Dispose()
@@ -537,17 +546,17 @@ public class ManualRoadFailureTests : IDisposable
     [Fact] public void AFailingSecondLegPublishesNeitherTheFirstLegNorBridgeMetadata()
     {
         var d=ManualRoads.Draft("host");d.Add(new Vector2(-80,0));d.Add(new Vector2(-16,0));d.Add(new Vector2(160,0));
-        var error=Assert.Throws<InvalidOperationException>(()=>ManualRoads.Prepare(d.Points,false,new[]{Island()}));
+        var error=Assert.Throws<InvalidOperationException>(()=>ManualRoads.Prepare(RoadRules.Plain, d.Points,false,new[]{Island()}));
         Assert.Contains("Leg 2",error.Message);Assert.False(RoadSpatialGrid.IsInitialized);
         Assert.Empty(RoadNetworkGenerator.GetRoadCrossings());Assert.Empty(StructureAppendQueue.Zones);Assert.Equal(3,d.Points.Count);Assert.False(ManualRoads.Busy);
     }
     [Fact] public void OwnershipDefersTheAdditionUntilTheCompilerCanBeWritten()
     {
         var world=WorldGenerator.instance!;
-        RoadSpatialGrid.AddRoadPath(new List<Vector2>{new(-24,-16),new(24,-16)},4,world);RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadSpatialGrid.AddRoadPath(new List<Vector2>{new(-24,-16),new(24,-16)},4,world, RoadRules.Plain);RoadSpatialGrid.FinalizeRoadNetwork();
         var hm=_world.RegisterHeightmap(new Vector2s(0,0));var tc=hm.m_terrainComp!;
         RoadTerrainModifier.OnTerrainCompilerReady(tc);int saves=tc.SaveCount;
-        var plan=RoadSpatialGrid.PlanRoadPath(new List<Vector2>{new(-24,16),new(24,16)},4,world)!;
+        var plan=RoadSpatialGrid.PlanRoadPath(new List<Vector2>{new(-24,16),new(24,16)},4,world, RoadRules.Plain)!;
         RoadSpatialGrid.CommitAppend(new[]{plan},RoadSpatialGrid.RoadNetworkVersion);
         tc.m_nview.GetZDO().SetOwner(9999);RoadTerrainModifier.ApplyAdditionsToLoadedZones();Assert.Equal(saves,tc.SaveCount);
         tc.m_nview.ClaimOwnership();RoadTerrainModifier.ApplyAdditionsToLoadedZones();Assert.Equal(saves+1,tc.SaveCount);
@@ -555,12 +564,12 @@ public class ManualRoadFailureTests : IDisposable
     [Fact] public void ADeferredRebuildCoalescesTwoAdditionsWithoutForgettingEither()
     {
         var world=WorldGenerator.instance!;var zone=new Vector2s(0,0);
-        RoadSpatialGrid.AddRoadPath(new List<Vector2>{new(-24,-16),new(24,-16)},4,world);RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadSpatialGrid.AddRoadPath(new List<Vector2>{new(-24,-16),new(24,-16)},4,world, RoadRules.Plain);RoadSpatialGrid.FinalizeRoadNetwork();
         var hm=_world.RegisterHeightmap(zone);var tc=hm.m_terrainComp!;
         RoadTerrainModifier.OnTerrainCompilerReady(tc);hm.AutoRebuild=false;
         foreach(float z in new[]{0f,16f})
         {
-            var plan=RoadSpatialGrid.PlanRoadPath(new List<Vector2>{new(-24,z),new(24,z)},4,world)!;
+            var plan=RoadSpatialGrid.PlanRoadPath(new List<Vector2>{new(-24,z),new(24,z)},4,world, RoadRules.Plain)!;
             RoadSpatialGrid.CommitAppend(new[]{plan},RoadSpatialGrid.RoadNetworkVersion);
             RoadTerrainModifier.OnTerrainCompilerReady(tc);
         }
@@ -575,7 +584,7 @@ public class ManualBridgeTests : IDisposable
     {
         RoadNetworkGenerator.Reset();RoadTerrainModifier.ResetForWorld();
         RoadNetworkGenerator.MarkLocationsReady();RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        RoadGrade.Configured=.35f;RoadNetworkGenerator.RoadWidth=4;
+        RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = .35f };
     }
     public void Dispose()
     {
@@ -585,8 +594,8 @@ public class ManualBridgeTests : IDisposable
     {
         var island=new Island {Id=1,CellSize=8,WorldOffset=0,Min=new Vector2(-216,-120),Max=new Vector2(216,120)};
         for(int x=-27;x<=27;x++)for(int z=-15;z<=15;z++)island.Cells.Add(new Vector2Int(x,z));
-        var plan=ManualRoads.Prepare(new[]{new Vector2(-160,0),new Vector2(160,0)},false,new[]{island});
-        ManualRoads.Commit(plan);
+        var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(-160,0),new Vector2(160,0)},false,new[]{island});
+        ManualRoads.Commit(plan, TestRecord.Current);
         var zone=StructureAppendQueue.Zones.First(z=>StructureAppendQueue.ForZone(z)!.Count>1);
         int fullCount=StructurePlans.PlannedPieceCount(zone);
         var first=StructureAppendQueue.ForZone(zone)![0];
@@ -610,14 +619,14 @@ public class ManualBridgeTests : IDisposable
     {
         var island=new Island {Id=1,CellSize=8,WorldOffset=0,Min=new Vector2(-216,-120),Max=new Vector2(216,120)};
         for(int x=-27;x<=27;x++)for(int z=-15;z<=15;z++)island.Cells.Add(new Vector2Int(x,z));
-        var plan=ManualRoads.Prepare(new[]{new Vector2(-160,0),new Vector2(160,0)},false,new[]{island});
+        var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(-160,0),new Vector2(160,0)},false,new[]{island});
         Assert.NotEmpty(plan.NewCrossings);
-        var planned=StructureAppendQueue.Prepare(plan.NewCrossings);Assert.NotEmpty(planned);
+        var planned=StructureAppendQueue.Prepare(plan.NewCrossings, TestRecord.Current);Assert.NotEmpty(planned);
         foreach(var zone in planned.Keys)StructurePlans.MarkSpawned(zone);
         var existing=ZDOMan.instance!.CreateNewZDO(new Vector3(0,40,0),"wood_floor".GetStableHashCode());
         existing.Set(StructurePlans.MarkerHash,1);
         int oldCount=ZDOMan.instance.CountWithPrefab("wood_floor");
-        ManualRoads.Commit(plan);RoadNetworkGenerator.SaveGlobalRoadData();
+        ManualRoads.Commit(plan, TestRecord.Current);RoadNetworkGenerator.SaveGlobalRoadData();
         Assert.Equal(oldCount,ZDOMan.instance.CountWithPrefab("wood_floor"));
         Assert.NotEmpty(StructureAppendQueue.Zones);
         var queue=StructureAppendQueue.Serialize();

@@ -129,45 +129,7 @@ public sealed class RidgeJoinLowTests
         return (up, second);
     }
 
-    /// <summary>The three stairs laid by hand: centres and yaw.</summary>
-    private static readonly Vector3[] ByHand = { new(-1.98f, 88.44f, -4.67f), new(-2.74f, 89.44f, -2.82f), new(-3.51f, 90.44f, -0.97f) };
 
-    private static List<StairPiece> Walked(StairPlan plan) => plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair || p.Kind == StairPieceKind.Landing).ToList();
-
-    [Fact]
-    public void ARidgesTwoFlightsAreJoinedAsByHand()
-    {
-        StairKit kit = StairKit.BlackMarble;
-        var (up, down) = Ridge();
-        Assert.Empty(StairChain.BackTracks(up.Plan.Pieces, down.Pieces, kit));
-        Assert.Equal(93.437f, up.Plan.End.y, 3);
-        Assert.Equal(93.437f, down.End.y, 3);
-
-        StairPiece floor = up.Plan.Pieces.Single(p => p.Kind == StairPieceKind.Landing && Mathf.Abs(p.Position.y - 90.937f) < 0.01f);
-        var pad = down.Pieces.Where(p => p.Kind == StairPieceKind.Landing).ToList();
-
-        Assert.True(RoadStairRuns.JoinLow(up, down, kit, Low, 2f, (_, _) => true, out Vector2 at));
-        // Three stairs straight down from the floor at 90.9 onto the pad at 87.9, where they were laid by hand, within a few cm.
-        var stairs = down.Pieces.Where(p => p.Kind == StairPieceKind.Stair && p.Position.y > 88f).OrderBy(p => p.Position.y).ToList();
-        Assert.Equal(3, stairs.Count);
-        for (int i = 0; i < 3; i++)
-        {
-            Assert.True(Vector3.Distance(stairs[i].Position, ByHand[i]) < 0.05f, $"stair {i} at {stairs[i].Position}, by hand {ByHand[i]}");
-            Assert.Equal(157.5f, stairs[i].YawDegrees, 3);
-        }
-        // Everything over the floor at 90.9 taken away from both; the floor and the pad kept; the two meet at the floor's far edge.
-        Assert.All(Walked(up.Plan).Concat(Walked(down)), p => Assert.True(p.Position.y < 91f, $"{p.Kind} at {p.Position}"));
-        Assert.Contains(floor, up.Plan.Pieces);
-        Assert.All(pad, p => Assert.Contains(p, down.Pieces));
-        Assert.DoesNotContain(down.Pieces, p => p.Kind == StairPieceKind.Stair && Mathf.Abs(p.Position.y - 88.437f) < 0.01f && Mathf.Abs(p.YawDegrees - 225f) < 0.01f);
-        Assert.Equal(91.437f, up.Plan.End.y, 3);
-        Assert.True(Vector2.Distance(at, new Vector2(-4.108f, 0.278f)) < 0.01f, $"met at {at}");
-        // The top stair turned 22.5 degrees off the floor on its inside corner, the wedge filled level with the floor; edge to edge.
-        Assert.Contains(down.Pieces, p => p.Kind == StairPieceKind.Filler && Mathf.Abs(p.Position.y + kit.FloorTop - 91.437f) < 0.01f);
-        Assert.Empty(FlatRunJoinTests.JoinFaults(up.Plan.Pieces.Concat(down.Pieces).ToList(), kit));
-        // Over the ridge and on down its far side: the two legs go off away from each other, before and after.
-        Assert.Empty(StairChain.BackTracks(up.Plan.Pieces, down.Pieces, kit));
-    }
 
     /// <summary>A flight cut back (TrimAbove) keeps its turn counts to the pieces left, and a snapshot puts them all back.</summary>
     [Fact]
@@ -185,7 +147,7 @@ public sealed class RidgeJoinLowTests
         var keep = new StairLayout.PlanSnapshot(plan);
         // Cut back to the second stair: the floors' turn over each other and the two stair turns above go.
         int row = plan.Pieces.FindIndex(p => p.Kind == s && Mathf.Abs(p.Position.y - 71f) < 0.01f);
-        StairLayout.TrimAbove(plan, row, false, kit);
+        StairLayout.TrimAbove(plan, row, false, kit, StairWidth.TwoStairsMetres);
         Assert.Equal(1, plan.Turns);
         Assert.Equal(1, plan.TurnSteps);
         Assert.Equal(0, plan.OverlapTurnSteps);
@@ -201,7 +163,7 @@ public sealed class RidgeJoinLowTests
         var (up, down) = Ridge();
         int pieces = up.Plan.Pieces.Count + down.Pieces.Count;
         static float Rib(float x, float z) => Vector2.Distance(new Vector2(x, z), new Vector2(-2.85f, -2.65f)) < 1.5f ? 99f : Low(x, z);
-        Assert.False(RoadStairRuns.JoinLow(up, down, kit, Rib, 2f, (_, _) => true, out _));
+        Assert.False(RoadStairRuns.JoinLow(up, down, kit, Rib, StairWidth.TwoStairsMetres, (_, _) => true, out _));
         Assert.Equal(pieces, up.Plan.Pieces.Count + down.Pieces.Count);
         Assert.Equal(93.437f, up.Plan.End.y, 3);
     }

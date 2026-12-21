@@ -98,6 +98,44 @@ public class GenerationMemoryTests : IDisposable
         Assert.True(differences.Count == 0, "every cache forgotten: " + string.Join("; ", differences));
     }
 
+    /// <summary>
+    /// A run that leaves the network (RoadStairRuns.ForgetLaid, as a drained island's runs go before it is built again from its
+    /// start in the same session) takes the layout its accepted road committed with it: the next road asking the same key is laid
+    /// out afresh, as the first road was, not handed the plan as the gone road edited it (only the laid
+    /// record went, and the island's next attempt met the drained attempt's edits).
+    /// </summary>
+    [Fact]
+    public void AForgottenRunsStaircaseIsLaidOutAfreshNotAsItsRoadEditedIt()
+    {
+        var world = new SharedFloorValleyWorld();
+        _scope.WithWorld(world);
+        var steps = new List<(Vector2 from, Vector2 to)> { (ValleyRoad[3], ValleyRoad[4]), (ValleyRoad[4], ValleyRoad[5]), (ValleyRoad[5], ValleyRoad[6]) };
+        List<RoadStairSpan>? first = LayValley(world);
+        Assert.NotNull(first);
+        // Before any road is accepted: the layout the key gives fresh.
+        List<RoadStairSpan>? fresh = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
+        RoadStairSpan edited = first!.First(s => !s.Existing && s.Plan.Pieces.Count > 0);
+        int mid = edited.Plan.Pieces.Count / 2;
+        // The road's edit on its own piece (a plan's copy shares its pieces with the layout kept, StairPlan.Copy).
+        StairPiece piece = edited.Plan.Pieces[mid].Copy();
+        piece.Position += new Vector3(0f, RoadRockPolicy.ClearanceLift / 2f, 0f);
+        edited.Plan.Pieces[mid] = piece;
+        Vector3 at = piece.Position;
+        Assert.DoesNotContain(fresh!, s => s.Plan.Pieces.Any(p => p.Position == at));
+        var run =StairRun.FromPlan(ValleyRoad[edited.FromIndex], ValleyRoad[edited.ToIndex], RoadStairRuns.Width, edited.Plan);
+        RoadStairRuns.Laid(run, edited.Plan, edited.Kit);
+        List<RoadStairSpan>? again = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
+        Assert.Contains(again!, s => s.Plan.Pieces.Any(p => p.Position == at));
+
+        RoadStairRuns.ForgetLaid(new[] { run });
+        Assert.Null(RoadStairRuns.LaidPlan(run));
+        List<RoadStairSpan>? afresh = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
+        Assert.NotNull(afresh);
+        Assert.DoesNotContain(afresh!, s => s.Plan.Pieces.Any(p => p.Position == at));
+        var differences = StairRowLayTests.Differences(fresh, afresh);
+        Assert.True(differences.Count == 0, "after the run was forgotten: " + string.Join("; ", differences));
+    }
+
     [Fact]
     public void ANodeTakenBackFromThePoolIsNewInEveryField()
     {

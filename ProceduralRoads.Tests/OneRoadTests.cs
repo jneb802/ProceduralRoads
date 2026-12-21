@@ -53,7 +53,7 @@ public class OneRoadTests
 
     private static IEnumerable<float> Metres(float from, float to) { for (float x = from; x <= to + 1e-3f; x += 1f) yield return x; }
 
-    private static List<RoadCrossing> Registry => (List<RoadCrossing>)RoadNetworkGenerator.GetRoadCrossings();
+    private static List<RoadCrossing> Registry => RoadNetworkGenerator.CrossingRegistry;
 
     /// <summary>Road A as found: along the x axis at 31, its ford's footbridge from x -5 to 5 (no road there,
     /// the structure replaces it), the crossing registered.</summary>

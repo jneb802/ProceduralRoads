@@ -250,10 +250,11 @@ public class BiomeBlendedHeightTests
         finally { BiomeBlendedHeight.EndHeights(second); }
     }
 
-    /// <summary>A cancelled run that ends after the next run opened its windows closes only its own: the next run keeps its
-    /// corner grid and its height memo until it ends itself.</summary>
+    /// <summary>Windows opened on one world are shared (a run and the islands built in the background beside it): each
+    /// user's end leaves them open for the others until the last one ends. An opening on another world replaces them, and
+    /// the replaced window's end closes nothing of the new one.</summary>
     [Fact]
-    public void ARunThatEndsAfterTheNextBeginsClosesOnlyItsOwnWindows()
+    public void WindowsOnOneWorldAreSharedUntilTheirLastUserEnds()
     {
         var world = new PatchWorld();
         // The height memo alone (no corner grid open, so each read the world answers asks four corner biomes: a heightmap
@@ -277,12 +278,25 @@ public class BiomeBlendedHeightTests
         var gridB = BiomeBlendedHeight.CornerGrid.Begin(world);
         try
         {
-            Assert.NotNull(gridB);
+            Assert.Same(gridA, gridB);
             BiomeBlendedHeight.CornerGrid.End(gridA);
             Assert.Same(gridB, BiomeBlendedHeight.CornerGrid.For(world));
         }
         finally { BiomeBlendedHeight.CornerGrid.End(gridB); }
         Assert.Null(BiomeBlendedHeight.CornerGrid.For(world));
+        // Another world: its own grid in place of the open one, which ending later leaves the new one open.
+        var gridC = BiomeBlendedHeight.CornerGrid.Begin(world);
+        var other = new PatchWorld();
+        var gridD = BiomeBlendedHeight.CornerGrid.Begin(other);
+        try
+        {
+            Assert.NotSame(gridC, gridD);
+            Assert.Null(BiomeBlendedHeight.CornerGrid.For(world));
+            BiomeBlendedHeight.CornerGrid.End(gridC);
+            Assert.Same(gridD, BiomeBlendedHeight.CornerGrid.For(other));
+        }
+        finally { BiomeBlendedHeight.CornerGrid.End(gridD); }
+        Assert.Null(BiomeBlendedHeight.CornerGrid.For(other));
     }
 
     /// <summary>A world whose four heightmap corners round (0, 0) are the biomes it is given, and which counts its biome

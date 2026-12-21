@@ -41,6 +41,9 @@ internal static class JoinHold
         get
         {
             if (!RoadLifecycleManager.HoldsTheWorld) return null;
+            // The host waits to play on its starting area (Play now): its world is not entered yet. No progress is sent to
+            // anyone; a peer joining after the host is in gets the network published by then (RoadNetworkSync).
+            if (RoadLifecycleManager.WaitingToPlay) return $"{RoadLifecycleManager.Progress.Text}; the host has not entered the world yet";
             if (!RoadLifecycleManager.IsGenerating) return "waiting for the host's answer about the explored world";
             var progress = RoadLifecycleManager.Progress;
             return $"{progress.Text}, {progress.ElapsedSeconds:F0} s in";

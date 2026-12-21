@@ -238,4 +238,59 @@ public sealed class WalkOnTests : IDisposable
         WalkOn.Load(null);
         Assert.Empty(WalkOn.All);
     }
+
+    /// <summary>A corridor an island hidden while it builds records (CrossIslandReads.Hide) is its worker's alone: off a worker
+    /// and on another island's, no list, probe, rock box or save holds it, until its show makes it everyone's
+    /// (WalkOn.FoldStaged); forgotten with it, nothing of it is left.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenIslandsCorridorIsItsWorkersAloneUntilItsShow(bool shown)
+    {
+        const int hidden = 3;
+        Vector2 landing = Entrance().Landing;
+        PlacedLocation placed = Placed(Ramp(landing));
+        Vector2 aside = End + new Vector2(-3f, 1f);
+        T On<T>(int island, Func<T> read) { CrossIslandReads.Current = island; try { return read(); } finally { CrossIslandReads.Current = 0; } }
+        int Boxes()
+        {
+            var boxes = new List<RockClearance>();
+            int misses = 0;
+            WalkOn.AddBoxes(new Vector3(End.x, 0f, End.y), 60f, (Vector3 _, out float h) => { h = EndHeight; return true; }, boxes, ref misses);
+            return boxes.Count;
+        }
+        try
+        {
+            WalkOn.Record(placed, End, 4f, Ring, "ring", log: false);
+            byte[] saved = WalkOn.Serialize();
+            int boxes = Boxes();
+            CrossIslandReads.Hide(hidden);
+            On(hidden, () => { WalkOn.Record(placed, aside, 2f, Ring, "ring", log: false); return 0; });
+            Assert.Equal(2, On(hidden, () => WalkOn.All.Count));
+            Assert.True(On(hidden, () => WalkOn.AnyNear(new Vector3(aside.x, 0f, aside.y), 0.5f)));
+            foreach (int reader in new[] { 0, hidden + 1 })
+            {
+                Assert.Single(On(reader, () => WalkOn.All));
+                Assert.False(On(reader, () => WalkOn.AnyNear(new Vector3(aside.x, 0f, aside.y), 0.5f)));
+            }
+            Assert.Equal(saved, WalkOn.Serialize());
+            Assert.Equal(boxes, Boxes());
+
+            if (shown)
+            {
+                CrossIslandReads.Show(hidden);
+                WalkOn.FoldStaged(hidden);
+                Assert.Equal(2, WalkOn.All.Count);
+                Assert.Equal(2, On(hidden + 1, () => WalkOn.All.Count));
+            }
+            else
+            {
+                WalkOn.ForgetStaged(t => t == hidden);
+                CrossIslandReads.Discard(hidden);
+                Assert.Single(On(hidden, () => WalkOn.All));
+                Assert.Equal(saved, WalkOn.Serialize());
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
 }

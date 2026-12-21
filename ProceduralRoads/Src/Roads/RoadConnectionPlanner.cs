@@ -34,11 +34,35 @@ public static class RoadConnectionPlanner
         Action<Location,string> report, Action<int>? settled = null, Action<int>? pricing = null, Action? pricedOne = null, Action? connecting = null,
         Action<int,bool>? attempted = null, bool rooted = true)
     {
-        if (locations.Count < 2) return;
+        if (Begin(locations, price, priority, report, settled, pricing, pricedOne, connecting, rooted) is Connection connection)
+            Run(locations, connection, build, joinNetwork, priority, report, settled, attempted, null);
+    }
+
+    /// <summary>The planner between two of its steps (<see cref="Run"/>): the priced edges not yet failed, the candidate edges
+    /// not yet offered to the builder, the tree and the locations still to settle. Everything the next step reads of the planner;
+    /// what it reads of the network is the network's. Index pairs as <see cref="Key"/> orders them.</summary>
+    internal sealed class Connection
+    {
+        internal readonly Dictionary<(int,int),float> Costs;
+        internal readonly HashSet<(int,int)> Unoffered;
+        internal readonly SortedSet<int> Tree, Remaining;
+        internal Connection(Dictionary<(int,int),float> costs, HashSet<(int,int)> unoffered, SortedSet<int> tree, SortedSet<int> remaining)
+        { Costs = costs; Unoffered = unoffered; Tree = tree; Remaining = remaining; }
+        internal bool Done => Remaining.Count == 0;
+    }
+
+    private static (int,int) Key(int a,int b) => a<b ? (a,b) : (b,a);
+
+    /// <summary>The planner's first part (<see cref="Connect"/>): the candidate pairs, each priced, and the tree's root. Null where
+    /// there is nothing to connect.</summary>
+    internal static Connection? Begin(IReadOnlyList<Location> locations,
+        Func<Location,Location,float?> price, Func<string,int> priority,
+        Action<Location,string> report, Action<int>? settled, Action<int>? pricing, Action? pricedOne, Action? connecting, bool rooted)
+    {
+        if (locations.Count < 2) return null;
         // Index 0 is the tree's root. Not rooted (an island without the spawn) it is no location:
         // never priced or built, and the tree starts from the location the rule for one with no priced edge takes.
         int first = rooted ? 0 : 1;
-        static (int,int) Key(int a,int b) => a<b ? (a,b) : (b,a);
         var pairs = new HashSet<(int,int)>();
         for (int a=first; a<locations.Count; a++)
             foreach (int b in Enumerable.Range(first,locations.Count-first).Where(b => b!=a)
@@ -62,7 +86,7 @@ public static class RoadConnectionPlanner
         int workers = RoadParallel.PricingWorkers;
         if (workers > 1 && ordered.Count > 1)
             System.Threading.Tasks.Parallel.For(0, ordered.Count,
-                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = workers },
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = RoadParallel.Scheduler },
                 i => priced[i] = PriceOne(i));
         else
             for (int i=0;i<ordered.Count;i++) priced[i] = PriceOne(i);
@@ -85,6 +109,19 @@ public static class RoadConnectionPlanner
             tree.Add(root); remaining.Remove(root); settled?.Invoke(root);
             report(locations[root],"the tree's root");
         }
+        return new Connection(costs, pairs, tree, remaining);
+    }
+
+    /// <summary>The planner's steps from <paramref name="connection"/> on (<see cref="Connect"/>), each location settled in turn;
+    /// <paramref name="stepped"/> is called after each step, its bookkeeping done (the island's checkpoint, RouteIsland).</summary>
+    internal static void Run(IReadOnlyList<Location> locations, Connection connection, Func<Location,Location,bool> build,
+        Func<Location,bool> joinNetwork, Func<string,int> priority,
+        Action<Location,string> report, Action<int>? settled, Action<int,bool>? attempted, Action? stepped)
+    {
+        var costs = connection.Costs;
+        var pairs = connection.Unoffered;
+        var tree = connection.Tree;
+        var remaining = connection.Remaining;
         // After pricing, pairs is the set of candidates not yet offered to the
         // full builder. Removing a failed price below must not recreate one.
         bool BuildOnce(int from,int to) => pairs.Remove(Key(from,to))
@@ -141,6 +178,7 @@ public static class RoadConnectionPlanner
                 if (joined) attempted?.Invoke(next,true);
                 report(locations[next],joined ? "joined without a priced edge" : "new component; no priced connection to network");
                 tree.Add(next); remaining.Remove(next); settled?.Invoke(next);
+                stepped?.Invoke();
                 continue;
             }
             if (joinNetwork(locations[to]) || BuildOnce(from,to))
@@ -157,6 +195,7 @@ public static class RoadConnectionPlanner
                 report(locations[to],$"build from {locations[from].Name} failed; trying remaining candidates");
                 attempted?.Invoke(to,false);
             }
+            stepped?.Invoke();
         }
     }
 }

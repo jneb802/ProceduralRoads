@@ -814,15 +814,9 @@ public static class ServerTerrainBake
         RoadClearAreaManager.ClearCache();
         HashSet<Vector2s> zones = ServerBakePlanner.NetworkZones(out int roadZones);
         s_queue.AddRange(zones);
-        // Nearest the connected players first (their reference positions, and the host's own player, which the peer list
-        // leaves out), so the zones they stand in are written and cleared first; the world centre, where players start,
-        // when nobody is connected.
-        var references = new List<(float x, float z)>();
-        if (ZNet.instance != null)
-            foreach (ZNetPeer peer in ZNet.instance.GetPeers())
-                references.Add((peer.GetRefPos().x, peer.GetRefPos().z));
-        if (Player.m_localPlayer != null)
-            references.Add((Player.m_localPlayer.transform.position.x, Player.m_localPlayer.transform.position.z));
+        // Nearest the connected players first, so the zones they stand in are written and cleared first; the world centre,
+        // where players start, when nobody is connected.
+        List<(float x, float z)> references = RoadRockPolicy.PlayerReferences();
         RoadRockPolicy.SortNearestFirst(s_queue, zone =>
         {
             Vector3 centre = ZoneSystem.GetZonePos(zone);

@@ -140,4 +140,186 @@ public sealed class StructurePlanCacheTests : IDisposable
         Assert.Contains("(20.0, 0.0)", line);
         Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { laid }));
     }
+
+    /// <summary>A staircase an island hidden while it builds adds or swaps never touches the plans the game reads: they are
+    /// not made again (the bake and zone spawns keep their answer) and hold none of it, until the island is shown
+    /// (StructurePlans.IslandShown), when it enters the warm plans incrementally without a full rebuild.</summary>
+    [Fact]
+    public void AHiddenIslandsStaircaseEntersThePlansOnlyAtItsShow()
+    {
+        const int hidden = 3;
+        try
+        {
+            StairRun a = Run(0f);
+            StairStructures.Add(a);
+            Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { a }));
+            int builds = StructurePlans.Builds;
+
+            CrossIslandReads.Hide(hidden);
+            StairRun b = Run(20f);
+            CrossIslandReads.Current = hidden;
+            try
+            {
+                StairStructures.Add(b);
+                Assert.True(StairStructures.Swap(b, Run(20f)));
+            }
+            finally { CrossIslandReads.Current = 0; }
+            Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { a }));
+            Assert.Equal(builds, StructurePlans.Builds);
+
+            CrossIslandReads.Show(hidden);
+            StructurePlans.IslandShown(hidden);
+            Assert.Equal(2, StructurePlans.BuildableStaircases().Count);
+            Assert.Equal(builds, StructurePlans.Builds);
+
+            var incrementalZones = SnapshotPlans();
+            StructurePlans.InvalidatePlans();
+            var coldZones = SnapshotPlans();
+            AssertPlansBitIdentical(coldZones, incrementalZones);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>When structure plans are cold, StructurePlans.IslandShown leaves them cold without forcing a build.</summary>
+    [Fact]
+    public void IslandShownLeavesColdPlansCold()
+    {
+        const int hidden = 4;
+        try
+        {
+            StructurePlans.InvalidatePlans();
+            int builds = StructurePlans.Builds;
+
+            CrossIslandReads.Hide(hidden);
+            StairRun b = Run(40f);
+            CrossIslandReads.On(hidden, () => { StairStructures.Add(b); return 0; });
+
+            CrossIslandReads.Show(hidden);
+            StructurePlans.IslandShown(hidden);
+            Assert.Equal(builds, StructurePlans.Builds);
+
+            Assert.Single(StructurePlans.BuildableStaircases());
+            Assert.Equal(builds + 1, StructurePlans.Builds);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>Pre-solving a hidden staged island's bridge and staircase on its worker thread (PrepareStagedPublish)
+    /// and merging them on IslandShown performs zero structure solving and zero full rebuilds on the main thread,
+    /// while producing bit-identical plans to a fresh cold rebuild.</summary>
+    [Fact]
+    public async Task StagedIslandWorkerPreSolveMergesWithZeroMainThreadSolvingAndMatchesColdRebuildBitForBit()
+    {
+        const int hidden = 5;
+        int starterDressCalls = 0, hiddenDressCalls = 0;
+        StairRun starterRun = Run(0f);
+        StairRun hiddenRun = Run(256f);
+        StairStructures.Dressing = (run, world, ground, shortfall, _) =>
+        {
+            if (ReferenceEquals(run, starterRun)) System.Threading.Interlocked.Increment(ref starterDressCalls);
+            else if (ReferenceEquals(run, hiddenRun)) System.Threading.Interlocked.Increment(ref hiddenDressCalls);
+            return new List<StructurePiece>(run.Pieces);
+        };
+
+        try
+        {
+            RoadCrossing starterCrossing = RoadCrossing.Between(
+                new Vector2(-10f, 32f), new Vector2(10f, 32f), 28f, new Vector2(0f, 32f), 0f, CrossingKind.Bridge);
+            starterCrossing.Kit = BridgeStructures.Kit.WoodRail;
+            starterCrossing.Island = 0;
+            RoadNetworkGenerator.CrossingRegistry.Add(starterCrossing);
+            StairStructures.Add(starterRun);
+
+            // Warm the structure plan cache on the starter island.
+            Assert.True(StructurePlans.TotalPlannedPieces > 0);
+            int buildsBefore = StructurePlans.Builds;
+            int starterDressesAfterWarm = starterDressCalls;
+
+            CrossIslandReads.Hide(hidden);
+            RoadCrossing hiddenCrossing = RoadCrossing.Between(
+                new Vector2(246f, 32f), new Vector2(266f, 32f), 28f, new Vector2(256f, 32f), 0f, CrossingKind.Bridge);
+            hiddenCrossing.Kit = BridgeStructures.Kit.WoodRail;
+            hiddenCrossing.Island = hidden;
+            RoadNetworkGenerator.StagedPublishPrep prep = await Task.Run(() =>
+            {
+                CrossIslandReads.On(hidden, () =>
+                {
+                    RoadNetworkGenerator.CrossingRegistry.Add(hiddenCrossing);
+                    StairStructures.Add(hiddenRun);
+                    return 0;
+                });
+                return RoadNetworkGenerator.PrepareStagedPublish(RoadRules.OfNetwork, hidden);
+            });
+
+            Assert.NotNull(prep.BridgePieces);
+            Assert.NotEmpty(prep.BridgePieces!);
+            Assert.NotNull(prep.StairPieces);
+            Assert.NotEmpty(prep.StairPieces!);
+            Assert.NotEmpty(prep.Reach);
+            Assert.Equal(starterDressesAfterWarm, starterDressCalls);
+            Assert.Equal(1, hiddenDressCalls);
+
+            // Show on the main thread and merge pre-solved pieces: zero solving, zero full rebuild.
+            int bridgeSolvesBeforeShow = BridgeStructures.Solves;
+            int hiddenDressesBeforeShow = hiddenDressCalls;
+            CrossIslandReads.Show(hidden);
+            StairStructures.SortCanonical();
+            RoadNetworkGenerator.SortRecordsCanonical();
+            StructurePlans.IslandShown(hidden, prep.PlannedWorld, prep.BridgePieces, prep.StairPieces);
+
+            Assert.Equal(buildsBefore, StructurePlans.Builds);
+            Assert.Equal(bridgeSolvesBeforeShow, BridgeStructures.Solves);
+            Assert.Equal(starterDressesAfterWarm, starterDressCalls);
+            Assert.Equal(hiddenDressesBeforeShow, hiddenDressCalls);
+            Assert.Equal(2, StructurePlans.BuildableStaircases().Count);
+
+            var incremental = SnapshotPlans();
+            StructurePlans.InvalidatePlans();
+            var cold = SnapshotPlans();
+            AssertPlansBitIdentical(cold, incremental);
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    private static Dictionary<Vector2s, List<StructurePiece>> SnapshotPlans()
+    {
+        var snap = new Dictionary<Vector2s, List<StructurePiece>>();
+        foreach (Vector2s zone in StructurePlans.PlannedZones)
+            snap[zone] = new List<StructurePiece>(StructurePlans.PlanFor(zone)!);
+        return snap;
+    }
+
+    private static void AssertPlansBitIdentical(
+        Dictionary<Vector2s, List<StructurePiece>> expected,
+        Dictionary<Vector2s, List<StructurePiece>> actual)
+    {
+        Assert.Equal(expected.Keys.OrderBy(z => z.x).ThenBy(z => z.y), actual.Keys.OrderBy(z => z.x).ThenBy(z => z.y));
+        foreach (Vector2s zone in expected.Keys)
+        {
+            List<StructurePiece> exp = expected[zone];
+            List<StructurePiece> act = actual[zone];
+            Assert.Equal(exp.Count, act.Count);
+            for (int i = 0; i < exp.Count; i++)
+            {
+                StructurePiece e = exp[i], a = act[i];
+                Assert.Equal(e.Prefab, a.Prefab);
+                Assert.Equal(e.Kind, a.Kind);
+                Assert.Equal(FloatBitsOf(e.Position.x), FloatBitsOf(a.Position.x));
+                Assert.Equal(FloatBitsOf(e.Position.y), FloatBitsOf(a.Position.y));
+                Assert.Equal(FloatBitsOf(e.Position.z), FloatBitsOf(a.Position.z));
+                Assert.Equal(FloatBitsOf(e.YawDegrees), FloatBitsOf(a.YawDegrees));
+                Assert.Equal(FloatBitsOf(e.PitchDegrees), FloatBitsOf(a.PitchDegrees));
+                Assert.Equal(FloatBitsOf(e.RollDegrees), FloatBitsOf(a.RollDegrees));
+                Assert.Equal(FloatBitsOf(e.HealthFraction), FloatBitsOf(a.HealthFraction));
+                Assert.Equal(FloatBitsOf(e.Scale), FloatBitsOf(a.Scale));
+                Assert.Equal(e.Railing, a.Railing);
+                Assert.Equal(e.Kit, a.Kit);
+                Assert.Equal(
+                    e.StructureZones?.OrderBy(z => z.x).ThenBy(z => z.y).ToArray(),
+                    a.StructureZones?.OrderBy(z => z.x).ThenBy(z => z.y).ToArray());
+            }
+        }
+    }
+
+    private static int FloatBitsOf(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
 }

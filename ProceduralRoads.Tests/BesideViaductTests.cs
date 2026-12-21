@@ -123,7 +123,7 @@ public sealed class BesideViaductTests : IDisposable
             using var ms = new MemoryStream();
             using (var w = new BinaryWriter(ms))
             {
-                w.Write(3);
+                w.Write(4);
                 var roads = Laid.Where(l => admit(l.road)).GroupBy(l => l.road).ToList();
                 w.Write(roads.Count);
                 foreach (var road in roads)
@@ -132,6 +132,8 @@ public sealed class BesideViaductTests : IDisposable
                     w.Write(false);
                     // Its committed length: none read (the network's own length is saved unknown, Network).
                     w.Write(0f);
+                    // One turn, laid off any island (phase 0, island 0).
+                    w.Write(0); w.Write(0);
                     w.Write(road.Count());
                     foreach (var piece in road)
                     {

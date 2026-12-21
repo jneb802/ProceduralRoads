@@ -9,9 +9,20 @@ using UnityEngine;
 
 namespace ProceduralRoads;
 
+/// <summary>Where a hosted staged first load's Play now stands (RoadLifecycleManager.PlayNow): not offered
+/// (every other generation), offered and not yet possible while the starting area is built, or possible while the host waits
+/// and the islands left for later are built in the background.</summary>
+public enum RoadPlayNow { None, Preparing, Ready }
+
 /// <summary>An immutable observation of the one owned generation. Counts are completed islands, never started islands.</summary>
 public sealed class RoadGenerationProgress
 {
+    /// <summary>The hosted start's Play now (<see cref="RoadPlayNow"/>). While <see cref="RoadPlayNow.Ready"/> (phase
+    /// "Waiting") the counts are the staged queue's: <see cref="Total"/> every chosen island, <see cref="Completed"/> those
+    /// finished (built or failed), <see cref="Failed"/> those failed, <see cref="Left"/> those still to build.</summary>
+    public RoadPlayNow PlayNow { get; }
+    /// <summary>While the host waits to play: the islands still to build in the background, those being built counted once.</summary>
+    public int Left { get; }
     public ReadOnlyCollection<RoadIslandProgress> Islands { get; }
     public ReadOnlyCollection<RoadIslandProgress> ActiveIslands { get; }
     public double? TotalKilometres { get; }
@@ -27,8 +38,10 @@ public sealed class RoadGenerationProgress
     public int Total { get; }
     public double ElapsedSeconds { get; }
     public string? Failure { get; }
-    internal RoadGenerationProgress(long runId, string phase, int completed, int total, double elapsedSeconds, string? failure = null, ReadOnlyCollection<RoadIslandProgress>? islands = null, double? totalKilometres = 0, RoadPreparation? preparation = null, int failed = 0)
+    internal RoadGenerationProgress(long runId, string phase, int completed, int total, double elapsedSeconds, string? failure = null, ReadOnlyCollection<RoadIslandProgress>? islands = null, double? totalKilometres = 0, RoadPreparation? preparation = null, int failed = 0,
+        RoadPlayNow playNow = RoadPlayNow.None, int left = 0)
     {
+        PlayNow = playNow; Left = left;
         PreparationStage=phase=="Preparing" ? preparation?.Stage ?? "" : "";
         PreparationUnit=PreparationStage.Length>0 ? preparation!.Unit : "";
         PreparationCompleted=PreparationStage.Length>0 ? preparation!.Completed : 0;
@@ -40,7 +53,10 @@ public sealed class RoadGenerationProgress
         ActiveIslands=active.AsReadOnly(); TotalKilometres=totalKilometres;
         RunId = runId; Phase = phase; Completed = completed; Failed = failed; Total = total; ElapsedSeconds = elapsedSeconds; Failure = failure; }
     public string Text => Phase == "Stopping" ? "Stopping generation…" : Phase == "ReturningToMenu" ? "Returning to menu…" : Phase == "MenuFailed" ? "Generation stopped. Return to menu" : Phase == "Preparing" ? PreparationText : Phase == "Finalizing" ? "Finishing roads…" :
-        Phase == "Failed" ? "Road generation failed (see the log)" : $"Generating roads: {Completed - Failed} of {Total} islands complete{(Failed > 0 ? $", {Failed} failed" : "")}";
+        Phase == "Failed" ? "Road generation failed (see the log)" :
+        Phase == "Waiting" ? $"Starting area ready: {Completed - Failed} of {Total} islands built, {Left} left{(Failed > 0 ? $", {Failed} failed" : "")}" :
+        $"Generating roads: {Completed - Failed} of {Total} islands complete{(Failed > 0 ? $", {Failed} failed" : "")}";
+
     public string PreparationText => PreparationStage.Length==0 ? "Preparing roads…" :
         PreparationTotal>0 ? $"{PreparationStage}: {PreparationCompleted:N0} / {PreparationTotal:N0} {PreparationUnit}" :
         PreparationCompleted>0 ? $"{PreparationStage}: {PreparationCompleted:N0} {PreparationUnit}" : $"{PreparationStage}…";
@@ -59,6 +75,9 @@ public static partial class RoadLifecycleManager
         internal RoadNetworkGenerator.GenerationWork? Work;
         internal Task? Worker;
         internal bool ExitRequested, CleanupDone, MenuRequested, DrainFaultReported;
+        /// <summary>Stopped for the game leaving (StagedLogout, <see cref="StopsForLeaving"/>): its cleanup returns to no menu, the
+        /// leaving goes on instead.</summary>
+        internal bool Leaving;
         internal double NextPublicationMs;
         internal double PreparationMs;
         internal double ComputeStartedMs;
@@ -83,11 +102,26 @@ public static partial class RoadLifecycleManager
         /// generation, never assumed.</summary>
         internal readonly NetworkCutoff.Next Cutoff;
         internal GenerationRequest(RoadRules rules, NetworkCutoff.Next cutoff) { Rules = rules; Cutoff = cutoff; }
+        /// <summary>A world's first network (the load's, <see cref="BeginInitialGeneration"/>, and the tests' and offline
+        /// exporter's load, RoadNetworkGenerator.GenerateRoads, as a dedicated server's): staged as the lifecycle policy says
+        /// (StagedIslands.Stages: <paramref name="hosted"/> always, a dedicated server with the flag, never through explored land),
+        /// and on a hosted world offering Play now (<see cref="PlayNow"/>).</summary>
+        internal static GenerationRequest FirstLoad(RoadRules rules, NetworkCutoff.Next cutoff, bool hosted)
+        {
+            bool staged = StagedIslands.Stages(rules, cutoff, hosted);
+            return new(rules, cutoff) { Staged = staged, PlayNow = staged && hosted };
+        }
+        /// <summary>A hosted staged first load (<see cref="FirstLoad"/>): the panel shows Play now from the start, possible once
+        /// the starting area is published and applied (RoadLifecycleManager.WaitingToPlay).</summary>
+        internal bool PlayNow;
         /// <summary>An operator's (road_generate, road_regen_islands), in the world: the network it replaces stays unless it
         /// publishes one, and Cancel stops it without leaving the world.</summary>
         internal bool Operator;
         /// <summary>Replace a network already there.</summary>
         internal bool Force;
+        /// <summary>A world's first network built staged (StagedIslands.Stages): the chosen islands far from the spawn are left
+        /// unbuilt (RoadNetworkGenerator.GenerationWork.Later). Set only by <see cref="FirstLoad"/>.</summary>
+        internal bool Staged;
         /// <summary>Only these islands (road_regen_islands: the island at a point), replacing the whole network or built again in it.</summary>
         internal RoadNetworkGenerator.IslandSet? Islands;
         /// <summary>How the published network goes into the world, instead of the load's (zones loaded before it).</summary>
@@ -122,6 +156,8 @@ public static partial class RoadLifecycleManager
     internal static void ThrowIfCancellationRequested()
     {
         m_generation?.Cancellation.Token.ThrowIfCancellationRequested();
+        // An island built off the main thread after its run, asked to stop (StagedIslands.Drain): on its threads alone.
+        StagedIslands.ThrowIfStopped();
         // A manual road's search on its worker, asked to stop (road_mark cancel, ManualRoads.CancelSearch).
         ManualRoads.ThrowIfCancelled();
     }
@@ -129,9 +165,169 @@ public static partial class RoadLifecycleManager
     {
         // Commit holds grid then activity. Snapshot activity completely before reading the grid scalar.
         var islands=m_generation?.CleanupDone==true ? null : m_generation?.Work?.Activity?.Snapshot();
+        // A staged first load's starting area being built: the islands left for later built beside it follow its rows (StagedIslands.Rows).
+        if(islands!=null && StagedIslands.StartingAreaPending) islands=WithBackground(islands);
         double? kilometres=RoadSpatialGrid.SnapshotTotalKilometres();
         Volatile.Write(ref m_progress, new RoadGenerationProgress(m_nextRun, phase, completed, total,
-            m_generation?.Clock.Elapsed.TotalSeconds ?? 0, failure, islands, kilometres, m_generation?.Preparation, m_generation?.Work?.ReportedFailed ?? (completed == Progress.Completed && total == Progress.Total ? Progress.Failed : 0)));
+            m_generation?.Clock.Elapsed.TotalSeconds ?? 0, failure, islands, kilometres, m_generation?.Preparation, m_generation?.Work?.ReportedFailed ?? (completed == Progress.Completed && total == Progress.Total ? Progress.Failed : 0),
+            // Play now is offered until the run is asked to stop (Cancel, the world going): a run stopping or returning to the
+            // menu offers nothing, and its panel says nothing of a starting area.
+            m_generation is { Request.PlayNow: true, ExitRequested: false } ? RoadPlayNow.Preparing : RoadPlayNow.None));
+    }
+
+    /// <summary>The host's wait on a hosted staged first load's starting area: bound to its run (its id, world
+    /// and zone system, its clock), and the starting area's islands as the run's last snapshot showed them (<see cref="StartingArea"/>).</summary>
+    private sealed class Waiting
+    {
+        internal readonly long RunId;
+        internal readonly WorldGenerator World;
+        internal readonly ZoneSystem Zones;
+        internal readonly Stopwatch Clock;
+        /// <summary>The run's island rows as its last snapshot carried them (its islands finished, the starting area), kept on
+        /// every waiting snapshot so the panel keeps showing them tagged while Play now is enabled (the highlight
+        /// goes with the button enabling).</summary>
+        internal readonly ReadOnlyCollection<RoadIslandProgress> StartingArea;
+        internal double NextPublicationMs;
+        /// <summary>The host asked to return to the menu from the waiting screen (<see cref="ReturnToMenuFromWaiting"/>):
+        /// <see cref="StagedIslands"/> has been told to stop, so Play now is permanently disabled for this wait.</summary>
+        internal bool Leaving;
+        /// <summary>Return to menu was blocked, could not start shutdown, or threw: Play now stays disabled while Return to
+        /// menu is re-enabled so the host can retry leaving.</summary>
+        internal bool LeaveFailed;
+        internal Waiting(long runId, Generation run, ReadOnlyCollection<RoadIslandProgress> startingArea)
+        {
+            RunId = runId; World = run.World; Zones = run.Zones; Clock = run.Clock;
+            StartingArea = startingArea;
+        }
+    }
+    private static Waiting? m_waiting;
+
+    /// <summary>Whether the host waits to play on a hosted staged first load (Play now): its starting area
+    /// is published and applied, the islands left for later are built in the background (StagedIslands), and the world stays held
+    /// (<see cref="HoldsTheWorld"/>: respawn, zone streaming, joins) until the host presses Play now (<see cref="PlayNow"/>) or
+    /// the queue ends (every island built: the host enters as an all-first load would). Saves, the server bake and the queue go on.</summary>
+    public static bool WaitingToPlay => m_waiting != null;
+
+    /// <summary>Whether the host has asked to return to the menu from the waiting screen (<see cref="ReturnToMenuFromWaiting"/>):
+    /// Play now stays disabled from this point on.</summary>
+    internal static bool WaitingLeaving => m_waiting?.Leaving == true;
+
+    /// <summary>Whether a return to menu from the waiting screen is actively stopping or logging out (not waiting for a retry).</summary>
+    internal static bool WaitingLeavingInProgress => m_waiting is { Leaving: true, LeaveFailed: false };
+
+    /// <summary>Whether the generation panel shows and holds the host's player: a generation runs, or the host waits to play.</summary>
+    internal static bool HoldsForGeneration => IsGenerating || WaitingToPlay;
+
+    /// <summary>The panel's Play now (a UI request, like <see cref="RequestCancel"/>): the host's wait for run
+    /// <paramref name="expectedRunId"/> ends and the game spawns it as ever (respawn, the bake's first-spawn hold), the queue
+    /// building on in the background, no island started until the host is in (StagedIslands.Tick). False, and nothing done, for
+    /// a stale run, a world gone, a click after the wait ended (a second click, the queue's end, the quit) or while a game
+    /// dialog, shutdown or pending logout owns the transition.</summary>
+    public static bool PlayNow(long expectedRunId)
+    {
+        var waiting = m_waiting;
+        if (waiting == null || waiting.Leaving || waiting.RunId != expectedRunId || !ReferenceEquals(waiting.World, WorldGenerator.instance)
+            || !ReferenceEquals(waiting.Zones, ZoneSystem.instance) || MenuTransitionBlocked()) return false;
+        EndWaiting($"Play now: the host enters the world; {StagedIslands.Left} island(s) are still built in the background (road_staged)");
+        return true;
+    }
+
+    /// <summary>The panel's Return to menu while the host waits to play (<see cref="WaitingToPlay"/>): keeps the published
+    /// starting-area roads, stops any background islands over frames through <see cref="StagedLogout"/> (the same path as a
+    /// logout from the game's menu), and returns to the menu once they have stopped. The world stays held until shutdown ends
+    /// the wait. False, and nothing done, for a stale run, a world gone, a click after the wait ended or while a game dialog,
+    /// shutdown or pending logout owns the transition.</summary>
+    public static bool ReturnToMenuFromWaiting(long expectedRunId)
+    {
+        var waiting = m_waiting;
+        if (waiting == null || (waiting.Leaving && !waiting.LeaveFailed) || waiting.RunId != expectedRunId || !ReferenceEquals(waiting.World, WorldGenerator.instance)
+            || !ReferenceEquals(waiting.Zones, ZoneSystem.instance) || MenuTransitionBlocked()) return false;
+        bool retrying = waiting.LeaveFailed;
+        waiting.Leaving = true;
+        waiting.LeaveFailed = false;
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(retrying
+            ? "Retrying return to menu while waiting"
+            : $"Return to menu while waiting: keeping the starting area's roads; {StagedIslands.Left} island(s) left for later");
+        void Leave()
+        {
+            if (!ReferenceEquals(m_waiting, waiting)) return;
+            if (MenuTransitionBlocked())
+            {
+                waiting.LeaveFailed = true;
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning("Return to menu while waiting blocked by a game dialog or shutdown; press Return to menu to retry.");
+                return;
+            }
+            try
+            {
+#if ROADS_TESTS
+                if (ReturnToMenuForTests == null) { waiting.LeaveFailed = true; return; }
+                ReturnToMenuForTests();
+#else
+                if (Game.instance == null)
+                {
+                    waiting.LeaveFailed = true;
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning("Return to menu while waiting could not start: Game.instance is null; press Return to menu to retry.");
+                    return;
+                }
+                if (Game.instance.IsShuttingDown()) return;
+                Game.instance.Logout();
+                if (!Game.instance.IsShuttingDown())
+                {
+                    waiting.LeaveFailed = true;
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning("Return to menu while waiting did not start shutdown; press Return to menu to retry.");
+                }
+#endif
+            }
+            catch (Exception error)
+            {
+                if (ReferenceEquals(m_waiting, waiting)) waiting.LeaveFailed = true;
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError($"Return to menu while waiting failed: {error}");
+            }
+        }
+        if (!StagedLogout.Waits(Leave, quits: false)) Leave();
+        return true;
+    }
+
+    /// <summary>The host's wait ended, once (<see cref="PlayNow"/>, the queue's end, the world going or replaced), said when
+    /// <paramref name="why"/> is given; the panel then lets go (its last snapshot says the run completed).</summary>
+    private static void EndWaiting(string? why)
+    {
+        var waiting = m_waiting;
+        if (waiting == null) return;
+        m_waiting = null;
+        if (why != null) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(why);
+        Volatile.Write(ref m_progress, new RoadGenerationProgress(waiting.RunId, "Complete", Progress.Completed, Progress.Total,
+            waiting.Clock.Elapsed.TotalSeconds, null, null, RoadSpatialGrid.SnapshotTotalKilometres(), null, Progress.Failed));
+    }
+
+    /// <summary>The wait's frame (<see cref="Tick"/>): ended when its world went, or when the queue no longer holds (every island
+    /// built, or its session ended: the host enters); else its snapshot republished on the panel's cadence, the queue's counts
+    /// read only then.</summary>
+    private static void TickWaiting(Waiting waiting)
+    {
+        if (!ReferenceEquals(waiting.World, WorldGenerator.instance) || !ReferenceEquals(waiting.Zones, ZoneSystem.instance))
+        { EndWaiting(null); return; }
+        if (waiting.Leaving) return;
+        if (StagedIslands.Holds && waiting.Clock.Elapsed.TotalMilliseconds < waiting.NextPublicationMs) return;
+        if (StagedIslands.Counts is not StagedIslands.QueueCounts counts)
+        { EndWaiting("Staged generation: the background queue ended; the host enters the world"); return; }
+        PublishWaiting(waiting, counts);
+    }
+
+    /// <summary><paramref name="run"/>'s island rows, then the rows of the islands built in the background (StagedIslands.Rows: being
+    /// built, or last built in their slots), numbered after the run's.</summary>
+    private static ReadOnlyCollection<RoadIslandProgress> WithBackground(ReadOnlyCollection<RoadIslandProgress> run) =>
+        Array.AsReadOnly(run.Concat(StagedIslands.Rows).ToArray());
+
+    /// <summary>The wait's immutable snapshot (phase "Waiting", <see cref="RoadPlayNow.Ready"/>): the queue's counts, every chosen
+    /// island the total, the starting area's island rows (<see cref="Waiting.StartingArea"/>), and the background islands' rows
+    /// (<see cref="WithBackground"/>).</summary>
+    private static void PublishWaiting(Waiting waiting, StagedIslands.QueueCounts counts)
+    {
+        Volatile.Write(ref m_progress, new RoadGenerationProgress(waiting.RunId, "Waiting", counts.Finished, counts.Total,
+            waiting.Clock.Elapsed.TotalSeconds, null, WithBackground(waiting.StartingArea), RoadSpatialGrid.SnapshotTotalKilometres(), null, counts.Failed,
+            RoadPlayNow.Ready, counts.Left));
+        waiting.NextPublicationMs = waiting.Clock.Elapsed.TotalMilliseconds + PublishEveryMs;
     }
 
     /// <summary>The world's first network, once (a failed attempt is not retried): at load under the loading screen, or for
@@ -146,7 +342,7 @@ public static partial class RoadLifecycleManager
             return;
         }
         m_initialAttempted = true;
-        Begin(new GenerationRequest(RoadRules.FromConfig(), cutoff));
+        Begin(GenerationRequest.FirstLoad(RoadRules.FromConfig(), cutoff, HostHasScreen));
     }
 
     /// <summary>
@@ -167,7 +363,7 @@ public static partial class RoadLifecycleManager
         if (IsGenerating || ManualRoads.Busy || WorldGenerator.instance == null || ZoneSystem.instance == null) return null;
         m_generation = new Generation(WorldGenerator.instance, ZoneSystem.instance, request);
         m_nextRun++;
-        m_generation.Preparation=RoadNetworkGenerator.BeginPreparation(request.Force, request.Rules, request.Cutoff, request.Islands);
+        m_generation.Preparation=RoadNetworkGenerator.BeginPreparation(request.Force, request.Rules, request.Cutoff, request.Islands, request.Staged);
         m_generation.Preparation.Cancellation=m_generation.Cancellation.Token;
         SetProgress("Preparing", 0, 0);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("Preparing road network generation…");
@@ -294,6 +490,7 @@ public static partial class RoadLifecycleManager
         if (!HoldsTheNetwork) return NotTheServer;
         if (ChoicePending) return "The host is still asked what this world's first road network does";
         if (IsGenerating || ManualRoads.Busy) return Busy;
+        if (StagedIslands.Refusal is string staged) return staged;
         return WorldCannotHold?.Invoke();
     }
 
@@ -455,6 +652,7 @@ public static partial class RoadLifecycleManager
     /// <summary>Called each Unity frame, independently of the terrain sweep cadence.</summary>
     public static void Tick()
     {
+        if (m_waiting is Waiting waiting) TickWaiting(waiting);
         var run = m_generation;
         if (run == null) return;
         if (!ReferenceEquals(run.World, WorldGenerator.instance) || !ReferenceEquals(run.Zones, ZoneSystem.instance))
@@ -495,6 +693,9 @@ public static partial class RoadLifecycleManager
                 if (run.Work == null) { End(run, "Complete", told: refusal); return; }
                 run.Work.Cancellation = run.Cancellation.Token;
                 ReportPrepared(run.Work);
+                // A staged first load hands its prepared session to the queue as its islands start (StagedIslands.TakeStarting): the
+                // islands it leaves for later are built beside them on the workers they leave free, its starting area first.
+                if (run.Request.Staged && run.Work.Later.Count > 0) StagedIslands.TakeStarting(run.Work);
                 // TaskScheduler.Default: workers never need a Unity continuation in order to terminate.
                 run.ComputeStartedMs = run.Clock.Elapsed.TotalMilliseconds;
                 run.Worker = Task.Factory.StartNew(run.Work.Compute, run.Cancellation.Token,
@@ -514,14 +715,29 @@ public static partial class RoadLifecycleManager
             run.Worker.GetAwaiter().GetResult();
             // Joining closes publication: the last island may have finished after the earlier drain.
             ReportFinished(run.Work!);
+            StagedIslands.StartersBuilt();
             double computeMs = run.Clock.Elapsed.TotalMilliseconds - run.ComputeStartedMs;
             var finalizeClock = Stopwatch.StartNew();
             SetProgress("Finalizing", Progress.Completed, Progress.Total);
             RoadNetworkGenerator.CompleteGeneration(run.Work!, run.Work!.Rules);
             if (run.Request.Apply != null) run.Request.Apply(run.Work!);
             else RoadNetworkGenerator.ApplyGeneratedNetworkToLoadedZones(run.Work?.Rules ?? RoadRules.OfNetwork);
+            // The starting area published: the islands left for later publish as they end from now on (those whose work ended
+            // first among them).
+            StagedIslands.StartersPublished();
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Road generation phases: prepare={run.PreparationMs:F0}ms compute={computeMs:F0}ms finalize/apply={finalizeClock.Elapsed.TotalMilliseconds:F0}ms");
+            // A hosted staged first load (Play now): its starting area published and applied, the host waits to play while the
+            // islands left for later are built, the world held from before the run lets go of it, so the hold has no gap. The islands
+            // left for later write their own checkpoints as they build (CheckpointWriter); the queue's record is what the saves
+            // write (StagedIslands.BeforeSave), and a save while the host waits writes it as any save does.
+            if (run.Request.PlayNow && StagedIslands.Counts is { Left: > 0 } counts)
+            {
+                // The rows the panel showed last (the "Finalizing" snapshot: the starting area's islands, finished) go on with the wait.
+                m_waiting = new Waiting(m_nextRun, run, Array.AsReadOnly(Progress.Islands.Where(i => !i.Background).ToArray()));
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Starting area ready: Play now enters the world; {counts.Left} island(s) are built in the background meanwhile");
+            }
             End(run, "Complete");
+            if (m_waiting is Waiting ready) PublishWaiting(ready, StagedIslands.Counts!);
         }
         catch (Exception error)
         {
@@ -536,6 +752,7 @@ public static partial class RoadLifecycleManager
                 // Keep its finalized network so those effects retain their identity and can be saved/reapplied.
                 // Published is set before the last steps of finalizing (metadata, pending registrations), so
                 // this does not claim which step failed.
+                StagedIslands.StartersPublished();
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError(
                     "Road network was completed and kept, but a later step failed " +
                     $"(the loaded zones may lack some or all of its terrain and bridges); network retained: {error}");
@@ -561,9 +778,34 @@ public static partial class RoadLifecycleManager
         if(run.ExitRequested) return true;
         run.ExitRequested=true;
         run.Cancellation.Cancel();
+        // The islands left for later built beside a staged first load's starting area stop with it (StagedIslands.TellStop),
+        // off the frame as its workers do (TickCancellation).
+        if(StagedIslands.StartingAreaPending) StagedIslands.TellStop();
         SetProgress("Stopping",Progress.Completed,Progress.Total);
         return true;
     }
+    /// <summary>The game leaving (StagedLogout: a logout or quit) while a run's workers build: the run is asked to stop as the
+    /// panel's Cancel asks (the islands built beside it too) and cleaned up over frames (TickCancellation), returning to no
+    /// menu; the leaving waits for it (<see cref="StoppingForLeaving"/>). False, and nothing done, where no worker runs (a run
+    /// preparing, or finished and not yet published: the shutdown ends it on the frame as ever).</summary>
+    internal static bool StopsForLeaving()
+    {
+        var run=m_generation;
+        if(run==null || run.CleanupDone || run.Worker==null || (run.Worker.IsCompleted && !run.ExitRequested)) return false;
+        run.Leaving=true;
+        if(!run.ExitRequested)
+        {
+            run.ExitRequested=true;
+            run.Cancellation.Cancel();
+            if(StagedIslands.StartingAreaPending) StagedIslands.TellStop();
+            SetProgress("Stopping",Progress.Completed,Progress.Total);
+        }
+        return true;
+    }
+
+    /// <summary>A run stopped for the game leaving (<see cref="StopsForLeaving"/>) not yet cleaned up.</summary>
+    internal static bool StoppingForLeaving => m_generation is { Leaving: true, CleanupDone: false };
+
     public static bool RetryReturnToMenu(long expectedRunId)
     {
         var run=m_generation;
@@ -575,6 +817,7 @@ public static partial class RoadLifecycleManager
     }
     private static bool MenuTransitionBlocked()
     {
+        if (StagedLogout.Waiting) return true;
 #if ROADS_TESTS
         return MenuTransitionBlockedForTests?.Invoke() ?? false;
 #else
@@ -584,7 +827,9 @@ public static partial class RoadLifecycleManager
     private static void TickCancellation(Generation run)
     {
         if(run.CleanupDone) return;
-        if(run.Worker!=null && !run.Worker.IsCompleted)
+        // Its workers, and the islands built beside it in the background (told to stop with it), end off the frame: nothing
+        // below joins a worker still running.
+        if((run.Worker!=null && !run.Worker.IsCompleted) || StagedIslands.StillStopping>0)
         {
             if(run.Clock.Elapsed.TotalMilliseconds>=run.NextPublicationMs)
             { SetProgress("Stopping",Progress.Completed,Progress.Total); run.NextPublicationMs=run.Clock.Elapsed.TotalMilliseconds+PublishEveryMs; }
@@ -596,6 +841,12 @@ public static partial class RoadLifecycleManager
         run.Work?.Activity?.Close();
         RoadNetworkGenerator.ResetData();
         run.CleanupDone=true;
+        if(run.Leaving)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("Road generation stopped for the game leaving; unpublished road data discarded.");
+            End(run, "Cancelled");
+            return;
+        }
         if(run.Request.Operator)
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("Road generation stopped; unpublished road data discarded.");
@@ -636,12 +887,12 @@ public static partial class RoadLifecycleManager
     internal static void ReportPrepared(RoadNetworkGenerator.GenerationWork work)
     {
 #if ROADS_TESTS
-        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(work.Workers, work.Islands.Count);
+        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(work.Workers, work.Building);
 #else
-        work.Activity = new RoadIslandActivity(work.Workers, work.Islands.Count);
+        work.Activity = new RoadIslandActivity(work.Workers, work.Building);
 #endif
-        SetProgress("Generating", 0, work.Islands.Count);
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Generating roads on {work.Islands.Count} islands ({work.Workers} thread(s)). This can take many minutes.");
+        SetProgress("Generating", 0, work.Building);
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Generating roads on {work.Building} islands ({work.Workers} thread(s)). This can take many minutes.");
     }
     internal static void ReportFinished(RoadNetworkGenerator.GenerationWork work)
     {
@@ -652,8 +903,8 @@ public static partial class RoadLifecycleManager
             completed++;
             // A failed island is finished, not complete: counted apart (RoadGenerationProgress.Failed).
             if (failed) work.ReportedFailed++;
-            SetProgress("Generating", completed, work.Islands.Count);
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"  {completed} of {work.Islands.Count} done - {detail}");
+            SetProgress("Generating", completed, work.Building);
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"  {completed} of {work.Building} done - {detail}");
         }
     }
     /// <param name="told">Why a generation that completed published nothing (a refused preparation), for whoever asked.</param>
@@ -698,6 +949,11 @@ public static partial class RoadLifecycleManager
     /// <summary>Drain before destroying the world, unsealing its caches, or resetting any shared network state.</summary>
     public static void CancelAndDrain()
     {
+        // The staged queue stops first, its island drained (left waiting), whether or not a run goes on; it is kept for the quit's
+        // save, which writes its record, and ends with the network (RoadNetworkGenerator.ResetData, StagedIslands.End).
+        StagedIslands.Stop();
+        // The host's wait for Play now ends with the world (nothing to enter).
+        EndWaiting(null);
         var run = m_generation;
         if (run == null) return;
         run.Cancellation.Cancel();

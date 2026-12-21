@@ -30,11 +30,14 @@ public sealed class RoadIslandProgress
     /// <summary>Prefab name of the location being connected, and its distance from the road it starts from; null before the first.</summary>
     public string? Destination { get; }
     public double DestinationMetres { get; }
+    /// <summary>An island left for later, built in the background beside or after a staged first load's starting area
+    /// (StagedIslands.Activity), not one of the run's own: its slot is numbered after every one of the run's.</summary>
+    public bool Background { get; }
     internal RoadIslandProgress(int slot, int island, long assignment, bool active, string stage,
         int processed, int destinations, int reached, double metres, int pricesCompleted, int pricesTotal,
         long searchSteps, int activeSearches, double seconds,
-        int unreached = 0, int bridges = 0, int staircases = 0, string? destination = null, double destinationMetres = 0)
-    { Slot=slot; Island=island; Assignment=assignment; Active=active; Stage=stage; Processed=processed;
+        int unreached = 0, int bridges = 0, int staircases = 0, string? destination = null, double destinationMetres = 0, bool background = false)
+    { Background=background; Slot=slot; Island=island; Assignment=assignment; Active=active; Stage=stage; Processed=processed;
       Destinations=destinations; Reached=reached; Kilometres=metres/1000; PricesCompleted=pricesCompleted;
       PricesTotal=pricesTotal; SearchSteps=searchSteps; ActiveSearches=activeSearches; IslandSeconds=seconds;
       Unreached=unreached; Bridges=bridges; Staircases=staircases; Destination=destination; DestinationMetres=destinationMetres; }
@@ -109,9 +112,20 @@ internal sealed class RoadIslandActivity
     }
     private readonly object gate = new();
     private readonly Slot[] slots;
+    private readonly int slotBase;
+    private readonly bool background;
     private bool closed;
-    internal RoadIslandActivity(int workers, int islands)
-    { slots=new Slot[Math.Min(Math.Max(0,workers),Math.Max(0,islands))]; for(int i=0;i<slots.Length;i++) slots[i]=new Slot(); }
+    /// <summary>Slots for as many islands built at once as <paramref name="workers"/> and <paramref name="islands"/> allow; a staged
+    /// queue's islands (<paramref name="background"/>) numbered from <paramref name="slotBase"/>, after the run's.</summary>
+    internal RoadIslandActivity(int workers, int islands, int slotBase = 0, bool background = false)
+    { this.slotBase=slotBase; this.background=background; slots=new Slot[Math.Min(Math.Max(0,workers),Math.Max(0,islands))]; for(int i=0;i<slots.Length;i++) slots[i]=new Slot(); }
+    /// <summary><see cref="Claim"/>, or null where the activity is closed or every slot is taken (a staged queue's rows: an island
+    /// built with no row rather than not built).</summary>
+    internal Token? TryClaim(int island, int destinations)
+    {
+        try { return Claim(island, destinations); }
+        catch (InvalidOperationException) { return null; }
+    }
     internal Token Claim(int island, int destinations)
     {
         lock(gate)
@@ -150,10 +164,10 @@ internal sealed class RoadIslandActivity
             for(int i=0;i<slots.Length;i++)
             {
                 var s=slots[i]; int processed=0; foreach(bool done in s.Settled) if(done) processed++;
-                result[i]=new RoadIslandProgress(i,s.Island,s.Epoch,s.Active,s.Stage,processed,s.Settled.Length,s.Reached,
+                result[i]=new RoadIslandProgress(slotBase+i,s.Island,s.Epoch,s.Active,s.Stage,processed,s.Settled.Length,s.Reached,
                     s.Metres,s.PricesCompleted,s.PricesTotal,System.Threading.Interlocked.Read(ref s.SearchSteps),System.Threading.Volatile.Read(ref s.ActiveSearches),
                     s.Claimed==0?0:((s.Ended!=0?s.Ended:Stopwatch.GetTimestamp())-s.Claimed)/(double)Stopwatch.Frequency,
-                    s.Unreached,s.Bridges,s.Staircases,s.Destination,s.DestinationMetres);
+                    s.Unreached,s.Bridges,s.Staircases,s.Destination,s.DestinationMetres,background);
             }
             return Array.AsReadOnly(result);
         }

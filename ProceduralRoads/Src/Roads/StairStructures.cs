@@ -182,15 +182,20 @@ public sealed class StairStructures : IStructureSource
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), int> s_cells = new(CellPairComparer.Instance);
 
     /// <summary>The runs as they are now: a copy taken under the lock islands add under, so a reader never walks a list
-    /// being added to. On an island worker, its own island's and untagged runs (CrossIslandReads).</summary>
+    /// being added to. On an island worker, its own island's and untagged runs; off one, all but an island hidden while it
+    /// builds (CrossIslandReads).</summary>
     public static IReadOnlyList<StairRun> Runs
     {
         get
         {
-            int me = CrossIslandReads.Me;
-            lock (s_runs) return me == 0 ? s_runs.ToArray() : s_runs.FindAll(r => CrossIslandReads.Sees(me, r.Island)).ToArray();
+            CrossIslandReads.View view = CrossIslandReads.Capture();
+            lock (s_runs) return SeenRuns(view).ToArray();
         }
     }
+
+    /// <summary>The runs <paramref name="view"/> sees, in their order. Under the lock.</summary>
+    private static List<StairRun> SeenRuns(CrossIslandReads.View view) =>
+        view.SeesAll ? new List<StairRun>(s_runs) : s_runs.FindAll(r => view.Sees(r.Island));
 
     /// <summary>The approaches onto locations (<see cref="StairRun.KeepsLocationRocks"/>) with a walked piece's box within
     /// <paramref name="reach"/> of the box <paramref name="min"/>..<paramref name="max"/> (<see cref="StairRun.WalkedNear"/>), as
@@ -198,11 +203,11 @@ public sealed class StairStructures : IStructureSource
     /// copied.</summary>
     public static IReadOnlyList<StairRun> ApproachesNear(Vector2 min, Vector2 max, float reach)
     {
-        int me = CrossIslandReads.Me;
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         var near = new List<StairRun>();
         lock (s_runs)
             foreach (StairRun r in s_runs)
-                if (r.KeepsLocationRocks && (me == 0 || CrossIslandReads.Sees(me, r.Island)) && r.WalkedNear(min, max, reach)) near.Add(r);
+                if (r.KeepsLocationRocks && view.Sees(r.Island) && r.WalkedNear(min, max, reach)) near.Add(r);
         return near;
     }
 
@@ -224,6 +229,9 @@ public sealed class StairStructures : IStructureSource
     {
         var key = (Mathf.RoundToInt(vertex.x), Mathf.RoundToInt(vertex.y));
         bool has = notStored is { Replaces: true } ? notStored.Floors.TryGetValue(key, out var at) : s_walkFloor.TryGetValue(key, out at);
+        // A hidden island's own floors, kept apart until its show (s_hiddenFloors), read by its worker as the stored ones.
+        if (s_anyHidden && notStored is not { Replaces: true } && CrossIslandReads.Me is int me && me != 0
+            && s_hiddenFloors.TryGetValue(me, out var own) && own.TryGetValue(key, out var mine) && (!has || mine.floor < at.floor)) { at = mine; has = true; }
         if (notStored is { Replaces: false } && notStored.Floors.TryGetValue(key, out var walk) && (!has || walk.floor < at.floor)) { at = walk; has = true; }
         return has && CrossIslandReads.Sees(at.island) ? at.floor : float.NegativeInfinity;
     }
@@ -309,21 +317,131 @@ public sealed class StairStructures : IStructureSource
         return FloatBits.Abs(Vector2.Dot(c, right)) < ha + FloatBits.Abs(right.x) + FloatBits.Abs(right.y);
     }
 
-    /// <summary><see cref="s_walkFloor"/> made again from the runs as they now stand (a run swapped or the runs replaced).</summary>
+    /// <summary><see cref="s_walkFloor"/> made again from the runs as they now stand (a run swapped or the runs replaced), on any
+    /// thread (a worker's swap, RoadStairRuns.LayLanding). An island's floors stay where they are kept now: apart while it has
+    /// floors kept apart (<see cref="s_hiddenFloors"/>: from its first run added while hidden until its fold), else published.
+    /// Not "is it hidden": between an island's fold at its publish and its show it is still hidden, and its folded floors put
+    /// back apart there would never be folded again (its show folds nothing), leaving its published staircases with no cut
+    /// floor. Under the runs' lock, as the fold is.</summary>
     private static void RebuildWalkFloor()
     {
         lock (s_runs)
         {
             var fresh = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>();
-            foreach (StairRun run in s_runs) AddWalkFloor(run, fresh);
+            var hidden = new System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>>();
+            var apart = s_hiddenFloors;
+            foreach (StairRun run in s_runs)
+                AddWalkFloor(run, apart.ContainsKey(run.Island) ? hidden.GetOrAdd(run.Island, _ => new()) : fresh);
+            s_hiddenFloors = hidden;
             s_walkFloor = fresh;
+            s_anyHidden = CrossIslandReads.KeepsStaged(!hidden.IsEmpty || !s_hiddenCells.IsEmpty);
         }
+    }
+
+    /// <summary>
+    /// What an island hidden while it builds (CrossIslandReads.Hide) adds to the shared staircase indexes, kept apart by its
+    /// tag until its show (<see cref="FoldStaged"/>): its walk floors (<see cref="s_walkFloor"/>' lowest floor per vertex is
+    /// one value, and a hidden lower floor written there would take a published floor away from every other reader) and the
+    /// cells its roads climbed (<see cref="s_cells"/> holds one island per cell). Its own worker reads them with the stored
+    /// ones; nobody else does. Empty unless an island is hidden.
+    /// </summary>
+    private static volatile System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>> s_hiddenFloors = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Concurrent.ConcurrentDictionary<(int, int), byte>> s_hiddenCells = new();
+    /// <summary>Whether anything is kept apart (<see cref="s_hiddenFloors"/>, <see cref="s_hiddenCells"/>): read on every
+    /// search step instead of asking the dictionaries (IsEmpty takes every lock in the game's Mono).</summary>
+    private static volatile bool s_anyHidden;
+
+    /// <summary>
+    /// Island <paramref name="tag"/>'s show: its walk floors and climbed cells join the shared indexes as its adds and marks
+    /// would have written them, and the ground its settled runs stand on is held (<see cref="Settle"/> holds none while it is
+    /// hidden). Main thread, before CrossIslandReads.Show. Its floors move under the runs' lock, so another island's worker
+    /// making the walk floor again meanwhile (<see cref="RebuildWalkFloor"/>, its swap) sees them either still apart or
+    /// published, never writes them back apart after the move nor drops them with the floor it replaces.
+    /// </summary>
+    internal static void FoldStaged(int tag)
+    {
+        lock (s_runs)
+            if (s_hiddenFloors.TryRemove(tag, out var floors))
+                foreach (var f in floors)
+                    s_walkFloor.AddOrUpdate(f.Key, f.Value, (_, was) => f.Value.floor < was.floor ? f.Value : was);
+        if (s_hiddenCells.TryRemove(tag, out var cells))
+            foreach (var cell in cells.Keys) s_cells[cell] = tag;
+        List<StairRun> runs;
+        lock (s_runs) runs = s_runs.FindAll(r => r.Island == tag);
+        foreach (StairRun run in runs) StructureGround.Hold(run.Ground);
+        s_anyHidden = CrossIslandReads.KeepsStaged(s_hiddenFloors.Count > 0 || s_hiddenCells.Count > 0, t => t == tag);
+    }
+
+    /// <summary>
+    /// Hidden island <paramref name="tag"/>'s staircases for its checkpoint (IslandImage): its runs in the network's order, each
+    /// whole (CheckpointCodec.WriteFields) with the plan and kit it was laid from this generation (RoadStairRuns.WriteLaid),
+    /// then the cells its roads climbed (<see cref="s_hiddenCells"/>), in cell order. What is made from the runs (its walk
+    /// floors, the cells they stand on, the ground they hold at its show) is not written: <see cref="ReadIsland"/> makes it
+    /// again by the owners that made it.
+    /// </summary>
+    internal static void WriteIsland(BinaryWriter w, int tag)
+    {
+        List<StairRun> mine;
+        lock (s_runs) mine = s_runs.FindAll(r => r.Island == tag);
+        w.Write(mine.Count);
+        foreach (StairRun run in mine)
+        {
+            CheckpointCodec.WriteFields(w, run);
+            RoadStairRuns.WriteLaid(w, run);
+        }
+        var cells = s_hiddenCells.TryGetValue(tag, out var own) ? own.Keys.ToList() : new List<(int, int)>();
+        cells.Sort();
+        w.Write(cells.Count);
+        foreach (var (x, z) in cells) { w.Write(x); w.Write(z); }
+    }
+
+    /// <summary>
+    /// Hidden island <paramref name="tag"/>'s staircases read back (<see cref="WriteIsland"/>) where it has none: each run added
+    /// under its tag as it was laid (<see cref="Add"/>: its walk floor kept apart; <see cref="MarkStanding(StairRun, RoadRules)"/>
+    /// with <paramref name="rules"/>: the cells it stands on; RoadStairRuns.LaidAgain: laid this generation), then the cells its
+    /// roads climbed, kept apart as <see cref="MarkLaid"/> keeps them. The whole record is read before anything is written: one
+    /// refused part way leaves nothing of the island's staircases behind, not even a laid plan. Its held ground is not: a
+    /// hidden island holds none until its show (<see cref="FoldStaged"/>). On the island's thread (IslandImage.Restore), before
+    /// its routing resumes.
+    /// </summary>
+    internal static void ReadIsland(BinaryReader r, int tag, RoadRules rules)
+    {
+        lock (s_runs)
+            if (s_runs.Exists(run => run.Island == tag) || s_hiddenCells.ContainsKey(tag))
+                throw new InvalidOperationException($"island {tag} already has staircases");
+        int n = CheckpointCodec.Count(r, 1);
+        var mine = new List<(StairRun run, (StairPlan plan, StairKit kit)? laid)>(n);
+        for (int i = 0; i < n; i++)
+        {
+            StairRun run = CheckpointCodec.ReadFields<StairRun>(r);
+            if (run.Island != tag) throw new InvalidDataException($"island {tag}'s image holds a staircase of island {run.Island}");
+            mine.Add((run, RoadStairRuns.ReadLaid(r)));
+        }
+        int m = CheckpointCodec.Count(r, 8);
+        var cells = new List<(int, int)>(m);
+        for (int i = 0; i < m; i++) cells.Add((r.ReadInt32(), r.ReadInt32()));
+        CrossIslandReads.On(tag, () =>
+        {
+            foreach (var (run, laid) in mine)
+            {
+                if (laid is var (plan, kit)) RoadStairRuns.LaidAgain(run, plan, kit);
+                Add(run);
+                MarkStanding(run, rules);
+            }
+            return true;
+        });
+        if (cells.Count == 0) return;
+        var climbed = s_hiddenCells.GetOrAdd(tag, _ => new(CellPairComparer.Instance));
+        foreach (var cell in cells) climbed[cell] = 0;
+        s_anyHidden = true;
     }
 
     /// <summary>No staircases: the network's are gone, and the pieces their first builds saved with them.</summary>
     public static void Reset()
     {
-        lock (s_runs) { s_runs.Clear(); s_walkFloor = new(); }
+        lock (s_runs) { s_runs.Clear(); s_walkFloor = new(); s_hiddenFloors = new(); }
+        s_hiddenCells.Clear();
+        s_anyHidden = false;
         StairKeepOut.PartsChanged(0);
         s_cells.Clear();
         s_standing.Clear();
@@ -338,6 +456,14 @@ public sealed class StairStructures : IStructureSource
     {
         RoadNetworkGenerator.IslandNetworkChanged();
         int tag = CrossIslandReads.Tag;
+        if (CrossIslandReads.IsHidden(tag))
+        {
+            var own = s_hiddenCells.GetOrAdd(tag, _ => new(CellPairComparer.Instance));
+            s_anyHidden = true;
+            foreach (Vector2 p in points)
+                own[(Mathf.RoundToInt(p.x / RoadPathfinder.CellSize), Mathf.RoundToInt(p.y / RoadPathfinder.CellSize))] = 0;
+            return;
+        }
         foreach (Vector2 p in points)
             s_cells[(Mathf.RoundToInt(p.x / RoadPathfinder.CellSize), Mathf.RoundToInt(p.y / RoadPathfinder.CellSize))] = tag;
     }
@@ -347,7 +473,15 @@ public sealed class StairStructures : IStructureSource
     // 1024) on each call, and an IsEmpty guard here tripled in-game generation.
     // .NET 10 reads it without locks, so offline never showed it.
     // A cell found is checked against this thread's island (CrossIslandReads), the cells not found, nearly all, are not.
-    public static bool OnLaidStair(int cellX, int cellZ) => s_cells.TryGetValue((cellX, cellZ), out int tag) && Seen(tag, cellX, cellZ);
+    // A hidden island's own climbed cells (s_hiddenCells) are asked first by its worker, behind one volatile read.
+    public static bool OnLaidStair(int cellX, int cellZ) =>
+        s_anyHidden && OnOwnHiddenStair(cellX, cellZ) || s_cells.TryGetValue((cellX, cellZ), out int tag) && Seen(tag, cellX, cellZ);
+
+    private static bool OnOwnHiddenStair(int cellX, int cellZ)
+    {
+        int me = CrossIslandReads.Me;
+        return me != 0 && s_hiddenCells.TryGetValue(me, out var own) && own.ContainsKey((cellX, cellZ));
+    }
 
     /// <summary>Whether this thread sees a cell marked by island <paramref name="tag"/> (CrossIslandReads), counted if not.</summary>
     private static bool Seen(int tag, int cellX, int cellZ)
@@ -408,8 +542,9 @@ public sealed class StairStructures : IStructureSource
     internal static void RefreshSupportCells(WorldGenerator? world = null, RoadRules? rules = null)
     {
         RoadRules use = rules ?? RoadRules.OfNetwork;
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         List<StairRun> runs;
-        lock (s_runs) runs = new List<StairRun>(s_runs);
+        lock (s_runs) runs = SeenRuns(view);
         foreach (StairRun run in runs) MarkStanding(run, use, world);
     }
 
@@ -505,7 +640,7 @@ public sealed class StairStructures : IStructureSource
         }
         // Pieces saved for the run as it stood are not the trimmed run's: it is laid from its own layout.
         if (BuiltStairs.Of(standing) is BuiltStair saved) BuiltStairs.Store.Forget(new[] { saved });
-        StructurePlans.InvalidatePlans();
+        if (!CrossIslandReads.IsHidden(trimmed.Island)) StructurePlans.InvalidatePlans();
         return true;
     }
 
@@ -685,17 +820,21 @@ public sealed class StairStructures : IStructureSource
     }
 
     /// <summary>
-    /// Every run settled on the finished ground (<see cref="Settle"/>). Returns how many pieces were dropped, adding each
-    /// to <paramref name="byPrefab"/>.
+    /// Every run settled on the finished ground (<see cref="Settle"/>), or with <paramref name="island"/> the runs of that
+    /// island alone (a staged island's publish: never a published run, which other readers hold settled). Returns how many
+    /// pieces were dropped, adding each to <paramref name="byPrefab"/>.
     /// </summary>
-    public static int SettleOnFinishedGround(Func<int, int, float> vertex, IDictionary<string, int>? byPrefab = null)
+    public static int SettleOnFinishedGround(Func<int, int, float> vertex, IDictionary<string, int>? byPrefab = null, int? island = null)
     {
-        int dropped = 0;
+        List<StairRun> runs;
         lock (s_runs)
-            foreach (StairRun run in s_runs)
-                dropped += Settle(run, vertex, byPrefab);
+            // Every island but one hidden while it builds (its own publish settles it, with its tag).
+            runs = s_runs.FindAll(run => island == null ? !CrossIslandReads.IsHidden(run.Island) : run.Island == island);
+        int dropped = 0;
+        foreach (StairRun run in runs)
+            dropped += Settle(run, vertex, byPrefab);
         // The cut floor from the pieces that stand, as a loaded network makes it (Replace).
-        if (dropped > 0) { RebuildWalkFloor(); StructurePlans.InvalidatePlans(); }
+        if (dropped > 0) { RebuildWalkFloor(); if (island is not int only || !CrossIslandReads.IsHidden(only)) StructurePlans.InvalidatePlans(); }
         return dropped;
     }
 
@@ -710,7 +849,8 @@ public sealed class StairStructures : IStructureSource
         int dropped = BuriedPieces.Drop(run, vertex, byPrefab);
         run.Ground.Clear();
         run.Ground.AddRange(StructureGround.Measure(run.Pieces, vertex));
-        StructureGround.Hold(run.Ground);
+        // A hidden island's ground is held at its show (FoldStaged): held ground is read by every terrain write.
+        if (!CrossIslandReads.IsHidden(run.Island)) StructureGround.Hold(run.Ground);
         return dropped;
     }
 
@@ -718,10 +858,25 @@ public sealed class StairStructures : IStructureSource
     public static void Add(StairRun run)
     {
         run.Island = CrossIslandReads.Tag;
-        lock (s_runs) { s_runs.Add(run); AddWalkFloor(run, s_walkFloor); }
+        lock (s_runs)
+        {
+            s_runs.Add(run);
+            if (CrossIslandReads.IsHidden(run.Island)) { AddWalkFloor(run, s_hiddenFloors.GetOrAdd(run.Island, _ => new())); s_anyHidden = true; }
+            else AddWalkFloor(run, s_walkFloor);
+        }
         StairKeepOut.PartsChanged(run.Island);
         RoadNetworkGenerator.IslandNetworkChanged();
-        StructurePlans.InvalidatePlans();
+        // A hidden island's staircase enters the plans at its show (StructurePlans.IslandShown), never from its worker.
+        if (!CrossIslandReads.IsHidden(run.Island)) StructurePlans.InvalidatePlans();
+    }
+
+    /// <summary>Canonical ordering of two runs by endpoints.</summary>
+    internal static int CompareCanonical(StairRun a, StairRun b)
+    {
+        int c = a.From.x.CompareTo(b.From.x);
+        if (c == 0) c = a.From.y.CompareTo(b.From.y);
+        if (c == 0) c = a.To.x.CompareTo(b.To.x);
+        return c != 0 ? c : a.To.y.CompareTo(b.To.y);
     }
 
     /// <summary>Runs in a fixed order, whichever island laid its runs first:
@@ -729,13 +884,7 @@ public sealed class StairStructures : IStructureSource
     /// depend on which finished first.</summary>
     public static void SortCanonical()
     {
-        lock (s_runs) s_runs.Sort((a, b) =>
-        {
-            int c = a.From.x.CompareTo(b.From.x);
-            if (c == 0) c = a.From.y.CompareTo(b.From.y);
-            if (c == 0) c = a.To.x.CompareTo(b.To.x);
-            return c != 0 ? c : a.To.y.CompareTo(b.To.y);
-        });
+        lock (s_runs) CrossIslandReads.SortShown(s_runs, r => r.Island, CompareCanonical);
         StairKeepOut.PartsChanged(0);
     }
 
@@ -744,19 +893,25 @@ public sealed class StairStructures : IStructureSource
     public IEnumerable<StructurePiece> Plan(WorldGenerator world, int seed)
     {
         foreach (StairRun run in Runs)
-        {
-            List<StructurePiece> pieces = PiecesOf(run, world);
-            // Held back whole, as a bridge is, by every zone its pieces' bodies reach (StructurePlans.HoldWhole).
-            StructurePlans.HoldWhole(pieces);
-            StairRun saved = run;
-            var planned = new PlannedSite(pieces, () => BuiltStairs.Of(saved) != null, w => Build(saved, w, RoadRules.OfNetwork, pieces));
-            foreach (StructurePiece piece in pieces)
-            {
-                piece.Site = planned;
-                piece.Staircase = run;
+            foreach (StructurePiece piece in PlanRun(run, world))
                 yield return piece;
-            }
+    }
+
+    /// <summary>Plans a single staircase run into its held-whole pieces with its <see cref="PlannedSite"/> and
+    /// <see cref="StructurePiece.Staircase"/> attached.</summary>
+    internal static List<StructurePiece> PlanRun(StairRun run, WorldGenerator world)
+    {
+        List<StructurePiece> pieces = PiecesOf(run, world);
+        // Held back whole, as a bridge is, by every zone its pieces' bodies reach (StructurePlans.HoldWhole).
+        StructurePlans.HoldWhole(pieces);
+        StairRun saved = run;
+        var planned = new PlannedSite(pieces, () => BuiltStairs.Of(saved) != null, w => Build(saved, w, RoadRules.OfNetwork, pieces));
+        foreach (StructurePiece piece in pieces)
+        {
+            piece.Site = planned;
+            piece.Staircase = run;
         }
+        return pieces;
     }
 
     /// <summary>Whether a piece kind is one a staircase's layout holds (steps, floors, fillers, columns and brackets): any
@@ -1004,8 +1159,9 @@ public sealed class StairStructures : IStructureSource
     internal static (int dressed, List<string> refused) DressAll(WorldGenerator world)
     {
         var refused = new List<string>();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         List<StairRun> runs;
-        lock (s_runs) runs = new List<StairRun>(s_runs);
+        lock (s_runs) runs = SeenRuns(view);
         foreach (StairRun run in runs)
             if (Dresser(run, world).Count == 0) refused.Add(Named(run) + ": laid nothing at its first build (StairStructures.Dresser)");
         return (runs.Count, refused);
@@ -1692,15 +1848,20 @@ public sealed class StairStructures : IStructureSource
     internal static int ForgetOn(Func<int, bool> byTag, Func<Vector2, bool> byPlace, int? retag)
     {
         var kept = new List<StairRun>();
+        var gone = new List<StairRun>();
         int all;
         lock (s_runs)
         {
             all = s_runs.Count;
             foreach (StairRun run in s_runs)
                 if (!byTag(run.Island) && !byPlace(run.From) && !byPlace(run.To)) { if (retag is int tag) run.Island = tag; kept.Add(run); }
+                else gone.Add(run);
         }
+        RoadStairRuns.ForgetLaid(gone);
         foreach (var cell in s_cells)
             if (byTag(cell.Value) || byPlace(new Vector2(cell.Key.Item1 * RoadPathfinder.CellSize, cell.Key.Item2 * RoadPathfinder.CellSize))) s_cells.TryRemove(cell.Key, out _);
+        foreach (int hidden in new List<int>(s_hiddenCells.Keys))
+            if (byTag(hidden)) s_hiddenCells.TryRemove(hidden, out _);
         Replace(kept);
         return all - kept.Count;
     }

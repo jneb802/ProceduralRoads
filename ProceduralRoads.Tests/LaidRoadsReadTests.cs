@@ -96,4 +96,107 @@ public sealed class LaidRoadsReadTests : IDisposable
         RoadSpatialGrid.ClearLaid();
         Assert.Empty(RoadSpatialGrid.ReadLaidRoads());
     }
+
+    /// <summary>A road an island hidden while it builds lays (CrossIslandReads.Hide), in a cell a published road shares,
+    /// is in no read of the record off a worker: the read, its numbering, the saved record, the count and the
+    /// roads near it are the published record's; its own worker finds it. Forgotten while hidden, the record is the published
+    /// one again, its laying turn included.</summary>
+    [Fact]
+    public void AHiddenIslandsLaidRoadIsInNoReadOffAWorker()
+    {
+        const int hidden = 6;
+        try
+        {
+            CrossIslandReads.Current = 2;   // a published island's road: the islands' turn, as a staged first load leaves it
+            try { Lay("A", Piece(new Vector2(100f, 100f), East, 6, 60f)); }
+            finally { CrossIslandReads.Current = 0; }
+            var readA = RoadSpatialGrid.ReadLaidRoads().Select(r => (r.Road, r.Label, r.Length)).ToList();
+            byte[] savedA = RoadSpatialGrid.SerializeLaid();
+            int countA = RoadSpatialGrid.LaidCount;
+            var markA = RoadSpatialGrid.LaidNow();
+            var nearB = new[] { (new Vector2(112f, 104f), 3f) };
+
+            CrossIslandReads.Hide(hidden);
+            CrossIslandReads.Current = hidden;
+            try { Lay("B", Piece(new Vector2(110f, 104f), East, 4, 61f)); }
+            finally { CrossIslandReads.Current = 0; }
+
+            Assert.Equal(readA, RoadSpatialGrid.ReadLaidRoads().Select(r => (r.Road, r.Label, r.Length)).ToList());
+            Assert.Equal(savedA, RoadSpatialGrid.SerializeLaid());
+            Assert.Equal(countA, RoadSpatialGrid.LaidCount);
+            Assert.Equal("A", RoadSpatialGrid.LaidRoadAt(countA - 1).label);
+            Assert.Empty(RoadSpatialGrid.LaidNear(nearB).Where(n => n.pieces.Any(p => p.Length == 4)));
+            Assert.Contains(CrossIslandReads.On(hidden, () => RoadSpatialGrid.LaidNear(nearB)), n => n.pieces.Single().Length == 4);
+
+            RoadSpatialGrid.ForgetOn(tag => tag == hidden, _ => false, null);
+            CrossIslandReads.Discard(hidden);
+            Assert.Equal(markA, RoadSpatialGrid.LaidNow());
+            Assert.Equal(savedA, RoadSpatialGrid.SerializeLaid());
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>
+    /// The laid order (RoadSpatialGrid.LaidBefore: laying turn, then island, then as laid) is the same after a staged queue
+    /// resumes from a save as without the stop, each island laying in one turn. Islands 3 and 5 build side by side after a
+    /// first-load island's road; island 5 publishes, the game saves while 3 still builds (3's checkpoint taken there), then 3
+    /// lays one more road and publishes. Resumed instead from that save (its record loaded, kept apart from the islands built on
+    /// it as KeepLoadedNetworkApart keeps it, its islands' turn carried on, island 3 read back from its checkpoint), 3's roads
+    /// still come before 5's, every
+    /// read numbers them the same (ReadLaidRoads' Road) and the next save is the same. Before, a load read every road back in
+    /// one untagged turn and the
+    /// restored island laid in the turn after it: 5's roads before 3's.
+    /// </summary>
+    [Fact]
+    public void TheLaidOrderIsTheSameAfterAStagedQueueResumesFromASave()
+    {
+        const int first = 1, three = 3, five = 5;
+        try
+        {
+            void LayOn(int island, string label, float x)
+            {
+                CrossIslandReads.Current = island;
+                try { Lay(label, Piece(new Vector2(x, 100f), East, 4, 60f)); }
+                finally { CrossIslandReads.Current = 0; }
+            }
+            LayOn(first, "first", 100f);
+            CrossIslandReads.Hide(three);
+            CrossIslandReads.Hide(five);
+            LayOn(three, "3a", 300f);
+            LayOn(five, "5a", 500f);
+            RoadSpatialGrid.FoldStaged(five);
+            CrossIslandReads.Show(five);
+            byte[] saved = RoadSpatialGrid.SerializeLaid();
+            byte[] imageOf3 = Image(three);
+            LayOn(three, "3b", 700f);
+            RoadSpatialGrid.FoldStaged(three);
+            CrossIslandReads.Show(three);
+            var uninterrupted = RoadSpatialGrid.ReadLaidRoads().Select(r => (r.Road, r.Label)).ToList();
+            byte[] savedUninterrupted = RoadSpatialGrid.SerializeLaid();
+            Assert.Equal(new[] { "first", "3a", "3b", "5a" }, uninterrupted.Select(r => r.Label));
+
+            RoadSpatialGrid.Clear();
+            CrossIslandReads.EndStaging();
+            RoadSpatialGrid.LoadLaid(saved);
+            RoadSpatialGrid.ForgetOn(_ => false, _ => false, CrossIslandReads.Kept);
+            RoadSpatialGrid.ResumeLaying();
+            CrossIslandReads.Hide(three);
+            CrossIslandReads.Current = three;
+            try { RoadSpatialGrid.ReadIsland(new System.IO.BinaryReader(new System.IO.MemoryStream(imageOf3)), three); }
+            finally { CrossIslandReads.Current = 0; }
+            LayOn(three, "3b", 700f);
+            RoadSpatialGrid.FoldStaged(three);
+            CrossIslandReads.Show(three);
+            Assert.Equal(uninterrupted, RoadSpatialGrid.ReadLaidRoads().Select(r => (r.Road, r.Label)).ToList());
+            Assert.Equal(savedUninterrupted, RoadSpatialGrid.SerializeLaid());
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    private static byte[] Image(int island)
+    {
+        using var stream = new System.IO.MemoryStream();
+        using (var w = new System.IO.BinaryWriter(stream)) RoadSpatialGrid.WriteIsland(w, island);
+        return stream.ToArray();
+    }
 }

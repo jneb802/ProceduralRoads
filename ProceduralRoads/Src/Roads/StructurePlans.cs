@@ -44,6 +44,163 @@ public static class StructurePlans
         s_spawnedZones.Clear();
     }
 
+    /// <summary>Island <paramref name="tag"/> was shown (CrossIslandReads.Show, a staged island's publish): its structures, which
+    /// its worker never let into the plans or the parts' public revision, enter both once. Warm plans merge only island
+    /// <paramref name="tag"/>'s structures without invalidating already-cached islands; cold plans stay cold. Main thread.</summary>
+    internal static void IslandShown(int tag) => IslandShown(tag, null, null, null);
+
+    /// <inheritdoc cref="IslandShown(int)"/>
+    internal static void IslandShown(
+        int tag,
+        WorldGenerator? plannedWorld,
+        IReadOnlyList<StructurePiece>? preSolvedBridges,
+        IReadOnlyList<StructurePiece>? preSolvedStairs)
+    {
+        if (CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is still hidden");
+        StairKeepOut.PartsChanged(tag);
+
+        WorldGenerator? world = WorldGenerator.instance;
+        if (preSolvedBridges != null && preSolvedStairs != null && ReferenceEquals(plannedWorld, world))
+        {
+            if (TryAppendPlannedPieces(preSolvedBridges, preSolvedStairs))
+                return;
+        }
+
+        bool warm;
+        lock (s_planGate) warm = s_plansByZone != null && s_plansBySource != null;
+        if (!warm)
+        {
+            ForgetBuildableStaircases();
+            return;
+        }
+
+        List<RoadCrossing> islandCrossings = RoadNetworkGenerator.CrossingsSnapshot().FindAll(c => c.Island == tag);
+        islandCrossings.Sort(RoadNetworkGenerator.CompareCrossingsCanonical);
+        var islandRuns = new List<StairRun>();
+        foreach (StairRun run in StairStructures.Runs)
+            if (run.Island == tag) islandRuns.Add(run);
+        islandRuns.Sort(StairStructures.CompareCanonical);
+
+        if (!TryAppendStructures(world, islandCrossings, islandRuns))
+            InvalidatePlans();
+    }
+
+    /// <summary>
+    /// Incrementally solves and merges <paramref name="crossings"/> and <paramref name="runs"/> into the warm plan caches
+    /// without wiping already-cached structures. Leaves a cold cache cold and returns true; returns false when the caller
+    /// should fall back to <see cref="InvalidatePlans"/>.
+    /// </summary>
+    internal static bool TryAppendStructures(
+        WorldGenerator? world,
+        IReadOnlyList<RoadCrossing> crossings,
+        IReadOnlyList<StairRun> runs)
+    {
+        bool warm;
+        lock (s_planGate)
+        {
+            warm = s_plansByZone != null && s_plansBySource != null;
+            if (!warm)
+            {
+                ForgetBuildableStaircases();
+                return true;
+            }
+        }
+        if (crossings.Count == 0 && runs.Count == 0)
+        {
+            ForgetBuildableStaircases();
+            return true;
+        }
+        if (world == null) return false;
+
+        int seed = world.GetSeed();
+        List<StructurePiece>? bridgePieces = null;
+        if (crossings.Count > 0)
+        {
+            bridgePieces = new List<StructurePiece>();
+            foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(crossings))
+                bridgePieces.AddRange(BridgeStructures.PlanCrossing(crossing, world, seed));
+        }
+        List<StructurePiece>? stairPieces = null;
+        if (runs.Count > 0)
+        {
+            stairPieces = new List<StructurePiece>();
+            for (int i = 0; i < runs.Count; i++)
+                stairPieces.AddRange(StairStructures.PlanRun(runs[i], world));
+        }
+        return TryAppendPlannedPieces(bridgePieces, stairPieces);
+    }
+
+    /// <summary>
+    /// Incrementally merges already-planned bridge and staircase pieces into the warm plan caches without solving on the
+    /// main thread. Leaves a cold cache cold and returns true; returns false when the caller should fall back to
+    /// <see cref="InvalidatePlans"/>.
+    /// </summary>
+    internal static bool TryAppendPlannedPieces(
+        IReadOnlyList<StructurePiece>? bridgePieces,
+        IReadOnlyList<StructurePiece>? stairPieces)
+    {
+        lock (s_planGate)
+        {
+            if (s_plansByZone == null || s_plansBySource == null)
+            {
+                ForgetBuildableStaircases();
+                return true;
+            }
+
+            IStructureSource? bridgeSource = null;
+            IStructureSource? stairSource = null;
+            for (int i = 0; i < Sources.Count; i++)
+            {
+                if (Sources[i] is BridgeStructures || Sources[i].LogTag == "[BRIDGES]") bridgeSource = Sources[i];
+                else if (Sources[i] is StairStructures || Sources[i].LogTag == "[STAIRS]") stairSource = Sources[i];
+            }
+
+            if (bridgePieces != null && bridgePieces.Count > 0)
+            {
+                if (bridgeSource == null || !s_plansBySource.TryGetValue(bridgeSource, out var byZone))
+                    return false;
+                var touchedZones = new HashSet<Vector2s>();
+                for (int p = 0; p < bridgePieces.Count; p++)
+                    touchedZones.Add(AddPieceToCache(bridgePieces[p], s_plansByZone, byZone));
+                Log.LogInfo($"{bridgeSource.LogTag} appended {bridgePieces.Count} pieces across {touchedZones.Count} zones (incremental)");
+            }
+
+            if (stairPieces != null && stairPieces.Count > 0)
+            {
+                if (stairSource == null || !s_plansBySource.TryGetValue(stairSource, out var byZone))
+                    return false;
+                var touchedZones = new HashSet<Vector2s>();
+                for (int p = 0; p < stairPieces.Count; p++)
+                    touchedZones.Add(AddPieceToCache(stairPieces[p], s_plansByZone, byZone));
+                Log.LogInfo($"{stairSource.LogTag} appended {stairPieces.Count} pieces across {touchedZones.Count} zones (incremental)");
+            }
+
+            ForgetBuildableStaircases();
+            return true;
+        }
+    }
+
+    private static Vector2s AddPieceToCache(
+        StructurePiece piece,
+        Dictionary<Vector2s, List<StructurePiece>> plansByZone,
+        Dictionary<Vector2s, List<StructurePiece>> byZone)
+    {
+        Vector2s zone = ZoneSystem.GetZone(piece.Position);
+        if (!plansByZone.TryGetValue(zone, out List<StructurePiece>? list))
+        {
+            list = new List<StructurePiece>();
+            plansByZone[zone] = list;
+        }
+        list.Add(piece);
+        if (!byZone.TryGetValue(zone, out List<StructurePiece>? own))
+        {
+            own = new List<StructurePiece>();
+            byZone[zone] = own;
+        }
+        own.Add(piece);
+        return zone;
+    }
+
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
     public static void InvalidatePlans()
     {
@@ -551,19 +708,7 @@ public static class StructurePlans
                 int total = 0;
                 foreach (StructurePiece piece in source.Plan(WorldGenerator.instance, seed))
                 {
-                    Vector2s zone = ZoneSystem.GetZone(piece.Position);
-                    if (!plansByZone.TryGetValue(zone, out List<StructurePiece>? list))
-                    {
-                        list = new List<StructurePiece>();
-                        plansByZone[zone] = list;
-                    }
-                    list.Add(piece);
-                    if (!byZone.TryGetValue(zone, out List<StructurePiece>? own))
-                    {
-                        own = new List<StructurePiece>();
-                        byZone[zone] = own;
-                    }
-                    own.Add(piece);
+                    AddPieceToCache(piece, plansByZone, byZone);
                     total++;
                 }
                 if (total > 0)

@@ -794,6 +794,7 @@ public static partial class StructureEnds
 
     private static Options AtSite(End natural, bool adopt, Road road, Func<Vector2, float> ground, float cap, int most, RoadRules rules, bool any = false, bool allowRowStairs = false)
     {
+        RoadLifecycleManager.ThrowIfCancellationRequested();
         var (path, at, step, bound, roadAtBound, isStep, width, earthGround) = road;
         t_waysOffered = t_waysReached = t_waysLanded = 0;
         t_waysUnderFloor = t_landsRefused = t_landsPastCap = t_landsStepCut = 0;

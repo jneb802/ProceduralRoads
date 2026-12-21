@@ -106,7 +106,6 @@ public static class ManualRoadCommands
     private static void Execute(Terminal.ConsoleEventArgs args, string operation)
     {
         var outcome = new Outcome();
-        bool awaitingLaunch = false;
         // A road is in the network once the grid's version moves, whatever throws after that.
         int versionBefore = RoadSpatialGrid.RoadNetworkVersion;
         try
@@ -158,6 +157,8 @@ public static class ManualRoadCommands
                         rules = RoadRules.FromConfig().WithTheNetworksWear();
                         // The marks as they stand now: marks added while the search runs wait for the next build.
                         points = draft.Points.ToList();
+                        if (points.Count > 0 && StagedIslands.ManualRoadRefusalOn(points[0]) is string waitingMark)
+                            throw new InvalidOperationException(waitingMark);
                         if (points.Count > 0) SayIfNoNetwork(args, rules, points[0]);
                         clearDraft = true; break;
                     default: throw new ArgumentException("Use road_mark add, list, undo, build, clear or cancel.");
@@ -166,6 +167,8 @@ public static class ManualRoadCommands
             else if (operation == "connect")
             {
                 Vector2 at = Position(words);
+                if (StagedIslands.ManualRoadRefusalOn(at) is string waitingConnect)
+                    throw new InvalidOperationException(waitingConnect);
                 // No network on this island: refused before anything is asked or searched.
                 rules = RoadRules.FromConfig().WithTheNetworksWear();
                 if (ManualRoads.NoNetworkOn(rules, at)) throw new InvalidOperationException(ManualRoads.NoNetworkSaid(connect: true));
@@ -184,35 +187,63 @@ public static class ManualRoadCommands
             {
                 points = ManualRoadDraft.ParsePath(words);
                 rules = RoadRules.FromConfig().WithTheNetworksWear();
+                if (points.Count > 0 && StagedIslands.ManualRoadRefusalOn(points[0]) is string waitingPath)
+                    throw new InvalidOperationException(waitingPath);
                 if (points.Count > 0) SayIfNoNetwork(args, rules, points[0]);
             }
             if (ManualRoads.Busy) { args.Context.AddString(ManualRoads.SearchBusy); return; }
-            // Asked now (every refusal before the search, on this thread); the start line printed; the search runs beside the
-            // game with the world held (RoadLifecycleManager.HoldsTheWorld), and its result is said on this thread when it ends.
             bool connect = operation == "connect";
-            ManualRoads.Request request = ManualRoads.BeginSearch(rules, points, connect, force, location, budget, args.Context.AddString);
-            awaitingLaunch = true;
-            args.Context.AddString(ManualRoads.SearchStarting(points, connect));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            SearchThen(() => ManualRoads.SearchFor(request), (plan, thrown) =>
+            void LaunchSearch()
             {
-                awaitingLaunch = false; // The callback can run inline in the command's try block.
-                if (ManualRoads.EndSearch()) { plan = null; thrown = new OperationCanceledException(); }
-                Log.LogInfo(FormattableString.Invariant($"Manual road: searched in {clock.Elapsed.TotalMilliseconds:F0} ms, the world held meanwhile."));
-                var searched = new Outcome();
-                int before = RoadSpatialGrid.RoadNetworkVersion;
+                var launched = new Outcome();
+                bool launching = false;
+                int beforeLaunch = RoadSpatialGrid.RoadNetworkVersion;
                 try
                 {
-                    if (thrown != null) Fail(args, thrown, searched, before);
-                    else Complete(args, operation, plan!, draft, clearDraft, actor, searched);
+                    RequireSoloBuild();
+                    // Asked now (every refusal before the search, on this thread); the start line printed; the search runs beside the
+                    // game with the world held (RoadLifecycleManager.HoldsTheWorld), and its result is said on this thread when it ends.
+                    ManualRoads.Request request = ManualRoads.BeginSearch(rules, points, connect, force, location, budget, args.Context.AddString);
+                    launching = true;
+                    args.Context.AddString(ManualRoads.SearchStarting(points, connect));
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    SearchThen(() => ManualRoads.SearchFor(request), (plan, thrown) =>
+                    {
+                        launching = false; // The callback can run inline in the command's try block.
+                        if (ManualRoads.EndSearch()) { plan = null; thrown = new OperationCanceledException(); }
+                        Log.LogInfo(FormattableString.Invariant($"Manual road: searched in {clock.Elapsed.TotalMilliseconds:F0} ms, the world held meanwhile."));
+                        var searched = new Outcome();
+                        int before = RoadSpatialGrid.RoadNetworkVersion;
+                        try
+                        {
+                            if (thrown != null) Fail(args, thrown, searched, before);
+                            else Complete(args, operation, plan!, draft, clearDraft, actor, searched);
+                        }
+                        catch (Exception ex) { Fail(args, ex, searched, before); }
+                    });
                 }
-                catch (Exception ex) { Fail(args, ex, searched, before); }
-            });
+                catch (Exception ex)
+                {
+                    // A synchronous launch failure has no completion callback to release the world.
+                    if (launching) ManualRoads.EndSearch();
+                    Fail(args, ex, launched, beforeLaunch);
+                }
+            }
+            ManualRoads.ValidateBeforeYield(rules, points, connect, location);
+            if (OffMainThread != null)
+            {
+                if (StagedIslands.PauseForManualRoad() is string pausing)
+                {
+                    args.Context.AddString(pausing);
+                    ManualRoads.WaitForStaged(LaunchSearch, ex => Fail(args, ex, new Outcome(), RoadSpatialGrid.RoadNetworkVersion));
+                    return;
+                }
+            }
+            else StagedIslands.PauseAndDrainForManualRoad();
+            LaunchSearch();
         }
         catch (Exception ex)
         {
-            // A synchronous launch failure has no completion callback to release the world.
-            if (awaitingLaunch) ManualRoads.EndSearch();
             Fail(args, ex, outcome, versionBefore);
         }
     }

@@ -30,6 +30,11 @@ internal static partial class GenerationMemory
     internal static bool OneMoreFits(long? available, int building) =>
         available is not long free || free >= ReserveBytes + IslandShareBytes * (building + 1L);
 
+    /// <summary>What one more island needs beside <paramref name="building"/> being built, against <paramref name="available"/>
+    /// (<see cref="OneMoreFits"/>): the words of every "waits" line (the run's admission, the staged queue's).</summary>
+    internal static string Needs(long? available, int building) =>
+        $"{Gb(available)} available, {Gb(ReserveBytes + IslandShareBytes * (building + 1L))} needed with {building} being built";
+
     /// <summary>The islands of one generation let start by the memory they may take: before
     /// each island starts the machine's available memory is read; the island starts when one more fits
     /// (<see cref="OneMoreFits"/>), else it waits for an island being built to finish, and starts at once when none is being
@@ -64,6 +69,9 @@ internal static partial class GenerationMemory
         /// <summary>Islands being built now.</summary>
         internal int Building { get { lock (m_gate) return m_building; } }
 
+        /// <summary>Islands let start so far.</summary>
+        internal int Started { get { lock (m_gate) return m_started; } }
+
         /// <summary>Island <paramref name="island"/> starts once it may (see the class); throws if the generation is cancelled
         /// while it waits (the waiter is woken by <see cref="Wake"/>).</summary>
         internal void Enter(int island, CancellationToken cancellation)
@@ -85,8 +93,7 @@ internal static partial class GenerationMemory
                         {
                             waits = true;
                             Waited++;
-                            m_log?.Invoke($"[ROADS] memory: island {island} waits for an island to finish: {Gb(available)} available, " +
-                                $"{Gb(ReserveBytes + IslandShareBytes * (m_building + 1L))} needed with {m_building} being built");
+                            m_log?.Invoke($"[ROADS] memory: island {island} waits for an island to finish: {Needs(available, m_building)}");
                         }
                     }
                     Monitor.Wait(m_gate);
@@ -100,7 +107,7 @@ internal static partial class GenerationMemory
 
         /// <summary>The admission of the generation being built now (GenerationWork.Compute), asked by the last island's layouts
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
-        internal static IslandAdmission? Running;
+        internal static volatile IslandAdmission? Running;
 
         /// <summary>A layout laid ahead on a spare worker starts as one more island would (<see cref="OneMoreFits"/>, the same
         /// decision, each one a share while it runs), never ahead of an island waiting to start; it does not wait: false, and the

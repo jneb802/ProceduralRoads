@@ -21,6 +21,7 @@ public static class ViaductCommands
 
     private static void List(Terminal.ConsoleEventArgs args)
     {
+        if (ConsoleCommands.GenerationBusy(args)) return;
         WorldGenerator? world = WorldGenerator.instance;
         if (world == null) { args.Context.AddString("No world."); return; }
         int count = 20;

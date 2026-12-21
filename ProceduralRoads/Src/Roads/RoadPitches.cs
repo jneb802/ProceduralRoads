@@ -110,6 +110,27 @@ public static class RoadPitches
         }
     }
 
+    /// <summary>Hidden island <paramref name="tag"/>'s pitches in the order it stored them (its spend), each with what its last resort
+    /// was for, for its checkpoint (IslandImage).</summary>
+    internal static void WriteIsland(System.IO.BinaryWriter w, int tag)
+    {
+        List<(Pitch pitch, string? what)> mine;
+        lock (s_stored) mine = s_stored.FindAll(s => s.island == tag).ConvertAll(s => (s.pitch, s.what));
+        CheckpointCodec.WriteRecords(w, mine);
+    }
+
+    /// <summary>Hidden island <paramref name="tag"/>'s pitches read back (<see cref="WriteIsland"/>) where it has none, after the
+    /// ledger's others as it records them.</summary>
+    internal static void ReadIsland(System.IO.BinaryReader r, int tag)
+    {
+        var mine = CheckpointCodec.ReadRecords<(Pitch pitch, string? what)>(r);
+        lock (s_stored)
+        {
+            if (s_stored.Exists(s => s.island == tag)) throw new System.InvalidOperationException($"island {tag} already has pitches");
+            foreach (var (pitch, what) in mine) s_stored.Add((tag, pitch, what));
+        }
+    }
+
     /// <summary>The points of the last climb on this thread too steep for its rests (<see cref="PlacePitches"/>), for the
     /// planner's refusal (RoadSpatialGrid.RefusedAt).</summary>
     [System.ThreadStatic] internal static List<Vector2>? t_tooSteepForRests;
@@ -841,17 +862,20 @@ public static class RoadPitches
 
     private const int PitchesFormat = 1;
 
-    /// <summary>The world's pitches as a save keeps them (RoadNetworkPersistence): each one's length, steepest grade and points.</summary>
+    /// <summary>The world's pitches as a save keeps them (RoadNetworkPersistence): each one's length, steepest grade and points;
+    /// an island hidden while it builds (CrossIslandReads) is neither saved nor sent, nor counted in <see cref="Stored"/>.</summary>
     internal static byte[] Serialize()
     {
         using var ms = new System.IO.MemoryStream();
         using (var writer = new System.IO.BinaryWriter(ms))
         {
             writer.Write(PitchesFormat);
+            CrossIslandReads.View view = CrossIslandReads.Capture();
             lock (s_stored)
             {
-                writer.Write(s_stored.Count);
-                foreach (var (_, p, _) in s_stored)
+                var saved = s_stored.FindAll(s => view.SeesAll || view.Sees(s.island));
+                writer.Write(saved.Count);
+                foreach (var (_, p, _) in saved)
                 {
                     writer.Write(p.Length);
                     writer.Write(p.Steepest);
@@ -895,11 +919,14 @@ public static class RoadPitches
     /// <summary>Every pitch the world stores (count, metres, longest), for the generation summary.</summary>
     internal static (int count, float metres, float longest) Stored()
     {
+        CrossIslandReads.View view = CrossIslandReads.Capture();
         lock (s_stored)
         {
             float metres = 0f, longest = 0f;
-            foreach (var (_, p, _) in s_stored) { metres += p.Length; longest = Mathf.Max(longest, p.Length); }
-            return (s_stored.Count, metres, longest);
+            int count = 0;
+            foreach (var (island, p, _) in s_stored)
+                if (view.SeesAll || view.Sees(island)) { count++; metres += p.Length; longest = Mathf.Max(longest, p.Length); }
+            return (count, metres, longest);
         }
     }
 

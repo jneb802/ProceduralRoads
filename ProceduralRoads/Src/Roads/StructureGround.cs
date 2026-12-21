@@ -136,14 +136,44 @@ public static class StructureGround
 
     /// <summary>The ground the saved structures were laid on, by whole-metre vertex. Read by every terrain write.</summary>
     private static readonly ConcurrentDictionary<(int, int), float> s_held = new();
+    /// <summary>Per-thread temporary held ground used while pre-planning a hidden staged island on its worker thread,
+    /// mirroring <see cref="Hold"/> before <see cref="StairStructures.FoldStaged"/> publishes the island's settled ground.</summary>
+    [ThreadStatic] private static Dictionary<(int, int), float>? t_stagedHeld;
     private static int s_version;
 
     /// <summary>Monotonic version incremented whenever held ground changes (<see cref="Hold"/>, <see cref="Rebuild"/>).</summary>
     internal static int Version => System.Threading.Volatile.Read(ref s_version);
 
     /// <summary>The ground a saved structure was laid on at a whole-metre vertex, null where none stands. Any thread.</summary>
-    public static float? Held(Vector2 vertex) =>
-        s_held.TryGetValue((Mathf.RoundToInt(vertex.x), Mathf.RoundToInt(vertex.y)), out float h) ? h : null;
+    public static float? Held(Vector2 vertex)
+    {
+        var key = (Mathf.RoundToInt(vertex.x), Mathf.RoundToInt(vertex.y));
+        if (s_held.TryGetValue(key, out float h)) return h;
+        return t_stagedHeld != null && t_stagedHeld.TryGetValue(key, out h) ? h : null;
+    }
+
+    /// <summary>Temporarily exposes <paramref name="runs"/>' settled ground to <see cref="Held"/> on this thread alone
+    /// (with <see cref="s_held"/> taking precedence, matching <see cref="Hold"/>) while pre-planning a hidden staged island.</summary>
+    internal static IDisposable WithTemporaryHeld(IEnumerable<StairRun> runs)
+    {
+        Dictionary<(int, int), float>? prev = t_stagedHeld;
+        var map = prev != null ? new Dictionary<(int, int), float>(prev) : new Dictionary<(int, int), float>();
+        foreach (StairRun run in runs)
+            foreach (GroundPin pin in run.Ground)
+            {
+                var key = (pin.X, pin.Z);
+                if (!map.ContainsKey(key)) map[key] = pin.Height;
+            }
+        t_stagedHeld = map.Count > 0 ? map : null;
+        return new TemporaryHeldScope(prev);
+    }
+
+    private sealed class TemporaryHeldScope : IDisposable
+    {
+        private readonly Dictionary<(int, int), float>? m_prev;
+        internal TemporaryHeldScope(Dictionary<(int, int), float>? prev) => m_prev = prev;
+        public void Dispose() => t_stagedHeld = m_prev;
+    }
 
     /// <summary>
     /// The ground a structure's pieces stand on, to save with it: the finished ground (<paramref name="vertex"/>) at every

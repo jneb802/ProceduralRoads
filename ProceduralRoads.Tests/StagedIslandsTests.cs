@@ -821,4 +821,133 @@ public class StagedIslandsTests : IDisposable
             scope.Dispose();
         }
     }
+
+    /// <summary>Two Meadows islands each bisected near z = 0 by a crossable river (connected at the far north/south ends
+    /// so IslandDetector keeps each island whole while the pathfinder bridges the river), for end-to-end verification of
+    /// worker pre-solving and incremental StructurePlans publishing.</summary>
+    private sealed class TwoRiverIslands : WorldGenerator
+    {
+        private static bool OnIsland(float x, float z, out float dx)
+        {
+            if (Math.Abs(z) < 400f)
+            {
+                if (Math.Abs(x + 1800f) < 400f) { dx = Math.Abs(x + 1800f); return true; }
+                if (Math.Abs(x - 1800f) < 400f) { dx = Math.Abs(x - 1800f); return true; }
+            }
+            dx = 0f;
+            return false;
+        }
+        public override float GetHeight(float x, float z)
+        {
+            if (!OnIsland(x, z, out float dx)) return 0f;
+            if (dx < 10f) return 27.5f;
+            return 32.5f;
+        }
+        public override Heightmap.Biome GetBiome(float x, float z, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>
+            OnIsland(x, z, out _) ? Heightmap.Biome.Meadows : Heightmap.Biome.Ocean;
+        public override void GetRiverWeight(float x, float z, out float weight, out float width)
+        {
+            if (OnIsland(x, z, out float dx) && dx < 20f)
+            {
+                weight = Mathf.Clamp01(1f - dx / 20f);
+                width = weight > 0f ? 28f : 0f;
+            }
+            else { weight = width = 0f; }
+        }
+        public override int GetSeed() => 78;
+    }
+
+    /// <summary>Publishing a background staged island into a warm StructurePlans cache uses the worker's precomputed
+    /// burial settlement, structure reach, and planned pieces without invalidating already-cached islands or solving
+    /// bridges on the main thread, producing bit-identical plans to a cold rebuild.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task StagedIslandPublishPreservesWarmPlansWithZeroMainThreadBridgeSolvingAndMatchesColdRebuild()
+    {
+        using var scope = new ValheimWorldScope()
+            .WithWorld(new TwoRiverIslands()).WithZdos().WithZoneSystem().WithScene().WithNetwork(server: true);
+        using var config = new TestConfig();
+        RoadNetworkGenerator.Reset();
+        RoadTerrainModifier.ResetForWorld();
+        RoadNetworkGenerator.GenerateOnLoad = true;
+        ProceduralRoadsPlugin.IslandRoadPercentage.Value = 100;
+        RoadParallel.Configured = 2;
+        try
+        {
+            foreach (var (name, x, z) in new[]
+            {
+                ("StartTemple", -1900f, 0f), ("WoodVillage1", -1700f, 0f), ("WoodFarm1", -1700f, 90f),
+                ("Eikthyrnir", 1700f, 0f), ("WoodVillage1", 1900f, 0f), ("WoodFarm1", 1900f, 90f),
+            })
+                TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+                {
+                    m_position = new Vector3(x, 33f, z),
+                    m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 12 },
+                });
+            RoadLifecycleManager.OnZoneSystemStart(ZoneSystem.instance!);
+            RoadNetworkGenerator.MarkLocationsReady();
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            RoadLifecycleManager.RunToEndForTests();
+            Assert.True(StagedIslands.Holds);
+            Assert.Equal(1, StagedIslands.Left);
+
+            // Warm StructurePlans on the starter island and record starter-only baseline.
+            int starterPieces = StructurePlans.TotalPlannedPieces;
+            Assert.True(starterPieces > 0, $"expected starter island bridge pieces (points={RoadSpatialGrid.StoredPointRecords}, crossings={RoadNetworkGenerator.CrossingsSnapshot().Count}, stairs={StairStructures.Runs.Count})");
+            int buildsBefore = StructurePlans.Builds;
+
+            // Start the background island and wait until its worker completes (including PrepareStagedPublish).
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            StagedIslands.Attempt attempt = Assert.Single(StagedIslands.Building);
+            await attempt.Work;
+            Assert.True(attempt.Work.IsCompleted);
+            Assert.NotNull(attempt.Prepared);
+
+            // Publish on the main thread: zero full plan rebuilds, zero main-thread bridge solves.
+            int bridgeSolvesBeforePublish = BridgeStructures.Solves;
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            Assert.Equal(buildsBefore, StructurePlans.Builds);
+            Assert.Equal(bridgeSolvesBeforePublish, BridgeStructures.Solves);
+            Assert.True(StructurePlans.TotalPlannedPieces > starterPieces, "expected staged island bridge pieces to enter warm plans");
+
+            // Snapshot warm incrementally-merged plans, then invalidate and compare bit-for-bit against a cold rebuild.
+            var incremental = new Dictionary<Vector2s, List<StructurePiece>>();
+            foreach (Vector2s zone in StructurePlans.PlannedZones)
+                incremental[zone] = new List<StructurePiece>(StructurePlans.PlanFor(zone)!);
+
+            StructurePlans.InvalidatePlans();
+            var cold = new Dictionary<Vector2s, List<StructurePiece>>();
+            foreach (Vector2s zone in StructurePlans.PlannedZones)
+                cold[zone] = new List<StructurePiece>(StructurePlans.PlanFor(zone)!);
+
+            Assert.Equal(cold.Keys.OrderBy(z => z.x).ThenBy(z => z.y), incremental.Keys.OrderBy(z => z.x).ThenBy(z => z.y));
+            foreach (Vector2s zone in cold.Keys)
+            {
+                List<StructurePiece> exp = cold[zone], act = incremental[zone];
+                Assert.Equal(exp.Count, act.Count);
+                for (int i = 0; i < exp.Count; i++)
+                {
+                    Assert.Equal(exp[i].Prefab, act[i].Prefab);
+                    Assert.Equal(exp[i].Kind, act[i].Kind);
+                    Assert.Equal(FloatBitsOf(exp[i].Position.x), FloatBitsOf(act[i].Position.x));
+                    Assert.Equal(FloatBitsOf(exp[i].Position.y), FloatBitsOf(act[i].Position.y));
+                    Assert.Equal(FloatBitsOf(exp[i].Position.z), FloatBitsOf(act[i].Position.z));
+                    Assert.Equal(FloatBitsOf(exp[i].YawDegrees), FloatBitsOf(act[i].YawDegrees));
+                    Assert.Equal(FloatBitsOf(exp[i].HealthFraction), FloatBitsOf(act[i].HealthFraction));
+                    Assert.Equal(exp[i].Kit, act[i].Kit);
+                    Assert.Equal(
+                        exp[i].StructureZones?.OrderBy(z => z.x).ThenBy(z => z.y).ToArray(),
+                        act[i].StructureZones?.OrderBy(z => z.x).ThenBy(z => z.y).ToArray());
+                }
+            }
+        }
+        finally
+        {
+            StagedIslands.End();
+            if (ZoneSystem.instance != null) RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
+            RoadNetworkGenerator.Reset();
+        }
+    }
+
+    private static int FloatBitsOf(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
 }

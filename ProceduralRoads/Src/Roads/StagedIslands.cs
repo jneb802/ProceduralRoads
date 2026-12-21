@@ -844,6 +844,9 @@ internal static class StagedIslands
         /// <summary>When it was told to stop (<see cref="TellStop"/>), when a worker of it first read that (<see cref="ThrowIfStopped"/>),
         /// and when its work ended: Stopwatch timestamps, 0 for not yet (<see cref="Stop"/>'s line).</summary>
         internal long StopTold, StopSeen, Ended;
+        /// <summary>Burial settlement, structure reach, and planned pieces precomputed on the attempt's worker thread before
+        /// it returns, consumed by <see cref="RoadNetworkGenerator.PublishStagedIsland"/> on the main thread.</summary>
+        internal RoadNetworkGenerator.StagedPublishPrep? Prepared;
         internal Attempt(int tag, long generation, System.Func<Vector2s, bool> affects, System.Func<Vector2, bool> onLand)
         { Tag = tag; Generation = generation; Affects = affects; OnLand = onLand; }
     }
@@ -875,7 +878,11 @@ internal static class StagedIslands
     /// thread; one attempt per island at a time, beside those of other islands.
     /// </summary>
     internal static Attempt Start(int tag, System.Func<Vector2s, bool> affects, System.Func<Vector2, bool> onLand,
-        System.Action<System.Threading.CancellationToken> work, int after = 0)
+        System.Action<System.Threading.CancellationToken> work, int after = 0) =>
+        Start(tag, affects, onLand, (_, stop) => work(stop), after);
+
+    private static Attempt Start(int tag, System.Func<Vector2s, bool> affects, System.Func<Vector2, bool> onLand,
+        System.Action<Attempt, System.Threading.CancellationToken> work, int after = 0)
     {
         if (BuildingIsland(tag) != null) throw new System.InvalidOperationException($"island {tag} is already being built off the main thread");
         CrossIslandReads.Hide(tag);
@@ -886,7 +893,7 @@ internal static class StagedIslands
         // Built with checkpoints where the run has a store (CheckpointWriter.Island), on the attempt's own thread.
         attempt.Work = System.Threading.Tasks.Task.Factory.StartNew(() =>
             {
-                try { using (CheckpointWriter.Island(tag, attempt.Generation, stop, after)) work(stop); }
+                try { using (CheckpointWriter.Island(tag, attempt.Generation, stop, after)) work(attempt, stop); }
                 finally { System.Threading.Volatile.Write(ref attempt.Ended, System.Diagnostics.Stopwatch.GetTimestamp()); }
             },
             System.Threading.CancellationToken.None,
@@ -911,12 +918,13 @@ internal static class StagedIslands
         bool unchanged = ReachUnchanged(work, place);
         s_checkpointExplored.Remove(place + 1);
         CheckpointStore.Kept? resume = CheckpointWriter.BuildsOn(place + 1, unchanged);
-        Attempt attempt = Start(place + 1, zones.Contains, p => island.ContainsPoint(p.x, p.y), stop =>
+        Attempt attempt = Start(place + 1, zones.Contains, p => island.ContainsPoint(p.x, p.y), (a, stop) =>
         {
 #if ROADS_TESTS
             BeforeLaterBuildForTests?.Invoke();
 #endif
-            work.BuildLater(place, stop, resume);
+            RoadNetworkGenerator.StagedPublishPrep? prep = work.BuildLater(place, stop, resume);
+            System.Threading.Volatile.Write(ref a.Prepared, prep);
         }, after: resume?.Number ?? 0);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {place + 1} (id {island.Id}) started in the background" +
             (StartingAreaPending ? " beside the starting area" : "") + $" ({Building.Count} being built there now)");
@@ -948,7 +956,8 @@ internal static class StagedIslands
         if (fault == null && attempt.Work.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && Publishes(attempt))
         {
             LeavesQueue(work, place);
-            fault = RoadNetworkGenerator.PublishStagedIsland(work, attempt.Tag, attempt.OnLand);
+            fault = RoadNetworkGenerator.PublishStagedIsland(work, attempt.Tag, attempt.OnLand,
+                System.Threading.Volatile.Read(ref attempt.Prepared));
             if (fault == null) { Shown(attempt); return true; }
         }
         if (fault != null) Failed(work, attempt.Tag, fault);

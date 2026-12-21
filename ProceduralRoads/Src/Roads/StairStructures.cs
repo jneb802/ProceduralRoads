@@ -826,12 +826,13 @@ public sealed class StairStructures : IStructureSource
     /// </summary>
     public static int SettleOnFinishedGround(Func<int, int, float> vertex, IDictionary<string, int>? byPrefab = null, int? island = null)
     {
-        int dropped = 0;
+        List<StairRun> runs;
         lock (s_runs)
-            foreach (StairRun run in s_runs)
-                // Every island but one hidden while it builds (its own publish settles it, with its tag).
-                if (island == null ? !CrossIslandReads.IsHidden(run.Island) : run.Island == island)
-                    dropped += Settle(run, vertex, byPrefab);
+            // Every island but one hidden while it builds (its own publish settles it, with its tag).
+            runs = s_runs.FindAll(run => island == null ? !CrossIslandReads.IsHidden(run.Island) : run.Island == island);
+        int dropped = 0;
+        foreach (StairRun run in runs)
+            dropped += Settle(run, vertex, byPrefab);
         // The cut floor from the pieces that stand, as a loaded network makes it (Replace).
         if (dropped > 0) { RebuildWalkFloor(); if (island is not int only || !CrossIslandReads.IsHidden(only)) StructurePlans.InvalidatePlans(); }
         return dropped;
@@ -869,18 +870,21 @@ public sealed class StairStructures : IStructureSource
         if (!CrossIslandReads.IsHidden(run.Island)) StructurePlans.InvalidatePlans();
     }
 
+    /// <summary>Canonical ordering of two runs by endpoints.</summary>
+    internal static int CompareCanonical(StairRun a, StairRun b)
+    {
+        int c = a.From.x.CompareTo(b.From.x);
+        if (c == 0) c = a.From.y.CompareTo(b.From.y);
+        if (c == 0) c = a.To.x.CompareTo(b.To.x);
+        return c != 0 ? c : a.To.y.CompareTo(b.To.y);
+    }
+
     /// <summary>Runs in a fixed order, whichever island laid its runs first:
     /// generation lays islands in parallel, and the saved bytes must not
     /// depend on which finished first.</summary>
     public static void SortCanonical()
     {
-        lock (s_runs) CrossIslandReads.SortShown(s_runs, r => r.Island, (a, b) =>
-        {
-            int c = a.From.x.CompareTo(b.From.x);
-            if (c == 0) c = a.From.y.CompareTo(b.From.y);
-            if (c == 0) c = a.To.x.CompareTo(b.To.x);
-            return c != 0 ? c : a.To.y.CompareTo(b.To.y);
-        });
+        lock (s_runs) CrossIslandReads.SortShown(s_runs, r => r.Island, CompareCanonical);
         StairKeepOut.PartsChanged(0);
     }
 
@@ -889,19 +893,25 @@ public sealed class StairStructures : IStructureSource
     public IEnumerable<StructurePiece> Plan(WorldGenerator world, int seed)
     {
         foreach (StairRun run in Runs)
-        {
-            List<StructurePiece> pieces = PiecesOf(run, world);
-            // Held back whole, as a bridge is, by every zone its pieces' bodies reach (StructurePlans.HoldWhole).
-            StructurePlans.HoldWhole(pieces);
-            StairRun saved = run;
-            var planned = new PlannedSite(pieces, () => BuiltStairs.Of(saved) != null, w => Build(saved, w, RoadRules.OfNetwork, pieces));
-            foreach (StructurePiece piece in pieces)
-            {
-                piece.Site = planned;
-                piece.Staircase = run;
+            foreach (StructurePiece piece in PlanRun(run, world))
                 yield return piece;
-            }
+    }
+
+    /// <summary>Plans a single staircase run into its held-whole pieces with its <see cref="PlannedSite"/> and
+    /// <see cref="StructurePiece.Staircase"/> attached.</summary>
+    internal static List<StructurePiece> PlanRun(StairRun run, WorldGenerator world)
+    {
+        List<StructurePiece> pieces = PiecesOf(run, world);
+        // Held back whole, as a bridge is, by every zone its pieces' bodies reach (StructurePlans.HoldWhole).
+        StructurePlans.HoldWhole(pieces);
+        StairRun saved = run;
+        var planned = new PlannedSite(pieces, () => BuiltStairs.Of(saved) != null, w => Build(saved, w, RoadRules.OfNetwork, pieces));
+        foreach (StructurePiece piece in pieces)
+        {
+            piece.Site = planned;
+            piece.Staircase = run;
         }
+        return pieces;
     }
 
     /// <summary>Whether a piece kind is one a staircase's layout holds (steps, floors, fillers, columns and brackets): any

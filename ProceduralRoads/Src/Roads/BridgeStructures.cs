@@ -17,22 +17,30 @@ public sealed class BridgeStructures : IStructureSource
     public IEnumerable<StructurePiece> Plan(WorldGenerator world, int seed)
     {
         foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()))
-        {
-            List<StructurePiece> bridge = PiecesOf(crossing, world, seed, RoadRules.OfNetwork);
-            // Held back whole by every zone its pieces' bodies reach (StructurePlans.HoldWhole); started by the zones they are
-            // laid in, debris on the riverbed not counted.
-            StructurePlans.HoldWhole(bridge);
-            var bridgeZones = new HashSet<Vector2s>();
-            foreach (StructurePiece piece in bridge)
-                if (piece.Kind != StructurePieceKind.Debris)
-                    bridgeZones.Add(ZoneSystem.GetZone(piece.Position));
-            RoadCrossing site = crossing;
-            var planned = new PlannedSite(bridge, () => BuiltBridges.Of(site) != null, w => Build(site, w, w.GetSeed(), RoadRules.OfNetwork, bridge), bridgeZones);
-            foreach (StructurePiece piece in bridge)
-                piece.Site = planned;
-            foreach (StructurePiece piece in bridge)
+            foreach (StructurePiece piece in PlanCrossing(crossing, world, seed))
                 yield return piece;
-        }
+    }
+
+    /// <summary>Plans a single crossing site into its held-whole pieces with its <see cref="PlannedSite"/> attached.</summary>
+    internal static List<StructurePiece> PlanCrossing(RoadCrossing crossing, WorldGenerator world, int seed) =>
+        PlanCrossing(crossing, world, seed, RoadRules.OfNetwork);
+
+    /// <inheritdoc cref="PlanCrossing(RoadCrossing, WorldGenerator, int)"/>
+    internal static List<StructurePiece> PlanCrossing(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
+    {
+        List<StructurePiece> bridge = PiecesOf(crossing, world, seed, rules);
+        // Held back whole by every zone its pieces' bodies reach (StructurePlans.HoldWhole); started by the zones they are
+        // laid in, debris on the riverbed not counted.
+        StructurePlans.HoldWhole(bridge);
+        var bridgeZones = new HashSet<Vector2s>();
+        foreach (StructurePiece piece in bridge)
+            if (piece.Kind != StructurePieceKind.Debris)
+                bridgeZones.Add(ZoneSystem.GetZone(piece.Position));
+        RoadCrossing site = crossing;
+        var planned = new PlannedSite(bridge, () => BuiltBridges.Of(site) != null, w => Build(site, w, w.GetSeed(), RoadRules.OfNetwork, bridge), bridgeZones);
+        foreach (StructurePiece piece in bridge)
+            piece.Site = planned;
+        return bridge;
     }
 
     /// <summary>The kits a crossing is built in (<see cref="KitFor"/>). The numbers are the crossings record's (stored

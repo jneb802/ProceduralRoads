@@ -2180,21 +2180,24 @@ public static partial class RoadNetworkGenerator
     /// bytes must not depend on which finished first. Crossings by their banks, start points by position then label. No
     /// reader takes a crossing by its index or reads a road's crossings as a run (they are matched by banks, walked as
     /// sites, or counted), so the order within a road is not kept.</summary>
+    /// <summary>Canonical ordering of two crossings for saved records and distinct-site selection.</summary>
+    internal static int CompareCrossingsCanonical(RoadCrossing a, RoadCrossing b)
+    {
+        int c = a.FromBank.x.CompareTo(b.FromBank.x);
+        if (c == 0) c = a.FromBank.y.CompareTo(b.FromBank.y);
+        if (c == 0) c = a.ToBank.x.CompareTo(b.ToBank.x);
+        if (c == 0) c = a.ToBank.y.CompareTo(b.ToBank.y);
+        if (c == 0) c = a.Kind.CompareTo(b.Kind);
+        if (c == 0) c = a.Style.CompareTo(b.Style);
+        if (c == 0) c = a.ValleyJump.CompareTo(b.ValleyJump);
+        return c != 0 ? c : a.RiverbedHeight.CompareTo(b.RiverbedHeight);
+    }
+
     internal static void SortRecordsCanonical()
     {
         lock (m_recordGate)
         {
-            CrossIslandReads.SortShown(m_roadCrossings, c => c.Island, (a, b) =>
-            {
-                int c = a.FromBank.x.CompareTo(b.FromBank.x);
-                if (c == 0) c = a.FromBank.y.CompareTo(b.FromBank.y);
-                if (c == 0) c = a.ToBank.x.CompareTo(b.ToBank.x);
-                if (c == 0) c = a.ToBank.y.CompareTo(b.ToBank.y);
-                if (c == 0) c = a.Kind.CompareTo(b.Kind);
-                if (c == 0) c = a.Style.CompareTo(b.Style);
-                if (c == 0) c = a.ValleyJump.CompareTo(b.ValleyJump);
-                return c != 0 ? c : a.RiverbedHeight.CompareTo(b.RiverbedHeight);
-            });
+            CrossIslandReads.SortShown(m_roadCrossings, c => c.Island, CompareCrossingsCanonical);
             m_roadStartPoints.Sort((a, b) =>
             {
                 int c = a.position.x.CompareTo(b.position.x);
@@ -2782,7 +2785,7 @@ public static partial class RoadNetworkGenerator
         /// its share of the budget gives (RoadParallel.PricingWorkers, never fewer than two where the budget can flex, so its
         /// pricers never change mid-search); its prices are the serial ones whatever the worker count.
         /// </summary>
-        internal void BuildLater(int number, System.Threading.CancellationToken stop, CheckpointStore.Kept? resume = null)
+        internal StagedPublishPrep? BuildLater(int number, System.Threading.CancellationToken stop, CheckpointStore.Kept? resume = null)
         {
             Routed.TryRemove(number, out _);
             GenerationMemory.IslandAdmission admission = m_later.Enter(World);
@@ -2790,7 +2793,13 @@ public static partial class RoadNetworkGenerator
             {
                 // Its stop wakes it where it waits for memory (the admission), as a run's cancel wakes its islands.
                 using (stop.Register(admission.Wake))
+                {
                     BuildIsland(number, PitchShares()[number], admission, stop, resume, background: true);
+                    int tag = number + 1;
+                    if (stop.IsCancellationRequested || FailedIslands.Any(f => f.number == tag))
+                        return null;
+                    return PrepareStagedPublish(Rules, tag, stop);
+                }
             }
             finally { m_later.Exit(); }
         }
@@ -3357,14 +3366,95 @@ public static partial class RoadNetworkGenerator
     }
 
     /// <summary>
+    /// Publish inputs precomputed on a staged island's worker thread inside <see cref="CrossIslandReads.On{T}"/>:
+    /// settled staircases, structure reach zones, and planned bridge/stair pieces matching a cold
+    /// <see cref="StructurePlans"/> rebuild after <see cref="StairStructures.FoldStaged"/>.
+    /// </summary>
+    internal sealed class StagedPublishPrep
+    {
+        internal readonly HashSet<Vector2s> Reach;
+        internal readonly List<StructurePiece>? BridgePieces;
+        internal readonly List<StructurePiece>? StairPieces;
+        internal readonly WorldGenerator? PlannedWorld;
+
+        internal StagedPublishPrep(
+            HashSet<Vector2s> reach,
+            List<StructurePiece>? bridgePieces,
+            List<StructurePiece>? stairPieces,
+            WorldGenerator? plannedWorld)
+        {
+            Reach = reach;
+            BridgePieces = bridgePieces;
+            StairPieces = stairPieces;
+            PlannedWorld = plannedWorld;
+        }
+    }
+
+    /// <summary>
+    /// Settles hidden island <paramref name="tag"/>'s staircases on the finished ground (<see cref="DropBuriedPieces"/>),
+    /// computes the zones its structures reach (<see cref="ManualRoads.StairZones"/> and planned bridge zones), and
+    /// pre-plans its bridges and staircases with its settled ground held locally (<see cref="StructureGround.WithTemporaryHeld"/>).
+    /// Runs on the island's worker thread while <paramref name="tag"/> is still hidden, or on demand if
+    /// <see cref="PublishStagedIsland(GenerationWork, int, Func{Vector2, bool})"/> is called without precomputed work.
+    /// </summary>
+    internal static StagedPublishPrep PrepareStagedPublish(RoadRules rules, int tag, System.Threading.CancellationToken stop = default) =>
+        CrossIslandReads.On(tag, () =>
+        {
+            stop.ThrowIfCancellationRequested();
+            DropBuriedPieces(rules, tag);
+            stop.ThrowIfCancellationRequested();
+
+            List<StairRun> islandRuns = StairStructures.Runs.Where(r => r.Island == tag).ToList();
+            islandRuns.Sort(StairStructures.CompareCanonical);
+            List<RoadCrossing> islandCrossings = CrossingsSnapshot().Where(c => c.Island == tag).ToList();
+            islandCrossings.Sort(CompareCrossingsCanonical);
+            List<RoadCrossing> distinctSites = BridgeLayout.DistinctSites(islandCrossings);
+
+            var reach = new HashSet<Vector2s>();
+            ManualRoads.StairZones(islandRuns, reach);
+
+            WorldGenerator? world = WorldGenerator.instance;
+            if (world == null)
+                return new StagedPublishPrep(reach, null, null, null);
+
+            int seed = world.GetSeed();
+            bool sameRules = Equals(rules, RoadRules.OfNetwork);
+            var bridgePieces = sameRules ? new List<StructurePiece>() : null;
+            var stairPieces = sameRules ? new List<StructurePiece>() : null;
+
+            using (StructureGround.WithTemporaryHeld(islandRuns))
+            {
+                foreach (RoadCrossing crossing in distinctSites)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    List<StructurePiece> planned = BridgeStructures.PlanCrossing(crossing, world, seed, rules);
+                    reach.UnionWith(StructurePlans.ZonesOf(planned, debris: true));
+                    bridgePieces?.AddRange(planned);
+                }
+
+                if (stairPieces != null)
+                {
+                    foreach (StairRun run in islandRuns)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        stairPieces.AddRange(StairStructures.PlanRun(run, world));
+                    }
+                }
+            }
+
+            return new StagedPublishPrep(reach, bridgePieces, stairPieces, world);
+        });
+
+    /// <summary>
     /// Island <paramref name="tag"/> of <paramref name="work"/>, built hidden while the game played (staged generation,
     /// StagedIslands), published in one main-thread step as an append to the network, never as a new network:
-    /// what can fail is done while it is still hidden, as its worker saw the network (CrossIslandReads.On): its staircases
-    /// settled on the finished ground alone (<see cref="DropBuriedPieces"/>) and the zones its structures reach read; then
-    /// everything it staged joins the published stores (the folds, in their one order), it is shown, its structures enter the
-    /// plans, the records are put in their canonical order as a run's end puts them, and it joins the grid as one append
-    /// (RoadSpatialGrid.AppendIsland: one version, the bake and the clearing owing its zones alone). The network is saved in
-    /// full from then on, the loaded zones it is owed are written, and the peers are sent it once when the version moved.
+    /// its staircases settled on the finished ground (<see cref="DropBuriedPieces"/>), structure reach, and planned pieces are
+    /// prepared on the worker thread while hidden (<see cref="PrepareStagedPublish"/>) or on demand when not precomputed; then
+    /// everything it staged joins the published stores (the folds, in their one order), it is shown, the records are put in
+    /// their canonical order, its structures enter the plans incrementally without invalidating cached islands, and it joins
+    /// the grid as one append (RoadSpatialGrid.AppendIsland: one version, the bake and the clearing owing its zones alone). The
+    /// network is saved in full from then on, the loaded zones it is owed are written, and the peers are sent it once when the
+    /// version moved.
     /// Not UseNewNetwork, not NetworkGenerated, not ReleasePathfinders: the queue's session goes on (StagedIslands.Release).
     /// A fault is treated as a run's end treats one (RoadLifecycleManager.Tick's catch): before the island joins the grid,
     /// everything of it is forgotten by its tag and its land (<paramref name="onLand"/>, <see cref="ForgetStagedIsland"/>, what
@@ -3372,7 +3462,11 @@ public static partial class RoadNetworkGenerator
     /// joined, it is kept (the loaded zones may already hold its terrain and bridges), the fault said, and what it skipped
     /// tried once more (<see cref="Owed"/>): the peers still sent it, the loaded zones still given its terrain and bridges. Never thrown: the publish runs from the queue's frame and from the save's seam alike. Null when published.
     /// </summary>
-    internal static Exception? PublishStagedIsland(GenerationWork work, int tag, Func<Vector2, bool> onLand)
+    internal static Exception? PublishStagedIsland(GenerationWork work, int tag, Func<Vector2, bool> onLand) =>
+        PublishStagedIsland(work, tag, onLand, prepared: null);
+
+    /// <inheritdoc cref="PublishStagedIsland(GenerationWork, int, Func{Vector2, bool})"/>
+    internal static Exception? PublishStagedIsland(GenerationWork work, int tag, Func<Vector2, bool> onLand, StagedPublishPrep? prepared)
     {
         if (!CrossIslandReads.IsHidden(tag)) return new InvalidOperationException($"island {tag} is not hidden: only an island built out of sight is published so");
         RoadRules rules = work.Rules;
@@ -3382,14 +3476,8 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("hidden");
 #endif
-            var reach = CrossIslandReads.On(tag, () =>
-            {
-                DropBuriedPieces(rules, tag);
-                var zones = new HashSet<Vector2s>();
-                ManualRoads.StructureZones(StairStructures.Runs.Where(r => r.Island == tag),
-                    CrossingsSnapshot().Where(c => c.Island == tag), rules, zones);
-                return zones;
-            });
+            StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
+            HashSet<Vector2s> reach = prep.Reach;
             folding = true;
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
@@ -3404,12 +3492,12 @@ public static partial class RoadNetworkGenerator
             FoldStagedEntryStairs(tag);
             FoldStagedCounts(tag);
             CrossIslandReads.Show(tag);
-            StructurePlans.IslandShown(tag);
+            StairStructures.SortCanonical();
+            SortRecordsCanonical();
+            StructurePlans.IslandShown(tag, prep.PlannedWorld, prep.BridgePieces, prep.StairPieces);
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            StairStructures.SortCanonical();
-            SortRecordsCanonical();
             appended = RoadSpatialGrid.AppendIsland(tag, reach);
             joined = true;
             m_networkDirty = true;

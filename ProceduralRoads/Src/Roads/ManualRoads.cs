@@ -588,6 +588,17 @@ public static class ManualRoads
     /// (RoadNetworkGenerator.PublishStagedIsland, its append's committed scope) alike.</summary>
     internal static void StructureZones(IEnumerable<StairRun> runs, IEnumerable<RoadCrossing> crossings, RoadRules rules, HashSet<Vector2s> zones)
     {
+        StairZones(runs, zones);
+        var world = WorldGenerator.instance;
+        if (world != null)
+            foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(crossings.ToList()))
+                zones.UnionWith(StructurePlans.ZonesOf(BridgeStructures.PiecesOf(crossing, world, world.GetSeed(), rules), debris: true));
+    }
+
+    /// <summary>The zones <paramref name="runs"/> reach, into <paramref name="zones"/>: their pieces' bodies and their walking
+    /// boxes by their boxes.</summary>
+    internal static void StairZones(IEnumerable<StairRun> runs, HashSet<Vector2s> zones)
+    {
         foreach (StairRun run in runs)
         {
             zones.UnionWith(StructurePlans.ZonesOf(run.Pieces, debris: true));
@@ -598,10 +609,6 @@ public static class ManualRoads
                 NetworkCutoff.ZonesOver(c - half, c + half, zones);
             }
         }
-        var world = WorldGenerator.instance;
-        if (world != null)
-            foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(crossings.ToList()))
-                zones.UnionWith(StructurePlans.ZonesOf(BridgeStructures.PiecesOf(crossing, world, world.GetSeed(), rules), debris: true));
     }
 
     /// <summary>The zones a road point stored <paramref name="width"/> wide writes, into <paramref name="zones"/>: as far as a zone

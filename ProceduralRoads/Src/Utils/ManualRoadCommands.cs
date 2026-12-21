@@ -64,10 +64,13 @@ public static class ManualRoadCommands
                 return;
             }
             RoadNetworkSync.PublishAsync();
+            string clutterNote = reverted.DestroyedClutterZdos > 0
+                ? string.Format(CultureInfo.InvariantCulture, ", {0} clutter piece(s) removed", reverted.DestroyedClutterZdos)
+                : "";
             string summary = string.Format(CultureInfo.InvariantCulture,
-                "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} vegetation restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
+                "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed{6}, {7} vegetation restored, {8} rock(s) restored, {9} loaded zone(s) updated (network v{10} -> v{11}).",
                 reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,
-                reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos,
+                reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos, clutterNote,
                 reverted.RestoredVegetation, reverted.RestoredRocks, reverted.ZonesUpdated,
                 reverted.ParentVersion, reverted.PostVersion);
             Log.LogInfo($"[UNDO] {summary}");

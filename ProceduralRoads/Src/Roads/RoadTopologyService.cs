@@ -86,11 +86,12 @@ public static class RoadTopologyService
         Publish(null);
     }
 
-    private static void Publish(RoadTopology? topology)
+    internal static void Publish(RoadTopology? topology)
     {
         if (ReferenceEquals(Current, topology)) return;
         Current = topology;
         Revision++;
+        RoadClutterManager.InvalidateIndex();
     }
 
     /// <summary>
@@ -390,7 +391,7 @@ public static class RoadTopologyService
         ZRoutedRpc.instance!.InvokeRoutedRPC(peer, DataRpc, msg);
     }
 
-    private static void OnData(long sender, ZPackage package)
+    internal static void OnData(long sender, ZPackage package)
     {
         if (RoadLifecycleManager.HoldsTheNetwork || ZRoutedRpc.instance == null || sender != ZRoutedRpc.instance.GetServerPeerID()) return;
         try

@@ -1312,6 +1312,7 @@ public static partial class RoadNetworkGenerator
             });
         }
         m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
+        RoadClutterManager.ReconcileAfterNetworkChange(rules);
         if (explored.Count > 0)
             Log.LogWarning(ManualRoads.ExploredZonesWarning(explored));
         if (walkedZones != null) VegetationClearing.Reached(walkedZones);

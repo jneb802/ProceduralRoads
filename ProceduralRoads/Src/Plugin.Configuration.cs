@@ -20,6 +20,13 @@ namespace ProceduralRoads
         public static ConfigEntry<bool> WeatheredStructures = null!;
         public static ConfigEntry<Toggle> StagedGeneration = null!;
         public static ConfigEntry<int> StagedFirstLoadRadius = null!;
+        public static ConfigEntry<bool> RoadClutter = null!;
+        public static ConfigEntry<ClutterDensity> ClutterDensity = null!;
+        public static ConfigEntry<bool> ClutterAllowArches = null!;
+        public static ConfigEntry<bool> ClutterAllowLights = null!;
+        public static ConfigEntry<bool> ClutterAllowSigns = null!;
+        public static ConfigEntry<bool> ClutterUseBuiltInPack = null!;
+        public static ConfigEntry<string> ClutterDisabledIds = null!;
 
         /// <summary>When a generation entry takes effect, said in each one's description (the one home of that sentence).</summary>
         private const string NextGeneration = " Takes effect the next time roads are generated: a new world's first load, " +
@@ -110,6 +117,29 @@ namespace ProceduralRoads
                     "then; 0 builds it alone. Larger: more islands ready when you arrive, a longer first load. Smaller: a quicker " +
                     "first load, more islands built in the background." + FirstLoadOnly + ServerValue,
                     new AcceptableValueRange<int>(0, 20000)));
+
+            RoadClutterConfig rc = RoadRules.Default.Clutter;
+            RoadClutter = config.Bind("RoadClutter", "RoadClutter", rc.Enabled,
+                "Place opt-in roadside clutter and scenery (mileposts, cairns, signposts, arches, lights) in newly generated zones. " +
+                "Off by default. Purely post-generation; never alters road routes, stairs, or crossing geometry." + ServerValue);
+
+            ClutterDensity = config.Bind("RoadClutter", "ClutterDensity", rc.Density,
+                "Density scale for roadside clutter when RoadClutter is enabled: Off, Sparse, Normal, or Rich." + ServerValue);
+
+            ClutterAllowArches = config.Bind("RoadClutter", "ClutterAllowArches", rc.AllowArches,
+                "Allow over-road gateway arches where full vertical headroom and straight-road checks pass. Off by default." + ServerValue);
+
+            ClutterAllowLights = config.Bind("RoadClutter", "ClutterAllowLights", rc.AllowLights,
+                "Allow roadside torches, braziers, and mistlands approach lamps. Off by default." + ServerValue);
+
+            ClutterAllowSigns = config.Bind("RoadClutter", "ClutterAllowSigns", rc.AllowSigns,
+                "Allow directional signposts at meaningful road forks (arrows and rounded distances only)." + ServerValue);
+
+            ClutterUseBuiltInPack = config.Bind("RoadClutter", "ClutterUseBuiltInPack", rc.UseBuiltInVanillaPack,
+                "Enable the built-in vanilla roadside scenery pack alongside any installed mod/JSON packs." + ServerValue);
+
+            ClutterDisabledIds = config.Bind("RoadClutter", "ClutterDisabledIds", rc.DisabledIds,
+                "Comma-separated list of clutter pack GUIDs or rule IDs disabled by the host without editing mod files." + ServerValue);
         }
 
         /// <summary>When the staged-generation entries take effect, said in each one's description (the one home of that
@@ -132,6 +162,16 @@ namespace ProceduralRoads
             Weathered = WeatheredStructures != null ? WeatheredStructures.Value : rules.Weathered,
             StagedGeneration = StagedGeneration != null ? StagedGeneration.Value == Toggle.On : rules.StagedGeneration,
             StagedFirstLoadRadius = StagedFirstLoadRadius != null ? StagedFirstLoadRadius.Value : rules.StagedFirstLoadRadius,
+            Clutter = rules.Clutter with
+            {
+                Enabled = RoadClutter != null ? RoadClutter.Value : rules.Clutter.Enabled,
+                Density = ClutterDensity != null ? ClutterDensity.Value : rules.Clutter.Density,
+                AllowArches = ClutterAllowArches != null ? ClutterAllowArches.Value : rules.Clutter.AllowArches,
+                AllowLights = ClutterAllowLights != null ? ClutterAllowLights.Value : rules.Clutter.AllowLights,
+                AllowSigns = ClutterAllowSigns != null ? ClutterAllowSigns.Value : rules.Clutter.AllowSigns,
+                UseBuiltInVanillaPack = ClutterUseBuiltInPack != null ? ClutterUseBuiltInPack.Value : rules.Clutter.UseBuiltInVanillaPack,
+                DisabledIds = ClutterDisabledIds != null ? ClutterDisabledIds.Value : rules.Clutter.DisabledIds,
+            },
         };
 
         /// <summary>The 1.x settings 2.0 removed: a 1.x player's .cfg still holds them, and BepInEx writes a key no entry binds back

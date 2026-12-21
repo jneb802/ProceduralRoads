@@ -239,6 +239,9 @@ public sealed record RoadRules
     /// <summary>With <see cref="StagedGeneration"/>: how far from the spawn, metres, a chosen island's nearest land may lie and still
     /// be built on the first load (Roads.StagedFirstLoadRadius). The starter island is always built then.</summary>
     public float StagedFirstLoadRadius { get; init; } = 2000f;
+    /// <summary>Opt-in roadside clutter &amp; props settings (RoadClutter plan §1, §4, §6). Off by default; purely post-generation
+    /// and never alters pathfinding, stairs, or crossing geometry.</summary>
+    public RoadClutterConfig Clutter { get; init; } = RoadClutterConfig.Default;
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
     public bool Allows(Heightmap.Biome biome) => (biome & ExcludedBiomes) == 0;
@@ -998,6 +1001,17 @@ public static class LocationRules
         at = default;
         return null;
     }
+
+    /// <summary>Mistlands Dvergr settlements, towers, and harbours for RoadClutter approach affinity (owned here per LocationRulesTests).</summary>
+    public static readonly string[] DvergrApproachLocations =
+    {
+        "Mistlands_DvergrTownEntrance1",
+        "Mistlands_DvergrTownEntrance2",
+        "Mistlands_GuardTower1_new",
+        "Mistlands_GuardTower2_new",
+        "Mistlands_GuardTower3_new",
+        "Mistlands_Harbour1",
+    };
 }
 
 /// <summary>A set of location names compared by value (a record's field: <see cref="RoadRules.CustomLocations"/>): trimmed, blanks

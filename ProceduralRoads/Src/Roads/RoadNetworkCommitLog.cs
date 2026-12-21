@@ -191,6 +191,7 @@ public readonly struct RevertResult
     public readonly int RemovedPoints;
     public readonly int RestoredHeights;
     public readonly int DestroyedZdos;
+    public readonly int DestroyedClutterZdos;
     public readonly int RestoredVegetation;
     public readonly int RestoredRocks;
     public readonly int ZonesUpdated;
@@ -198,13 +199,14 @@ public readonly struct RevertResult
 
     public RevertResult(int targetCommitId, int revertCommitId, int parentVersion, int postVersion,
         int removedPoints, int restoredHeights, int destroyedZdos, int zonesUpdated, string targetLabel,
-        int restoredVegetation = 0, int restoredRocks = 0)
+        int restoredVegetation = 0, int restoredRocks = 0, int destroyedClutterZdos = 0)
     {
         TargetCommitId = targetCommitId; RevertCommitId = revertCommitId;
         ParentVersion = parentVersion; PostVersion = postVersion;
         RemovedPoints = removedPoints; RestoredHeights = restoredHeights;
-        DestroyedZdos = destroyedZdos; ZonesUpdated = zonesUpdated;
+        DestroyedZdos = destroyedZdos; DestroyedClutterZdos = destroyedClutterZdos;
         RestoredVegetation = restoredVegetation; RestoredRocks = restoredRocks;
+        ZonesUpdated = zonesUpdated;
         TargetLabel = targetLabel;
     }
 }
@@ -752,11 +754,14 @@ public static class RoadNetworkCommitLog
         var condemnedStructures = new HashSet<ZDOID>();
         int destroyedZdos = StructurePlacement.UndoStructureZdos(target.BuiltPieces, target.ReachedZones, condemnedStructures, paced: paceWorldTeardown);
 
-        // 6. Record reverted terrain footprints per zone (persisted across save/reload for unloaded zones).
+        // 6. Clean up orphaned procedural clutter ZDOs & invalidate clutter state/index for reverted zones/footprint.
+        int destroyedClutterZdos = RoadClutterManager.OnCommitReverted(target.ReachedZones, target.AddedCellPoints, rules);
+
+        // 7. Record reverted terrain footprints per zone (persisted across save/reload for unloaded zones).
         RoadTerrainModifier.RecordRevertedZones(target.ReachedZones, target.AddedCellPoints);
         int zonesUpdated = paceWorldTeardown ? 0 : RoadTerrainModifier.ApplyRevertedZonesToLoaded();
 
-        // 7. Safely restore carved/removed rocks first, then cleared vegetation (skipping spots occupied by player builds
+        // 8. Safely restore carved/removed rocks first, then cleared vegetation (skipping spots occupied by player builds
         //    or surviving roads/structures).
         int restoredVegetation = 0;
         int restoredRocks = 0;
@@ -771,7 +776,7 @@ public static class RoadNetworkCommitLog
 
         result = new RevertResult(target.CommitId, revertCommit.CommitId, gridResult.ParentVersion, gridResult.PostVersion,
             gridResult.RemovedPoints.Count, gridResult.RestoredRaises.Count, destroyedZdos, zonesUpdated, target.Label,
-            restoredVegetation, restoredRocks);
+            restoredVegetation, restoredRocks, destroyedClutterZdos);
         return true;
     }
 

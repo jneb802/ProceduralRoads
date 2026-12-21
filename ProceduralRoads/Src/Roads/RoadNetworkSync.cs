@@ -597,6 +597,7 @@ public static class RoadNetworkSync
         Log.LogInfo($"[SYNC] received the road network {version}: {RoadSpatialGrid.StoredPointRecords} stored records, " +
                     $"{RoadSpatialGrid.GridCellsWithRoads} cells, {RoadNetworkGenerator.GetRoadStartPoints().Count} start points");
         RoadClearAreaManager.ClearCache();
+        RoadClutterManager.InvalidateIndex();
         ReadAddedRecords(added);
         Changed(version);
         return true;
@@ -662,6 +663,7 @@ public static class RoadNetworkSync
 
         Log.LogInfo($"[SYNC] applied road network delta {parentVersion} -> {version} ({chain.Count} commit(s)): " +
                     $"{RoadSpatialGrid.StoredPointRecords} stored records, {RoadSpatialGrid.GridCellsWithRoads} cells");
+        RoadClutterManager.InvalidateIndex();
         ReadAddedRecords(added);
         Changed(version);
         return true;

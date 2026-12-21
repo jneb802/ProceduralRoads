@@ -64,6 +64,9 @@ public static class RoadNetworkPersistence
     /// <summary>The crossing sites whose first zone was built: their pieces and the ground they stand on (BuiltBridges).</summary>
     private static readonly int BuiltBridgesHash = "ProceduralRoads_BuiltBridges".GetStableHashCode();
 
+    /// <summary>The opt-in road clutter zone decisions and reserved/completed groups (RoadClutterState): versioned binary record, additive.</summary>
+    private static readonly int ClutterHash = "ProceduralRoads_Clutter".GetStableHashCode();
+
     /// <summary>The staircases whose first zone was built: the pieces their kit laid and the ground they stand on (BuiltStairs).</summary>
     private static readonly int BuiltStairsHash = "ProceduralRoads_BuiltStairs".GetStableHashCode();
 
@@ -345,8 +348,18 @@ public static class RoadNetworkPersistence
         {
             WriteRecord(metadataZdo, BuiltBridgesHash, BuiltBridges.Serialize);
             WriteRecord(metadataZdo, BuiltStairsHash, BuiltStairs.Serialize);
+            WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
         }
         WriteRecord(metadataZdo, PlacedLocationsHash, PlacedLocations.Serialize);
+    }
+
+    /// <summary>Persists only the road clutter state record when clutter zones complete or reconcile on the server.</summary>
+    public static void SaveClutter()
+    {
+        if (!AllowsNetworkChanges) return;
+        ZDO? metadataZdo = ClaimedMetadata();
+        if (metadataZdo == null) return;
+        WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
     }
 
     /// <summary>
@@ -542,6 +555,7 @@ public static class RoadNetworkPersistence
                 // Unread, no walk on is kept clear (a client is sent none: only the server clears rock).
                 ReadOrKeep(source, WalkOnHash, "walk-on corridors", WalkOn.Load, WalkOn.Reset);
                 ReadOrKeep(source, BuiltBridgesHash, "built bridges", BuiltBridges.Load, BuiltBridges.Reset);
+                ReadOrKeep(source, ClutterHash, "road clutter", RoadClutterState.Load, RoadClutterState.Reset);
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
                 // Re-index dressed support standing cells now that BuiltStairs is loaded.
@@ -1198,6 +1212,14 @@ internal sealed class StagedQueueRecord
         Enum e => Convert.ToInt64(e, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture),
         LocationNames names => string.Join(",", System.Linq.Enumerable.OrderBy(names.Names, n => n, StringComparer.Ordinal)),
         RoadNetworkGenerator.ArrivalRung[] rungs => string.Join(",", System.Linq.Enumerable.Select(rungs, r => ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        RoadClutterConfig clutter => string.Join("|",
+            clutter.Enabled ? "true" : "false",
+            ((int)clutter.Density).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            clutter.AllowArches ? "true" : "false",
+            clutter.AllowLights ? "true" : "false",
+            clutter.AllowSigns ? "true" : "false",
+            clutter.UseBuiltInVanillaPack ? "true" : "false",
+            clutter.DisabledIds ?? ""),
         _ => throw new InvalidOperationException($"a road setting of type {value.GetType().Name} has no saved text"),
     };
 
@@ -1213,6 +1235,24 @@ internal sealed class StagedQueueRecord
         if (type == typeof(RoadNetworkGenerator.ArrivalRung[]))
             return text.Length == 0 ? Array.Empty<RoadNetworkGenerator.ArrivalRung>()
                 : System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(text.Split(','), r => (RoadNetworkGenerator.ArrivalRung)int.Parse(r, invariant)));
+        if (type == typeof(RoadClutterConfig))
+        {
+            string[] parts = text.Split(new[] { '|' }, 7);
+            if (parts.Length != 7) throw new InvalidDataException($"a road clutter setting of \"{text}\"");
+            bool ParseBool(string s) => s == "true" ? true : s == "false" ? false : throw new InvalidDataException($"a setting of \"{s}\"");
+            int densityRaw = int.Parse(parts[1], System.Globalization.NumberStyles.Integer, invariant);
+            if (!Enum.IsDefined(typeof(ClutterDensity), densityRaw)) throw new InvalidDataException($"a clutter density of \"{parts[1]}\"");
+            return new RoadClutterConfig
+            {
+                Enabled = ParseBool(parts[0]),
+                Density = (ClutterDensity)densityRaw,
+                AllowArches = ParseBool(parts[2]),
+                AllowLights = ParseBool(parts[3]),
+                AllowSigns = ParseBool(parts[4]),
+                UseBuiltInVanillaPack = ParseBool(parts[5]),
+                DisabledIds = parts[6],
+            };
+        }
         throw new InvalidDataException($"a road setting of type {type.Name} has no saved text");
     }
 

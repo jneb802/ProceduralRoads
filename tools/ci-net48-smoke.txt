@@ -31,6 +31,7 @@ ProceduralRoads.Tests.OwnerLiteralTests
 ProceduralRoads.Tests.OwnersDocTests
 ProceduralRoads.Tests.ReleasedSavePolicyTests
 ProceduralRoads.Tests.RiverWeightReadsTests
+ProceduralRoads.Tests.RoadClutterTests
 ProceduralRoads.Tests.RoadGenerationPanelTests
 ProceduralRoads.Tests.RoadParallelTests
 ProceduralRoads.Tests.RoadStairTests

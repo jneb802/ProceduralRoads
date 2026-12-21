@@ -32,9 +32,15 @@ public static class StructurePlacement
     /// live objects.
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).
     /// </summary>
-    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules) =>
-        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules,
-            regenerating: mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost);
+    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules)
+    {
+        bool ghost = mode == ZoneSystem.SpawnMode.Ghost;
+        bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
+        int structures = SpawnInZone(zoneID, ghost, rules, regenerating: regenerating);
+        // Separate clutter batch: a road-only zone with no bridge/stair plan still emits its reserved clutter (RoadClutter plan §1).
+        int clutter = RoadClutterPlacement.OnZoneSpawned(zoneID, mode, rules);
+        return structures + clutter;
+    }
 
     /// <summary>
     /// Spawn a zone's plans as ZDOs only, for a zone the server has generated
@@ -573,13 +579,82 @@ public static class StructurePlacement
         return spawned;
     }
 
-    /// <summary>Clear-areas round a zone's planned structure pieces, so vegetation
-    /// does not spawn through them (each source decides its own; see StructurePlans).</summary>
+    /// <summary>
+    /// Emits one RoadClutter piece through <see cref="StructurePlacement"/>'s live/ghost machinery while carrying
+    /// separate clutter ownership keys (<see cref="RoadClutterState.ClutterMarkerHash"/>, NEVER <see cref="MarkerHash"/> == 1)
+    /// so clutter is never confused with bridges/staircases (RoadClutter plan §5).
+    /// </summary>
+    internal static bool SpawnClutterPiece(ClutterGroupPlan group, ClutterPiecePlan piece, bool ghost)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null)
+            return false;
+        GameObject? prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
+        if (prefab == null)
+        {
+            if (s_warnedPrefabs.Add(piece.Prefab))
+                Log.LogWarning($"[CLUTTER] prefab not found: {piece.Prefab}");
+            return false;
+        }
+
+        if (ghost)
+            ZNetView.StartGhostInit();
+
+        GameObject? go = null;
+        try
+        {
+            Quaternion rotation = Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
+            go = Object.Instantiate(prefab, piece.Position, rotation);
+
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (zdo == null)
+                return false;
+
+            zdo.Set(RoadClutterState.ClutterMarkerHash, 1);
+            zdo.Set(RoadClutterState.ClutterGroupHash, group.GroupId);
+            zdo.Set(RoadClutterState.ClutterPieceHash, piece.PieceKey);
+            zdo.Set(RoadClutterState.ClutterPackHash, group.PackGuid);
+
+            WearNTear wearNTear = go.GetComponent<WearNTear>();
+            if (wearNTear != null)
+            {
+                zdo.Set("health", wearNTear.m_health * piece.HealthFraction);
+                ShowHealth(wearNTear, piece.HealthFraction);
+            }
+
+            if (piece.InitialFuel > 0f)
+                zdo.Set("fuel", piece.InitialFuel);
+
+            if (!string.IsNullOrEmpty(piece.SignText))
+            {
+                zdo.Set("text", piece.SignText);
+#if !ROADS_TESTS
+                Sign sign = go.GetComponent<Sign>();
+                if (sign != null && !ghost)
+                    sign.SetText(piece.SignText);
+#endif
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (ghost)
+            {
+                if (go != null) Object.Destroy(go);
+                ZNetView.FinishGhostInit();
+            }
+        }
+    }
+
+    /// <summary>Clear-areas round a zone's planned structure pieces and reserved/committed clutter (read-only; see StructurePlans &amp; RoadClutterState).</summary>
     public static List<ZoneSystem.ClearArea> GetClearAreas(Vector2s zoneID)
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return new List<ZoneSystem.ClearArea>();
         List<ZoneSystem.ClearArea> areas = new();
         foreach (var (centre, radius) in StructurePlans.ClearAreas(zoneID))
+            areas.Add(new ZoneSystem.ClearArea(centre, radius));
+        foreach (var (centre, radius) in RoadClutterState.GetClearAreas(zoneID))
             areas.Add(new ZoneSystem.ClearArea(centre, radius));
         return areas;
     }

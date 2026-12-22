@@ -117,6 +117,7 @@ public class OwnerLiteralTests
         new("Mistlands ridge depth 4 m", "Roads/RoadRidges.cs", "TrenchMinDepth = 4f", Why.Unrelated, "the global depth at which a trench's worst point makes it one at any length, a different rule"),
         new("Mistlands ridge depth 4 m", "Roads/RoadStairRuns.Feet.cs", "FootRidgeLength = 4f", Why.Unrelated, "a length of a stair foot's approach, not a depth"),
         new("support growth 0.15 m", "Roads/RoadEarthworkNoise.cs", "FlatGround = 0.15f", Why.Unrelated, "a natural slope (rise over run) that counts as flat for the fill spread"),
+        new("support growth 0.15 m", "Roads/StructurePlacement.cs", "AppendDuplicateTolerance = 0.15f", Why.Unrelated, "crash-recovery idempotent append piece position match radius, not support growth"),
 
         // ---- Known duplicates: the number is written again; fold each onto its owner and delete its entry ----
     };

@@ -287,6 +287,7 @@ public static partial class RoadSpatialGrid
             m_roadPoints.Clear();
             s_appendParents.Clear();
             s_appendReach.Clear();
+            s_revertAdditions.Clear();
             m_initialized = false;
             m_storedPointRecords = 0;
             lock (m_recordGate) Junctions.Clear();
@@ -1724,13 +1725,16 @@ public static partial class RoadSpatialGrid
         {
             var kept = s_laid.FindAll(laid => !going.Goes(laid));
             roadsWent = s_laid.Exists(laid => going.Goes(laid) && !CrossIslandReads.IsHidden(laid.Island));
-            int phase = s_laidPhase;
-            bool phaseIslands = s_laidPhaseIslands;
-            bool covers = s_laidCoversLength;
-            ClearLaid();
-            foreach (LaidRoad laid in kept) AddLaid(new LaidRoad(laid.Pieces, tag ?? laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length));
-            s_laidPhase = phase; s_laidPhaseIslands = phaseIslands;
-            s_laidCoversLength = covers;
+            if (kept.Count != s_laid.Count || tag != null)
+            {
+                int phase = s_laidPhase;
+                bool phaseIslands = s_laidPhaseIslands;
+                bool covers = s_laidCoversLength;
+                ClearLaid();
+                foreach (LaidRoad laid in kept) AddLaid(new LaidRoad(laid.Pieces, tag ?? laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length));
+                s_laidPhase = phase; s_laidPhaseIslands = phaseIslands;
+                s_laidCoversLength = covers;
+            }
             keptLength = KeptLength();
         }
         RoadNetworkGenerator.IslandNetworkChanged();
@@ -1837,7 +1841,14 @@ public static partial class RoadSpatialGrid
     private static int Raise(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition) =>
         RaiseBy(cells, new Raises(changes), addition);
 
-    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition)
+    /// <summary><see cref="Raise"/> that also captures each mutated point's pre-mutation height and addition ordinal for
+    /// live delta sync and commit undo.</summary>
+    private static int RaiseAndCapture(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition,
+        List<RaisedPointEntry> captured) =>
+        RaiseBy(cells, new Raises(changes), addition, captured);
+
+    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition,
+        List<RaisedPointEntry>? captured = null)
     {
         int moved = 0;
         int me = CrossIslandReads.Me;
@@ -1850,9 +1861,13 @@ public static partial class RoadSpatialGrid
             {
                 if (!raises.To(points[k], me, out float to)) continue;
                 OwnPointOnly(me, hidden, points[k]);
+                float oldH = points[k].h;
+                int oldAddition = points[k].addition;
+                int newAddition = addition is int a ? a : oldAddition;
                 RoadPoint[] into = copy ??= (RoadPoint[])points.Clone();
                 into[k].h = to;
-                if (addition is int a) into[k].addition = a;
+                if (addition is int a2) into[k].addition = a2;
+                captured?.Add(new RaisedPointEntry(cell, points[k].p, oldH, oldAddition, to, newAddition, points[k].w, points[k].IsRoad));
                 moved++;
             }
             if (copy != null) cells[cell] = copy;
@@ -1960,7 +1975,7 @@ public static partial class RoadSpatialGrid
         Log.LogDebug($"Road network finalized: version={RoadNetworkVersion}, stored-records={StoredPointRecords}, cells={GridCellsWithRoads}");
     }
     // Caller owns the grid write lock; no locking getters or callbacks inside the hash publication.
-    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed)
+    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed, IReadOnlyList<int>? appendParents = null)
     {
 #if ROADS_TESTS
         BeforeVersionCalculation?.Invoke();
@@ -2009,7 +2024,27 @@ public static partial class RoadSpatialGrid
         if (version == 0)
             version = 1; // 0 means "no network"
 
+        // Guarantee monotonic non-recycled versions (e.g. after a commit revert restores earlier geometry): because
+        // appendParents is persisted in SavedFormat 4, save/load and live delta clients compute the exact same version.
+        if (appendParents != null && appendParents.Count > 0)
+        {
+            while (version == 0 || ContainsParent(appendParents, version))
+            {
+                Mix(ref hash, appendParents.Count);
+                Mix(ref hash, 0x52455654); // "REVT"
+                version = unchecked((int)hash);
+                if (version == 0) version = 1;
+            }
+        }
+
         return version;
+    }
+
+    private static bool ContainsParent(IReadOnlyList<int> parents, int version)
+    {
+        for (int i = 0; i < parents.Count; i++)
+            if (parents[i] == version) return true;
+        return false;
     }
 
     /// <summary>The points of <paramref name="cell"/> <paramref name="view"/> sees, in their stored order, added to
@@ -3554,6 +3589,35 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
+    /// Stored road points added after <paramref name="sinceAppend"/> (or all points when negative), copied under the read lock.
+    /// Avoids allocating and copying the entire world network when only a single append's points are needed.
+    /// </summary>
+    internal static List<RoadPoint> SnapshotRoadPointsSince(int sinceAppend)
+    {
+        if (sinceAppend < 0) return SnapshotAllRoadPoints();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            var matched = new List<RoadPoint>();
+            foreach (RoadPoint[] cell in m_roadPoints.Values)
+            {
+                for (int i = 0; i < cell.Length; i++)
+                {
+                    RoadPoint rp = cell[i];
+                    if (rp.addition > sinceAppend && view.Sees(rp.island))
+                        matched.Add(rp);
+                }
+            }
+            return matched;
+        }
+        finally
+        {
+            m_roadCacheLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
     /// Every stored non-cut road point visible to this thread (<see cref="CrossIslandReads.Me"/>), copied out under the
     /// read lock as <see cref="RoadTopology.SourcePoint"/>s for island-local component analysis: cell by cell in cell order,
     /// each cell's in the order stored, never in the grid dictionary's own order (which follows how every island's cells
@@ -3825,9 +3889,10 @@ public static partial class RoadSpatialGrid
             m_roadCacheLock.EnterWriteLock();
             try
             {
-                int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed);
+                int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed,parents);
                 s_appendParents=parents;
                 s_appendReach = new Dictionary<int, HashSet<Vector2s>>();
+                s_revertAdditions.Clear();
                 s_narrowestFiled = 0f;
                 float widest = 0f;
                 foreach (var cell in loadedPoints) foreach (var point in cell.Value) if (point.IsRoad && point.w > widest) widest = point.w;

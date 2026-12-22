@@ -13,10 +13,21 @@ namespace ProceduralRoads;
 public static class StructureAppendQueue
 {
     private static readonly Dictionary<Vector2s, List<StructurePiece>> pending = new();
+    /// <summary>True when the pending queue changed since the last persistence flush (<see cref="MarkSaved"/>).</summary>
+    public static bool Dirty { get; private set; }
+    /// <summary>Clears <see cref="Dirty"/> once the queue has been flushed to the metadata ZDO.</summary>
+    public static void MarkSaved() => Dirty = false;
     public static IEnumerable<Vector2s> Zones => pending.Keys.ToArray();
     public static int Count => pending.Count;
-    public static void Reset() => pending.Clear();
-    public static void Forget(IEnumerable<Vector2s> zones) { foreach (Vector2s zone in zones) pending.Remove(zone); }
+    internal static int TotalPendingPieces()
+    {
+        int total = 0;
+        foreach (List<StructurePiece> pieces in pending.Values)
+            total += pieces.Count;
+        return total;
+    }
+    public static void Reset() { pending.Clear(); Dirty = true; }
+    public static void Forget(IEnumerable<Vector2s> zones) { foreach (Vector2s zone in zones) pending.Remove(zone); Dirty = true; }
     /// <summary>What is owed now, each zone's list copied (its pieces the same), to put back (<see cref="PutBack"/>).</summary>
     internal static Dictionary<Vector2s, List<StructurePiece>> Owed() => pending.ToDictionary(e => e.Key, e => new List<StructurePiece>(e.Value));
     /// <summary>What was owed at <see cref="Owed"/> owed again, nothing else: a manual road refused after its structures were
@@ -25,17 +36,50 @@ public static class StructureAppendQueue
     {
         pending.Clear();
         foreach (var entry in owed) pending.Add(entry.Key, new List<StructurePiece>(entry.Value));
+        Dirty = true;
     }
     public static List<StructurePiece>? ForZone(Vector2s zone) => pending.TryGetValue(zone, out var p) ? p : null;
     /// <summary>The zone's owed pieces are all out: it owes the queue nothing more. Its own plan is not the queue's to certify
     /// (StructurePlacement marks the zone spawned once its plan is all out, which an append's pieces may or may not be).
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).</summary>
-    public static void Complete(Vector2s zone) => pending.Remove(zone);
+    public static void Complete(Vector2s zone) { pending.Remove(zone); Dirty = true; }
     public static void Acknowledge(Vector2s zone, string key)
     {
         if (!pending.TryGetValue(zone, out var pieces)) return;
         int index = pieces.FindIndex(p => Key(p) == key);
-        if (index >= 0) pieces.RemoveAt(index);
+        if (index >= 0) { pieces.RemoveAt(index); Dirty = true; }
+    }
+
+    /// <summary>Removes any queued pieces belonging to a reverted commit, dropping zones that become empty.</summary>
+    internal static int RemovePieces(IReadOnlyList<StructurePieceRef> reverted)
+    {
+        if (reverted == null || reverted.Count == 0 || pending.Count == 0) return 0;
+        var keySet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (StructurePieceRef r in reverted)
+            if (r.AppendKey.Length > 0) keySet.Add(r.AppendKey);
+        float tolSq = RoadNetworkCommitLog.UndoPositionTolerance * RoadNetworkCommitLog.UndoPositionTolerance;
+        int removed = 0;
+        var emptied = new List<Vector2s>();
+        foreach (var entry in pending)
+        {
+            int before = entry.Value.Count;
+            entry.Value.RemoveAll(p =>
+            {
+                if (keySet.Count > 0 && keySet.Contains(Key(p))) return true;
+                for (int i = 0; i < reverted.Count; i++)
+                {
+                    if (reverted[i].Prefab != p.Prefab) continue;
+                    Vector3 d = reverted[i].Position - p.Position;
+                    if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+                }
+                return false;
+            });
+            removed += before - entry.Value.Count;
+            if (entry.Value.Count == 0) emptied.Add(entry.Key);
+        }
+        foreach (Vector2s z in emptied) pending.Remove(z);
+        if (removed > 0) Dirty = true;
+        return removed;
     }
     public static string Key(StructurePiece p) => p.Prefab + ":" + string.Join(":", new[] {
         p.Position.x, p.Position.y, p.Position.z, p.PitchDegrees, p.YawDegrees, p.RollDegrees }.Select(x => x.ToString("R", CultureInfo.InvariantCulture)));
@@ -49,9 +93,16 @@ public static class StructureAppendQueue
     /// lays them (<see cref="BridgeStructures.PiecesOf"/>: saved, else solved now), nothing saved yet: what a manual road's
     /// append solves before anything of it but its points is recorded (RoadNetworkGenerator.AppendManualRoad).</summary>
     internal static List<(RoadCrossing site, List<StructurePiece> pieces)> Solved(IEnumerable<RoadCrossing> crossings, RoadRules rules) =>
-        BridgeLayout.DistinctSites(crossings.ToList())
-            .Select(crossing => (crossing, BridgeStructures.PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules)))
+        Solved(crossings, rules, WorldGenerator.instance);
+
+    internal static List<(RoadCrossing site, List<StructurePiece> pieces)> Solved(IEnumerable<RoadCrossing> crossings, RoadRules rules, WorldGenerator? world)
+    {
+        WorldGenerator w = (world ?? WorldGenerator.instance)!;
+        int seed = w.GetSeed();
+        return BridgeLayout.DistinctSites(crossings.ToList())
+            .Select(crossing => (crossing, BridgeStructures.PiecesOf(crossing, w, seed, rules)))
             .ToList();
+    }
 
     /// <summary>The sites <see cref="Solved"/> found built now (<see cref="BridgeStructures.Build"/>: their solved pieces saved
     /// with their ground), their pieces owed through the queue as <see cref="Prepare(IEnumerable{StructurePiece})"/> owes them.</summary>
@@ -79,7 +130,7 @@ public static class StructureAppendQueue
             if (!result.TryGetValue(zone, out var pieces))
             {
                 if (ZoneSystem.instance is ZoneSystem zones && !zones.IsZoneGenerated(zone) && !StructurePlans.Started(zone) &&
-                    StructurePlans.BuildablePlanFor(zone) != null)
+                    StructurePlans.HasBuildablePlanIn(zone))
                 {
                     leftToGeneration.Add(zone);
                     continue;
@@ -98,6 +149,7 @@ public static class StructureAppendQueue
             var keys = new HashSet<string>(pieces.Select(Key));
             foreach (var piece in entry.Value) if (keys.Add(Key(piece))) pieces.Add(piece);
         }
+        if (additions.Count > 0) Dirty = true;
     }
     /// <summary>The saved record's format.</summary>
     private const int Format = 1;
@@ -151,5 +203,6 @@ public static class StructureAppendQueue
             if (stream.Position != stream.Length) throw new InvalidDataException("Trailing bridge append data.");
         }
         pending.Clear(); foreach (var entry in loaded) pending.Add(entry.Key, entry.Value);
+        Dirty = false;
     }
 }

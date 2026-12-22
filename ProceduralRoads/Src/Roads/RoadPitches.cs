@@ -857,6 +857,30 @@ public static class RoadPitches
         lock (s_stored) s_stored.RemoveAll(s => gone.Contains(s.pitch));
     }
 
+    /// <summary>Removes stored pitches matching <paramref name="pitches"/> by geometry (works after save/reload too, when
+    /// reverting a persisted manual road commit).</summary>
+    internal static void ForgetMatching(IReadOnlyList<Pitch> pitches)
+    {
+        if (pitches == null || pitches.Count == 0) return;
+        lock (s_stored)
+        {
+            foreach (Pitch target in pitches)
+            {
+                int idx = s_stored.FindIndex(s => SamePitch(s.pitch, target));
+                if (idx >= 0) s_stored.RemoveAt(idx);
+            }
+        }
+    }
+
+    private static bool SamePitch(Pitch a, Pitch b)
+    {
+        if (a.Points.Count != b.Points.Count || FloatBits.Abs(a.Length - b.Length) > 1e-3f || FloatBits.Abs(a.Steepest - b.Steepest) > 1e-3f)
+            return false;
+        for (int i = 0; i < a.Points.Count; i++)
+            if ((a.Points[i] - b.Points[i]).sqrMagnitude > 1e-4f) return false;
+        return true;
+    }
+
     /// <summary>The pitches of these pieces (<see cref="PitchesOf"/>) recorded (<see cref="Record(IReadOnlyList{Pitch})"/>).</summary>
     internal static IReadOnlyList<Pitch> Record(IEnumerable<RoadSpatialGrid.PlannedPath> pieces, float cap) => Record(PitchesOf(pieces, cap));
 

@@ -3479,6 +3479,9 @@ public static partial class RoadNetworkGenerator
             StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
             HashSet<Vector2s> reach = prep.Reach;
             folding = true;
+            List<(Vector2 position, string label)> stagedStarts;
+            lock (m_recordGate)
+                stagedStarts = m_stagedStarts.TryGetValue(tag, out var sl) ? new List<(Vector2, string)>(sl) : new List<(Vector2, string)>();
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
             StairStructures.FoldStaged(tag);
@@ -3498,11 +3501,12 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClearAreaManager.ClearCache();
             work.TakeRouted(tag - 1);
-            if (appended) RoadNetworkSync.Publish();
+            if (appended) RoadNetworkSync.PublishAsync();
             sent = true;
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("joined");
@@ -3525,7 +3529,7 @@ public static partial class RoadNetworkGenerator
             // What the fault skipped is still owed and tried once more, each on its own: the peers' one send, and the loaded
             // zones' terrain and bridges (ApplyGeneratedNetworkToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
             // never spawn again while they stay loaded and which the bake leaves to it). Both lay nothing twice.
-            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.Publish);
+            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.PublishAsync);
             if (!applying) Owed(tag, "the loaded zones", () => ApplyGeneratedNetworkToLoadedZones(rules));
         }
         Log.LogInfo($"Staged island {tag} (id {work.Islands[tag - 1].Island.Id}) published" +
@@ -11869,7 +11873,28 @@ public static partial class RoadNetworkGenerator
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();
         VegetationClearing.Reset();
+        RoadNetworkCommitLog.Reset();
         RoadSpatialGrid.Clear();
+    }
+
+    internal static void MarkNetworkDirty() => m_networkDirty = true;
+
+    /// <summary>Client: applies start-point additions and removals carried by a delta chain.</summary>
+    internal static void ApplyClientStartPointDeltas(IReadOnlyList<NetworkDeltaCommit> chain)
+    {
+        lock (m_recordGate)
+        {
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                foreach (var (pt, label) in commit.RemovedStartPoints)
+                {
+                    int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                    if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+                }
+                foreach (var (pt, label) in commit.AddedStartPoints)
+                    m_roadStartPoints.Add((pt, label));
+            }
+        }
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)
@@ -11980,10 +12005,20 @@ public static partial class RoadNetworkGenerator
         if (IsGenerating || !RoadLifecycleManager.HoldsTheNetwork) return;
         if (!m_networkDirty)
         {
-            Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
+            if (RoadNetworkCommitLog.CommitLogDirty)
+                RoadNetworkPersistence.SaveCommitLog();
+            else
+                Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
             return;
         }
         RoadNetworkPersistence.SaveGlobalRoadData(GetRoadStartPoints(), CrossingsSnapshot(), StructurePlans.SpawnedZones);
+    }
+
+    /// <summary>Saves the commit log alone when lazy vegetation/rock undo snapshots dirtied it on an otherwise unchanged loaded network.</summary>
+    public static void SaveCommitLog()
+    {
+        if (IsGenerating || !RoadLifecycleManager.WritesTheNetwork) return;
+        RoadNetworkPersistence.SaveCommitLog();
     }
 
     /// <summary>

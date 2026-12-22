@@ -328,12 +328,17 @@ public static partial class RoadLifecycleManager
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();
+            // The bridge pieces still owed too where that saved no network (a released build's).
+            if (StructureAppendQueue.Dirty)
+                RoadNetworkGenerator.SaveBridgeZones();
         }
         else
         {
             // A loaded network is unchanged, but the zones that got their
             // bridge pieces this session must be remembered.
             RoadNetworkGenerator.SaveBridgeZones();
+            if (RoadNetworkCommitLog.CommitLogDirty)
+                RoadNetworkGenerator.SaveCommitLog();
         }
         // Either way, the zones whose vegetation now matches the roads, and
         // the zones generated with this network in place.

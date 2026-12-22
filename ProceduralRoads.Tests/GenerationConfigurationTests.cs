@@ -203,7 +203,7 @@ public class GenerationConfigurationTests
             .SelectMany(f => File.ReadAllLines(f).Select(l => (file: Path.GetFileName(f), line: l)))
             .Where(x => x.line.Contains("FromConfig()") && !x.line.TrimStart().StartsWith("//"))
             .GroupBy(x => x.file).ToDictionary(g => g.Key, g => g.Count());
-        Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1), ("RoadTopologyService.cs", 1) },
+        Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1) },
             calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)).ToArray());
 
         var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|StagedGeneration|StagedFirstLoadRadius)\.Value\b");

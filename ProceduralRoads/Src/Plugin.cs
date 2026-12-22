@@ -83,6 +83,7 @@ namespace ProceduralRoads
 
             // The road network's points to validated same-version clients (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => RpcHandlers.ValidatedPeers.Contains(peer.m_rpc));
+            RoadNetworkCommitLog.PacedUndoEnabled = true;
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -179,6 +180,8 @@ namespace ProceduralRoads
             else m_leavingShown = null;
             StagedLogout.Tick();
             ManualRoads.Tick();
+            RoadNetworkCommitLog.TickUndoRollout();
+            RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)

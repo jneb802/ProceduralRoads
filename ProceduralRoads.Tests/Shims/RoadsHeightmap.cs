@@ -4,6 +4,7 @@ using System.Collections.Generic;
 
 public partial class Heightmap
 {
+    public bool IsDistantLod => false;
     partial void ModBaseHeight(float wx, float wz, ref float height) =>
         height = ProceduralRoads.BiomeBlendedHeight.GetBlendedHeight(wx, wz, WorldGenerator.instance);
     // No compiler deltas have been added to these location-shaped heights yet.

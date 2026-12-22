@@ -98,6 +98,10 @@ public static class RoadNetworkPersistence
     /// metadata ZDO stands far outside every peer's area).</summary>
     private static readonly int SaveIdHash = "ProceduralRoads_SaveId".GetStableHashCode();
 
+    /// <summary>Additive ZDO key for the persisted manual-road &amp; revert commit log (<see cref="RoadNetworkCommitLog"/>).
+    /// Server-only (not in <see cref="SentRecords"/>); older 2.0 saves lack it and load empty via <see cref="ReadOrKeep"/>.</summary>
+    private static readonly int CommitLogHash = "ProceduralRoads_CommitLog".GetStableHashCode();
+
     /// <summary>
     /// Whether the last TryLoadGlobalRoadData found a saved network it could
     /// not read: the metadata ZDO holds road data, but its version is unknown,
@@ -311,13 +315,30 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, WriterRulesHash, () => RoadRules.SerializeWriter(RoadRules.OfNetwork));
         WriteRecord(metadataZdo, PitchesHash, RoadPitches.Serialize);
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
+        WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
+        RoadNetworkCommitLog.ClearDirty();
         WriteStructureRecords(metadataZdo, bridgeZones);
+    }
+
+    /// <summary>Persists only <c>ProceduralRoads_CommitLog</c> when lazy vegetation/rock undo snapshots dirtied it without a full network rewrite.</summary>
+    public static void SaveCommitLog()
+    {
+        if (!AllowsNetworkChanges) return;
+        ZDO? metadataZdo = ClaimedMetadata();
+        if (metadataZdo == null)
+        {
+            Log.LogWarning("[SAVE] No metadata ZDO: commit log not saved");
+            return;
+        }
+        WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
+        RoadNetworkCommitLog.ClearDirty();
     }
 
     private static void WriteStructureRecords(ZDO metadataZdo, IReadOnlyCollection<Vector2s> bridgeZones)
     {
         WriteRecord(metadataZdo, BridgeZonesHash, () => SerializeBridgeZones(bridgeZones));
         WriteRecord(metadataZdo, AppendBridgesHash, StructureAppendQueue.Serialize);
+        StructureAppendQueue.MarkSaved();
         WriteRecord(metadataZdo, StairRunsHash, StairStructures.Serialize);
         // The walk-on corridors (WalkOn), saved with the network.
         WriteRecord(metadataZdo, WalkOnHash, WalkOn.Serialize);
@@ -332,6 +353,7 @@ public static class RoadNetworkPersistence
     /// <summary>
     /// Save only the zones that have their bridge pieces, and the crossings when
     /// given, on a network that was loaded rather than generated this session.
+    /// The bridge pieces still owed and the commit log are saved with them, so none is ahead of the others after a crash.
     /// A released build's network keeps its crossings as saved (<see cref="AllowsNetworkChanges"/>).
     /// </summary>
     public static void SaveBridgeZones(IReadOnlyCollection<Vector2s> bridgeZones, IReadOnlyList<RoadCrossing>? roadCrossings = null)
@@ -345,6 +367,11 @@ public static class RoadNetworkPersistence
         // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
         if (roadCrossings != null && AllowsNetworkChanges)
             WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
+        if (AllowsNetworkChanges && (RoadNetworkCommitLog.Count > 0 || s_kept.ContainsKey(CommitLogHash)))
+        {
+            WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
+            RoadNetworkCommitLog.ClearDirty();
+        }
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
 
@@ -536,6 +563,8 @@ public static class RoadNetworkPersistence
                 ReadOrKeep(source, ZonesWithNetworkHash, "zones generated with the network", CheckZonesWithNetwork, () => { });
                 // Unread, which zones were cleared is not known, not none: none is cleared again on a guess.
                 ReadOrKeep(source, ClearedZonesHash, "zones cleared of vegetation", ReadClearedZones, VegetationClearing.HistoryUnread);
+                // Additive optional record: absent on older 2.0 saves (loads empty), preserved untouched if unreadable.
+                ReadOrKeep(source, CommitLogHash, "road commit log", RoadNetworkCommitLog.Load, RoadNetworkCommitLog.Reset);
             }
             catch (Exception ex)
             {
@@ -546,6 +575,7 @@ public static class RoadNetworkPersistence
                 roadStartPoints.Clear();
                 roadCrossings.Clear();
                 RoadPitches.ForgetStored();
+                RoadNetworkCommitLog.Reset();
                 bridgeZones.Clear();
                 StructureAppendQueue.Reset();
                 PlacedLocations.Reset();

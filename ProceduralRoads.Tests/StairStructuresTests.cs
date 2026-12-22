@@ -17,6 +17,29 @@ public class StairStructuresTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
+    [Fact]
+    public void LegacyStaircasesUpgradeWithoutInventingRoads()
+    {
+        StairStructures.Load(null);
+        StairStructures.Load(new byte[] { 3, 0, 0, 0, 0, 0, 0, 0 });
+        Assert.Empty(StairStructures.Runs);
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(3);
+        writer.Write(1);
+        foreach (float coordinate in new[] { 1f, 2f, 3f, 4f, 4f }) writer.Write(coordinate);
+        writer.Write(false);
+        writer.Write("");
+        writer.Write(0);
+        writer.Write(0);
+        StairStructures.Load(stream.ToArray());
+        StairRun run = Assert.Single(StairStructures.Parse(StairStructures.Serialize()));
+        Assert.Equal(run.From, run.FromMeet);
+        Assert.Equal(run.To, run.ToMeet);
+        Assert.Null(run.FromRoad);
+        Assert.Throws<EndOfStreamException>(() => StairStructures.Load(stream.ToArray().Take(20).ToArray()));
+    }
+
     /// <summary>The flight's own ground (<see cref="Ground"/>), so its kit lays its supports over the dip on it.</summary>
     private sealed class FlightWorld : SyntheticWorld
     {

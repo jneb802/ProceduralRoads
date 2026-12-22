@@ -1810,7 +1810,13 @@ public sealed class StairStructures : IStructureSource
     }
 
     /// <summary>Replace the runs with saved ones (none for null or empty data). Malformed data throws, changing nothing.</summary>
-    public static void Load(byte[]? bytes) => Replace(Parse(bytes));
+    public static void Load(byte[]? bytes)
+    {
+        List<StairRun> runs = Parse(bytes);
+        Replace(runs);
+        if (bytes != null && bytes.Length >= 8 && BitConverter.ToInt32(bytes, 0) == 3)
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[LOAD] Read {runs.Count} staircase(s) from legacy format 3. The next save uses format {FormatVersion}.");
+    }
 
     /// <summary>Set the runs to ones already parsed (<see cref="Load"/>).</summary>
     public static void Replace(List<StairRun> runs)
@@ -1875,7 +1881,9 @@ public sealed class StairStructures : IStructureSource
             using var stream = new MemoryStream(bytes);
             using var reader = new BinaryReader(stream);
             int version = reader.ReadInt32();
-            if (version != FormatVersion) throw new InvalidDataException("Unknown stair run data version.");
+            // October 1.10.0 saves include pieces and clearances but no layout, ground or approach roads.
+            bool legacy = version == 3;
+            if (!legacy && version != FormatVersion) throw new InvalidDataException("Unknown stair run data version.");
             int runs = reader.ReadInt32();
             if (runs < 0 || runs > 10000) throw new InvalidDataException("Invalid stair run count.");
             int total = 0, roadPoints = 0;
@@ -1890,7 +1898,7 @@ public sealed class StairStructures : IStructureSource
                 };
                 string kit = reader.ReadString();
                 if (kit.Length > 0) run.Kit = StairKit.Named(kit) ?? throw new InvalidDataException("Unknown stair kit.");
-                run.Layout = reader.ReadInt32();
+                run.Layout = legacy ? 0 : reader.ReadInt32();
                 if (run.Layout < 0) throw new InvalidDataException("Invalid stair layout.");
                 int pieces = reader.ReadInt32();
                 if (pieces < 0 || (total += pieces) > 500000) throw new InvalidDataException("Invalid stair piece count.");
@@ -1919,9 +1927,16 @@ public sealed class StairStructures : IStructureSource
                         throw new InvalidDataException("Invalid stair clearance.");
                     run.Clearances.Add(new StairClearance(centre, half, yaw, surface));
                 }
-                GroundPin.ReadAll(reader, run.Ground);
+                if (!legacy) GroundPin.ReadAll(reader, run.Ground);
                 if (StructureSites.SpatialFault(run.From, run.To, run.Pieces, run.Ground) is string fault)
                     throw new InvalidDataException($"Invalid stair run: {fault}.");
+                if (legacy)
+                {
+                    run.FromMeet = run.From;
+                    run.ToMeet = run.To;
+                    loaded.Add(run);
+                    continue;
+                }
                 run.FromMeet = new Vector2(reader.ReadSingle(), reader.ReadSingle());
                 run.ToMeet = new Vector2(reader.ReadSingle(), reader.ReadSingle());
                 if (!RoadConstants.InWorld(run.FromMeet.Value) || !RoadConstants.InWorld(run.ToMeet.Value))

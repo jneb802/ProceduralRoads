@@ -385,11 +385,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
     /// <summary>A Mac too small for two islands by the admission's rule builds a second one beside the first while its memory
     /// has room (GenerationMemory.PairRoomNow): one low reading leaves it building, three in a row or no room pause it, its
     /// memory reclaimed; no other starts beside the same first island, one does beside the next; and the network is the one
-    /// a first load building every island first makes.</summary>
+    /// a first load building every island first makes. A pause while several workers price its pairs is the same.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ASecondIslandPausedForMemoryRestsUntilTheFirstEndsAndTheNetworkIsTheSame(bool noRoom)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ASecondIslandPausedForMemoryRestsUntilTheFirstEndsAndTheNetworkIsTheSame(bool noRoom, bool pricing)
     {
         FourIslands();
         using var pair = new PairReads();
@@ -403,18 +404,28 @@ public sealed class IslandSetRegenerationTests : IDisposable
         var home = new[] { (-1800f, 0f) };
         var go = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
         bool all = false;
-        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        void Held(int number)
         {
             while (!System.Threading.Volatile.Read(ref all) && !go.ContainsKey(number))
             {
                 CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
                 System.Threading.Thread.Sleep(2);
             }
+        }
+        var pricers = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        {
+            if (!pricing) { Held(number); return; }
+            var places = Enumerable.Range(0, 9).Select(i => new RoadConnectionPlanner.Location("p" + i, new Vector3(i * 100f, 0f, 0f), 0f)).ToArray();
+            RoadConnectionPlanner.Begin(places, (_, _) => { pricers.AddOrUpdate(number, 1, (_, n) => n + 1); Held(number); return null; },
+                _ => 1, (_, _) => { }, null, null, null, null, rooted: true);
         };
         try
         {
             TickUntil(home, () => StagedIslands.Building.Count == 2);
             StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
+            // The stop is met by two of its pricing workers at once.
+            if (pricing) TickUntil(home, () => pricers.TryGetValue(second.Tag, out int at) && at >= 2);
 
             pair.Room = GenerationMemory.PairRoom.Low;
             TickUntil(home, () => pair.Running == 1);
@@ -427,6 +438,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.Equal(noRoom ? 3 : 2 + StagedIslands.PairLowReads, pair.Running);
             Assert.False(first.Stop.IsCancellationRequested);
             TickUntil(home, () => second.Drained);
+            Assert.Equal(3, StagedIslands.Left);
             Assert.True(GC.CollectionCount(2) > collections, "the paused island's memory was not reclaimed");
 
             pair.Room = GenerationMemory.PairRoom.Fits;

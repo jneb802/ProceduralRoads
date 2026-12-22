@@ -11,6 +11,32 @@ public class NetworkRoutingTests
 {
     private static RoadConnectionPlanner.Location P(string name,float x) => new(name,new Vector3(x,0,0),0);
 
+    /// <summary>Pricing stopped on several workers at once ends as a stop, as on one; with a fault among them, as that fault.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PricingStoppedOnSeveralWorkersEndsAsAStop(bool faulted)
+    {
+        int workers = RoadParallel.Configured, islands = RoadParallel.IslandsRunning, asked = 0;
+        using var both = new System.Threading.CountdownEvent(2);
+        float? Price(RoadConnectionPlanner.Location a, RoadConnectionPlanner.Location b)
+        {
+            int turn = System.Threading.Interlocked.Increment(ref asked);
+            if (turn <= 2) { both.Signal(); Assert.True(both.Wait(System.TimeSpan.FromSeconds(30))); }
+            if (faulted && turn == 1) throw new InvalidOperationException("a fault");
+            throw new OperationCanceledException();
+        }
+        try
+        {
+            RoadParallel.Configured = 4; RoadParallel.IslandsRunning = 1;
+            Exception? ended = Record.Exception(() => RoadConnectionPlanner.Begin(Enumerable.Range(0, 9).Select(i => P("p" + i, i * 100f)).ToArray(),
+                Price, _ => 1, (_, _) => { }, null, null, null, null, rooted: true));
+            if (faulted) Assert.Contains(Assert.IsType<AggregateException>(ended).InnerExceptions, e => e is InvalidOperationException);
+            else Assert.IsType<OperationCanceledException>(ended);
+        }
+        finally { RoadParallel.Configured = workers; RoadParallel.IslandsRunning = islands; }
+    }
+
     [Fact]
     public void FailedProbeStillAttemptsAndReportsTheOrphan()
     {

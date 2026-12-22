@@ -122,7 +122,7 @@ public static class ManualRoads
     internal static Plan SearchFor(Request request)
     {
         BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(request.World);
-        try { return RoadNetworkGenerator.GenerationScratch.ForManualSearch(() => Search(request)); }
+        try { return RoadNetworkGenerator.GenerationScratch.ForWorker(() => Search(request)); }
         finally { BiomeBlendedHeight.EndHeights(heights); }
     }
 

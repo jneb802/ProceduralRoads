@@ -33,7 +33,11 @@ namespace ProceduralRoads
         {
             var front = new ManualLogSource(ModName);
             AnyThreadLog.SendTo(registered.Log);
-            front.LogEvent += (_, e) => AnyThreadLog.Send(e.Level, e.Data);
+            front.LogEvent += (_, e) =>
+            {
+                if (e.Level != LogLevel.Debug || RoadNetworkGenerator.RoadsLog)
+                    AnyThreadLog.Send(e.Level, e.Data);
+            };
             return front;
         }
 

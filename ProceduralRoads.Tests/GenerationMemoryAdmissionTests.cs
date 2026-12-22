@@ -17,6 +17,23 @@ public sealed class GenerationMemoryAdmissionTests
     private const long Share = GenerationMemory.IslandShareBytes, Reserve = GenerationMemory.ReserveBytes;
 
     [Fact]
+    public void OnlyOneLayoutWorkerSharesASerialIsland()
+    {
+        long free = GenerationMemory.IslandAdmission.SingleLayoutMinimum - 1;
+        var admission = new GenerationMemory.IslandAdmission(() => free);
+        admission.Enter(1, CancellationToken.None);
+        Assert.False(admission.TryEnterAhead(true));
+        free++;
+        Assert.False(GenerationMemory.OneMoreFits(free, 1));
+        Assert.False(admission.TryEnterAhead(false));
+        Assert.True(admission.TryEnterAhead(true));
+        Assert.False(admission.TryEnterAhead(true));
+        admission.Leave();
+        admission.Leave();
+        Assert.Equal(0, admission.Building);
+    }
+
+    [Fact]
     public void OneMoreFitsWhenTheMemoryHoldsAShareForEachIslandBuildingAndTheReserve()
     {
         Assert.Equal(700L << 20, Share);

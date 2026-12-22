@@ -1201,9 +1201,12 @@ public static partial class RoadSpatialGrid
             BlendWithExistingRoads(densePoints, smoothedHeights, width);
         }
 
-        Log.LogDebug($"Road path: {path.Count} waypoints -> {densePoints.Count} dense points");
-        Log.LogDebug($"  Path length: {totalLength:F0}m, smoothing window: {RoadConstants.HeightSmoothingWindow} points");
-        Log.LogDebug($"  Overlap: {overlapCount}/{densePoints.Count} points overlap existing roads");
+        if (RoadNetworkGenerator.RoadsLog)
+        {
+            Log.LogDebug($"Road path: {path.Count} waypoints -> {densePoints.Count} dense points");
+            Log.LogDebug($"  Path length: {totalLength:F0}m, smoothing window: {RoadConstants.HeightSmoothingWindow} points");
+            Log.LogDebug($"  Overlap: {overlapCount}/{densePoints.Count} points overlap existing roads");
+        }
 
         // Out of an end held at a structure's end the road is its climb out of its landing (RoadPitches.ClimbOutOfLanding:
         // 6 m at 5 % + rests past its JoinOverlap) until that climb meets the ground; the smoothed height fades in only past it,
@@ -1325,7 +1328,7 @@ public static partial class RoadSpatialGrid
             }
             float steepestAfter = RoadGrade.SteepestStep(densePoints, finalHeights);
             RoadGrade.RecordSteepest(steepestAfter);
-            if (steepestAfter < steepestBefore - 0.001f)
+            if (RoadNetworkGenerator.RoadsLog && steepestAfter < steepestBefore - 0.001f)
                 Log.LogDebug($"  Grade limited: steepest step {steepestBefore:P0} -> {steepestAfter:P0}");
 
             // The limiter may cut a point below a raised ford's surface; the

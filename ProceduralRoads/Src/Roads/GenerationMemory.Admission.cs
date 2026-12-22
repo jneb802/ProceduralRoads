@@ -109,10 +109,14 @@ internal static partial class GenerationMemory
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
         internal static volatile IslandAdmission? Running;
 
-        /// <summary>A layout laid ahead on a spare worker starts as one more island would (<see cref="OneMoreFits"/>, the same
-        /// decision, each one a share while it runs), never ahead of an island waiting to start; it does not wait: false, and the
-        /// layout is left to its island, laid there the same. One that starts is let go of by <see cref="Leave"/>.</summary>
-        internal bool TryEnterAhead()
+        // One stair search shares the island's terrain and routing. Keep it on one worker so that only one
+        // additional node pool and reading slab are retained. Leave 512 MiB beyond the 128 MiB search allowance
+        // (the largest measured search made 85 MiB of nodes, StairLayout.PooledNodes).
+        internal const long SingleLayoutMinimum = (512L + 128L) << 20;
+
+        /// <summary>Waiting islands have priority. Only the first layout worker may use the smaller allowance
+        /// beside one island. Other workers still need a full island share. Release each start with Leave.</summary>
+        internal bool TryEnterAhead(bool firstWorker = false)
         {
             lock (m_gate)
             {
@@ -121,7 +125,8 @@ internal static partial class GenerationMemory
                 {
                     long? available = m_available();
                     if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                    if (!OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
+                    bool single = firstWorker && m_building == 1 && available >= SingleLayoutMinimum;
+                    if (!single && !OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
                 }
                 m_building++;
                 m_aheadStarted++;

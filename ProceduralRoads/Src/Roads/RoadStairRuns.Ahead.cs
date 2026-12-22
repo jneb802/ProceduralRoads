@@ -123,7 +123,12 @@ public static partial class RoadStairRuns
                     if (s_open != null) return null;
                     for (int i = 0; i < RoadParallel.IslandWorkers; i++)
                     {
-                        var t = new Thread(() => Work(opening)) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
+                        bool first = i == 0;
+                        var t = new Thread(() => RoadNetworkGenerator.GenerationScratch.ForWorker(() =>
+                        {
+                            Work(opening, first);
+                            return true;
+                        })) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
                         opening.Threads.Add(t);
 #if ROADS_TESTS
                         beforeStart?.Invoke(t);
@@ -345,14 +350,14 @@ public static partial class RoadStairRuns
             return true;
         }
 
-        private static void Work(Opening opening)
+        private static void Work(Opening opening, bool first)
         {
             t_opening = opening;
             if (opening.Background) RoadParallel.MarkBackgroundThread();
             while (true)
             {
                 Job? job = null;
-                // The generation's memory admission, asked as one more island would be (GenerationMemory.IslandAdmission).
+                // The first worker can share the active island's memory budget.
                 GenerationMemory.IslandAdmission? admitted = null;
                 lock (s_gate)
                 {
@@ -363,7 +368,7 @@ public static partial class RoadStairRuns
                         if (s_queue.Count > 0 && RoadParallel.TakeSpare())
                         {
                             GenerationMemory.IslandAdmission? running = GenerationMemory.IslandAdmission.Running;
-                            if (running != null && !running.TryEnterAhead())
+                            if (running != null && !running.TryEnterAhead(first))
                             {
                                 RoadParallel.ReturnSpare();
                                 Monitor.Wait(s_gate);

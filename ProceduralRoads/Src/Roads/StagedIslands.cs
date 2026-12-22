@@ -335,6 +335,8 @@ internal static class StagedIslands
     {
         if (s_held == null) return;
         s_held = null;
+        s_pair = null;
+        s_pairDisabled = false;
         s_activity?.Close();
         s_activity = null;
         s_starting = StartingArea.None;
@@ -533,7 +535,8 @@ internal static class StagedIslands
             string now = running.Count > 0
                 ? "building " + string.Join(", ", running.Select(a => System.FormattableString.Invariant(
                     $"island {a.Tag} for {a.Clock.Elapsed.TotalSeconds:F0} s")))
-                  + (running.Any(a => a.KeepCheckpoints) ? ", pausing for a manual road"
+                  + (running.Any(a => a.PausedForMemory) ? ", pausing for memory"
+                     : running.Any(a => a.KeepCheckpoints) ? ", pausing for a manual road"
                      : RoadParallel.Paused ? ", paused while the frame rate is low" : "")
                 : ManualRoads.Busy ? "paused for a manual road"
                 : s_heldForPlayers.Count > 0 && s_heldForPlayers.Count == work.Later.Count ? "nothing building: every island left waits for players to leave"
@@ -740,10 +743,40 @@ internal static class StagedIslands
             return;
         }
         // A manual road's search or commit in flight (ManualRoads.Busy) goes first: no island starts under it (ManualRoadRefusal).
-        if (players == null || ManualRoads.Busy || !MayStartAnother(work)) return;
+        CheckPair();
+        if (players == null || ManualRoads.Busy || !MayStartAnother(work, players.Count > 0, out bool paired)) return;
         IReadOnlyList<Attempt> building = Building;
         int next = Next(s_chosen, work.Later, work.Slowness, players, place => building.Any(a => a.Tag == place + 1) || Waits(work, place, players));
-        if (next >= 0) StartLater(work, next);
+        if (next >= 0)
+        {
+            Attempt attempt = StartLater(work, next, paired);
+            if (paired)
+            {
+                s_pair = attempt;
+                s_pairCheck.Restart();
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {attempt.Tag} shares the background workers under macOS memory monitoring");
+            }
+        }
+    }
+
+    private static Attempt? s_pair;
+    private static bool s_pairDisabled;
+    private static readonly System.Diagnostics.Stopwatch s_pairCheck = new();
+
+    // Keep the older island running. A cancelled attempt stays in the queue and resumes from its checkpoint.
+    private static void CheckPair()
+    {
+        Attempt? second = s_pair;
+        if (second == null) return;
+        if (Building.Count < 2 || Building[1] != second) { s_pair = null; return; }
+        if (s_pairCheck.Elapsed.TotalSeconds < 1) return;
+        s_pairCheck.Restart();
+        if (GenerationMemory.MachineMemory.MacPair(GenerationMemory.AvailableBytes(), starting: false)) return;
+        s_pairDisabled = true;
+        s_pair = null;
+        second.PausedForMemory = second.KeepCheckpoints = true;
+        second.Stop.Cancel();
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {second.Tag} paused for memory. Returning to the standard island limit.");
     }
 
     /// <summary>Whether one more island left for later may start beside those being built: the background budget
@@ -752,9 +785,10 @@ internal static class StagedIslands
     /// island admission's rule; said once per wait). Beside the run's islands (a staged first load's starting area,
     /// <see cref="TakeStarting"/>) only once every one of those is let start (its admission, GenerationWork.RunIslandsToStart),
     /// so none of them waits behind an island left for later, and the memory counts those of them still being built. Never
-    /// stops an island being built. Main thread.</summary>
-    private static bool MayStartAnother(RoadNetworkGenerator.GenerationWork work)
+    /// grants a monitored pair before the starting area is ready. Main thread.</summary>
+    private static bool MayStartAnother(RoadNetworkGenerator.GenerationWork work, bool playing, out bool paired)
     {
+        paired = false;
         int running = Building.Count;
         // Nor while the disk refuses checkpoints (CheckpointWriter.Stalled): the queue does not advance past what it cannot keep.
         if (s_toForget.Count > 0 || CheckpointWriter.Stalled != null || !RoadParallel.AnotherIsland(running)) return false;
@@ -771,8 +805,18 @@ internal static class StagedIslands
         s_memoryRead.Restart();
         long? available = GenerationMemory.AvailableBytes();
         if (GenerationMemory.OneMoreFits(available, running)) { s_heldForMemory = false; return true; }
+        // Once a player is in and the first island has warmed its caches, two islands share the same worker pool.
+        // The Mini had about 640 MiB immediately available. Keep the full two shares and reserve against the
+        // game's footprint, check pressure every second, and fall back permanently for this queue on a low reading.
+        if (playing && !s_pairDisabled && s_starting == StartingArea.None && running == 1 &&
+            Building[0].Clock.Elapsed.TotalSeconds >= 60 && GenerationMemory.MachineMemory.MacPair(available, starting: true))
+        {
+            paired = true;
+            s_heldForMemory = false;
+            return true;
+        }
         if (!s_heldForMemory)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged generation: the next island waits for memory until one being built finishes: {GenerationMemory.Needs(available, running)}");
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged generation: the next island waits for memory: {GenerationMemory.Needs(available, running)}");
         s_heldForMemory = true;
         return false;
     }
@@ -839,6 +883,7 @@ internal static class StagedIslands
         internal bool Drained;
         /// <summary>Stopped to pause for a manual road: its checkpoints on the disk are kept so the island's next attempt builds on from them.</summary>
         internal bool KeepCheckpoints;
+        internal bool PausedForMemory;
         /// <summary>Since the attempt started (<see cref="Status"/>).</summary>
         internal readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
         /// <summary>When it was told to stop (<see cref="TellStop"/>), when a worker of it first read that (<see cref="ThrowIfStopped"/>),
@@ -907,7 +952,7 @@ internal static class StagedIslands
     /// players generated while islands waited), the zones of its <see cref="Reach"/> the ones a reader drains it for. Built on from
     /// the checkpoint the loaded save continues from where its inputs still hold (CheckpointWriter.BuildsOn), else
     /// from its start. Main thread.</summary>
-    internal static Attempt StartLater(RoadNetworkGenerator.GenerationWork work, int place)
+    internal static Attempt StartLater(RoadNetworkGenerator.GenerationWork work, int place, bool paired = false)
     {
         // Once the run's islands are built, one island at a time prices on the workers it has (a lone island's mode), as manual
         // roads between them do; the background's islands price on their share whatever this says (RoadParallel.PricingWorkers).
@@ -923,7 +968,7 @@ internal static class StagedIslands
 #if ROADS_TESTS
             BeforeLaterBuildForTests?.Invoke();
 #endif
-            RoadNetworkGenerator.StagedPublishPrep? prep = work.BuildLater(place, stop, resume);
+            RoadNetworkGenerator.StagedPublishPrep? prep = work.BuildLater(place, stop, resume, paired);
             System.Threading.Volatile.Write(ref a.Prepared, prep);
         }, after: resume?.Number ?? 0);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {place + 1} (id {island.Id}) started in the background" +
@@ -967,8 +1012,9 @@ internal static class StagedIslands
         {
             s_checkpointExplored[attempt.Tag] = new HashSet<Vector2s>(s_explored);
             CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                $"Staged island {attempt.Tag} paused at its checkpoint for a manual road; resumes once the manual road finishes");
+            if (!attempt.PausedForMemory)
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
+                    $"Staged island {attempt.Tag} paused at its checkpoint for a manual road; resumes once the manual road finishes");
         }
         return true;
     }

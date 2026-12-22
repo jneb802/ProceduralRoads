@@ -74,7 +74,7 @@ internal static partial class GenerationMemory
 
         /// <summary>Island <paramref name="island"/> starts once it may (see the class); throws if the generation is cancelled
         /// while it waits (the waiter is woken by <see cref="Wake"/>).</summary>
-        internal void Enter(int island, CancellationToken cancellation)
+        internal void Enter(int island, CancellationToken cancellation, bool paired = false)
         {
             lock (m_gate)
             {
@@ -88,7 +88,8 @@ internal static partial class GenerationMemory
                         if (m_building == 0) break;
                         long? available = m_available();
                         if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                        if (OneMoreFits(available, m_building)) break;
+                        // Only the staged queue can grant a monitored second slot.
+                        if ((paired && m_building == 1) || OneMoreFits(available, m_building)) break;
                         if (!waits)
                         {
                             waits = true;

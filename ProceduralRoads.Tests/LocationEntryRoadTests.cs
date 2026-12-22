@@ -841,9 +841,9 @@ public class LocationEntryRoadTests : IDisposable
 
 
     /// <summary>The staircase record is written as format 8, a number no earlier build wrote, with the layout that laid each
-    /// run and where the road meets each end; it is the only version read.</summary>
+    /// run and where the road meets each end. Format 3 has its own shorter layout.</summary>
     [Fact]
-    public void StairRecordEightIsWrittenAndTheOnlyOneRead()
+    public void StairRecordEightIsWrittenAndRejectsOtherLayouts()
     {
         StairStructures.Reset();
         StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = 2f, KeepsLocationRocks = true, ToMeet = new Vector2(5f, 6f) });
@@ -852,8 +852,10 @@ public class LocationEntryRoadTests : IDisposable
         Assert.Equal(8, BitConverter.ToInt32(v8, 0));
         StairRun eight = Assert.Single(StairStructures.Parse(v8));
         Assert.Equal(v8, Reserialized(eight));
-        // No other version is read.
-        foreach (int version in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
+        byte[] mislabeled = (byte[])v8.Clone();
+        BitConverter.GetBytes(3).CopyTo(mislabeled, 0);
+        Assert.Throws<System.IO.EndOfStreamException>(() => StairStructures.Parse(mislabeled));
+        foreach (int version in new[] { 0, 1, 2, 4, 5, 6, 7, 9 })
         {
             byte[] other = (byte[])v8.Clone();
             BitConverter.GetBytes(version).CopyTo(other, 0);

@@ -38,6 +38,19 @@ internal static partial class GenerationMemory
         /// every macOS has (sw_vers reads it) and no Linux or Windows does; no native call is needed to tell.</summary>
         private const string MacMarker = "/System/Library/CoreServices/SystemVersion.plist";
 
+        // macOS counts compressed and swapped pages in the game's physical footprint.
+        // A failed reading or a simulated limit must not enable the second island.
+        internal static bool MacPair(long? free, bool starting)
+        {
+            if (SimulatedMachineBytes != 0 || free == null || !File.Exists(MacMarker)) return false;
+            try { return Mac.Pair(free.Value, starting); }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool FitsPair(long free, long total, long? held, long pressure, bool starting) =>
+            pressure is 1 or 2 && held is > 0 && free >= ((starting ? 640L : 512L) << 20) &&
+            total - held.Value >= ReserveBytes + (starting ? 2 * IslandShareBytes : 0);
+
         private static long? Read()
         {
             (long? read, string source) = (null, "unread");
@@ -262,6 +275,16 @@ internal static partial class GenerationMemory
 
             /// <summary>The host port, asked once (each mach_host_self adds a send right).</summary>
             private static uint s_host;
+
+            internal static bool Pair(long free, bool starting)
+            {
+                long total = 0, pressure = 0;
+                var size = (UIntPtr)8;
+                if (sysctlbyname("hw.memsize", ref total, ref size, IntPtr.Zero, UIntPtr.Zero) != 0) return false;
+                size = (UIntPtr)4;
+                return sysctlbyname("kern.memorystatus_vm_pressure_level", ref pressure, ref size, IntPtr.Zero, UIntPtr.Zero) == 0 &&
+                    FitsPair(free, total, Held(), pressure, starting);
+            }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             internal static long? Available()

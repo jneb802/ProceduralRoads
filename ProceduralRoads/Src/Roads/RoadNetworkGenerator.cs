@@ -2785,7 +2785,7 @@ public static partial class RoadNetworkGenerator
         /// its share of the budget gives (RoadParallel.PricingWorkers, never fewer than two where the budget can flex, so its
         /// pricers never change mid-search); its prices are the serial ones whatever the worker count.
         /// </summary>
-        internal StagedPublishPrep? BuildLater(int number, System.Threading.CancellationToken stop, CheckpointStore.Kept? resume = null)
+        internal StagedPublishPrep? BuildLater(int number, System.Threading.CancellationToken stop, CheckpointStore.Kept? resume = null, bool paired = false)
         {
             Routed.TryRemove(number, out _);
             GenerationMemory.IslandAdmission admission = m_later.Enter(World);
@@ -2794,7 +2794,7 @@ public static partial class RoadNetworkGenerator
                 // Its stop wakes it where it waits for memory (the admission), as a run's cancel wakes its islands.
                 using (stop.Register(admission.Wake))
                 {
-                    BuildIsland(number, PitchShares()[number], admission, stop, resume, background: true);
+                    BuildIsland(number, PitchShares()[number], admission, stop, resume, background: true, paired: paired);
                     int tag = number + 1;
                     if (stop.IsCancellationRequested || FailedIslands.Any(f => f.number == tag))
                         return null;
@@ -2973,7 +2973,7 @@ public static partial class RoadNetworkGenerator
         /// alone): its end is said in the log.
         /// </summary>
         internal void BuildIsland(int number, float pitchShare, GenerationMemory.IslandAdmission admission, System.Threading.CancellationToken stop,
-            CheckpointStore.Kept? resume = null, bool background = false)
+            CheckpointStore.Kept? resume = null, bool background = false, bool paired = false)
         {
             IslandWork island = Islands[number];
             // An island left for later routes on its own copy (Destinations): a cancel or a fault leaves the run's list as chosen.
@@ -2987,7 +2987,7 @@ public static partial class RoadNetworkGenerator
                 else Finished.Enqueue((detail, failed));
             }
             // Let start by the memory available right before the try whose finally lets the next one start (Leave).
-            admission.Enter((int)number + 1, stop);
+            admission.Enter((int)number + 1, stop, background && paired);
             try
             {
             token=background ? StagedIslands.Activity?.TryClaim((int)number+1,locations.Count) : Activity?.Claim((int)number+1,locations.Count);
@@ -3607,25 +3607,24 @@ public static partial class RoadNetworkGenerator
         private static readonly List<GenerationScratch> s_kept = new();
         internal bool Released { get; private set; }
 
-        // A manual search runs on a single, short-lived worker. Its new buffers must not
-        // stay rooted in the generation list until the next world generation.
-        [ThreadStatic] private static List<GenerationScratch>? t_manual;
+        // Manual searches and layout threads can end long before the staged queue drains.
+        [ThreadStatic] private static List<GenerationScratch>? t_owned;
 
         protected GenerationScratch()
         {
-            if (t_manual != null) t_manual.Add(this);
+            if (t_owned != null) t_owned.Add(this);
             else lock (s_kept) s_kept.Add(this);
         }
 
-        internal static T ForManualSearch<T>(Func<T> search)
+        internal static T ForWorker<T>(Func<T> search)
         {
-            var previous = t_manual;
+            List<GenerationScratch>? previous = t_owned;
             var owned = new List<GenerationScratch>();
-            t_manual = owned;
+            t_owned = owned;
             try { return search(); }
             finally
             {
-                t_manual = previous;
+                t_owned = previous;
                 Release(owned);
             }
         }

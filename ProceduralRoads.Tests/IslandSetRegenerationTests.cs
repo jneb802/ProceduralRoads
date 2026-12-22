@@ -382,6 +382,151 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
     }
 
+    /// <summary>A Mac too small for two islands by the admission's rule builds a second one beside the first while its memory
+    /// has room (GenerationMemory.PairRoomNow): one low reading leaves it building, three in a row or no room pause it, its
+    /// memory reclaimed; no other starts beside the same first island, one does beside the next; and the network is the one
+    /// a first load building every island first makes.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASecondIslandPausedForMemoryRestsUntilTheFirstEndsAndTheNetworkIsTheSame(bool noRoom)
+    {
+        FourIslands();
+        using var pair = new PairReads();
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        string[] allFirst = Points(east: false, addition: false).Concat(Points(east: true, addition: false)).ToArray();
+        int version = RoadSpatialGrid.RoadNetworkVersion;
+
+        RoadNetworkGenerator.Reset();
+        RoadParallel.Configured = 8;
+        BeginStaged();
+        var home = new[] { (-1800f, 0f) };
+        var go = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        bool all = false;
+        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        {
+            while (!System.Threading.Volatile.Read(ref all) && !go.ContainsKey(number))
+            {
+                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Sleep(2);
+            }
+        };
+        try
+        {
+            TickUntil(home, () => StagedIslands.Building.Count == 2);
+            StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
+
+            pair.Room = GenerationMemory.PairRoom.Low;
+            TickUntil(home, () => pair.Running == 1);
+            Assert.False(second.Stop.IsCancellationRequested);
+            pair.Room = GenerationMemory.PairRoom.Fits;
+            TickUntil(home, () => pair.Running == 2);
+            pair.Room = noRoom ? GenerationMemory.PairRoom.None : GenerationMemory.PairRoom.Low;
+            int collections = GC.CollectionCount(2);
+            TickUntil(home, () => second.Stop.IsCancellationRequested);
+            Assert.Equal(noRoom ? 3 : 2 + StagedIslands.PairLowReads, pair.Running);
+            Assert.False(first.Stop.IsCancellationRequested);
+            TickUntil(home, () => second.Drained);
+            Assert.True(GC.CollectionCount(2) > collections, "the paused island's memory was not reclaimed");
+
+            pair.Room = GenerationMemory.PairRoom.Fits;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < 1.5) { StagedIslands.Tick(home); Assert.Same(first, Assert.Single(StagedIslands.Building)); }
+            go[first.Tag] = true;
+            TickUntil(home, () => StagedIslands.Building.Count == 2);
+            System.Threading.Volatile.Write(ref all, true);
+            TickUntil(home, () => !StagedIslands.Holds);
+        }
+        finally { System.Threading.Volatile.Write(ref all, true); RoadNetworkGenerator.IslandBuildsForTests = null; StagedIslands.End(); }
+        Assert.Equal(allFirst, Points(east: false, addition: false).Concat(Points(east: true, addition: false)).ToArray());
+        Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
+    }
+
+    /// <summary>A second island offered while every one left waits for players: the memory is read once a second, not a frame.</summary>
+    [Fact]
+    public void APairNoIslandTakesIsReadOnceASecond()
+    {
+        FourIslands();
+        using var pair = new PairReads();
+        RoadParallel.Configured = 8;
+        BeginStaged();
+        bool all = false;
+        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        {
+            while (!System.Threading.Volatile.Read(ref all))
+            {
+                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Sleep(2);
+            }
+        };
+        try
+        {
+            StagedIslands.Tick(new[] { (-1800f, 0f) });
+            Assert.Single(StagedIslands.Building);
+            var near = new[] { (-4200f, 0f), (1800f, 0f), (4200f, 0f) };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int frame = 0; frame < 200; frame++) StagedIslands.Tick(near);
+            Assert.Single(StagedIslands.Building);
+            Assert.InRange(pair.Starting, 1, 1 + (int)clock.Elapsed.TotalSeconds);
+        }
+        finally { System.Threading.Volatile.Write(ref all, true); RoadNetworkGenerator.IslandBuildsForTests = null; StagedIslands.End(); }
+    }
+
+    /// <summary>The memory a low-memory Mac reads, faked: too little for a second island by the admission's rule, with
+    /// <see cref="Room"/> for a pair, whose first island need not have run a minute.</summary>
+    private sealed class PairReads : IDisposable
+    {
+        private readonly Func<long?> memory = GenerationMemory.AvailableBytes;
+        private readonly Func<long?, bool, GenerationMemory.PairRoom> room = GenerationMemory.PairRoomNow;
+        private readonly double after = StagedIslands.PairAfterSeconds;
+        internal GenerationMemory.PairRoom Room = GenerationMemory.PairRoom.Fits;
+        internal int Starting, Running;
+
+        internal PairReads()
+        {
+            GenerationMemory.AvailableBytes = () => 700L << 20;
+            GenerationMemory.PairRoomNow = (_, starting) => { if (starting) Starting++; else Running++; return Room; };
+            StagedIslands.PairAfterSeconds = 0;
+        }
+
+        public void Dispose()
+        {
+            GenerationMemory.AvailableBytes = memory;
+            GenerationMemory.PairRoomNow = room;
+            StagedIslands.PairAfterSeconds = after;
+        }
+    }
+
+    private static void TickUntil((float x, float z)[] players, Func<bool> done)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2), StagedIslands.Status);
+            StagedIslands.Tick(players);
+            System.Threading.Thread.Yield();
+        }
+    }
+
+    private static void BeginStaged()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal(3, StagedIslands.Left);
+    }
+
+    private static void FourIslands()
+    {
+        TwoIslands.Four = true;
+        foreach (var (name, x, z) in new[] { ("WoodVillage1", -4350f, 0f), ("WoodVillage1", -4050f, 150f), ("WoodVillage1", 4050f, 0f), ("WoodVillage1", 4350f, 150f) })
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 12 },
+            });
+    }
+
     /// <summary>The staged queue builds as many islands at once as the background budget holds (its workers at
     /// two each where it can flex, one island on a machine whose half is one worker), and the network it ends with is the one
     /// a first load building every island first makes, whatever that count: four islands, the starter built first, three
@@ -392,13 +537,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AStagedQueueBuildingSeveralIslandsAtOnceFinishesAsTheNetworkBuiltAllFirst()
     {
-        TwoIslands.Four = true;
-        foreach (var (name, x, z) in new[] { ("WoodVillage1", -4350f, 0f), ("WoodVillage1", -4050f, 150f), ("WoodVillage1", 4050f, 0f), ("WoodVillage1", 4350f, 150f) })
-            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
-            {
-                m_position = new Vector3(x, 45f, z),
-                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 12 },
-            });
+        FourIslands();
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         try

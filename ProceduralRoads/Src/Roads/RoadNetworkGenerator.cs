@@ -3024,7 +3024,7 @@ public static partial class RoadNetworkGenerator
             {
                 if (ExistingFinder is RoadPathfinder ef) ef.Activity = null; IslandActivity = null; CrossIslandReads.Current = 0; token?.Finish();
                 RoadStairRuns.LayoutsAhead.Drop();
-                LetGoOfIsland((int)number + 1, reclaims: !stop.IsCancellationRequested);
+                LetGoOfIsland((int)number + 1, reclaims: !stop.IsCancellationRequested || StagedIslands.PausingForMemory((int)number + 1));
                 admission.Leave();
                 if (!background) RoadParallel.IslandDone();
                 RoadStairRuns.LayoutsAhead.Wake();
@@ -3582,7 +3582,8 @@ public static partial class RoadNetworkGenerator
     /// its ends' priced ways (StructureEnds.ForgetIslandPriced, the island in every key). The generation tables' pooled blocks
     /// (GenerationTables.IslandBuilt): freed to the operating system now, a running island's tables renting new ones as they need.
     /// A memory that runs tight is reclaimed for the islands waiting to start (IslandAdmission.ReclaimIfTight), except after a
-    /// stop (<paramref name="reclaims"/> false): a blocking collection would only lengthen the stop.
+    /// stop (<paramref name="reclaims"/> false): a blocking collection would only lengthen the stop; an island stopped for its
+    /// memory (StagedIslands.PausingForMemory) is reclaimed.
     /// </summary>
     private static void LetGoOfIsland(int island, bool reclaims)
     {
@@ -3814,6 +3815,9 @@ public static partial class RoadNetworkGenerator
     /// another, and list every destination left unconnected with how its last road attempt failed.
     /// Off by default: off, nothing is noted or logged.</summary>
     internal static readonly bool RoadsLog = DebugSwitches.Flag("ROADS_LOG", false);
+    /// <summary>Whether the mod's Debug lines go to the log (the plugin's log front): with any switch that reports through them
+    /// (<see cref="RoadsLog"/>, <see cref="SearchStats.Enabled"/>, <see cref="RoadSpatialGrid.RecordPointDebugInfo"/>).</summary>
+    internal static bool SaysDebug => RoadsLog || SearchStats.Enabled || RoadSpatialGrid.RecordPointDebugInfo;
     /// <summary>Per location (its identity, LocationKey), with <see cref="RoadsLog"/>: how its last road attempt failed,
     /// and whether a road was built to it.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float, float), string> m_lastFailure = new();

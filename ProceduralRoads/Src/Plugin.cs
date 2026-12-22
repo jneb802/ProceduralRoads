@@ -35,7 +35,7 @@ namespace ProceduralRoads
             AnyThreadLog.SendTo(registered.Log);
             front.LogEvent += (_, e) =>
             {
-                if (e.Level != LogLevel.Debug || RoadNetworkGenerator.RoadsLog)
+                if (e.Level != LogLevel.Debug || RoadNetworkGenerator.SaysDebug)
                     AnyThreadLog.Send(e.Level, e.Data);
             };
             return front;

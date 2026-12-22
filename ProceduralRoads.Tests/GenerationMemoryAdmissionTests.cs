@@ -21,14 +21,14 @@ public sealed class GenerationMemoryAdmissionTests
     {
         const long total = 8L << 30, held = total - Reserve - 2 * Share;
         const long free = 640L << 20;
-        Assert.True(GenerationMemory.MachineMemory.FitsPair(free, total, held, 2, true));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(free - 1, total, held, 1, true));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, held + 1, 1, true));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, null, 1, true));
-        Assert.True(GenerationMemory.MachineMemory.FitsPair(512L << 20, total, total - Reserve, 2, false));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(511L << 20, total, held, 2, false));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, total - Reserve + 1, 2, false));
-        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, held, 4, false));
+        Assert.Equal(GenerationMemory.PairRoom.Fits, GenerationMemory.MachineMemory.RoomForPair(free, total, held, 2, true));
+        Assert.Equal(GenerationMemory.PairRoom.Low, GenerationMemory.MachineMemory.RoomForPair(free - 1, total, held, 1, true));
+        Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, held + 1, 1, true));
+        Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, null, 1, true));
+        Assert.Equal(GenerationMemory.PairRoom.Fits, GenerationMemory.MachineMemory.RoomForPair(512L << 20, total, total - Reserve, 2, false));
+        Assert.Equal(GenerationMemory.PairRoom.Low, GenerationMemory.MachineMemory.RoomForPair(511L << 20, total, held, 2, false));
+        Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, total - Reserve + 1, 2, false));
+        Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, held, 4, false));
 
         var admission = new GenerationMemory.IslandAdmission(() => free);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

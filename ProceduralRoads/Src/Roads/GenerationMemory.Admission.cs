@@ -18,6 +18,13 @@ internal static partial class GenerationMemory
     /// read. Read before each island starts (<see cref="IslandAdmission"/>); tests put a fake reader here.</summary>
     internal static Func<long?> AvailableBytes = MachineMemory.Available;
 
+    /// <summary>The room for a second background island where <see cref="OneMoreFits"/> holds it back.</summary>
+    internal enum PairRoom { None, Low, Fits }
+
+    /// <summary>The room for a second background island now, by the memory available and whether it would start or already runs
+    /// (<see cref="MachineMemory.MacPair"/>); read by the staged queue on the main thread, tests put a fake reader here.</summary>
+    internal static Func<long?, bool, PairRoom> PairRoomNow = MachineMemory.MacPair;
+
     /// <summary>A machine of this many bytes in all, for measuring a small machine on a large one (the MEMORY_LIMIT_MB
     /// validation switch, not a setting): available is then also at most this less what this process holds. 0 = the machine
     /// as it is.</summary>

@@ -160,7 +160,7 @@ public static class RoadNetworkPersistence
         catch (Exception e) when (!(e is OutOfMemoryException))
         {
             if (key == StairRunsHash && StairStructures.IsLegacy(bytes))
-                Log.LogInfo($"[LOAD] Skipped legacy staircase format {BitConverter.ToInt32(bytes!, 0)}. The original record is preserved. Roads load without those stairs this session.");
+                Log.LogInfo($"[LOAD] The saved staircases are in the earlier format {BitConverter.ToInt32(bytes!, 0)}, of a network this build does not read; the roads load without them and the record is kept as it is.");
             else
                 Log.LogError($"[LOAD] The saved {what} could not be read; the roads load without them this session and the record is kept as it is: {e.Message}");
             empty();

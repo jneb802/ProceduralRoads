@@ -102,6 +102,15 @@ public static class RoadParallel
     /// and the islands being built wait at their next pause point (<see cref="WaitWhilePaused"/>).</summary>
     internal static bool Paused => s_budget?.Paused == true;
 
+    /// <summary>Current background worker budget snapshot (granted workers, machine max background workers, and active background island count).</summary>
+    internal static (int Workers, int MaxWorkers, int ActiveIslands) BackgroundWorkerStats()
+    {
+        BackgroundBudget? b = s_budget;
+        int max = b != null ? b.Max : System.Math.Max(Half, Configured > 0 ? Configured : System.Environment.ProcessorCount - 2);
+        int workers = b != null ? b.Workers : (s_backgroundIslands > 0 ? Half : 0);
+        return (workers, System.Math.Max(1, max), s_backgroundIslands);
+    }
+
     /// <summary>Set while the background is not paused: what a pause point waits on (<see cref="WaitWhilePaused"/>).</summary>
     private static readonly System.Threading.ManualResetEventSlim s_running = new(true);
 

@@ -74,15 +74,16 @@ CustomLocations = Runestone_Boars,Runestone_Greydwarfs,MerchantCamp
 
 ## Console Commands
 
-`road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone. The others need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
+`road_status`, `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone (including multiplayer clients, fetching live server status). Players can also open the **F2** menu at any time to see background road generation progress, ETA, active islands, worker count, and RAM usage. The other commands need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
 
 | Command | Description |
 |---------|-------------|
-| `road_progress` | Generation phase and island count |
+| `road_status` | Detailed generation status: islands completed/left/failed, active island stages and targets, session elapsed time & rough ETA, worker budget, RAM usage, throttle reasons (RAM/FPS/players), and terrain bake progress (works on server and multiplayer clients) |
+| `road_progress` | Generation phase, island count, and a one-line background staged summary when active |
 | `road_topology [all]` | The road network other mods are answered from (on a client, the server's copy): its points, connected networks and location road ends |
 | `road_topology_nearest [radius]` | The road nearest you in that network: route, centre, heading and width |
 | `road_connect`, `road_path`, `road_mark` | Build when no other players are connected. You can still edit marks online. `budget <steps>` lets a search go further than the default 30,000 steps; `road_mark cancel` stops a running search. See [manual roads](docs/manual-roads.md) |
-| `road_staged` | While islands are built in the background (a hosted world after Play now, or StagedGeneration On): the islands left, the ones being built and any that failed |
+| `road_staged` | While islands are built in the background (a hosted world after Play now, or StagedGeneration On): the islands left, active islands, ETA, worker/RAM state, and any that failed (also works from multiplayer clients) |
 | `road_generate [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Generate the whole network on a world that has none; it can take many minutes. The land explored so far is treated as you choose: `NewZonesOnly` builds only in land explored from now on; `IncludeExplored` (the default) saves and backs up the world, then builds through the explored land too, round your buildings and terrain edits (the backup is the undo); `Skip` runs nothing. On a world with a road network it refuses: `road_regen_islands` builds the unexplored islands again |
 | `road_regen_islands [x z] [force]` | Build the roads of every unexplored island again (or only the island at x z), the rest of the network kept as it is. An island with an explored zone or a manual road is never built again. It first lists what it would build again and keep; run it again within 2 minutes, or add `force`. Not on a network an older version (1.x) made |
 | `road_pins` | Place map pins at the start point of each generated road |

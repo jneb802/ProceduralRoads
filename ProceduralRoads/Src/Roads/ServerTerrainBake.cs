@@ -780,6 +780,15 @@ public static class ServerTerrainBake
 
     private static int s_graderChecks;
 
+    /// <summary>Compact server terrain-bake progress summary for status reporting (zones settled, total road zones, zones still pending, and pause state).</summary>
+    internal static (int Done, int Total, int Pending, bool Paused, string? PauseReason) ProgressSummary()
+    {
+        Counts c = s_counts;
+        int pending = Pending();
+        int done = Math.Max(0, c.Zones - pending);
+        return (done, c.Zones, pending, s_faults.IsPaused, s_faults.IsPaused ? s_faults.PauseReason : null);
+    }
+
     public static string StatusLine()
     {
         Counts c = s_counts;

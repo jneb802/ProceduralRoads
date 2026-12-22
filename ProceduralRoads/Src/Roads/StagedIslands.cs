@@ -77,6 +77,11 @@ internal static class StagedIslands
         s_explored = new HashSet<Vector2s>(explored ?? System.Array.Empty<Vector2s>());
         s_reach = new Dictionary<int, HashSet<Vector2s>>();
         s_heldForPlayers = new HashSet<int>();
+        s_sessionClock.Restart();
+        s_sessionBuiltCount = 0;
+        s_sessionBuiltSecondsSum = 0;
+        s_lastTotalIslands = work.Islands.Count;
+        s_lastFailedIslands = work.FailedIslands.Count;
         // Its islands' checkpoints written from now on, where the run has a store (CheckpointStore.ForRun): a first
         // load's, continuing from no save; a saved queue's store is open already (Resume).
         if (CheckpointWriter.Store == null && CheckpointStore.ForRun(work.Rules) is CheckpointStore store) CheckpointWriter.Open(store, loaded: null);
@@ -344,6 +349,8 @@ internal static class StagedIslands
         s_checkpointExplored.Clear();
         s_reach = new Dictionary<int, HashSet<Vector2s>>();
         s_heldForPlayers = new HashSet<int>();
+        s_sessionClock.Stop();
+        s_heldForMemory = false;
         CheckpointWriter.Close();
         NetworkCutoff.EndStaged();
         RoadNetworkGenerator.ReleaseWorkerSnapshot();
@@ -379,6 +386,34 @@ internal static class StagedIslands
     /// <inheritdoc cref="QueueCounts"/>
     internal static QueueCounts? Counts =>
         s_held is RoadNetworkGenerator.GenerationWork work ? new QueueCounts(work.Islands.Count, work.Later.Count, work.FailedIslands.Count) : null;
+
+    private static readonly System.Diagnostics.Stopwatch s_sessionClock = new();
+    private static int s_sessionBuiltCount;
+    private static double s_sessionBuiltSecondsSum;
+    private static int s_lastTotalIslands;
+    private static int s_lastFailedIslands;
+
+    internal static bool HeldForMemory => s_heldForMemory;
+    internal static int HeldForPlayersCount => s_heldForPlayers.Count;
+    internal static string? ResumeStage => s_resume?.Stage;
+    internal static int ResumeLeft => s_resume != null ? s_resumeLeft : 0;
+    internal static double SessionElapsedSeconds => s_sessionClock.IsRunning ? s_sessionClock.Elapsed.TotalSeconds : 0;
+    internal static int SessionCompletedIslands => s_sessionBuiltCount;
+    internal static double SessionCompletedSecondsSum => s_sessionBuiltSecondsSum;
+    internal static int LastKnownTotalIslands => s_held?.Islands.Count ?? s_lastTotalIslands;
+    internal static int LastKnownFailedIslands => s_held?.FailedIslands.Count ?? s_lastFailedIslands;
+
+    internal static List<(int Tag, double ElapsedSeconds, bool PausingForManual)> BuildingSummary()
+    {
+        IReadOnlyList<Attempt> building = Building;
+        var list = new List<(int, double, bool)>(building.Count);
+        for (int i = 0; i < building.Count; i++)
+        {
+            Attempt a = building[i];
+            list.Add((a.Tag, a.Clock.Elapsed.TotalSeconds, a.KeepCheckpoints));
+        }
+        return list;
+    }
 
     /// <summary>Why an operator's run (road_generate, road_regen_islands) or the stair gallery's append may not start while a staged queue
     /// holds (<see cref="Holds"/>), or null: the one text every refusal of the queue says. Then, while an island whose
@@ -958,7 +993,14 @@ internal static class StagedIslands
             LeavesQueue(work, place);
             fault = RoadNetworkGenerator.PublishStagedIsland(work, attempt.Tag, attempt.OnLand,
                 System.Threading.Volatile.Read(ref attempt.Prepared));
-            if (fault == null) { Shown(attempt); return true; }
+            if (fault == null)
+            {
+                s_sessionBuiltCount++;
+                s_sessionBuiltSecondsSum += attempt.Clock.Elapsed.TotalSeconds;
+                s_lastFailedIslands = work.FailedIslands.Count;
+                Shown(attempt);
+                return true;
+            }
         }
         if (fault != null) Failed(work, attempt.Tag, fault);
         bool keep = attempt.KeepCheckpoints && fault == null && !refusedCheckpoint && work.Later.Contains(place);
@@ -983,6 +1025,7 @@ internal static class StagedIslands
         int place = tag - 1;
         Island island = work.Islands[place].Island;
         if (!work.FailedIslands.Any(f => f.number == tag)) work.FailedIslands.Enqueue((tag, island, fault));
+        s_lastFailedIslands = work.FailedIslands.Count;
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(RoadNetworkGenerator.FailedIslandLine(work, tag, island, fault));
         if (work.Later.Contains(place)) LeavesQueue(work, place);
     }

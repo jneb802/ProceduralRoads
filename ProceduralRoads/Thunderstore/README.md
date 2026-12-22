@@ -65,7 +65,7 @@ To improve road coverage, try raising `WorldDestinationBudget` and adding locati
 
 ## Console Commands
 
-`road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone. The others need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
+`road_status`, `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone (including multiplayer clients). You can also open the **F2** menu anytime to view background road generation progress, ETA, worker count, and RAM usage. The other commands need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
 
 | Command | Description |
 |---------|-------------|
@@ -74,9 +74,10 @@ To improve road coverage, try raising `WorldDestinationBudget` and adding locati
 | `road_connect [x z] [budget <steps>] [force]` | Join the network on your island from where you stand (or x z). |
 | `road_path x,z x,z ... [budget <steps>] [force]` | Build a road through the given points in order. |
 | `road_mark add\|list\|undo\|build\|clear\|cancel` | Collect waypoints while exploring, then build a road through them; `cancel` stops a running search. |
-| `road_progress` | Generation phase and island count. |
+| `road_status` | Detailed generation progress, active island stages, ETA, workers, RAM usage, and terrain bake (works on server and multiplayer clients). |
+| `road_progress` | Generation phase, island count, and active staged summary. |
 | `road_topology [all]`, `road_topology_nearest [radius]` | The road network as other mods see it, and the road nearest you. |
-| `road_staged` | While islands are built in the background (a hosted world after Play now, or `StagedGeneration` On): islands left, the ones being built, and failures. |
+| `road_staged` | While islands are built in the background (a hosted world after Play now, or `StagedGeneration` On): islands left, active islands, ETA, worker/RAM state, and failures. |
 | `road_pins` | Place map pins at road start points. |
 | `road_islands` | Detect islands and place pins at their centers. |
 | `road_clearpins` | Remove all map pins added by ProceduralRoads. |

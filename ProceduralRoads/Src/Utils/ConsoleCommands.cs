@@ -67,13 +67,58 @@ public static class ConsoleCommands
         if (s_commandsRegistered)
             return;
 
-        new Terminal.ConsoleCommand("road_progress", "Read the owned road-generation phase and completed-island count", args =>
+        new Terminal.ConsoleCommand("road_progress", "Read the owned road-generation phase, completed-island count, and active staged summary", args =>
         {
             var p = RoadLifecycleManager.Progress;
             args.Context.AddString($"Road progress: run={p.RunId} phase={p.Phase} completed={p.Completed} total={p.Total} elapsed={p.ElapsedSeconds:F1}s frame={Time.frameCount}");
+            if (RoadLifecycleManager.HoldsTheNetwork)
+            {
+                RoadGenerationStatusSnapshot snap = RoadGenerationStatusSync.CaptureLocal();
+                if (RoadGenerationStatus.FormatProgressSummaryLine(snap) is string detail)
+                    args.Context.AddString(detail);
+            }
+            else
+            {
+                RoadGenerationStatusSync.RequestForConsole(snap =>
+                {
+                    if (RoadGenerationStatus.FormatProgressSummaryLine(snap) is string detail)
+                        args.Context.AddString(detail);
+                });
+            }
         });
-        new Terminal.ConsoleCommand("road_staged", "Staged generation's queue: islands left, the island being built, failures",
-            args => args.Context.AddString(StagedIslands.Status));
+        new Terminal.ConsoleCommand("road_status", "Detailed road generation progress: completed/left islands, active island stages, ETA, workers, RAM, and terrain bake (works on server and multiplayer clients)", args =>
+        {
+            if (!RoadLifecycleManager.HoldsTheNetwork)
+                args.Context.AddString("Requesting road generation status from server...");
+            RoadGenerationStatusSync.RequestForConsole(snap =>
+            {
+                foreach (string line in RoadGenerationStatus.FormatConsoleDetailed(snap))
+                    args.Context.AddString(line);
+            });
+        });
+        new Terminal.ConsoleCommand("road_staged", "Staged generation's queue: islands left, active islands, ETA, worker/RAM state, and failures", args =>
+        {
+            if (RoadLifecycleManager.HoldsTheNetwork)
+            {
+                args.Context.AddString(StagedIslands.Status);
+                RoadGenerationStatusSnapshot snap = RoadGenerationStatusSync.CaptureLocal();
+                if (snap.Kind == RoadGenerationStatusKind.StagedBackground || snap.Kind == RoadGenerationStatusKind.StagedPreparing)
+                {
+                    List<string> detail = RoadGenerationStatus.FormatConsoleDetailed(snap);
+                    for (int i = 1; i < detail.Count; i++)
+                        args.Context.AddString(detail[i]);
+                }
+            }
+            else
+            {
+                args.Context.AddString("Requesting staged generation status from server...");
+                RoadGenerationStatusSync.RequestForConsole(snap =>
+                {
+                    foreach (string line in RoadGenerationStatus.FormatConsoleDetailed(snap))
+                        args.Context.AddString(line);
+                });
+            }
+        });
         new Terminal.ConsoleCommand("road_topology", "[all] Show the road topology this peer answers other mods from (the server's copy on a client)", args =>
         {
             RoadTopology? t = RoadTopologyService.Current;

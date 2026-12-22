@@ -123,10 +123,9 @@ public static partial class RoadStairRuns
                     if (s_open != null) return null;
                     for (int i = 0; i < RoadParallel.IslandWorkers; i++)
                     {
-                        bool first = i == 0;
                         var t = new Thread(() => RoadNetworkGenerator.GenerationScratch.ForWorker(() =>
                         {
-                            Work(opening, first);
+                            Work(opening);
                             return true;
                         })) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
                         opening.Threads.Add(t);
@@ -350,14 +349,13 @@ public static partial class RoadStairRuns
             return true;
         }
 
-        private static void Work(Opening opening, bool first)
+        private static void Work(Opening opening)
         {
             t_opening = opening;
             if (opening.Background) RoadParallel.MarkBackgroundThread();
             while (true)
             {
                 Job? job = null;
-                // The first worker can share the active island's memory budget.
                 GenerationMemory.IslandAdmission? admitted = null;
                 lock (s_gate)
                 {
@@ -368,7 +366,7 @@ public static partial class RoadStairRuns
                         if (s_queue.Count > 0 && RoadParallel.TakeSpare())
                         {
                             GenerationMemory.IslandAdmission? running = GenerationMemory.IslandAdmission.Running;
-                            if (running != null && !running.TryEnterAhead(first))
+                            if (running != null && !running.TryEnterAhead())
                             {
                                 RoadParallel.ReturnSpare();
                                 Monitor.Wait(s_gate);

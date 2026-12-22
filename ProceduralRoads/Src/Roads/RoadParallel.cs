@@ -314,12 +314,13 @@ public static class RoadParallel
             }
         }
 
-        private void Work()
+        private void Work() => RoadNetworkGenerator.GenerationScratch.ForWorker(() =>
         {
             t_mine = this;
             t_background = true;
             foreach (System.Threading.Tasks.Task task in _queue.GetConsumingEnumerable()) TryExecuteTask(task);
-        }
+            return true;
+        });
 
         public override int MaximumConcurrencyLevel => _threads.Length;
         protected override void QueueTask(System.Threading.Tasks.Task task) => _queue.Add(task);

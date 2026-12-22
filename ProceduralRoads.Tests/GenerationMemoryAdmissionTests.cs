@@ -17,20 +17,27 @@ public sealed class GenerationMemoryAdmissionTests
     private const long Share = GenerationMemory.IslandShareBytes, Reserve = GenerationMemory.ReserveBytes;
 
     [Fact]
-    public void OnlyOneLayoutWorkerSharesASerialIsland()
+    public void MonitoredPairNeedsBothSharesAndStopsBeforeCriticalPressure()
     {
-        long free = GenerationMemory.IslandAdmission.SingleLayoutMinimum - 1;
+        const long total = 8L << 30, held = total - Reserve - 2 * Share;
+        const long free = 640L << 20;
+        Assert.True(GenerationMemory.MachineMemory.FitsPair(free, total, held, 2, true));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(free - 1, total, held, 1, true));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, held + 1, 1, true));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, null, 1, true));
+        Assert.True(GenerationMemory.MachineMemory.FitsPair(512L << 20, total, total - Reserve, 2, false));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(511L << 20, total, held, 2, false));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, total - Reserve + 1, 2, false));
+        Assert.False(GenerationMemory.MachineMemory.FitsPair(free, total, held, 4, false));
+
         var admission = new GenerationMemory.IslandAdmission(() => free);
-        admission.Enter(1, CancellationToken.None);
-        Assert.False(admission.TryEnterAhead(true));
-        free++;
-        Assert.False(GenerationMemory.OneMoreFits(free, 1));
-        Assert.False(admission.TryEnterAhead(false));
-        Assert.True(admission.TryEnterAhead(true));
-        Assert.False(admission.TryEnterAhead(true));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        admission.Enter(1, timeout.Token);
+        admission.Enter(2, timeout.Token, paired: true);
+        Assert.Equal(2, admission.Building);
+        Assert.False(admission.TryEnterAhead());
         admission.Leave();
         admission.Leave();
-        Assert.Equal(0, admission.Building);
     }
 
     [Fact]

@@ -74,7 +74,7 @@ internal static partial class GenerationMemory
 
         /// <summary>Island <paramref name="island"/> starts once it may (see the class); throws if the generation is cancelled
         /// while it waits (the waiter is woken by <see cref="Wake"/>).</summary>
-        internal void Enter(int island, CancellationToken cancellation)
+        internal void Enter(int island, CancellationToken cancellation, bool paired = false)
         {
             lock (m_gate)
             {
@@ -88,7 +88,8 @@ internal static partial class GenerationMemory
                         if (m_building == 0) break;
                         long? available = m_available();
                         if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                        if (OneMoreFits(available, m_building)) break;
+                        // Only the staged queue can grant a monitored second slot.
+                        if ((paired && m_building == 1) || OneMoreFits(available, m_building)) break;
                         if (!waits)
                         {
                             waits = true;
@@ -109,14 +110,10 @@ internal static partial class GenerationMemory
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
         internal static volatile IslandAdmission? Running;
 
-        // One stair search shares the island's terrain and routing. Keep it on one worker so that only one
-        // additional node pool and reading slab are retained. Leave 512 MiB beyond the 128 MiB search allowance
-        // (the largest measured search made 85 MiB of nodes, StairLayout.PooledNodes).
-        internal const long SingleLayoutMinimum = (512L + 128L) << 20;
-
-        /// <summary>Waiting islands have priority. Only the first layout worker may use the smaller allowance
-        /// beside one island. Other workers still need a full island share. Release each start with Leave.</summary>
-        internal bool TryEnterAhead(bool firstWorker = false)
+        /// <summary>A layout laid ahead on a spare worker starts as one more island would (<see cref="OneMoreFits"/>, the same
+        /// decision, each one a share while it runs), never ahead of an island waiting to start; it does not wait: false, and the
+        /// layout is left to its island, laid there the same. One that starts is let go of by <see cref="Leave"/>.</summary>
+        internal bool TryEnterAhead()
         {
             lock (m_gate)
             {
@@ -125,8 +122,7 @@ internal static partial class GenerationMemory
                 {
                     long? available = m_available();
                     if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                    bool single = firstWorker && m_building == 1 && available >= SingleLayoutMinimum;
-                    if (!single && !OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
+                    if (!OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
                 }
                 m_building++;
                 m_aheadStarted++;

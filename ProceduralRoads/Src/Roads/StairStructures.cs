@@ -1759,11 +1759,12 @@ public sealed class StairStructures : IStructureSource
     /// ground it stands on (<see cref="GroundPin"/>); then where the road meets each end (<see cref="StairRun.FromMeet"/>,
     /// <see cref="StairRun.ToMeet"/>); then the road that meets
     /// each end (<see cref="StairRun.FromRoad"/>, <see cref="StairRun.ToRoad"/>: a count of its points, -1 for none, then
-    /// each). The record is not in the released build's format (that build saved no staircases), so no other format is read
-    /// and the number stands. A number no earlier
-    /// build wrote, so an earlier build refuses the record
-    /// whole instead of misreading it. No other record is read.</summary>
+    /// each). Released 1.4.x saved no staircases. October's format 3 ended after clearances.
+    /// All earlier formats use the same eight-byte header for an empty list.</summary>
     private const int FormatVersion = 8;
+
+    internal static bool IsLegacy(byte[]? bytes) =>
+        bytes is { Length: >= 8 } && BitConverter.ToInt32(bytes, 0) is > 0 and < FormatVersion;
 
     public static byte[] Serialize()
     {
@@ -1814,8 +1815,8 @@ public sealed class StairStructures : IStructureSource
     {
         List<StairRun> runs = Parse(bytes);
         Replace(runs);
-        if (bytes != null && bytes.Length >= 8 && BitConverter.ToInt32(bytes, 0) == 3)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[LOAD] Read {runs.Count} staircase(s) from legacy format 3. The next save uses format {FormatVersion}.");
+        if (IsLegacy(bytes))
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[LOAD] Read {runs.Count} staircase(s) from legacy format {BitConverter.ToInt32(bytes!, 0)}. The next save uses format {FormatVersion}.");
     }
 
     /// <summary>Set the runs to ones already parsed (<see cref="Load"/>).</summary>
@@ -1881,6 +1882,7 @@ public sealed class StairStructures : IStructureSource
             using var stream = new MemoryStream(bytes);
             using var reader = new BinaryReader(stream);
             int version = reader.ReadInt32();
+            if (bytes.Length == 8 && IsLegacy(bytes) && BitConverter.ToInt32(bytes, 4) == 0) return loaded;
             // October 1.10.0 saves include pieces and clearances but no layout, ground or approach roads.
             bool legacy = version == 3;
             if (!legacy && version != FormatVersion) throw new InvalidDataException("Unknown stair run data version.");

@@ -109,7 +109,8 @@ public class UnreadRecordTests : System.IDisposable
     [InlineData("ProceduralRoads_StartPoints")]
     [InlineData("ProceduralRoads_ReachedLocations")]
     [InlineData("ProceduralRoads_LaidRoads")]
-    public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key)
+    [InlineData("ProceduralRoads_StairRuns", true)]
+    public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key, bool legacy = false)
     {
         _world.WithZdos();
         RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); StructureAppendQueue.Reset();
@@ -117,7 +118,7 @@ public class UnreadRecordTests : System.IDisposable
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0, 0), new(8, 0), new(16, 0) }, new List<float> { 40, 40, 40 }, 4f);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Save();
-        byte[] damaged = { 99, 1, 2, 3, 4, 5, 6 };
+        byte[] damaged = legacy ? new byte[] { 7, 0, 0, 0, 1, 0, 0, 0 } : new byte[] { 99, 1, 2, 3, 4, 5, 6 };
         RoadNetworkPersistence.SetSavedRecord(key, damaged);
 
         RoadSpatialGrid.Clear();

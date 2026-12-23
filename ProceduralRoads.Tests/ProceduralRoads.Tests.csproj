@@ -142,6 +142,15 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadEndRing.cs" Link="ModSrc/RoadEndRing.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSelection.cs" Link="ModSrc/RoadNetworkSelection.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTopology.cs" Link="ModSrc/RoadTopology.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadTopologyService.cs" Link="ModSrc/RoadTopologyService.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadTravelApi.cs" Link="ModSrc/RoadTravelApi.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadLocationsApi.cs" Link="ModSrc/RoadLocationsApi.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeJobConfig.cs" Link="ModSrc/BridgeJobConfig.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeJobSelector.cs" Link="ModSrc/BridgeJobSelector.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeJobRegistry.cs" Link="ModSrc/BridgeJobRegistry.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeJobEvaluator.cs" Link="ModSrc/BridgeJobEvaluator.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeJobMonitor.cs" Link="ModSrc/BridgeJobMonitor.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadBridgeJobsApi.cs" Link="ModSrc/RoadBridgeJobsApi.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConstants.cs" Link="ModSrc/RoadConstants.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.cs" Link="ModSrc/RoadPathfinder.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Remembered.cs" Link="ModSrc/RoadPathfinder.Remembered.cs"/>
@@ -159,6 +168,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Laid.cs" Link="ModSrc/RoadSpatialGrid.Laid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTerrainModifier.cs" Link="ModSrc/RoadTerrainModifier.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkPersistence.cs" Link="ModSrc/RoadNetworkPersistence.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkCommitLog.cs" Link="ModSrc/RoadNetworkCommitLog.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSync.cs" Link="ModSrc/RoadNetworkSync.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/BiomeBlendedHeight.cs" Link="ModSrc/BiomeBlendedHeight.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NaturalGround.cs" Link="ModSrc/NaturalGround.cs"/>

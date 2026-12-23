@@ -621,11 +621,11 @@ public sealed class GenerationProgressTests : IDisposable
         // Another mod registering from a world-load hook now overlaps the asynchronous initial
         // generation; its island workers read the registered names, so the change waits for it.
         world.Gate=true; Begin(); AdvanceToCompute();
-        RoadNetworkGenerator.RegisterLocation("QueuedLocation");
+        RoadLocationsApi.RegisterLocation("QueuedLocation");
         Assert.DoesNotContain("QueuedLocation", RoadNetworkGenerator.GetRegisteredLocations());
         world.Release.Set(); Finish();
         Assert.Contains("QueuedLocation", RoadNetworkGenerator.GetRegisteredLocations());
-        RoadNetworkGenerator.UnregisterLocation("QueuedLocation");
+        RoadLocationsApi.UnregisterLocation("QueuedLocation");
         Assert.DoesNotContain("QueuedLocation", RoadNetworkGenerator.GetRegisteredLocations());
     }
     [Theory]
@@ -638,7 +638,7 @@ public sealed class GenerationProgressTests : IDisposable
         world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
         try
         {
-            RoadNetworkGenerator.RegisterLocation(name);
+            RoadLocationsApi.RegisterLocation(name);
             Assert.DoesNotContain(name,RoadNetworkGenerator.GetRegisteredLocations());
             if(terminal=="failure") { world.Fail=true; world.Release.Set(); Finish(); Assert.Equal("Failed",RoadLifecycleManager.Progress.Phase); }
             else if(terminal=="cancel") RoadLifecycleManager.CancelAndDrain();
@@ -646,7 +646,7 @@ public sealed class GenerationProgressTests : IDisposable
             Assert.False(RoadLifecycleManager.IsGenerating); Assert.Equal(0,world.ActiveReads);
             Assert.Contains(name,RoadNetworkGenerator.GetRegisteredLocations());
         }
-        finally { RoadNetworkGenerator.UnregisterLocation(name); }
+        finally { RoadLocationsApi.UnregisterLocation(name); }
     }
     [Theory]
     [InlineData(false)]
@@ -657,7 +657,7 @@ public sealed class GenerationProgressTests : IDisposable
         var oldPrime=LocationLevelling.Prime;
         LocationLevelling.Prime=()=>
         {
-            RoadNetworkGenerator.RegisterLocation(name);
+            RoadLocationsApi.RegisterLocation(name);
             Assert.DoesNotContain(name,RoadNetworkGenerator.GetRegisteredLocations());
             if(fail) throw new InvalidOperationException("controlled preparation failure");
         };
@@ -668,7 +668,7 @@ public sealed class GenerationProgressTests : IDisposable
             Assert.False(RoadLifecycleManager.IsGenerating);
             Assert.Contains(name,RoadNetworkGenerator.GetRegisteredLocations());
         }
-        finally { LocationLevelling.Prime=oldPrime; RoadNetworkGenerator.UnregisterLocation(name); }
+        finally { LocationLevelling.Prime=oldPrime; RoadLocationsApi.UnregisterLocation(name); }
     }
     [Theory]
     [InlineData(false)]

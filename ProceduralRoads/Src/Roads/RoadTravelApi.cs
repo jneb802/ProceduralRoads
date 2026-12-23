@@ -9,7 +9,11 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadTravelApi
 {
-    /// <summary>2: answers on clients from the server's copy; the copy is sent by this mod, not by its callers.</summary>
+    /// <summary>
+    /// 2: answers on clients from the server's copy; the copy is sent by this mod, not by its callers.
+    /// Kept at 2 when Bridge Jobs are enabled because <see cref="Connected"/> continues to mean passable connectivity
+    /// (open bridge jobs have no deck yet; query <see cref="RoadBridgeJobsApi.TryGetBlockingJobs"/> for unbuilt bridges).
+    /// </summary>
     public const int ApiVersion = 2;
 
     /// <summary>Whether a copy with road in it is in hand on this peer.</summary>
@@ -38,7 +42,7 @@ public static class RoadTravelApi
         return false;
     }
 
-    /// <summary>Whether two routes are on one connected network (bridges and staircases included).</summary>
+    /// <summary>Whether two routes are on one passably connected network (passable bridges and staircases included; uncompleted bridge jobs omit their link until built or restored).</summary>
     public static bool Connected(string firstRoute, string secondRoute) =>
         RoadTopologyService.Current?.Connected(firstRoute, secondRoute) ?? false;
 }

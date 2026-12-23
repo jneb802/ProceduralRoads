@@ -184,8 +184,8 @@ public class LocationRulesTests
             ("Roads/RoadNetworkGenerator.cs", ", 80 },"),
             ("Roads/RoadNetworkGenerator.cs", ", 40 },"),
         };
-        // Name sets that are not a Location's rule: registered and configured names, warned prefabs, the rock prefabs RoadRockPolicy owns.
-        var allowedSets = new[] { "RegisteredLocationNames", "s_warnedPrefabs", "NaturalBoulders", "MistlandsBoulders", "MistlandsCliffs", "s_reported" };
+        // Name sets that are not a Location's rule: registered and configured names, warned prefabs, rock prefabs RoadRockPolicy owns, verified job ids.
+        var allowedSets = new[] { "RegisteredLocationNames", "RegisteredRequiredLocationNames", "s_warnedPrefabs", "NaturalBoulders", "MistlandsBoulders", "MistlandsCliffs", "s_reported", "s_verifiedFinishedJobs" };
         string root = System.IO.Path.Combine(OwnersDocTests.RepoRoot(), "ProceduralRoads", "Src");
         var found = new System.Collections.Generic.List<string>();
         foreach (string file in System.IO.Directory.GetFiles(root, "*.cs", System.IO.SearchOption.AllDirectories))

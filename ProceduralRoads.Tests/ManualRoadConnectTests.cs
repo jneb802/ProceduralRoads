@@ -391,7 +391,7 @@ public sealed class ManualRoadConnectTests : IDisposable
     {
         using var height = StaticOverride.Keep(() => LocationLevelling.PlacementHeightSource);
         LocationLevelling.PlacementHeightSource = c => c == RuinAt ? 48f : null;
-        RoadNetworkGenerator.RegisterLocation(Ruin);
+        RoadLocationsApi.RegisterLocation(Ruin);
         try
         {
             ARuin();
@@ -407,7 +407,7 @@ public sealed class ManualRoadConnectTests : IDisposable
             Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
             Assert.Equal(expected, RoadNetworkGenerator.OffLevelStandOff(RuinAt, RuinRadius, toward, TestRecord.Current));
         }
-        finally { RoadNetworkGenerator.UnregisterLocation(Ruin); }
+        finally { RoadLocationsApi.UnregisterLocation(Ruin); }
     }
 
     [Fact]

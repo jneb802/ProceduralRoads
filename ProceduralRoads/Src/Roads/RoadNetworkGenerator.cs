@@ -109,39 +109,91 @@ public static partial class RoadNetworkGenerator
     /// </summary>
     private static readonly HashSet<string> RegisteredLocationNames = new HashSet<string>();
 
+    /// <summary>
+    /// Location names explicitly registered as required via <see cref="RoadLocationsApi.RegisterRequiredLocation"/>.
+    /// </summary>
+    private static readonly HashSet<string> RegisteredRequiredLocationNames = new HashSet<string>();
+
+    /// <summary>Incremented whenever mod location registrations change (<see cref="RoadLocationsApi.Revision"/>).</summary>
+    internal static int LocationRegistrationRevision { get; private set; }
+
     #region Location Registration API
 
     /// <summary>
     /// Register a location name for road generation.
-    /// Call this from other mods to include custom locations in the road network.
+    /// Call this from other mods to include custom locations in the road network (forwarded by <see cref="RoadLocationsApi"/>).
     /// </summary>
-    public static void RegisterLocation(string locationName)
-    {
-        if (string.IsNullOrWhiteSpace(locationName))
-            return;
-        
-        string trimmed = locationName.Trim();
-        if (DeferWhileGenerating(trimmed, true)) return;
-        if (RegisteredLocationNames.Add(trimmed))
-        {
-            Log.LogDebug($"Registered location for roads: {trimmed}");
-        }
-    }
+    [Obsolete("Use RoadLocationsApi.RegisterLocation instead.")]
+    public static void RegisterLocation(string locationName) => RegisterLocationInternal(locationName);
 
     /// <summary>
     /// Unregister a location name from road generation.
     /// </summary>
-    public static void UnregisterLocation(string locationName)
+    [Obsolete("Use RoadLocationsApi.UnregisterLocation instead.")]
+    public static void UnregisterLocation(string locationName) => UnregisterLocationInternal(locationName);
+
+    internal static bool RegisterLocationInternal(string? locationName)
     {
         if (string.IsNullOrWhiteSpace(locationName))
-            return;
-        
-        string trimmed = locationName.Trim();
-        if (DeferWhileGenerating(trimmed, false)) return;
+            return false;
+
+        string trimmed = locationName!.Trim();
+        if (DeferWhileGenerating(trimmed, add: true, required: false)) return true;
+        if (RegisteredLocationNames.Add(trimmed))
+        {
+            LocationRegistrationRevision++;
+            Log.LogDebug($"Registered location for roads: {trimmed}");
+        }
+        return true;
+    }
+
+    internal static bool UnregisterLocationInternal(string? locationName)
+    {
+        if (string.IsNullOrWhiteSpace(locationName))
+            return false;
+
+        string trimmed = locationName!.Trim();
+        if (DeferWhileGenerating(trimmed, add: false, required: false)) return true;
         if (RegisteredLocationNames.Remove(trimmed))
         {
+            LocationRegistrationRevision++;
             Log.LogDebug($"Unregistered location from roads: {trimmed}");
+            return true;
         }
+        return false;
+    }
+
+    internal static bool RegisterRequiredLocationInternal(string? locationName)
+    {
+        if (string.IsNullOrWhiteSpace(locationName))
+            return false;
+
+        string trimmed = locationName!.Trim();
+        if (DeferWhileGenerating(trimmed, add: true, required: true)) return true;
+        bool addedReq = RegisteredRequiredLocationNames.Add(trimmed);
+        bool addedCustom = RegisteredLocationNames.Add(trimmed);
+        if (addedReq || addedCustom)
+        {
+            LocationRegistrationRevision++;
+            Log.LogDebug($"Registered required location for roads: {trimmed}");
+        }
+        return true;
+    }
+
+    internal static bool UnregisterRequiredLocationInternal(string? locationName)
+    {
+        if (string.IsNullOrWhiteSpace(locationName))
+            return false;
+
+        string trimmed = locationName!.Trim();
+        if (DeferWhileGenerating(trimmed, add: false, required: true)) return true;
+        if (RegisteredRequiredLocationNames.Remove(trimmed))
+        {
+            LocationRegistrationRevision++;
+            Log.LogDebug($"Unregistered required location from roads: {trimmed}");
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Registrations asked for while a generation runs: its island workers read the
@@ -149,12 +201,12 @@ public static partial class RoadNetworkGenerator
     /// world-load hook now overlaps the asynchronous initial generation; it is applied when the
     /// generation ends (it takes effect from the next generation), never refused. So too while a staged queue holds its run
     /// (StagedIslands.Holds: its background islands' workers read them): applied once it lets go.</summary>
-    private static readonly List<(string name, bool add)> m_pendingRegistrations = new();
+    private static readonly List<(string name, bool add, bool required)> m_pendingRegistrations = new();
 
-    private static bool DeferWhileGenerating(string name, bool add)
+    private static bool DeferWhileGenerating(string name, bool add, bool required)
     {
         if (!IsGenerating && !StagedIslands.Holds) return false;
-        lock (m_pendingRegistrations) m_pendingRegistrations.Add((name, add));
+        lock (m_pendingRegistrations) m_pendingRegistrations.Add((name, add, required));
         Log.LogDebug($"Road location {(add ? "registration" : "removal")} of {name} queued until road generation ends");
         return true;
     }
@@ -163,10 +215,19 @@ public static partial class RoadNetworkGenerator
     /// holding queues them again, in order).</summary>
     internal static void ApplyPendingRegistrations()
     {
-        (string name, bool add)[] pending;
+        (string name, bool add, bool required)[] pending;
         lock (m_pendingRegistrations) { pending = m_pendingRegistrations.ToArray(); m_pendingRegistrations.Clear(); }
-        foreach (var (name, add) in pending)
-            if (add) RegisterLocation(name); else UnregisterLocation(name);
+        foreach (var (name, add, required) in pending)
+        {
+            if (required)
+            {
+                if (add) RegisterRequiredLocationInternal(name); else UnregisterRequiredLocationInternal(name);
+            }
+            else
+            {
+                if (add) RegisterLocationInternal(name); else UnregisterLocationInternal(name);
+            }
+        }
     }
 
     /// <summary>
@@ -176,7 +237,11 @@ public static partial class RoadNetworkGenerator
     public static IReadOnlyCollection<string> GetRegisteredLocations()
     {
         var rules = RoadRules.FromConfig();
-        return RegisteredLocationNames.Union(rules.CustomLocations.Names).Union(rules.RequiredLocations.Names).ToArray();
+        return RegisteredLocationNames
+            .Union(RegisteredRequiredLocationNames)
+            .Union(rules.CustomLocations.Names)
+            .Union(rules.RequiredLocations.Names)
+            .ToArray();
     }
 
     #endregion
@@ -2533,6 +2598,7 @@ public static partial class RoadNetworkGenerator
         // The network an island set keeps the rest of: the one in memory as the run starts, which an operator's run has
         // written into the world (RoadLifecycleManager.BeginForOperator) and which is read back from there (KeepNetworkOff).
         bool keepTheRest = only?.KeepTheRest == true && NetworkInMemory;
+        List<BridgeJobRecord> previousBridgeJobs = BridgeJobRegistry.Snapshot();
         // The whole world starts afresh here; one island only once its island is found and has locations to go to
         // (a point in the ocean leaves the network as it is).
         if (only == null && force && NetworkInMemory) ResetData();
@@ -2627,7 +2693,10 @@ public static partial class RoadNetworkGenerator
         }
 
         preparation.BeginStage("Selecting road destinations",selectedIslands.Count,"islands"); yield return true;
-        var work = new GenerationWork(startTime, world, rules, oneIsland: only != null && only.Pick == null, wholeWorld: only == null);
+        var work = new GenerationWork(startTime, world, rules, oneIsland: only != null && only.Pick == null, wholeWorld: only == null)
+        {
+            PreviousBridgeJobs = previousBridgeJobs,
+        };
         var shared = RoadNetworkSelection.Shared(worldSelection, selectedIslands);
         long minimum = RoadNetworkSelection.MinimumQuotaTotal(shared.islands);
         if (minimum > rules.WorldDestinationBudget)
@@ -2748,6 +2817,7 @@ public static partial class RoadNetworkGenerator
         internal int? RunIslandsToStart => RunAdmission is GenerationMemory.IslandAdmission admission ? Math.Max(0, m_runIslands - admission.Started) : null;
 
         private volatile int m_runIslands;
+        internal List<BridgeJobRecord>? PreviousBridgeJobs;
         internal readonly int Workers = RoadParallel.IslandWorkers;
         /// <summary>Each island as it ends, said in the log and counted in the progress: whether it failed (<see cref="FailedIslands"/>).</summary>
         internal readonly System.Collections.Concurrent.ConcurrentQueue<(string detail, bool failed)> Finished = new();
@@ -3351,6 +3421,7 @@ public static partial class RoadNetworkGenerator
         // A staged queue's islands plan on round the same zones (NetworkCutoff.PlanStaged), those being built beside the run too.
         NetworkCutoff.UseNewNetwork(keepsPlanning: StagedIslands.Holds);
         RoadNetworkPersistence.NetworkGenerated(work.Rules);
+        BridgeJobRegistry.SelectAndReconcile(work.World, work.Rules, m_roadCrossings, work.Islands, work.PreviousBridgeJobs);
         m_roadsGenerated = true;
         m_networkDirty = true;
         work.Published = true;
@@ -3479,6 +3550,9 @@ public static partial class RoadNetworkGenerator
             StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
             HashSet<Vector2s> reach = prep.Reach;
             folding = true;
+            List<(Vector2 position, string label)> stagedStarts;
+            lock (m_recordGate)
+                stagedStarts = m_stagedStarts.TryGetValue(tag, out var sl) ? new List<(Vector2, string)>(sl) : new List<(Vector2, string)>();
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
             StairStructures.FoldStaged(tag);
@@ -3498,11 +3572,22 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClearAreaManager.ClearCache();
+            if (appended && rules.BridgeJobs.Enabled)
+            {
+                IslandWork islandWork = work.Islands[tag - 1];
+                var islandCrossings = new List<RoadCrossing>();
+                foreach (RoadCrossing c in CrossingsSnapshot())
+                    if (c.Island == tag || islandWork.Island.ContainsPoint(c.Center.x, c.Center.y))
+                        islandCrossings.Add(c);
+                if (BridgeJobRegistry.PublishStagedIslandJobs(work.World, rules, islandWork, islandCrossings) > 0)
+                    StructurePlans.InvalidatePlans();
+            }
             work.TakeRouted(tag - 1);
-            if (appended) RoadNetworkSync.Publish();
+            if (appended) RoadNetworkSync.PublishAsync();
             sent = true;
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("joined");
@@ -3525,7 +3610,7 @@ public static partial class RoadNetworkGenerator
             // What the fault skipped is still owed and tried once more, each on its own: the peers' one send, and the loaded
             // zones' terrain and bridges (ApplyGeneratedNetworkToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
             // never spawn again while they stay loaded and which the bake leaves to it). Both lay nothing twice.
-            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.Publish);
+            if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.PublishAsync);
             if (!applying) Owed(tag, "the loaded zones", () => ApplyGeneratedNetworkToLoadedZones(rules));
         }
         Log.LogInfo($"Staged island {tag} (id {work.Islands[tag - 1].Island.Id}) published" +
@@ -11562,7 +11647,7 @@ public static partial class RoadNetworkGenerator
 
     /// <summary>Whether a road may go to <paramref name="locationName"/>: never to one LocationRules says is never a destination (Hildir's quest
     /// Locations, left for a player as the game leaves them), else a listed priority or a custom Location.</summary>
-    private static bool IsRoadLocation(string locationName, RoadRules rules)
+    internal static bool IsRoadLocation(string locationName, RoadRules rules)
     {
         if (LocationRules.For(locationName).NeverADestination) return false;
         return LocationPriorities.ContainsKey(locationName) ||
@@ -11572,14 +11657,15 @@ public static partial class RoadNetworkGenerator
     internal static bool IsCustomLocation(string name, RoadRules rules)
     {
         var active = GenerationRules(rules);
-        return RegisteredLocationNames.Contains(name) || active.CustomLocations.Contains(name)
-            || active.RequiredLocations.Contains(name);
+        return RegisteredLocationNames.Contains(name) || RegisteredRequiredLocationNames.Contains(name)
+            || active.CustomLocations.Contains(name) || active.RequiredLocations.Contains(name);
     }
 
     /// <summary>Destinations protected inside a selected island. Only the configured required names
     /// also add islands beyond the selection share (RoadNetworkSelection.Islands).</summary>
     internal static bool IsRequiredLocation(string name, RoadRules rules) => IsBossLocation(name)
-        || rules.RequiredLocations.Contains(name);
+        || rules.RequiredLocations.Contains(name)
+        || RegisteredRequiredLocationNames.Contains(name);
 
     private static List<(string name, Vector3 position, float radius)> SelectIslandDestinations(
         Island island, List<(string name, Vector3 position, float radius)> locations, int quota, RoadRules rules)
@@ -11865,11 +11951,33 @@ public static partial class RoadNetworkGenerator
         RoadJunctionFillet.Reset();
         LocationWaysIn.Reset();
         BuiltBridges.Reset();
+        BridgeJobRegistry.Reset();
         ForgetViaducts();
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();
         VegetationClearing.Reset();
+        RoadNetworkCommitLog.Reset();
         RoadSpatialGrid.Clear();
+    }
+
+    internal static void MarkNetworkDirty() => m_networkDirty = true;
+
+    /// <summary>Client: applies start-point additions and removals carried by a delta chain.</summary>
+    internal static void ApplyClientStartPointDeltas(IReadOnlyList<NetworkDeltaCommit> chain)
+    {
+        lock (m_recordGate)
+        {
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                foreach (var (pt, label) in commit.RemovedStartPoints)
+                {
+                    int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                    if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+                }
+                foreach (var (pt, label) in commit.AddedStartPoints)
+                    m_roadStartPoints.Add((pt, label));
+            }
+        }
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)
@@ -11980,10 +12088,20 @@ public static partial class RoadNetworkGenerator
         if (IsGenerating || !RoadLifecycleManager.HoldsTheNetwork) return;
         if (!m_networkDirty)
         {
-            Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
+            if (RoadNetworkCommitLog.CommitLogDirty)
+                RoadNetworkPersistence.SaveCommitLog();
+            else
+                Log.LogDebug("[SAVE] No roads generated or appended, skipping global save");
             return;
         }
         RoadNetworkPersistence.SaveGlobalRoadData(GetRoadStartPoints(), CrossingsSnapshot(), StructurePlans.SpawnedZones);
+    }
+
+    /// <summary>Saves the commit log alone when lazy vegetation/rock undo snapshots dirtied it on an otherwise unchanged loaded network.</summary>
+    public static void SaveCommitLog()
+    {
+        if (IsGenerating || !RoadLifecycleManager.WritesTheNetwork) return;
+        RoadNetworkPersistence.SaveCommitLog();
     }
 
     /// <summary>

@@ -239,6 +239,9 @@ public sealed record RoadRules
     /// <summary>With <see cref="StagedGeneration"/>: how far from the spawn, metres, a chosen island's nearest land may lie and still
     /// be built on the first load (Roads.StagedFirstLoadRadius). The starter island is always built then.</summary>
     public float StagedFirstLoadRadius { get; init; } = 2000f;
+    /// <summary>Opt-in "Bridges to Be Built" selection and ruin settings. Off by default; never alters
+    /// pathfinding, stairs or crossing geometry.</summary>
+    public BridgeJobConfig BridgeJobs { get; init; } = BridgeJobConfig.Default;
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
     public bool Allows(Heightmap.Biome biome) => (biome & ExcludedBiomes) == 0;
@@ -646,6 +649,13 @@ public sealed record RoadRules
     /// override says yes (the Mistlands only). Read at the pier's own centre.</summary>
     public const bool PierRock = false;
 
+    /// <summary>Whether a biome gets the buildable-span bridge job priority bonus (BridgeJobSelector.Score): Meadows, Black Forest,
+    /// Swamp, Plains and Mountain; false in Mistlands, AshLands, DeepNorth and Ocean.</summary>
+    public const bool BridgeJobBuildableBiome = true;
+
+    /// <summary>Whether a biome gets the starter-creek footbridge job bonus (BridgeJobSelector.Score): Meadows and Black Forest only.</summary>
+    public const bool BridgeJobStarterCreek = false;
+
     /// <summary>One biome's values. Each parameter's default is its global value above; an override names only what it changes.</summary>
     public sealed class Rules
     {
@@ -701,6 +711,10 @@ public sealed record RoadRules
         public readonly bool MidRoadStairs;
         /// <summary><see cref="RoadRules.PierRock"/> here.</summary>
         public readonly bool PierRock;
+        /// <summary><see cref="RoadRules.BridgeJobBuildableBiome"/> here.</summary>
+        public readonly bool BridgeJobBuildableBiome;
+        /// <summary><see cref="RoadRules.BridgeJobStarterCreek"/> here.</summary>
+        public readonly bool BridgeJobStarterCreek;
         /// <summary>Its own ridge and trench values (RoadRidges.Find), null for the global ones.</summary>
         public readonly RoadRidges.Override? Ridge;
 
@@ -713,10 +727,13 @@ public sealed record RoadRules
             bool mistlandsKits = RoadRules.MistlandsKits, bool stoneOverWood = RoadRules.StoneOverWood, bool vines = RoadRules.Vines,
             float faceDetailCoarse = RoadRules.FaceDetailCoarse, float faceDetailFine = RoadRules.FaceDetailFine,
             bool shapedFirst = RoadRules.ShapedFirst, bool startsIslandFirst = RoadRules.StartsIslandFirst, RoadRidges.Override? ridge = null,
-            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs)
+            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs,
+            bool bridgeJobBuildableBiome = RoadRules.BridgeJobBuildableBiome, bool bridgeJobStarterCreek = RoadRules.BridgeJobStarterCreek)
         {
             MidRoadStairs = midRoadStairs;
             PierRock = pierRock;
+            BridgeJobBuildableBiome = bridgeJobBuildableBiome;
+            BridgeJobStarterCreek = bridgeJobStarterCreek;
             StairPrice = stairPrice;
             Meander = meander;
             SteepGround = steepGround;
@@ -751,9 +768,9 @@ public sealed record RoadRules
     // ---- Biome overrides: every one, here, beside the globals ----
 
     /// <summary>Meadows: a wooden bridge over a stone one; vines grow here.</summary>
-    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true);
+    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true, bridgeJobStarterCreek: true);
     public static readonly Rules Plains = new();
-    public static readonly Rules BlackForest = new(meander: 0.7f);
+    public static readonly Rules BlackForest = new(meander: 0.7f, bridgeJobStarterCreek: true);
     /// <summary>Swamps: waded down to the deep line, a ford's bed too (with a pothole), at any depth; a bridge's banks walked
     /// out over the shelf, not moved off the land.</summary>
     public static readonly Rules Swamp = new(meander: 0.5f, wadesShallows: true, walkedFloor: RoadWater.DeepLine,
@@ -764,8 +781,8 @@ public sealed record RoadRules
     /// them for its style (MidRoadStairs).</summary>
     public static readonly Rules Mountain = new(stairPrice: 0.5f, meander: 0f, steepGround: 0.4f, approachStairs: true, keepsOffLevel: false,
         alwaysPlacedFirst: true, hugsSlope: true, midRoadStairs: true);
-    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f);
-    public static readonly Rules AshLands = new(meander: 0.5f);
+    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f, bridgeJobBuildableBiome: false);
+    public static readonly Rules AshLands = new(meander: 0.5f, bridgeJobBuildableBiome: false);
     /// <summary>Mistlands: the cliffs get short stair runs; no wander (its ground bends its roads on its own); a location's ring
     /// is reached at any height, every location is placed to aim at, one turned at random read for placing by its levelling;
     /// the black-marble and Dvergr kits belong here, vines grow, the earthwork faces carry
@@ -787,10 +804,10 @@ public sealed record RoadRules
         shapedFirst: false, startsIslandFirst: true, ridge: new RoadRidges.Override(
             trench: new RoadRidges.Limits(depth: MistlandsTrenchDepth, deepFor: 0f, longLength: RoadRidges.TrenchMinLength),
             ridge: new RoadRidges.Limits(depth: MistlandsRidgeDepth, deepFor: RoadRidges.MinLength, longLength: RoadRidges.TrenchMinLength,
-                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true);
-    public static readonly Rules Ocean = new(meander: 0f);
+                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true, bridgeJobBuildableBiome: false);
+    public static readonly Rules Ocean = new(meander: 0f, bridgeJobBuildableBiome: false);
     /// <summary>No biome (no world, or a value that is not one biome): no wander.</summary>
-    public static readonly Rules Unlisted = new(meander: 0f);
+    public static readonly Rules Unlisted = new(meander: 0f, bridgeJobBuildableBiome: false);
 
     /// <summary>The values in <paramref name="biome"/>: the one reader of the overrides.</summary>
     public static Rules For(Heightmap.Biome biome) => biome switch
@@ -970,6 +987,44 @@ public static class LocationRules
 #endif
         : Exceptions.TryGetValue(prefab, out Rules? r) ? r
         : prefab.IndexOf(BossEntranceMatch, StringComparison.OrdinalIgnoreCase) >= 0 ? BossEntrance : Global;
+
+    /// <summary>Location group name identifying port locations.</summary>
+    internal const string PortLocationGroup = "MWL_Ports";
+
+    /// <summary>
+    /// Whether <paramref name="name"/> (or its optional location <paramref name="group"/>) identifies a port location
+    /// (e.g. <c>MWL_Port1</c>, <c>MWL_Port2</c>, <c>MWL_PortLocation</c>, <c>MWL_DragonPort1</c>, <c>Port</c>,
+    /// <c>MeadowsPort</c>) without false positives on words like <c>Portal</c>, <c>Teleport</c>, or <c>Support</c>.
+    /// The one owner of port-location classification (docs/OWNERS.md).
+    /// </summary>
+    public static bool IsPortLocation(string? name, string? group = null)
+    {
+        if (string.Equals(group, PortLocationGroup, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name!.Trim();
+        int idx = 0;
+        while (idx <= trimmed.Length - 4)
+        {
+            int pos = trimmed.IndexOf("port", idx, StringComparison.OrdinalIgnoreCase);
+            if (pos < 0) return false;
+            bool startOk = pos == 0
+                || trimmed[pos - 1] == '_'
+                || trimmed[pos - 1] == '-'
+                || trimmed[pos - 1] == ' '
+                || (char.IsUpper(trimmed[pos]) && char.IsLower(trimmed[pos - 1]));
+            int after = pos + 4;
+            bool endOk = after == trimmed.Length
+                || trimmed[after] == '_'
+                || trimmed[after] == '-'
+                || trimmed[after] == ' '
+                || char.IsDigit(trimmed[after])
+                || (char.IsUpper(trimmed[after]) && !char.IsUpper(trimmed[pos + 1]));
+            if (startOk && endOk) return true;
+            idx = pos + 1;
+        }
+        return false;
+    }
 
     /// <summary>Whether a Location's own built piece named <paramref name="name"/> is one a road or staircase clears out of its way
     /// (<see cref="ClearedPiecePrefix"/>): the one reader of the prefix (<c>LocationRock.ClearedForAWay</c> asks it).</summary>

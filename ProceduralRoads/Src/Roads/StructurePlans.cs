@@ -201,6 +201,84 @@ public static class StructurePlans
         return zone;
     }
 
+    /// <summary>
+    /// Incrementally removes a reverted manual road's structure pieces from the warm zone/source plan caches without
+    /// triggering a full-world <see cref="InvalidatePlans"/> rebuild. Returns true when handled incrementally (including
+    /// when plans are cold or the commit added no structures), or false when the caller should fall back to
+    /// <see cref="InvalidatePlans"/>.
+    /// </summary>
+    internal static bool TryRemoveManualStructures(IReadOnlyList<(Vector2 FromBank, Vector2 ToBank)> removedCrossings,
+        IReadOnlyList<StairRun> removedRuns, IReadOnlyList<StructurePieceRef> builtPieces)
+    {
+        lock (s_planGate)
+        {
+            if (s_plansByZone == null || s_plansBySource == null)
+                return true;
+            bool hasStructures = (removedCrossings != null && removedCrossings.Count > 0)
+                || (removedRuns != null && removedRuns.Count > 0)
+                || (builtPieces != null && builtPieces.Count > 0);
+            if (!hasStructures)
+                return true;
+
+            bool hasPieces = builtPieces != null && builtPieces.Count > 0;
+            bool hasCrossings = removedCrossings != null && removedCrossings.Count > 0;
+            bool hasRuns = removedRuns != null && removedRuns.Count > 0;
+            if (hasCrossings && !hasPieces)
+                return false;
+
+            HashSet<StairRun>? removedRunSet = hasRuns ? new HashSet<StairRun>(removedRuns!) : null;
+            float tolSq = RoadNetworkCommitLog.UndoPositionTolerance * RoadNetworkCommitLog.UndoPositionTolerance;
+
+            bool MatchesRemoved(StructurePiece piece)
+            {
+                if (removedRunSet != null && piece.Staircase != null && removedRunSet.Contains(piece.Staircase))
+                    return true;
+                if (!hasPieces) return false;
+                string? pieceKey = null;
+                for (int i = 0; i < builtPieces!.Count; i++)
+                {
+                    StructurePieceRef t = builtPieces[i];
+                    if (t.AppendKey.Length > 0)
+                    {
+                        pieceKey ??= StructureAppendQueue.Key(piece);
+                        if (pieceKey == t.AppendKey) return true;
+                    }
+                    if (string.Equals(piece.Prefab, t.Prefab, StringComparison.Ordinal))
+                    {
+                        Vector3 d = piece.Position - t.Position;
+                        if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+                    }
+                }
+                return false;
+            }
+
+            bool removedAny = false;
+            var emptyZones = new List<Vector2s>();
+            foreach (KeyValuePair<Vector2s, List<StructurePiece>> kv in s_plansByZone)
+            {
+                int removed = kv.Value.RemoveAll(MatchesRemoved);
+                if (removed > 0) removedAny = true;
+                if (kv.Value.Count == 0) emptyZones.Add(kv.Key);
+            }
+            foreach (Vector2s zone in emptyZones) s_plansByZone.Remove(zone);
+
+            foreach (Dictionary<Vector2s, List<StructurePiece>> byZone in s_plansBySource.Values)
+            {
+                emptyZones.Clear();
+                foreach (KeyValuePair<Vector2s, List<StructurePiece>> kv in byZone)
+                {
+                    if (kv.Value.RemoveAll(MatchesRemoved) > 0) removedAny = true;
+                    if (kv.Value.Count == 0) emptyZones.Add(kv.Key);
+                }
+                foreach (Vector2s zone in emptyZones) byZone.Remove(zone);
+            }
+
+            if (removedAny || hasRuns || hasCrossings)
+                ForgetBuildableStaircases();
+            return true;
+        }
+    }
+
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
     public static void InvalidatePlans()
     {
@@ -509,6 +587,24 @@ public static class StructurePlans
             if (s_plansBySource.TryGetValue(source, out var byZone) && byZone.TryGetValue(zone, out List<StructurePiece>? planned)
                 && Buildable(planned) is { } pieces)
                 source.AddClearAreas(pieces, areas);
+        // Open/claimed bridge jobs keep vegetation clear across their whole span even in zones with no abutment pieces.
+        if (BridgeJobRegistry.HasUncompletedJobs)
+        {
+            int before = areas.Count;
+            BridgeStructures.AddJobClearAreas(zone, areas);
+            // Deduplicate against any clear area already emitted by BridgeStructures.AddClearAreas.
+            for (int i = areas.Count - 1; i >= before; i--)
+            {
+                for (int j = 0; j < before; j++)
+                {
+                    if (Vector3.Distance(areas[i].centre, areas[j].centre) < 0.1f)
+                    {
+                        areas.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+        }
         return areas;
     }
 

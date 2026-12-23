@@ -287,6 +287,7 @@ public static partial class RoadSpatialGrid
             m_roadPoints.Clear();
             s_appendParents.Clear();
             s_appendReach.Clear();
+            s_revertAdditions.Clear();
             m_initialized = false;
             m_storedPointRecords = 0;
             lock (m_recordGate) Junctions.Clear();
@@ -1837,7 +1838,14 @@ public static partial class RoadSpatialGrid
     private static int Raise(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition) =>
         RaiseBy(cells, new Raises(changes), addition);
 
-    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition)
+    /// <summary><see cref="Raise"/> that also captures each mutated point's pre-mutation height and addition ordinal for
+    /// live delta sync and commit undo.</summary>
+    private static int RaiseAndCapture(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition,
+        List<RaisedPointEntry> captured) =>
+        RaiseBy(cells, new Raises(changes), addition, captured);
+
+    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition,
+        List<RaisedPointEntry>? captured = null)
     {
         int moved = 0;
         int me = CrossIslandReads.Me;
@@ -1850,9 +1858,13 @@ public static partial class RoadSpatialGrid
             {
                 if (!raises.To(points[k], me, out float to)) continue;
                 OwnPointOnly(me, hidden, points[k]);
+                float oldH = points[k].h;
+                int oldAddition = points[k].addition;
+                int newAddition = addition is int a ? a : oldAddition;
                 RoadPoint[] into = copy ??= (RoadPoint[])points.Clone();
                 into[k].h = to;
-                if (addition is int a) into[k].addition = a;
+                if (addition is int a2) into[k].addition = a2;
+                captured?.Add(new RaisedPointEntry(cell, points[k].p, oldH, oldAddition, to, newAddition, points[k].w, points[k].IsRoad));
                 moved++;
             }
             if (copy != null) cells[cell] = copy;
@@ -1960,7 +1972,7 @@ public static partial class RoadSpatialGrid
         Log.LogDebug($"Road network finalized: version={RoadNetworkVersion}, stored-records={StoredPointRecords}, cells={GridCellsWithRoads}");
     }
     // Caller owns the grid write lock; no locking getters or callbacks inside the hash publication.
-    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed)
+    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed, IReadOnlyList<int>? appendParents = null)
     {
 #if ROADS_TESTS
         BeforeVersionCalculation?.Invoke();
@@ -2009,7 +2021,27 @@ public static partial class RoadSpatialGrid
         if (version == 0)
             version = 1; // 0 means "no network"
 
+        // Guarantee monotonic non-recycled versions (e.g. after a commit revert restores earlier geometry): because
+        // appendParents is persisted in SavedFormat 4, save/load and live delta clients compute the exact same version.
+        if (appendParents != null && appendParents.Count > 0)
+        {
+            while (version == 0 || ContainsParent(appendParents, version))
+            {
+                Mix(ref hash, appendParents.Count);
+                Mix(ref hash, 0x52455654); // "REVT"
+                version = unchecked((int)hash);
+                if (version == 0) version = 1;
+            }
+        }
+
         return version;
+    }
+
+    private static bool ContainsParent(IReadOnlyList<int> parents, int version)
+    {
+        for (int i = 0; i < parents.Count; i++)
+            if (parents[i] == version) return true;
+        return false;
     }
 
     /// <summary>The points of <paramref name="cell"/> <paramref name="view"/> sees, in their stored order, added to
@@ -3825,9 +3857,10 @@ public static partial class RoadSpatialGrid
             m_roadCacheLock.EnterWriteLock();
             try
             {
-                int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed);
+                int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed,parents);
                 s_appendParents=parents;
                 s_appendReach = new Dictionary<int, HashSet<Vector2s>>();
+                s_revertAdditions.Clear();
                 s_narrowestFiled = 0f;
                 float widest = 0f;
                 foreach (var cell in loadedPoints) foreach (var point in cell.Value) if (point.IsRoad && point.w > widest) widest = point.w;

@@ -791,7 +791,7 @@ public class LocationApproachStairTests : IDisposable
         IReadOnlyList<LevelOp> flat = new[] { new LevelOp(0f, 0f, 0f, LevelRadius, false) };
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureAltar");
+        RoadLocationsApi.RegisterLocation("MwlFixtureAltar");
         ReadyAtOrigin(flat, name);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint + 1f) });
         SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
@@ -807,7 +807,7 @@ public class LocationApproachStairTests : IDisposable
             if (!custom) return;
             Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(Vector3.zero, 60f).Where(p => p.IsRoad));
         }
-        finally { RoadNetworkGenerator.UnregisterLocation("MwlFixtureAltar"); }
+        finally { RoadLocationsApi.UnregisterLocation("MwlFixtureAltar"); }
     }
 
     /// <summary>The one owner's choice from a road's end (<see cref="RoadNetworkGenerator.ApproachStairsAt"/>, in the
@@ -817,7 +817,7 @@ public class LocationApproachStairTests : IDisposable
     public void ApproachStairsGoDownOnlyToAVanillaLocation()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureAltar");
+        RoadLocationsApi.RegisterLocation("MwlFixtureAltar");
         try
         {
             var centre = new Vector2(0f, 0f);
@@ -827,7 +827,7 @@ public class LocationApproachStairTests : IDisposable
             Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MwlFixtureAltar", TestRecord.Current));
             Assert.True(RoadNetworkGenerator.ApproachStairsAt(centre, "MountainCave02", TestRecord.Current, 60f));
         }
-        finally { RoadNetworkGenerator.UnregisterLocation("MwlFixtureAltar"); }
+        finally { RoadLocationsApi.UnregisterLocation("MwlFixtureAltar"); }
     }
 
     /// <summary>On the fallback the same custom location on its apron (52 m) keeps its stand-off where it stands above the road's
@@ -840,7 +840,7 @@ public class LocationApproachStairTests : IDisposable
     public void ACustomLocationAboveItsEndKeepsItsStandOffAndOneBelowItDoesNot(float over, bool atStandOff, bool reached)
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureAltar");
+        RoadLocationsApi.RegisterLocation("MwlFixtureAltar");
         float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, -over) / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
@@ -852,6 +852,6 @@ public class LocationApproachStairTests : IDisposable
             Assert.Equal(reached, RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, TestRecord.Current, "MwlFixtureAltar"));
             Assert.Equal(reached ? 1 : 0, RoadNetworkGenerator.ReachedOffLevelCount);
         }
-        finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureAltar"); }
+        finally { RoadSpatialGrid.Clear(); RoadLocationsApi.UnregisterLocation("MwlFixtureAltar"); }
     }
 }

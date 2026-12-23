@@ -37,6 +37,37 @@ public static class StructureAppendQueue
         int index = pieces.FindIndex(p => Key(p) == key);
         if (index >= 0) pieces.RemoveAt(index);
     }
+
+    /// <summary>Removes any queued pieces belonging to a reverted commit, dropping zones that become empty.</summary>
+    internal static int RemovePieces(IReadOnlyList<StructurePieceRef> reverted)
+    {
+        if (reverted == null || reverted.Count == 0 || pending.Count == 0) return 0;
+        var keySet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (StructurePieceRef r in reverted)
+            if (r.AppendKey.Length > 0) keySet.Add(r.AppendKey);
+        float tolSq = RoadNetworkCommitLog.UndoPositionTolerance * RoadNetworkCommitLog.UndoPositionTolerance;
+        int removed = 0;
+        var emptied = new List<Vector2s>();
+        foreach (var entry in pending)
+        {
+            int before = entry.Value.Count;
+            entry.Value.RemoveAll(p =>
+            {
+                if (keySet.Count > 0 && keySet.Contains(Key(p))) return true;
+                for (int i = 0; i < reverted.Count; i++)
+                {
+                    if (reverted[i].Prefab != p.Prefab) continue;
+                    Vector3 d = reverted[i].Position - p.Position;
+                    if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+                }
+                return false;
+            });
+            removed += before - entry.Value.Count;
+            if (entry.Value.Count == 0) emptied.Add(entry.Key);
+        }
+        foreach (Vector2s z in emptied) pending.Remove(z);
+        return removed;
+    }
     public static string Key(StructurePiece p) => p.Prefab + ":" + string.Join(":", new[] {
         p.Position.x, p.Position.y, p.Position.z, p.PitchDegrees, p.YawDegrees, p.RollDegrees }.Select(x => x.ToString("R", CultureInfo.InvariantCulture)));
 

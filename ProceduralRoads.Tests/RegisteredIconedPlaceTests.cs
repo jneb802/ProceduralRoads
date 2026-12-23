@@ -19,11 +19,11 @@ public class RegisteredIconedPlaceTests : System.IDisposable
 
     public void Dispose()
     {
-        foreach (string name in _registered) RoadNetworkGenerator.UnregisterLocation(name);
+        foreach (string name in _registered) RoadLocationsApi.UnregisterLocation(name);
         _world.Dispose();
     }
 
-    private void Register(string name) { RoadNetworkGenerator.RegisterLocation(name); _registered.Add(name); }
+    private void Register(string name) { RoadLocationsApi.RegisterLocation(name); _registered.Add(name); }
 
     [Theory]
     [InlineData(false, true, false)]

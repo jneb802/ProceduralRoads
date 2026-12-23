@@ -621,9 +621,9 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.True(StagedIslands.Holds);
         try
         {
-            RoadNetworkGenerator.RegisterLocation("StagedHoldProbeA");
-            RoadNetworkGenerator.RegisterLocation("StagedHoldProbeB");
-            RoadNetworkGenerator.UnregisterLocation("StagedHoldProbeB");
+            RoadLocationsApi.RegisterLocation("StagedHoldProbeA");
+            RoadLocationsApi.RegisterLocation("StagedHoldProbeB");
+            RoadLocationsApi.UnregisterLocation("StagedHoldProbeB");
             Assert.DoesNotContain("StagedHoldProbeA", RoadNetworkGenerator.GetRegisteredLocations());
             Assert.DoesNotContain("StagedHoldProbeB", RoadNetworkGenerator.GetRegisteredLocations());
             while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
@@ -633,7 +633,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         finally
         {
             RoadNetworkGenerator.Reset();
-            RoadNetworkGenerator.UnregisterLocation("StagedHoldProbeA");
+            RoadLocationsApi.UnregisterLocation("StagedHoldProbeA");
         }
     }
 

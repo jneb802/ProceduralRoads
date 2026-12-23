@@ -1531,8 +1531,19 @@ public static partial class StairLayout
             : (Vector2.Distance(node.Edge, route.Final) <= (route.ArriveWithin ?? ReachRadius)
                || route.OnLanding != null && route.OnLanding(node.Edge + Forward(node.Heading) * ProudReach))) &&
         (route.ArriveWithin.HasValue && !route.TopRing.HasValue ? node.Height >= route.GoalHeight - StairFitsFrom : FloatBits.Abs(route.GoalHeight - node.Height) <= ReachHeight) &&
-        (!route.EndHeading.HasValue || FloatBits.Abs(Wrap(node.Heading - route.EndHeading.Value + 180f) - 180f) <= AlignSteps * HeadingStep + 0.01f) &&
-        (!route.TopFacing.HasValue || FloatBits.Abs(Wrap(node.Heading - route.TopFacing.Value + 180f) - 180f) <= FacingSteps * HeadingStep + 0.01f);
+        (!route.TopFacing.HasValue || FloatBits.Abs(Wrap(node.Heading - route.TopFacing.Value + 180f) - 180f) <= FacingSteps * HeadingStep + 0.01f) &&
+        (!route.EndHeading.HasValue || FloatBits.Abs(Wrap(node.Heading - route.EndHeading.Value + 180f) - 180f) <= AlignSteps * HeadingStep + 0.01f || EndTurnedAway());
+
+    /// <summary>Ends this thread's searches turned away for the heading a layout's end is held to and for nothing else
+    /// (<see cref="Route.EndHeading"/>, read nowhere but here): a climb that turned none away is searched the same with its end
+    /// not held (RoadStairRuns.PlanCache).</summary>
+    [ThreadStatic] internal static int EndsTurnedAway;
+
+    private static bool EndTurnedAway()
+    {
+        EndsTurnedAway++;
+        return false;
+    }
 
     /// <summary>
     /// Whether a top ending at <paramref name="node"/>, with its <paramref name="landings"/> floors carried on straight past it,

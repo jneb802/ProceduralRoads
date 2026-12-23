@@ -12,7 +12,8 @@ namespace ProceduralRoads;
 /// (<see cref="RoadNetworkGenerator.IslandNetworkVersion"/>: its roads, staircases, viaducts, crossings and locations);
 /// the terrain it reads does not change in a generation. Asked again with all of those the same, bit for bit, it is answered
 /// as it was: the path, its cost, its stair steps and viaduct jumps, which start and end it took, its iterations, the
-/// squeezes it met and its failure line. Forgotten as the network changes and as the island ends.
+/// squeezes it met (counted for the log; of a search gone on from an earlier one, those met from there on) and its failure
+/// line. Forgotten as the network changes and as the island ends.
 /// </summary>
 public partial class RoadPathfinder
 {
@@ -21,7 +22,7 @@ public partial class RoadPathfinder
     internal bool RemembersSearches
     {
         get => m_remembers;
-        set { m_remembers = value; m_remembered.Clear(); }
+        set { m_remembers = value; m_remembered.Clear(); m_journals.Clear(); m_spareJournals.Clear(); }
     }
 
     private bool m_remembers;

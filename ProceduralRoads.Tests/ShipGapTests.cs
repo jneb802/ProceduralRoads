@@ -60,6 +60,40 @@ public sealed class ShipGapTests : IDisposable
         return (Crossing(), w);
     }
 
+    /// <summary>A ship's way kept from an earlier asking is the one read from the terrain: at every deck's height and kit, for
+    /// the crossing's water as it is, and after the ground changed.</summary>
+    [Fact]
+    public void AShipsWayKeptIsTheOneReadFromTheTerrain()
+    {
+        var (c, w) = Make(new Channel());
+        // Every asking, in order; read afresh, each with nothing kept from the one before.
+        List<BridgeLayout.ShipWay?> All(bool afresh)
+        {
+            var ways = new List<BridgeLayout.ShipWay?>();
+            foreach (float water in new[] { 30f, 28.5f })
+                foreach (float under in new[] { 1f, 5f, 7.5f, 12f })
+                    foreach (var kit in new[] { BridgeStructures.Kit.WoodRail, BridgeStructures.Kit.DvergrViaduct })
+                    {
+                        c.WaterLevel = water;
+                        if (afresh) BridgeLayout.ForgetThreadChannels();
+                        ways.Add(BridgeLayout.NavigationChannel(c, w, water + under, water + under + 1f, kit));
+                    }
+            return ways;
+        }
+        BridgeLayout.ForgetThreadChannels();
+        All(afresh: false);
+        List<BridgeLayout.ShipWay?> kept = All(afresh: false), read = All(afresh: true);
+        Assert.Equal(read, kept);
+        Assert.True(read.Distinct().Count() > 2, "the askings do not differ");
+        // Kept once more, then the ground changes under them: none kept is answered.
+        All(afresh: false);
+        w.BedHalf = 12f;
+        w.Bank = 33f;
+        List<BridgeLayout.ShipWay?> after = All(afresh: false), readAfter = All(afresh: true);
+        Assert.Equal(readAfter, after);
+        Assert.NotEqual(read, readAfter);
+    }
+
     // ------------------------------------------------------------- the owner
 
     [Fact]

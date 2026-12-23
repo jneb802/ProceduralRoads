@@ -105,7 +105,7 @@ internal static partial class GenerationMemory
             }
         }
 
-        /// <summary>The admission of the generation being built now (GenerationWork.Compute), asked by the last island's layouts
+        /// <summary>The admission of the generation being built now (GenerationWork.Compute), asked by the islands' layouts
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
         internal static volatile IslandAdmission? Running;
 

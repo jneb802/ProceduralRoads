@@ -377,14 +377,20 @@ public static class RoadParallel
     /// the others left (<see cref="IslandWorkers"/>, less itself unless it waits, less those laying ahead), as a world of one
     /// island gets every worker for its pricing (<see cref="PricingWorkers"/>); none while two or more islands are being built.
     /// Asked of this thread's side.</summary>
-    internal static int Spare => SpareNow(Side, System.Threading.Volatile.Read(ref Ahead(Side)));
+    internal static int Spare => System.Threading.Volatile.Read(ref Left(Side)) != 1 ? 0 : SpareNow(Side, System.Threading.Volatile.Read(ref Ahead(Side)));
+
+    /// <summary>Workers spare now for a location's approach aims laid ahead: as <see cref="Spare"/>, and while several
+    /// of a run's islands are still built, once every island has its worker: the workers the finished ones left, shared by those
+    /// still built.</summary>
+    internal static int SpareForAims => SpareNow(Side, System.Threading.Volatile.Read(ref Ahead(Side)));
 
     /// <summary>The current spare-worker count of side <paramref name="side"/> for queries and reservations.</summary>
     private static int SpareNow(int side, int ahead)
     {
         int left = System.Threading.Volatile.Read(ref Left(side));
-        if (left != 1) return 0;
-        return IslandWorkers - (1 - System.Threading.Volatile.Read(ref WaitingOn(side))) - ahead;
+        // A run's islands not finished are at most its workers only once each has one.
+        if (left < 1 || left > 1 && (side != 0 || left > IslandWorkers)) return 0;
+        return IslandWorkers - (left - System.Threading.Volatile.Read(ref WaitingOn(side))) - ahead;
     }
 
     /// <summary>Takes a spare worker of this thread's side to lay ahead on, if there is one.</summary>

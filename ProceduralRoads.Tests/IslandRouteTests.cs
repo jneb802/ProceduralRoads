@@ -144,6 +144,10 @@ public class IslandRouteTests
     private static (List<Checkpoint> checkpoints, Ended ended) Route(int stopAt,
         Func<RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute>? fresh = null) => Route(Plain, stopAt, fresh);
 
+    /// <summary>The searches the last <see cref="Route(Island, int, Func{RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute})"/>
+    /// went on with from an earlier one, read before its world is let go of (which begins the count again).</summary>
+    private static long s_resumed;
+
     private static (List<Checkpoint> checkpoints, Ended ended) Route(Island island, int stopAt,
         Func<RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute>? fresh = null)
     {
@@ -174,6 +178,7 @@ public class IslandRouteTests
                 RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, new List<(string, Vector3, float)>(), rules, replace: null, islandId: 24, resume: resumed);
             }
             finally { CrossIslandReads.Current = 0; }
+            s_resumed = RoadPathfinder.SearchesResumed;
             return (checkpoints, Shown());
         });
     }
@@ -383,6 +388,29 @@ public class IslandRouteTests
         // The store a checkpoint does not keep is reached here (a laid layout not kept at a stop) and no later road of this
         // island asks its key again, so its resumes are whole; an island whose later road does may differ from a build without a stop.
         Assert.Contains(checkpoints, c => c.LayoutsNotKept > 0);
+    }
+
+    /// <summary>The searches a later one goes on from (RoadPathfinder.Resumed.cs) are not in a checkpoint: a resumed island starts
+    /// with none, and ends with the network it does with them, and without any.</summary>
+    [Fact]
+    public void AnIslandResumedWithoutTheSearchesItCouldGoOnFromEndsTheSame()
+    {
+        long resumed = 0;
+        try
+        {
+            RoadPathfinder.t_leastResumed = int.MaxValue;
+            var (checkpoints, whole) = Route(WithStructures, 0);
+            Assert.Equal(0, s_resumed);
+            RoadPathfinder.t_leastResumed = 1;
+            foreach (int stop in new[] { 0, 1, (checkpoints.Count + 1) / 2, checkpoints.Count })
+            {
+                var (after, ended) = Route(WithStructures, stop);
+                resumed += s_resumed;
+                Assert.Null(Differs(checkpoints, whole, stop, after, ended));
+            }
+        }
+        finally { RoadPathfinder.t_leastResumed = null; }
+        Assert.True(resumed > 0, "no search went on from an earlier one");
     }
 
     /// <summary>Negative control: a resume that begins its stitch again (reading the network as it stands, not as the stitch

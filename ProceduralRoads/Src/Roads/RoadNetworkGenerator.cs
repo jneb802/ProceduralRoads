@@ -3597,6 +3597,7 @@ public static partial class RoadNetworkGenerator
         StairKeepOut.ForgetIsland(island);
         RoadStairRuns.ForgetThreadGround();
         StairLayout.ForgetThreadScratch();
+        BridgeLayout.ForgetThreadChannels();
         GenerationTables.IslandBuilt();
         var finders = m_threadPathfinders;
         if (finders != null && finders.IsValueCreated && finders.Value is RoadPathfinder old)

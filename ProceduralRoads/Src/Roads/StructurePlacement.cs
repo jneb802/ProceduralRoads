@@ -32,9 +32,15 @@ public static class StructurePlacement
     /// live objects.
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).
     /// </summary>
-    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules) =>
-        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules,
-            regenerating: mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost);
+    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules)
+    {
+        bool ghost = mode == ZoneSystem.SpawnMode.Ghost;
+        bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
+        int structures = SpawnInZone(zoneID, ghost, rules, regenerating: regenerating);
+        // Separate clutter batch: a road-only zone with no bridge/stair plan still emits its reserved clutter.
+        int clutter = RoadClutterPlacement.OnZoneSpawned(zoneID, mode, rules);
+        return structures + clutter;
+    }
 
     /// <summary>
     /// Spawn a zone's plans as ZDOs only, for a zone the server has generated
@@ -445,6 +451,122 @@ public static class StructurePlacement
         }
     }
 
+    private const int UndoBatchPerFrame = RoadNetworkCommitLog.MaxUndoZdosPerFrame;
+    private static readonly Queue<ZDO> s_pendingUndoZdos = new();
+
+    /// <summary>Number of structure ZDOs queued for frame-paced undo removal.</summary>
+    internal static int PendingUndoZdoCount => s_pendingUndoZdos.Count;
+
+    /// <summary>Clears any queued undo ZDO removals on world unload or reset.</summary>
+    internal static void ResetPendingUndoZdos() => s_pendingUndoZdos.Clear();
+
+    /// <summary>
+    /// Pure ZDO filter for commit structure undo: returns true ONLY for mod-owned procedural structure ZDOs
+    /// (<see cref="StructurePlans.MarkerHash"/> == 1) matching one of <paramref name="targets"/> within
+    /// <paramref name="tolerance"/> metres (or by <see cref="StructurePlans.AppendKeyHash"/>). Strictly returns false
+    /// for every player-built piece (<see cref="PlayerChanges.IsPlayers"/>).
+    /// </summary>
+    internal static bool ShouldUndoStructureZdo(ZDO zdo, IReadOnlyList<StructurePieceRef> targets,
+        float tolerance = RoadNetworkCommitLog.UndoPositionTolerance)
+    {
+        if (zdo == null || targets == null || targets.Count == 0) return false;
+        if (PlayerChanges.IsPlayers(zdo)) return false;
+        if (zdo.GetInt(MarkerHash) != 1) return false;
+        string zdoAppendKey = zdo.GetString(StructurePlans.AppendKeyHash, "");
+        int zdoPrefab = zdo.GetPrefab();
+        Vector3 zdoPos = zdo.GetPosition();
+        float tolSq = tolerance * tolerance;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            StructurePieceRef t = targets[i];
+            if (zdoAppendKey.Length > 0 && t.AppendKey.Length > 0 && zdoAppendKey == t.AppendKey)
+                return true;
+            if (!string.IsNullOrEmpty(t.Prefab) && t.Prefab.GetStableHashCode() == zdoPrefab)
+            {
+                Vector3 d = zdoPos - t.Position;
+                if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Finds and destroys (immediately when <paramref name="paced"/> is false, or queued for
+    /// <see cref="RoadNetworkCommitLog.TickUndoRollout"/> when true) ONLY procedural structure ZDOs belonging to a
+    /// reverted commit in both loaded and unloaded zones (strictly respecting <see cref="PlayerChanges.IsPlayers"/>),
+    /// and clears <see cref="StructurePlans.SpawnedZones"/> for zones left with no live procedural pieces.
+    /// </summary>
+    internal static int UndoStructureZdos(IReadOnlyList<StructurePieceRef> pieces, IReadOnlyCollection<Vector2s> zones,
+        ICollection<ZDOID>? condemnedOut = null, bool paced = false)
+    {
+        if (pieces == null || pieces.Count == 0) return 0;
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+
+        var searchZones = new HashSet<Vector2s>(zones);
+        foreach (StructurePieceRef p in pieces) searchZones.Add(ZoneSystem.GetZone(p.Position));
+
+        var matched = new List<ZDO>();
+        var seenIds = new HashSet<ZDOID>();
+        var zoneZdos = new List<ZDO>();
+        foreach (Vector2s zone in searchZones)
+        {
+            zoneZdos.Clear();
+            ZDOMan.instance.FindObjects(zone, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+            foreach (ZDO zdo in zoneZdos)
+                if (ShouldUndoStructureZdo(zdo, pieces) && seenIds.Add(zdo.m_uid))
+                    matched.Add(zdo);
+        }
+
+        var condemned = new HashSet<ZDOID>();
+        int destroyedNow = 0;
+        for (int i = 0; i < matched.Count; i++)
+        {
+            ZDO zdo = matched[i];
+            condemned.Add(zdo.m_uid);
+            condemnedOut?.Add(zdo.m_uid);
+            if (!paced)
+            {
+                Destroy(zdo);
+                destroyedNow++;
+            }
+            else
+            {
+                s_pendingUndoZdos.Enqueue(zdo);
+            }
+        }
+
+        // Update SpawnedZones incrementally: only forget zones that no longer hold any live procedural pieces.
+        foreach (Vector2s zone in searchZones)
+            if (StructurePlans.IsSpawned(zone) && !StructurePlans.ZoneHasLivePieces(zone, condemned))
+                StructurePlans.ForgetSpawned(zone);
+
+        if (matched.Count > 0)
+            Log.LogInfo($"[BRIDGES] commit undo: {(paced ? $"queued {matched.Count}" : $"destroyed {destroyedNow}")} procedural structure piece(s)");
+        return matched.Count;
+    }
+
+    /// <summary>Drains up to <paramref name="maxCount"/> queued ZDO removals from a commit revert, respecting <paramref name="budget"/>.</summary>
+    internal static int DrainPendingUndoZdos(int maxCount = UndoBatchPerFrame, System.Diagnostics.Stopwatch? budget = null, double budgetMs = double.PositiveInfinity)
+    {
+        if (s_pendingUndoZdos.Count == 0 || RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+        int count = 0;
+        while (count < maxCount && s_pendingUndoZdos.Count > 0)
+        {
+            if (budget != null && count > 0 && budget.Elapsed.TotalMilliseconds >= budgetMs) break;
+            ZDO zdo = s_pendingUndoZdos.Dequeue();
+            if (zdo != null && ZDOMan.instance.GetZDO(zdo.m_uid) == zdo)
+            {
+                Destroy(zdo);
+                count++;
+            }
+        }
+        return count;
+    }
+
     /// <summary>Places a debug gallery's pieces (StairGalleryCommands) by the one placing path, each live, or as its object
     /// only where <paramref name="ghost"/> says (a zone not loaded), carrying <paramref name="value"/> under <paramref name="key"/> and not
     /// the mod's marker. Returns how many were placed.</summary>
@@ -457,13 +579,85 @@ public static class StructurePlacement
         return spawned;
     }
 
-    /// <summary>Clear-areas round a zone's planned structure pieces, so vegetation
-    /// does not spawn through them (each source decides its own; see StructurePlans).</summary>
+    /// <summary>
+    /// Emits one RoadClutter piece through <see cref="StructurePlacement"/>'s live/ghost machinery while carrying
+    /// separate clutter ownership keys (<see cref="RoadClutterState.ClutterMarkerHash"/>, NEVER <see cref="MarkerHash"/> == 1)
+    /// so clutter is never confused with bridges/staircases.
+    /// </summary>
+    internal static bool SpawnClutterPiece(ClutterGroupPlan group, ClutterPiecePlan piece, bool ghost)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null)
+            return false;
+        GameObject? prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
+        if (prefab == null)
+        {
+            if (s_warnedPrefabs.Add(piece.Prefab))
+                Log.LogWarning($"[CLUTTER] prefab not found: {piece.Prefab}");
+            return false;
+        }
+
+        if (ghost)
+            ZNetView.StartGhostInit();
+
+        GameObject? go = null;
+        bool committed = false;
+        try
+        {
+            Quaternion rotation = Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
+            go = Object.Instantiate(prefab, piece.Position, rotation);
+
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (zdo == null)
+                return false;
+
+            zdo.Set(RoadClutterState.ClutterMarkerHash, 1);
+            zdo.Set(RoadClutterState.ClutterGroupHash, group.GroupId);
+            zdo.Set(RoadClutterState.ClutterPieceHash, piece.PieceKey);
+            zdo.Set(RoadClutterState.ClutterPackHash, group.PackGuid);
+
+            WearNTear wearNTear = go.GetComponent<WearNTear>();
+            if (wearNTear != null)
+            {
+                zdo.Set("health", wearNTear.m_health * piece.HealthFraction);
+                ShowHealth(wearNTear, piece.HealthFraction);
+            }
+
+            if (piece.InitialFuel > 0f)
+                zdo.Set("fuel", piece.InitialFuel);
+
+            if (!string.IsNullOrEmpty(piece.SignText))
+            {
+                zdo.Set("text", piece.SignText);
+#if !ROADS_TESTS
+                Sign sign = go.GetComponent<Sign>();
+                if (sign != null && !ghost)
+                    sign.SetText(piece.SignText);
+#endif
+            }
+
+            committed = true;
+            return true;
+        }
+        finally
+        {
+            if (ghost || !committed)
+            {
+                if (go != null) Object.Destroy(go);
+            }
+            if (ghost)
+                ZNetView.FinishGhostInit();
+        }
+    }
+
+    /// <summary>Clear-areas round a zone's planned structure pieces and reserved/committed clutter (read-only; see StructurePlans &amp; RoadClutterState).</summary>
     public static List<ZoneSystem.ClearArea> GetClearAreas(Vector2s zoneID)
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return new List<ZoneSystem.ClearArea>();
         List<ZoneSystem.ClearArea> areas = new();
         foreach (var (centre, radius) in StructurePlans.ClearAreas(zoneID))
+            areas.Add(new ZoneSystem.ClearArea(centre, radius));
+        foreach (var (centre, radius) in RoadClutterState.GetClearAreas(zoneID))
             areas.Add(new ZoneSystem.ClearArea(centre, radius));
         return areas;
     }

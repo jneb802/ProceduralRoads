@@ -164,4 +164,71 @@ public static class RoadBiome
 
     /// <summary>The share rule itself: <paramref name="count"/> of <paramref name="places"/> are enough.</summary>
     private static bool Leans(int count, int places) => places > 0 && count >= Share * places;
+
+    /// <summary>
+    /// Parses a biome mask specification such as <c>"Mistlands"</c> or <c>"BlackForest | Meadows"</c> into a
+    /// <see cref="Heightmap.Biome"/> bitmask. Empty/null or <c>"Any"</c>/<c>"All"</c> yields <see cref="Heightmap.Biome.None"/>
+    /// (meaning no biome restriction beyond the server's permitted biomes). Returns false on an unknown biome token.
+    /// Owned here so biome enum names remain inside <see cref="RoadBiome"/> (docs/OWNERS.md).
+    /// </summary>
+    public static bool TryParseMask(string? spec, out Heightmap.Biome mask, out string? unknownToken)
+    {
+        mask = Heightmap.Biome.None;
+        unknownToken = null;
+        if (string.IsNullOrWhiteSpace(spec)) return true;
+
+        string[] parts = spec!.Split(new[] { '|', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (string raw in parts)
+        {
+            string token = raw.Trim();
+            if (token.Length == 0) continue;
+            if (token.Equals("None", StringComparison.OrdinalIgnoreCase)
+                || token.Equals("Any", StringComparison.OrdinalIgnoreCase)
+                || token.Equals("All", StringComparison.OrdinalIgnoreCase))
+            {
+                if (parts.Length == 1)
+                {
+                    mask = Heightmap.Biome.None;
+                    return true;
+                }
+                continue;
+            }
+            if (!TryParseSingleBiome(token, out Heightmap.Biome single))
+            {
+                unknownToken = token;
+                mask = Heightmap.Biome.None;
+                return false;
+            }
+            mask |= single;
+        }
+        return true;
+    }
+
+    private static bool TryParseSingleBiome(string token, out Heightmap.Biome biome)
+    {
+        switch (token.ToLowerInvariant())
+        {
+            case "meadows": biome = Heightmap.Biome.Meadows; return true;
+            case "swamp": biome = Heightmap.Biome.Swamp; return true;
+            case "mountain":
+            case "mountains": biome = Heightmap.Biome.Mountain; return true;
+            case "blackforest":
+            case "black_forest": biome = Heightmap.Biome.BlackForest; return true;
+            case "plains": biome = Heightmap.Biome.Plains; return true;
+            case "ashlands": biome = Heightmap.Biome.AshLands; return true;
+            case "deepnorth":
+            case "deep_north": biome = Heightmap.Biome.DeepNorth; return true;
+            case "ocean": biome = Heightmap.Biome.Ocean; return true;
+            case "mistlands": biome = Heightmap.Biome.Mistlands; return true;
+            default: biome = Heightmap.Biome.None; return false;
+        }
+    }
+
+    /// <summary>True when <paramref name="biome"/> is a Mistlands biome (for biome-themed wear/affinity without naming enum values outside RoadBiome).</summary>
+    internal static bool IsMistlands(Heightmap.Biome biome) => biome == Heightmap.Biome.Mistlands;
+
+    /// <summary>True when <paramref name="biome"/> is a harsh/abandoned wilderness biome (Swamp, Mountain, AshLands, DeepNorth).</summary>
+    internal static bool IsHarshWilderness(Heightmap.Biome biome) =>
+        biome == Heightmap.Biome.Swamp || biome == Heightmap.Biome.Mountain
+        || biome == Heightmap.Biome.AshLands || biome == Heightmap.Biome.DeepNorth;
 }

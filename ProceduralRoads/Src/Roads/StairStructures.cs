@@ -1813,7 +1813,9 @@ public sealed class StairStructures : IStructureSource
     public static void Load(byte[]? bytes) => Replace(Parse(bytes));
 
     /// <summary>Set the runs to ones already parsed (<see cref="Load"/>).</summary>
-    public static void Replace(List<StairRun> runs)
+    public static void Replace(List<StairRun> runs) => Replace(runs, invalidatePlans: true);
+
+    internal static void Replace(List<StairRun> runs, bool invalidatePlans)
     {
         lock (s_runs)
         {
@@ -1828,17 +1830,17 @@ public sealed class StairStructures : IStructureSource
         RoadStairRuns.ForgetFlightBodies();
         foreach (StairRun run in runs) MarkStanding(run);
         StructureGround.Rebuild();
-        StructurePlans.InvalidatePlans();
+        if (invalidatePlans) StructurePlans.InvalidatePlans();
     }
 
     /// <summary><paramref name="runs"/> gone, the rest standing as they were (<see cref="Replace"/>): a manual road refused after its
     /// staircases were added (RoadNetworkGenerator.AppendManualRoad).</summary>
-    internal static void Forget(ICollection<StairRun> runs)
+    internal static void Forget(ICollection<StairRun> runs, bool invalidatePlans = true)
     {
         if (runs.Count == 0) return;
         List<StairRun> kept;
         lock (s_runs) kept = s_runs.FindAll(run => !runs.Contains(run));
-        Replace(kept);
+        Replace(kept, invalidatePlans);
     }
 
     /// <summary>The runs of an island tag <paramref name="byTag"/> picks, or with an end where <paramref name="byPlace"/> picks, are

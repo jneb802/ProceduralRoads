@@ -346,6 +346,16 @@ public static class ConsoleCommands
             allowInDevBuild: true);
 
         new Terminal.ConsoleCommand(
+            "road_clutter",
+            "Road clutter diagnostics and admin cleanup: road_clutter [list|stats|inspect [x z]|clear [packGuid]|replan].",
+            (args) => { if (!GenerationBusy(args)) ClutterCommand(args); },
+            isCheat: true,
+            isNetwork: false,
+            onlyServer: false,
+            isSecret: false,
+            allowInDevBuild: true);
+
+        new Terminal.ConsoleCommand(
             "road_location",
             "Inspect the closest location at <x> <z>: saved root, platform estimate and protected radius. Read-only.",
             args => InspectRoadLocation(args), isCheat: true);
@@ -917,6 +927,89 @@ public static class ConsoleCommands
             args.Context.AddString(line);
         int n = lines.Count;
         args.Context.AddString($"OK: BRIDGE_REPAIRS {n} piece(s) to replace");
+    }
+
+    /// <summary>road_clutter [list|stats|inspect [x z]|clear [packGuid]|replan].</summary>
+    private static void ClutterCommand(Terminal.ConsoleEventArgs args)
+    {
+        string sub = args.Length >= 2 ? args[1].Trim().ToLowerInvariant() : "stats";
+        if (sub == "list")
+        {
+            ClutterListCommand(args);
+            return;
+        }
+        if (sub == "stats")
+        {
+            ClutterStatsCommand(args);
+            return;
+        }
+        if (sub == "inspect")
+        {
+            Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+            if (args.Length >= 4
+                && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float px)
+                && float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float pz))
+                pos = new Vector3(px, 0f, pz);
+
+            Vector2s zone = ZoneSystem.GetZone(pos);
+            bool decided = RoadClutterApi.TryGetZoneStats(zone.x, zone.y, out _, out int groupCount, out int pieceCount);
+            args.Context.AddString($"RoadClutter zone {zone} decided={decided} groups={groupCount} pieces={pieceCount}");
+            foreach (ClutterGroupPlan g in RoadClutterState.GetGroupsInZone(zone))
+            {
+                args.Context.AddString(string.Format(CultureInfo.InvariantCulture,
+                    "  {0} pack={1} rule={2} cat={3} slot={4} ({5:F1},{6:F1},{7:F1}) r={8:F1}m pieces={9} completed={10}",
+                    g.GroupId, g.PackGuid, g.RuleId, g.Category, g.SlotType,
+                    g.Anchor.x, g.Anchor.y, g.Anchor.z, g.FootprintRadius, g.Pieces.Count, g.Completed));
+            }
+            return;
+        }
+        if (sub == "clear")
+        {
+            string pack = args.Length >= 3 ? args[2].Trim() : "";
+            if (RoadClutterApi.TryClearPackClutter(pack, out int destroyed, out string reason))
+                args.Context.AddString($"Cleared {destroyed} clutter piece(s)" + (pack.Length > 0 ? $" for pack '{pack}'" : " (all packs)"));
+            else
+                args.Context.AddString($"Clutter clear failed: {reason}");
+            return;
+        }
+        if (sub == "replan")
+        {
+            if (!RoadLifecycleManager.HoldsTheNetwork)
+            {
+                args.Context.AddString("road_clutter replan is server-only");
+                return;
+            }
+            RoadClutterCatalog.ResetWorldResolution();
+            RoadClutterManager.InvalidateIndex();
+            int reconciled = RoadClutterManager.ReconcileAfterNetworkChange(RoadRules.OfNetwork);
+            RoadClutterIndex? idx = RoadClutterManager.EnsureIndex(RoadRules.OfNetwork, WorldGenerator.instance);
+            args.Context.AddString($"RoadClutter catalog and index rebuilt for future zones (already-decided zones unchanged): reconciled={reconciled} sections={idx?.Sections.Count ?? 0} forks={idx?.Forks.Count ?? 0} activeRules={RoadClutterCatalog.ActiveRules.Count}");
+            return;
+        }
+        args.Context.AddString("Usage: road_clutter [list|stats|inspect [x z]|clear [packGuid]|replan]");
+    }
+
+    private static void ClutterListCommand(Terminal.ConsoleEventArgs args)
+    {
+        if (RoadClutterManager.EffectiveConfig().IsActive)
+            RoadClutterCatalog.DiscoverInstalledPacks();
+        List<ClutterPackStatus> statuses = RoadClutterCatalog.SnapshotStatuses();
+        args.Context.AddString($"RoadClutter packs ({statuses.Count}), resolved={RoadClutterCatalog.IsWorldResolved}, activeRules={RoadClutterCatalog.ActiveRules.Count}:");
+        foreach (ClutterPackStatus s in statuses)
+            args.Context.AddString($"  {s.PackGuid}: active={s.ActiveRules} skipped={s.SkippedRules} ({s.Reason})");
+    }
+
+    private static void ClutterStatsCommand(Terminal.ConsoleEventArgs args)
+    {
+        RoadClutterApi.TryGetStats(out bool enabled, out string density, out int packCount,
+            out int activeRules, out int decidedZones, out int placedGroups, out int placedPieces);
+        RoadClutterConfig cfg = RoadClutterManager.EffectiveConfig();
+        RoadClutterIndex? idx = RoadClutterManager.CurrentIndex;
+        args.Context.AddString(
+            $"RoadClutter ready={RoadClutterApi.Ready} enabled={enabled} density={density} " +
+            $"arches={cfg.AllowArches} lights={cfg.AllowLights} signs={cfg.AllowSigns} " +
+            $"packs={packCount} activeRules={activeRules} decidedZones={decidedZones} groups={placedGroups} pieces={placedPieces} " +
+            $"indexSections={idx?.Sections.Count ?? 0} forks={idx?.Forks.Count ?? 0} destinations={idx?.Destinations.Count ?? 0} thresholds={idx?.Thresholds.Count ?? 0}");
     }
 
     /// <summary>road_regen_islands [x z] [force] (RoadLifecycleManager.RegenerateIslands); the developer's replaceall form clears all

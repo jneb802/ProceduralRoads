@@ -114,32 +114,35 @@ public sealed class GenerationMemoryAdmissionTests
         Assert.Equal(0, admission.Building);
     }
 
-    /// <summary>A layout laid ahead starts as one more island would (the same decision), never ahead of an island waiting to
-    /// start, and never waits: refused, its island lays it.</summary>
+    /// <summary>Layouts are laid ahead while the reserve and a share for each island being built are available, however many are
+    /// laid already (none is counted as an island), never ahead of an island waiting to start, and never wait: refused, its
+    /// island lays it.</summary>
     [Fact]
-    public async Task ALayoutLaidAheadStartsOnlyWhereOneMoreIslandsShareFits()
+    public async Task LayoutsAreLaidAheadWhileTheIslandsBeingBuiltHaveTheirShares()
     {
-        long available = Reserve + 2 * Share;
+        long available = Reserve + Share;
         var admission = new GenerationMemory.IslandAdmission(() => available);
         admission.Enter(1, CancellationToken.None);
-        Assert.True(admission.TryEnterAhead());
-        Assert.Equal(2, admission.Building);
-        Assert.False(admission.TryEnterAhead());
-        admission.Leave();
-        Assert.True(admission.TryEnterAhead());
-        admission.Leave();
+        for (int i = 0; i < 6; i++) Assert.True(admission.MayLayAhead());
+        Assert.Equal(1, admission.Building);
+        available--;
+        Assert.False(admission.MayLayAhead());
         // An island waiting to start goes first: no layout starts ahead of it, even with memory to spare once it is let start.
         available = 0;
         var waiting = Task.Run(() => admission.Enter(2, CancellationToken.None));
         Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(100)));
         available = 64L << 30;
-        Assert.False(admission.TryEnterAhead());
+        Assert.False(admission.MayLayAhead());
         admission.Wake();
         Assert.Same(waiting, await Task.WhenAny(waiting, Task.Delay(10000)));
-        Assert.True(admission.TryEnterAhead());
-        admission.Leave(); admission.Leave(); admission.Leave();
+        // Two islands being built: a share for each.
+        available = Reserve + 2 * Share;
+        Assert.True(admission.MayLayAhead());
+        available--;
+        Assert.False(admission.MayLayAhead());
+        admission.Leave(); admission.Leave();
         Assert.Equal(0, admission.Building);
-        Assert.Contains("layouts laid ahead 3 started, 1 held back", admission.Describe(2));
+        Assert.Contains("layouts laid ahead 7 started, 2 held back", admission.Describe(2));
     }
 
     [Fact]

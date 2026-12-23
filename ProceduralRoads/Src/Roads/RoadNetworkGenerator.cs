@@ -2928,7 +2928,7 @@ public static partial class RoadNetworkGenerator
                     open._rivers = RiverWeightReads.Begin(world);
                     open._corners = BiomeBlendedHeight.CornerGrid.Begin(world);
                     open._heights = BiomeBlendedHeight.BeginHeights(world);
-                    // The last island's layouts laid ahead start through the same admission (TryEnterAhead): a run's, or the
+                    // The last island's layouts laid ahead start through the same admission (MayLayAhead): a run's, or the
                     // background's while no run's is open (a run's islands keep theirs while background islands start beside them).
                     if (!RoadParallel.OnBackgroundThread || GenerationMemory.IslandAdmission.Running == null)
                         GenerationMemory.IslandAdmission.Running = open.Admission;

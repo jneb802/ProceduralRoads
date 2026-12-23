@@ -85,19 +85,9 @@ public static class RoadConnectionPlanner
         float? PriceOne(int i) { try { return price(locations[ordered[i].Item1],locations[ordered[i].Item2]); } finally { pricedOne?.Invoke(); } }
         int workers = RoadParallel.PricingWorkers;
         if (workers > 1 && ordered.Count > 1)
-        {
-            try
-            {
-                System.Threading.Tasks.Parallel.For(0, ordered.Count,
-                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = RoadParallel.Scheduler },
-                    i => priced[i] = PriceOne(i));
-            }
-            // Stopped on several workers: a stop, as on one, never the island's failure. A fault among them is thrown as it is.
-            catch (AggregateException stopped) when (stopped.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(stopped.Flatten().InnerExceptions[0]).Throw();
-            }
-        }
+            System.Threading.Tasks.Parallel.For(0, ordered.Count,
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = RoadParallel.Scheduler },
+                i => priced[i] = PriceOne(i));
         else
             for (int i=0;i<ordered.Count;i++) priced[i] = PriceOne(i);
 

@@ -383,8 +383,8 @@ public sealed class IslandSetRegenerationTests : IDisposable
     }
 
     /// <summary>A Mac too small for two islands by the admission's rule builds a second one beside the first while its memory
-    /// has room (GenerationMemory.PairRoomNow): one low reading leaves it building, three in a row or no room pause it, its
-    /// memory reclaimed; no other starts beside the same first island, one does beside the next; and the network is the one
+    /// has room (GenerationMemory.PairRoomNow): one low reading leaves it building, three in a row or no room pause it; no
+    /// other starts beside the same first island, one does beside the next once that ran twice as long; and the network is the one
     /// a first load building every island first makes. A pause while several workers price its pairs is the same.</summary>
     [Theory]
     [InlineData(false, false)]
@@ -433,19 +433,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
             pair.Room = GenerationMemory.PairRoom.Fits;
             TickUntil(home, () => pair.Running == 2);
             pair.Room = noRoom ? GenerationMemory.PairRoom.None : GenerationMemory.PairRoom.Low;
-            int collections = GC.CollectionCount(2);
             TickUntil(home, () => second.Stop.IsCancellationRequested);
             Assert.Equal(noRoom ? 3 : 2 + StagedIslands.PairLowReads, pair.Running);
             Assert.False(first.Stop.IsCancellationRequested);
             TickUntil(home, () => second.Drained);
             Assert.Equal(3, StagedIslands.Left);
-            Assert.True(GC.CollectionCount(2) > collections, "the paused island's memory was not reclaimed");
 
             pair.Room = GenerationMemory.PairRoom.Fits;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (clock.Elapsed.TotalSeconds < 1.5) { StagedIslands.Tick(home); Assert.Same(first, Assert.Single(StagedIslands.Building)); }
+            StagedIslands.PairAfterSeconds = 1;
             go[first.Tag] = true;
             TickUntil(home, () => StagedIslands.Building.Count == 2);
+            Assert.True(StagedIslands.Building[0].Clock.Elapsed.TotalSeconds >= 2, "the next pair did not wait twice as long");
             System.Threading.Volatile.Write(ref all, true);
             TickUntil(home, () => !StagedIslands.Holds);
         }
@@ -454,12 +454,17 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
     }
 
-    /// <summary>A second island offered while every one left waits for players: the memory is read once a second, not a frame.</summary>
-    [Fact]
-    public void APairNoIslandTakesIsReadOnceASecond()
+    /// <summary>A second island offered, as a pair or with memory to spare, while every one left waits for players: the memory is read
+    /// once a second, not a frame.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStartNoIslandTakesIsReadOnceASecond(bool roomy)
     {
         FourIslands();
         using var pair = new PairReads();
+        int reads = 0;
+        GenerationMemory.AvailableBytes = () => { reads++; return roomy ? 64L << 30 : 700L << 20; };
         RoadParallel.Configured = 8;
         BeginStaged();
         bool all = false;
@@ -476,10 +481,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
             StagedIslands.Tick(new[] { (-1800f, 0f) });
             Assert.Single(StagedIslands.Building);
             var near = new[] { (-4200f, 0f), (1800f, 0f), (4200f, 0f) };
+            reads = 0;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             for (int frame = 0; frame < 200; frame++) StagedIslands.Tick(near);
             Assert.Single(StagedIslands.Building);
-            Assert.InRange(pair.Starting, 1, 1 + (int)clock.Elapsed.TotalSeconds);
+            Assert.InRange(reads, 1, 1 + (int)clock.Elapsed.TotalSeconds);
+            Assert.Equal(roomy ? 0 : reads, pair.Starting);
         }
         finally { System.Threading.Volatile.Write(ref all, true); RoadNetworkGenerator.IslandBuildsForTests = null; StagedIslands.End(); }
     }

@@ -18,7 +18,8 @@ internal static partial class GenerationMemory
     /// read. Read before each island starts (<see cref="IslandAdmission"/>); tests put a fake reader here.</summary>
     internal static Func<long?> AvailableBytes = MachineMemory.Available;
 
-    /// <summary>The room for a second background island where <see cref="OneMoreFits"/> holds it back.</summary>
+    /// <summary>The room for a second background island where <see cref="OneMoreFits"/> holds it back; Low also where the
+    /// memory could not be read.</summary>
     internal enum PairRoom { None, Low, Fits }
 
     /// <summary>The room for a second background island now, by the memory available and whether it would start or already runs

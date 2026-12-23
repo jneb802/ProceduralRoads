@@ -335,8 +335,9 @@ internal static class StagedIslands
     {
         if (s_held == null) return;
         s_held = null;
-        s_pair = s_restsBeside = null;
-        s_pairOffered = false;
+        s_pair = null;
+        s_offered = false;
+        s_pairPauses = 0;
         s_activity?.Close();
         s_activity = null;
         s_starting = StartingArea.None;
@@ -482,7 +483,7 @@ internal static class StagedIslands
 
     private static void DrainPausedAttempt(Attempt attempt)
     {
-        bool faulted = attempt.Work.IsFaulted && attempt.Work.Exception!.GetBaseException() is not System.OperationCanceledException;
+        bool faulted = attempt.Work.IsFaulted && !RoadParallel.IsStop(attempt.Work.Exception!);
         bool refused = attempt.Work.IsFaulted && attempt.Work.Exception!.GetBaseException() is CheckpointWriter.Refused;
         bool keep = attempt.KeepCheckpoints && !faulted && !refused;
         Drain(attempt, keepsCheckpoints: keep, forgets: true);
@@ -750,10 +751,11 @@ internal static class StagedIslands
         if (next >= 0)
         {
             Attempt attempt = StartLater(work, next, paired);
+            s_offered = false;
             if (paired)
             {
                 s_pair = attempt;
-                s_pairOffered = s_heldForMemory = false;
+                s_heldForMemory = false;
                 s_pairLow = 0;
                 s_pairCheck.Restart();
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {attempt.Tag} shares the background workers under macOS memory monitoring");
@@ -761,22 +763,20 @@ internal static class StagedIslands
         }
     }
 
-    /// <summary>The second island let start by <see cref="GenerationMemory.PairRoomNow"/>, watched by <see cref="CheckPair"/>, and
-    /// the island beside which one was paused: no other starts so until that one ends. Main thread, as all of the pair's state.</summary>
-    private static Attempt? s_pair, s_restsBeside;
-    /// <summary>A pair was offered at the last memory read and no island has taken it.</summary>
-    private static bool s_pairOffered;
+    /// <summary>The second island let start by <see cref="GenerationMemory.PairRoomNow"/>, watched by <see cref="CheckPair"/>. Main
+    /// thread, as all of the pair's state.</summary>
+    private static Attempt? s_pair;
+    /// <summary>A start was offered at the last memory read and no island has taken it.</summary>
+    private static bool s_offered;
+    /// <summary>Pauses for memory in this queue: each doubles how long a first island runs before the next pair (<see cref="PairWait"/>).</summary>
+    private static int s_pairPauses;
     private static int s_pairLow;
     private static readonly System.Diagnostics.Stopwatch s_pairCheck = new();
     /// <summary>Low readings in a row, a second apart, that pause the second island.</summary>
     internal const int PairLowReads = 3;
 
-    /// <summary>Whether island <paramref name="tag"/> is being stopped for its memory (<see cref="CheckPair"/>): its worker reclaims
-    /// it as it ends (RoadNetworkGenerator.LetGoOfIsland).</summary>
-    internal static bool PausingForMemory(int tag) => BuildingIsland(tag) is { PausedForMemory: true };
-
-    /// <summary>The second island watched once a second: paused at once where there is no room (critical pressure, or unread),
-    /// or after <see cref="PairLowReads"/> low readings in a row. The older island goes on; the paused one stays in the queue
+    /// <summary>The second island watched once a second: paused at once where there is no room (critical pressure),
+    /// or after <see cref="PairLowReads"/> low or failed readings in a row. The older island goes on; the paused one stays in the queue
     /// and builds on from its checkpoint. Main thread.</summary>
     private static void CheckPair()
     {
@@ -788,11 +788,11 @@ internal static class StagedIslands
         GenerationMemory.PairRoom room = GenerationMemory.PairRoomNow(GenerationMemory.AvailableBytes(), false);
         if (room == GenerationMemory.PairRoom.Fits) { s_pairLow = 0; return; }
         if (room == GenerationMemory.PairRoom.Low && ++s_pairLow < PairLowReads) return;
-        s_restsBeside = Building[0];
         s_pair = null;
+        s_pairPauses++;
         second.PausedForMemory = second.KeepCheckpoints = true;
         second.Stop.Cancel();
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {second.Tag} paused for memory; it goes on, from its checkpoint if it has one, once island {s_restsBeside.Tag} is done");
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {second.Tag} paused for memory; it goes on, from its checkpoint if it has one, once island {Building[0].Tag} is done");
     }
 
     /// <summary>Whether one more island left for later may start beside those being built: the background budget
@@ -802,7 +802,7 @@ internal static class StagedIslands
     /// <see cref="TakeStarting"/>) only once every one of those is let start (its admission, GenerationWork.RunIslandsToStart),
     /// so none of them waits behind an island left for later, and the memory counts those of them still being built.
     /// <paramref name="paired"/>: let start as the watched second island (<see cref="GenerationMemory.PairRoomNow"/>,
-    /// <see cref="CheckPair"/>), only once a player is in, the starting area is published and the first island has run a minute.
+    /// <see cref="CheckPair"/>), only once a player is in, the starting area is published and the first island has run <see cref="PairWait"/>.
     /// Main thread.</summary>
     private static bool MayStartAnother(RoadNetworkGenerator.GenerationWork work, bool playing, out bool paired)
     {
@@ -818,17 +818,17 @@ internal static class StagedIslands
         }
         running += beside;
         if (running == 0) { s_heldForMemory = false; return true; }
-        // Read at most once a second while it holds them back, or offers a pair no island takes (every one waits for players).
-        if ((s_heldForMemory || s_pairOffered) && s_memoryRead.Elapsed.TotalSeconds < 1) return false;
+        // Read at most once a second while it holds them back, or offers a start no island takes (every one waits for players).
+        if ((s_heldForMemory || s_offered) && s_memoryRead.Elapsed.TotalSeconds < 1) return false;
         s_memoryRead.Restart();
-        s_pairOffered = false;
+        s_offered = false;
         long? available = GenerationMemory.AvailableBytes();
-        if (GenerationMemory.OneMoreFits(available, running)) { s_heldForMemory = false; return true; }
-        if (playing && s_starting == StartingArea.None && running == 1 && !ReferenceEquals(Building[0], s_restsBeside) &&
-            Building[0].Clock.Elapsed.TotalSeconds >= PairAfterSeconds &&
+        if (GenerationMemory.OneMoreFits(available, running)) { s_heldForMemory = false; return s_offered = true; }
+        if (playing && s_starting == StartingArea.None && running == 1 &&
+            Building[0].Clock.Elapsed.TotalSeconds >= PairWait &&
             GenerationMemory.PairRoomNow(available, true) == GenerationMemory.PairRoom.Fits)
         {
-            paired = s_pairOffered = true;
+            paired = s_offered = true;
             return true;
         }
         if (!s_heldForMemory)
@@ -843,6 +843,9 @@ internal static class StagedIslands
 #else
     private const double PairAfterSeconds = 60;
 #endif
+    /// <summary><see cref="PairAfterSeconds"/>, doubled by every pause for memory in this queue: a machine that stays short soon builds
+    /// one island at a time.</summary>
+    private static double PairWait => PairAfterSeconds * System.Math.Pow(2, s_pairPauses);
 
     /// <summary>Whether the queue said it waits for memory (<see cref="MayStartAnother"/>), until one more fits. Main thread.</summary>
     private static bool s_heldForMemory;
@@ -1019,7 +1022,7 @@ internal static class StagedIslands
         {
             System.Exception baseError = attempt.Work.Exception!.GetBaseException();
             if (baseError is CheckpointWriter.Refused) refusedCheckpoint = true;
-            else if (baseError is not System.OperationCanceledException) fault ??= baseError;
+            else if (!RoadParallel.IsStop(attempt.Work.Exception!)) fault ??= baseError;
         }
         if (fault == null && attempt.Work.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && Publishes(attempt))
         {

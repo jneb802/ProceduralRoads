@@ -39,21 +39,23 @@ internal static partial class GenerationMemory
         private const string MacMarker = "/System/Library/CoreServices/SystemVersion.plist";
 
         /// <summary>The room a low-memory Mac has for a second background island (<see cref="PairRoomNow"/>), by the game's
-        /// physical footprint, which counts its compressed and swapped pages. None where it is not a Mac, is simulated
-        /// (<see cref="SimulatedMachineBytes"/>) or cannot be read.</summary>
+        /// physical footprint, which counts its compressed and swapped pages. None where it is not a Mac or is simulated
+        /// (<see cref="SimulatedMachineBytes"/>); low where a reading failed.</summary>
         internal static PairRoom MacPair(long? free, bool starting)
         {
-            if (SimulatedMachineBytes != 0 || free == null || !File.Exists(MacMarker)) return PairRoom.None;
+            if (SimulatedMachineBytes != 0 || !File.Exists(MacMarker)) return PairRoom.None;
+            if (free == null) return PairRoom.Low;
             try { return Mac.Pair(free.Value, starting); }
-            catch (Exception) { return PairRoom.None; }
+            catch (Exception) { return PairRoom.Low; }
         }
 
-        /// <summary>The room for a pair: none at critical pressure, with the footprint unread or over the machine's memory less
-        /// the reserve (and both shares to start one); low where only the pages free now are short.</summary>
+        /// <summary>The room for a pair: none at critical pressure or with the footprint over the machine's memory less the
+        /// reserve (and both shares to start one); low where the footprint is unread or only the pages free now are short.</summary>
         internal static PairRoom RoomForPair(long free, long total, long? held, long pressure, bool starting)
         {
-            if (pressure is not (1 or 2) || held is not > 0 ||
-                total - held.Value < ReserveBytes + (starting ? 2 * IslandShareBytes : 0)) return PairRoom.None;
+            if (pressure is not (1 or 2)) return PairRoom.None;
+            if (held is not > 0) return PairRoom.Low;
+            if (total - held.Value < ReserveBytes + (starting ? 2 * IslandShareBytes : 0)) return PairRoom.None;
             return free >= ((starting ? 640L : 512L) << 20) ? PairRoom.Fits : PairRoom.Low;
         }
 
@@ -286,10 +288,10 @@ internal static partial class GenerationMemory
             {
                 long total = 0, pressure = 0;
                 var size = (UIntPtr)8;
-                if (sysctlbyname("hw.memsize", ref total, ref size, IntPtr.Zero, UIntPtr.Zero) != 0) return PairRoom.None;
+                if (sysctlbyname("hw.memsize", ref total, ref size, IntPtr.Zero, UIntPtr.Zero) != 0) return PairRoom.Low;
                 size = (UIntPtr)4;
                 return sysctlbyname("kern.memorystatus_vm_pressure_level", ref pressure, ref size, IntPtr.Zero, UIntPtr.Zero) == 0
-                    ? RoomForPair(free, total, Held(), pressure, starting) : PairRoom.None;
+                    ? RoomForPair(free, total, Held(), pressure, starting) : PairRoom.Low;
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]

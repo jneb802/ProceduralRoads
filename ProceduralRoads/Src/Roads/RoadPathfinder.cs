@@ -3367,6 +3367,13 @@ public partial class RoadPathfinder
 /// </summary>
 public static class SearchStats
 {
+    /// <summary>A line of the timings: Info with PROCEDURALROADS_TIMINGS (<see cref="Enabled"/>), so it needs no other switch, else Debug.</summary>
+    internal static void Say(string line)
+    {
+        if (Enabled) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line);
+        else ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(line);
+    }
+
     /// <summary>PROCEDURALROADS_TIMINGS: time the searches and print the generation's timing and
     /// tally lines. Off by default.</summary>
     internal static readonly bool Enabled = DebugSwitches.Flag("TIMINGS", false);

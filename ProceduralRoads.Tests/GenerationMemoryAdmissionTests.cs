@@ -24,7 +24,7 @@ public sealed class GenerationMemoryAdmissionTests
         Assert.Equal(GenerationMemory.PairRoom.Fits, GenerationMemory.MachineMemory.RoomForPair(free, total, held, 2, true));
         Assert.Equal(GenerationMemory.PairRoom.Low, GenerationMemory.MachineMemory.RoomForPair(free - 1, total, held, 1, true));
         Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, held + 1, 1, true));
-        Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, null, 1, true));
+        Assert.Equal(GenerationMemory.PairRoom.Low, GenerationMemory.MachineMemory.RoomForPair(free, total, null, 1, true));
         Assert.Equal(GenerationMemory.PairRoom.Fits, GenerationMemory.MachineMemory.RoomForPair(512L << 20, total, total - Reserve, 2, false));
         Assert.Equal(GenerationMemory.PairRoom.Low, GenerationMemory.MachineMemory.RoomForPair(511L << 20, total, held, 2, false));
         Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, total - Reserve + 1, 2, false));

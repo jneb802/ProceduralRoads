@@ -11,11 +11,11 @@ public class NetworkRoutingTests
 {
     private static RoadConnectionPlanner.Location P(string name,float x) => new(name,new Vector3(x,0,0),0);
 
-    /// <summary>Pricing stopped on several workers at once ends as a stop, as on one; with a fault among them, as that fault.</summary>
+    /// <summary>Pricing stopped on several workers at once is a stop, as on one (RoadParallel.IsStop); with a fault among them, a fault.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PricingStoppedOnSeveralWorkersEndsAsAStop(bool faulted)
+    public void PricingStoppedOnSeveralWorkersIsAStop(bool faulted)
     {
         int workers = RoadParallel.Configured, islands = RoadParallel.IslandsRunning, asked = 0;
         using var both = new System.Threading.CountdownEvent(2);
@@ -31,8 +31,7 @@ public class NetworkRoutingTests
             RoadParallel.Configured = 4; RoadParallel.IslandsRunning = 1;
             Exception? ended = Record.Exception(() => RoadConnectionPlanner.Begin(Enumerable.Range(0, 9).Select(i => P("p" + i, i * 100f)).ToArray(),
                 Price, _ => 1, (_, _) => { }, null, null, null, null, rooted: true));
-            if (faulted) Assert.Contains(Assert.IsType<AggregateException>(ended).InnerExceptions, e => e is InvalidOperationException);
-            else Assert.IsType<OperationCanceledException>(ended);
+            Assert.Equal(!faulted, RoadParallel.IsStop(Assert.IsType<AggregateException>(ended)));
         }
         finally { RoadParallel.Configured = workers; RoadParallel.IslandsRunning = islands; }
     }

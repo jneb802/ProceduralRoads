@@ -118,7 +118,6 @@ internal sealed class RoadPreparation : IDisposable
     internal RoadNetworkGenerator.GenerationWork? TakeResult() { var result=Result; Result=null; return result; }
     internal void LogTimings()
     {
-        var log=ProceduralRoadsPlugin.ProceduralRoadsLogger;
         // Coasts report per-island text, but retain one bounded timing record per kind of work.
         var grouped=new Dictionary<string,StageMeasure>();
         foreach(var stage in measures)
@@ -127,8 +126,8 @@ internal sealed class RoadPreparation : IDisposable
             total.Active+=stage.Active; total.Wall+=stage.Wall; total.Units+=stage.Units;
         }
         foreach(var stage in grouped.Values)
-            log.LogDebug($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
-        log.LogDebug($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
+            SearchStats.Say($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
+        SearchStats.Say($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
     }
     // A custom priming iterator can fail both in MoveNext and Dispose. Keep the primary failure.
     internal static IEnumerable<bool> Own(IEnumerable<bool> work)

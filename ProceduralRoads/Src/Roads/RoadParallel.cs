@@ -60,6 +60,11 @@ public static class RoadParallel
     internal static System.Threading.ThreadPriority WorkerPriority =>
         OnBackgroundThread ? System.Threading.ThreadPriority.BelowNormal : System.Threading.ThreadPriority.Normal;
 
+    /// <summary>Whether <paramref name="error"/> only says that work was stopped: a cancellation, or one met by several workers at
+    /// once (Parallel.For throws them together). With a fault among them it is that fault.</summary>
+    internal static bool IsStop(System.Exception error) => error is System.OperationCanceledException
+        || error is System.AggregateException several && several.Flatten().InnerExceptions is { Count: > 0 } all && !System.Linq.Enumerable.Any(all, e => e is not System.OperationCanceledException);
+
     /// <summary>Where island work is scheduled (an island's own task, its pricing's Parallel.For): the background's below-normal
     /// threads for the background's islands (<see cref="OnBackgroundThread"/>), the thread pool for every other, as before.</summary>
     internal static System.Threading.Tasks.TaskScheduler Scheduler =>

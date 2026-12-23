@@ -1754,7 +1754,7 @@ public sealed class StairStructures : IStructureSource
         }
     }
 
-    /// <summary>The format the staircase record is written in, 7: per run its ends, width, whether it keeps a location's rocks,
+    /// <summary>The format the staircase record is written in, 8: per run its ends, width, whether it keeps a location's rocks,
     /// its kit and the layout that laid it; per piece its kind, prefab, position, yaw and whether it is cantilevered; then its clearances; then the
     /// ground it stands on (<see cref="GroundPin"/>); then where the road meets each end (<see cref="StairRun.FromMeet"/>,
     /// <see cref="StairRun.ToMeet"/>); then the road that meets

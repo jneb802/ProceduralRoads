@@ -34,22 +34,6 @@ public sealed class AnyThreadLogTests : IDisposable
         }
     }
 
-    /// <summary>The mod's Debug lines go to the log (the plugin's log front) with any switch that reports through them, not with
-    /// the roads log alone.</summary>
-    [Fact]
-    public void DebugLinesAreSaidWithAnySwitchThatReportsThroughThem()
-    {
-        bool was = RoadSpatialGrid.RecordPointDebugInfo;
-        try
-        {
-            RoadSpatialGrid.RecordPointDebugInfo = false;
-            Assert.Equal(RoadNetworkGenerator.RoadsLog || SearchStats.Enabled, RoadNetworkGenerator.SaysDebug);
-            RoadSpatialGrid.RecordPointDebugInfo = true;
-            Assert.True(RoadNetworkGenerator.SaysDebug);
-        }
-        finally { RoadSpatialGrid.RecordPointDebugInfo = was; }
-    }
-
     [Fact]
     public void LinesFromOtherThreadsWaitForTheMainThreadInOrder()
     {

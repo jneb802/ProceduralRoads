@@ -173,7 +173,7 @@ public static partial class RoadStairRuns
         /// a worker is spare now on an opening of this thread's side (<see cref="Opening.Background"/>), and only layouts Plan would lay (not cached, not refused unlaid).
         /// </summary>
         internal static void Offer(Vector2 a, Vector2 b, StairKit kit, LayoutGround ground, List<Vector2>? corridor, int topLandings, bool relayPads,
-            float? facing, float? topFacing, RoadEndRing? ring, IReadOnlyList<(float? arriving, float? leaving, bool corridor, bool retried, bool faced)> ladder, RoadRules rules)
+            float? facing, float? topFacing, RoadEndRing? ring, IReadOnlyList<(float? arriving, float? leaving, bool corridor, bool retried, bool faced)> ladder, RoadRules rules, bool skipRelaxed = false)
         {
             Drop();
             Opening? open = Volatile.Read(ref s_open);
@@ -184,11 +184,13 @@ public static partial class RoadStairRuns
                 List<Vector2>? cells = inCorridor ? corridor : null;
                 float? f = faced ? facing : null, tf = faced ? topFacing : null;
                 PlanKey key = KeyOf(a, b, kit, ground, arriving, leaving, cells, StairCover.RoadStaircase, topLandings, null, null, ShareOf(retried, rules),
-                    relayPads, f, tf, null, ring, null, rules);
+                    relayPads, f, tf, null, ring, null, rules, skipRelaxed);
                 if (s_plans.Has(key) || Unlaid(a, b, cells, ground, rules) != null) continue;
+                PlainLaid? plain = PlainOf(key);
+                if (plain is { Answers: true }) continue;
                 List<Vector2>? own = cells == null ? null : new List<Vector2>(cells);
                 (mine ??= new List<Job>()).Add(new Job(key,
-                    () => LayOut(key, arriving, leaving, own, StairCover.RoadStaircase, topLandings, null, null, relayPads, f, tf, null, ring, null),
+                    () => LayOut(key, arriving, leaving, own, StairCover.RoadStaircase, topLandings, null, null, relayPads, f, tf, null, ring, null, plain: plain),
                     CrossIslandReads.Current, StairLayout.UnpricedLedge));
             }
             if (mine == null) return;

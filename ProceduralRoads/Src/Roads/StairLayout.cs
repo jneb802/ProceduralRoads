@@ -140,6 +140,10 @@ public sealed class StairPlan
     /// <summary>Turn wedges cut out with a battered face round their fillers.</summary>
     public int ShapedWedges;
     public bool Reached;
+    /// <summary>Refused after a search that reached (RoadStairRuns.LayOut, a cut past the terrain's cap): searched again relaxed it is refused the same.</summary>
+    internal bool RefusedReached;
+    /// <summary>Not what its first search gave: the full support check refused that one (<see cref="StairLayout.Searched"/>).</summary>
+    internal bool FromUntrusted;
     /// <summary>Search steps the layout spent, every leg and backtrack together.</summary>
     public int Expansions;
     /// <summary>The total allowance a road staircase's layout was searched on (RoadStairRuns.LayOut: its key's, the record's
@@ -787,19 +791,21 @@ public static partial class StairLayout
     /// <paramref name="answers"/>: what holds up each piece, as already chosen on this ground by its caller's other layouts
     /// (<see cref="StairSupport.Answers"/>: RoadStairRuns.Plan, a road's stretch's), asked of it rather than chosen again;
     /// none, each piece's chosen afresh. The plan is the same either way.
+    /// <paramref name="plain"/>: this same call's layout as it was laid with its relaxed retry skipped (<see cref="SkipRelaxedRetry"/>):
+    /// taken as its first search, not searched again.
     public static StairPlan Build(Vector2 from, Vector2 to, Func<float, float, float> ground, float width = StairWidth.TwoStairsMetres, StairKit? kit = null,
         int maxExpansions = MaxExpansions, float? arriving = null, float? leaving = null, IReadOnlyList<Vector2>? corridor = null,
         int totalExpansions = int.MaxValue, int stallExpansions = int.MaxValue, int topLandings = 0, bool sunkFoot = false,
         float maxBuried = StairCover.RoadStaircase, float? arriveWithin = null, Func<Vector2, bool>? allowed = null, float? footHeight = null,
         StairContinuation? after = null, bool relayPads = true, float? facing = null, float? topFacing = null,
         SurfaceRule? surfaceAllowed = null, Func<Vector2, bool>? exitAllowed = null, RoadEndRing? ring = null, Vector2? intoLocation = null,
-        Func<Vector2, bool>? onLanding = null, StairSupport.Answers? answers = null, float? intoHeading = null, int? restFloors = null)
+        Func<Vector2, bool>? onLanding = null, StairSupport.Answers? answers = null, float? intoHeading = null, int? restFloors = null, StairPlan? plain = null)
     {
         // The one way a layout is searched (Searched): trusting the kit and read with the full check, retried relaxed.
         return Searched(_ => (from, to), width, kit ?? StairKit.Stone, ground, answers, maxExpansions, totalExpansions,
             (given, most, total) => BuildPads(from, to, ground, width, kit, most, arriving, leaving, corridor, total, stallExpansions,
                 topLandings, sunkFoot, maxBuried, arriveWithin, allowed, footHeight, after, relayPads, facing, topFacing, surfaceAllowed, exitAllowed,
-                ring, intoLocation, onLanding, given, intoHeading, restFloors));
+                ring, intoLocation, onLanding, given, intoHeading, restFloors), plain);
     }
 
     /// <summary>
@@ -814,11 +820,11 @@ public static partial class StairLayout
     /// again with the round's relaxed search (corridorN, stallN, heurN); laid, that one is kept.
     /// </summary>
     private static StairPlan Searched(Func<StairPlan, (Vector2 from, Vector2 to)> ends, float width, StairKit kit, Func<float, float, float> ground,
-        StairSupport.Answers? answers, int maxExpansions, int totalExpansions, Func<StairSupport.Answers?, int, int, StairPlan> search)
+        StairSupport.Answers? answers, int maxExpansions, int totalExpansions, Func<StairSupport.Answers?, int, int, StairPlan> search, StairPlan? plain = null)
     {
-        StairPlan Retried(StairSupport.Answers? given)
+        StairPlan Retried(StairSupport.Answers? given, StairPlan? first = null)
         {
-            StairPlan plan = search(given, maxExpansions, totalExpansions);
+            StairPlan plan = first ?? search(given, maxExpansions, totalExpansions);
             if (plan.Reached || StairLayout.Relaxing || StairLayout.SkipRelaxedRetry) return plan;
             System.Threading.Interlocked.Increment(ref s_relaxedRetries);
             StairLayout.Relaxing = true;
@@ -835,7 +841,7 @@ public static partial class StairLayout
             }
             finally { StairLayout.Relaxing = false; t_searchMod = modWas; }
         }
-        StairPlan trusted = Retried(answers);
+        StairPlan trusted = Retried(answers, plain);
         if (!trusted.Reached) return trusted;
         // Every reached trusted layout (Stone and BlackMarble alike) is verified once untrusted by PlanHeldWhy because trusted
         // search screens supports with coarse ±0.9*half edge reads (StairSupport.ChooseWalk).
@@ -851,6 +857,7 @@ public static partial class StairLayout
         {
             StairPlan full = Retried(null);
             full.Expansions += trusted.Expansions;
+            full.FromUntrusted = true;
             return full;
         }
         finally { StairLayout.Untrusted = false; t_searchMod = untrustedWas; }
@@ -3966,6 +3973,8 @@ public static partial class StairLayout
     /// RoadStairRuns.Lay lays a failed stretch again without the price only where its layouts paid it.</summary>
     [ThreadStatic] private static int t_ledgePrices;
     internal static int LedgePrices => t_ledgePrices;
+    /// <summary>A layout taken up from its first search, which paid the ledge price (RoadStairRuns.LayOut), pays it as if searched now.</summary>
+    internal static void PaidBefore() => t_ledgePrices++;
 
     /// <summary>Per thread (the search runs on the thread that asks): the foot stairs are not priced for standing out past a ledge's
     /// edge. Set only for a stretch laid again after its priced layouts failed (RoadStairRuns.Lay), where the price had closed the way.</summary>

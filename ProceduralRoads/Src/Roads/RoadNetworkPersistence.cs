@@ -102,6 +102,9 @@ public static class RoadNetworkPersistence
     /// Server-only (not in <see cref="SentRecords"/>); older 2.0 saves lack it and load empty via <see cref="ReadOrKeep"/>.</summary>
     private static readonly int CommitLogHash = "ProceduralRoads_CommitLog".GetStableHashCode();
 
+    /// <summary>Additive record of committed player road extensions (PlayerRoadLedger). Never sent to peers.</summary>
+    private static readonly int PlayerExtensionsHash = "ProceduralRoads_PlayerExtensions".GetStableHashCode();
+
     /// <summary>
     /// Whether the last TryLoadGlobalRoadData found a saved network it could
     /// not read: the metadata ZDO holds road data, but its version is unknown,
@@ -317,6 +320,8 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
         WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
         RoadNetworkCommitLog.ClearDirty();
+        if (PlayerRoadLedger.Count > 0 || s_kept.ContainsKey(PlayerExtensionsHash))
+            WriteRecord(metadataZdo, PlayerExtensionsHash, PlayerRoadLedger.Serialize);
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
 
@@ -353,7 +358,8 @@ public static class RoadNetworkPersistence
     /// <summary>
     /// Save only the zones that have their bridge pieces, and the crossings when
     /// given, on a network that was loaded rather than generated this session.
-    /// The bridge pieces still owed and the commit log are saved with them, so none is ahead of the others after a crash.
+    /// Also flushes any pending <see cref="StructureAppendQueue"/>, <see cref="RoadNetworkCommitLog"/>,
+    /// and <see cref="PlayerRoadLedger"/> records atomically in the same save pass.
     /// A released build's network keeps its crossings as saved (<see cref="AllowsNetworkChanges"/>).
     /// </summary>
     public static void SaveBridgeZones(IReadOnlyCollection<Vector2s> bridgeZones, IReadOnlyList<RoadCrossing>? roadCrossings = null)
@@ -364,13 +370,18 @@ public static class RoadNetworkPersistence
             Log.LogWarning("[SAVE] No metadata ZDO: bridge zones not saved");
             return;
         }
-        // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
-        if (roadCrossings != null && AllowsNetworkChanges)
-            WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
-        if (AllowsNetworkChanges && (RoadNetworkCommitLog.Count > 0 || s_kept.ContainsKey(CommitLogHash)))
+        if (AllowsNetworkChanges)
         {
-            WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
-            RoadNetworkCommitLog.ClearDirty();
+            // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
+            if (roadCrossings != null)
+                WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
+            if (RoadNetworkCommitLog.Count > 0 || s_kept.ContainsKey(CommitLogHash))
+            {
+                WriteRecord(metadataZdo, CommitLogHash, RoadNetworkCommitLog.Serialize);
+                RoadNetworkCommitLog.ClearDirty();
+            }
+            if (PlayerRoadLedger.Count > 0 || s_kept.ContainsKey(PlayerExtensionsHash))
+                WriteRecord(metadataZdo, PlayerExtensionsHash, PlayerRoadLedger.Serialize);
         }
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
@@ -563,8 +574,9 @@ public static class RoadNetworkPersistence
                 ReadOrKeep(source, ZonesWithNetworkHash, "zones generated with the network", CheckZonesWithNetwork, () => { });
                 // Unread, which zones were cleared is not known, not none: none is cleared again on a guess.
                 ReadOrKeep(source, ClearedZonesHash, "zones cleared of vegetation", ReadClearedZones, VegetationClearing.HistoryUnread);
-                // Additive optional record: absent on older 2.0 saves (loads empty), preserved untouched if unreadable.
+                // Additive optional records: absent on older 2.0 saves (load empty), preserved untouched if unreadable.
                 ReadOrKeep(source, CommitLogHash, "road commit log", RoadNetworkCommitLog.Load, RoadNetworkCommitLog.Reset);
+                ReadOrKeep(source, PlayerExtensionsHash, "player road extensions", PlayerRoadLedger.Load, PlayerRoadLedger.Reset);
             }
             catch (Exception ex)
             {
@@ -576,6 +588,7 @@ public static class RoadNetworkPersistence
                 roadCrossings.Clear();
                 RoadPitches.ForgetStored();
                 RoadNetworkCommitLog.Reset();
+                PlayerRoadLedger.Reset();
                 bridgeZones.Clear();
                 StructureAppendQueue.Reset();
                 PlacedLocations.Reset();

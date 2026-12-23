@@ -2042,9 +2042,61 @@ public static partial class RoadNetworkGenerator
     internal const string RidgeRefusal = "end behind a ridge from its location";
 
     /// <summary>Read the crossing registry under the same gate used by commits.
-    /// Another island may append while this road looks for shared banks.</summary>
+    private static volatile int s_crossingOverlayActive;
+    [ThreadStatic] private static RoadCrossing[]? t_crossingOverlay;
+    private static RoadCrossing[]? ActiveCrossingOverlay => s_crossingOverlayActive > 0 ? t_crossingOverlay : null;
+
+    /// <summary>
+    /// Installs a thread-scoped existing-crossing overlay from a client planning snapshot so client A* (via
+    /// <see cref="DvergrViaduct.UseStandingOverlay"/>) and <see cref="SnapToExistingCrossings"/> / <see cref="CrossingsSnapshot"/>
+    /// see un-synced server crossings without mutating <see cref="m_roadCrossings"/>. Always restores on dispose.
+    /// </summary>
+    internal static IDisposable UseCrossingOverlay(IReadOnlyList<SnapshotSpan> spans)
+    {
+        var list = new List<RoadCrossing>(spans.Count);
+        for (int i = 0; i < spans.Count; i++)
+        {
+            SnapshotSpan s = spans[i];
+            var from = new Vector2(s.FromX, s.FromZ);
+            var to = new Vector2(s.ToX, s.ToZ);
+            if (!RoadCrossing.HasSpan(Vector2.Distance(from, to))) continue;
+            list.Add(RoadCrossing.Between(from, to, 0f, (from + to) * 0.5f, 0f));
+        }
+        IDisposable standing = DvergrViaduct.UseStandingOverlay(spans);
+        RoadCrossing[]? previous = t_crossingOverlay;
+        t_crossingOverlay = list.Count > 0 ? list.ToArray() : Array.Empty<RoadCrossing>();
+        System.Threading.Interlocked.Increment(ref s_crossingOverlayActive);
+        return new CrossingOverlayRestore(() =>
+        {
+            t_crossingOverlay = previous;
+            System.Threading.Interlocked.Decrement(ref s_crossingOverlayActive);
+            standing.Dispose();
+        });
+    }
+
+    private sealed class CrossingOverlayRestore : IDisposable
+    {
+        private Action? m_undo;
+        internal CrossingOverlayRestore(Action undo) => m_undo = undo;
+        public void Dispose() { m_undo?.Invoke(); m_undo = null; }
+    }
+
+    private static void SnapBanksToOverlay(RoadCrossing crossing, RoadCrossing existing)
+    {
+        bool sameOrder = (crossing.FromBank - existing.FromBank).sqrMagnitude <= (crossing.FromBank - existing.ToBank).sqrMagnitude;
+        crossing.FromBank = sameOrder ? existing.FromBank : existing.ToBank;
+        crossing.ToBank = sameOrder ? existing.ToBank : existing.FromBank;
+        crossing.Center = existing.Center;
+        crossing.Direction = crossing.ToBank - crossing.FromBank;
+        crossing.Direction.Normalize();
+        crossing.Width = existing.Width;
+        crossing.Shared = true;
+    }
+
+    /// <summary>Another island may append while this road looks for shared banks.</summary>
     internal static void SnapToExistingCrossings(IEnumerable<RoadCrossing> crossings, RoadRules rules)
     {
+        RoadCrossing[]? overlay = ActiveCrossingOverlay;
         lock (m_recordGate)
         {
             // Only this island's crossings and untagged ones: another island's is not this island's network (CrossIslandReads).
@@ -2068,14 +2120,18 @@ public static partial class RoadNetworkGenerator
                         (crossingsList[a].FromBank + crossingsList[b].ToBank) * 0.5f, 0f, crossingsList[a].Kind, crossingsList[a].Style);
                     span.EndsToWater = crossingsList[a].EndsToWater;
                     RoadCrossing? match = null; float best = float.MaxValue;
+                    bool fromOverlay = false;
                     foreach (RoadCrossing existing in m_roadCrossings)
                         if (SameCorridorCrossing(existing, span, rules, out float d) && d < best && Seen(existing)) { best = d; match = existing; }
+                    if (match == null && overlay != null)
+                        for (int k = 0; k < overlay.Length; k++)
+                            if (SameCorridorCrossing(overlay[k], span, rules, out float d) && d < best) { best = d; match = overlay[k]; fromOverlay = true; }
                     if (match == null) { a = b; continue; }
                     var first = crossingsList[a];
                     int toIndex = crossingsList[b].ToIndex;
                     var toLand = crossingsList[b].ToLand;
-                    first.SnapTo(match);
-                    first.Shared = true;
+                    if (fromOverlay) SnapBanksToOverlay(first, match);
+                    else { first.SnapTo(match); first.Shared = true; }
                     first.ToIndex = toIndex;
                     first.ToLand = toLand;
                     crossingsList.RemoveRange(a + 1, b - a);
@@ -2085,6 +2141,7 @@ public static partial class RoadNetworkGenerator
             foreach (RoadCrossing crossing in crossings)
             {
                 RoadCrossing? match = null;
+                bool fromOverlay = false;
                 foreach (RoadCrossing existing in m_roadCrossings)
                     if (RoadCrossing.SameBanks(existing, crossing) && Seen(existing)) { match = existing; break; }
                 // Two roads crossing the same water side by side share one crossing (the corridor
@@ -2096,10 +2153,21 @@ public static partial class RoadNetworkGenerator
                     foreach (RoadCrossing existing in m_roadCrossings)
                         if (SameCorridorCrossing(existing, crossing, rules, out float d) && d < best && Seen(existing)) { best = d; match = existing; }
                 }
+                if (match == null && overlay != null)
+                {
+                    for (int k = 0; k < overlay.Length; k++)
+                        if (RoadCrossing.SameBanks(overlay[k], crossing)) { match = overlay[k]; fromOverlay = true; break; }
+                    if (match == null && rules.CorridorOn)
+                    {
+                        float best = float.MaxValue;
+                        for (int k = 0; k < overlay.Length; k++)
+                            if (SameCorridorCrossing(overlay[k], crossing, rules, out float d) && d < best) { best = d; match = overlay[k]; fromOverlay = true; }
+                    }
+                }
                 if (match != null)
                 {
-                    crossing.SnapTo(match);
-                    crossing.Shared = true;
+                    if (fromOverlay) SnapBanksToOverlay(crossing, match);
+                    else { crossing.SnapTo(match); crossing.Shared = true; }
                 }
             }
             if (passed != null) CrossIslandReads.Skipped(CrossIslandReads.Kind.Crossings, passed.Island, passed.Center);
@@ -2212,7 +2280,20 @@ public static partial class RoadNetworkGenerator
     internal static List<RoadCrossing> CrossingsSnapshot()
     {
         CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (m_recordGate) return Visible(m_roadCrossings, view);
+        List<RoadCrossing> visible;
+        lock (m_recordGate) visible = Visible(m_roadCrossings, view);
+        if (ActiveCrossingOverlay is { Length: > 0 } overlay)
+        {
+            for (int i = 0; i < overlay.Length; i++)
+            {
+                RoadCrossing candidate = overlay[i];
+                bool dup = false;
+                for (int j = 0; j < visible.Count; j++)
+                    if (RoadCrossing.SameBanks(visible[j], candidate)) { dup = true; break; }
+                if (!dup) visible.Add(candidate);
+            }
+        }
+        return visible;
     }
 
     /// <summary>A copy of <paramref name="all"/> holding what <paramref name="view"/> sees of it. The caller holds the gate.
@@ -2406,6 +2487,7 @@ public static partial class RoadNetworkGenerator
         preparation.BeginStage("Finding the staged islands again"); yield return true;
         List<Island>? islands = null;
         foreach (var step in IslandDetector.DetectRoadIslandsSteps(world, rules, preparation, value => islands = value)) yield return step;
+        ManualRoads.SeedIslands(rules, islands);
         // A record cannot have chosen more islands than the world has (its bytes are refused before anything is sized by them).
         if (record.ChosenCount > islands!.Count)
         {
@@ -2565,6 +2647,7 @@ public static partial class RoadNetworkGenerator
 
         List<Island>? islands=null;
         foreach(var step in IslandDetector.DetectRoadIslandsSteps(world,rules,preparation,value=>islands=value)) yield return step;
+        ManualRoads.SeedIslands(rules, islands);
         // Every island is indexed and its eligible destinations found as for the whole world: the world's selection is the
         // land the destination budget is shared over (RoadNetworkSelection.Shared), so an island built on its own gets the
         // same quota as in a whole-world generation.
@@ -8904,9 +8987,12 @@ public static partial class RoadNetworkGenerator
     /// <summary>A laid staircase's run becomes the network's: a structure source's pieces, standing from now on for later
     /// roads, its layout committed. <see cref="JoinNetwork"/>'s second half, and a manual road's, whose cuts go in its own
     /// append.</summary>
-    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules)
+    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules) =>
+        AddToNetwork(run, plan, kit, rules, invalidatePlans: true);
+
+    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules, bool invalidatePlans)
     {
-        StairStructures.Add(run);
+        StairStructures.Add(run, invalidatePlans);
         StairStructures.MarkStanding(run, rules);
         RoadStairRuns.Laid(run, plan, kit);
         if (RoadsLog)
@@ -9236,7 +9322,7 @@ public static partial class RoadNetworkGenerator
                 high = new Vector2(Mathf.Max(high.x, p.x + r), Mathf.Max(high.y, p.y + r));
             }
         bool any = false;
-        foreach (var (ground, _) in PlannedStructures(world, crossings, stairs, null, rules))
+        foreach (var (ground, _) in PlannedStructures(world, crossings, stairs, null, rules, low, high))
             any |= ground.Low.x <= high.x && ground.High.x >= low.x && ground.Low.y <= high.y && ground.High.y >= low.y;
         if (!any) return 0;
         // The staircase it would land on, as its final check reads it (MeetingRefusal, as GenerateRoadCore lands a road on a
@@ -9313,7 +9399,7 @@ public static partial class RoadNetworkGenerator
             high = new Vector2(Mathf.Max(high.x, p.x + r), Mathf.Max(high.y, p.y + r));
         }
         var near = new List<(PlannedGround ground, string what)>();
-        foreach (var (ground, what) in (piecesOnly ? Enumerable.Empty<(PlannedGround, string)>() : PlannedStructures(world, crossings, stairs, landsOn, rules)).Concat(LocationPieces(low, high)))
+        foreach (var (ground, what) in (piecesOnly ? Enumerable.Empty<(PlannedGround, string)>() : PlannedStructures(world, crossings, stairs, landsOn, rules, low, high)).Concat(LocationPieces(low, high)))
             if (ground.Low.x <= high.x && ground.High.x >= low.x && ground.Low.y <= high.y && ground.High.y >= low.y) near.Add((ground, what));
         if (near.Count == 0) yield break;
         // The points that may reach one of them, read by the writer as it would read them stored.
@@ -9431,23 +9517,48 @@ public static partial class RoadNetworkGenerator
         return now.Complete ? s_plannedGround.GetValue(structure, _ => now) : now;
     }
 
+    [ThreadStatic] private static bool t_prefilterPlannedStructures;
+
+    internal static IDisposable UsePlannedStructurePrefilter()
+    {
+        bool prev = t_prefilterPlannedStructures;
+        t_prefilterPlannedStructures = true;
+        return new CrossingOverlayRestore(() => t_prefilterPlannedStructures = prev);
+    }
+
     /// <summary>The network's structures this thread sees (CrossingsSnapshot, StairStructures.Runs: on an island worker its own
     /// island's) with their ground, but those the road shares, rides, walks or lands on (<see cref="UnderAPlannedStructure"/>).</summary>
     private static IEnumerable<(PlannedGround ground, string what)> PlannedStructures(WorldGenerator world, IReadOnlyList<RoadCrossing> crossings,
-        IReadOnlyList<RoadStairSpan> stairs, StairRun? landsOn, RoadRules rules)
+        IReadOnlyList<RoadStairSpan> stairs, StairRun? landsOn, RoadRules rules, Vector2 low, Vector2 high)
     {
+        bool prefilter = t_prefilterPlannedStructures;
+        const float crossingPad = 192f;
         foreach (RoadCrossing c in CrossingsSnapshot())
         {
             if (!BridgeStructures.HasDeck(c)) continue;
+            if (t_crossingOverlay != null && Array.IndexOf(t_crossingOverlay, c) >= 0) continue;
+            if (prefilter
+                && (Mathf.Max(c.FromBank.x, c.ToBank.x) + crossingPad < low.x
+                    || Mathf.Min(c.FromBank.x, c.ToBank.x) - crossingPad > high.x
+                    || Mathf.Max(c.FromBank.y, c.ToBank.y) + crossingPad < low.y
+                    || Mathf.Min(c.FromBank.y, c.ToBank.y) - crossingPad > high.y))
+                continue;
             bool own = false;
             foreach (RoadCrossing mine in crossings) own |= RoadCrossing.SameBanks(c, mine);
             if (own) continue;
             PlannedGround ground = GroundOf(c, () => new PlannedGround(BridgeStructures.EveryPieceItMayLay(c, world, rules), world, rules));
             yield return (ground, FormattableString.Invariant($"{(IsViaduct(c, rules) ? "viaduct" : c.Kind == CrossingKind.Ford ? "ford span" : "bridge")} ({c.FromBank.x:F1}, {c.FromBank.y:F1}) -> ({c.ToBank.x:F1}, {c.ToBank.y:F1})"));
         }
+        const float stairPad = 192f;
         foreach (StairRun run in StairStructures.Runs)
         {
             if (ReferenceEquals(run, landsOn)) continue;
+            if (prefilter
+                && (Mathf.Max(run.From.x, run.To.x) + stairPad < low.x
+                    || Mathf.Min(run.From.x, run.To.x) - stairPad > high.x
+                    || Mathf.Max(run.From.y, run.To.y) + stairPad < low.y
+                    || Mathf.Min(run.From.y, run.To.y) - stairPad > high.y))
+                continue;
             StairPlan? laid = RoadStairRuns.LaidPlan(run);
             bool walked = false;
             foreach (RoadStairSpan st in stairs) walked |= st.Existing && laid != null && ReferenceEquals(st.Plan, laid);

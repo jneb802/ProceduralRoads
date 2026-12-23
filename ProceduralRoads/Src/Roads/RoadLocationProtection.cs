@@ -112,9 +112,17 @@ public static class RoadLocationProtection
     /// index installed but not built, every target is taken for a location (kept out of, as protection answers then).</summary>
     private static bool IsLocation(Vector2 location)
     {
-        Ensure();
-        if (InstalledButUnprepared) return true;
-        if (cells.TryGetValue(new Vector2i(Bin(location.x), Bin(location.y)), out var list))
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return true;
+        }
+        var bin = new Vector2i(Bin(location.x), Bin(location.y));
+        if (overlay != null && overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(bin, out var ovList))
+            foreach (var f in ovList)
+                if (f.Is(location)) return true;
+        if ((overlay == null || ready) && cells.TryGetValue(bin, out var list))
             foreach (var f in list)
                 if (f.Is(location)) return true;
         return false;
@@ -124,13 +132,23 @@ public static class RoadLocationProtection
     /// <paramref name="p"/>, rim included, or comes within <paramref name="reach"/> of it.</summary>
     private static bool Holds(Vector2 location, Vector2 p, float reach = 0f)
     {
-        Ensure();
-        if (InstalledButUnprepared) return false;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return false;
+        }
         for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
             for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
-                if (cells.TryGetValue(new Vector2i(x, z), out var list))
+            {
+                var bin = new Vector2i(x, z);
+                if ((overlay == null || ready) && cells.TryGetValue(bin, out var list))
                     foreach (var f in list)
                         if (f.Is(location) && Contains(p - f.Centre, f.Radius + reach)) return true;
+                if (overlay != null && overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(bin, out var ovList))
+                    foreach (var f in ovList)
+                        if (f.Is(location) && Contains(p - f.Centre, f.Radius + reach)) return true;
+            }
         return false;
     }
 
@@ -145,8 +163,19 @@ public static class RoadLocationProtection
     /// </summary>
     internal static bool Admits(Vector2 p, Vector2 location)
     {
-        Ensure();
-        if (InstalledButUnprepared) return false;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay != null)
+        {
+            if (overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(new Vector2i(Bin(p.x), Bin(p.y)), out var ovList))
+                foreach (var f in ovList)
+                    if (Contains(p - f.Centre, f.Radius)) return false;
+            if (!ready) return false;
+        }
+        else
+        {
+            Ensure();
+            if (InstalledButUnprepared) return false;
+        }
         if (!cells.TryGetValue(new Vector2i(Bin(p.x), Bin(p.y)), out var list)) return false;
         bool own = false;
         foreach (var f in list)
@@ -170,11 +199,16 @@ public static class RoadLocationProtection
     internal static StructurePiece? StructureEnters(IEnumerable<StructurePiece> pieces, IEnumerable<Targets> own, out Footprint hit)
     {
         hit = default;
-        Ensure();
-        if (InstalledButUnprepared || cells.Count == 0) return null;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared || cells.Count == 0) return null;
+        }
+        else if ((!ready || cells.Count == 0) && overlay.Cells.Count == 0) return null;
         var mine = own as IReadOnlyCollection<Targets> ?? new List<Targets>(own);
         foreach (StructurePiece piece in pieces)
-            if (Enters(piece, mine, null) is Footprint first) { hit = first; return piece; }
+            if (Enters(piece, mine, null, overlay) is Footprint first) { hit = first; return piece; }
         return null;
     }
 
@@ -184,16 +218,21 @@ public static class RoadLocationProtection
     /// never a verdict.</summary>
     internal static void FootprintsEntered(StructurePiece piece, IEnumerable<Targets> own, List<Footprint> into)
     {
-        Ensure();
-        if (InstalledButUnprepared || cells.Count == 0) return;
-        Enters(piece, own as IReadOnlyCollection<Targets> ?? new List<Targets>(own), into);
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared || cells.Count == 0) return;
+        }
+        else if ((!ready || cells.Count == 0) && overlay.Cells.Count == 0) return;
+        Enters(piece, own as IReadOnlyCollection<Targets> ?? new List<Targets>(own), into, overlay);
     }
 
     /// <summary>The one reading of a piece against the footprints (<see cref="StructureEnters"/>, <see cref="FootprintsEntered"/>):
     /// the first footprint of a location <paramref name="mine"/> does not go to that <paramref name="piece"/> enters, by its body
     /// first, then by the vertices under it; null where none. With <paramref name="all"/>, every such footprint goes there once,
     /// the first still returned.</summary>
-    private static Footprint? Enters(StructurePiece piece, IReadOnlyCollection<Targets> mine, List<Footprint>? all)
+    private static Footprint? Enters(StructurePiece piece, IReadOnlyCollection<Targets> mine, List<Footprint>? all, Overlay? overlay)
     {
         Footprint? first = null;
         bool Other(Footprint f)
@@ -210,26 +249,90 @@ public static class RoadLocationProtection
             all.Add(f);
             return false;
         }
+        bool checkCells = overlay == null || (ready && cells.Count > 0);
+        bool checkOverlay = overlay != null && overlay.Cells.Count > 0;
         StructurePlans.BodyBox(piece, out Vector2 low, out Vector2 high);
         for (int z = Bin(low.y); z <= Bin(high.y); z++)
             for (int x = Bin(low.x); x <= Bin(high.x); x++)
             {
-                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                foreach (var f in list)
-                {
-                    // The point of the body's box nearest the centre: inside the footprint, the body reaches it.
-                    var nearest = new Vector2(Mathf.Clamp(f.Centre.x, low.x, high.x), Mathf.Clamp(f.Centre.y, low.y, high.y));
-                    if (Contains(nearest - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
-                }
+                var bin = new Vector2i(x, z);
+                if (checkCells && cells.TryGetValue(bin, out var list))
+                    foreach (var f in list)
+                    {
+                        // The point of the body's box nearest the centre: inside the footprint, the body reaches it.
+                        var nearest = new Vector2(Mathf.Clamp(f.Centre.x, low.x, high.x), Mathf.Clamp(f.Centre.y, low.y, high.y));
+                        if (Contains(nearest - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+                    }
+                if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList))
+                    foreach (var f in ovList)
+                    {
+                        var nearest = new Vector2(Mathf.Clamp(f.Centre.x, low.x, high.x), Mathf.Clamp(f.Centre.y, low.y, high.y));
+                        if (Contains(nearest - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+                    }
             }
         foreach ((int vx, int vz) in StructureGround.VerticesUnder(piece.Position))
         {
             var v = new Vector2(vx, vz);
-            if (!cells.TryGetValue(new Vector2i(Bin(v.x), Bin(v.y)), out var list)) continue;
-            foreach (var f in list)
-                if (Contains(v - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+            var bin = new Vector2i(Bin(v.x), Bin(v.y));
+            if (checkCells && cells.TryGetValue(bin, out var list))
+                foreach (var f in list)
+                    if (Contains(v - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
+            if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList))
+                foreach (var f in ovList)
+                    if (Contains(v - f.Centre, f.Radius) && Other(f) && Stops(f)) return first;
         }
         return first;
+    }
+
+    private sealed class Overlay
+    {
+        internal readonly CellMap<Footprint[]> Cells;
+        internal Overlay(CellMap<Footprint[]> cells) => Cells = cells;
+    }
+
+    // Zero overhead when no thread-scoped planning overlay is active (single volatile read on hot paths).
+    private static volatile int s_overlayActive;
+    [ThreadStatic] private static Overlay? t_overlay;
+    private static Overlay? ActiveOverlay => s_overlayActive > 0 ? t_overlay : null;
+
+    /// <summary>
+    /// Installs a thread-scoped keep-out circle overlay (e.g., anonymous POI footprints and foreign wards from a
+    /// client planning snapshot) for the calling thread without mutating global <see cref="cells"/> or touching
+    /// <see cref="ZoneSystem"/>. Disposing always restores the previous thread state.
+    /// </summary>
+    internal static IDisposable UseKeepOutOverlay(IEnumerable<Footprint> footprints)
+    {
+        var built = new Dictionary<Vector2i, List<Footprint>>(RoadGridComparer.Instance);
+        foreach (Footprint f in footprints)
+        {
+            if (f.Radius > 0f && !float.IsInfinity(f.Radius) &&
+                !float.IsNaN(f.Centre.x) && !float.IsNaN(f.Centre.y) &&
+                !float.IsInfinity(f.Centre.x) && !float.IsInfinity(f.Centre.y))
+                for (int z = Bin(f.Centre.y - f.Radius); z <= Bin(f.Centre.y + f.Radius); z++)
+                    for (int x = Bin(f.Centre.x - f.Radius); x <= Bin(f.Centre.x + f.Radius); x++)
+                    {
+                        var key = new Vector2i(x, z);
+                        if (!built.TryGetValue(key, out var list)) built[key] = list = new List<Footprint>();
+                        list.Add(f);
+                    }
+        }
+        var map = new CellMap<Footprint[]>(Math.Max(16, built.Count * 2));
+        foreach (var bin in built) map[bin.Key] = bin.Value.ToArray();
+        Overlay? previous = t_overlay;
+        t_overlay = new Overlay(map);
+        System.Threading.Interlocked.Increment(ref s_overlayActive);
+        return new OverlayRestore(() =>
+        {
+            t_overlay = previous;
+            System.Threading.Interlocked.Decrement(ref s_overlayActive);
+        });
+    }
+
+    private sealed class OverlayRestore : IDisposable
+    {
+        private Action? m_undo;
+        internal OverlayRestore(Action undo) => m_undo = undo;
+        public void Dispose() { m_undo?.Invoke(); m_undo = null; }
     }
 
     public static Func<IEnumerable<Footprint>?>? Source;
@@ -353,9 +456,22 @@ public static class RoadLocationProtection
     /// (RoadTerrainModifier.CutAt's hold) and by every predictor of it.</summary>
     public static float CutFloor(Vector2 point)
     {
-        Ensure();
-        if (InstalledButUnprepared) return float.PositiveInfinity;
-        if (!cells.TryGetValue(new Vector2i(Bin(point.x), Bin(point.y)), out var list)) return float.NegativeInfinity;
+        Overlay? overlay = ActiveOverlay;
+        var bin = new Vector2i(Bin(point.x), Bin(point.y));
+        if (overlay != null)
+        {
+            if (overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(bin, out var ovList))
+                for (int i = 0; i < ovList.Length; i++)
+                    if (Contains(point - ovList[i].Centre, ovList[i].Radius))
+                        return float.PositiveInfinity;
+            if (!ready) return float.NegativeInfinity;
+        }
+        else
+        {
+            Ensure();
+            if (InstalledButUnprepared) return float.PositiveInfinity;
+        }
+        if (!cells.TryGetValue(bin, out var list)) return float.NegativeInfinity;
         bool found = false;
         Footprint holding = default;
         for (int i = 0; i < list.Length; i++)
@@ -462,61 +578,78 @@ public static class RoadLocationProtection
     {
         bool final = mode == Mode.Final;
         hit = null;
-        Ensure();
-        // Footprints exist and cannot be consulted. Answering "nothing is in
-        // the way" would run roads through every POI on the world, so this
-        // answers that everything is, which refuses the routes concerned. An
-        // unreached destination is recoverable; a road through the middle of
-        // a location is not.
-        if (InstalledButUnprepared) return true;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            // Footprints exist and cannot be consulted. Answering "nothing is in
+            // the way" would run roads through every POI on the world, so this
+            // answers that everything is, which refuses the routes concerned. An
+            // unreached destination is recoverable; a road through the middle of
+            // a location is not.
+            if (InstalledButUnprepared) return true;
+        }
         // The early pass below needs a clearance of zero or more (an arrival's trim keeps at least the footprint's radius,
         // more than the radius plus a negative clearance): every caller asks one, and any other (negative, NaN) is judged
         // by the tests alone, without the early pass.
         bool passOver = early && clearance >= 0f;
+        bool checkCells = overlay == null || ready;
+        bool checkOverlay = overlay != null && overlay.Cells.Count > 0;
         for (int z = Bin(Mathf.Min(a.y, b.y) - clearance); z <= Bin(Mathf.Max(a.y, b.y) + clearance); z++)
             for (int x = Bin(Mathf.Min(a.x, b.x) - clearance); x <= Bin(Mathf.Max(a.x, b.x) + clearance); x++)
             {
-                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                foreach (var f in list)
+                var bin = new Vector2i(x, z);
+                if (checkCells && cells.TryGetValue(bin, out var list) && CheckBin(list, a, b, clearance, start, end, targets, mode, passOver, final, out hit))
+                    return true;
+                if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList) && CheckBin(ovList, a, b, clearance, start, end, targets, mode, passOver, final, out hit))
+                    return true;
+            }
+        return false;
+    }
+
+    private static bool CheckBin(Footprint[] list, Vector2 a, Vector2 b, float clearance,
+        Vector2? start, Vector2? end, Targets targets, Mode mode, bool passOver, bool final, out Footprint? hit)
+    {
+        hit = null;
+        foreach (var f in list)
+        {
+            float r = f.Radius + clearance;
+            // The nearest point of the step to the footprint's centre, as the collision below reads it. No test below
+            // can block with more than the whole clearance (an exemption only lets the step through, a trimmed
+            // arrival only keeps less; every clearance asked is zero or more), so a footprint the step clears by that
+            // is passed over before them (only for a clearance of zero or more: passOver).
+            Vector2 d = b - a, to = f.Centre - a;
+            float t = d.sqrMagnitude < 0.0001f ? 0f : Mathf.Clamp01((to.x * d.x + to.y * d.y) / d.sqrMagnitude);
+            Vector2 nearest = a + d * t - f.Centre;
+            if (passOver && !Contains(nearest, r)) continue;
+            // The footprint the road is carried into along its way in: judged by the Location's own shape, not its ring.
+            if (targets.CarriedInto(f)) continue;
+            if (!final)
+            {
+                // Only a target's own footprint (Footprint.Is), never another holding its centre or entrance.
+                bool departs = targets.Departs(f), arrives = targets.Arrives(f);
+                // Exempt (a structure's line into its location): only a location that may be entered (Enterable); one
+                // not on the preload list is kept out of as any other location. The search (Route) runs through
+                // either, centre to centre: its line is trimmed at the ring and judged in the final mode.
+                if ((departs || arrives) && (mode == Mode.Route || Enterable(f.Centre)))
                 {
-                    float r = f.Radius + clearance;
-                    // The nearest point of the step to the footprint's centre, as the collision below reads it. No test below
-                    // can block with more than the whole clearance (an exemption only lets the step through, a trimmed
-                    // arrival only keeps less; every clearance asked is zero or more), so a footprint the step clears by that
-                    // is passed over before them (only for a clearance of zero or more: passOver).
-                    Vector2 d = b - a, to = f.Centre - a;
-                    float t = d.sqrMagnitude < 0.0001f ? 0f : Mathf.Clamp01((to.x * d.x + to.y * d.y) / d.sqrMagnitude);
-                    Vector2 nearest = a + d * t - f.Centre;
-                    if (passOver && !Contains(nearest, r)) continue;
-                    // The footprint the road is carried into along its way in: judged by the Location's own shape, not its ring.
-                    if (targets.CarriedInto(f)) continue;
-                    if (!final)
-                    {
-                        // Only a target's own footprint (Footprint.Is), never another holding its centre or entrance.
-                        bool departs = targets.Departs(f), arrives = targets.Arrives(f);
-                        // Exempt (a structure's line into its location): only a location that may be entered (Enterable); one
-                        // not on the preload list is kept out of as any other location. The search (Route) runs through
-                        // either, centre to centre: its line is trimmed at the ring and judged in the final mode.
-                        if ((departs || arrives) && (mode == Mode.Route || Enterable(f.Centre)))
-                        {
-                            if (mode == Mode.Exempt || (departs && arrives)) continue;
-                            // A step that ends inside the end's ring (or starts inside the start's) is the arrival (the
-                            // departure), its edge included as the collision below includes it; one that ends outside
-                            // it is held to the whole clearance as any other.
-                            Vector2 inside = arrives ? b : a;
-                            if (Contains(inside - f.Centre, r)) continue;
-                        }
-                    }
-                    if (final)
-                    {
-                        float keep = targets.Departs(f) ? ArrivalKeep(start, f, clearance) : float.NaN;
-                        if (float.IsNaN(keep) && targets.Arrives(f)) keep = ArrivalKeep(end, f, clearance);
-                        if (!float.IsNaN(keep)) r = keep;
-                    }
-                    if (Contains(nearest, r))
-                    { hit = f; return true; }
+                    if (mode == Mode.Exempt || (departs && arrives)) continue;
+                    // A step that ends inside the end's ring (or starts inside the start's) is the arrival (the
+                    // departure), its edge included as the collision below includes it; one that ends outside
+                    // it is held to the whole clearance as any other.
+                    Vector2 inside = arrives ? b : a;
+                    if (Contains(inside - f.Centre, r)) continue;
                 }
             }
+            if (final)
+            {
+                float keep = targets.Departs(f) ? ArrivalKeep(start, f, clearance) : float.NaN;
+                if (float.IsNaN(keep) && targets.Arrives(f)) keep = ArrivalKeep(end, f, clearance);
+                if (!float.IsNaN(keep)) r = keep;
+            }
+            if (Contains(nearest, r))
+            { hit = f; return true; }
+        }
         return false;
     }
 
@@ -527,17 +660,30 @@ public static class RoadLocationProtection
     /// everything.</summary>
     internal static bool NoneWithin(Vector2 p, float reach)
     {
-        Ensure();
-        if (InstalledButUnprepared) return false;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return false;
+        }
+        bool checkCells = overlay == null || ready;
+        bool checkOverlay = overlay != null && overlay.Cells.Count > 0;
         for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
             for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
             {
-                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                foreach (var f in list)
-                {
-                    float r = f.Radius + reach;
-                    if ((p - f.Centre).sqrMagnitude <= r * r) return false;
-                }
+                var bin = new Vector2i(x, z);
+                if (checkCells && cells.TryGetValue(bin, out var list))
+                    foreach (var f in list)
+                    {
+                        float r = f.Radius + reach;
+                        if ((p - f.Centre).sqrMagnitude <= r * r) return false;
+                    }
+                if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList))
+                    foreach (var f in ovList)
+                    {
+                        float r = f.Radius + reach;
+                        if ((p - f.Centre).sqrMagnitude <= r * r) return false;
+                    }
             }
         return true;
     }
@@ -554,20 +700,34 @@ public static class RoadLocationProtection
     public static bool NearestFootprint(Vector2 p, float reach, out Footprint nearest)
     {
         nearest = default;
-        Ensure();
-        if (InstalledButUnprepared) return false;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return false;
+        }
+        bool checkCells = overlay == null || ready;
+        bool checkOverlay = overlay != null && overlay.Cells.Count > 0;
         bool member = reach == 0f, found = false;
         float best = float.PositiveInfinity;
         for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
             for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
             {
-                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                foreach (var f in list)
-                {
-                    if (member && !Contains(p - f.Centre, f.Radius)) continue;
-                    float d = (p - f.Centre).magnitude - f.Radius;
-                    if (d < best) { best = d; nearest = f; found = true; }
-                }
+                var bin = new Vector2i(x, z);
+                if (checkCells && cells.TryGetValue(bin, out var list))
+                    foreach (var f in list)
+                    {
+                        if (member && !Contains(p - f.Centre, f.Radius)) continue;
+                        float d = (p - f.Centre).magnitude - f.Radius;
+                        if (d < best) { best = d; nearest = f; found = true; }
+                    }
+                if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList))
+                    foreach (var f in ovList)
+                    {
+                        if (member && !Contains(p - f.Centre, f.Radius)) continue;
+                        float d = (p - f.Centre).magnitude - f.Radius;
+                        if (d < best) { best = d; nearest = f; found = true; }
+                    }
             }
         return member ? found : best <= reach;
     }
@@ -577,14 +737,24 @@ public static class RoadLocationProtection
     internal static List<Footprint> FootprintsNear(Vector2 p, float reach)
     {
         var near = new List<Footprint>();
-        Ensure();
-        if (InstalledButUnprepared) return near;
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return near;
+        }
+        bool checkCells = overlay == null || ready;
+        bool checkOverlay = overlay != null && overlay.Cells.Count > 0;
         for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
             for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
             {
-                if (!cells.TryGetValue(new Vector2i(x, z), out var list)) continue;
-                foreach (var f in list)
-                    if ((p - f.Centre).magnitude - f.Radius <= reach && !near.Exists(n => n.Is(f.Centre))) near.Add(f);
+                var bin = new Vector2i(x, z);
+                if (checkCells && cells.TryGetValue(bin, out var list))
+                    foreach (var f in list)
+                        if ((p - f.Centre).magnitude - f.Radius <= reach && !near.Exists(n => n.Is(f.Centre))) near.Add(f);
+                if (checkOverlay && overlay!.Cells.TryGetValue(bin, out var ovList))
+                    foreach (var f in ovList)
+                        if ((p - f.Centre).magnitude - f.Radius <= reach && !near.Exists(n => n.Is(f.Centre))) near.Add(f);
             }
         return near;
     }
@@ -594,10 +764,18 @@ public static class RoadLocationProtection
     /// <see cref="RadiusAt"/> is the whole footprint, paint included.</summary>
     public static float ArrivalRadiusAt(Vector2 centre, float fallback)
     {
-        Ensure();
-        if (InstalledButUnprepared) return fallback;
-        if (cells.TryGetValue(new Vector2i(Bin(centre.x), Bin(centre.y)), out var list))
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return fallback;
+        }
+        var bin = new Vector2i(Bin(centre.x), Bin(centre.y));
+        if ((overlay == null || ready) && cells.TryGetValue(bin, out var list))
             foreach (var f in list)
+                if (f.Is(centre)) fallback = Mathf.Max(fallback, f.Arrival);
+        if (overlay != null && overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(bin, out var ovList))
+            foreach (var f in ovList)
                 if (f.Is(centre)) fallback = Mathf.Max(fallback, f.Arrival);
         return fallback;
     }
@@ -606,10 +784,18 @@ public static class RoadLocationProtection
     /// <paramref name="fallback"/> where larger.</summary>
     public static float RadiusAt(Vector2 centre, float fallback)
     {
-        Ensure();
-        if (InstalledButUnprepared) return fallback;
-        if (cells.TryGetValue(new Vector2i(Bin(centre.x), Bin(centre.y)), out var list))
+        Overlay? overlay = ActiveOverlay;
+        if (overlay == null)
+        {
+            Ensure();
+            if (InstalledButUnprepared) return fallback;
+        }
+        var bin = new Vector2i(Bin(centre.x), Bin(centre.y));
+        if ((overlay == null || ready) && cells.TryGetValue(bin, out var list))
             foreach (var f in list)
+                if (f.Is(centre)) fallback = Mathf.Max(fallback, f.Radius);
+        if (overlay != null && overlay.Cells.Count > 0 && overlay.Cells.TryGetValue(bin, out var ovList))
+            foreach (var f in ovList)
                 if (f.Is(centre)) fallback = Mathf.Max(fallback, f.Radius);
         return fallback;
     }

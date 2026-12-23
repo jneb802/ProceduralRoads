@@ -96,6 +96,15 @@
         <Compile Include="../ProceduralRoads/Src/Debug/RoadOwners.cs" Link="ModSrc/RoadOwners.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ManualRoadDraft.cs" Link="ModSrc/ManualRoadDraft.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ManualRoads.cs" Link="ModSrc/ManualRoads.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadConfig.cs" Link="ModSrc/PlayerRoadConfig.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadExtensionMessages.cs" Link="ModSrc/RoadExtensionMessages.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadPolicy.cs" Link="ModSrc/PlayerRoadPolicy.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadCost.cs" Link="ModSrc/PlayerRoadCost.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadYardLayout.cs" Link="ModSrc/PlayerRoadYardLayout.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadSnapshot.cs" Link="ModSrc/PlayerRoadSnapshot.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadClientPlanner.Plan.cs" Link="ModSrc/PlayerRoadClientPlanner.Plan.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PlayerRoadVerifier.cs" Link="ModSrc/PlayerRoadVerifier.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadExtensionApi.cs" Link="ModSrc/RoadExtensionApi.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Appends.cs" Link="ModSrc/RoadSpatialGrid.Appends.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGridComparer.cs" Link="ModSrc/RoadGridComparer.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/CellMap.cs" Link="ModSrc/CellMap.cs"/>

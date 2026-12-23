@@ -26,52 +26,187 @@ public static class ManualRoadCommands
         new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z] [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "connect"), isCheat: true);
         new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "path"), isCheat: true);
         new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [budget <steps>] [force], clear, cancel (stops a manual road search). Clearing removes marks, never built roads." + BudgetHelp + " Host only.", a => Execute(a, "mark"), isCheat: true);
-        new Terminal.ConsoleCommand("road_undo", "Safe commit undo of manual road commits: road_undo list | last | <commit-id>. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host only.", ExecuteUndo, isCheat: true);
+        new Terminal.ConsoleCommand("road_undo", "Safe commit undo of manual/player road commits: road_undo list [user <id>] [near [x z] [radius]] | last | <commit-id> | user <id>. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host or server admin.", ExecuteUndo, isCheat: false);
+    }
+
+    /// <summary>Client -> server forwarding hook for remote admins running <c>road_undo</c> (wired by PlayerRoadSync).</summary>
+    internal static Action<string[], Vector2?>? SendRemoteUndo { get; set; }
+
+    internal enum UndoActionKind : byte { List, RevertLast, RevertId, RevertUser }
+
+    internal readonly struct ParsedUndoCommand
+    {
+        public readonly UndoActionKind Kind;
+        public readonly int CommitId;
+        public readonly string? UserFilter;
+        public readonly Vector2? NearPoint;
+        public readonly float NearRadius;
+
+        public ParsedUndoCommand(UndoActionKind kind, int commitId = 0, string? userFilter = null, Vector2? nearPoint = null, float nearRadius = RoadNetworkCommitLog.DefaultNearRadius)
+        {
+            Kind = kind; CommitId = commitId; UserFilter = userFilter; NearPoint = nearPoint; NearRadius = nearRadius;
+        }
+    }
+
+    internal const string UndoUsage = "Usage: road_undo list [user <creatorId>] [near [x z] [radius]] | road_undo last | road_undo <commit-id> | road_undo user <creatorId>";
+
+    internal static ParsedUndoCommand ParseUndoArgs(string[] words, Vector2? callerPos)
+    {
+        if (words == null || words.Length == 0)
+            return new ParsedUndoCommand(UndoActionKind.List);
+
+        string head = words[0];
+        if (string.Equals(head, "list", StringComparison.OrdinalIgnoreCase))
+        {
+            string? userFilter = null;
+            Vector2? nearPoint = null;
+            float nearRadius = RoadNetworkCommitLog.DefaultNearRadius;
+            int i = 1;
+            while (i < words.Length)
+            {
+                if (string.Equals(words[i], "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= words.Length || string.IsNullOrWhiteSpace(words[i + 1]))
+                        throw new ArgumentException("Specify a creator ID after 'user'. " + UndoUsage);
+                    userFilter = words[i + 1];
+                    i += 2;
+                    continue;
+                }
+                if (string.Equals(words[i], "near", StringComparison.OrdinalIgnoreCase))
+                {
+                    i++;
+                    var nums = new List<float>(3);
+                    while (i < words.Length && nums.Count < 3 && float.TryParse(words[i], NumberStyles.Float, CultureInfo.InvariantCulture, out float num))
+                    {
+                        if (!ManualRoadDraft.IsFinite(num)) throw new ArgumentException("Non-finite number in 'near' filter. " + UndoUsage);
+                        nums.Add(num);
+                        i++;
+                    }
+                    if (nums.Count == 0)
+                    {
+                        if (!callerPos.HasValue) throw new ArgumentException("No player position available; specify 'near <x> <z> [radius]'.");
+                        nearPoint = callerPos.Value;
+                        nearRadius = RoadNetworkCommitLog.DefaultNearRadius;
+                    }
+                    else if (nums.Count == 1)
+                    {
+                        if (nums[0] <= 0f) throw new ArgumentException("Search radius must be positive. " + UndoUsage);
+                        if (!callerPos.HasValue) throw new ArgumentException("No player position available; specify 'near <x> <z> [radius]'.");
+                        nearPoint = callerPos.Value;
+                        nearRadius = nums[0];
+                    }
+                    else if (nums.Count == 2)
+                    {
+                        nearPoint = new Vector2(nums[0], nums[1]);
+                        nearRadius = RoadNetworkCommitLog.DefaultNearRadius;
+                    }
+                    else
+                    {
+                        if (nums[2] <= 0f) throw new ArgumentException("Search radius must be positive. " + UndoUsage);
+                        nearPoint = new Vector2(nums[0], nums[1]);
+                        nearRadius = nums[2];
+                    }
+                    continue;
+                }
+                throw new ArgumentException($"Unknown option '{words[i]}'. {UndoUsage}");
+            }
+            return new ParsedUndoCommand(UndoActionKind.List, userFilter: userFilter, nearPoint: nearPoint, nearRadius: nearRadius);
+        }
+
+        if (words.Length == 1 && string.Equals(head, "last", StringComparison.OrdinalIgnoreCase))
+            return new ParsedUndoCommand(UndoActionKind.RevertLast);
+
+        if (string.Equals(head, "user", StringComparison.OrdinalIgnoreCase))
+        {
+            if (words.Length != 2 || string.IsNullOrWhiteSpace(words[1]))
+                throw new ArgumentException("Specify a creator ID: road_undo user <creatorId>");
+            return new ParsedUndoCommand(UndoActionKind.RevertUser, userFilter: words[1]);
+        }
+
+        string idToken = head.StartsWith("#", StringComparison.Ordinal) ? head.Substring(1) : head;
+        if (words.Length == 1 && int.TryParse(idToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
+            return new ParsedUndoCommand(UndoActionKind.RevertId, commitId: parsed);
+
+        throw new ArgumentException(UndoUsage);
+    }
+
+    internal static void RunUndoOnServer(string[] words, Vector2? callerPos, Action<string> addLine)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork) throw new InvalidOperationException("Run this command on the host, dedicated-server console, or as a server admin.");
+        if (RoadLifecycleManager.IsGenerating || ManualRoads.Busy) throw new InvalidOperationException("Road generation or manual road planning is in progress.");
+
+        ParsedUndoCommand cmd = ParseUndoArgs(words, callerPos);
+        if (cmd.Kind == UndoActionKind.List)
+        {
+            foreach (string line in RoadNetworkCommitLog.FormatCommitList(cmd.UserFilter, cmd.NearPoint, cmd.NearRadius))
+                addLine(line);
+            return;
+        }
+
+        if (cmd.Kind == UndoActionKind.RevertUser)
+        {
+            bool anyReverted = RoadNetworkCommitLog.TryRevertByCreator(cmd.UserFilter!, RoadRules.OfNetwork, out List<RevertResult> revertedList, out string msg);
+            if (anyReverted)
+            {
+                RoadNetworkSync.PublishAsync();
+                Log.LogInfo($"[UNDO] {msg}");
+                addLine(msg);
+            }
+            else
+            {
+                Log.LogInfo($"[UNDO] refused user '{cmd.UserFilter}': {msg}");
+                addLine($"Undo refused: {msg}");
+            }
+            return;
+        }
+
+        int targetId;
+        if (cmd.Kind == UndoActionKind.RevertLast)
+        {
+            NetworkDeltaCommit? latest = RoadNetworkCommitLog.LatestRevertibleManualCommit();
+            if (latest == null) { addLine("No revertible manual road commit found."); return; }
+            targetId = latest.CommitId;
+        }
+        else
+        {
+            targetId = cmd.CommitId;
+        }
+
+        if (!RoadNetworkCommitLog.TryRevertCommit(targetId, RoadRules.OfNetwork, out RevertResult reverted, out string error))
+        {
+            addLine($"Undo refused: {error}");
+            Log.LogInfo($"[UNDO] refused commit #{targetId}: {error}");
+            return;
+        }
+        RoadNetworkSync.PublishAsync();
+        string summary = string.Format(CultureInfo.InvariantCulture,
+            "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} vegetation restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
+            reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,
+            reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos,
+            reverted.RestoredVegetation, reverted.RestoredRocks, reverted.ZonesUpdated,
+            reverted.ParentVersion, reverted.PostVersion);
+        Log.LogInfo($"[UNDO] {summary}");
+        addLine(summary);
     }
 
     internal static void ExecuteUndo(Terminal.ConsoleEventArgs args)
     {
         try
         {
-            if (!RoadLifecycleManager.HoldsTheNetwork) throw new InvalidOperationException("Run this command on the host or dedicated-server console.");
-            if (RoadLifecycleManager.IsGenerating || ManualRoads.Busy) throw new InvalidOperationException("Road generation or manual road planning is in progress.");
             string[] words = args.Args.Skip(1).ToArray();
-            if (words.Length == 0 || (words.Length == 1 && words[0] == "list"))
+            Vector2? callerPos = Player.m_localPlayer != null
+                ? new Vector2(Player.m_localPlayer.transform.position.x, Player.m_localPlayer.transform.position.z)
+                : null;
+            if (!RoadLifecycleManager.HoldsTheNetwork)
             {
-                foreach (string line in RoadNetworkCommitLog.FormatCommitList()) args.Context.AddString(line);
-                return;
+                if (SendRemoteUndo != null)
+                {
+                    SendRemoteUndo(words, callerPos);
+                    return;
+                }
+                throw new InvalidOperationException("Run this command on the host, dedicated-server console, or as a server admin.");
             }
-            int targetId;
-            if (words.Length == 1 && words[0] == "last")
-            {
-                NetworkDeltaCommit? latest = RoadNetworkCommitLog.LatestRevertibleManualCommit();
-                if (latest == null) { args.Context.AddString("No revertible manual road commit found."); return; }
-                targetId = latest.CommitId;
-            }
-            else if (words.Length == 1 && int.TryParse(words[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
-            {
-                targetId = parsed;
-            }
-            else
-            {
-                throw new ArgumentException("Usage: road_undo list | road_undo last | road_undo <commit-id>");
-            }
-
-            if (!RoadNetworkCommitLog.TryRevertCommit(targetId, RoadRules.OfNetwork, out RevertResult reverted, out string error))
-            {
-                args.Context.AddString($"Undo refused: {error}");
-                Log.LogInfo($"[UNDO] refused commit #{targetId}: {error}");
-                return;
-            }
-            RoadNetworkSync.PublishAsync();
-            string summary = string.Format(CultureInfo.InvariantCulture,
-                "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} vegetation restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
-                reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,
-                reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos,
-                reverted.RestoredVegetation, reverted.RestoredRocks, reverted.ZonesUpdated,
-                reverted.ParentVersion, reverted.PostVersion);
-            Log.LogInfo($"[UNDO] {summary}");
-            args.Context.AddString(summary);
+            RunUndoOnServer(words, callerPos, args.Context.AddString);
         }
         catch (Exception ex)
         {

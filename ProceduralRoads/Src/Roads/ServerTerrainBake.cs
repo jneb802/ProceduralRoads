@@ -1253,6 +1253,33 @@ public static class ServerTerrainBake
         return Outcome.Done;
     }
 
+    /// <summary>
+    /// Clears vegetation &amp; triggers live rock clearing immediately in a loaded zone touched by a freshly
+    /// committed player road extension (bypassing the background bake's WaitingForPlayer deferral, since the player
+    /// explicitly asked to build this road right where they stand).
+    /// </summary>
+    internal static void ClearLoadedZoneForPlayerRoad(Vector2s zone)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZoneSystem.instance == null || ZDOMan.instance == null || ZNetScene.instance == null)
+            return;
+        if (VegetationClearing.IsCleared(zone, RoadSpatialGrid.RoadNetworkVersion))
+            return;
+        OwedClearing owed = GatherClearing(zone, loadedHere: true);
+        if (owed.Areas.AnyRoadOrStructure || owed.Road.Count > 0)
+        {
+            int removed = RemoveVegetation(zone, owed.Areas, owed.Road);
+            if (removed > 0)
+            {
+                s_counts.VegetationZones++;
+                s_counts.VegetationRemoved += removed;
+                Log.LogDebug($"[PlayerRoadSync] zone {zone}: cleared {removed} trees, rocks and bushes for player road");
+            }
+        }
+        VegetationClearing.MarkCleared(zone, owed.Gathered);
+        s_ghostRepair.PendingWorkDone(zone);
+        RoadRockClearing.LookAgain();
+    }
+
     /// <summary>What a zone owes its clearing, read once for the pass and the report alike: the version it was read at (the
     /// work's upper bound, VegetationClearing.MarkCleared), the appends it owes (VegetationClearing.OwedSince), their clear
     /// areas and road points, and whether its saved rocks are owed too.</summary>

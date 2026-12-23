@@ -70,6 +70,17 @@ public static partial class RoadSpatialGrid
     /// <summary>Every laid road's points by cell of <see cref="RoadRidges.Link"/> metres: (road, piece, index).</summary>
     private static readonly Dictionary<(int, int), List<(int road, int piece, int index)>> s_laidCells = new();
 
+    /// <summary>Lazy 64 m spatial bucket index over non-manual generated laid vertices for fast chain-depth checks.</summary>
+    private const float GeneratedBucketSize = 64f;
+    private sealed class GeneratedVertexIndex
+    {
+        public readonly Dictionary<(int, int), Vector2[]> Buckets;
+        public readonly int MinX, MaxX, MinZ, MaxZ;
+        public GeneratedVertexIndex(Dictionary<(int, int), Vector2[]> buckets, int minX, int maxX, int minZ, int maxZ)
+        { Buckets = buckets; MinX = minX; MaxX = maxX; MinZ = minZ; MaxZ = maxZ; }
+    }
+    private static GeneratedVertexIndex? s_generatedIndex;
+
     private static (int, int) LaidCell(Vector2 p) => (Mathf.FloorToInt(p.x / RoadRidges.Link), Mathf.FloorToInt(p.y / RoadRidges.Link));
 
     /// <summary>Records a road as stored: <paramref name="line"/>, its pieces in travel order (RoadNetworkGenerator.InTravelOrder
@@ -119,6 +130,7 @@ public static partial class RoadSpatialGrid
         int road = s_laid.Count;
         s_laid.Add(laid);
         s_laidCount = s_laid.Count;
+        if (!laid.Manual) s_generatedIndex = null;
         for (int k = 0; k < laid.Pieces.Length; k++)
             for (int i = 0; i < laid.Pieces[k].Length; i++)
             {
@@ -281,6 +293,7 @@ public static partial class RoadSpatialGrid
             if (s_laid.Count == mark.Count) return;
             s_laid.RemoveRange(mark.Count, s_laid.Count - mark.Count);
             s_laidCount = s_laid.Count;
+            s_generatedIndex = null;
             var emptied = new List<(int, int)>();
             foreach (var cell in s_laidCells)
             {
@@ -309,6 +322,7 @@ public static partial class RoadSpatialGrid
             s_laid.Clear();
             s_laidCells.Clear();
             s_laidCount = 0;
+            s_generatedIndex = null;
             foreach (LaidRoad r in remaining) AddLaid(r);
             return true;
         }
@@ -335,6 +349,161 @@ public static partial class RoadSpatialGrid
     internal static int LaidCount
     {
         get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return view.SeesAll ? s_laid.Count : SeenLaid(view).Count; }
+    }
+
+    /// <summary>
+    /// Distance in metres from <paramref name="point"/> to the nearest original generated (non-manual) laid road point.
+    /// Uses a lazy 64 m spatial bucket index queried lock-free via expanding rings once built.
+    /// Returns false when no non-manual laid road exists in the record (e.g. a world with no generated roads or a client
+    /// without the laid-road ledger). Used by <see cref="PlayerRoadPolicy"/> to enforce <c>MaxChainDepthFromGenerated</c>.
+    /// </summary>
+    internal static bool TryDistanceToGeneratedRoad(Vector2 point, out float distance) =>
+        TryDistanceToGeneratedRoadBounded(point, out distance, float.PositiveInfinity);
+
+    internal static bool TryDistanceToGeneratedRoadBounded(Vector2 point, out float distance, float maxSearchRadius)
+    {
+        distance = float.PositiveInfinity;
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        if (view.SeesAll)
+        {
+            GeneratedVertexIndex index;
+            lock (m_recordGate)
+            {
+                index = s_generatedIndex ??= BuildGeneratedVertexIndexLocked();
+            }
+            if (index.Buckets.Count == 0) return false;
+            return TryQueryGeneratedIndex(index, point, maxSearchRadius, out distance);
+        }
+
+        // Hidden staged-island view: filter by visible islands directly under lock.
+        float bestSq = float.PositiveInfinity;
+        bool found = false;
+        lock (m_recordGate)
+        {
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                if (laid.Manual || !view.Sees(laid.Island)) continue;
+                for (int k = 0; k < laid.Pieces.Length; k++)
+                {
+                    Vector2[] piece = laid.Pieces[k];
+                    for (int i = 0; i < piece.Length; i++)
+                    {
+                        float dSq = (piece[i] - point).sqrMagnitude;
+                        if (dSq < bestSq) { bestSq = dSq; found = true; }
+                    }
+                }
+            }
+        }
+        if (!found) return false;
+        distance = Mathf.Sqrt(bestSq);
+        return true;
+    }
+
+    private static GeneratedVertexIndex BuildGeneratedVertexIndexLocked()
+    {
+        var temp = new Dictionary<(int, int), List<Vector2>>();
+        int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
+        for (int r = 0; r < s_laid.Count; r++)
+        {
+            LaidRoad laid = s_laid[r];
+            if (laid.Manual) continue;
+            for (int k = 0; k < laid.Pieces.Length; k++)
+            {
+                Vector2[] piece = laid.Pieces[k];
+                for (int i = 0; i < piece.Length; i++)
+                {
+                    Vector2 v = piece[i];
+                    int cx = Mathf.FloorToInt(v.x / GeneratedBucketSize);
+                    int cz = Mathf.FloorToInt(v.y / GeneratedBucketSize);
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cz < minZ) minZ = cz;
+                    if (cz > maxZ) maxZ = cz;
+                    var key = (cx, cz);
+                    if (!temp.TryGetValue(key, out var list))
+                        temp[key] = list = new List<Vector2>();
+                    list.Add(v);
+                }
+            }
+        }
+        var frozen = new Dictionary<(int, int), Vector2[]>(temp.Count);
+        foreach (var kv in temp)
+            frozen[kv.Key] = kv.Value.ToArray();
+        return new GeneratedVertexIndex(frozen, minX, maxX, minZ, maxZ);
+    }
+
+    private static bool TryQueryGeneratedIndex(GeneratedVertexIndex index, Vector2 point, float maxSearchRadius, out float distance)
+    {
+        int cx = Mathf.FloorToInt(point.x / GeneratedBucketSize);
+        int cz = Mathf.FloorToInt(point.y / GeneratedBucketSize);
+        int maxDistToBounds = System.Math.Max(
+            System.Math.Max(System.Math.Abs(cx - index.MinX), System.Math.Abs(cx - index.MaxX)),
+            System.Math.Max(System.Math.Abs(cz - index.MinZ), System.Math.Abs(cz - index.MaxZ)));
+        int maxRing = float.IsPositiveInfinity(maxSearchRadius)
+            ? maxDistToBounds
+            : System.Math.Min(maxDistToBounds, Mathf.CeilToInt(maxSearchRadius / GeneratedBucketSize) + 1);
+
+        float bestSq = float.PositiveInfinity;
+        bool found = false;
+        for (int ring = 0; ring <= maxRing; ring++)
+        {
+            if (found)
+            {
+                float minPossibleDist = (ring - 1) * GeneratedBucketSize;
+                if (minPossibleDist * minPossibleDist > bestSq) break;
+            }
+            int xLo = System.Math.Max(cx - ring, index.MinX);
+            int xHi = System.Math.Min(cx + ring, index.MaxX);
+            int zLo = System.Math.Max(cz - ring, index.MinZ);
+            int zHi = System.Math.Min(cz + ring, index.MaxZ);
+            if (xLo > xHi || zLo > zHi) continue;
+
+            for (int bx = xLo; bx <= xHi; bx++)
+            {
+                bool onXEdge = ring == 0 || bx == cx - ring || bx == cx + ring;
+                if (onXEdge)
+                {
+                    for (int bz = zLo; bz <= zHi; bz++)
+                    {
+                        if (!index.Buckets.TryGetValue((bx, bz), out Vector2[]? pts) || pts == null) continue;
+                        for (int i = 0; i < pts.Length; i++)
+                        {
+                            float dSq = (pts[i] - point).sqrMagnitude;
+                            if (dSq < bestSq) { bestSq = dSq; found = true; }
+                        }
+                    }
+                }
+                else
+                {
+                    int topZ = cz + ring;
+                    if (topZ >= zLo && topZ <= zHi && index.Buckets.TryGetValue((bx, topZ), out Vector2[]? topPts) && topPts != null)
+                    {
+                        for (int i = 0; i < topPts.Length; i++)
+                        {
+                            float dSq = (topPts[i] - point).sqrMagnitude;
+                            if (dSq < bestSq) { bestSq = dSq; found = true; }
+                        }
+                    }
+                    int botZ = cz - ring;
+                    if (botZ >= zLo && botZ <= zHi && index.Buckets.TryGetValue((bx, botZ), out Vector2[]? botPts) && botPts != null)
+                    {
+                        for (int i = 0; i < botPts.Length; i++)
+                        {
+                            float dSq = (botPts[i] - point).sqrMagnitude;
+                            if (dSq < bestSq) { bestSq = dSq; found = true; }
+                        }
+                    }
+                }
+            }
+        }
+        if (!found)
+        {
+            distance = float.PositiveInfinity;
+            return false;
+        }
+        distance = Mathf.Sqrt(bestSq);
+        return true;
     }
 
     /// <summary>Laid road <paramref name="road"/> of those this thread sees: its label and its pieces' points in travel order
@@ -603,7 +772,7 @@ public static partial class RoadSpatialGrid
     /// record not read: <see cref="ForgetUnreadLaid"/>).</summary>
     internal static void ClearLaid()
     {
-        lock (m_recordGate) { s_laid.Clear(); s_laidCount = 0; s_laidCells.Clear(); s_laidPhase = 0; s_laidPhaseIslands = false; s_laidCoversLength = true; }
+        lock (m_recordGate) { s_laid.Clear(); s_laidCount = 0; s_laidCells.Clear(); s_laidPhase = 0; s_laidPhaseIslands = false; s_laidCoversLength = true; s_generatedIndex = null; }
     }
 
     /// <summary>Some laid roads' lines (their pieces' segments, a one-point piece as a point), filed by cell, for whether a point
@@ -775,6 +944,7 @@ public static partial class RoadSpatialGrid
             var pieces = (Vector2[][])laid.Pieces.Clone();
             pieces[end.Piece] = kept;
             s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, Mathf.Max(0f, laid.Length - length));
+            if (!laid.Manual) s_generatedIndex = null;
             Refile(end.Road, end.Piece);
             // The points' debug record, as Commit kept it.
             foreach (Vector2 p in gone) m_debugInfo.Remove(p);
@@ -884,6 +1054,7 @@ public static partial class RoadSpatialGrid
             var pieces = (Vector2[][])laid.Pieces.Clone();
             pieces[end.Piece] = longer.ToArray();
             s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length + length);
+            if (!laid.Manual) s_generatedIndex = null;
             Refile(end.Road, end.Piece);
         }
         m_roadCacheLock.EnterWriteLock();

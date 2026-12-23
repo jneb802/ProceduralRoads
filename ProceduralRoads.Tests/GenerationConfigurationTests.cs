@@ -212,4 +212,60 @@ public class GenerationConfigurationTests
             .Select(Path.GetFileName).ToArray();
         Assert.Equal(new[] { "Plugin.Configuration.cs" }, readers);
     }
+
+    /// <summary>Binding <c>[PlayerRoadExtensions]</c> entries leaves <see cref="ProceduralRoadsPlugin.Configured"/>
+    /// and all generation settings completely isolated, with player road extensions enabled by default.</summary>
+    [Fact]
+    public void PlayerRoadExtensionBindingsStayIsolatedFromGenerationConfiguredRules()
+    {
+        using var genConfig = new TestConfig();
+        ProceduralRoadsPlugin.IslandRoadPercentage.Value = 65;
+        ProceduralRoadsPlugin.WeatheredStructures.Value = false;
+
+        string path = Path.Combine(Path.GetTempPath(), "roads-tests-prext-" + Guid.NewGuid().ToString("N") + ".cfg");
+        var extConfig = new ConfigFile(path, saveOnInit: false);
+        try
+        {
+            ProceduralRoadsPlugin.BindPlayerRoadExtensionSettings(extConfig);
+            PlayerRoadSettings bound = PlayerRoadSettings.LoadConfig();
+            Assert.Equal(PlayerRoadSettings.Default, bound);
+            Assert.True(bound.Enabled);
+            Assert.False(PlayerRoadSettings.Weathered);
+            Assert.Equal(300, bound.PlayerUndoWindowSeconds);
+            Assert.Equal(300, ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds.Value);
+            Assert.Equal("T", ProceduralRoadsPlugin.PlayerRoadKeyToggleTether.Value);
+
+            // Toggle PlayerRoadExtensions settings and verify Configured(RoadRules) stays typed and unaffected.
+            ProceduralRoadsPlugin.PlayerRoadExtensionsEnabled.Value = false;
+            ProceduralRoadsPlugin.PlayerRoadWeathered.Value = true;
+            ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds.Value = 600;
+            RoadRules rules = ProceduralRoadsPlugin.Configured(RoadRules.Default);
+            Assert.Equal(65, rules.IslandRoadPercentage);
+            Assert.False(rules.Weathered);
+            PlayerRoadSettings updated = PlayerRoadSettings.LoadConfig();
+            Assert.False(updated.Enabled);
+            Assert.Equal(600, updated.PlayerUndoWindowSeconds);
+            Assert.True(PlayerRoadSettings.Weathered);
+        }
+        finally
+        {
+            ProceduralRoadsPlugin.PlayerRoadExtensionsEnabled = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxExtensionLength = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxChainDepthFromGenerated = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxGuideMarks = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxMetersPerPlayer = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxMetersPerIsland = null!;
+            ProceduralRoadsPlugin.PlayerRoadCooldownSeconds = null!;
+            ProceduralRoadsPlugin.PlayerRoadWeathered = null!;
+            ProceduralRoadsPlugin.PlayerRoadRequireCraftingStation = null!;
+            ProceduralRoadsPlugin.PlayerRoadCostMultiplier = null!;
+            ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyUndo = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyClear = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyBuild = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyToggleTether = null!;
+            PlayerRoadSettings.Reset();
+            ConfigFile.WriteFile(path, null);
+        }
+    }
 }

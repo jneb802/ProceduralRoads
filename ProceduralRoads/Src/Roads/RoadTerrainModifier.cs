@@ -293,7 +293,7 @@ public static class RoadTerrainModifier
         return dx * dx + dz * dz <= reach * reach;
     }
 
-    private static bool CanWriteRevertCompiler(ZNetView nview) =>
+    internal static bool CanWriteRevertCompiler(ZNetView nview) =>
         RoadLifecycleManager.HoldsTheNetwork ? TakeIfReleased(nview) : nview.IsOwner();
 
     /// <summary>Records reverted road points bucketed per affected zone so loaded zones (paced per frame) and unloaded zones

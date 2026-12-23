@@ -112,6 +112,7 @@ public static class ConsoleCommands
         ManualRoadCommands.Register();
         ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
         ManualRoads.TellPlayers = ShowToPlayers;
+        RegisterPlayerExtensionCommands();
         if (DevCommands)
         {
             RegisterDevCommands();
@@ -178,12 +179,202 @@ public static class ConsoleCommands
         s_commandsRegistered = true;
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Road console commands registered");
     }
+
+    private static void RegisterPlayerExtensionCommands()
+    {
+        new Terminal.ConsoleCommand(
+            "road_extend_status",
+            "Show [PlayerRoadExtensions] status, limits, player/island quota usage, cooldown, and active Hoe surveyor state.",
+            args =>
+            {
+                PlayerRoadSettings s = PlayerRoadSettings.Current.Sanitized();
+                args.Context.AddString(string.Format(CultureInfo.InvariantCulture,
+                    "PlayerRoadExtensions: Enabled={0}, MaxLen={1:F0} m, ChainCap={2:F0} m, MaxMarks={3}, PerPlayer={4:F0} m, PerIsland={5:F0} m, Cooldown={6} s, RequireStonecutter={7}, CostMult={8:F2}, YardExpiry={9} s, UndoWindow={10} s",
+                    s.Enabled, s.MaxExtensionLength, s.MaxChainDepthFromGenerated, s.MaxGuideMarks,
+                    s.MaxMetersPerPlayer, s.MaxMetersPerIsland, s.CooldownSeconds, s.RequireCraftingStation,
+                    s.CostMultiplier, s.ConstructionYardExpirySeconds, s.PlayerUndoWindowSeconds));
+                args.Context.AddString($"Committed player extensions: {PlayerRoadLedger.Count}, Pending server verifications: {PlayerRoadSync.PendingVerificationCount}");
+                if (Player.m_localPlayer != null)
+                {
+                    Vector3 pos = Player.m_localPlayer.transform.position;
+                    RoadExtensionApi.TryGetPlayerUsage(PlayerRoadSync.LocalPlayerId(), pos.x, pos.z,
+                        out float usedP, out float remP, out float usedI, out float remI, out int cd);
+                    args.Context.AddString(System.FormattableString.Invariant(
+                        $"Local usage: player {usedP:F0} m (rem {(remP < 0 ? "inf" : $"{remP:F0} m")}), island {usedI:F0} m (rem {(remI < 0 ? "inf" : $"{remI:F0} m")}), cooldown {cd} s"));
+                }
+                args.Context.AddString($"Surveyor state: {PlayerRoadClientPlanner.State}, Mode={PlayerRoadClientPlanner.Mode}, Marks={PlayerRoadClientPlanner.Marks.Count}, Dots={PlayerRoadClientPlanner.PreviewDots.Count}" +
+                    (PlayerRoadClientPlanner.Cost != null ? $", Length={PlayerRoadClientPlanner.LengthMeters:F0} m, Cost={PlayerRoadClientPlanner.Cost.FormatSummary()}" : "") +
+                    (PlayerRoadClientPlanner.Refusal != null ? $", Refusal={PlayerRoadClientPlanner.Refusal.Message}" : ""));
+            },
+            isCheat: false,
+            isNetwork: false,
+            onlyServer: false,
+            isSecret: false,
+            allowInDevBuild: true);
+    }
     
-    /// <summary>The developer diagnostics (PROCEDURALROADS_DEV_COMMANDS): the road points near you (road_debug, road_debug_markers,
+    /// <summary>The developer diagnostics (PROCEDURALROADS_DEV_COMMANDS): a road survey driven from the console (road_extend_preview), the road points near you (road_debug, road_debug_markers,
     /// road_debug_markers_clear, road_debug_log), the server's terrain bake, a zone's
     /// saved contents, the river crossings and bridges, and how locations meet their roads.</summary>
     private static void RegisterDevCommands()
     {
+        new Terminal.ConsoleCommand(
+            "road_extend_preview",
+            "Console helper for Hoe Road Surveyor: road_extend_preview [mark [x z] | undo | clear | confirm | yard].",
+            args =>
+            {
+                if (!PlayerRoadSettings.Current.Enabled)
+                {
+                    args.Context.AddString(RoadExtensionMessages.Disabled().Message);
+                    return;
+                }
+                string action = args.Length > 1 ? args[1].ToLowerInvariant() : "status";
+                switch (action)
+                {
+                    case "mark":
+                    {
+                        Vector2 pt;
+                        if (args.Length >= 4
+                            && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)
+                            && float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
+                        {
+                            pt = new Vector2(x, z);
+                        }
+                        else if (Player.m_localPlayer != null)
+                        {
+                            Vector3 p = Player.m_localPlayer.transform.position;
+                            pt = new Vector2(p.x, p.z);
+                        }
+                        else
+                        {
+                            args.Context.AddString("No local player; supply x z.");
+                            return;
+                        }
+                        bool ok = PlayerRoadClientPlanner.AddMark(pt, out string? feedback);
+                        args.Context.AddString(ok
+                            ? $"Added mark {PlayerRoadClientPlanner.Marks.Count} (mode {PlayerRoadClientPlanner.Mode}); state={PlayerRoadClientPlanner.State}."
+                            : (feedback ?? "Could not add mark."));
+                        return;
+                    }
+                    case "undo":
+                        args.Context.AddString(PlayerRoadClientPlanner.UndoMark() ? "Removed the last survey stake." : "No survey stakes to remove.");
+                        return;
+                    case "clear":
+                        PlayerRoadClientPlanner.Clear();
+                        args.Context.AddString("Cleared road preview.");
+                        return;
+                    case "confirm":
+                    case "yard":
+                    {
+                        Vector2? yardPt = null;
+                        if (args.Length >= 4
+                            && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float sx)
+                            && float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float sz))
+                        {
+                            yardPt = new Vector2(sx, sz);
+                        }
+                        else if (Player.m_localPlayer != null)
+                        {
+                            Vector3 p = Player.m_localPlayer.transform.position;
+                            yardPt = new Vector2(p.x, p.z);
+                        }
+                        PlayerRoadClientPlanner.ConfirmCommit(useConstructionYard: action != "confirm", yardPt, out string msg);
+                        args.Context.AddString(msg);
+                        return;
+                    }
+                    case "findroad":
+                    {
+                        if (Player.m_localPlayer == null) { args.Context.AddString("No local player."); return; }
+                        Vector3 p = Player.m_localPlayer.transform.position;
+                        Vector2 p2 = new(p.x, p.z);
+                        float bestSq = float.PositiveInfinity;
+                        Vector2 best = default;
+                        foreach (RoadSpatialGrid.LaidRoadRead r in RoadSpatialGrid.ReadLaidRoads())
+                        {
+                            for (int pi = 0; pi < r.Pieces.Count; pi++)
+                            {
+                                var pts = r.Pieces[pi];
+                                for (int k = 0; k < pts.Length; k++)
+                                {
+                                    Vector2 pt2 = new(pts[k].x, pts[k].y);
+                                    float dSq = (pt2 - p2).sqrMagnitude;
+                                    if (dSq < bestSq) { bestSq = dSq; best = pt2; }
+                                }
+                            }
+                        }
+                        args.Context.AddString(float.IsPositiveInfinity(bestSq)
+                            ? "No roads found."
+                            : string.Format(CultureInfo.InvariantCulture, "Nearest road: ({0:F1}, {1:F1}) dist={2:F1}m", best.x, best.y, Mathf.Sqrt(bestSq)));
+                        return;
+                    }
+                    case "plan":
+                    {
+                        if (args.Length >= 6
+                            && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float x1)
+                            && float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float z1)
+                            && float.TryParse(args[4], NumberStyles.Float, CultureInfo.InvariantCulture, out float x2)
+                            && float.TryParse(args[5], NumberStyles.Float, CultureInfo.InvariantCulture, out float z2))
+                        {
+                            args.Context.AddString(PlayerRoadClientPlanner.DevPlanRoute(x1, z1, x2, z2));
+                            return;
+                        }
+                        if (Player.m_localPlayer == null) { args.Context.AddString("No local player."); return; }
+                        Vector3 p = Player.m_localPlayer.transform.position;
+                        Vector2 pt = args.Length >= 4
+                            && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float px)
+                            && float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float pz)
+                            ? new Vector2(px, pz)
+                            : new Vector2(p.x, p.z);
+                        PlayerRoadClientPlanner.UpdateLiveTarget(pt, surveyorActive: true);
+                        args.Context.AddString($"Primed live preview at ({pt.x:F1}, {pt.y:F1}); state={PlayerRoadClientPlanner.State}.");
+                        return;
+                    }
+                    case "fill":
+                    {
+                        float pct = args.Length >= 3 && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedPct)
+                            ? Mathf.Clamp(parsedPct, 0f, 100f) : 100f;
+                        args.Context.AddString(PlayerRoadClientPlanner.DevFillNearestYard(pct));
+                        return;
+                    }
+                    case "open":
+                        args.Context.AddString(PlayerRoadClientPlanner.DevOpenNearestYard(close: false));
+                        return;
+                    case "close":
+                        args.Context.AddString(PlayerRoadClientPlanner.DevOpenNearestYard(close: true));
+                        return;
+                    case "expire":
+                    {
+                        if (Console.instance == null || !Console.instance.IsCheatsEnabled()) { args.Context.AddString("Enable devcommands first."); return; }
+                        if (Player.m_localPlayer == null) { args.Context.AddString("No local player."); return; }
+                        Vector3 p = Player.m_localPlayer.transform.position;
+                        PlayerRoadConstructionYardComponent? nearest = null;
+                        float bestSq = float.PositiveInfinity;
+                        foreach (PlayerRoadConstructionYardComponent y in UnityEngine.Object.FindObjectsByType<PlayerRoadConstructionYardComponent>(FindObjectsSortMode.None))
+                        {
+                            float dSq = (y.transform.position - p).sqrMagnitude;
+                            if (dSq < bestSq) { bestSq = dSq; nearest = y; }
+                        }
+                        if (nearest == null) { args.Context.AddString("No Construction Yard found."); return; }
+                        ZNetView? nv = nearest.GetComponent<ZNetView>();
+                        if (nv == null || !nv.IsValid()) { args.Context.AddString("Yard ZDO invalid."); return; }
+                        int expSec = System.Math.Max(60, PlayerRoadSettings.Current.ConstructionYardExpirySeconds);
+                        nv.GetZDO().Set(PlayerRoadConstructionYard.CreatedUtcHash, System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() - expSec - 10L);
+                        PlayerRoadSync.ForceExpirySweepNow();
+                        args.Context.AddString("Forced expiry sweep on nearest Construction Yard.");
+                        return;
+                    }
+                    default:
+                        args.Context.AddString($"Preview: state={PlayerRoadClientPlanner.State}, mode={PlayerRoadClientPlanner.Mode}, marks={PlayerRoadClientPlanner.Marks.Count}, dots={PlayerRoadClientPlanner.PreviewDots.Count}" +
+                            (PlayerRoadClientPlanner.Refusal != null ? $", refusal={PlayerRoadClientPlanner.Refusal.Message}" : ""));
+                        return;
+                }
+            },
+            isCheat: false,
+            isNetwork: false,
+            onlyServer: false,
+            isSecret: false,
+            allowInDevBuild: true);
+
         new Terminal.ConsoleCommand(
             "road_debug",
             "Show detailed road point info near player position (for debugging terrain issues)",

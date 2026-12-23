@@ -47,6 +47,39 @@ public static class ManualRoads
         try { return append(); }
         finally { Busy = false; RoadNetworkSync.Publish(); }
     }
+
+    /// <summary>
+    /// Runs an admitted player-road commit (<paramref name="commit"/>) through this single admission owner:
+    /// checks <see cref="Admits"/> (no generation, no other manual road, no building staged island or pending forget)
+    /// and holds <see cref="Busy"/> across the entire write and rollback interval so concurrent staged workers cannot
+    /// interleave with grid mutation or rollback.
+    /// </summary>
+    internal static bool TryRunAdmitted(Action commit, out string? refusalReason)
+    {
+        refusalReason = null;
+        if (!Admits)
+        {
+            refusalReason = Busy || RoadNetworkGenerator.IsGenerating
+                ? "Road generation is busy."
+                : StagedIslands.ManualRoadRefusal;
+            return false;
+        }
+        if (CrossIslandReads.AnyHidden)
+        {
+            refusalReason = "Background road generation is running on another island.";
+            return false;
+        }
+        Busy = true;
+        try
+        {
+            commit();
+            return true;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
     public static ManualRoadDraft Draft(string actor)
     {
         if (!drafts.TryGetValue(actor, out var draft)) drafts.Add(actor, draft = new ManualRoadDraft());
@@ -54,7 +87,7 @@ public static class ManualRoads
     }
     public static void Reset()
     {
-        drafts.Clear(); islands = null; worldEpoch++; s_confirm = null; s_locationConfirm = null;
+        drafts.Clear(); lock (s_islandsGate) { islands = null; worldEpoch++; s_islandsWarming = false; } s_confirm = null; s_locationConfirm = null;
         s_waitingForStaged = null;
         // A search still out on a worker is stopped and waited for, as a generation's workers are when the world goes
         // (RoadLifecycleManager.CancelAndDrain): what it reads (sealed for it) is cleared after this, never under it. Its
@@ -412,14 +445,81 @@ public static class ManualRoads
     /// the land finds the same islands, but a list is kept only for the scan that made it).</summary>
     internal static List<Island> Islands(RoadRules rules)
     {
-        if (islands == null || islandsToLand != rules.IslandScanToLand)
+        lock (s_islandsGate)
         {
-            islands = IslandDetector.DetectRoadIslands(rules);
+            if (islands != null && islandsToLand == rules.IslandScanToLand)
+                return islands;
+        }
+        int epoch = System.Threading.Volatile.Read(ref worldEpoch);
+        List<Island> detected = IslandDetector.DetectRoadIslands(rules);
+        lock (s_islandsGate)
+        {
+            if (epoch != worldEpoch) return detected;
+            islands = detected;
+            islandsToLand = rules.IslandScanToLand;
+            return islands;
+        }
+    }
+
+    /// <summary>Seeds the cached road island list from a generation/resume scan so later manual/survey queries never re-scan.</summary>
+    internal static void SeedIslands(RoadRules rules, List<Island>? detected)
+    {
+        if (detected == null || detected.Count == 0) return;
+        lock (s_islandsGate)
+        {
+            islands = new List<Island>(detected);
             islandsToLand = rules.IslandScanToLand;
         }
-        return islands;
     }
+
+    /// <summary>True when <see cref="Islands"/> already holds a warm island list for <paramref name="rules"/>.</summary>
+    internal static bool HasCachedIslands(RoadRules rules)
+    {
+        lock (s_islandsGate)
+            return islands != null && islandsToLand == rules.IslandScanToLand;
+    }
+
+    /// <summary>Warms <see cref="Islands"/> off the main thread when cold so selecting Survey Road never stalls a frame.</summary>
+    internal static void WarmIslandsInBackground(RoadRules rules)
+    {
+        if (WorldGenerator.instance == null) return;
+        bool scanToLand = rules.IslandScanToLand;
+        int epoch = System.Threading.Volatile.Read(ref worldEpoch);
+        lock (s_islandsGate)
+        {
+            if (islands != null && islandsToLand == scanToLand) return;
+            if (s_islandsWarming && s_islandsWarmingToLand == scanToLand) return;
+            s_islandsWarming = true;
+            s_islandsWarmingToLand = scanToLand;
+        }
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                List<Island> detected = IslandDetector.DetectRoadIslands(rules);
+                lock (s_islandsGate)
+                {
+                    if (epoch == worldEpoch && (islands == null || islandsToLand != scanToLand))
+                    {
+                        islands = detected;
+                        islandsToLand = scanToLand;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ManualRoads] Background island warm skipped: {ex.Message}");
+            }
+            finally
+            {
+                lock (s_islandsGate) if (epoch == worldEpoch) s_islandsWarming = false;
+            }
+        });
+    }
+    private static readonly object s_islandsGate = new();
     private static bool islandsToLand;
+    private static bool s_islandsWarming;
+    private static bool s_islandsWarmingToLand;
 
     private static (string key, DateTime until)? s_locationConfirm;
 
@@ -1126,24 +1226,180 @@ public static partial class RoadNetworkGenerator
     internal static Action? ManualRoadRecordedForTests;
 #endif
 
+    private sealed class PreSolvedManualStructures
+    {
+        public readonly int NetworkVersion;
+        public readonly RoadRules Rules;
+        public readonly int CrossingCount;
+        public readonly List<(RoadCrossing site, List<StructurePiece> pieces)> Sites;
+        public readonly List<(StairRun run, StairPlan plan, StairKit kit)> DeckFlights;
+        public readonly Dictionary<StairRun, List<StructurePiece>> DressedByRun;
+
+        public PreSolvedManualStructures(
+            int networkVersion,
+            RoadRules rules,
+            int crossingCount,
+            List<(RoadCrossing site, List<StructurePiece> pieces)> sites,
+            List<(StairRun run, StairPlan plan, StairKit kit)> deckFlights,
+            Dictionary<StairRun, List<StructurePiece>> dressedByRun)
+        {
+            NetworkVersion = networkVersion;
+            Rules = rules;
+            CrossingCount = crossingCount;
+            Sites = sites;
+            DeckFlights = deckFlights;
+            DressedByRun = dressedByRun;
+        }
+    }
+
+    private static System.Runtime.CompilerServices.ConditionalWeakTable<ManualAppend, PreSolvedManualStructures>? s_preSolvedStructures;
+    private static System.Runtime.CompilerServices.ConditionalWeakTable<ManualAppend, PreSolvedManualStructures> PreSolvedStructures =>
+        s_preSolvedStructures ??= new System.Runtime.CompilerServices.ConditionalWeakTable<ManualAppend, PreSolvedManualStructures>();
+
+    /// <summary>
+    /// Pre-solves all bridge sites and settles + dresses all staircase runs (including deck flights) for an uncommitted
+    /// <paramref name="append"/> on a background verification worker thread, inside ONE <see cref="AsWritten"/> scope.
+    /// Does not mutate <paramref name="append"/>'s <c>Runs</c>/<c>StairCuts</c> or global <see cref="StructureGround"/>
+    /// state until <see cref="AppendManualRoad"/> consumes the cached entry on commit.
+    /// </summary>
+    internal static void PreSolveManualStructures(
+        ManualAppend append,
+        IReadOnlyList<RoadSpatialGrid.PlannedPath> paths,
+        List<RoadCrossing> crossings,
+        int expectedVersion,
+        RoadRules rules,
+        WorldGenerator world)
+    {
+        if (append == null || world == null || (crossings.Count == 0 && append.Runs.Count == 0))
+            return;
+
+        var deckFlightRuns = new List<(StairRun run, StairPlan plan, StairKit kit)>();
+        List<(StairRun run, StairPlan plan)>? extraRuns = null;
+        if (crossings.Count > 0)
+        {
+            foreach (var (_, _, flight, run) in DeckFlightRuns(crossings, paths))
+            {
+                deckFlightRuns.Add((run, flight.Plan, flight.Kit));
+                (extraRuns ??= new List<(StairRun, StairPlan)>()).Add((run, flight.Plan));
+            }
+        }
+
+        List<(RoadCrossing site, List<StructurePiece> pieces)> sites;
+        var dressedByRun = new Dictionary<StairRun, List<StructurePiece>>();
+
+        using (AsWritten(append, extraRuns))
+        {
+            sites = crossings.Count > 0
+                ? StructureAppendQueue.Solved(crossings, rules, world)
+                : new List<(RoadCrossing site, List<StructurePiece> pieces)>();
+
+            int totalRuns = append.Runs.Count + deckFlightRuns.Count;
+            if (totalRuns > 0)
+            {
+                var allRuns = new List<StairRun>(totalRuns);
+                for (int i = 0; i < append.Runs.Count; i++) allRuns.Add(append.Runs[i].run);
+                for (int i = 0; i < deckFlightRuns.Count; i++) allRuns.Add(deckFlightRuns[i].run);
+
+                Func<int, int, float> finished = StructureGround.Vertices(world, rules);
+                for (int i = 0; i < allRuns.Count; i++)
+                    StairStructures.Settle(allRuns[i], finished, byPrefab: null, holdGround: false);
+                for (int i = 0; i < allRuns.Count; i++)
+                    dressedByRun[allRuns[i]] = StairStructures.PiecesOf(allRuns[i], world, rules, paths);
+            }
+        }
+
+        lock (PreSolvedStructures)
+        {
+            PreSolvedStructures.Remove(append);
+            PreSolvedStructures.Add(append, new PreSolvedManualStructures(
+                expectedVersion, rules, crossings.Count, sites, deckFlightRuns, dressedByRun));
+        }
+    }
+
+    private static bool TryTakePreSolvedStructures(
+        ManualAppend append,
+        int expectedVersion,
+        RoadRules rules,
+        int crossingCount,
+        out PreSolvedManualStructures preSolved)
+    {
+        preSolved = null!;
+        if (append == null || s_preSolvedStructures == null) return false;
+        PreSolvedManualStructures? entry;
+        lock (s_preSolvedStructures)
+        {
+            if (!s_preSolvedStructures.TryGetValue(append, out entry)) return false;
+            s_preSolvedStructures.Remove(append);
+        }
+        if (entry == null || entry.NetworkVersion != expectedVersion || !Equals(entry.Rules, rules) || entry.CrossingCount != crossingCount)
+            return false;
+        for (int i = 0; i < entry.Sites.Count; i++)
+            if (BuiltBridges.Of(entry.Sites[i].site) != null) return false;
+        for (int i = 0; i < append.Runs.Count; i++)
+        {
+            StairRun run = append.Runs[i].run;
+            if (BuiltStairs.Of(run) != null || !entry.DressedByRun.ContainsKey(run)) return false;
+        }
+        for (int i = 0; i < entry.DeckFlights.Count; i++)
+        {
+            StairRun run = entry.DeckFlights[i].run;
+            if (BuiltStairs.Of(run) != null || !entry.DressedByRun.ContainsKey(run)) return false;
+        }
+        preSolved = entry;
+        return true;
+    }
+
+    private static bool StairEndsWithin(StairRun a, StairRun b, float reach)
+    {
+        Vector2 a0 = a.From, a1 = a.To, a2 = a.FromMeet ?? a0, a3 = a.ToMeet ?? a1;
+        Vector2 b0 = b.From, b1 = b.To, b2 = b.FromMeet ?? b0, b3 = b.ToMeet ?? b1;
+        float r2 = reach * reach;
+        return (a0 - b0).sqrMagnitude < r2 || (a0 - b1).sqrMagnitude < r2 || (a0 - b2).sqrMagnitude < r2 || (a0 - b3).sqrMagnitude < r2 ||
+               (a1 - b0).sqrMagnitude < r2 || (a1 - b1).sqrMagnitude < r2 || (a1 - b2).sqrMagnitude < r2 || (a1 - b3).sqrMagnitude < r2 ||
+               (a2 - b0).sqrMagnitude < r2 || (a2 - b1).sqrMagnitude < r2 || (a2 - b2).sqrMagnitude < r2 || (a2 - b3).sqrMagnitude < r2 ||
+               (a3 - b0).sqrMagnitude < r2 || (a3 - b1).sqrMagnitude < r2 || (a3 - b2).sqrMagnitude < r2 || (a3 - b3).sqrMagnitude < r2;
+    }
+
     /// <summary>Returns the zones explored before the network that the road is built through (see NetworkCutoff.Admit). Its
     /// structures are built and its records written as it goes in (RoadSpatialGrid.CommitAppend's built): a throw there refuses
     /// it whole, every record put back (<see cref="ManualUndo"/>).</summary>
     internal static List<Vector2s> AppendManualRoad(IReadOnlyList<RoadSpatialGrid.PlannedPath> paths,
         List<RoadCrossing> crossings, IReadOnlyList<RoadStairSpan> stairs, Vector2 start, int expectedVersion,
-        RoadRules rules, ManualAppend? planned = null)
+        RoadRules rules, ManualAppend? planned = null) =>
+        AppendManualRoad(paths, crossings, stairs, start, expectedVersion, rules, planned, creatorId: null, customLabel: null, out _);
+
+    internal static List<Vector2s> AppendManualRoad(IReadOnlyList<RoadSpatialGrid.PlannedPath> paths,
+        List<RoadCrossing> crossings, IReadOnlyList<RoadStairSpan> stairs, Vector2 start, int expectedVersion,
+        RoadRules rules, ManualAppend? planned, string? creatorId, string? customLabel, out int commitId)
     {
+        commitId = 0;
         if (IsGenerating) throw new InvalidOperationException("Road generation is busy.");
         ManualRoads.RefuseOnReleasedNetwork();
+        var appendSw = System.Diagnostics.Stopwatch.StartNew();
+        long solveMs = 0, structuresMs = 0, plansMs = 0, walksMs = 0;
         // The road and its earthwork, as one append (AppendOf). Its staircases are laid as the generator lays them, settled
         // on the ground their cuts and the roads leave (BuriedPieces).
         ManualAppend append = planned ?? AppendOf(paths, crossings, stairs, rules);
+        PreSolvedManualStructures? preSolved = planned != null
+            && TryTakePreSolvedStructures(append, expectedVersion, rules, crossings.Count, out PreSolvedManualStructures cached)
+            ? cached : null;
         // Its decks' flights (DeckFlightRuns) join the network as a generated road's do (JoinNetwork): their cuts, and their runs
-        // settled and built with its staircases'.
-        foreach (var (_, _, flight, run) in DeckFlightRuns(crossings, paths))
+        // settled and built with its staircases'. Attached once here from pre-solved runs (if cached) or freshly built.
+        if (preSolved != null)
         {
-            append.Runs.Add((run, flight.Plan, flight.Kit));
-            append.StairCuts.AddRange(flight.Plan.Cuts);
+            foreach (var (run, plan, kit) in preSolved.DeckFlights)
+            {
+                append.Runs.Add((run, plan, kit));
+                append.StairCuts.AddRange(plan.Cuts);
+            }
+        }
+        else
+        {
+            foreach (var (_, _, flight, run) in DeckFlightRuns(crossings, paths))
+            {
+                append.Runs.Add((run, flight.Plan, flight.Kit));
+                append.StairCuts.AddRange(flight.Plan.Cuts);
+            }
         }
         // Direct callers such as the stair gallery bypass RoadRefusal. Flight cuts
         // are already in StairCuts here. Reject the entire batch before admitting zones.
@@ -1177,20 +1433,38 @@ public static partial class RoadNetworkGenerator
             undo = taken;
             var sites = new List<(RoadCrossing site, List<StructurePiece> pieces)>();
             var dressed = new List<List<StructurePiece>>();
-            using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
+            var solveSw = System.Diagnostics.Stopwatch.StartNew();
+            if (preSolved != null)
             {
-                sites.AddRange(StructureAppendQueue.Solved(crossings, rules));
-                if (runs.Count > 0 && WorldGenerator.instance is WorldGenerator settling)
+                sites.AddRange(preSolved.Sites);
+                foreach (var (run, _, _) in runs)
                 {
-                    Func<int, int, float> finished = StructureGround.Vertices(settling, rules);
-                    foreach (var (run, _, _) in runs) StairStructures.Settle(run, finished);
+                    if (!CrossIslandReads.IsHidden(run.Island)) StructureGround.Hold(run.Ground);
+                    dressed.Add(preSolved.DressedByRun[run]);
                 }
-                foreach (var (run, _, _) in runs) dressed.Add(StairStructures.PiecesOf(run, GenerationWorld));
                 foreach (RoadCrossing c in crossings) BridgeStructures.DecideKind(c, GenerationWorld, rules);
 #if ROADS_TESTS
                 ManualStructuresBuiltForTests?.Invoke();
 #endif
             }
+            else
+            {
+                using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
+                {
+                    sites.AddRange(StructureAppendQueue.Solved(crossings, rules));
+                    if (runs.Count > 0 && WorldGenerator.instance is WorldGenerator settling)
+                    {
+                        Func<int, int, float> finished = StructureGround.Vertices(settling, rules);
+                        foreach (var (run, _, _) in runs) StairStructures.Settle(run, finished);
+                    }
+                    foreach (var (run, _, _) in runs) dressed.Add(StairStructures.PiecesOf(run, GenerationWorld, rules));
+                    foreach (RoadCrossing c in crossings) BridgeStructures.DecideKind(c, GenerationWorld, rules);
+#if ROADS_TESTS
+                    ManualStructuresBuiltForTests?.Invoke();
+#endif
+                }
+            }
+            solveMs = solveSw.ElapsedMilliseconds;
             builtPieces.Clear();
             foreach (var (_, sitePieces) in sites)
                 foreach (StructurePiece p in sitePieces)
@@ -1205,13 +1479,16 @@ public static partial class RoadNetworkGenerator
             foreach (RoadPitches.Pitch p in taken.Pitches)
                 Log.LogInfo(FormattableString.Invariant(
                     $"[PITCH] manual road {RoadSpatialGrid.AppendCount}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1})"));
-            string label = $"Manual road {RoadSpatialGrid.AppendCount}";
+            string label = !string.IsNullOrWhiteSpace(customLabel) ? customLabel!.Trim() : $"Manual road {RoadSpatialGrid.AppendCount}";
             commitLabel = label;
             foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) RoadOwners.Record(label, "manual road", path.Points);
             foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) RoadOwners.Record(label, "manual road into its location", path.Points);
             // The road as stored, in travel order, with its fills' and pads' stretches along its line, for the ridge judge of a later
             // road that meets it (RoadSpatialGrid.JoinedAt) and the offline gate.
             RoadSpatialGrid.RecordLaid(RoadRidges.WithEnds(InTravelOrder(new List<RoadSpatialGrid.PlannedPath>(paths), append.IntoLocation), append.AtEnds), label, manual: true, committed);
+            var touchedExistingRuns = new List<StairRun>();
+            var newBridgeSites = new List<RoadCrossing>();
+            var structSw = System.Diagnostics.Stopwatch.StartNew();
             using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
             {
                 // Every structure the append builds is saved, with the ground it stands on, on that same ground (the bridges' and
@@ -1228,29 +1505,77 @@ public static partial class RoadNetworkGenerator
                     StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(released));
                 }
                 StructureAppendQueue.Enqueue(bridgeAdditions);
+                if (runs.Count > 0)
+                {
+                    IReadOnlyList<StairRun> existingRuns = StairStructures.Runs;
+                    var touchedSet = new HashSet<StairRun>();
+                    for (int i = 0; i < runs.Count; i++)
+                    {
+                        StairRun nr = runs[i].run;
+                        for (int e = 0; e < existingRuns.Count; e++)
+                        {
+                            StairRun er = existingRuns[e];
+                            if (!touchedSet.Contains(er) && StairEndsWithin(nr, er, 10f))
+                            {
+                                touchedSet.Add(er);
+                                touchedExistingRuns.Add(er);
+                            }
+                        }
+                    }
+                }
                 for (int i = 0; i < runs.Count; i++)
                 {
                     var (run, plan, kit) = runs[i];
                     // The pieces of zones already spawned are owed through the append queue, as a manual road's bridges are.
                     // Its kit's pieces as dressed above saved, as a generated staircase's are as its first zone is built.
                     StructureAppendQueue.Enqueue(StructureAppendQueue.Prepare(StairStructures.Build(run, GenerationWorld, rules, dressed[i])));
-                    AddToNetwork(run, plan, kit, rules);
+                    // StructurePlans is updated incrementally right below (do not wipe the full-world plan cache per run).
+                    AddToNetwork(run, plan, kit, rules, invalidatePlans: false);
                 }
                 // Each way onto a landing laid as generation lays it (LandedAsBuilt: landed and its arrival recorded, from its entry's own
                 // record, only where the network as built reaches that landing).
                 foreach (var (location, arrival, end) in append.Arrivals) LandedAsBuilt(location, arrival, end, null);
-                lock (m_recordGate) m_roadCrossings.AddRange(crossings);
+                lock (m_recordGate)
+                {
+                    foreach (RoadCrossing c in BridgeLayout.DistinctSites(crossings))
+                    {
+                        bool shared = false;
+                        for (int i = 0; i < m_roadCrossings.Count; i++)
+                        {
+                            if (RoadCrossing.SameBanks(m_roadCrossings[i], c, BridgeLayout.SameSiteRadius))
+                            {
+                                shared = true;
+                                break;
+                            }
+                        }
+                        if (!shared) newBridgeSites.Add(c);
+                    }
+                    m_roadCrossings.AddRange(crossings);
+                }
                 // Its bridges are built now, through the append queue: their kits are chosen with them.
                 ChooseKitsAsBuilt(bridgeAdditions.Values.SelectMany(pieces => pieces), rules);
                 // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier.
                 LayViaducts(crossings, label, rules);
             }
+            structuresMs = structSw.ElapsedMilliseconds;
             lock (m_recordGate) m_roadStartPoints.Add((start, label));
-            StructurePlans.InvalidatePlans();
+            var plansSw = System.Diagnostics.Stopwatch.StartNew();
+            if (crossings.Count > 0 || runs.Count > 0 || released.Count > 0)
+            {
+                var addedRuns = runs.Count > 0 ? runs.Select(r => r.run).ToList() : (IReadOnlyList<StairRun>)Array.Empty<StairRun>();
+                // Released structures are already in the plan caches (they came from StructurePlans.ReleasedBy) and Buildable()
+                // evaluates NetworkCutoff dynamically, so only TryAppendManualStructures + ForgetBuildableStaircases is needed.
+                if (!StructurePlans.TryAppendManualStructures(WorldGenerator.instance, newBridgeSites, addedRuns, touchedExistingRuns))
+                {
+                    StructurePlans.InvalidatePlans();
+                }
+            }
+            plansMs = plansSw.ElapsedMilliseconds;
             RoadClearAreaManager.ClearCache();
             // Its structures in the plans: the zones their walks reach as generation reads them (StructurePlans.ZonesWithWalks,
             // the full bake's reach limited to them; a neighbour of a deck or a stair, a tree there reaching over it) are owed
             // their clearing (VegetationClearing.Reached, once the road is published).
+            var walksSw = System.Diagnostics.Stopwatch.StartNew();
             if (WorldGenerator.instance is WorldGenerator walked && (crossings.Count > 0 || runs.Count > 0 || released.Count > 0))
             {
                 var pieces = new List<StructurePiece>(released);
@@ -1259,6 +1584,7 @@ public static partial class RoadNetworkGenerator
                 walkedZones = new HashSet<Vector2s>(StructurePlans.ZonesWithWalks(pieces,
                     runs.Select(r => r.run).Where(run => BuiltStairs.Of(run) != null)));
             }
+            walksMs = walksSw.ElapsedMilliseconds;
 #if ROADS_TESTS
             ManualRoadRecordedForTests?.Invoke();
 #endif
@@ -1290,13 +1616,14 @@ public static partial class RoadNetworkGenerator
             var addedWalkOns = undo != null
                 ? WalkOn.AddedSince(undo.WalkOnCount)
                 : new List<(Vector2 Location, Vector2 From)>();
-            RoadNetworkCommitLog.Record(new NetworkDeltaCommit
+            NetworkDeltaCommit recorded = RoadNetworkCommitLog.Record(new NetworkDeltaCommit
             {
                 ParentVersion = gridDelta.ParentVersion,
                 PostVersion = gridDelta.PostVersion,
                 AdditionIndex = gridDelta.AdditionIndex,
                 Kind = CommitKind.ManualRoad,
                 Label = commitLabel,
+                CreatorId = creatorId ?? "",
                 AddedLength = gridDelta.AddedLength,
                 AddedCellPoints = gridDelta.AddedCellPoints,
                 RaisedPoints = gridDelta.RaisedPoints,
@@ -1310,11 +1637,15 @@ public static partial class RoadNetworkGenerator
                 AddedWalkOns = addedWalkOns,
                 UndoSessionState = undo,
             });
+            commitId = recorded.CommitId;
         }
         m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
         if (explored.Count > 0)
             Log.LogWarning(ManualRoads.ExploredZonesWarning(explored));
         if (walkedZones != null) VegetationClearing.Reached(walkedZones);
+        appendSw.Stop();
+        if (appendSw.ElapsedMilliseconds >= 200)
+            Log.LogInfo($"[ManualRoads] AppendManualRoad took {appendSw.ElapsedMilliseconds} ms (solve={solveMs} ms, structures={structuresMs} ms, plans={plansMs} ms, walks={walksMs} ms)");
         return explored;
     }
 

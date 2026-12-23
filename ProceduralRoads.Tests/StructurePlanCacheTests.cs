@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
+using Valheim.Testing;
 using Valheim.Testing.Doubles;
 using Xunit;
 
@@ -322,4 +323,157 @@ public sealed class StructurePlanCacheTests : IDisposable
     }
 
     private static int FloatBitsOf(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
+
+    private sealed class RiverGorgeWorld : WorldGenerator
+    {
+        public override float GetHeight(float wx, float wy)
+        {
+            float ax = Mathf.Abs(wx);
+            if (ax < 14f) return 22f;
+            if (ax < 18f) return Mathf.Lerp(22f, 36f, (ax - 14f) / 4f);
+            return 36f;
+        }
+        public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0; width = 0; }
+    }
+
+    private static RoadStairSpan MakeSimpleStoneStairSpan(Vector2 from, Vector2 to, float baseY)
+    {
+        var plan = new StairPlan();
+        Vector2 dir = (to - from).normalized;
+        float yaw = Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg;
+        float dist = Vector2.Distance(from, to);
+        int steps = Math.Max(2, Mathf.RoundToInt(dist / StairLayout.PieceRun));
+        for (int i = 0; i < steps; i++)
+        {
+            Vector2 p = from + dir * ((i + 0.5f) * StairLayout.PieceRun);
+            float y = baseY + i * StairLayout.PieceRise;
+            plan.Pieces.Add(new StairPiece
+            {
+                Kind = i == steps - 1 ? StairPieceKind.Landing : StairPieceKind.Stair,
+                Prefab = i == steps - 1 ? "stone_floor_2x2" : "stone_stair",
+                Position = new Vector3(p.x, y, p.y),
+                YawDegrees = yaw,
+            });
+            plan.Clearances.Add(new StairClearance(new Vector3(p.x, y + 1.5f, p.y), new Vector3(1f, 1.5f, 1f), yaw, y));
+        }
+        return new RoadStairSpan
+        {
+            FromPoint = from,
+            ToPoint = to,
+            FromHeight = baseY,
+            ToHeight = baseY + (steps - 1) * StairLayout.PieceRise,
+            Kit = StairKit.Stone,
+            Plan = plan,
+        };
+    }
+
+    [Fact]
+    public void BridgeAppendWithDeckFlightsUpdatesStructurePlansIncrementallyWithoutFullRebuild()
+    {
+        var rules = RoadRules.Plain with { BridgeEndsToWater = true };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        var gorge = new RiverGorgeWorld();
+        scope.WithWorld(gorge).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+
+        _ = StructurePlans.PlannedZoneCount;
+        int buildsBefore = StructurePlans.Builds;
+        int verBefore = RoadSpatialGrid.RoadNetworkVersion;
+
+        var c = RoadCrossing.Between(new Vector2(-16f, 0f), new Vector2(16f, 0f), 22f, new Vector2(0f, 0f), 28f, CrossingKind.Bridge);
+        c.EndsToWater = rules.BridgeEndsToWater;
+        c.Kit = BridgeStructures.Kit.WoodRail;
+        c.FromEnd = new StructureEnds.End(c.FromBank, c.Direction, 37.5f, 0);
+        c.ToEnd = new StructureEnds.End(c.ToBank, -c.Direction, 37.5f, 0);
+        var road = new List<Vector2>();
+        for (float x = -56f; x <= -16f + StructureEnds.JoinOverlap + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false);
+
+        RoadNetworkGenerator.AppendManualRoad(
+            new[] { piece }, new List<RoadCrossing> { c }, Array.Empty<RoadStairSpan>(), road[0], verBefore, rules);
+
+        Assert.Equal(buildsBefore, StructurePlans.Builds);
+        List<StructurePiece>? bridgeZonePieces = StructurePlans.PlanFor(ZoneSystem.GetZone(Vector3.zero));
+        Assert.NotNull(bridgeZonePieces);
+        Assert.NotEmpty(bridgeZonePieces!);
+    }
+
+    [Fact]
+    public void ColdCacheBridgeAppendDoesNotForceEnsurePlansDuringZonesWithWalks()
+    {
+        var rules = RoadRules.Plain with { BridgeEndsToWater = true };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        var gorge = new RiverGorgeWorld();
+        scope.WithWorld(gorge).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+
+        StructurePlans.InvalidatePlans();
+        int buildsBefore = StructurePlans.Builds;
+        int verBefore = RoadSpatialGrid.RoadNetworkVersion;
+        var next = new Vector2s(1, 0);
+        ZoneSystem.instance!.Generated.Add(next);
+        VegetationClearing.MarkCleared(next, verBefore);
+        VegetationClearing.TakeReached();
+
+        var c = RoadCrossing.Between(new Vector2(-16f, 0f), new Vector2(16f, 0f), 22f, new Vector2(0f, 0f), 28f, CrossingKind.Bridge);
+        c.EndsToWater = rules.BridgeEndsToWater;
+        c.Kit = BridgeStructures.Kit.DvergrWood;
+        c.FromEnd = new StructureEnds.End(c.FromBank, c.Direction, 36f, 0);
+        c.ToEnd = new StructureEnds.End(c.ToBank, -c.Direction, 36f, 0);
+        var road = new List<Vector2>();
+        for (float x = -56f; x <= -16f + StructureEnds.JoinOverlap + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false);
+
+        RoadNetworkGenerator.AppendManualRoad(
+            new[] { piece }, new List<RoadCrossing> { c }, Array.Empty<RoadStairSpan>(), road[0], verBefore, rules);
+
+        Assert.Equal(buildsBefore, StructurePlans.Builds);
+        List<Vector2s>? reached = VegetationClearing.TakeReached();
+        Assert.NotNull(reached);
+        Assert.Contains(next, reached!);
+    }
+
+    [Fact]
+    public void MeetsExistingStairUpdatesStructurePlansIncrementallyWithoutInvalidatePlans()
+    {
+        var rules = RoadRules.Plain;
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        RoadNetworkGenerator.MarkLocationsReady();
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+
+        RoadStairSpan existingSpan = MakeSimpleStoneStairSpan(new Vector2(0f, 0f), new Vector2(0f, 6f), 40f);
+        StairRun existingRun = RoadNetworkGenerator.RunOf(existingSpan.FromPoint, existingSpan.ToPoint, existingSpan.Plan, existingSpan.Kit, atLocation: false);
+        StairStructures.Add(existingRun);
+
+        Vector2s zone = ZoneSystem.GetZone(new Vector3(0f, 40f, 6f));
+        List<StructurePiece>? beforePlan = StructurePlans.PlanFor(zone);
+        Assert.NotNull(beforePlan);
+        int existingPiecesBefore = beforePlan!.Count(p => ReferenceEquals(p.Staircase, existingRun));
+        Assert.True(existingPiecesBefore > 0);
+        int buildsBefore = StructurePlans.Builds;
+        int verBefore = RoadSpatialGrid.RoadNetworkVersion;
+
+        RoadStairSpan meetingSpan = MakeSimpleStoneStairSpan(new Vector2(0f, 6f), new Vector2(0f, 12f), 40f);
+        var roadPts = new List<Vector2> { new(0f, 12f), new(0f, 16f), new(0f, 20f) };
+        var path = new RoadSpatialGrid.PlannedPath(roadPts, roadPts.ConvertAll(_ => 40f), roadPts.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 8f, false);
+
+        RoadNetworkGenerator.AppendManualRoad(
+            new[] { path }, new List<RoadCrossing>(), new[] { meetingSpan }, roadPts[0], verBefore, rules);
+
+        Assert.Equal(buildsBefore, StructurePlans.Builds);
+
+        List<StructurePiece>? afterPlan = StructurePlans.PlanFor(zone);
+        Assert.NotNull(afterPlan);
+        StairRun newRun = StairStructures.Runs.First(r => !ReferenceEquals(r, existingRun));
+        int existingPiecesAfter = afterPlan!.Count(p => ReferenceEquals(p.Staircase, existingRun));
+        int newPiecesAfter = afterPlan!.Count(p => ReferenceEquals(p.Staircase, newRun));
+        Assert.True(existingPiecesAfter > 0);
+        Assert.True(newPiecesAfter > 0);
+        Assert.True(existingPiecesAfter <= existingPiecesBefore + 4);
+    }
 }

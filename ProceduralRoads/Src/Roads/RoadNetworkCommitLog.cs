@@ -159,6 +159,7 @@ public sealed class NetworkDeltaCommit
     public int AdditionIndex { get; init; }
     public CommitKind Kind { get; init; }
     public string Label { get; init; } = "";
+    public string CreatorId { get; init; } = "";
     public long TimestampUnix { get; init; }
     public int RevertedCommitId { get; init; }
     public bool IsReverted { get; internal set; }
@@ -209,6 +210,25 @@ public readonly struct RevertResult
     }
 }
 
+/// <summary>Result entry returned by <see cref="RoadNetworkCommitLog.QueryCommits"/>.</summary>
+public readonly struct CommitQueryMatch
+{
+    public readonly NetworkDeltaCommit Commit;
+    public readonly PlayerExtensionRecord? Extension;
+    public readonly Vector2 Start;
+    public readonly Vector2 End;
+    public readonly float? DistanceMeters;
+
+    public CommitQueryMatch(NetworkDeltaCommit commit, PlayerExtensionRecord? extension, Vector2 start, Vector2 end, float? distanceMeters)
+    {
+        Commit = commit;
+        Extension = extension;
+        Start = start;
+        End = end;
+        DistanceMeters = distanceMeters;
+    }
+}
+
 /// <summary>
 /// The single owner of the road network's commit chain, live delta encoding, additive persistence
 /// (<c>ProceduralRoads_CommitLog</c>), and safe commit-based road + ZDO + terrain + vegetation/rock undo (docs/OWNERS.md).
@@ -226,6 +246,9 @@ public static class RoadNetworkCommitLog
 
     /// <summary>Current binary format version for persisted <c>ProceduralRoads_CommitLog</c> records.</summary>
     internal const int PersistFormat = 2;
+
+    /// <summary>Default search radius (metres) for <c>road_undo list near</c>.</summary>
+    public const float DefaultNearRadius = 150f;
 
     /// <summary>Binary format version for wire delta records sent over <see cref="RoadNetworkSync"/>.</summary>
     internal const int WireDeltaFormat = 1;
@@ -417,6 +440,7 @@ public static class RoadNetworkCommitLog
                 AdditionIndex = commit.AdditionIndex,
                 Kind = commit.Kind,
                 Label = commit.Label,
+                CreatorId = commit.CreatorId ?? "",
                 TimestampUnix = commit.TimestampUnix != 0 ? commit.TimestampUnix : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 RevertedCommitId = commit.RevertedCommitId,
                 IsReverted = commit.IsReverted,
@@ -728,6 +752,7 @@ public static class RoadNetworkCommitLog
             AdditionIndex = gridResult.AdditionIndex,
             Kind = CommitKind.Revert,
             Label = $"Revert #{target.CommitId}: {target.Label}",
+            CreatorId = target.CreatorId ?? "",
             TimestampUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             RevertedCommitId = target.CommitId,
             AddedLength = -target.AddedLength,
@@ -741,6 +766,7 @@ public static class RoadNetworkCommitLog
             target.IsReverted = true;
             RefreshHasActiveCommitsLocked();
         }
+        PlayerRoadLedger.MarkReverted(target.CommitId);
 
         // 4. Advance vegetation clearing & mark network dirty for next save.
         VegetationClearing.AppendPublished(gridResult.ParentVersion);
@@ -1154,7 +1180,7 @@ public static class RoadNetworkCommitLog
         if (walks.Count > 0 && VegetationClearing.OnWalk(walks, pos2D, null))
             return true;
 
-        var plan = StructurePlans.PlanFor(zone);
+        var plan = StructurePlans.TryGetCachedPlanFor(zone);
         if (plan != null)
         {
             for (int i = 0; i < plan.Count; i++)
@@ -1566,6 +1592,7 @@ public static class RoadNetworkCommitLog
                 w.Write(c.AdditionIndex);
                 w.Write((byte)c.Kind);
                 w.Write(c.Label ?? "");
+                w.Write(c.CreatorId ?? "");
                 w.Write(c.TimestampUnix);
                 w.Write(c.RevertedCommitId);
                 w.Write(c.IsReverted);
@@ -1636,6 +1663,8 @@ public static class RoadNetworkCommitLog
                 throw new InvalidDataException($"Invalid commit header for commit {id}.");
             string label = r.ReadString();
             if (label.Length > 1000) throw new InvalidDataException("Commit label too long.");
+            string creatorId = r.ReadString();
+            if (creatorId.Length > 256) throw new InvalidDataException("Commit creator id too long.");
             long ts = r.ReadInt64();
             int revertedId = r.ReadInt32();
             bool isReverted = r.ReadBoolean();
@@ -1735,7 +1764,7 @@ public static class RoadNetworkCommitLog
             loaded.Add(new NetworkDeltaCommit
             {
                 CommitId = id, ParentVersion = parentVersion, PostVersion = postVersion, AdditionIndex = additionIndex,
-                Kind = kind, Label = label, TimestampUnix = ts, RevertedCommitId = revertedId, IsReverted = isReverted,
+                Kind = kind, Label = label, CreatorId = creatorId, TimestampUnix = ts, RevertedCommitId = revertedId, IsReverted = isReverted,
                 AddedLength = addedLength, AddedCellPoints = added, RaisedPoints = raised, RemovedCellPoints = removed,
                 AddedStartPoints = addedStarts, RemovedStartPoints = removedStarts, AddedCrossingEnds = crossings,
                 AddedStairRunEnds = stairs, BuiltPieces = pieces, ReachedZones = zones, AddedPitches = pitches,
@@ -2007,25 +2036,242 @@ public static class RoadNetworkCommitLog
         return list;
     }
 
-    /// <summary>Formats a human-readable list of manual commits for <c>road_undo list</c>.</summary>
-    public static List<string> FormatCommitList()
+    /// <summary>
+    /// Queries manual road commits with optional case-insensitive <paramref name="userFilter"/> (substring match against
+    /// <see cref="NetworkDeltaCommit.CreatorId"/>, <see cref="NetworkDeltaCommit.Label"/>, or linked extension record)
+    /// and optional spatial filter (<paramref name="nearPoint"/> within <paramref name="nearRadius"/> metres).
+    /// Sorts nearest-first when <paramref name="nearPoint"/> is given, otherwise newest-first.
+    /// </summary>
+    public static List<CommitQueryMatch> QueryCommits(
+        string? userFilter = null,
+        Vector2? nearPoint = null,
+        float nearRadius = DefaultNearRadius,
+        bool includeReverted = true)
     {
         var commits = GetCommits();
-        var lines = new List<string>();
-        int shown = 0;
+        var matches = new List<CommitQueryMatch>();
+        string? filter = string.IsNullOrWhiteSpace(userFilter) ? null : userFilter!.Trim();
+        float radius = nearRadius > 0f ? nearRadius : DefaultNearRadius;
+        float radiusSq = radius * radius;
+
         for (int i = commits.Count - 1; i >= 0; i--)
         {
             NetworkDeltaCommit c = commits[i];
             if (c.Kind != CommitKind.ManualRoad) continue;
-            shown++;
-            string status = c.IsReverted ? "reverted" : "active";
-            int structures = c.AddedCrossingEnds.Count + c.AddedStairRunEnds.Count;
-            lines.Add(string.Format(CultureInfo.InvariantCulture,
-                "  #{0} [{1}] {2} — {3:F0} m, {4} structure(s), {5} zone(s) (v{6} -> v{7})",
-                c.CommitId, status, c.Label, c.AddedLength, structures, c.ReachedZones.Count, c.ParentVersion, c.PostVersion));
+            if (!includeReverted && c.IsReverted) continue;
+
+            PlayerExtensionRecord? ext = PlayerRoadLedger.TryGetByCommitId(c.CommitId, out PlayerExtensionRecord foundExt) ? foundExt : null;
+            string creator = !string.IsNullOrEmpty(c.CreatorId) ? c.CreatorId : (ext?.CreatorId ?? "");
+
+            if (filter != null)
+            {
+                bool hit = creator.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0
+                    || (c.Label != null && c.Label.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                    || (ext != null && ext.ExtensionId.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!hit) continue;
+            }
+
+            Vector2 start, end;
+            if (ext != null)
+            {
+                start = new Vector2(ext.StartX, ext.StartZ);
+                end = new Vector2(ext.EndX, ext.EndZ);
+            }
+            else
+            {
+                start = c.AddedStartPoints.Count > 0
+                    ? c.AddedStartPoints[0].Point
+                    : (c.AddedCellPoints.Count > 0 ? c.AddedCellPoints[0].Point.p : default);
+                end = c.AddedCellPoints.Count > 0 ? c.AddedCellPoints[c.AddedCellPoints.Count - 1].Point.p : start;
+            }
+
+            float? dist = null;
+            if (nearPoint.HasValue)
+            {
+                Vector2 q = nearPoint.Value;
+                float bestSq = Math.Min((start - q).sqrMagnitude, (end - q).sqrMagnitude);
+                for (int k = 0; k < c.AddedCellPoints.Count; k++)
+                {
+                    float dSq = (c.AddedCellPoints[k].Point.p - q).sqrMagnitude;
+                    if (dSq < bestSq) bestSq = dSq;
+                }
+                if (bestSq > radiusSq) continue;
+                dist = Mathf.Sqrt(bestSq);
+            }
+
+            matches.Add(new CommitQueryMatch(c, ext, start, end, dist));
         }
-        if (shown == 0) lines.Add("No manual road commits recorded.");
-        else lines.Insert(0, $"Manual road commits ({shown}, newest first):");
+
+        if (nearPoint.HasValue)
+        {
+            matches.Sort((a, b) =>
+            {
+                int cmp = (a.DistanceMeters ?? float.MaxValue).CompareTo(b.DistanceMeters ?? float.MaxValue);
+                return cmp != 0 ? cmp : b.Commit.CommitId.CompareTo(a.Commit.CommitId);
+            });
+        }
+        else
+        {
+            matches.Sort((a, b) => b.Commit.CommitId.CompareTo(a.Commit.CommitId));
+        }
+        return matches;
+    }
+
+    /// <summary>
+    /// Reverts all non-reverted manual road commits by <paramref name="creatorFilter"/> in LIFO order (newest first).
+    /// Matches exact case-insensitive <see cref="NetworkDeltaCommit.CreatorId"/> first, falling back to an unambiguous
+    /// case-insensitive substring match. Stops cleanly and reports if a newer commit by another player depends on one.
+    /// Returns true when at least one commit reverts.
+    /// </summary>
+    public static bool TryRevertByCreator(
+        string creatorFilter,
+        RoadRules rules,
+        out List<RevertResult> reverted,
+        out string message)
+    {
+        reverted = new List<RevertResult>();
+        if (string.IsNullOrWhiteSpace(creatorFilter))
+        {
+            message = "Specify a user/creator ID to revert (road_undo user <creatorId>).";
+            return false;
+        }
+        string needle = creatorFilter.Trim();
+        var commits = GetCommits();
+        var exact = new List<NetworkDeltaCommit>();
+        var partial = new List<NetworkDeltaCommit>();
+        var partialCreators = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = commits.Count - 1; i >= 0; i--)
+        {
+            NetworkDeltaCommit c = commits[i];
+            if (c.Kind != CommitKind.ManualRoad || c.IsReverted) continue;
+            string creator = !string.IsNullOrEmpty(c.CreatorId)
+                ? c.CreatorId
+                : (PlayerRoadLedger.TryGetByCommitId(c.CommitId, out PlayerExtensionRecord ext) ? ext.CreatorId : "");
+            if (string.IsNullOrEmpty(creator)) continue;
+            if (string.Equals(creator, needle, StringComparison.OrdinalIgnoreCase))
+                exact.Add(c);
+            else if (creator.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                partial.Add(c);
+                partialCreators.Add(creator);
+            }
+        }
+
+        List<NetworkDeltaCommit> targets;
+        if (exact.Count > 0)
+        {
+            targets = exact;
+        }
+        else if (partial.Count > 0)
+        {
+            if (partialCreators.Count > 1)
+            {
+                message = $"Ambiguous user filter '{needle}' matches multiple creators: {string.Join(", ", partialCreators)}. Use a more specific ID.";
+                return false;
+            }
+            targets = partial;
+        }
+        else
+        {
+            message = $"No active manual road commits found for user '{needle}'.";
+            return false;
+        }
+
+        // Ensure strict LIFO order (newest CommitId first).
+        targets.Sort((a, b) => b.CommitId.CompareTo(a.CommitId));
+
+        string? stoppedError = null;
+        int stoppedId = 0;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            if (TryRevertCommit(targets[i].CommitId, rules, out RevertResult step, out string err))
+            {
+                reverted.Add(step);
+            }
+            else
+            {
+                stoppedId = targets[i].CommitId;
+                stoppedError = err;
+                break;
+            }
+        }
+
+        if (reverted.Count == 0)
+        {
+            message = stoppedError ?? $"No active manual road commits could be reverted for user '{needle}'.";
+            return false;
+        }
+
+        int totalPoints = 0, totalZdos = 0, totalVeg = 0, totalRocks = 0;
+        var ids = new List<string>(reverted.Count);
+        for (int i = 0; i < reverted.Count; i++)
+        {
+            totalPoints += reverted[i].RemovedPoints;
+            totalZdos += reverted[i].DestroyedZdos;
+            totalVeg += reverted[i].RestoredVegetation;
+            totalRocks += reverted[i].RestoredRocks;
+            ids.Add("#" + reverted[i].TargetCommitId.ToString(CultureInfo.InvariantCulture));
+        }
+
+        string doneSummary = string.Format(CultureInfo.InvariantCulture,
+            "Reverted {0} commit(s) for '{1}' ({2}): {3} point record(s), {4} procedural piece(s) removed, {5} vegetation restored, {6} rock(s) restored.",
+            reverted.Count, needle, string.Join(", ", ids), totalPoints, totalZdos, totalVeg, totalRocks);
+        message = stoppedError != null
+            ? $"{doneSummary} Stopped before #{stoppedId}: {stoppedError}"
+            : doneSummary;
+        return true;
+    }
+
+    /// <summary>Formats a human-readable list of manual commits for <c>road_undo list</c>.</summary>
+    public static List<string> FormatCommitList() => FormatCommitList(null, null, DefaultNearRadius);
+
+    /// <summary>Formats a filtered human-readable list of manual commits for <c>road_undo list [user] [near]</c>.</summary>
+    public static List<string> FormatCommitList(string? userFilter, Vector2? nearPoint, float nearRadius = DefaultNearRadius)
+    {
+        List<CommitQueryMatch> matches = QueryCommits(userFilter, nearPoint, nearRadius, includeReverted: true);
+        var lines = new List<string>();
+        if (matches.Count == 0)
+        {
+            lines.Add(string.IsNullOrWhiteSpace(userFilter) && !nearPoint.HasValue
+                ? "No manual road commits recorded."
+                : "No matching manual road commits found.");
+            return lines;
+        }
+
+        string order = nearPoint.HasValue ? "nearest first" : "newest first";
+        lines.Add($"Manual road commits ({matches.Count}, {order}):");
+        for (int i = 0; i < matches.Count; i++)
+        {
+            CommitQueryMatch m = matches[i];
+            NetworkDeltaCommit c = m.Commit;
+            string label;
+            if (m.Extension != null && !string.IsNullOrEmpty(c.Label)
+                && !string.Equals(c.Label, m.Extension.ExtensionId, StringComparison.Ordinal))
+                label = $"{c.Label}/{m.Extension.ExtensionId}";
+            else if (!string.IsNullOrEmpty(c.Label))
+                label = c.Label;
+            else if (m.Extension != null)
+                label = m.Extension.ExtensionId;
+            else
+                label = $"commit-{c.CommitId}";
+
+            string creator = !string.IsNullOrEmpty(c.CreatorId)
+                ? c.CreatorId
+                : (m.Extension != null && !string.IsNullOrEmpty(m.Extension.CreatorId) ? m.Extension.CreatorId : "host");
+            int bridges = m.Extension?.BridgeCount ?? c.AddedCrossingEnds.Count;
+            int stairs = m.Extension?.StairCount ?? c.AddedStairRunEnds.Count;
+
+            string line = string.Format(CultureInfo.InvariantCulture,
+                "  #{0} | {1} | by {2} | {3:F0} m ({4}b {5}s) | ({6:F0},{7:F0})->({8:F0},{9:F0})",
+                c.CommitId, label, creator, c.AddedLength, bridges, stairs,
+                m.Start.x, m.Start.y, m.End.x, m.End.y);
+            if (m.DistanceMeters.HasValue)
+                line += string.Format(CultureInfo.InvariantCulture, " | {0:F0} m away", m.DistanceMeters.Value);
+            if (c.IsReverted || (m.Extension?.Reverted == true))
+                line += " | [REVERTED]";
+            lines.Add(line);
+        }
         return lines;
     }
 }

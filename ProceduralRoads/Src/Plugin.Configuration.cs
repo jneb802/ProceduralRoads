@@ -21,6 +21,24 @@ namespace ProceduralRoads
         public static ConfigEntry<Toggle> StagedGeneration = null!;
         public static ConfigEntry<int> StagedFirstLoadRadius = null!;
 
+        // Player Road Extensions ([PlayerRoadExtensions]) — bound separately from BindGenerationSettings.
+        public static ConfigEntry<bool> PlayerRoadExtensionsEnabled = null!;
+        public static ConfigEntry<float> PlayerRoadMaxExtensionLength = null!;
+        public static ConfigEntry<float> PlayerRoadMaxChainDepthFromGenerated = null!;
+        public static ConfigEntry<int> PlayerRoadMaxGuideMarks = null!;
+        public static ConfigEntry<float> PlayerRoadMaxMetersPerPlayer = null!;
+        public static ConfigEntry<float> PlayerRoadMaxMetersPerIsland = null!;
+        public static ConfigEntry<int> PlayerRoadCooldownSeconds = null!;
+        public static ConfigEntry<bool> PlayerRoadWeathered = null!;
+        public static ConfigEntry<bool> PlayerRoadRequireCraftingStation = null!;
+        public static ConfigEntry<float> PlayerRoadCostMultiplier = null!;
+        public static ConfigEntry<int> PlayerRoadYardExpirySeconds = null!;
+        public static ConfigEntry<int> PlayerRoadUndoWindowSeconds = null!;
+        public static ConfigEntry<string> PlayerRoadKeyUndo = null!;
+        public static ConfigEntry<string> PlayerRoadKeyClear = null!;
+        public static ConfigEntry<string> PlayerRoadKeyBuild = null!;
+        public static ConfigEntry<string> PlayerRoadKeyToggleTether = null!;
+
         /// <summary>When a generation entry takes effect, said in each one's description (the one home of that sentence).</summary>
         private const string NextGeneration = " Takes effect the next time roads are generated: a new world's first load, " +
             "road_generate, road_regen_islands, or a manual road command (road_connect, road_path, road_mark build). Roads already " +
@@ -133,6 +151,109 @@ namespace ProceduralRoads
             StagedGeneration = StagedGeneration != null ? StagedGeneration.Value == Toggle.On : rules.StagedGeneration,
             StagedFirstLoadRadius = StagedFirstLoadRadius != null ? StagedFirstLoadRadius.Value : rules.StagedFirstLoadRadius,
         };
+
+        /// <summary>Binds the <c>[PlayerRoadExtensions]</c> entries (Awake), separate from generation settings so
+        /// existing world generation config remains untouched.</summary>
+        internal static void BindPlayerRoadExtensionSettings(ConfigFile config)
+        {
+            const string section = "PlayerRoadExtensions";
+            var d = PlayerRoadSettings.Default;
+
+            PlayerRoadExtensionsEnabled = config.Bind(section, "Enabled", d.Enabled,
+                "Enable survival player road extensions via the Hoe Survey Road tool. On by default; when false, the Hoe " +
+                "Survey Road tool and player road RPCs are disabled with zero per-frame cost." + ServerValue);
+
+            PlayerRoadMaxExtensionLength = config.Bind(section, "MaxExtensionLength", d.MaxExtensionLength,
+                "Maximum length (metres) of a single player road extension (0 = unlimited; minimum positive cap is 40 m)." + ServerValue);
+
+            PlayerRoadMaxChainDepthFromGenerated = config.Bind(section, "MaxChainDepthFromGenerated", d.MaxChainDepthFromGenerated,
+                new ConfigDescription("Maximum distance (metres) a player road extension may reach away from the original generated road network " +
+                    "(prevents infinite daisy-chaining across continents; 0 disables the chain depth cap)." + ServerValue,
+                    new AcceptableValueRange<float>(0f, 5000f)));
+
+            PlayerRoadMaxGuideMarks = config.Bind(section, "MaxGuideMarks", d.MaxGuideMarks,
+                new ConfigDescription("Most survey stakes a player may place for one road." + ServerValue,
+                    new AcceptableValueRange<int>(1, 16)));
+
+            PlayerRoadMaxMetersPerPlayer = config.Bind(section, "MaxMetersPerPlayer", d.MaxMetersPerPlayer,
+                new ConfigDescription("Maximum cumulative metres of player-built road allowed per player (0 = unlimited)." + ServerValue,
+                    new AcceptableValueRange<float>(0f, 100000f)));
+
+            PlayerRoadMaxMetersPerIsland = config.Bind(section, "MaxMetersPerIsland", d.MaxMetersPerIsland,
+                new ConfigDescription("Maximum cumulative metres of player-built road allowed on any single island (0 = unlimited)." + ServerValue,
+                    new AcceptableValueRange<float>(0f, 100000f)));
+
+            PlayerRoadCooldownSeconds = config.Bind(section, "CooldownSeconds", d.CooldownSeconds,
+                new ConfigDescription("Seconds a player waits after building a road before building the next (0 = no wait)." + ServerValue,
+                    new AcceptableValueRange<int>(0, 86400)));
+
+            PlayerRoadWeathered = config.Bind(section, "Weathered", PlayerRoadSettings.DefaultWeathered,
+                "Whether bridges and staircases on player-built roads spawn weathered/ruined (false = pristine fresh construction)." + ServerValue);
+
+            PlayerRoadRequireCraftingStation = config.Bind(section, "RequireCraftingStation", d.RequireCraftingStation,
+                "Require a nearby Stonecutter (piece_stonecutter) to survey and build player road extensions." + ServerValue);
+
+            PlayerRoadCostMultiplier = config.Bind(section, "CostMultiplier", d.CostMultiplier,
+                new ConfigDescription("Multiplier applied to all base material costs for player road extensions (0 = free)." + ServerValue,
+                    new AcceptableValueRange<float>(0f, 20f)));
+
+            PlayerRoadYardExpirySeconds = config.Bind(section, "ConstructionYardExpirySeconds", d.ConstructionYardExpirySeconds,
+                new ConfigDescription("Time in seconds before an unbuilt Construction Yard expires and cleans up, converting full material stacks into real vanilla piles nearby (0 = never expire, 3600 = 1 hour, 86400 = 24 hours)." + ServerValue,
+                    new AcceptableValueRange<int>(0, 2592000)));
+
+            PlayerRoadUndoWindowSeconds = config.Bind(section, "PlayerUndoWindowSeconds", d.PlayerUndoWindowSeconds,
+                new ConfigDescription("Grace window in seconds after building during which a player may undo their single most recently built road (-1 = disabled, 0 = unlimited time)." + ServerValue,
+                    new AcceptableValueRange<int>(-1, 86400)));
+
+            PlayerRoadKeyUndo = config.Bind(section, "UndoWaypointKey", "U",
+                "Client hotkey (Unity KeyCode name, while Survey Road is selected on the Hoe) to remove the last stake, or, with no stakes, pressed twice to undo the road you built last. Does the same as ClearSurveyKey.");
+
+            PlayerRoadKeyClear = config.Bind(section, "ClearSurveyKey", "Delete",
+                "Client hotkey (Unity KeyCode name, while Survey Road is selected on the Hoe) to remove the last stake (with Shift: the whole survey), or, with no stakes, pressed twice to undo the road you built last. Pressed twice while you have a Construction Yard, it cancels the yard.");
+
+            PlayerRoadKeyBuild = config.Bind(section, "BuildRoadKey", "G",
+                "Client hotkey (Unity KeyCode name, while Survey Road is selected on the Hoe) to build the planned road, or to place its Construction Yard where the road has to be paid for.");
+
+            PlayerRoadKeyToggleTether = config.Bind(section, "ToggleTetherKey", "T",
+                "Client hotkey (Unity KeyCode name, while Survey Road is selected on the Hoe) to toggle live tethering on/off so you can freely explore and inspect the planned dots before building.");
+
+            System.EventHandler onPlayerRoadConfigChanged = (_, _) =>
+            {
+                PlayerRoadSettings.InvalidateConfigCache();
+#if !ROADS_TESTS
+                PlayerRoadSync.BroadcastPolicyToPeers();
+#endif
+            };
+            PlayerRoadExtensionsEnabled.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxExtensionLength.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxChainDepthFromGenerated.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxGuideMarks.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxMetersPerPlayer.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxMetersPerIsland.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadCooldownSeconds.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadWeathered.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadRequireCraftingStation.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadCostMultiplier.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadYardExpirySeconds.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadUndoWindowSeconds.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadSettings.InvalidateConfigCache();
+        }
+
+        /// <summary>Builds <see cref="PlayerRoadSettings"/> from the bound <c>[PlayerRoadExtensions]</c> entries.</summary>
+        internal static PlayerRoadSettings ConfiguredPlayerRoadExtensions(PlayerRoadSettings defaults) => (new PlayerRoadSettings
+        {
+            Enabled = PlayerRoadExtensionsEnabled != null ? PlayerRoadExtensionsEnabled.Value : defaults.Enabled,
+            MaxExtensionLength = PlayerRoadMaxExtensionLength != null ? PlayerRoadMaxExtensionLength.Value : defaults.MaxExtensionLength,
+            MaxChainDepthFromGenerated = PlayerRoadMaxChainDepthFromGenerated != null ? PlayerRoadMaxChainDepthFromGenerated.Value : defaults.MaxChainDepthFromGenerated,
+            MaxGuideMarks = PlayerRoadMaxGuideMarks != null ? PlayerRoadMaxGuideMarks.Value : defaults.MaxGuideMarks,
+            MaxMetersPerPlayer = PlayerRoadMaxMetersPerPlayer != null ? PlayerRoadMaxMetersPerPlayer.Value : defaults.MaxMetersPerPlayer,
+            MaxMetersPerIsland = PlayerRoadMaxMetersPerIsland != null ? PlayerRoadMaxMetersPerIsland.Value : defaults.MaxMetersPerIsland,
+            CooldownSeconds = PlayerRoadCooldownSeconds != null ? PlayerRoadCooldownSeconds.Value : defaults.CooldownSeconds,
+            RequireCraftingStation = PlayerRoadRequireCraftingStation != null ? PlayerRoadRequireCraftingStation.Value : defaults.RequireCraftingStation,
+            CostMultiplier = PlayerRoadCostMultiplier != null ? PlayerRoadCostMultiplier.Value : defaults.CostMultiplier,
+            ConstructionYardExpirySeconds = PlayerRoadYardExpirySeconds != null ? PlayerRoadYardExpirySeconds.Value : defaults.ConstructionYardExpirySeconds,
+            PlayerUndoWindowSeconds = PlayerRoadUndoWindowSeconds != null ? PlayerRoadUndoWindowSeconds.Value : defaults.PlayerUndoWindowSeconds,
+        }).Sanitized();
 
         /// <summary>The 1.x settings 2.0 removed: a 1.x player's .cfg still holds them, and BepInEx writes a key no entry binds back
         /// into the file forever, with no description, so the file would show a setting that does nothing.</summary>

@@ -19,6 +19,7 @@ namespace ProceduralRoads
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Registering version RPC handler");
             peer.m_rpc.Register($"{ProceduralRoadsPlugin.ModName}_VersionCheck",
                 new Action<ZRpc, ZPackage>(RpcHandlers.RPC_ProceduralRoads_Version));
+            PlayerRoadSync.RegisterPeerRpcs(peer, __instance.IsServer());
 
             // Make calls to check versions
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Invoking version check");
@@ -49,7 +50,10 @@ namespace ProceduralRoads
         {
             // A validated peer whose PeerInfo the game took (it has its id and is routed to): sent the network, once.
             if (__instance.IsServer() && RpcHandlers.ValidatedPeers.Contains(rpc) && __instance.GetPeer(rpc) is { } joined && joined.IsReady())
+            {
                 RoadNetworkSync.Publish();
+                PlayerRoadSync.SendPolicyToPeer(joined);
+            }
         }
     }
 
@@ -79,6 +83,7 @@ namespace ProceduralRoads
                 $"Peer ({peer.m_rpc.m_socket.GetHostName()}) disconnected, removing from validated list");
             _ = RpcHandlers.ValidatedPeers.Remove(peer.m_rpc);
             RoadNetworkSync.PeerLeft(peer.m_uid);
+            PlayerRoadSync.PeerLeft(peer.m_uid);
             _ = RpcHandlers.OtherVersionPeers.Remove(peer.m_rpc);
         }
     }

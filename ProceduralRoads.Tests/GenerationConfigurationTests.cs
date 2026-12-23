@@ -203,7 +203,7 @@ public class GenerationConfigurationTests
             .SelectMany(f => File.ReadAllLines(f).Select(l => (file: Path.GetFileName(f), line: l)))
             .Where(x => x.line.Contains("FromConfig()") && !x.line.TrimStart().StartsWith("//"))
             .GroupBy(x => x.file).ToDictionary(g => g.Key, g => g.Count());
-        Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1), ("RoadTopologyService.cs", 1) },
+        Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1) },
             calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)).ToArray());
 
         var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|StagedGeneration|StagedFirstLoadRadius)\.Value\b");
@@ -211,5 +211,61 @@ public class GenerationConfigurationTests
             .Where(f => File.ReadAllLines(f).Any(l => valueRead.IsMatch(l) && !l.TrimStart().StartsWith("//")))
             .Select(Path.GetFileName).ToArray();
         Assert.Equal(new[] { "Plugin.Configuration.cs" }, readers);
+    }
+
+    /// <summary>Binding <c>[PlayerRoadExtensions]</c> entries leaves <see cref="ProceduralRoadsPlugin.Configured"/>
+    /// and all generation settings completely isolated, with player road extensions enabled by default.</summary>
+    [Fact]
+    public void PlayerRoadExtensionBindingsStayIsolatedFromGenerationConfiguredRules()
+    {
+        using var genConfig = new TestConfig();
+        ProceduralRoadsPlugin.IslandRoadPercentage.Value = 65;
+        ProceduralRoadsPlugin.WeatheredStructures.Value = false;
+
+        string path = Path.Combine(Path.GetTempPath(), "roads-tests-prext-" + Guid.NewGuid().ToString("N") + ".cfg");
+        var extConfig = new ConfigFile(path, saveOnInit: false);
+        try
+        {
+            ProceduralRoadsPlugin.BindPlayerRoadExtensionSettings(extConfig);
+            PlayerRoadSettings bound = PlayerRoadSettings.LoadConfig();
+            Assert.Equal(PlayerRoadSettings.Default, bound);
+            Assert.True(bound.Enabled);
+            Assert.False(PlayerRoadSettings.Weathered);
+            Assert.Equal(300, bound.PlayerUndoWindowSeconds);
+            Assert.Equal(300, ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds.Value);
+            Assert.Equal("T", ProceduralRoadsPlugin.PlayerRoadKeyToggleTether.Value);
+
+            // Toggle PlayerRoadExtensions settings and verify Configured(RoadRules) stays typed and unaffected.
+            ProceduralRoadsPlugin.PlayerRoadExtensionsEnabled.Value = false;
+            ProceduralRoadsPlugin.PlayerRoadWeathered.Value = true;
+            ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds.Value = 600;
+            RoadRules rules = ProceduralRoadsPlugin.Configured(RoadRules.Default);
+            Assert.Equal(65, rules.IslandRoadPercentage);
+            Assert.False(rules.Weathered);
+            PlayerRoadSettings updated = PlayerRoadSettings.LoadConfig();
+            Assert.False(updated.Enabled);
+            Assert.Equal(600, updated.PlayerUndoWindowSeconds);
+            Assert.True(PlayerRoadSettings.Weathered);
+        }
+        finally
+        {
+            ProceduralRoadsPlugin.PlayerRoadExtensionsEnabled = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxExtensionLength = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxChainDepthFromGenerated = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxGuideMarks = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxMetersPerPlayer = null!;
+            ProceduralRoadsPlugin.PlayerRoadMaxMetersPerIsland = null!;
+            ProceduralRoadsPlugin.PlayerRoadCooldownSeconds = null!;
+            ProceduralRoadsPlugin.PlayerRoadWeathered = null!;
+            ProceduralRoadsPlugin.PlayerRoadRequireCraftingStation = null!;
+            ProceduralRoadsPlugin.PlayerRoadCostMultiplier = null!;
+            ProceduralRoadsPlugin.PlayerRoadUndoWindowSeconds = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyUndo = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyClear = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyBuild = null!;
+            ProceduralRoadsPlugin.PlayerRoadKeyToggleTether = null!;
+            PlayerRoadSettings.Reset();
+            ConfigFile.WriteFile(path, null);
+        }
     }
 }

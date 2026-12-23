@@ -2005,6 +2005,7 @@ public partial class RoadPathfinder
         if (FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1)
         {
             var (one, two) = KnightBetweenPair(from, heading);
+            if (DvergrViaduct.OverlayBlocksCell(one.x, one.y) || DvergrViaduct.OverlayBlocksCell(two.x, two.y)) return false;
             Add(DvergrViaduct.DecksOver(one.x, one.y, out _));
             Add(DvergrViaduct.DecksOver(two.x, two.y, out _));
         }
@@ -2052,17 +2053,23 @@ public partial class RoadPathfinder
     private bool UnderStaircases(Vector2i from, Vector2i to, int directionIndex, float h1, float h2)
     {
         if (!StairStructures.AnyStanding) return true;
+        if (StairStructures.OverlayBlocksCell(to.x, to.y) || StairStructures.OverlayBlocksCell(from.x, from.y)) return false;
+        Vector2Int heading = Directions[directionIndex];
+        bool knight = FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1;
+        Vector2i one = default, two = default;
+        if (knight)
+        {
+            (one, two) = KnightBetweenPair(from, heading);
+            if (StairStructures.OverlayBlocksCell(one.x, one.y) || StairStructures.OverlayBlocksCell(two.x, two.y)) return false;
+        }
         StepScratch scratch = StepScratch.Mine();
         var runs = scratch.AllRuns; runs.Clear();
         StairStructures.CollectFlightsOver(to.x, to.y, runs);
         StairStructures.CollectFlightsOver(from.x, from.y, runs);
-        Vector2Int heading = Directions[directionIndex];
         var oneRuns = scratch.OneRuns; oneRuns.Clear();
         var twoRuns = scratch.TwoRuns; twoRuns.Clear();
-        Vector2i one = default, two = default;
-        if (FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1)
+        if (knight)
         {
-            (one, two) = KnightBetweenPair(from, heading);
             StairStructures.CollectFlightsOver(one.x, one.y, runs, oneRuns);
             StairStructures.CollectFlightsOver(two.x, two.y, runs, twoRuns);
         }
@@ -2290,6 +2297,26 @@ public partial class RoadPathfinder
         int k = LastViaductJumps.FindIndex(j => DvergrViaduct.SameJump(bought.FromBank, bought.ToBank, j.from, j.to));
         if (k < 0 || k >= LastViaductGrounds.Count) return false;
         return ViaductLineAllowed(moved.FromBank, moved.ToBank, bought.FromBank, bought.ToBank, LastViaductGrounds[k]);
+    }
+
+    /// <summary>
+    /// The viaducts of a path another search found (a player's road, sent as its points), taken as if this pathfinder had bought
+    /// them: each step that is a viaduct's deck line (PlayerRoadVerifier.IsViaductStep) and stands clear of the network and the
+    /// locations as a searched one must (<see cref="ViaductLineClear"/>). A step that is not is left to be planned as road.
+    /// </summary>
+    internal void TakeViaductsFrom(IReadOnlyList<Vector2> path)
+    {
+        LastViaductJumps.Clear();
+        LastViaductGrounds.Clear();
+        if (!Viaducts || !Bridges) return;
+        for (int i = 1; i < path.Count; i++)
+        {
+            Vector2 a = path[i - 1], b = path[i];
+            if (!PlayerRoadVerifier.IsViaductStep(a, b, m_worldGen, Rules)
+                || !ViaductLineClear(a, b, WorldToGrid(a), WorldToGrid(b), Ground)) continue;
+            LastViaductJumps.Add((a, b));
+            LastViaductGrounds.Add(Ground);
+        }
     }
 
     /// <summary>What <see cref="MovedViaductAllowed"/> reads of this pathfinder beside the network, as it stands: the jumps and the

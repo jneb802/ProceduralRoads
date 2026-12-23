@@ -17,6 +17,7 @@ public static class TerrainComp_Patch
         [HarmonyPostfix]
         public static void Postfix(TerrainComp __instance)
         {
+            PlayerRoadConstructionYard.RestoreOwedPaint(__instance);
             if (!RoadLifecycleManager.WritesTheNetwork)
                 return;
             RoadTerrainModifier.OnTerrainCompilerReady(__instance);

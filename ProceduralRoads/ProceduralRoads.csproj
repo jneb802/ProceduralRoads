@@ -43,7 +43,8 @@
     <ItemGroup>
         <None Include="App.config"/>
         <None Include="assets/**" CopyToOutputDirectory="PreserveNewest"/>
-        <None Include="icons/**"/>
+        <None Include="icons/**" Exclude="icons/survey_road.png"/>
+        <EmbeddedResource Include="icons/survey_road.png" LogicalName="ProceduralRoads.icons.survey_road.png"/>
         <None Include="Thunderstore/**"/>
         <None Include="*.md"/>
         <None Include="*.ps1"/>

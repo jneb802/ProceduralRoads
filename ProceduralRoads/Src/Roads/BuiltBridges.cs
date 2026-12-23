@@ -89,10 +89,11 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
     }
 
     /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next.</summary>
-    public void Forget(ICollection<T> sites)
+    public void Forget(ICollection<T> sites, bool invalidatePlans = true)
     {
         lock (_sites) _sites.RemoveAll(sites.Contains);
-        Changed();
+        if (invalidatePlans) Changed();
+        else StructureGround.Rebuild();
     }
 
     /// <summary>The saved sites a laying older than <paramref name="layout"/> built.</summary>

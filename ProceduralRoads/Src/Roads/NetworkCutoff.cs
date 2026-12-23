@@ -83,6 +83,13 @@ public static class NetworkCutoff
     }
 
     private static Planning s_planning = Planning.None;
+    /// <summary>Count of active thread-scoped planning overrides (<see cref="AvoidWhilePlanning"/>); 0 on the fast path.</summary>
+    private static volatile int s_threadOverridesActive;
+    /// <summary>Per-thread planning override installed by <see cref="AvoidWhilePlanning"/> so concurrent preview, verify, and staged workers never interfere.</summary>
+    [ThreadStatic] private static Planning? t_planningOverride;
+
+    private static Planning ActivePlanning =>
+        s_threadOverridesActive > 0 && t_planningOverride is { } ov ? ov : s_planning;
 
     /// <summary>
     /// How far, in metres, a road fades in from the edge of a zone left as it is. At that edge the
@@ -106,7 +113,7 @@ public static class NetworkCutoff
     /// </summary>
     public static bool Avoids(Vector2s zone)
     {
-        HashSet<Vector2s> avoided = s_planning.Zones;
+        HashSet<Vector2s> avoided = ActivePlanning.Zones;
         return avoided.Count > 0 && avoided.Contains(zone);
     }
 
@@ -114,10 +121,10 @@ public static class NetworkCutoff
     public static bool Avoids(Vector3 point) => Avoids(ZoneSystem.GetZone(point));
 
     /// <summary>Whether the network being planned goes round any zone (<see cref="Avoids"/>).</summary>
-    public static bool AvoidsAny => s_planning.Zones.Count > 0;
+    public static bool AvoidsAny => ActivePlanning.Zones.Count > 0;
 
-    /// <summary>Identity token for the current planning-zone snapshot (<see cref="s_planning"/>, replaced whole on every change).</summary>
-    internal static object PlanningStamp => s_planning;
+    /// <summary>Identity token for the current planning-zone snapshot (<see cref="ActivePlanning"/>, swapped whole on every change).</summary>
+    internal static object PlanningStamp => ActivePlanning;
 
     /// <summary>
     /// The zones of <paramref name="written"/> (every zone a road's whole footprint writes, ManualRoads.ZonesReached) that the
@@ -129,7 +136,7 @@ public static class NetworkCutoff
     /// </summary>
     public static List<Vector2s> Protected(IEnumerable<Vector2s> written)
     {
-        HashSet<Vector2s> avoided = s_planning.Zones;
+        HashSet<Vector2s> avoided = ActivePlanning.Zones;
         var protectedZones = new List<Vector2s>();
         if (avoided.Count == 0) return protectedZones;
         foreach (Vector2s zone in written)
@@ -174,7 +181,7 @@ public static class NetworkCutoff
     /// </summary>
     public static bool AvoidsSegment(Vector2 a, Vector2 b, Vector2? start, Vector2? end)
     {
-        Planning planning = s_planning;
+        Planning planning = ActivePlanning;
         HashSet<Vector2s> avoided = planning.Zones;
         if (avoided.Count == 0) return false;
         float margin = Mathf.Max(0f, planning.Margin);
@@ -216,15 +223,21 @@ public static class NetworkCutoff
     }
 
     /// <summary>
-    /// For one manual road's planning (main thread, no generation running): its search and straightening go round
-    /// <paramref name="zones"/>, keeping <paramref name="margin"/> metres from them so the road's levelling stays out
-    /// too, except in the zones its own ends are in. Disposing restores what was there.
+    /// Thread-scoped planning override for one manual or player road search: this thread's search and straightening
+    /// go round <paramref name="zones"/>, keeping <paramref name="margin"/> metres from them so the road's levelling
+    /// stays out too, except in the zones its own ends are in. Leaves the shared baseline (<see cref="s_planning"/>)
+    /// and all other threads untouched; disposing restores this thread's previous override.
     /// </summary>
     public static IDisposable AvoidWhilePlanning(HashSet<Vector2s> zones, float margin)
     {
-        Planning restore = s_planning;
-        s_planning = new Planning(new HashSet<Vector2s>(zones), margin, endsExempt: true);
-        return new Restore(() => s_planning = restore);
+        Planning? previous = t_planningOverride;
+        t_planningOverride = new Planning(new HashSet<Vector2s>(zones), margin, endsExempt: true);
+        System.Threading.Interlocked.Increment(ref s_threadOverridesActive);
+        return new Restore(() =>
+        {
+            t_planningOverride = previous;
+            System.Threading.Interlocked.Decrement(ref s_threadOverridesActive);
+        });
     }
 
     private sealed class Restore : IDisposable

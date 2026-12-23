@@ -109,6 +109,8 @@ public class UnreadRecordTests : System.IDisposable
     [InlineData("ProceduralRoads_StartPoints")]
     [InlineData("ProceduralRoads_ReachedLocations")]
     [InlineData("ProceduralRoads_LaidRoads")]
+    [InlineData("ProceduralRoads_CommitLog")]
+    [InlineData("ProceduralRoads_PlayerExtensions")]
     public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key)
     {
         _world.WithZdos();

@@ -43,6 +43,44 @@ public static class WalkOn
     /// <summary>The corridors in the order recorded, each with the island hidden while it builds that recorded it (CrossIslandReads.Hide),
     /// else 0: one such island's are seen by its own worker alone until its show makes them everyone's (<see cref="FoldStaged"/>).</summary>
     private static readonly List<(Corridor corridor, int island)> s_corridors = new();
+    private static volatile int s_overlayActive;
+    [ThreadStatic] private static Corridor[]? t_overlay;
+    private static Corridor[]? ActiveOverlay => s_overlayActive > 0 ? t_overlay : null;
+
+    /// <summary>
+    /// Installs a thread-scoped walk-on corridor overlay from a client planning snapshot so <see cref="FromNear"/>,
+    /// <see cref="AnyNear"/>, and <see cref="All"/> respect un-synced server walk-on corridors without mutating
+    /// <see cref="s_corridors"/>. Always restores on dispose.
+    /// </summary>
+    internal static IDisposable UsePlanningOverlay(IReadOnlyList<SnapshotSpan> spans)
+    {
+        var list = new List<Corridor>(spans.Count);
+        for (int i = 0; i < spans.Count; i++)
+        {
+            SnapshotSpan s = spans[i];
+            var from = new Vector2(s.FromX, s.FromZ);
+            var to = new Vector2(s.ToX, s.ToZ);
+            if (!ManualRoadDraft.IsFinite(from.x) || !ManualRoadDraft.IsFinite(from.y)
+                || !ManualRoadDraft.IsFinite(to.x) || !ManualRoadDraft.IsFinite(to.y)) continue;
+            float width = s.Width > 0f && ManualRoadDraft.IsFinite(s.Width) ? s.Width : RoadConstants.RoadWidth;
+            list.Add(new Corridor(from, to, width, to, toEntrance: true));
+        }
+        Corridor[]? previous = t_overlay;
+        t_overlay = list.Count > 0 ? list.ToArray() : Array.Empty<Corridor>();
+        System.Threading.Interlocked.Increment(ref s_overlayActive);
+        return new PlanningOverlayRestore(() =>
+        {
+            t_overlay = previous;
+            System.Threading.Interlocked.Decrement(ref s_overlayActive);
+        });
+    }
+
+    private sealed class PlanningOverlayRestore : IDisposable
+    {
+        private Action? m_undo;
+        internal PlanningOverlayRestore(Action undo) => m_undo = undo;
+        public void Dispose() { m_undo?.Invoke(); m_undo = null; }
+    }
 
     /// <summary>How far apart a corridor's boxes and its walk's readings stand: a road box's length
     /// (RockClearances.ClearanceHalfLength twice), so neighbouring boxes meet as a road's do.</summary>
@@ -95,11 +133,27 @@ public static class WalkOn
     /// starting-from reading of <see cref="ForgetFrom"/>.</summary>
     internal static bool FromNear(Vector2 end, float within)
     {
-        lock (s_gate) return s_corridors.Exists(c => (c.corridor.From - end).sqrMagnitude <= within * within);
+        float r2 = within * within;
+        if (ActiveOverlay is { Length: > 0 } ov)
+            for (int i = 0; i < ov.Length; i++)
+                if ((ov[i].From - end).sqrMagnitude <= r2) return true;
+        lock (s_gate) return s_corridors.Exists(c => (c.corridor.From - end).sqrMagnitude <= r2);
     }
 
     /// <summary>How many corridors are recorded, to take back to (<see cref="TakeBack"/>).</summary>
     internal static int Count { get { lock (s_gate) return s_corridors.Count; } }
+
+    /// <summary>Returns the (Location, From) pairs recorded at or after <paramref name="count"/> so commit undo can forget them.</summary>
+    internal static List<(Vector2 Location, Vector2 From)> AddedSince(int count)
+    {
+        lock (s_gate)
+        {
+            var added = new List<(Vector2, Vector2)>();
+            for (int i = Math.Max(0, count); i < s_corridors.Count; i++)
+                added.Add((s_corridors[i].corridor.Location, s_corridors[i].corridor.From));
+            return added;
+        }
+    }
 
     /// <summary>The corridors recorded since there were <paramref name="count"/> taken back: a manual road refused after its
     /// landings were laid (RoadNetworkGenerator.AppendManualRoad). Main thread.</summary>
@@ -119,6 +173,17 @@ public static class WalkOn
             {
                 all = new List<Corridor>(s_corridors.Count);
                 foreach (var (corridor, island) in s_corridors) if (view.Sees(island)) all.Add(corridor);
+            }
+            if (ActiveOverlay is { Length: > 0 } ov)
+            {
+                for (int i = 0; i < ov.Length; i++)
+                {
+                    Corridor k = ov[i];
+                    bool dup = false;
+                    for (int j = 0; j < all.Count; j++)
+                        if ((all[j].From - k.From).sqrMagnitude <= 1f && (all[j].To - k.To).sqrMagnitude <= 1f) { dup = true; break; }
+                    if (!dup) all.Add(k);
+                }
             }
             all.Sort((a, b) => a.Location.x != b.Location.x ? a.Location.x.CompareTo(b.Location.x)
                 : a.Location.y != b.Location.y ? a.Location.y.CompareTo(b.Location.y)
@@ -212,6 +277,9 @@ public static class WalkOn
     internal static bool AnyNear(Vector3 centre, float radius)
     {
         var c = new Vector2(centre.x, centre.z);
+        if (ActiveOverlay is { Length: > 0 } ov)
+            for (int i = 0; i < ov.Length; i++)
+                if (Geometry2D.DistanceToSegment(c, ov[i].From, ov[i].To) <= radius) return true;
         var view = CrossIslandReads.Capture();
         lock (s_gate)
             foreach (var (k, island) in s_corridors)

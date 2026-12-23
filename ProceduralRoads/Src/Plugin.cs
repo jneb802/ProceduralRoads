@@ -56,6 +56,8 @@ namespace ProceduralRoads
 
             // Initialize configuration
             BindGenerationSettings(Config);
+            BindPlayerRoadExtensionSettings(Config);
+            HoeRoadSurveyor.Install();
 
             // Locations level the ground under themselves when they are
             // placed; roads are built before that happens, so the generator
@@ -83,6 +85,11 @@ namespace ProceduralRoads
 
             // The road network's points to validated same-version clients (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => RpcHandlers.ValidatedPeers.Contains(peer.m_rpc));
+            RoadNetworkSync.AddRecord(
+                PlayerRoadSettings.PolicySyncRecordName,
+                PlayerRoadSettings.SerializePolicyRecord,
+                PlayerRoadSettings.ApplyPolicyRecord);
+            RoadNetworkCommitLog.PacedUndoEnabled = true;
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -179,7 +186,11 @@ namespace ProceduralRoads
             else m_leavingShown = null;
             StagedLogout.Tick();
             ManualRoads.Tick();
+            RoadNetworkCommitLog.TickUndoRollout();
+            RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
+            PlayerRoadSync.Tick();
+            HoeRoadSurveyor.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)
             {
@@ -205,6 +216,9 @@ namespace ProceduralRoads
         {
             RoadGenerationPanel.Clear();
             ExistingWorldChoicePanel.Clear();
+            PlayerRoadPreview.Clear();
+            PlayerRoadClientPlanner.Reset();
+            PlayerRoadSync.Reset();
             RoadLifecycleManager.CancelAndDrain();
             AnyThreadLog.Drain();
             Config.Save();

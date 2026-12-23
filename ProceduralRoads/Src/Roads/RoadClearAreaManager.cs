@@ -254,7 +254,7 @@ public static class RoadClearAreaManager
     internal static HashSet<Vector2s> ZonesReached(int sinceAppend = -1)
     {
         var zones = new HashSet<Vector2s>();
-        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.SnapshotAllRoadPoints())
+        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.SnapshotRoadPointsSince(sinceAppend))
         {
             if (!roadPoint.Walked || sinceAppend >= 0 && roadPoint.addition <= sinceAppend)
                 continue;

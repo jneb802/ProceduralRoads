@@ -358,8 +358,6 @@ public static partial class RoadStairRuns
             while (true)
             {
                 Job? job = null;
-                // The generation's memory admission, asked as one more island would be (GenerationMemory.IslandAdmission).
-                GenerationMemory.IslandAdmission? admitted = null;
                 lock (s_gate)
                 {
                     while (true)
@@ -368,14 +366,13 @@ public static partial class RoadStairRuns
                         while (s_queue.Count > 0 && s_queue.Peek().State != 0) s_queue.Dequeue();
                         if (s_queue.Count > 0 && RoadParallel.TakeSpare())
                         {
-                            GenerationMemory.IslandAdmission? running = GenerationMemory.IslandAdmission.Running;
-                            if (running != null && !running.TryEnterAhead())
+                            // Only while the generation's memory allows (GenerationMemory.IslandAdmission).
+                            if (GenerationMemory.IslandAdmission.Running is { } admission && !admission.MayLayAhead())
                             {
                                 RoadParallel.ReturnSpare();
                                 Monitor.Wait(s_gate);
                                 continue;
                             }
-                            admitted = running;
                             job = s_queue.Dequeue();
                             job.State = 1;
                             break;
@@ -387,7 +384,6 @@ public static partial class RoadStairRuns
                 finally
                 {
                     RoadParallel.ReturnSpare();
-                    admitted?.Leave();
                     lock (s_gate)
                     {
                         if (job.State == 1) job.State = opening.Stopping ? 3 : 2;

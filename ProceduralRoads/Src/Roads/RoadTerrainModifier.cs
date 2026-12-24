@@ -1548,8 +1548,9 @@ public static class RoadTerrainModifier
     internal static float LowestCut(IReadOnlyList<Vector3> cuts, Vector2 vertex)
     {
         float lowest = float.PositiveInfinity;
-        foreach (Vector3 c in cuts)
+        for (int i = 0; i < cuts.Count; i++)
         {
+            Vector3 c = cuts[i];
             float h = CutHeightAt(new Vector2(c.x, c.z), c.y, StairLayout.CutRadius, vertex);
             if (h < lowest) lowest = h;
         }

@@ -2102,11 +2102,13 @@ public static partial class RoadSpatialGrid
     /// </summary>
     internal static List<float> SmoothHeights(List<float> heights, int windowSize, out List<RoadPointDebugInfo> debugInfos)
     {
-        debugInfos = new List<RoadPointDebugInfo>(heights.Count);
+        // Read only where the points' debug info is recorded (Commit): none otherwise, a planned road's largest list.
+        bool record = RecordPointDebugInfo;
+        debugInfos = new List<RoadPointDebugInfo>(record ? heights.Count : 0);
         
         if (heights.Count < 2)
         {
-            if (heights.Count == 1)
+            if (record && heights.Count == 1)
             {
                 debugInfos.Add(new RoadPointDebugInfo
                 {
@@ -2122,7 +2124,7 @@ public static partial class RoadSpatialGrid
         
         List<float> smoothed = new List<float>(heights.Count);
         int halfWindow = windowSize / 2;
-        bool keepWindows = RecordPointDebugInfo;
+
 
         for (int i = 0; i < heights.Count; i++)
         {
@@ -2153,7 +2155,7 @@ public static partial class RoadSpatialGrid
             }
             smoothed.Add(smoothedHeight);
             
-            debugInfos.Add(new RoadPointDebugInfo
+            if (record) debugInfos.Add(new RoadPointDebugInfo
             {
                 PointIndex = i,
                 TotalPoints = heights.Count,
@@ -2162,7 +2164,7 @@ public static partial class RoadSpatialGrid
                 WindowStart = windowStart,
                 WindowEnd = windowEnd,
                 ActualWindowSize = count,
-                WindowHeights = keepWindows ? heights.GetRange(windowStart, count).ToArray() : null!
+                WindowHeights = heights.GetRange(windowStart, count).ToArray()
             });
         }
         
@@ -3074,8 +3076,7 @@ public static partial class RoadSpatialGrid
     /// (<see cref="RoadPoint.unpainted"/>: a staircase's start pad, the ground under a deck's end).</param>
     public static bool TryGetRoadWithin(Vector2 position, float reach, out Vector2 nearest, System.Func<Vector2, bool>? allowed = null,
         float minHeight = float.NegativeInfinity, float maxHeight = float.PositiveInfinity, bool painted = false) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.Walked && !(painted && point.unpainted) && point.h >= minHeight && point.h <= maxHeight, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(minHeight, maxHeight, painted), allowed);
 
     /// <summary>The ground a road meeting the network is judged on (at grade, arriving level, branching off a trunk): the
     /// levelled ground before roads (RoadNetworkGenerator.GroundBeforeRoads: the ground the game renders, as the Locations placed before roads leave it), which the roads' junctions are measured
@@ -3092,8 +3093,7 @@ public static partial class RoadSpatialGrid
     /// </summary>
     public static bool TryGetRoadAtGradeWithin(Vector2 position, float reach, float groundHere, float maxStep, out Vector2 nearest,
         System.Func<Vector2, bool>? allowed = null) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.IsRoad && FloatBits.Abs(point.h - groundHere) <= maxStep, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(groundHere, maxStep), allowed);
 
     /// <summary>
     /// If <paramref name="junction"/> lies within <paramref name="maxReach"/> along a stored road of a true non-location,
@@ -3168,8 +3168,20 @@ public static partial class RoadSpatialGrid
         return true;
     }
 
+    /// <summary>Which stored points <see cref="TryGetNearestPoint"/> looks for: walked ones between two heights (painted ones alone
+    /// where asked), or road at grade. A value, not a delegate: it is asked at every point the searches and layouts judge.</summary>
+    private readonly struct PointMatch
+    {
+        private readonly bool m_atGrade, m_painted;
+        private readonly float m_low, m_high, m_ground, m_step;
+        internal PointMatch(float low, float high, bool painted) { m_atGrade = false; m_painted = painted; m_low = low; m_high = high; m_ground = m_step = 0f; }
+        internal PointMatch(float ground, float step) { m_atGrade = true; m_painted = false; m_low = m_high = 0f; m_ground = ground; m_step = step; }
+        internal bool Takes(in RoadPoint point) => m_atGrade ? point.IsRoad && FloatBits.Abs(point.h - m_ground) <= m_step
+            : point.Walked && !(m_painted && point.unpainted) && point.h >= m_low && point.h <= m_high;
+    }
+
     private static bool TryGetNearestPoint(Vector2 position, float reach, out Vector2 nearest,
-        System.Func<RoadPoint, bool> match, System.Func<Vector2, bool>? allowed)
+        PointMatch match, System.Func<Vector2, bool>? allowed)
     {
         nearest = position;
         if (!m_initialized || reach < 0) return false;
@@ -3185,7 +3197,7 @@ public static partial class RoadSpatialGrid
                     foreach (var point in points)
                     {
                         float distance = (point.p - position).sqrMagnitude;
-                        if (distance <= best && match(point))
+                        if (distance <= best && match.Takes(point))
                         {
                             if (!CrossIslandReads.Sees(me, point.island)) { skipped = point.island; continue; }
                             if (allowed == null || allowed(point.p)) { best = distance; nearest = point.p; found = true; }

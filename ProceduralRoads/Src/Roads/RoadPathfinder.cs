@@ -693,8 +693,11 @@ public partial class RoadPathfinder
             : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
-        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound, c => startAt.ContainsKey(c), onlyPinned);
-        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+        // One delegate of each for the search, asked of every state expanded.
+        System.Func<Vector2i, float> boundOf = Bound;
+        System.Func<Vector2i, bool> startsAt = startAt.ContainsKey;
+        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf, startsAt, onlyPinned);
+        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
         // The cheapest level arrival into a joined junction's network cell found so far (joining), its end entry in the open set.
         bool haveGoal = false;
         float goalCost = 0f;
@@ -704,8 +707,6 @@ public partial class RoadPathfinder
         m_crossingDestination = cell => goalAt.TryGetValue(cell, out int e) ? ends[e].at : null;
         m_goalHeights = new float[goalCells.Length];
         for (int e = 0; e < goalCells.Length; e++) m_goalHeights[e] = m_terrain.Height(goalCells[e]);
-        // The bound as one delegate for the search (OfferViaducts asks it of every state expanded).
-        System.Func<Vector2i, float> boundOf = Bound;
         var deferBounds = new DeferBounds(starts, cheapestStart, leastCost, boundOf, minPathRate);
         while (TrimClosedAndDeferred(openSet, closedSet, offerDeferred, offerDeferredStair) && iterations < (iterationLimit ?? MaxIterations))
         {
@@ -742,7 +743,7 @@ public partial class RoadPathfinder
             ClosedInOrder(currentPos, closedSet, iterations);
             // Landed on its goal by a crossing's exact gate there: the road ends at the goal, it goes on nowhere.
             if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(currentPos, out GateJump? pinnedEnd) && pinnedEnd.FarPinned) continue;
-            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
             // Neither changes while the cell's neighbours are relaxed: only other cells are written.
             float currentG = gCosts[currentPos];
             int arriving = byStair.TryGetValue(currentPos, out int stairHere) ? stairHere : 0;
@@ -1026,8 +1027,11 @@ public partial class RoadPathfinder
             : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
-        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound, c => startAt.ContainsKey(c), onlyPinned);
-        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+        // One delegate of each for the search, asked of every state expanded.
+        System.Func<Vector2i, float> boundOf = Bound;
+        System.Func<Vector2i, bool> startsAt = startAt.ContainsKey;
+        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf, startsAt, onlyPinned);
+        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
         // A junction is judged per arrival, not per cell: the step into a network cell that arrives level with
         // the road there may end the search there (a goal, kept here until it is the cheapest thing left);
         // one arriving off grade may not (it is refused, not priced), and the cell stays open to every other
@@ -1073,7 +1077,6 @@ public partial class RoadPathfinder
         }
 
         m_crossingDestination = JoinAt;
-        System.Func<Vector2i, float> boundOf = Bound;
         var deferBounds = new DeferBounds(starts, cheapestStart, 0f, boundOf, minPathRate);
         while (iterations < iterationLimit)
         {
@@ -1126,7 +1129,7 @@ public partial class RoadPathfinder
             ClosedInOrder(currentPos, closedSet, iterations);
             // Landed on its goal by a crossing's exact gate there: the road ends at the goal, it goes on nowhere.
             if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(currentPos, out GateJump? pinnedEnd) && pinnedEnd.FarPinned) continue;
-            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
             // Neither changes while the cell's neighbours are relaxed: only other cells are written.
             float currentG = gCosts[currentPos];
             int arriving = byStair.TryGetValue(currentPos, out int stairHere) ? stairHere : 0;

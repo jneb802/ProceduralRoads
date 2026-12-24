@@ -497,10 +497,20 @@ public static partial class DvergrViaduct
     {
         var (near, far) = edges;
         Vector2 dir = crossing.Direction;
-        float G(Vector2 p) => Ground(p, world);
-        float deck = Mathf.Max(StructureEnds.Arrival(near, -dir, G), StructureEnds.Arrival(far, dir, G));
+        Func<Vector2, float> ground = GroundOf(world);
+        float deck = Mathf.Max(StructureEnds.Arrival(near, -dir, ground), StructureEnds.Arrival(far, dir, ground));
         return Mathf.Max(deck, BridgeLayout.MinDeck(crossing.WaterLevel));
     }
+
+    /// <summary><see cref="Ground(Vector2, WorldGenerator)"/> of <paramref name="world"/>, the thread's kept: every valley probe asks it.</summary>
+    private static Func<Vector2, float> GroundOf(WorldGenerator world)
+    {
+        if (t_ground is { } kept && ReferenceEquals(kept.world, world)) return kept.read;
+        Func<Vector2, float> read = p => Ground(p, world);
+        t_ground = (world, read);
+        return read;
+    }
+    [ThreadStatic] private static (WorldGenerator world, Func<Vector2, float> read)? t_ground;
 
     /// <summary>The middles of the deck's two end edges, near then far: where its walking surface stops. Those its ends
     /// were recorded at (<see cref="Recorded"/>), else its module grid's.</summary>
@@ -545,14 +555,14 @@ public static partial class DvergrViaduct
     /// </summary>
     public static List<float> PierAlongs(float width, BridgeLayout.ShipWay? way, float spacing = PierSpacing)
     {
-        var piers = new List<float>();
+        var piers = new List<float>(8);
         bool Inside(float a) => a >= PierBankMargin - 1e-3f && a <= width - PierBankMargin + 1e-3f;
         if (way is BridgeLayout.ShipWay w)
         {
             var (nearBay, farBay) = BayPiers(w);
             bool gap = w.DeckWidth > 0f;
-            foreach (float bay in new[] { nearBay, farBay })
-                if (gap || Inside(bay)) piers.Add(bay);
+            if (gap || Inside(nearBay)) piers.Add(nearBay);
+            if (gap || Inside(farBay)) piers.Add(farBay);
             for (float a = nearBay - spacing; a >= -1e-3f; a -= spacing)
                 if (Inside(a)) piers.Add(a);
             for (float a = farBay + spacing; a <= width + 1e-3f; a += spacing)
@@ -565,7 +575,14 @@ public static partial class DvergrViaduct
             for (float a = mid - spacing; Inside(a); a -= spacing) piers.Add(a);
             for (float a = mid + spacing; Inside(a); a += spacing) piers.Add(a);
         }
-        piers.Sort();
+        // Sorted in place: a list this short, asked by every valley probe.
+        for (int i = 1; i < piers.Count; i++)
+        {
+            float a = piers[i];
+            int k = i - 1;
+            for (; k >= 0 && piers[k] > a; k--) piers[k + 1] = piers[k];
+            piers[k + 1] = a;
+        }
         return piers;
     }
 

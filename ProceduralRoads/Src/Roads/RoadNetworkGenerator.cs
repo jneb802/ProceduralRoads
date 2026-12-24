@@ -11047,7 +11047,7 @@ public static partial class RoadNetworkGenerator
         if (trimmed.Count < 2) return false;
         shift = atStart ? dropped - 1 : 0;
         var points = piece.Points.GetRange(from, count);
-        cutPiece = new RoadSpatialGrid.PlannedPath(points, piece.Heights.GetRange(from, count), piece.DebugInfos.GetRange(from, count),
+        cutPiece = new RoadSpatialGrid.PlannedPath(points, piece.Heights.GetRange(from, count), piece.DebugInfos.Count == piece.Points.Count ? piece.DebugInfos.GetRange(from, count) : new List<RoadPointDebugInfo>(piece.DebugInfos),
             piece.Width, rest, piece.FollowTerrain)
         {
             Widths = piece.Widths?.GetRange(from, count),

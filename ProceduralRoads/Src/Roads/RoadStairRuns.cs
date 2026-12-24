@@ -2508,16 +2508,54 @@ public static partial class RoadStairRuns
                 m_locationLays.Set(lay, same!.Copy());
                 return same;
             }
-            if (LayoutsAhead.TakeLocation(lay, out StairPlan? aheadPlan, out StairKeepOut.ReadBox? aheadRead) && aheadPlan != null && aheadRead != null)
-            {
-                m_locationLays.Set(lay, aheadPlan.Copy());
-                m_locationLaysAmong.Add(lay, aheadRead, aheadPlan, false);
-                return aheadPlan;
-            }
+            if (LayoutsAhead.TakeLocation(lay, out StairPlan? aheadPlan, out StairKeepOut.ReadBox? aheadRead, out bool aheadTurned) && aheadPlan != null && aheadRead != null)
+                return Keep(aheadPlan, aheadRead, aheadTurned);
+            int turned = StairLayout.EndsTurnedAway;
             StairPlan plan = StairKeepOut.Reading(() => lay.Lay(answers?.On(lay.Bounds.Ground, lay.Generation)), out StairKeepOut.ReadBox read);
-            m_locationLays.Set(lay, plan.Copy());
-            m_locationLaysAmong.Add(lay, read, plan, false);
-            return plan;
+            return Keep(plan, read, turned != StairLayout.EndsTurnedAway);
+
+            StairPlan Keep(StairPlan laid, StairKeepOut.ReadBox among, bool endTurned)
+            {
+                KeepAs(lay);
+                // A climb whose held end turned nothing away: the same search as with its end not held (searched the other way, the
+                // hold is its root's, StairLayout.BuildOnce).
+                if (lay.Leaving.HasValue && !laid.Reversed && !endTurned) KeepAs(lay.EndNotHeld());
+                return laid;
+                void KeepAs(LocationLay call)
+                {
+                    m_locationLays.Set(call, laid.Copy());
+                    m_locationLaysAmong.Add(call, among, laid, false);
+                }
+            }
+        }
+
+        /// <summary>The bodies of <paramref name="boxes"/>, one set for the same boxes this generation: a layout kept out of a leg laid
+        /// again the same is the same call.</summary>
+        public StairKeepOut Bodies(List<StairKeepOut.Box> boxes) => m_bodies.GetOrAdd(new BoxesKey(boxes), _ => new StairKeepOut(boxes));
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<BoxesKey, StairKeepOut> m_bodies = new();
+
+        /// <summary>Boxes compared bit for bit, in order.</summary>
+        private readonly struct BoxesKey : IEquatable<BoxesKey>
+        {
+            private readonly int[] m_bits;
+            private readonly int m_hash;
+            public BoxesKey(List<StairKeepOut.Box> boxes)
+            {
+                var bits = new List<int>(boxes.Count * 10);
+                void Add(float v) => bits.Add(TerrainFingerprint.Bits(v));
+                foreach (StairKeepOut.Box b in boxes)
+                {
+                    Add(b.Centre.x); Add(b.Centre.y); Add(b.U.x); Add(b.U.y); Add(b.HalfU); Add(b.HalfV); Add(b.Low); Add(b.High);
+                    bits.Add((int)b.Kind); bits.Add((int)b.From);
+                }
+                m_bits = bits.ToArray();
+                int h = m_bits.Length;
+                foreach (int bit in m_bits) unchecked { h = h * 31 + bit; }
+                m_hash = h;
+            }
+            public bool Equals(BoxesKey o) => m_hash == o.m_hash && m_bits.SequenceEqual(o.m_bits);
+            public override bool Equals(object? obj) => obj is BoxesKey o && Equals(o);
+            public override int GetHashCode() => m_hash;
         }
 
         /// <summary>How many approach legs are kept (tests).</summary>
@@ -2548,6 +2586,7 @@ public static partial class RoadStairRuns
             m_among.Clear();
             m_rowsAmong.Clear();
             m_locationLaysAmong.Clear();
+            m_bodies.Clear();
             System.Threading.Interlocked.Increment(ref m_generation);
         }
     }

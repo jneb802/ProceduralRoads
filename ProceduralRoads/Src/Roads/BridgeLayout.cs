@@ -575,6 +575,19 @@ public static partial class BridgeLayout
             return null;
         float structureTop = surface + BridgeStructures.TopOverDeck(kit);
         var (deckWidth, shipWay) = Ships.NavigationGapWidth(underside - crossing.WaterLevel, structureTop - crossing.WaterLevel);
+        // The same crossing is asked for its ship's way by its deck's height, raise, piers, ends and keep-out, many times each.
+        var asked = (crossing.FromBank, crossing.Direction, crossing.Width, crossing.WaterLevel, deckWidth, shipWay, DeepWaterLanes);
+        var kept = ChannelScratch.Mine(0).ChannelsOf(world);
+        if (kept.TryGetValue(asked, out ShipWay? way)) return way;
+        way = ReadChannel(crossing, world, deckWidth, shipWay);
+        kept[asked] = way;
+        return way;
+    }
+
+    /// <summary><see cref="NavigationChannel"/>'s reading of the terrain along <paramref name="crossing"/>, for a deck gap of
+    /// <paramref name="deckWidth"/> and a way between the piers of <paramref name="shipWay"/>.</summary>
+    private static ShipWay? ReadChannel(RoadCrossing crossing, WorldGenerator world, float deckWidth, float shipWay)
+    {
         Vector2 At(float along) => crossing.FromBank + crossing.Direction * along;
         float Weight(float along)
         {
@@ -673,14 +686,37 @@ public static partial class BridgeLayout
         return new ShipWay(best, deckWidth, shipWay);
     }
 
+    /// <summary>Lets go of this thread's kept ship's ways, its island built.</summary>
+    internal static void ForgetThreadChannels() => ChannelScratch.Forget();
+
     /// <summary>Each thread's river weights and depths across a crossing for <see cref="NavigationChannel"/>, grown to the widest
     /// asked: a viaduct's ship way is asked for every valley crossing a road's search prices, and two fresh rows each time were
     /// garbage. NavigationChannel holds neither past its return and is not entered again from inside.</summary>
     private sealed class ChannelScratch : RoadNetworkGenerator.GenerationScratch
     {
         public float[] Weights = new float[64], Depth = new float[64];
-        internal override void Clear() { }
+        /// <summary>The most ship's ways kept at once; past it they are read afresh.</summary>
+        private const int MostKept = 8192;
+        private readonly Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> m_channels = new();
+        /// <summary>Held weakly: a thread's kept ways outlast its island, and must not keep a world left behind.</summary>
+        private System.WeakReference<WorldGenerator>? m_world;
+        private int m_ground;
+        /// <summary>The ship's ways read in <paramref name="world"/> on its planning ground as it stands (RoadStairRuns.GroundGeneration).</summary>
+        internal Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> ChannelsOf(WorldGenerator world)
+        {
+            int ground = RoadStairRuns.GroundGeneration;
+            bool same = m_world != null && m_world.TryGetTarget(out WorldGenerator? kept) && ReferenceEquals(kept, world);
+            if (!same || m_ground != ground || m_channels.Count >= MostKept)
+            {
+                m_channels.Clear();
+                if (!same) m_world = new System.WeakReference<WorldGenerator>(world);
+                m_ground = ground;
+            }
+            return m_channels;
+        }
+        internal override void Clear() { m_channels.Clear(); m_world = null; }
         [System.ThreadStatic] private static ChannelScratch? t_mine;
+        internal static void Forget() => t_mine?.Clear();
         internal static ChannelScratch Mine(int length)
         {
             ChannelScratch mine = t_mine is { Released: false } kept ? kept : t_mine = new ChannelScratch();

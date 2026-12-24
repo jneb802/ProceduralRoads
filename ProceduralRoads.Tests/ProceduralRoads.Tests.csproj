@@ -145,6 +145,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConstants.cs" Link="ModSrc/RoadConstants.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.cs" Link="ModSrc/RoadPathfinder.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Remembered.cs" Link="ModSrc/RoadPathfinder.Remembered.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Resumed.cs" Link="ModSrc/RoadPathfinder.Resumed.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Gates.cs" Link="ModSrc/RoadPathfinder.Gates.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.cs" Link="ModSrc/RoadNetworkGenerator.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadIslandActivity.cs" Link="ModSrc/RoadIslandActivity.cs"/>

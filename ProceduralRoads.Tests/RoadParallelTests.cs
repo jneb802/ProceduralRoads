@@ -28,16 +28,16 @@ public sealed class RoadParallelTests
                             RoadParallel.Islands(islands);
                             Count("s_waiting").SetValue(null, waits);
                             Count("s_ahead").SetValue(null, active);
-                            int spare = RoadParallel.Spare;
+                            int spare = RoadParallel.SpareForAims;
+                            Assert.Equal(islands == 1 ? spare : 0, RoadParallel.Spare);
                             bool taken = RoadParallel.TakeSpare();
                             Assert.Equal(spare > 0, taken);
-                            if (islands != 1) Assert.Equal(0, spare);
                             if (taken)
                             {
-                                Assert.Equal(spare - 1, RoadParallel.Spare);
+                                Assert.Equal(spare - 1, RoadParallel.SpareForAims);
                                 RoadParallel.ReturnSpare();
                             }
-                            Assert.Equal(spare, RoadParallel.Spare);
+                            Assert.Equal(spare, RoadParallel.SpareForAims);
                             Assert.Equal(active, (int)Count("s_ahead").GetValue(null)!);
                         }
         }
@@ -51,6 +51,39 @@ public sealed class RoadParallelTests
         string code = OwnerLiteralTests.Code(File.ReadAllText(Path.Combine(OwnersDocTests.RepoRoot(),
             "ProceduralRoads", "Src", "Roads", "RoadParallel.cs")));
         Assert.Single(Regex.Matches(code, @"IslandWorkers\s*-\s*\(").Cast<Match>());
+    }
+
+    /// <summary>Workers spare for a location's approach aims while several of a run's islands are built: those the islands do not
+    /// use, once every island can have one; none with one worker, none on the background's side, and never for a road's ladder.</summary>
+    [Fact]
+    public void ApproachAimsShareTheWorkersTheIslandsStillBuiltDoNotUse()
+    {
+        int configured = RoadParallel.Configured;
+        int left = (int)Count("s_left").GetValue(null)!, waiting = (int)Count("s_waiting").GetValue(null)!, ahead = (int)Count("s_ahead").GetValue(null)!;
+        int backLeft = (int)Count("s_backLeft").GetValue(null)!;
+        try
+        {
+            foreach (var (workers, islands, waits, active, spare) in new[]
+                { (7, 0, 0, 0, 0), (7, 1, 0, 0, 6), (7, 3, 0, 0, 4), (7, 3, 1, 2, 3), (7, 7, 0, 0, 0), (7, 8, 1, 0, 0), (1, 1, 0, 0, 0), (1, 2, 0, 0, 0) })
+            {
+                RoadParallel.Configured = workers;
+                RoadParallel.Islands(islands);
+                Count("s_waiting").SetValue(null, waits);
+                Count("s_ahead").SetValue(null, active);
+                Assert.Equal(spare, System.Math.Max(0, RoadParallel.SpareForAims));
+                Assert.Equal(islands == 1 ? spare : 0, System.Math.Max(0, RoadParallel.Spare));
+            }
+            Count("s_backLeft").SetValue(null, 3);
+            Assert.Equal(0, OnBackground(() => RoadParallel.SpareForAims));
+        }
+        finally
+        {
+            RoadParallel.Configured = configured;
+            Count("s_left").SetValue(null, left);
+            Count("s_waiting").SetValue(null, waiting);
+            Count("s_ahead").SetValue(null, ahead);
+            Count("s_backLeft").SetValue(null, backLeft);
+        }
     }
 
     /// <summary>Reads <paramref name="read"/> on a thread of staged generation's background islands (counts, scheduler and

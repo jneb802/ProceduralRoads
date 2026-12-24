@@ -153,6 +153,60 @@ public static partial class RoadStairRuns
         return j < 0 || j == foot ? stretch : up ? (j, to) : (from, j);
     }
 
+    /// <summary>Each viaduct end met for the road's staircase off its deck's end row (RoadCrossing.ToRowStairs, FromRowStairs: the
+    /// search left or reached it by its own stair steps off the bank cell) has its stretch snapped to the bank, within
+    /// <see cref="StructureEnds.StairGateReach"/> points of it, and is noted in <paramref name="deckRows"/> by that stretch. The
+    /// first bank with no stretch of its own, or null.</summary>
+    private static int? OffDecks(List<(int from, int to)> stretches, IReadOnlyList<RoadCrossing> crossings, Dictionary<int, (RoadCrossing crossing, bool far)> deckRows)
+    {
+        foreach (RoadCrossing c in crossings)
+            foreach (bool far in new[] { true, false })
+            {
+                if (!(far ? c.ToRowStairs : c.FromRowStairs)) continue;
+                int bank = far ? c.ToIndex : c.FromIndex;
+                int k = stretches.FindIndex(s => far ? s.from >= bank && s.from - bank <= StructureEnds.StairGateReach
+                    : s.to <= bank && bank - s.to <= StructureEnds.StairGateReach);
+                if (k < 0 || deckRows.ContainsKey(k)) return bank;
+                stretches[k] = far ? (bank, stretches[k].to) : (stretches[k].from, bank);
+                deckRows[k] = (c, far);
+            }
+        return null;
+    }
+
+    /// <summary>Each staircase starts where its road can climb to its foot following its ground (<see cref="StartLower"/>), but one
+    /// <paramref name="keeps"/> says stays where the search put it; and each ends where its road can climb on from its top
+    /// following its ground (<see cref="EndHigher"/>), a kept one too: a flight stopped under a face's rim is laid to the rim. One
+    /// off a deck's row (<paramref name="deckRows"/>) is not moved. <paramref name="moved"/>: told of each move, as the stretch,
+    /// what it was, what it is and whether its foot moved.</summary>
+    private static void MoveEnds(List<Vector2> path, List<(int from, int to)> stretches, IReadOnlyList<RoadCrossing> crossings, Func<Vector2, float> ground,
+        RoadRules rules, Func<int, bool> keeps, Dictionary<int, (RoadCrossing crossing, bool far)> deckRows, Action<int, (int from, int to), (int from, int to), bool>? moved = null)
+    {
+        foreach (bool foot in new[] { true, false })
+            for (int k = 0; k < stretches.Count; k++)
+            {
+                if (deckRows.ContainsKey(k) || foot && keeps(k)) continue;
+                int before = k > 0 ? stretches[k - 1].to : -1, after = k + 1 < stretches.Count ? stretches[k + 1].from : path.Count;
+                var was = stretches[k];
+                var now = foot ? StartLower(path, was, before, after, crossings, ground, rules) : EndHigher(path, was, before, after, crossings, ground, rules);
+                if (now == was) continue;
+                stretches[k] = now;
+                moved?.Invoke(k, was, now, foot);
+            }
+    }
+
+    /// <summary>The stretches of <paramref name="path"/> to climb as <see cref="Lay"/> takes them before it lays a staircase
+    /// (<see cref="OffDecks"/>, <see cref="MoveEnds"/>, which it takes them by): each started lower where <paramref name="lower"/>,
+    /// else kept where the search put it.</summary>
+    internal static List<(int from, int to)> AsLaid(List<Vector2> path, List<(int from, int to)> climbs, IReadOnlyList<RoadCrossing> crossings,
+        Func<Vector2, float> ground, RoadRules rules, bool lower)
+    {
+        var laid = new List<(int from, int to)>(climbs);
+        var deckRows = new Dictionary<int, (RoadCrossing crossing, bool far)>();
+        OffDecks(laid, crossings, deckRows);
+        MoveEnds(path, laid, crossings, ground, rules, _ => !lower, deckRows);
+        return laid;
+    }
+
     /// <summary>Metres along <paramref name="path"/> between two of its indices.</summary>
     internal static float Along(List<Vector2> path, int i, int j)
     {

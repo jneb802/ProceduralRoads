@@ -1181,61 +1181,23 @@ public static partial class RoadStairRuns
         LayoutGround lattice = LayoutGround.Lattice(world);
         Heightmap.Biome Biome(float x, float z) => RoadBiome.At(world, x, z);
         List<(int from, int to)> stretches = Find(path, steps, p => Ground(p.x, p.y), crossings);
-        // A viaduct end met for the road's staircase off its deck's end row (RoadCrossing.ToRowStairs, FromRowStairs: the search
-        // left or reached it by its own stair steps off the bank cell) has its stretch snapped to the bank and laid from that row.
+        // The one owner of where each stretch is laid from and to (AsLaid asks it before a lay): off a deck's row, started lower, ended higher.
         var deckRows = new Dictionary<int, (RoadCrossing crossing, bool far)>();
-        foreach (RoadCrossing c in crossings)
-            foreach (bool far in new[] { true, false })
-            {
-                if (!(far ? c.ToRowStairs : c.FromRowStairs)) continue;
-                int bank = far ? c.ToIndex : c.FromIndex;
-                int k = stretches.FindIndex(s => far
-                    ? s.from >= bank && s.from - bank <= StructureEnds.StairGateReach
-                    : s.to <= bank && bank - s.to <= StructureEnds.StairGateReach);
-                if (k < 0 || deckRows.ContainsKey(k))
-                {
-                    said.Stretch = (Mathf.Max(0, bank - 1), Mathf.Min(path.Count - 1, bank + 1));
-                    said.Why = Refusal.NotReached;
-                    return Fail("a deck's end met for its row's staircase with no stretch off it");
-                }
-                stretches[k] = far ? (bank, stretches[k].to) : (stretches[k].from, bank);
-                deckRows[k] = (c, far);
-            }
-        // Each staircase starts where its road can climb to its foot following its ground (StartLower), but one kept where
-        // the search put it; those started lower are noted.
-        for (int k = 0; k < stretches.Count; k++)
+        if (OffDecks(stretches, crossings, deckRows) is int bank)
         {
-            if (kept.Contains(k) || deckRows.ContainsKey(k)) continue;
-            var lower = StartLower(path, stretches[k], k > 0 ? stretches[k - 1].to : -1, k + 1 < stretches.Count ? stretches[k + 1].from : path.Count,
-                crossings, p => Ground(p.x, p.y), rules);
-            if (lower == stretches[k]) continue;
-            if (RoadNetworkGenerator.RoadsLog)
-            {
-                Vector2 was = path[lower.from != stretches[k].from ? stretches[k].from : stretches[k].to];
-                Vector2 now = path[lower.from != stretches[k].from ? lower.from : lower.to];
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
-                    $"[STAIRS] foot at ({was.x:F1}, {was.y:F1}) over a road that cannot climb to it on its ground: started lower, at ({now.x:F1}, {now.y:F1})"));
-            }
-            stretches[k] = lower;
-            startedLower.Add(k);
+            said.Stretch = (Mathf.Max(0, bank - 1), Mathf.Min(path.Count - 1, bank + 1));
+            said.Why = Refusal.NotReached;
+            return Fail("a deck's end met for its row's staircase with no stretch off it");
         }
-        // And each ends where its road can climb on from its top following its ground (EndHigher), a kept one too: a flight
-        // stopped under a face's rim is laid to the rim.
-        for (int k = 0; k < stretches.Count; k++)
+        MoveEnds(path, stretches, crossings, p => Ground(p.x, p.y), rules, kept.Contains, deckRows, (k, was, now, foot) =>
         {
-            if (deckRows.ContainsKey(k)) continue;
-            var higher = EndHigher(path, stretches[k], k > 0 ? stretches[k - 1].to : -1, k + 1 < stretches.Count ? stretches[k + 1].from : path.Count,
-                crossings, p => Ground(p.x, p.y), rules);
-            if (higher == stretches[k]) continue;
-            if (RoadNetworkGenerator.RoadsLog)
-            {
-                Vector2 was = path[higher.to != stretches[k].to ? stretches[k].to : stretches[k].from];
-                Vector2 now = path[higher.to != stretches[k].to ? higher.to : higher.from];
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
-                    $"[STAIRS] top at ({was.x:F1}, {was.y:F1}) under ground its road cannot climb on: ended higher, at ({now.x:F1}, {now.y:F1})"));
-            }
-            stretches[k] = higher;
-        }
+            if (foot) startedLower.Add(k);
+            if (!RoadNetworkGenerator.RoadsLog) return;
+            Vector2 from = path[now.from != was.from ? was.from : was.to], to = path[now.from != was.from ? now.from : now.to];
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(foot
+                ? FormattableString.Invariant($"[STAIRS] foot at ({from.x:F1}, {from.y:F1}) over a road that cannot climb to it on its ground: started lower, at ({to.x:F1}, {to.y:F1})")
+                : FormattableString.Invariant($"[STAIRS] top at ({from.x:F1}, {from.y:F1}) under ground its road cannot climb on: ended higher, at ({to.x:F1}, {to.y:F1})"));
+        });
         // The ridge pairs over a top wider than a rest Lay found met top to top or unable to be: each staircase laid to its own
         // rim and the road over the top between them (RoadOverRidgeTops).
         var rimTops = RoadOverRidgeTops(path, stretches, p => Ground(p.x, p.y), overTheTop);
@@ -1745,46 +1707,55 @@ public static partial class RoadStairRuns
                     }
                     finally { StairLayout.SearchCause = cause; }
                 }
-                StairPlan Rung(int i)
+                StairPlan Rung(int i, bool plainOnly)
                 {
                     var (rArriving, rLeaving, inCells, rRetried, faced) = ladder[i];
                     StairLayout.SearchCause = "R7-rung" + i;
                     return Unswing(Plan(a, b, kit, lattice, rArriving, rLeaving, inCells ? corridor : null, rules, topLandings: tops, retried: rRetried, relayPads: meet == null,
-                        facing: faced ? facing : null, topFacing: faced ? topFacing : null, ring: ring, answers: answers));
+                        facing: faced ? facing : null, topFacing: faced ? topFacing : null, ring: ring, answers: answers, skipRelaxed: plainOnly));
                 }
-                if (plan == null || !IsUsable(plan, start, roadTo, meet))
+                // plainOnly: no layout searched again relaxed.
+                void LayLadder(bool plainOnly)
                 {
-                    // The ladder below laid ahead on spare workers while its first is laid (LayoutsAhead): free of the road's
-                    // headings, then of its cells, then of its facing, as each is asked for below.
-                    LayoutsAhead.Offer(a, b, kit, lattice, corridor, tops, meet == null, facing, topFacing, ring, ladder, rules);
-                    StairLayout.SearchCause = "R7-primary";
-                    // The road's headings priced by its facing (StairLayout.OffRoadPrice), not held, in the road's cells (no price
-                    // exists for those: kept a hold): the ladder's rung 0 is that search.
-                    plan = Rung(0);
+                    if (plan == null || !IsUsable(plan, start, roadTo, meet))
+                    {
+                        // The ladder below laid ahead on spare workers while its first is laid (LayoutsAhead): free of the road's
+                        // headings, then of its cells, then of its facing, as each is asked for below.
+                        LayoutsAhead.Offer(a, b, kit, lattice, corridor, tops, meet == null, facing, topFacing, ring, ladder, rules, plainOnly);
+                        StairLayout.SearchCause = "R7-primary";
+                        // The road's headings priced by its facing (StairLayout.OffRoadPrice), not held, in the road's cells (no price
+                        // exists for those: kept a hold): the ladder's rung 0 is that search.
+                        plan = Rung(0, plainOnly);
+                    }
+                    // The freer layouts where the first found nothing or nothing usable.
+                    bool freeAsked = FreeLayoutsAsked(plan, p => IsUsable(p, start, roadTo, meet));
+                    // Its own way between the ends: kept to the road's cells, a layout
+                    // that stalls, or comes back onto its road or another staircase,
+                    // would cost the whole road its stairs.
+                    if (freeAsked && !IsUsable(plan, start, roadTo, meet)) plan = Rung(1, plainOnly);
+                    // Its top on the road it hands to (only the joining piece may stand there): laid again to
+                    // beside the road's start past it, on the side it comes in from, the road carrying on from there.
+                    if (!IsUsable(plan, start, roadTo, meet) && meet == null && !ridgeFirst && said.Why == Refusal.OnItsRoad)
+                    {
+                        StairLayout.SearchCause = "R8-besidetop";
+                        StairPlan? besideTop = TopBesideItsRoad(path, start, to, a, b, kit, lattice, corridor, tops, facing, topFacing, world, spans, answers, rules, said, plainOnly);
+                        if (besideTop != null) plan = Unswing(besideTop);
+                    }
+                    if (freeAsked && (facing.HasValue || topFacing.HasValue) && !IsUsable(plan, start, roadTo, meet))
+                    {
+                        System.Threading.Interlocked.Increment(ref FeetFacedFreely);
+                        string? faced = RoadNetworkGenerator.RoadsLog ? Said(said.Why) + " (" + plan.Reason + ")" : null;
+                        plan = Rung(2, plainOnly);
+                        if (faced != null)
+                            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                                $"[STAIRS] foot facing {(facing.HasValue ? facing.Value.ToString("F0") : "-")}, top facing {(topFacing.HasValue ? topFacing.Value.ToString("F0") : "-")} at ({a.x:F1}, {a.y:F1}) -> ({b.x:F1}, {b.y:F1}): no layout facing the road usable: {faced}; laid any way, setting off {plan.StartHeading:F1}"));
+                    }
                 }
-                // The freer layouts where the first found nothing or nothing usable.
-                bool freeAsked = FreeLayoutsAsked(plan, p => IsUsable(p, start, roadTo, meet));
-                // Its own way between the ends: kept to the road's cells, a layout
-                // that stalls, or comes back onto its road or another staircase,
-                // would cost the whole road its stairs.
-                if (freeAsked && !IsUsable(plan, start, roadTo, meet)) plan = Rung(1);
-                // Its top on the road it hands to (only the joining piece may stand there): laid again to
-                // beside the road's start past it, on the side it comes in from, the road carrying on from there.
-                if (!IsUsable(plan, start, roadTo, meet) && meet == null && !ridgeFirst && said.Why == Refusal.OnItsRoad)
-                {
-                    StairLayout.SearchCause = "R8-besidetop";
-                    StairPlan? besideTop = TopBesideItsRoad(path, start, to, a, b, kit, lattice, corridor, tops, facing, topFacing, world, spans, answers, rules, said);
-                    if (besideTop != null) plan = Unswing(besideTop);
-                }
-                if (freeAsked && (facing.HasValue || topFacing.HasValue) && !IsUsable(plan, start, roadTo, meet))
-                {
-                    System.Threading.Interlocked.Increment(ref FeetFacedFreely);
-                    string? faced = RoadNetworkGenerator.RoadsLog ? Said(said.Why) + " (" + plan.Reason + ")" : null;
-                    plan = Rung(2);
-                    if (faced != null)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
-                            $"[STAIRS] foot facing {(facing.HasValue ? facing.Value.ToString("F0") : "-")}, top facing {(topFacing.HasValue ? topFacing.Value.ToString("F0") : "-")} at ({a.x:F1}, {a.y:F1}) -> ({b.x:F1}, {b.y:F1}): no layout facing the road usable: {faced}; laid any way, setting off {plan.StartHeading:F1}"));
-                }
+                // Every layout of the ladder searched plainly before any is searched again relaxed: a relaxed layout of the first may be
+                // one the road is then refused with, where a plain one of the next is one it is built with. The relaxed searches take up
+                // from the plain ones (PlainOf).
+                LayLadder(plainOnly: true);
+                if (!IsUsable(plan!, start, roadTo, meet)) LayLadder(plainOnly: false);
                 LayoutsAhead.Drop();
                 // Into the staircase before it, or onto the road between: one
                 // staircase over both stretches instead. On a steep road with
@@ -2448,10 +2419,24 @@ public static partial class RoadStairRuns
         /// others (<see cref="AmongBodies{T}"/>).</summary>
         public StairPlan Store(PlanKey key, StairPlan value, bool paid, bool among = true)
         {
-            m_plans.Set(key, (value.Copy(), paid));
+            StairPlan copy = value.Copy();
+            m_plans.Set(key, (copy, paid));
             m_handed.Add(value, new Handed(key, m_generation, paid));
-            if (among && s_read.TryGetValue(value, out StairKeepOut.ReadBox? read)) m_among.Add(key, read, value, paid);
+            if (s_read.TryGetValue(value, out StairKeepOut.ReadBox? read))
+            {
+                if (key.SkipRelaxed) s_read.Add(copy, read);
+                if (among) m_among.Add(key, read, value, paid);
+            }
             return value;
+        }
+
+        /// <summary>The layout cached under <paramref name="key"/> as its search gave it (a copy, not handed out), or null.</summary>
+        public PlainLaid? Plain(PlanKey key)
+        {
+            if (!m_plans.TryGet(key, out var kept) || kept.Plan.FromUntrusted) return null;
+            bool read = s_read.TryGetValue(kept.Plan, out StairKeepOut.ReadBox? box);
+            if (key.KeepOut != null && !read) return null;
+            return new PlainLaid(kept.Plan.Copy(), kept.Paid, box);
         }
 
         /// <summary>Whether a layout is cached under <paramref name="key"/>, or would be handed out for it (nothing handed out).</summary>
@@ -3069,8 +3054,15 @@ public static partial class RoadStairRuns
         /// <summary>Laid again for a swing at its foot (<see cref="RoadStairRuns.Unswung"/>): its search refuses a foot that swings
         /// (StairLayout.HoldSwing), read on the requesting thread.</summary>
         internal readonly bool HoldsSwing;
-        public readonly bool SkipRelaxed;
+        public bool SkipRelaxed;
         public readonly int RestFloors;
+        /// <summary>This call with its relaxed retry skipped (its hash leaves that out). The one place <see cref="SkipRelaxed"/> is set on a key already made: its own copy.</summary>
+        internal PlanKey Plainly()
+        {
+            var plainly = (PlanKey)MemberwiseClone();
+            plainly.SkipRelaxed = true;
+            return plainly;
+        }
         private readonly int m_hash;
 
         internal PlanKey(Vector2 a, Vector2 b, StairKit kit, LayoutGround ground, float? arriving, float? leaving, IReadOnlyList<Vector2>? corridor,
@@ -3176,14 +3168,35 @@ public static partial class RoadStairRuns
         }
         if (s_plans.TryGetValue(key, out StairPlan? cached)) return cached;
         if (Unlaid(a, b, corridor, ground, rules) is string refused) return s_plans[key] = new StairPlan { Reason = refused };
+        PlainLaid? plain = PlainOf(key);
+        if (plain is { Answers: true })
+        {
+            if (plain.Read != null) s_read.Add(plain.Plan, plain.Read);
+            return s_plans.Store(key, plain.Plan, plain.Paid);
+        }
         long began = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         // Laid ahead on a spare worker (LayoutsAhead): the same layout, stored here as if laid now.
         bool ahead = LayoutsAhead.Take(key, out StairPlan? laidAhead, out bool paid);
         StairPlan plan = ahead ? laidAhead! : LayOut(key, arriving, leaving, corridor, maxBuried, topLandings, footHeight, after, relayPads, facing, topFacing, apron, ring, intoLocation,
-            answers?.On(key.Ground, key.Generation));
+            answers?.On(key.Ground, key.Generation), plain);
         if (SearchStats.Enabled) SearchStats.Record(SearchStats.StairLayout, plan.Reached, !plan.Reached, plan.Pieces.Count, began);
         return ahead ? s_plans.Store(key, plan, paid) : s_plans[key] = plan;
     }
+
+    /// <summary>A call's layout laid with its relaxed retry skipped, whether its search paid the foot's ledge price and where it read
+    /// bodies: what the same call with the retry takes up from.</summary>
+    private sealed class PlainLaid
+    {
+        public readonly StairPlan Plan;
+        public readonly bool Paid;
+        public readonly StairKeepOut.ReadBox? Read;
+        public PlainLaid(StairPlan plan, bool paid, StairKeepOut.ReadBox? read) { Plan = plan; Paid = paid; Read = read; }
+        /// <summary>Whether it is the layout with the retry too: a search that reached is never searched again relaxed.</summary>
+        public bool Answers => Plan.Reached || Plan.RefusedReached;
+    }
+
+    /// <summary>The layout <paramref name="key"/>'s call was laid with its relaxed retry skipped, if it was; null for a call that skips it.</summary>
+    private static PlainLaid? PlainOf(PlanKey key) => key.SkipRelaxed ? null : s_plans.Plain(key.Plainly());
 
     /// <summary>The share of the allowance <see cref="Plan"/> gives a layout another follows if it fails (<see cref="RoadRules.HeldShare"/>).</summary>
     private static int ShareOf(bool retried, RoadRules rules) => retried ? rules.HeldShare : 1;
@@ -3220,7 +3233,7 @@ public static partial class RoadStairRuns
     /// thread: <see cref="StairLayout.Build"/>.</summary>
     private static StairPlan LayOut(PlanKey key, float? arriving, float? leaving, List<Vector2>? corridor, float maxBuried, int topLandings,
         float? footHeight, StairContinuation? after, bool relayPads, float? facing, float? topFacing, (Vector2 centre, float radius)? apron,
-        RoadEndRing? ring, Vector2? intoLocation, StairSupport.Answers? answers = null)
+        RoadEndRing? ring, Vector2? intoLocation, StairSupport.Answers? answers = null, PlainLaid? plain = null)
     {
         Func<Vector2, float>? onApron = apron is { } kept ? ApronDepth(kept.centre, kept.radius) : null;
         Func<Vector2, bool>? withinLip = onApron == null ? null : p => WithinLip(onApron(p));
@@ -3256,13 +3269,16 @@ public static partial class RoadStairRuns
         {
             StairPlan Once() => StairLayout.Build(key.A, key.B, key.Ground.Read, key.Width, key.Kit, key.Legs, arriving, leaving, corridor, key.Total,
                 key.Stall, topLandings, sunkFoot: true, maxBuried: maxBuried, footHeight: footHeight, after: after, relayPads: relayPads, facing: facing, topFacing: topFacing,
-                allowed: withinLip, exitAllowed: withinLip, ring: ring, intoLocation: intoLocation, answers: answers, restFloors: key.RestFloors);
+                allowed: withinLip, exitAllowed: withinLip, ring: ring, intoLocation: intoLocation, answers: answers, restFloors: key.RestFloors, plain: plain?.Plan);
             laid = StairKeepOut.Reading(Once, out read);
+            // Taken up from its plain search, it read and paid what that one did.
+            if (plain?.Read is StairKeepOut.ReadBox before) read.Grow(before.X0, before.X1, before.Z0, before.Z1);
+            if (plain is { Paid: true }) StairLayout.PaidBefore();
         }
         finally { StairLayout.LaneKeep = keep; StairLayout.CutFlight = cut; StairLayout.KeptOut = keptOut; StairLayout.HoldSwing = heldSwing; StairLayout.SkipRelaxedRetry = skipRelaxed; StairLayout.RelaxedBudgetDivisor = relaxedDiv; }
         // Shaped, no cut past the terrain's cap anywhere (RoadConstants.TerrainDeltaMax, as a deck flight's, StructureEnds.Flight).
         if (key.Shaped && laid.Reached && laid.MaxCut > RoadRules.OfNetwork.ShapedLimit && System.Threading.Interlocked.Increment(ref ShapedOverCap) > 0)
-            laid = new StairPlan { Reason = FormattableString.Invariant($"a cut {laid.MaxCut:F1} m deep, past the terrain's cap") };
+            laid = new StairPlan { Reason = FormattableString.Invariant($"a cut {laid.MaxCut:F1} m deep, past the terrain's cap"), RefusedReached = true };
         laid.Allowance = key.Total;
         if (key.KeepOut != null) s_read.Add(laid, read);
         return laid;

@@ -12265,15 +12265,17 @@ public static partial class RoadNetworkGenerator
     /// its stand-offs measured again), or keeps its tags (<see cref="LeaveOutFailedIslands"/>). With <paramref name="nothingGoes"/>
     /// (<see cref="KeepLoadedNetworkApart"/>: every predicate false) the points, laid roads and staircases are only tagged, and
     /// nothing of them or of the structure plans is made again; with <paramref name="neverShown"/> what goes was never shown
-    /// (StairStructures.ForgetOn). The one forgetting of the network
-    /// on some islands; main thread, no island worker running. How many stored point records, roads, crossings and staircases
+    /// (StairStructures.ForgetOn): it goes by its tag alone, in place, so other islands may be being built meanwhile: every store
+    /// takes it out under the lock, or cell by cell in the way, its writers add by, and moves nothing of another island's that its
+    /// worker holds. The one forgetting of the network
+    /// on some islands; main thread, otherwise no island worker running. How many stored point records, roads, crossings and staircases
     /// went.
     /// </summary>
     private static (int points, int starts, int crossings, int stairs) ForgetNetworkOn(Func<int, bool> byTag, Func<Vector2, bool> byPlace,
         Func<Vector2, bool> locationsOn, int? retag, bool nothingGoes = false, bool neverShown = false)
     {
         int starts, crossings;
-        var going = nothingGoes ? RoadSpatialGrid.Going.Nothing : new RoadSpatialGrid.Going(byTag, byPlace);
+        var going = nothingGoes ? RoadSpatialGrid.Going.Nothing : neverShown ? RoadSpatialGrid.Going.Hidden(byTag) : new RoadSpatialGrid.Going(byTag, byPlace);
         // A record standing at a point reaches half a road round it (a bank, a start, a pitch's middle, a staircase's end).
         const float reach = RoadConstants.RoadWidth * 0.5f;
         bool Takes(Vector2 p) => going.Takes(p, reach);
@@ -12332,8 +12334,8 @@ public static partial class RoadNetworkGenerator
     /// as it was. With <paramref name="folded"/>, its publish (<see cref="PublishStagedIsland"/>) had begun joining it to the
     /// published stores and failed before it joined the grid, shown or not: what the folds made untagged or merged goes as a
     /// failed island's does (<see cref="LeaveOutFailedIslands"/>: its landings and ways in, by its land), its counts are taken
-    /// back, and the held ground and the structure plans are made again from what is left. Main thread, its worker drained,
-    /// before CrossIslandReads.Discard.
+    /// back, and the held ground and the structure plans are made again from what is left: then no other island may be being built.
+    /// Main thread, its worker drained, before CrossIslandReads.Discard.
     /// </summary>
     internal static void ForgetStagedIsland(int tag, Func<Vector2, bool> onLand, bool folded = false) =>
         ForgetStagedIslands(new[] { (tag, onLand, folded) });

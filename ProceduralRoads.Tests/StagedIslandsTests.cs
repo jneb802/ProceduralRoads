@@ -366,12 +366,11 @@ public class StagedIslandsTests : IDisposable
         finally { go.Set(); read.Set(); StagedIslands.Drain(); CrossIslandReads.EndStaging(); }
     }
 
-    /// <summary>Islands built at once. An island stopped while another is being built is let go of but stays hidden
-    /// (out of every reader's sight) and is forgotten only once none is being built, since a forgetting replaces whole the stores
-    /// the other's worker writes; no island starts meanwhile. Each attempt has its own stop: stopping one leaves the other
-    /// building.</summary>
+    /// <summary>Islands built at once. An island stopped while another is being built is let go of and forgotten at once; one whose
+    /// publish had folded into the network stays hidden (out of every reader's sight) until none is being built, since the
+    /// structure plans are made again with it. Each attempt has its own stop: stopping one leaves the other building.</summary>
     [Fact]
-    public async System.Threading.Tasks.Task AnIslandStoppedBesideAnotherIsForgottenOnceNoneIsBuilt()
+    public async System.Threading.Tasks.Task AnIslandStoppedBesideAnotherIsForgottenAtOnceUnlessItHadFolded()
     {
         using var scope = new ValheimWorldScope().WithWorld(new HalfMistWorld()).WithZoneSystem().WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
@@ -387,8 +386,11 @@ public class StagedIslandsTests : IDisposable
 
             StagedIslands.Drain(five);
             Assert.Equal(new[] { 6 }, StagedIslands.Building.Select(a => a.Tag));
-            Assert.True(CrossIslandReads.IsHidden(5));
+            Assert.False(CrossIslandReads.IsHidden(5));
             Assert.False(six.Work.IsCompleted);
+            CrossIslandReads.Hide(5);
+            StagedIslands.Forget(5, _ => false, folded: true);
+            Assert.True(CrossIslandReads.IsHidden(5));
 
             go.Set();
             await six.Work;

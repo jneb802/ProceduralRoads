@@ -1127,18 +1127,20 @@ public static partial class DvergrViaduct
     }
 
     /// <summary>What hidden island <paramref name="tag"/>'s viaducts keep clear of let go of with it
-    /// (RoadNetworkGenerator.ForgetStagedIsland): its cells under a deck and its ends, everything else as it is. Main thread,
-    /// its worker drained and no other running: the shrink is read by no search.</summary>
+    /// (RoadNetworkGenerator.ForgetStagedIsland): its cells under a deck and its ends, everything else as it is, what
+    /// other islands' workers mark meanwhile too. Main thread, its worker drained.</summary>
     internal static void ForgetIsland(int tag)
     {
+        var entries = (ICollection<KeyValuePair<(int, int), (int tag, BridgeStructures.UnderDeck? deck)[]>>)s_standing;
         foreach (var cell in s_standing)
-        {
-            var kept = System.Array.FindAll(cell.Value, d => d.tag != tag);
-            if (kept.Length == cell.Value.Length) continue;
-            if (kept.Length == 0) s_standing.TryRemove(cell.Key, out _);
-            else s_standing[cell.Key] = kept;
-        }
-        s_anyStanding = !s_standing.IsEmpty;
+            // Again where another island's worker marked the cell between the read and the write.
+            while (s_standing.TryGetValue(cell.Key, out var decks))
+            {
+                var kept = System.Array.FindAll(decks, d => d.tag != tag);
+                if (kept.Length == decks.Length) break;
+                if (kept.Length == 0 ? entries.Remove(new(cell.Key, decks)) : s_standing.TryUpdate(cell.Key, kept, decks)) break;
+            }
+        s_anyStanding = CrossIslandReads.KeepsStaged(!s_standing.IsEmpty, t => t == tag);
         lock (s_laidGate)
         {
             var laid = s_laid;

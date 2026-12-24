@@ -452,6 +452,14 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
     }
 
+    private static void BeginStaged()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal(3, StagedIslands.Left);
+    }
+
     private static void FourIslands()
     {
         TwoIslands.Four = true;
@@ -520,6 +528,92 @@ public sealed class IslandSetRegenerationTests : IDisposable
         static (string[] points, string[] starts, int laid, int version) Network() =>
             (Points(east: false, addition: false).Concat(Points(east: true, addition: false)).ToArray(),
              Starts(east: false).Concat(Starts(east: true)).ToArray(), Laid(east: false) + Laid(east: true), RoadSpatialGrid.RoadNetworkVersion);
+    }
+
+    /// <summary>Two islands being built, each with a road stored: one goes back (land that road runs through is explored). What it built is
+    /// forgotten at once, beside the other's, which builds on; the third island and the one gone back start while it does, and
+    /// are published before it. A save meanwhile holds nothing of the island gone back and keeps it waiting. The islands no land
+    /// was explored on are, point for point, the ones a first load building every island first makes.</summary>
+    [Fact]
+    public void AnIslandGoneBackBesideAnotherHoldsNeitherTheNextIslandNorItsOwnNextStart()
+    {
+        FourIslands();
+        var more = new[] { (-4350f, -250f), (-4050f, -250f), (1500f, -250f), (2100f, -250f), (4050f, -250f), (4350f, -250f) };
+        foreach (var (x, z) in more)
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
+            });
+        var locations = ZoneSystem.instance!.m_locationInstances.Keys.ToHashSet();
+        var nobody = Array.Empty<(float x, float z)>();
+        Func<long?> memory = GenerationMemory.AvailableBytes;
+        GenerationMemory.AvailableBytes = () => null;
+        // Each island's roads held as its second is about to be stored, until it is let go on.
+        var roads = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        var held = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        var go = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        string[] On(Func<Vector2, bool> land) => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => land(p.p))
+            .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
+            .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        try
+        {
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
+            string[] First(Func<Vector2, bool> land) => allFirst.Where(p => land(p.p))
+                .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
+                .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+            RoadNetworkGenerator.Reset();
+            RoadParallel.Configured = 8;
+            var log = scope.CaptureLog();
+            BeginStaged();
+            RoadNetworkGenerator.BeforeRoadStorage = () =>
+            {
+                int me = CrossIslandReads.Me;
+                if (roads.AddOrUpdate(me, 1, (_, n) => n + 1) != 2) return;
+                held[me] = true;
+                while (!go.ContainsKey(me)) { RoadLifecycleManager.ThrowIfCancellationRequested(); System.Threading.Thread.Sleep(1); }
+            };
+            TickUntil(nobody, () => held.Count == 2);
+            StagedIslands.Attempt back = StagedIslands.Building[0], other = StagedIslands.Building[1];
+            Explore(back.Zones().First(z => !locations.Contains(z)));
+            TickUntil(nobody, () => back.Drained);
+            Assert.Empty(CrossIslandReads.On(back.Tag, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => back.OnLand(p.p)).ToList()));
+            Assert.NotEmpty(CrossIslandReads.On(other.Tag, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => other.OnLand(p.p)).ToList()));
+            RoadLifecycleManager.OnPrepareSave();
+            Assert.Equal(3, StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue()!)!.Islands.Count);
+            Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(), p => back.OnLand(p.p) || other.OnLand(p.p));
+
+            // The next frames start another beside it, and once that is published the last one, the other island building on.
+            var started = new List<StagedIslands.Attempt>();
+            for (int left = 2; left > 0; left--)
+            {
+                for (int frame = 0; frame < 3 && StagedIslands.Building.Count < 2; frame++) StagedIslands.Tick(nobody);
+                Assert.Equal(2, StagedIslands.Building.Count);
+                Assert.Same(other, StagedIslands.Building[0]);
+                started.Add(StagedIslands.Building[1]);
+                go[started[started.Count - 1].Tag] = true;
+                TickUntil(nobody, () => StagedIslands.Left == left);
+                Assert.True(StagedIslands.Publishes(other));
+            }
+            Assert.Contains(started, a => a.Tag == back.Tag);
+            go[other.Tag] = true;
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
+            Assert.NotEmpty(On(back.OnLand));
+            foreach (StagedIslands.Attempt island in started.Append(other).Where(a => a.Tag != back.Tag))
+            {
+                Assert.NotEmpty(On(island.OnLand));
+                Assert.Equal(First(island.OnLand), On(island.OnLand));
+            }
+        }
+        finally
+        {
+            for (int tag = 1; tag <= 4; tag++) go[tag] = true;
+            RoadNetworkGenerator.BeforeRoadStorage = null;
+            StagedIslands.End();
+            GenerationMemory.AvailableBytes = memory;
+        }
     }
 
     /// <summary>Modded peers while a staged queue builds (RoadNetworkSync, its one sender): a peer is sent the first

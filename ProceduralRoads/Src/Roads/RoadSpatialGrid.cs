@@ -1655,6 +1655,14 @@ public static partial class RoadSpatialGrid
             m_gone = m_kept = new LaidLines(Array.Empty<LaidRoad>());
         }
 
+        /// <summary>The records tagged by the islands <paramref name="byTag"/> takes, nothing else, whatever stands beside them:
+        /// islands hidden while they build (every record of theirs carries their tag), with others being built meanwhile.</summary>
+        internal static Going Hidden(Func<int, bool> byTag) => new(byTag);
+        private Going(Func<int, bool> byTag) : this() { m_byTag = byTag; HiddenAlone = true; }
+
+        /// <summary>Whether only hidden islands' records go (<see cref="Hidden"/>).</summary>
+        internal bool HiddenAlone { get; }
+
         internal Going(Func<int, bool> byTag, Func<Vector2, bool> onLand)
         {
             m_byTag = byTag;
@@ -1716,7 +1724,7 @@ public static partial class RoadSpatialGrid
     /// width: on the islands' land, or with its gone road or over a gone crossing's water where no kept road is as near) leave the
     /// network, with every laid road it takes (<see cref="Going.Goes"/>: by tag or a point on the land only)
     /// (RoadNetworkGenerator.ForgetNetworkOn: the islands an island set's regeneration builds again, by place; a generation's
-    /// islands that failed, by tag). With <paramref name="tag"/> what is left is the head's
+    /// islands that failed, by tag; islands hidden while they build, by tag alone, while others are being built, <see cref="Going.Hidden"/>). With <paramref name="tag"/> what is left is the head's
     /// network to grow, whatever format it was read from, its points and laid roads tagged <paramref name="tag"/>
     /// (<see cref="RoadPoint.island"/>, CrossIslandReads); without, it keeps its tags. Either way each kept laid road keeps its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>), and the record its laying turn, so the laid order is unchanged. Where
     /// anything went, its committed length is the kept laid roads' (<see cref="KeptLength"/>); unknown where it was unknown (a
@@ -1739,9 +1747,10 @@ public static partial class RoadSpatialGrid
             // The same roads in the same order, filed as they are.
             if (tag is int whose) RetagLaid(whose);
         }
+        else if (going.HiddenAlone) EmptyLaid(going);
         else lock (m_recordGate)
         {
-            var kept = s_laid.FindAll(laid => !going.Goes(laid));
+            var kept = s_laid.FindAll(laid => !laid.Emptied && !going.Goes(laid));
             roadsWent = s_laid.Exists(laid => going.Goes(laid) && !CrossIslandReads.IsHidden(laid.Island));
             int phase = s_laidPhase;
             bool phaseIslands = s_laidPhaseIslands;

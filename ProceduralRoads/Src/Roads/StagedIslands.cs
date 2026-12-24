@@ -115,7 +115,7 @@ internal static class StagedIslands
     internal static void StartersBuilt()
     {
         if (s_starting == StartingArea.Building) s_starting = StartingArea.Built;
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
     }
 
     /// <summary>The run's network (the starting area) is published (RoadLifecycleManager, after CompleteGeneration): the islands
@@ -414,7 +414,7 @@ internal static class StagedIslands
     internal static string? PauseForManualRoad()
     {
         if (ManualRoadNonPausableRefusal is string blocked) throw new System.InvalidOperationException(blocked);
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
         IReadOnlyList<Attempt> building = Building;
         if (building.Count == 0) return null;
         var pausing = new List<int>();
@@ -451,7 +451,7 @@ internal static class StagedIslands
             foreach (Attempt attempt in Building)
                 if (attempt.KeepCheckpoints && attempt.Work.IsCompleted) { DrainPausedAttempt(attempt); break; }
         }
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
     }
 
     /// <summary>Synchronous pause and drain for callers running without a frame loop (unit tests with OffMainThread unset):
@@ -467,7 +467,7 @@ internal static class StagedIslands
             if (work != null) Finish(work, attempt);
             else DrainPausedAttempt(attempt);
         }
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
     }
 
     /// <summary>What <paramref name="attempt"/>'s ended work failed of, null where it did not or was only stopped, however many of its
@@ -722,7 +722,7 @@ internal static class StagedIslands
         RoadNetworkGenerator.GenerationWork? work = s_held;
         if (work == null) return;
         if (!ReferenceEquals(work.World, WorldGenerator.instance) || !ReferenceEquals(s_zones, ZoneSystem.instance)) { End(); return; }
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
         // The run's starting area not published yet (TakeStarting): islands left for later only start, none is published ahead of it.
         if (s_starting == StartingArea.Built) return;
         // One island published a frame (its publish is main-thread work); the others' wait for the next frames.
@@ -1061,7 +1061,7 @@ internal static class StagedIslands
         if (!ReferenceEquals(BuildingIsland(attempt.Tag), attempt)) throw new System.InvalidOperationException("only an attempt being built is shown");
         attempt.Work.Wait();
         LetGo(attempt);
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
     }
 
     /// <summary>A joined attempt let go of: no attempt runs, its stop and threads disposed, the workers back to their count.</summary>
@@ -1087,25 +1087,28 @@ internal static class StagedIslands
     /// Main thread; cleared as the session ends (<see cref="End"/>).</summary>
     private static readonly HashSet<int> s_unforgotten = new HashSet<int>();
 
-    /// <summary>The islands stopped or failed while another was being built (several at once), hidden until none
-    /// is (<see cref="Forget"/>), by tag: what forgets them and whether their publish had folded. No island starts while any
-    /// waits here (<see cref="MayStartAnother"/>), so the islands being built end and these go. Main thread.</summary>
+    /// <summary>The islands whose forgetting waits (<see cref="Forget"/>), hidden until then, by tag: what forgets them and whether
+    /// their publish had folded. No island starts while any waits here (<see cref="MayStartAnother"/>), so what they wait for ends
+    /// and these go. Main thread.</summary>
     private static readonly Dictionary<int, (System.Func<Vector2, bool> onLand, bool folded)> s_toForget = new();
 
-    /// <summary>The islands left hidden for a forgetting (<see cref="s_toForget"/>) forgotten, once no island is being built.</summary>
-    private static void ForgetWhenNoneBuilds()
+    /// <summary>The islands whose forgetting need not wait (any longer) forgotten: a hidden island's work goes in place while other
+    /// hidden islands are being built (RoadNetworkGenerator.ForgetStagedIslands); what a publish had folded into the network
+    /// only once none is, as the held ground and the structure plans are made again with it. None while the run's
+    /// islands are built beside them (a staged first load's starting area, <see cref="TakeStarting"/>): those are not hidden.</summary>
+    private static void ForgetWaiting()
     {
-        // Nor while the run's islands are still built beside them (TakeStarting): their workers write the same stores.
-        if (Building.Count > 0 || s_toForget.Count == 0 || s_starting == StartingArea.Building) return;
-        ForgetAll();
+        if (s_toForget.Count == 0 || s_starting == StartingArea.Building) return;
+        bool others = Building.Any(a => !s_toForget.ContainsKey(a.Tag));
+        ForgetAll(folded => !folded || !others);
     }
 
-    /// <summary>Every island left hidden for a forgetting forgotten, in one pass over the network however many they are
+    /// <summary>Every waiting island <paramref name="now"/> takes (whether its publish had folded) forgotten, in one pass over the network however many they are
     /// (RoadNetworkGenerator.ForgetStagedIslands): a road built while several islands are being built stops them all at once.</summary>
-    private static void ForgetAll()
+    private static void ForgetAll(System.Func<bool, bool> now)
     {
         var going = new List<(int tag, System.Func<Vector2, bool> onLand, bool folded)>();
-        foreach (var left in s_toForget.OrderBy(f => f.Key).ToList())
+        foreach (var left in s_toForget.Where(f => now(f.Value.folded)).OrderBy(f => f.Key).ToList())
         {
             s_toForget.Remove(left.Key);
             if (s_unforgotten.Contains(left.Key)) continue;
@@ -1130,16 +1133,8 @@ internal static class StagedIslands
     internal static void Forget(int tag, System.Func<Vector2, bool> onLand, bool folded)
     {
         if (s_unforgotten.Contains(tag)) return;
-        // Another island being built writes the stores a forgetting replaces whole (RoadNetworkGenerator.ForgetNetworkOn): this
-        // one stays hidden, out of every reader's sight, and is forgotten once none is being built (ForgetWhenNoneBuilds).
-        // So do the run's islands while they are built (a staged first load's starting area, TakeStarting).
-        if (Building.Any(a => a.Tag != tag) || s_starting == StartingArea.Building)
-        {
-            s_toForget[tag] = s_toForget.TryGetValue(tag, out var was) ? (onLand, was.folded || folded) : (onLand, folded);
-            return;
-        }
-        s_toForget[tag] = (onLand, folded);
-        ForgetAll();
+        s_toForget[tag] = (onLand, folded || s_toForget.TryGetValue(tag, out var was) && was.folded);
+        ForgetWaiting();
     }
 
     /// <summary>Island <paramref name="tag"/>'s forgetting failed with <paramref name="error"/> (<see cref="Forget"/>, or its
@@ -1170,7 +1165,11 @@ internal static class StagedIslands
     {
         Attempt[] attempts = Building.ToArray();
         foreach (Attempt attempt in attempts) attempt.Stop.Cancel();
-        foreach (Attempt attempt in attempts) Drain(attempt, keepsCheckpoints: true, forgets);
+        foreach (Attempt attempt in attempts) Drain(attempt, keepsCheckpoints: true, forgets: false);
+        if (!forgets) return;
+        foreach (Attempt attempt in attempts)
+            if (CrossIslandReads.IsHidden(attempt.Tag) && !s_unforgotten.Contains(attempt.Tag)) s_toForget[attempt.Tag] = (attempt.OnLand, false);
+        ForgetWaiting();
     }
 
     /// <summary>
@@ -1208,7 +1207,7 @@ internal static class StagedIslands
         }
         if (!forgets) return;
         if (hidden) Forget(attempt.Tag, attempt.OnLand, folded: false);
-        ForgetWhenNoneBuilds();
+        ForgetWaiting();
     }
 
     /// <summary>

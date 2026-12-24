@@ -1975,7 +1975,7 @@ public sealed class StairStructures : IStructureSource
             }
         }
         foreach (StairRun run in gone) RoadStairRuns.ForgetFlightBody(run);
-        s_anyStanding = !s_standing.IsEmpty;
+        s_anyStanding = CrossIslandReads.KeepsStaged(!s_standing.IsEmpty, tag => gone.Any(run => run.Island == tag));
     }
 
     /// <summary>The runs of an island tag <paramref name="byTag"/> picks, or with an end where <paramref name="byPlace"/> picks, are

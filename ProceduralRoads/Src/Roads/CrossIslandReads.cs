@@ -78,7 +78,7 @@ internal static class CrossIslandReads
 
     /// <summary>
     /// The one rule for a store's "anything kept apart for a hidden island" flag (StagedMap's, StairStructures' hidden floors
-    /// and cells, PlacedLocations' staged landings: read before every overlay read, so a reader skips the lookup while nothing
+    /// and cells and the cells its staircases stand on, DvergrViaduct's under its decks, PlacedLocations' staged landings: read before every overlay read, so a reader skips the lookup while nothing
     /// is kept) wherever it may fall: a fold at an island's show, a forgetting, the store made again. <paramref name="holds"/>,
     /// the store's own emptiness read, is not enough alone: the worker of another hidden island may add its first entry (its
     /// writes, or its image read back on its own thread, IslandImage.Restore) and raise the flag between that read and the

@@ -122,6 +122,7 @@
 
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConnectionPlanner.cs" Link="ModSrc/RoadConnectionPlanner.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadParallel.cs" Link="ModSrc/RoadParallel.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/LoadingScreenPace.cs" Link="ModSrc/LoadingScreenPace.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.cs" Link="ModSrc/GenerationMemory.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Admission.cs" Link="ModSrc/GenerationMemory.Admission.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Machine.cs" Link="ModSrc/GenerationMemory.Machine.cs"/>

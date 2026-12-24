@@ -140,6 +140,8 @@ namespace ProceduralRoads
         private float m_nextTerrainSweep;
         private float m_nextWriteLine;
         private string? m_leavingShown;
+        private readonly LoadingScreenPace m_screen = new(() => (QualitySettings.vSyncCount, Application.targetFrameRate),
+            (vsync, rate) => { QualitySettings.vSyncCount = vsync; Application.targetFrameRate = rate; });
         private float m_nextLeavingLine;
 
         // Road terrain the zone-spawn path missed (see RoadTerrainModifier.SweepUnstamped).
@@ -151,11 +153,14 @@ namespace ProceduralRoads
             // (between Play now and its spawn nothing starts), except while the host waits to play on its starting area
             // (RoadLifecycleManager.WaitingToPlay): then the islands are built under the panel, nobody in the world yet.
             // Its frames flex the background island's workers (RoadParallel.Frame, BackgroundBudget), each change said:
-            // a pause or a resume at Info, a change of the worker count at Debug.
+            // a pause or a resume at Info, a change of the worker count at Debug. Not while the loading screen is held to its own
+            // pace (LoadingScreenPace): nobody plays, and its frames say nothing of the game's.
+            m_screen.Frame(RoadLifecycleManager.HostHasScreen && StagedIslands.Holds
+                && (StagedIslands.StartingAreaPending || RoadLifecycleManager.WaitingToPlay));
             if (StagedIslands.Holds)
             {
                 bool wasPaused = RoadParallel.Paused;
-                if (RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
+                if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
                 {
                     if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
                     else ProceduralRoadsLogger.LogDebug(budget);

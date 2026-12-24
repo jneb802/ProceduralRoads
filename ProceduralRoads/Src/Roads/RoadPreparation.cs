@@ -75,8 +75,14 @@ internal sealed class RoadPreparation : IDisposable
         if(++batch<128) return false;
         batch=0; return true;
     }
+    /// <summary>The steps run to their end in one go: no frame passes between them, so nothing is worth waiting for.</summary>
+    internal bool Draining { get; private set; }
+    /// <summary>It runs while the game is played (a staged queue prepared again), not under a loading screen: a long frame is seen, and
+    /// a frame waited costs nobody anything.</summary>
+    internal bool WhilePlaying;
     internal bool Advance(bool drain=false)
     {
+        Draining=drain;
         if(disposed) throw new ObjectDisposedException(nameof(RoadPreparation));
         if(Finished) return true;
         double begin=clock(); segmentStart=begin; advancing=true;

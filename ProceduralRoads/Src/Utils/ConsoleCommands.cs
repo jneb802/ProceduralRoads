@@ -31,6 +31,7 @@ public static class ConsoleCommands
 
     internal static bool GenerationBusy(Terminal.ConsoleEventArgs args)
     {
+        if (RoadLifecycleManager.LoadingNetwork) { args.Context.AddString(RoadLifecycleManager.StillLoading); return true; }
         if (!RoadLifecycleManager.IsGenerating) return false;
         args.Context.AddString("Road generation is in progress; use road_progress.");
         return true;

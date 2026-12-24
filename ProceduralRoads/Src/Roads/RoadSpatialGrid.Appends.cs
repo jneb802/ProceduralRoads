@@ -60,9 +60,7 @@ public static partial class RoadSpatialGrid
         if (older == RoadNetworkVersion) return new HashSet<Vector2s>();
         int after = s_appendParents.IndexOf(older);
         if (after < 0) return null;
-        var zones = new HashSet<Vector2s>();
-        foreach (Vector2s zone in GetZonesWithRoadPoints())
-            if (PendingPoints(GetRoadPointsInZone(zone), older).Count > 0) zones.Add(zone);
+        HashSet<Vector2s> zones = GetZonesWithRoadPoints(after);
         zones.UnionWith(RoadClearAreaManager.ZonesReached(after));
         foreach (var reach in s_appendReach)
             if (reach.Key > after) zones.UnionWith(reach.Value);
@@ -182,6 +180,7 @@ public static partial class RoadSpatialGrid
         if (tag <= 0 || CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not a shown island");
         int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
         int parent;
+        var changed = new HashSet<Vector2s>(reached);
         RoadNetworkGenerator.IslandNetworkChanged();
         m_roadCacheLock.EnterWriteLock();
         try
@@ -206,15 +205,19 @@ public static partial class RoadSpatialGrid
             if (s_appendParents.Count >= ManualRoadDraft.MaxAppends)
                 throw new InvalidOperationException($"The network holds the most appends a saved network may ({ManualRoadDraft.MaxAppends}); island {tag} cannot join it.");
             // Cells are replaced, never edited: a reader holding a cell's array holds it as it was.
-            foreach (var cell in restamped) m_roadPoints[cell.Key] = cell.Value;
+            foreach (var cell in restamped) { m_roadPoints[cell.Key] = cell.Value; changed.Add(ZoneOf(cell.Key)); }
             s_appendParents = new List<int>(s_appendParents) { parent };
             s_appendReach[addition] = new HashSet<Vector2s>(reached);
             RoadNetworkVersion = ComputeRoadNetworkVersion(m_roadPoints, worldSeed);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        StructureGround.ChangedIn(changed);
         VegetationClearing.AppendPublished(parent);
         return true;
     }
+
+    /// <summary>The zone a cell of the grid stands in.</summary>
+    private static Vector2s ZoneOf(Vector2i cell) => ZoneSystem.GetZone(new Vector3(cell.x * GridSize, 0f, cell.y * GridSize));
 
     // Caller holds the grid lock.
     private static void CheckAppend(int expectedVersion)
@@ -232,6 +235,9 @@ public static partial class RoadSpatialGrid
         IEnumerable<Vector2s>? reached = null, Action? built = null)
     {
         Before? before = null;
+        // Where it changes what structures are laid on (StructureGround.ChangedIn): the cells its points are filed in, those it raises
+        // and the zones its structures reach.
+        var changed = reached != null ? new HashSet<Vector2s>(reached) : new HashSet<Vector2s>();
         int worldSeed=WorldGenerator.instance?.GetSeed() ?? 0;
         RoadNetworkGenerator.IslandNetworkChanged();
 #if ROADS_TESTS
@@ -247,6 +253,8 @@ public static partial class RoadSpatialGrid
             float? length = build(addition, newPoints);
             float narrowest = s_narrowestFiled, widest = s_widestFit;
             NoteFiled(newPoints);
+            foreach (Vector2i cell in newPoints.Keys) changed.Add(ZoneOf(cell));
+            if (raised != null) foreach (var (at, _) in raised) changed.Add(ZoneOf(GetRoadGrid(at.p.x, at.p.y)));
             var combined = NewCells(m_roadPoints);
             foreach (var cell in newPoints)
             {
@@ -272,14 +280,17 @@ public static partial class RoadSpatialGrid
             RoadNetworkVersion=nextVersion;
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        StructureGround.ChangedIn(changed);
         if (before != null)
         {
             try { built!(); }
             catch
             {
                 TakeBack(before);
+                StructureGround.ChangedIn(changed);
                 throw;
             }
+            StructureGround.ChangedIn(changed); // its structures stand among those near them
         }
         // The clearing record moves with the network at once, before any bake or save reads it.
         VegetationClearing.AppendPublished(expectedVersion);

@@ -478,10 +478,23 @@ internal static class StagedIslands
         ForgetWhenNoneBuilds();
     }
 
+    /// <summary>What <paramref name="attempt"/>'s ended work failed of, null where it did not or was only stopped, however many of its
+    /// threads the stop ended at once; <paramref name="refused"/>: it ended on a checkpoint that could not be built on
+    /// (CheckpointWriter.Refused).</summary>
+    private static System.Exception? FaultOf(Attempt attempt, out bool refused)
+    {
+        refused = false;
+        System.Exception? fault = null;
+        if (attempt.Work.Exception is System.AggregateException error)
+            foreach (System.Exception e in error.Flatten().InnerExceptions)
+                if (e is CheckpointWriter.Refused) refused = true;
+                else if (e is not System.OperationCanceledException) fault ??= e;
+        return fault;
+    }
+
     private static void DrainPausedAttempt(Attempt attempt)
     {
-        bool faulted = attempt.Work.IsFaulted && attempt.Work.Exception!.GetBaseException() is not System.OperationCanceledException;
-        bool refused = attempt.Work.IsFaulted && attempt.Work.Exception!.GetBaseException() is CheckpointWriter.Refused;
+        bool faulted = FaultOf(attempt, out bool refused) != null;
         bool keep = attempt.KeepCheckpoints && !faulted && !refused;
         Drain(attempt, keepsCheckpoints: keep, forgets: true);
         if (keep && !s_unforgotten.Contains(attempt.Tag))
@@ -946,13 +959,8 @@ internal static class StagedIslands
         System.Exception? fault = null;
         foreach (var failed in work.FailedIslands)
             if (failed.number == attempt.Tag) fault = failed.error;
-        bool refusedCheckpoint = false;
-        if (attempt.Work.IsFaulted)
-        {
-            System.Exception baseError = attempt.Work.Exception!.GetBaseException();
-            if (baseError is CheckpointWriter.Refused) refusedCheckpoint = true;
-            else if (baseError is not System.OperationCanceledException) fault ??= baseError;
-        }
+        System.Exception? workFault = FaultOf(attempt, out bool refusedCheckpoint);
+        fault ??= workFault;
         if (fault == null && attempt.Work.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && Publishes(attempt))
         {
             LeavesQueue(work, place);
@@ -1081,7 +1089,34 @@ internal static class StagedIslands
     {
         // Nor while the run's islands are still built beside them (TakeStarting): their workers write the same stores.
         if (Building.Count > 0 || s_toForget.Count == 0 || s_starting == StartingArea.Building) return;
-        foreach (var left in s_toForget.OrderBy(f => f.Key).ToList()) Forget(left.Key, left.Value.onLand, left.Value.folded);
+        ForgetAll();
+    }
+
+    /// <summary>Every island left hidden for a forgetting forgotten, in one pass over the network however many they are
+    /// (RoadNetworkGenerator.ForgetStagedIslands): a road built while several islands are being built stops them all at once.</summary>
+    private static void ForgetAll()
+    {
+        var going = new List<(int tag, System.Func<Vector2, bool> onLand, bool folded)>();
+        foreach (var left in s_toForget.OrderBy(f => f.Key).ToList())
+        {
+            s_toForget.Remove(left.Key);
+            if (s_unforgotten.Contains(left.Key)) continue;
+            try
+            {
+#if ROADS_TESTS
+                RoadNetworkGenerator.StagedPublishStepForTests?.Invoke("forgetting");
+#endif
+                going.Add((left.Key, left.Value.onLand, left.Value.folded));
+            }
+            catch (System.Exception error) when (error is not System.OutOfMemoryException) { Unforgotten(left.Key, error); }
+        }
+        if (going.Count == 0) return;
+        try
+        {
+            RoadNetworkGenerator.ForgetStagedIslands(going);
+            foreach (var (tag, _, _) in going) CrossIslandReads.Discard(tag);
+        }
+        catch (System.Exception error) when (error is not System.OutOfMemoryException) { foreach (var (tag, _, _) in going) Unforgotten(tag, error); }
     }
 
     internal static void Forget(int tag, System.Func<Vector2, bool> onLand, bool folded)
@@ -1095,16 +1130,8 @@ internal static class StagedIslands
             s_toForget[tag] = s_toForget.TryGetValue(tag, out var was) ? (onLand, was.folded || folded) : (onLand, folded);
             return;
         }
-        s_toForget.Remove(tag);
-        try
-        {
-#if ROADS_TESTS
-            RoadNetworkGenerator.StagedPublishStepForTests?.Invoke("forgetting");
-#endif
-            RoadNetworkGenerator.ForgetStagedIsland(tag, onLand, folded);
-            CrossIslandReads.Discard(tag);
-        }
-        catch (System.Exception error) when (error is not System.OutOfMemoryException) { Unforgotten(tag, error); }
+        s_toForget[tag] = (onLand, folded);
+        ForgetAll();
     }
 
     /// <summary>Island <paramref name="tag"/>'s forgetting failed with <paramref name="error"/> (<see cref="Forget"/>, or its

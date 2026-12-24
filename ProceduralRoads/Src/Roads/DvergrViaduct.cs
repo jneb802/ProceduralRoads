@@ -1093,6 +1093,15 @@ public static partial class DvergrViaduct
         return kept;
     }
 
+    /// <summary>Every viaduct laid and every cell under a deck, as recorded, carrying <paramref name="tag"/> from now on
+    /// (RoadNetworkGenerator.KeepLoadedNetworkApart): the same viaducts and decks, another island's to an island's worker. Main
+    /// thread, no worker running.</summary>
+    internal static void RetagStanding(int tag)
+    {
+        foreach (var cell in s_standing) s_standing[cell.Key] = System.Array.ConvertAll(cell.Value, over => (tag, over.deck));
+        lock (s_laidGate) s_laidIslands = System.Array.ConvertAll(s_laidIslands, _ => tag);
+    }
+
     public static void ResetStanding()
     {
         s_standing.Clear();

@@ -234,9 +234,12 @@ public static class PlacedLocations
     {
         WorldGenerator world = RoadNetworkGenerator.GenerationWorld
             ?? throw new InvalidOperationException("placed LocationInstances are prepared with no world generator");
-        using var preparation = new RoadPreparation(p => PrepareSteps(natural, p, world, rules));
+        using var preparation = new RoadPreparation(p => PrepareSteps(natural, p, world, rules, sideBySide: true));
         preparation.Drain();
     }
+
+    /// <summary>The loading panel's words for <see cref="PrepareSteps"/>' own stage.</summary>
+    private const string RebuildingStage = "Rebuilding placed locations' ground";
 
     /// <summary><see cref="Prepare"/> as a road generation's preparation steps: one location a step, counted on
     /// its own stage of the loading panel. A generation passes its <paramref name="destinations"/>: each the game places after its
@@ -244,9 +247,10 @@ public static class PlacedLocations
     /// (<see cref="Predicted"/>), and made ready with the rest, so the one placed approach owner serves it as it serves a Location
     /// placed first. With <paramref name="whilePlaying"/> (a staged queue prepared again during play,
     /// RoadNetworkGenerator.BeginStagedResume) the locations made ready before stay readable while the steps run: each is made
-    /// ready again in place, with the same record and ground, never cleared first and missing for frames.</summary>
+    /// ready again in place, with the same record and ground, never cleared first and missing for frames. With
+    /// <paramref name="sideBySide"/> (a network read) they are made ready on several threads (RoadParallel.SideWork).</summary>
     internal static IEnumerable<bool> PrepareSteps(Func<float, float, float> natural, RoadPreparation preparation, WorldGenerator world,
-        RoadRules rules, IEnumerable<Vector2>? destinations = null, bool whilePlaying = false)
+        RoadRules rules, IEnumerable<Vector2>? destinations = null, bool whilePlaying = false, bool sideBySide = false)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (!whilePlaying)
@@ -260,12 +264,32 @@ public static class PlacedLocations
         RoadStairRuns.ForgetGround();
         if (destinations != null)
             foreach (Vector2 centre in destinations.Distinct())
-                if (Predicted(centre, world, rules) is PlacedLocationRecord predicted) Remember(predicted);
+            {
+                // A destination a step: one may read its prefab and build its predicted ground.
+                foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.ReadLoaded(centre, preparation, levellingOnly: true, () =>
+                    {
+                        if (Predicted(centre, world, rules) is PlacedLocationRecord predicted) Remember(predicted);
+                    }))) yield return step;
+                yield return true;
+            }
         var records = s_known.Values.ToList();
         if (records.Count == 0) yield break;
-        preparation.BeginStage("Rebuilding placed locations' ground", records.Count, "locations"); yield return true;
+        if (!sideBySide) { preparation.BeginStage(RebuildingStage, records.Count, "locations"); yield return true; }
         var unready = new List<PlacedLocationRecord>();
-        foreach (PlacedLocationRecord r in records)
+        if (sideBySide)
+        {
+            // Each on its own. Which are only aimed at is asked here first.
+            var aimed = new HashSet<PlacedLocationRecord>(records.Where(r => AimedOnly(r, world) && !Predictable(r.Centre, r.Prefab, r.Root, r.Ops, rules)));
+            var side = new RoadParallel.SideWork<PlacedLocationRecord, bool>(records, r =>
+            {
+                if (!aimed.Contains(r)) return PrepareOne(r, natural);
+                PrepareAimed(r, natural);
+                return true;
+            });
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(side, preparation, RebuildingStage, "locations"))) yield return step;
+            for (int i = 0; i < side.Count; i++) if (!side.Results[i]) unready.Add(records[i]);
+        }
+        else foreach (PlacedLocationRecord r in records)
         {
             // Placed only to aim at (the switch on, not on the preload list): its ground published, no landing to go onto; but one
             // whose landing its levelling alone settles (Predictable) is made ready, the one placed approach owner's to serve.

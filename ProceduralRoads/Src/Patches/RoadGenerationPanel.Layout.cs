@@ -94,9 +94,10 @@ internal static partial class RoadGenerationPanel
     internal static bool PlayShown(RoadGenerationProgress progress) => progress.PlayNow != RoadPlayNow.None;
     /// <summary>Whether Play now can be pressed: the starting area is ready and the host waits (phase "Waiting").</summary>
     internal static bool PlayEnabled(RoadGenerationProgress progress) => progress.PlayNow == RoadPlayNow.Ready && progress.Phase == "Waiting";
-    /// <summary>Whether the left footer button (Cancel / Return to menu) shows: always, including while the host waits for
+    /// <summary>Whether the left footer button (Cancel / Return to menu) shows: always but while a saved
+    /// network loads (nothing to discard, and soon over), including while the host waits for
     /// Play now (where it stays in place as "Return to menu", keeping the two-button footer layout without moving Play now).</summary>
-    internal static bool CancelShown(RoadGenerationProgress progress) => progress != null;
+    internal static bool CancelShown(RoadGenerationProgress progress) => progress.Phase != RoadLifecycleManager.LoadingPhase;
 
     /// <summary>Whether the left footer button (Cancel / Return to menu) can be pressed in <paramref name="progress"/>: while
     /// preparing or generating, retrying a return to menu, or waiting for Play now when no logout is already stopping the

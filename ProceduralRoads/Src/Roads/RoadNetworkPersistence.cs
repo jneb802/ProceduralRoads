@@ -410,11 +410,13 @@ public static class RoadNetworkPersistence
     /// The one owner of the saved network (docs/OWNERS.md).
     /// </summary>
     /// <param name="roadStartPoints">List to populate with loaded start points</param>
+    /// <param name="supports">Whether the cells the staircases' dressed supports stand on are indexed too
+    /// (StairStructures.RefreshSupportCells); else the caller does.</param>
     /// <returns>True if road data was found and loaded</returns>
     public static bool TryLoadGlobalRoadData(
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones)
+        HashSet<Vector2s> bridgeZones, bool supports = true)
     {
         Log.LogDebug("[LOAD] TryLoadGlobalRoadData called");
         LastLoadUnreadable = false;
@@ -444,7 +446,7 @@ public static class RoadNetworkPersistence
 
         Log.LogDebug($"[LOAD] Got {data.Length} bytes of road data, deserializing...");
         return ReadNetwork(key => metadataZdo.GetByteArray(key, null), received: false,
-            roadStartPoints, roadCrossings, bridgeZones);
+            roadStartPoints, roadCrossings, bridgeZones, supports);
     }
 
     /// <summary>Where the network's records are read from, by key: the metadata ZDO on the server, the package the server
@@ -487,7 +489,7 @@ public static class RoadNetworkPersistence
     private static bool ReadNetwork(RecordSource source, bool received,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones)
+        HashSet<Vector2s> bridgeZones, bool supports = true)
     {
         byte[]? data = source(GlobalRoadDataHash);
         if (data == null || data.Length == 0)
@@ -525,7 +527,7 @@ public static class RoadNetworkPersistence
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
                 // Re-index dressed support standing cells now that BuiltStairs is loaded.
-                StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
+                if (supports) StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
                 Log.LogInfo($"[LOAD] saved structures: {PlacedLocations.Count} location(s) placed before their roads " +
                             $"({source(PlacedLocationsHash)?.Length ?? 0} bytes), {StairStructures.Runs.Count} staircase(s) " +
                             $"({source(StairRunsHash)?.Length ?? 0} bytes), {BuiltBridges.Sites.Count} built bridge(s) " +
@@ -541,7 +543,7 @@ public static class RoadNetworkPersistence
             {
                 // Half a network is not a network: forget what was read, and
                 // say the save could not be read rather than that it is empty.
-                Log.LogError($"[LOAD] The {(received ? "received" : "saved")} road network could not be read: {ex}");
+                SayUnread(received, ex);
                 RoadSpatialGrid.Clear();
                 roadStartPoints.Clear();
                 roadCrossings.Clear();
@@ -571,6 +573,17 @@ public static class RoadNetworkPersistence
                      "It is left as it is and no new network is generated over it; the world has no roads this session. " +
                      "Use a build that reads it, or road_generate to replace it on purpose.");
         return false;
+    }
+
+    private static void SayUnread(bool received, Exception why) =>
+        Log.LogError($"[LOAD] The {(received ? "received" : "saved")} road network could not be read: {why}");
+
+    /// <summary>The saved network was read but could not be made ready to use, and all read of it is forgotten: said, and held to be
+    /// unreadable, so none is built over it (<see cref="LastLoadUnreadable"/>).</summary>
+    internal static void NotMadeReady(Exception why)
+    {
+        SayUnread(received: false, why);
+        LastLoadUnreadable = true;
     }
 
     /// <summary>The saved record of zones generated with the network in place (NetworkCutoff), if any.</summary>

@@ -153,6 +153,7 @@
         <Compile Include="../ProceduralRoads/Src/Patches/ZoneSystem.SpawnZone.cs" Link="ModSrc/ZoneSystem.SpawnZone.cs"/>
         <Compile Include="../ProceduralRoads/Src/Patches/RoadGenerationPanel.Layout.cs" Link="ModSrc/RoadGenerationPanel.Layout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.cs" Link="ModSrc/RoadLifecycleManager.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.Loading.cs" Link="ModSrc/RoadLifecycleManager.Loading.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.cs" Link="ModSrc/RoadSpatialGrid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Remembered.cs" Link="ModSrc/RoadSpatialGrid.Remembered.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Seams.cs" Link="ModSrc/RoadNetworkGenerator.Seams.cs"/>

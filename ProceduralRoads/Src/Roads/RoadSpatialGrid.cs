@@ -1645,6 +1645,15 @@ public static partial class RoadSpatialGrid
         private readonly LaidLines m_gone, m_kept;
         private readonly List<(Vector2 from, Vector2 to)> m_spans = new();
 
+        /// <summary>Nothing goes: what stands is only tagged anew (RoadNetworkGenerator.KeepLoadedNetworkApart).</summary>
+        internal static readonly Going Nothing = new();
+        private Going()
+        {
+            m_byTag = _ => false;
+            m_onLand = _ => false;
+            m_gone = m_kept = new LaidLines(Array.Empty<LaidRoad>());
+        }
+
         internal Going(Func<int, bool> byTag, Func<Vector2, bool> onLand)
         {
             m_byTag = byTag;
@@ -1672,8 +1681,12 @@ public static partial class RoadSpatialGrid
         internal bool Takes(Vector2 p, float reach)
         {
             if (m_onLand(p)) return true;
-            if (m_kept.Within(p, reach)) return false;
-            if (m_gone.Within(p, reach)) return true;
+            // What goes near it is asked first: most records stand near nothing that goes, and near many roads that are kept.
+            return (m_gone.Within(p, reach) || OverAGoneSpan(p)) && !m_kept.Within(p, reach);
+        }
+
+        private bool OverAGoneSpan(Vector2 p)
+        {
             foreach (var (from, to) in m_spans)
                 if (Geometry2D.DistanceToSegment(p, from, to) <= RoadConstants.RoadWidth) return true;
             return false;
@@ -1712,15 +1725,20 @@ public static partial class RoadSpatialGrid
     {
         // What a hidden island (CrossIslandReads.Hide) loses is not the published network's: its length stays as it is.
         int publishedGone = 0;
-        int removed = RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
+        int removed = ReferenceEquals(going, Going.Nothing) ? 0 : RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
         {
             bool goes = going.ByTag(rp.island) || going.Takes(rp.p, rp.w * 0.5f);
             if (goes && !CrossIslandReads.IsHidden(rp.island)) publishedGone++;
             return goes;
         });
-        bool roadsWent;
-        float? keptLength;
-        lock (m_recordGate)
+        bool roadsWent = false;
+        float? keptLength = null;
+        if (ReferenceEquals(going, Going.Nothing))
+        {
+            // The same roads in the same order, filed as they are.
+            if (tag is int whose) RetagLaid(whose);
+        }
+        else lock (m_recordGate)
         {
             var kept = s_laid.FindAll(laid => !going.Goes(laid));
             roadsWent = s_laid.Exists(laid => going.Goes(laid) && !CrossIslandReads.IsHidden(laid.Island));
@@ -2808,34 +2826,37 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
-    /// Every zone for which GetRoadPointsInZone is not empty: the zones a road
-    /// writes terrain into, found from the points instead of by asking each
-    /// zone in the world. Candidates come from each point's reach (the zone
-    /// square widened by the point's width, GetRoadPointsInZone's own bounds,
-    /// plus a zone of slack either way against rounding at the edges); each
-    /// candidate is then kept only if GetRoadPointsInZone finds points in it,
-    /// so the two agree zone for zone by construction.
+    /// Every zone for which GetRoadPointsInZone is not empty (of a point an append after the first <paramref name="after"/>
+    /// brought; -1: of any): the zones a road writes terrain into. Read from the points: a zone gathers from the cells round it
+    /// alone, so each cell's points are asked of its own zone and the eight round it, by that gather's own test
+    /// (<see cref="Gathers"/>), until each is known.
     /// </summary>
-    public static HashSet<Vector2s> GetZonesWithRoadPoints()
+    public static HashSet<Vector2s> GetZonesWithRoadPoints(int after = -1)
     {
-        var candidates = new HashSet<Vector2s>();
+        var zones = new HashSet<Vector2s>();
         if (!m_initialized)
-            return candidates;
+            return zones;
 
         CrossIslandReads.View view = CrossIslandReads.Capture();
+        var round = new List<(Vector2s zone, Vector3 at)>(9);
         m_roadCacheLock.EnterReadLock();
         try
         {
-            foreach (RoadPoint[] cell in m_roadPoints.Values)
+            foreach (KeyValuePair<Vector2i, RoadPoint[]> cell in m_roadPoints)
             {
-                foreach (RoadPoint rp in cell)
+                round.Clear();
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        var zone = new Vector2s(cell.Key.x + dx, cell.Key.y + dy);
+                        if (!zones.Contains(zone)) round.Add((zone, ZoneSystem.GetZonePos(zone)));
+                    }
+                foreach (RoadPoint rp in cell.Value)
                 {
-                    if (!view.Sees(rp.island)) continue;
-                    float reach = RoadConstants.HalfZoneSize + ZoneReach(rp.w);
-                    var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(rp.p, reach);
-                    for (int y = y0; y <= y1; y++)
-                        for (int x = x0; x <= x1; x++)
-                            candidates.Add(new Vector2s(x, y));
+                    if (round.Count == 0) break;
+                    if (rp.addition <= after || !view.Sees(rp.island)) continue;
+                    for (int i = round.Count - 1; i >= 0; i--)
+                        if (Gathers(round[i].at, rp)) { zones.Add(round[i].zone); round.RemoveAt(i); }
                 }
             }
         }
@@ -2843,11 +2864,6 @@ public static partial class RoadSpatialGrid
         {
             m_roadCacheLock.ExitReadLock();
         }
-
-        var zones = new HashSet<Vector2s>();
-        foreach (Vector2s zone in candidates)
-            if (GetRoadPointsInZone(zone).Count > 0)
-                zones.Add(zone);
         return zones;
     }
 

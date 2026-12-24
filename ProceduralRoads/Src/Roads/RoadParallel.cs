@@ -293,6 +293,167 @@ public static class RoadParallel
             $"Background road workers {was} -> {_workers} (of {Min} to {Max}): frame {frameMs:F1} ms, {collections} collection(s), reference {reference:F1} ms, {_referenceCollections:F1}");
     }
 
+    /// <summary>How long a frame waits for <see cref="SideWork{T, R}"/> (milliseconds): its threads work on while the frame is drawn.</summary>
+    private const double PartMs = 15;
+
+    /// <summary><paramref name="side"/> as a preparation's steps, a stage of its own: looked at once a frame (<see cref="PartMs"/>),
+    /// its items counted, or all of it at once where the preparation runs in one go. Left before its end (the load dropped, or
+    /// failed), its threads end first.</summary>
+    internal static System.Collections.Generic.IEnumerable<bool> Steps<T, R>(SideWork<T, R> side, RoadPreparation preparation, string stage, string unit)
+    {
+        preparation.BeginStage(stage, side.Count, unit); yield return true;
+        using (side)
+        {
+            bool ended = false;
+            while (!ended)
+            {
+                int before = side.Done;
+                ended = side.Advance(preparation.Draining ? double.PositiveInfinity : PartMs);
+                preparation.Checkpoint(side.Done - before);
+                preparation.EndSlice(); yield return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Work done for each of some items on as many threads as islands may be built on (<see cref="IslandWorkers"/>; with one, on
+    /// the calling thread), looked at a part at a time or done in one go: the results in the items' order, whichever ended first.
+    /// For a loaded network's own work (its locations' ground, its decks, its pieces), each item's independent of the others'. Its
+    /// threads work on between the parts (<see cref="Advance"/>), so what they read stands still until all is done or it is
+    /// disposed, which ends them (each after the item it is on). Once all have ended, the first in order that threw is thrown.
+    /// Each thread sees the network as the caller does (<see cref="CrossIslandReads.Tag"/>), and its buffers go with it. The
+    /// game's prefabs are read on the calling thread alone: the locations' footprints first, before any thread starts, and an
+    /// item that still asks for one (<see cref="NeedsThisThread"/>, TemporaryAssetRead.Read) is done again there once the others
+    /// have ended.
+    /// </summary>
+    internal sealed class SideWork<T, R> : System.IDisposable
+    {
+        private readonly System.Collections.Generic.IReadOnlyList<T> m_items;
+        private readonly System.Func<T, R> m_work;
+        private readonly R[] m_done;
+        private readonly System.Exception?[] m_failed;
+        /// <summary>Which items have ended, their result or their exception written before (1; read and written volatile).</summary>
+        private readonly int[] m_ended;
+        private readonly object m_gate = new();
+        private System.Threading.Thread[]? m_threads;
+        private int m_taken, m_working;
+        private volatile bool m_stopped;
+
+        internal SideWork(System.Collections.Generic.IReadOnlyList<T> items, System.Func<T, R> work)
+        {
+            m_items = items; m_work = work;
+            m_done = new R[items.Count];
+            m_failed = new System.Exception?[items.Count];
+            m_ended = new int[items.Count];
+        }
+
+        internal int Count => m_items.Count;
+        /// <summary>How many items are done: the first ones, in order.</summary>
+        internal int Done { get; private set; }
+
+        /// <summary>The results, once every item is done.</summary>
+        internal R[] Results => Done == Count ? m_done : throw new System.InvalidOperationException($"{Done} of {Count} done");
+
+        internal R[] ToEnd()
+        {
+            using (this) while (!Advance(double.PositiveInfinity)) { }
+            return m_done;
+        }
+
+        /// <summary>Its threads waited for, for <paramref name="milliseconds"/> at most; whether every item is done. On the calling
+        /// thread alone (one worker), items done for that long, at least one.</summary>
+        internal bool Advance(double milliseconds)
+        {
+            if (m_stopped) throw new System.ObjectDisposedException(nameof(SideWork<T, R>));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (m_threads == null && IslandWorkers <= 1)
+                while (Done < Count)
+                {
+                    m_done[Done] = m_work(m_items[Done]); Done++;
+                    if (clock.Elapsed.TotalMilliseconds >= milliseconds) break;
+                }
+            else if (Done < Count)
+            {
+                if (m_threads == null) Start(System.Math.Min(IslandWorkers, Count - Done));
+                bool working;
+                lock (m_gate)
+                {
+                    while (m_working > 0)
+                    {
+                        double left = milliseconds - clock.Elapsed.TotalMilliseconds;
+                        if (left <= 0) break;
+                        System.Threading.Monitor.Wait(m_gate, (int)System.Math.Min(System.Math.Ceiling(left), 1000));
+                    }
+                    working = m_working > 0;
+                }
+                for (; Done < Count && System.Threading.Volatile.Read(ref m_ended[Done]) != 0; Done++)
+                    if (m_failed[Done] is NeedsThisThread)
+                    {
+                        if (working) break;
+                        m_failed[Done] = null;
+                        m_done[Done] = m_work(m_items[Done]);
+                    }
+            }
+            if (Done < Count) return false;
+            foreach (System.Exception? e in m_failed)
+                if (e != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e).Throw();
+            return true;
+        }
+
+        private void Start(int threads)
+        {
+            RoadLocationProtection.Prime();
+            m_taken = Done;
+            int island = CrossIslandReads.Tag;
+            void Take()
+            {
+                try
+                {
+                    RoadNetworkGenerator.GenerationScratch.ForManualSearch(() => CrossIslandReads.On(island, () =>
+                    {
+                        t_sideBySide = true;
+                        while (!m_stopped)
+                        {
+                            int i = System.Threading.Interlocked.Increment(ref m_taken) - 1;
+                            if (i >= Count) break;
+                            try { m_done[i] = m_work(m_items[i]); }
+                            catch (System.Exception e) { m_failed[i] = e; }
+                            System.Threading.Volatile.Write(ref m_ended[i], 1);
+                        }
+                        return true;
+                    }));
+                }
+                finally { lock (m_gate) { m_working--; System.Threading.Monitor.PulseAll(m_gate); } }
+            }
+            m_threads = new System.Threading.Thread[threads];
+            for (int t = 0; t < threads; t++)
+            {
+                m_threads[t] = new System.Threading.Thread(Take) { IsBackground = true, Name = "ProceduralRoads network load" };
+                lock (m_gate) m_working++;
+                try { m_threads[t].Start(); }
+                catch { lock (m_gate) m_working--; throw; }
+            }
+        }
+
+        /// <summary>Its threads end, each after the item it is on: none reads the network after this.</summary>
+        public void Dispose()
+        {
+            m_stopped = true;
+            lock (m_gate) while (m_working > 0) System.Threading.Monitor.Wait(m_gate);
+        }
+    }
+
+    /// <summary>Whether this thread is one of several doing a loaded network's work side by side (<see cref="SideWork{T, R}"/>): it may
+    /// read none of the game's prefabs, which only the main thread can.</summary>
+    internal static bool SideBySide => t_sideBySide;
+    [System.ThreadStatic] private static bool t_sideBySide;
+
+    /// <summary>An item of <see cref="SideWork{T, R}"/> asked for what only the thread that called it may read.</summary>
+    internal sealed class NeedsThisThread : System.Exception
+    {
+        internal NeedsThisThread() : base("a prefab is read on the main thread alone") { }
+    }
+
     /// <summary>
     /// The threads a background island runs on (<see cref="BeginBackground"/>), below normal priority: its own task and its
     /// pricing (<see cref="Scheduler"/>), so no island work of the background runs at normal priority.

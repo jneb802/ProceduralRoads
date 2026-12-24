@@ -73,10 +73,12 @@ public static class IslandDetector
     }
     
     /// <summary>The grouping used by road generation, also exposed by road_islands.</summary>
-    public static List<Island> DetectRoadIslands(RoadRules rules)
+    public static List<Island> DetectRoadIslands(RoadRules rules) => DetectRoadIslands(WorldGenerator.instance,rules);
+    /// <summary><see cref="DetectRoadIslands(RoadRules)"/> of <paramref name="world"/>. Any thread.</summary>
+    internal static List<Island> DetectRoadIslands(WorldGenerator world,RoadRules rules)
     {
         List<Island>? result=null;
-        using var preparation=new RoadPreparation(p=>DetectRoadIslandsSteps(WorldGenerator.instance,rules,p,value=>result=value));
+        using var preparation=new RoadPreparation(p=>DetectRoadIslandsSteps(world,rules,p,value=>result=value));
         preparation.Drain(); return result!;
     }
     /// <summary>The islands, scanned to the world's land where the settings say (RoadRules.IslandScanToLand,

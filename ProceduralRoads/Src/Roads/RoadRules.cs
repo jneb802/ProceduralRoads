@@ -363,6 +363,11 @@ public sealed record RoadRules
         return ms.ToArray();
     }
 
+    /// <summary>Whether a network is laid in the world the same under <paramref name="other"/>: the settings a load lays it with
+    /// (<see cref="SerializeWriter"/>) are the same, however its roads are searched.</summary>
+    internal bool LaysTheSame(RoadRules? other) =>
+        other != null && (ReferenceEquals(this, other) || System.Linq.Enumerable.SequenceEqual(SerializeWriter(this), SerializeWriter(other)));
+
     /// <summary>The record <see cref="SerializeWriter"/> wrote, as <see cref="Default"/> with its values; null for no record
     /// (a network saved without one is laid with the ambient record's). A record of another format, or one whose length or values
     /// are not a record's, throws (the load keeps it unread).</summary>

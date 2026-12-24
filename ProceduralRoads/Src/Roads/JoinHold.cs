@@ -34,7 +34,7 @@ internal static class JoinHold
     internal const ZNet.ConnectionStatus Status = ZNet.ConnectionStatus.ErrorFull;
 
     /// <summary>Why joins are held, with how far generation is; null when nothing holds them. They are held while the world is
-    /// (<see cref="RoadLifecycleManager.HoldsTheWorld"/>): a generation building or stopping, or the host being asked about an
+    /// (<see cref="RoadLifecycleManager.HoldsTheWorld"/>): a generation building or stopping, a saved network loading, or the host being asked about an
     /// explored world's first network. A zone streamed meanwhile would have no roads. The one owner of joining a network (docs/OWNERS.md).</summary>
     internal static string? Reason
     {
@@ -44,6 +44,7 @@ internal static class JoinHold
             // The host waits to play on its starting area (Play now): its world is not entered yet. No progress is sent to
             // anyone; a peer joining after the host is in gets the network published by then (RoadNetworkSync).
             if (RoadLifecycleManager.WaitingToPlay) return $"{RoadLifecycleManager.Progress.Text}; the host has not entered the world yet";
+            if (RoadLifecycleManager.LoadingNetwork) return "the world's roads are still loading";
             if (!RoadLifecycleManager.IsGenerating) return "waiting for the host's answer about the explored world";
             var progress = RoadLifecycleManager.Progress;
             return $"{progress.Text}, {progress.ElapsedSeconds:F0} s in";

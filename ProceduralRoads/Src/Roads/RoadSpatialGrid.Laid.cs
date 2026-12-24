@@ -584,6 +584,18 @@ public static partial class RoadSpatialGrid
         lock (m_recordGate) { s_laid.Clear(); s_laidCount = 0; s_laidCells.Clear(); s_laidPhase = 0; s_laidPhaseIslands = false; s_laidCoversLength = true; }
     }
 
+    /// <summary>Every laid road carries <paramref name="tag"/> from now on (<see cref="ForgetOn(Going, int?)"/>, nothing going):
+    /// its place, its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>) stay.</summary>
+    private static void RetagLaid(int tag)
+    {
+        lock (m_recordGate)
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                s_laid[r] = new LaidRoad(laid.Pieces, tag, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length);
+            }
+    }
+
     /// <summary>Some laid roads' lines (their pieces' segments, a one-point piece as a point), filed by cell, for whether a point
     /// is within a distance of any of them (<see cref="ForgetOn"/>: a stored point goes with its road).</summary>
     private sealed class LaidLines

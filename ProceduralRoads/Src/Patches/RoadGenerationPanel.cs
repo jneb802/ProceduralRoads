@@ -195,7 +195,7 @@ internal static partial class RoadGenerationPanel
         string length=progress.TotalKilometres.HasValue ? $"{progress.TotalKilometres:F1} km committed" : "committed length unknown (legacy save)";
         bool starting=StartingRows(progress), waiting=PlayEnabled(progress);
         if(summary!=null) summary.text=waiting ? WaitingSummary(progress) : SummaryPrefix(progress)
-            + (progress.Phase=="Preparing" ? $"Preparing roads · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed" : stopped ? "Road generation stopped; unpublished roads discarded." :
+            + (progress.Phase==RoadLifecycleManager.LoadingPhase ? $"Loading this world's roads · {(int)progress.ElapsedSeconds}s" : progress.Phase=="Preparing" ? $"Preparing roads · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed" : stopped ? "Road generation stopped; unpublished roads discarded." :
             $"{length} · {progress.Completed - progress.Failed}/{progress.Total} islands complete{(progress.Failed > 0 ? $" · {progress.Failed} failed" : "")} · {visibleCount} island{(visibleCount==1?"":"s")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed");
         // While the host waits with the starting area's rows shown, the hint takes a strip at their foot (HintStrip, Relayout
         // lays the rows out above it); otherwise the status line fills the viewport when no row shows, as ever.

@@ -98,13 +98,10 @@ public class StagedIslandsTests : IDisposable
 
     /// <summary>The island the queue builds next: the nearest to a player, or to the world's centre with nobody in it, ties by
     /// the slowest to build (GenerationWork.SlowestFirst: weighted steep cells descending, <c>mistlands + steep</c>,
-    /// ties by steep cells then chosen order); never one a player is near enough to explore
-    /// (the game generates two zones round a player, so a player that far from the island's land and the ring round it holds
-    /// it, one zone further does not; only while a zone of it near the player is not generated yet).</summary>
+    /// ties by steep cells then chosen order); never one that waits.</summary>
     [Fact]
     public void TheIslandBuiltNextIsTheNearestAndNeverOneAPlayerIsNear()
     {
-        Island west = IslandOf(new Vector2Int(-30, 0));
         var nobody = Array.Empty<(float x, float z)>();
         // Place: (Mistlands cells, steep cells).
         var weight = new Dictionary<int, (int mistlands, int steep)>
@@ -126,31 +123,50 @@ public class StagedIslandsTests : IDisposable
         Assert.Equal(0, StagedIslands.Next(chosen, new[] { 0 }, p => weight[p], nobody, _ => false));
         Assert.Equal(-1, StagedIslands.Next(chosen, later, p => weight[p], nobody, _ => true));
         // A player in the world: the nearest island first, never one that waits (a player near enough,
-        // PlayersNear), ties in the slowest-first order; the islands keep their numbers, so the order changes no road.
+        // AboutToGenerate), ties in the slowest-first order; the islands keep their numbers, so the order changes no road.
         (float, float) At(float cells) => (cells * Cell, 0f);
         Assert.Equal(0, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(-50) }, _ => false));
         Assert.Equal(1, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(-50) }, p => p == 0));
         Assert.Equal(4, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(-50), At(410) }, p => p == 0));
         Assert.Equal(1, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(150) }, _ => false));
         Assert.Equal(-1, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(150) }, _ => true));
-
-        bool none(Vector2s _) => false;
-        HashSet<Vector2s> reach = StagedIslands.Reach(west);
-        Vector2 land = west.CellToWorld(west.Cells[0]);
-        (float, float) Away(int zones) => (land.x + zones * RoadConstants.ZoneSize, land.y);
-        Assert.True(StagedIslands.PlayersNear(reach, new[] { Away(0) }, none));
-        Assert.True(StagedIslands.PlayersNear(reach, new[] { Away(1 + StagedIslands.GeneratedRoundAPlayer) }, none));
-        Assert.False(StagedIslands.PlayersNear(reach, new[] { Away(2 + StagedIslands.GeneratedRoundAPlayer) }, none));
-        Assert.False(StagedIslands.PlayersNear(reach, nobody, none));
-        // A player near only zones of it generated already (built ground, the network's or planned round) holds nothing; one
-        // ungenerated zone of it near the player holds it.
-        Vector2s playerAt = ZoneSystem.GetZone(new Vector3(land.x, 0f, land.y));
-        Assert.False(StagedIslands.PlayersNear(reach, new[] { Away(0) }, _ => true));
-        Assert.True(StagedIslands.PlayersNear(reach, new[] { Away(0) }, z => z != playerAt));
     }
 
+    /// <summary>The zones the game generates next round a player, which hold an island whose reach they are in: as far as the
+    /// game's simulation distance says (near plus far zones, a square of them when classic, else a circle), only those not
+    /// generated yet.</summary>
+    [Theory]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 2, false)]
+    [InlineData(2, 2, true)]
+    [InlineData(6, 2, false)]
+    public void APlayerHoldsAnIslandAsFarAsTheGameGeneratesZonesRoundThem(int near, int far, bool classic)
+    {
+        using var scope = new ValheimWorldScope().WithZoneSystem();
+        ZoneSystem game = ZoneSystem.instance!;
+        game.m_simulationDistance = new SimulationDistance(near, far, classic);
+        Island island = IslandOf(new Vector2Int(-30, 0));
+        HashSet<Vector2s> reach = StagedIslands.Reach(island);
+        Vector2 land = island.CellToWorld(island.Cells[0]);
+        // The reach is the land's zone and the ring round it.
+        (float, float) Away(int x, int z) => (land.x + x * RoadConstants.ZoneSize, land.y + z * RoadConstants.ZoneSize);
+        bool Holds(params (float, float)[] players) => reach.Overlaps(StagedIslands.AboutToGenerate(players, game));
+        int total = near + far;
+        Assert.True(Holds(Away(0, 0)));
+        Assert.True(Holds(Away(1 + total, 0)));
+        Assert.False(Holds(Away(2 + total, 0)));
+        Assert.Equal(classic, Holds(Away(1 + total, 1 + total)));
+        Assert.True(Holds(Away(2 + total, 0), Away(0, -1 - total)));
+        Assert.False(Holds());
+
+        // Ground generated already holds nothing; one zone of the reach not generated yet holds it.
+        foreach (Vector2s zone in StagedIslands.AboutToGenerate(new[] { Away(0, 0) }, game)) game.m_generatedZones.Add(zone);
+        Assert.False(Holds(Away(0, 0)));
+        game.m_generatedZones.Remove(ZoneSystem.GetZone(new Vector3(land.x, 0f, land.y)));
+        Assert.True(Holds(Away(0, 0)));
+    }
     /// <summary>A peer counts where its character is now (its synced ZDO, ServerTerrainBake.PeerPosition) and where its lagging
-    /// reference position says (what the game generates round), so the staged queue's 2-zone bound sees a peer that moved since
+    /// reference position says (what the game generates round), so the staged queue sees a peer that moved since
     /// its last reference position; a peer with no character yet counts at its reference position, and the host's own player
     /// counts too.</summary>
     [Fact]

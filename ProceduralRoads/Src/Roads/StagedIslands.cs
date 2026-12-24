@@ -303,32 +303,34 @@ internal static class StagedIslands
     /// <summary>The held run's chosen islands in their order (<see cref="Take"/>), for <see cref="Next"/> and the manual-road refusals without a new list.</summary>
     private static IReadOnlyList<Island> s_chosen = System.Array.Empty<Island>();
 
-    /// <summary>How many zones round a player's zone the game generates (ZoneSystem's active area 1 plus its distant area 1,
-    /// the ghost zones the server makes round each peer): a player that near an island's reach may explore it at any moment.</summary>
-    internal const int GeneratedRoundAPlayer = 2;
-
     /// <summary>
-    /// Whether any of <paramref name="players"/> is near enough for the game to generate a zone of <paramref name="reach"/> not
-    /// <paramref name="generated"/> yet: the bound on cancels (a player near only
-    /// zones of it already generated does not hold it). Only a zone generated during the build cancels it (<see cref="BeforeZoneRead"/>),
-    /// so an island does not start while a player is that near one, a cancel takes a player arriving during its build, and
-    /// the island cancelled waits until no player is that near an ungenerated zone of it and is then built round every zone
-    /// explored so far: at most one cancel per arrival, never a loop. A zone generated already is the network's or explored
-    /// (planned round): the island writes into it only at its publish, as any append does.
+    /// The zones the game generates next with <paramref name="players"/> where they are: those not generated yet that
+    /// ZoneSystem.CreateGhostZones makes round the host's own player and each peer, by the server's own simulation distance (near
+    /// plus far, a square of zones when classic, else a circle) whatever a peer's setting. An island whose
+    /// <see cref="Reach"/> holds one of them does not start: only a zone generated during its build cancels it
+    /// (<see cref="BeforeZoneRead"/>). It waits as long as the game takes to generate them, not until the players leave: a
+    /// player on ground generated already holds nothing. A player who then moves on brings new zones into that distance, and
+    /// one of them in the island's reach cancels its build, so a player exploring along its shore may cancel it again and again;
+    /// each time it is built round every zone explored so far. A zone generated already is the network's or explored (planned
+    /// round): the island writes into it only at its publish, as any append does.
     /// </summary>
-    internal static bool PlayersNear(HashSet<Vector2s> reach, IReadOnlyList<(float x, float z)> players, System.Func<Vector2s, bool> generated)
+    internal static HashSet<Vector2s> AboutToGenerate(IReadOnlyList<(float x, float z)> players, ZoneSystem game)
     {
+        var zones = new HashSet<Vector2s>();
+        SimulationDistance distance = game.m_simulationDistance;
+        int total = distance.TotalSimulationDistance;
         foreach (var (x, z) in players)
         {
             Vector2s at = ZoneSystem.GetZone(new Vector3(x, 0f, z));
-            for (int dx = -GeneratedRoundAPlayer; dx <= GeneratedRoundAPlayer; dx++)
-                for (int dy = -GeneratedRoundAPlayer; dy <= GeneratedRoundAPlayer; dy++)
+            for (int dx = -total; dx <= total; dx++)
+                for (int dy = -total; dy <= total; dy++)
                 {
                     var zone = new Vector2s(at.x + dx, at.y + dy);
-                    if (reach.Contains(zone) && !generated(zone)) return true;
+                    if ((distance.IsClassic || game.ZonesWithinRadius(at, zone, total, ghostZone: true)) && !game.IsZoneGenerated(zone))
+                        zones.Add(zone);
                 }
         }
-        return false;
+        return zones;
     }
 
     /// <summary>The places of the islands said to wait for players to leave (said once per wait). Main thread.</summary>
@@ -727,7 +729,7 @@ internal static class StagedIslands
     /// The staged queue's frame (the plugin's Update, after RoadLifecycleManager.Tick), main thread: the island being built
     /// published or forgotten once its work ends (<see cref="Finish"/>); with none running, the next island left for later
     /// started (<see cref="Next"/>: the nearest a player, or the world's centre until one is in, never one a
-    /// player is near, <see cref="PlayersNear"/>), or, the queue empty, the session let go of. Nothing starts while
+    /// player is about to explore, <see cref="AboutToGenerate"/>), or, the queue empty, the session let go of. Nothing starts while
     /// <paramref name="players"/> is null (a host with a screen not yet spawned and not waiting to play: between Play now and
     /// its spawn, RoadLifecycleManager.WaitingToPlay), nor a saved queue's preparation
     /// (<see cref="Resume"/>, stepped here first). A world gone under the queue ends it.
@@ -761,7 +763,8 @@ internal static class StagedIslands
         // A manual road's search or commit in flight (ManualRoads.Busy) goes first: no island starts under it (ManualRoadRefusal).
         if (players == null || ManualRoads.Busy || !MayStartAnother(work)) return;
         IReadOnlyList<Attempt> building = Building;
-        int next = Next(s_chosen, work.Later, work.Slowness, players, place => building.Any(a => a.Tag == place + 1) || Waits(work, place, players));
+        HashSet<Vector2s> exploring = AboutToGenerate(players, ZoneSystem.instance);
+        int next = Next(s_chosen, work.Later, work.Slowness, players, place => building.Any(a => a.Tag == place + 1) || Waits(work, place, exploring));
         if (next >= 0) StartLater(work, next);
     }
 
@@ -801,11 +804,11 @@ internal static class StagedIslands
     private static bool s_heldForMemory;
     private static readonly System.Diagnostics.Stopwatch s_memoryRead = new();
 
-    /// <summary>Whether the island in place <paramref name="place"/> waits for <paramref name="players"/> to leave
-    /// (<see cref="PlayersNear"/>), said once per wait.</summary>
-    private static bool Waits(RoadNetworkGenerator.GenerationWork work, int place, IReadOnlyList<(float x, float z)> players)
+    /// <summary>Whether the island in place <paramref name="place"/> waits for players: the game is about to generate a zone of its
+    /// reach (<paramref name="exploring"/>, <see cref="AboutToGenerate"/>). Said once per wait.</summary>
+    private static bool Waits(RoadNetworkGenerator.GenerationWork work, int place, HashSet<Vector2s> exploring)
     {
-        if (!PlayersNear(ReachOf(work, place), players, zone => ZoneSystem.instance.IsZoneGenerated(zone))) { s_heldForPlayers.Remove(place); return false; }
+        if (!ReachOf(work, place).Overlaps(exploring)) { s_heldForPlayers.Remove(place); return false; }
         if (s_heldForPlayers.Add(place))
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
                 $"Staged island {place + 1} (id {work.Islands[place].Island.Id}) waits: a player is near enough to explore new land of it; built once nobody is");
@@ -813,7 +816,7 @@ internal static class StagedIslands
     }
 
     /// <summary>Of the places <paramref name="later"/> in <paramref name="chosen"/>, the island built next,
-    /// never one that <paramref name="waits"/> (a player near enough to explore new land of it, <see cref="PlayersNear"/>). Before
+    /// never one that <paramref name="waits"/> (a player about to explore new land of it, <see cref="AboutToGenerate"/>). Before
     /// any player is in the world (<paramref name="players"/> empty: a hosted world's host waiting to play, a dedicated server
     /// nobody joined) the one with a land cell's centre nearest the world's centre, where a new player starts; once a player is in,
     /// the one nearest any of <paramref name="players"/> (RoadRockPolicy.NearestReferenceDistanceSquared). Ties go to the slowest to
@@ -1215,7 +1218,7 @@ internal static class StagedIslands
     /// zone this spawn generates while a queue holds its session is recorded as explored (<see cref="s_explored"/>), and each
     /// attempt whose island's reach that new zone is in is drained first (<see cref="Drain"/>, a main-thread wait as long as its
     /// worker's next stop check, said with the cancel) and its island built again, in its place in the order, once no player is near it
-    /// (<see cref="Next"/>, <see cref="PlayersNear"/>), round the new zone. Nothing where no queue holds one.</summary>
+    /// (<see cref="Next"/>, <see cref="AboutToGenerate"/>), round the new zone. Nothing where no queue holds one.</summary>
     internal static void BeforeZoneRead(Vector2s zone)
     {
         bool generates = !ZoneSystem.instance.IsZoneGenerated(zone);

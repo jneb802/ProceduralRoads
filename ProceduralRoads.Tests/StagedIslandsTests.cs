@@ -684,13 +684,15 @@ public class StagedIslandsTests : IDisposable
             }
             Assert.False(StagedIslands.Holds);
             Assert.Equal(appendsBefore + 3, RoadSpatialGrid.AppendCount); // 1 manual road + 2 staged islands.
-            // The paused island built on from checkpoint #1 (next checkpoint numbered >= 2, never restarted from 1).
+            // The paused island built on from checkpoint #1 (its pricing, written again under that number until it is done, then the next).
             lock (replacedNumbers)
             {
                 int[] forPaused = replacedNumbers.Where(r => r.tag == pausedTag).Select(r => r.number).ToArray();
                 Assert.True(forPaused.Length >= 2, $"expected resumed checkpoints for island {pausedTag}, saw [{string.Join(", ", forPaused)}]");
                 Assert.Equal(1, forPaused[0]);
-                Assert.Equal(2, forPaused[1]);
+                Assert.Equal(new[] { 1, 2 }, forPaused.Distinct().Take(2));
+                Assert.Equal(forPaused.OrderBy(n => n), forPaused);
+                Assert.Contains(log, l => l.Contains($"Staged island {pausedTag} builds on from its checkpoint 1"));
             }
             // Roads exist on all three islands (west + manual road, middle, far east).
             var allPoints = RoadSpatialGrid.SnapshotAllRoadPoints();

@@ -91,6 +91,43 @@ public class CheckpointWriterTests : IDisposable
         }
     }
 
+    /// <summary>A round's pricing is one checkpoint: written again as it goes and once more when all is priced, and in a new session built
+    /// on from it, each time in the newest's place, the ones before it as they are.</summary>
+    [Fact]
+    public void ARoundsPricingIsOneCheckpointWrittenAgainAsItGoes()
+    {
+        RoadNetworkGenerator.Reset();
+        CrossIslandReads.Hide(3);
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        Assert.Null(CheckpointWriter.BuildsOn(3));
+        static RoadNetworkGenerator.IslandRoute.Round Round(bool connected) =>
+            new(new List<RoadConnectionPlanner.Location> { new("a", default, 1f) }, 1, replacement: false) { Connected = connected };
+        RoadNetworkGenerator.IslandRoute route = new() { Planning = Round(connected: false) };
+        var numbers = new List<int>();
+        CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced") lock (numbers) numbers.Add(kept.Number); };
+        void Write(RoadNetworkGenerator.IslandRoute of, int after, int count)
+        {
+            using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, after))
+                for (int i = 0; i < count; i++) { of.Target++; RoadNetworkGenerator.RouteCheckpoint!(of); }
+        }
+        Write(route, 0, 3);
+        Assert.False(File.Exists(Path.Combine(m_root, "island-3.ckpt.prev")));
+        CheckpointStore.Kept kept = store.Read(3, out _)!;
+        // Built on from: priced further, then all priced, then two steps.
+        RoadNetworkGenerator.IslandRoute resumed = RoadNetworkGenerator.IslandRoute.Decode(kept.Route);
+        Assert.Equal(3, resumed.Target);
+        using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, kept.Number))
+        {
+            RoadNetworkGenerator.RouteCheckpoint!(resumed);
+            resumed.Planning = Round(connected: true);
+            for (int i = 0; i < 3; i++) { resumed.Target++; RoadNetworkGenerator.RouteCheckpoint!(resumed); }
+        }
+        Assert.Equal(new[] { 1, 1, 1, 1, 1, 2, 3 }, numbers);
+        Assert.Equal(4, RoadNetworkGenerator.IslandRoute.Decode(store.Read(3, out _, null, _ => false, out _)!.Route).Target - 2);
+        Assert.Equal(3, Directory.GetFiles(m_root, "island-3.*").Length);
+    }
+
     /// <summary>The older checkpoints an island keeps are sparser the older, its first always among them, so it goes back
     /// (CheckpointWriter.BuildsOn) to the last one before its first road through a zone explored since, never more than twice as far
     /// back from its newest as it must, or to its first; the later ones go, and its next checkpoints are written on from there.</summary>

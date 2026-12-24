@@ -116,18 +116,24 @@ public static partial class RoadNetworkGenerator
         float? Price(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
             if (asked.TryGetValue((a.Position, b.Position), out float? known) || asked.TryGetValue((b.Position, a.Position), out known)) return known;
-            float? cost = WithIslandNetworkVersion(pricingVersion, () => CrossIslandReads.On(island,()=>PriceAs(a,b)));
+            bool searched = false;
+            float? cost = WithIslandNetworkVersion(pricingVersion, () => CrossIslandReads.On(island,()=>PriceAs(a,b,out searched)));
             asked[(a.Position, b.Position)] = cost;
+            // Kept as it goes (RouteCheckpoint): pricing an island can take many minutes. Only on the island's own thread, which
+            // prices among the others; what they price meanwhile is kept with it, or with the next.
+            if (searched) RouteCheckpoint?.Invoke(route);
             return cost;
         }
-        float? PriceAs(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
+        float? PriceAs(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b,out bool searched)
         {
+            searched = false;
             RoadLifecycleManager.ThrowIfCancellationRequested();
             // A background island's pause point (low frame rate): nothing is held here.
             StagedIslands.WaitWhilePaused();
             Vector2 from=Ground(a),to=Ground(b);
             if (OpenSeaOnLine(world,from,to)) return null;
             var pricer = RoadParallel.PricingWorkers > 1 ? pricers.Value! : finder;
+            searched = true;
             var path=pricer.FindPath(from,to,pricer.PricingIterations,new RoadLocationProtection.Targets(Location(a),Location(b)));
             float? cost = path != null && path.Count>=2 ? pricer.LastPathCost : null;
             if (cost is float c && !float.IsNaN(c) && !float.IsInfinity(c)) prices[(a.Position, b.Position)] = c;
@@ -144,13 +150,16 @@ public static partial class RoadNetworkGenerator
         // written to the island's network since, it fails again the same way (FailedJoins), so it is not run again.
         var joins = new FailedJoins(Join, route.FailedJoins);
         route.Joins = joins;
-        // The routing's checkpoint (RouteCheckpoint): after a step that wrote a road, its bookkeeping done, or where forced (a
-        // round priced). Never inside a step: a join's refused tries and the road it then builds are one step.
+        // The routing's checkpoint (RouteCheckpoint): after a step that wrote a road or searched for one in vain (what failed is not
+        // tried again), its bookkeeping done, or where forced (a round priced). Never inside a step: a join's refused tries and the
+        // road it then builds are one step.
         int written = m_islandRoads;
+        long searches = finder.SearchesAsked;
         void Stepped(bool priced = false)
         {
-            if (!priced && m_islandRoads == written) return;
+            if (!priced && m_islandRoads == written && finder.SearchesAsked == searches) return;
             written = m_islandRoads;
+            searches = finder.SearchesAsked;
             RouteCheckpoint?.Invoke(route);
         }
         // One round of the planner over these locations (the start first), then the second attempt for each Location from

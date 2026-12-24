@@ -575,12 +575,17 @@ public partial class RoadPathfinder
     /// <summary>The open set's entry for "ended at end <c>e</c>", priced with what ending there costs: never a cell.</summary>
     private const int FinishMark = int.MinValue;
 
+    /// <summary>How many searches this pathfinder was asked, one answered from memory among them: whether a step of an island's
+    /// routing did work a checkpoint should keep (RoadNetworkGenerator.RouteIsland).</summary>
+    internal long SearchesAsked { get; private set; }
+
     /// <summary>The search (<see cref="SearchCore"/>), or, while this pathfinder remembers its searches
     /// (<see cref="RemembersSearches"/>), the one it made already on the same network with the same asking, answered as it was
     /// (<see cref="Remembered"/>).</summary>
     private List<Vector2>? FindPathCore(IReadOnlyList<(Vector2 at, float cost)> starts, IReadOnlyList<(Vector2 at, float cost)> ends,
         Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations, int? iterationLimit, Vector2? joinedThrough)
     {
+        SearchesAsked++;
         if (!RemembersSearches) return SearchCore(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough);
         SearchAsked asked = Asking(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough);
         if (Recall(asked) is SearchAnswered known) return Replay(known, exemptStart, exemptEnd, locations);

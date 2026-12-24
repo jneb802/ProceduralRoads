@@ -13,7 +13,7 @@ namespace ProceduralRoads;
 /// (RoadNetworkGenerator.RouteCheckpoint: its routing and its image, made on its own thread) and goes on only once it is on the disk.
 /// A road that begins to be stored on such an island takes the permit first (<see cref="BeforeStoring"/>) and holds it until its
 /// island's next checkpoint is on the disk: so at any moment at most one stored road, over every island, is not yet in a checkpoint,
-/// and a stop at any moment repeats at most that one. Each checkpoint is of its island's attempt (StagedIslands.Attempt.Generation):
+/// and a stop at any moment repeats at most that one, with the pairs being priced or the one step of searches in hand. Each checkpoint is of its island's attempt (StagedIslands.Attempt.Generation):
 /// an attempt let go of (<see cref="Forget"/>) has none put in place from then on and its files deleted. No wait here waits on the game's thread: the writer reads only the disk, and
 /// every wait ends with the island's stop (a drain). A disk that refuses a write (full, gone) stalls the writer, said once: islands
 /// go on to their next road and wait there, the queue starts none (StagedIslands), and the write is tried again at each save
@@ -40,9 +40,10 @@ internal static class CheckpointWriter
         internal readonly CheckpointStore.Kept Kept;
         internal readonly long Attempt;
         internal readonly CancellationToken Stop;
+        internal readonly bool Again;
         internal readonly ManualResetEventSlim Done = new(false);
         internal bool Written;
-        internal Job(CheckpointStore.Kept kept, long attempt, CancellationToken stop) { Kept = kept; Attempt = attempt; Stop = stop; }
+        internal Job(CheckpointStore.Kept kept, long attempt, CancellationToken stop, bool again) { Kept = kept; Attempt = attempt; Stop = stop; Again = again; }
     }
 
     private static readonly object s_gate = new();
@@ -360,7 +361,7 @@ internal static class CheckpointWriter
                 store = s_store!;
             }
             // An attempt let go of meanwhile (Forget): the store refuses what it handed over, before or after its bytes are written.
-            try { job.Written = store.Write(job.Kept, job.Attempt); }
+            try { job.Written = store.Write(job.Kept, job.Attempt, job.Again); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 bool first;
@@ -456,7 +457,11 @@ internal static class CheckpointWriter
                 $"Staged generation: island {writing.Tag}'s checkpoint could not be made; it is built on without checkpoints (after a stop it is built again from its last one): {e}");
             return;
         }
-        var job = new Job(new CheckpointStore.Kept(writing.Tag, ++writing.Number, routing, image, writing.Chain, writing.Zones?.Invoke()), writing.Attempt, writing.Stop);
+        // A round's pricing is one checkpoint, written again as it goes and once all is priced (IslandRoute.KeptPricing).
+        bool again = route.KeptPricing && writing.Number > 0;
+        route.KeptPricing = route.Pricing;
+        if (!again) writing.Number++;
+        var job = new Job(new CheckpointStore.Kept(writing.Tag, writing.Number, routing, image, writing.Chain, writing.Zones?.Invoke()), writing.Attempt, writing.Stop, again);
         lock (s_gate)
         {
             if (s_store == null) throw new OperationCanceledException("the checkpoint store was closed under a running island");

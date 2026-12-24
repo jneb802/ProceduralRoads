@@ -155,12 +155,13 @@ internal sealed partial class CheckpointStore
     /// <summary>
     /// <paramref name="kept"/>, of island attempt <paramref name="attempt"/>, written durably as its island's newest checkpoint, the
     /// newest before it kept as the previous and the previous before it by its number while <see cref="StillKept"/> says so: written whole to a file of its own and flushed to the disk, then put in place in one
-    /// replace on the same volume (a first one moved in). False, and nothing of it left, when the attempt was let go of
+    /// replace on the same volume (a first one moved in). With <paramref name="again"/> it takes the place of the newest, of the same
+    /// number (a round's pricing further on), the ones before it as they are. False, and nothing of it left, when the attempt was let go of
     /// (<see cref="Forget"/>) before its file was put in place: asked before anything is written and again at the replace, so a
     /// write late for its attempt never lands. Throws what the disk throws (full, gone, refused); the newest and previous stay as
     /// they were until the replace.
     /// </summary>
-    internal bool Write(Kept kept, long attempt)
+    internal bool Write(Kept kept, long attempt, bool again = false)
     {
         string writing = Writing(kept.Tag), newest = Newest(kept.Tag);
         lock (m_lock)
@@ -183,15 +184,19 @@ internal sealed partial class CheckpointStore
                     return false;
                 }
                 string previous = Previous(kept.Tag);
-                if (kept.Number > 2 && File.Exists(previous))
+                if (again && File.Exists(newest)) File.Replace(writing, newest, null, ignoreMetadataErrors: true);
+                else
                 {
-                    string older = Older(kept.Tag, kept.Number - 2);
-                    File.Delete(older);
-                    File.Move(previous, older);
+                    if (kept.Number > 2 && File.Exists(previous))
+                    {
+                        string older = Older(kept.Tag, kept.Number - 2);
+                        File.Delete(older);
+                        File.Move(previous, older);
+                    }
+                    InPlace(writing, newest, previous);
+                    foreach (int number in OlderNumbers(kept.Tag))
+                        if (!StillKept(number, kept.Number)) File.Delete(Older(kept.Tag, number));
                 }
-                InPlace(writing, newest, previous);
-                foreach (int number in OlderNumbers(kept.Tag))
-                    if (!StillKept(number, kept.Number)) File.Delete(Older(kept.Tag, number));
             }
 #if ROADS_TESTS
             StepForTests?.Invoke("replaced", kept);

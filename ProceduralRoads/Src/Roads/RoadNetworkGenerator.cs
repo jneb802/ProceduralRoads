@@ -2983,7 +2983,7 @@ public static partial class RoadNetworkGenerator
             RoadIslandActivity.Token? token = null;
             void Ended(string detail, bool failed)
             {
-                if (background) Log.LogDebug($"Staged {detail}");
+                if (background) SearchStats.Say($"Staged {detail}");
                 else Finished.Enqueue((detail, failed));
             }
             // Let start by the memory available right before the try whose finally lets the next one start (Leave).
@@ -3013,7 +3013,7 @@ public static partial class RoadNetworkGenerator
                   $"in {clock.Elapsed.TotalSeconds:F0}s ({SearchStats.BriefThread()}); so far {SearchStats.Brief()}"
                 : $"island {number + 1}: {m_islandRoads} road(s) from {locations.Count} destination(s) in {clock.Elapsed.TotalSeconds:F0}s", false);
             }
-            catch (Exception error) when (WholeWorld && error is not OperationCanceledException && !stop.IsCancellationRequested)
+            catch (Exception error) when (WholeWorld && !RoadParallel.IsStop(error) && !stop.IsCancellationRequested)
             {
                 // A whole world's island that fails ends alone: the others build on, and nothing it laid stays in the
                 // network they publish (LeaveOutFailedIslands, as the generation completes).
@@ -3224,7 +3224,7 @@ public static partial class RoadNetworkGenerator
                 // Where a road took another's height: the largest fills are where to look for
                 // ridges (at 896,4416 a junction created a large earthwork ridge that looked bad).
                 // Each stretch's pull and fill are its own extremes, each at its own point.
-                Log.LogDebug($"  Junctions (step {work.Rules.JunctionStep:0.##} m): {junctions.Count} stretch(es) held to a road already laid; " +
+                Log.LogInfo($"  Junctions (step {work.Rules.JunctionStep:0.##} m): {junctions.Count} stretch(es) held to a road already laid; " +
                     FormattableString.Invariant($"pulled over 2 m {junctions.Count(j => FloatBits.Abs(j.Pull) > 2f)}, over 4 m {junctions.Count(j => FloatBits.Abs(j.Pull) > 4f)}; ") +
                     FormattableString.Invariant($"fill over 2 m {junctions.Count(j => j.Fill > 2f)}, over 4 m {junctions.Count(j => j.Fill > 4f)}; ") +
                     "pulled over 2 m by location: " + string.Join(", ", junctions.Where(j => FloatBits.Abs(j.Pull) > 2f).GroupBy(j => j.Where).Select(g => $"{g.Key} {g.Count()}")) + "; " +
@@ -3335,9 +3335,9 @@ public static partial class RoadNetworkGenerator
             Log.LogDebug($"  Location ends on a level landing (held at the location's ground, RoadPitches.ApplyJunctionLanding): {RoadSpatialGrid.LocationLandingsStored}");
         if (SearchStats.Enabled)
         {
-            Log.LogDebug($"  Crossing reads: {CrossingReads}");
+            Log.LogInfo($"  Crossing reads: {CrossingReads}");
             foreach (string line in SearchStats.Describe())
-                Log.LogDebug("  " + line);
+                Log.LogInfo("  " + line);
         }
         if (RoadsLog) LogStairs();
         Log.LogDebug("  Staircases refused across their road: " + RoadStairRuns.AcrossCounts());
@@ -3911,7 +3911,7 @@ public static partial class RoadNetworkGenerator
         // read here; offline it is a dump lookup and says nothing.
         double seconds = RoadTerrainSamples.TotalTerrainTicks / (double)System.Diagnostics.Stopwatch.Frequency;
         long calls = RoadTerrainSamples.TotalTerrainCalls;
-        Log.LogDebug(FormattableString.Invariant($"  World generator behind the search memo: {seconds:F0} s summed over threads, ") +
+        Log.LogInfo(FormattableString.Invariant($"  World generator behind the search memo: {seconds:F0} s summed over threads, ") +
                     FormattableString.Invariant($"{calls} call(s), {(calls > 0 ? seconds * 1e6 / calls : 0):F1} us each"));
     }
 
@@ -11887,7 +11887,7 @@ public static partial class RoadNetworkGenerator
             log.LogDebug($"  Avg committed length/road: {RoadSpatialGrid.Statistics.LengthText(divisor:roadsGenerated)}");
         }
 
-        log.LogDebug($"  Generation time: {elapsed.TotalSeconds:F2}s");
+        SearchStats.Say($"  Generation time: {elapsed.TotalSeconds:F2}s");
         foreach (string cacheLine in GenerationCaches.Report()) log.LogDebug(cacheLine);
         log.LogDebug($"  Road width: {RoadConstants.RoadWidth}m");
         log.LogDebug($"  Max grade: {RoadGrade.Configured.ToString("P0")}");

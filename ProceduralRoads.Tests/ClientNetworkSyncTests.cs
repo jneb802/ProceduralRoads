@@ -169,6 +169,122 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Equal(0, Sent);
     }
 
+    // ---- The newest, whatever order packages end in ----
+
+    /// <summary>The server's network changed: another road, and a new version.</summary>
+    private static int ChangedNetwork(float x)
+    {
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(x, -16f), new(x, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        return RoadSpatialGrid.RoadNetworkVersion;
+    }
+
+    private static IEnumerable<int[]> Orders(int count) => count == 1 ? new[] { new[] { 0 } }
+        : Orders(count - 1).SelectMany(o => Enumerable.Range(0, count).Select(at => o.Take(at).Append(count - 1).Concat(o.Skip(at)).ToArray()));
+
+    /// <summary>A client delivered the server's packages in any order ends on the newest: a network, or none where the last was
+    /// "gone"; one older than what it was told already changes nothing and is told to nobody. Back in the same server's world, or in
+    /// another's whose count is lower, it takes what it is sent there.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhateverOrderPackagesArriveInAClientEndsOnTheNewest(bool endsGone)
+    {
+        ServerNetwork();
+        Join(2);
+        RoadNetworkSync.Publish();
+        ChangedNetwork(0f);
+        RoadNetworkSync.Publish();
+        RoadNetworkSync.Gone();
+        int last = ChangedNetwork(8f);
+        RoadNetworkSync.Publish();
+        if (endsGone) { RoadNetworkSync.Gone(); last = 0; }
+        byte[][] packages = Rpc.Sent.Select(s => s.Package.GetArray()).ToArray();
+        Assert.Equal(endsGone ? 5 : 4, packages.Length);
+        int newest = packages.Length - 1;
+        RoadNetworkSync.NetworkChanged += OnChanged;
+        foreach (int[] order in Orders(packages.Length))
+        {
+            RoadNetworkSync.Reset();
+            ZNet.instance.Server = false;
+            RoadNetworkGenerator.ResetData();
+            RoadNetworkPersistence.Reset();
+            string at = string.Join(" ", order);
+            int told = 0;
+            foreach (int k in order)
+            {
+                if (k == newest) { RoadNetworkSync.Receive(new ZPackage(packages[k])); _changes.Clear(); told = 1; continue; }
+                bool taken = RoadNetworkSync.Receive(new ZPackage(packages[k]));
+                Assert.True(told == 0 || !taken && _changes.Count == 0, $"{at}: package {k} taken after the newest");
+            }
+            Assert.True(last == 0 ? !RoadLifecycleManager.HasNetwork : RoadSpatialGrid.RoadNetworkVersion == last, at);
+        }
+        // Gone from that world and back: the first it is sent there is taken, whatever it was told before.
+        RoadNetworkSync.Reset();
+        Assert.True(BecomeClientAndReceive(packages[0]));
+    }
+
+    /// <summary>While a package is on its way to a peer, networks changed meanwhile are sent to it as one package of the newest, once
+    /// that is out; another peer is not kept waiting for it. "Gone" waits its turn alike, and is left out where a network
+    /// follows it before.</summary>
+    [Fact]
+    public void WhatChangesWhileAPackageIsOnItsWayGoesAfterItAsTheNewestAlone()
+    {
+        ServerNetwork();
+        Join(2); Join(3);
+        Rpc.Slow.Add(2);
+        int VersionOf(int sent) { var p = new ZPackage(Rpc.Sent[sent].Package.GetArray()); p.ReadInt(); p.ReadString(); p.ReadLong(); return p.ReadInt(); }
+        long[] To() => Rpc.Sent.Select(s => s.Peer).ToArray();
+        RoadNetworkSync.Publish();
+        ChangedNetwork(0f);
+        RoadNetworkSync.Publish();
+        int third = ChangedNetwork(8f);
+        RoadNetworkSync.Publish();
+        ZNet.instance.RunRoutines();
+        Assert.Equal(new long[] { 2, 3, 3, 3 }, To());
+        Rpc.Slow.Clear();
+        ZNet.instance.RunRoutines();
+        Assert.Equal(new long[] { 2, 3, 3, 3, 2 }, To());
+        Assert.Equal(third, VersionOf(4));
+
+        // Gone while one is on its way, and a network again before that is out: the network alone.
+        Rpc.Slow.Add(2);
+        ChangedNetwork(-8f);
+        RoadNetworkSync.Publish();
+        RoadNetworkSync.Gone();
+        int next = ChangedNetwork(12f);
+        RoadNetworkSync.Publish();
+        Rpc.Slow.Clear();
+        ZNet.instance.RunRoutines();
+        Assert.Equal(new long[] { 2, 3, 3, 3, 2, 2, 3, 3, 3, 2 }, To());
+        Assert.Equal(next, VersionOf(9));
+
+        // Nothing changed since: nothing more goes.
+        ZNet.instance.RunRoutines();
+        RoadNetworkSync.Publish();
+        Assert.Equal(10, Sent);
+    }
+
+    /// <summary>A send that broke off, and a peer that left and is back while its old one is still going, hold back nothing.</summary>
+    [Fact]
+    public void ASendThatNeverEndsHoldsNoLaterOneBack()
+    {
+        ServerNetwork();
+        Join(2);
+        Rpc.Slow.Add(2);
+        RoadNetworkSync.Publish();
+        ZNet.instance.BreakOffRoutines();
+        ChangedNetwork(0f);
+        RoadNetworkSync.Publish();
+        Assert.Equal(2, Sent);
+        RoadNetworkSync.PeerLeft(2);
+        RoadNetworkSync.Publish();
+        Assert.Equal(3, Sent);
+        Rpc.Slow.Clear();
+        ZNet.instance.RunRoutines();
+        Assert.Equal(3, Sent);
+    }
+
     // ---- Another owner's hook: the change event and a record riding the same send ----
 
     private readonly List<int> _changes = new();

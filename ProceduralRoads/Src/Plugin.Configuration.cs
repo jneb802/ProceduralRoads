@@ -92,7 +92,7 @@ namespace ProceduralRoads
 
             StagedGeneration = config.Bind("Roads", "StagedGeneration", RoadRules.Default.StagedGeneration ? Toggle.On : Toggle.Off,
                 "On: a new world's first load builds the roads of the starter island and of any island within " +
-                "StagedFirstLoadRadius of the spawn, then lets players in while every other island's roads are built in the " +
+                "StagedFirstLoadRadius of it, then lets players in while every other island's roads are built in the " +
                 "background, the nearest first (the same roads as Off, only built later). Off: every island's roads are built under the loading " +
                 "screen, before play. " +
                 "This applies to dedicated servers, where it is Off by default; a world hosted from the game (single player, or a " +
@@ -105,9 +105,9 @@ namespace ProceduralRoads
                 "whatever this says; a game or mod update starts the islands that were in progress again." + FirstLoadOnly + ServerValue);
 
             StagedFirstLoadRadius = config.Bind("Roads", "StagedFirstLoadRadius", (int)RoadRules.Default.StagedFirstLoadRadius,
-                new ConfigDescription("Used by every hosted world's first load and with StagedGeneration On on a dedicated server: how far from the spawn, in metres, an island's nearest " +
-                    "land may be for its roads to be built on the first load, before play. The starter island is always built " +
-                    "then, and 0 builds it alone. Larger: more islands ready when you arrive, a longer first load. The others are " +
+                new ConfigDescription("Used by every hosted world's first load and with StagedGeneration On on a dedicated server: how far from the starter island, in metres, another island may be, " +
+                    "shore to shore, for its roads to be built on the first load, before play. The starter island is always built " +
+                    "then, and 0 builds it alone. (Where the starter island gets no roads, the distance is from the spawn.) Larger: more islands ready when you arrive, a longer first load. The others are " +
                     "built in the background, the nearest first." + FirstLoadOnly + ServerValue,
                     new AcceptableValueRange<int>(0, 20000)));
         }

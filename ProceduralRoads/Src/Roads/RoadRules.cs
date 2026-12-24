@@ -233,12 +233,13 @@ public sealed record RoadRules
     /// (<see cref="WithTheNetworksWear"/>), lays its structures with the wear its generation chose.</summary>
     public bool Weathered { get; init; } = StructureWear.DefaultWeathered;
     /// <summary>Off by default: a world's first load builds only the starter island and those within
-    /// <see cref="StagedFirstLoadRadius"/> of the spawn, and the rest are built afterwards in the background (Roads.StagedGeneration).
+    /// <see cref="StagedFirstLoadRadius"/> of it, and the rest are built afterwards in the background (Roads.StagedGeneration).
     /// Off: every chosen island is built before play, as always.</summary>
     public bool StagedGeneration { get; init; }
-    /// <summary>With <see cref="StagedGeneration"/>: how far from the spawn, metres, a chosen island's nearest land may lie and still
-    /// be built on the first load (Roads.StagedFirstLoadRadius). The starter island is always built then, at 0 it alone.</summary>
-    public float StagedFirstLoadRadius { get; init; }
+    /// <summary>With <see cref="StagedGeneration"/>: how far from the starter island's nearest land, metres, a chosen island's may
+    /// lie and still be built on the first load (Roads.StagedFirstLoadRadius); from the spawn where the starter island gets no roads.
+    /// The starter island is always built then, at 0 it alone.</summary>
+    public float StagedFirstLoadRadius { get; init; } = 300f;
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
     public bool Allows(Heightmap.Biome biome) => (biome & ExcludedBiomes) == 0;

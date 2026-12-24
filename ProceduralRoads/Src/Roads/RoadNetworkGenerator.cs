@@ -2664,7 +2664,7 @@ public static partial class RoadNetworkGenerator
         {
             work.Later = StagedIslands.Later(work.Islands.Select(i => i.Island).ToList(), spawn, rules.StagedFirstLoadRadius);
             Log.LogInfo($"Staged generation: {work.Building} of the {work.Islands.Count} chosen island(s) are built before play (the starter " +
-                $"island and those within {rules.StagedFirstLoadRadius:F0} m of the spawn); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
+                $"island and those within {rules.StagedFirstLoadRadius:F0} m of its land, or of the spawn where it gets no roads); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
                 (work.Later.Count == 0 ? "none" : string.Join(", ", work.Later.OrderBy(i => i).Select(i => $"number {i + 1} (id {work.Islands[i].Island.Id})"))));
         }
         if (only != null)

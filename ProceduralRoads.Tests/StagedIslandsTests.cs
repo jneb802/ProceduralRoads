@@ -68,21 +68,32 @@ public class StagedIslandsTests : IDisposable
         Assert.Equal(playNow, request.PlayNow);
     }
 
-    /// <summary>The starter island is built whatever the radius; any other waits unless one of its land cells is within the
-    /// radius of the spawn (its nearest cell, not its centre). By default the starter island is built alone.</summary>
+    /// <summary>The starter island is built whatever the radius, alone at 0; any other waits unless one of its land cells is within
+    /// the radius of one of the starter island's (their nearest cells, not their centres nor the spawn). With the spawn on no
+    /// chosen island the radius is round the spawn.</summary>
     [Fact]
     public void TheStarterIslandAndIslandsWithLandWithinTheRadiusAreBuiltFirst()
     {
-        Island starter = IslandOf(new Vector2Int(0, 0), new Vector2Int(1, 0));
-        Island atTheRadius = IslandOf(new Vector2Int(20, 0));
-        Island farWithANearCape = IslandOf(new Vector2Int(40, 0), new Vector2Int(19, 1));
-        Island far = IslandOf(new Vector2Int(21, 5), new Vector2Int(22, 5));
-        var chosen = new[] { far, starter, atTheRadius, farWithANearCape };
-        Vector3 spawn = new(10f, 30f, 0f);
+        static Vector2Int[] Square(int x, int y, int side) =>
+            Enumerable.Range(0, side * side).Select(i => new Vector2Int(x + i / side, y + i % side)).ToArray();
+        // A starter island 61 cells wide with the spawn at its west end: only its east shore is near the others.
+        Island starter = IslandOf(Square(0, 0, 61));
+        int near = (int)(RoadRules.Default.StagedFirstLoadRadius / Cell);
+        Assert.Equal(300f, RoadRules.Default.StagedFirstLoadRadius);
+        Island within = IslandOf(Square(60 + near, 20, 9));
+        Island beyond = IslandOf(Square(60 + near + 1, 40, 9));
+        Island farWithANearCape = IslandOf(Square(200, 0, 20).Append(new Vector2Int(60 + near, 5)).ToArray());
+        Island offTheCorner = IslandOf(Square(60 + near, 60 + near, 3));
+        var chosen = new[] { within, starter, beyond, farWithANearCape, offTheCorner };
+        Vector3 spawn = new(0f, 30f, 0f);
 
-        Assert.Equal(new[] { 0 }, StagedIslands.Later(chosen, spawn, 2000f).OrderBy(i => i));
-        Assert.Equal(new[] { 0, 2, 3 }, StagedIslands.Later(chosen, spawn, RoadRules.Default.StagedFirstLoadRadius).OrderBy(i => i));
+        Assert.Equal(new[] { 2, 4 }, StagedIslands.Later(chosen, spawn, RoadRules.Default.StagedFirstLoadRadius).OrderBy(i => i));
+        Assert.Equal(new[] { 0, 2, 3, 4 }, StagedIslands.Later(chosen, spawn, 0f).OrderBy(i => i));
         Assert.Empty(StagedIslands.Later(chosen, spawn, 5000f));
+
+        // The starter island not chosen: round the spawn, which none of the others is near.
+        var others = new[] { within, IslandOf(Square(-near, 0, 1)) };
+        Assert.Equal(new[] { 0 }, StagedIslands.Later(others, spawn, near * Cell));
     }
 
     /// <summary>The island the queue builds next: the nearest to a player, or to the world's centre with nobody in it, ties by

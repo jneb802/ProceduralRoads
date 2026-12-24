@@ -6,7 +6,7 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// Staged generation: a world's first load builds the starter island and any chosen island near
-/// the spawn (<see cref="RoadRules.StagedFirstLoadRadius"/>) before play and leaves the rest to be built afterwards. The one owner of which first network is staged
+/// it (<see cref="RoadRules.StagedFirstLoadRadius"/>) before play and leaves the rest to be built afterwards. The one owner of which first network is staged
 /// (<see cref="Stages"/>) and of which chosen islands wait (<see cref="Later"/>). The world's selection, each island's
 /// destinations, its number in the chosen order (its tag, <see cref="CrossIslandReads"/>) and its share of the pitch budget
 /// are the whole list's whatever waits (RoadNetworkGenerator.GenerationWork.Plan), so an island built later is built as it
@@ -27,19 +27,24 @@ internal static class StagedIslands
 
     /// <summary>Of <paramref name="chosen"/> (the islands a generation builds, in the chosen order), the places in that order of
     /// those left for later: every island but the one holding <paramref name="spawn"/> (the starter island, always built first)
-    /// and those with a land cell's centre within <paramref name="radius"/> metres of it, measured across the ground.</summary>
+    /// and those whose land lies within <paramref name="radius"/> metres of its land (<see cref="Island.LiesWithin"/>). With no
+    /// chosen island holding the spawn (it is at sea, or on an island that gets no roads), those with a land cell's centre
+    /// that near the spawn itself.</summary>
     internal static HashSet<int> Later(IReadOnlyList<Island> chosen, Vector3 spawn, float radius)
     {
         var later = new HashSet<int>();
         var at = new Vector2(spawn.x, spawn.z);
         float reach = radius * radius;
+        Island? starter = chosen.FirstOrDefault(i => i.ContainsPoint(spawn));
         for (int i = 0; i < chosen.Count; i++)
         {
             Island island = chosen[i];
-            if (island.ContainsPoint(spawn)) continue;
+            if (ReferenceEquals(island, starter)) continue;
             bool near = false;
-            foreach (Vector2Int cell in island.Cells)
-                if ((island.CellToWorld(cell) - at).sqrMagnitude <= reach) { near = true; break; }
+            if (starter != null) near = radius > 0f && island.LiesWithin(radius, starter);
+            else
+                foreach (Vector2Int cell in island.Cells)
+                    if ((island.CellToWorld(cell) - at).sqrMagnitude <= reach) { near = true; break; }
             if (!near) later.Add(i);
         }
         return later;

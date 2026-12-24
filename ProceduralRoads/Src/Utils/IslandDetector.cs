@@ -58,6 +58,65 @@ public class Island
     }
 
     public Vector2 CellToWorld(Vector2Int cell) => IslandDetector.CellToWorld(cell, CellSize, WorldOffset);
+
+    /// <summary>One zone-sized block of the island's shore: the centres of its shore cells and the box round them.</summary>
+    private sealed class ShoreBlock
+    {
+        internal readonly List<Vector2> Cells = new();
+        internal Vector2 Min = new(float.MaxValue, float.MaxValue), Max = new(float.MinValue, float.MinValue);
+    }
+
+    private List<ShoreBlock>? _shore;
+
+    /// <summary>The island's shore, its cells with one of their four neighbours off the island, by the block they are in; worked
+    /// out once. The two nearest cells of two islands are both on their shores: from any other, a neighbour is nearer.</summary>
+    private List<ShoreBlock> Shore()
+    {
+        if (_shore != null) return _shore;
+        _cellSet ??= new HashSet<Vector2Int>(Cells);
+        var blocks = new Dictionary<Vector2Int, ShoreBlock>();
+        foreach (Vector2Int cell in Cells)
+        {
+            if (_cellSet.Contains(new Vector2Int(cell.x + 1, cell.y)) && _cellSet.Contains(new Vector2Int(cell.x - 1, cell.y))
+                && _cellSet.Contains(new Vector2Int(cell.x, cell.y + 1)) && _cellSet.Contains(new Vector2Int(cell.x, cell.y - 1))) continue;
+            Vector2 p = CellToWorld(cell);
+            var key = new Vector2Int(Mathf.FloorToInt(p.x / RoadConstants.ZoneSize), Mathf.FloorToInt(p.y / RoadConstants.ZoneSize));
+            if (!blocks.TryGetValue(key, out ShoreBlock? block)) blocks[key] = block = new ShoreBlock();
+            block.Cells.Add(p);
+            block.Min = new Vector2(Mathf.Min(block.Min.x, p.x), Mathf.Min(block.Min.y, p.y));
+            block.Max = new Vector2(Mathf.Max(block.Max.x, p.x), Mathf.Max(block.Max.y, p.y));
+        }
+        return _shore = new List<ShoreBlock>(blocks.Values);
+    }
+
+    /// <summary>Whether land of this island lies within <paramref name="metres"/> of <paramref name="other"/>'s, between the
+    /// centres of their nearest cells, measured across the ground. Boxes first (the islands', then their shore blocks'), so only
+    /// blocks about that far apart have their cells read.</summary>
+    internal bool LiesWithin(float metres, Island other)
+    {
+        float reach = metres * metres;
+        if (Gap(Min, Max, other.Min, other.Max) > reach) return false;
+        foreach (ShoreBlock mine in Shore())
+        {
+            if (Gap(mine.Min, mine.Max, other.Min, other.Max) > reach) continue;
+            foreach (ShoreBlock theirs in other.Shore())
+            {
+                if (Gap(mine.Min, mine.Max, theirs.Min, theirs.Max) > reach) continue;
+                foreach (Vector2 a in mine.Cells)
+                    foreach (Vector2 b in theirs.Cells)
+                        if ((a - b).sqrMagnitude <= reach) return true;
+            }
+        }
+        return false;
+
+        // The squared distance between two boxes, 0 where they meet.
+        static float Gap(Vector2 minA, Vector2 maxA, Vector2 minB, Vector2 maxB)
+        {
+            float x = Mathf.Max(0f, Mathf.Max(minA.x - maxB.x, minB.x - maxA.x));
+            float z = Mathf.Max(0f, Mathf.Max(minA.y - maxB.y, minB.y - maxA.y));
+            return x * x + z * z;
+        }
+    }
 }
 
 public static class IslandDetector

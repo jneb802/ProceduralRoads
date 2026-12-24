@@ -25,7 +25,7 @@ A world's road network is generated once, the first time the world loads, behind
 
 ### Staged generation
 
-A world hosted from the game (single player, or a player hosting) builds the starter island first, and any island within `StagedFirstLoadRadius` of the spawn; the loading screen then offers **Play now**, and the other islands' roads are built in the background while you play (waiting on the loading screen builds every island first). A dedicated server does the same with `StagedGeneration` On. The roads are the same either way; only when they are built changes.
+A world hosted from the game (single player, or a player hosting) builds the starter island first, and any island within `StagedFirstLoadRadius` of it, shore to shore; the loading screen then offers **Play now**, and the other islands' roads are built in the background while you play (waiting on the loading screen builds every island first). A dedicated server does the same with `StagedGeneration` On. The roads are the same either way; only when they are built changes.
 
 - Order: the island nearest the world's centre first until a player is in the world, then the island nearest a player, never one a player is about to explore.
 - Load: the background uses the processor cores the game leaves spare, builds several islands at once when the cores and memory allow and fewer when they do not, and pauses while the frame rate is low.
@@ -58,7 +58,7 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`:
 | ExcludedDestinationBiomes | AshLands, DeepNorth | Biomes whose locations are never destinations (roads may still pass through); None allows every biome. Ashlands and Deep North islands hold no other biome, so with the default list roads do not reach them at all |
 | ExistingWorldFirstLoadRoads | Ask | First load of a world explored before it had roads: Ask, IncludeExplored, NewZonesOnly or Skip |
 | StagedGeneration | Off | On: a new world's first load builds the starter island and any island within StagedFirstLoadRadius, then lets players in while the rest are built in the background (same roads). Off: every island is built before play. For dedicated servers; a hosted world always works as On, with Play now (see [Staged generation](#staged-generation)). While islands are being built, road_generate and road_regen_islands are refused until it is done and manual roads work only on finished islands. A world with islands still waiting finishes them when it loads again, whatever this says |
-| StagedFirstLoadRadius | 0 | A hosted world's first load, and a dedicated server's with StagedGeneration On: metres from the spawn within which an island's roads are built before play; the starter island always is, 0 builds it alone (0-20000) |
+| StagedFirstLoadRadius | 300 | A hosted world's first load, and a dedicated server's with StagedGeneration On: metres from the starter island, shore to shore, within which another island's roads are built before play; the starter island always is, 0 builds it alone (0-20000) |
 | Weathered (section Structures) | true | Whether road structures (bridges, Dvergr viaducts, and staircases) are laid as old ruins a player can repair (some pieces missing, every piece worn); when false, structures are laid whole and at full health (a bridge's gap for boats stays open either way) (true, false) |
 | Enabled, InstanceID (section Analytics) | On, random | One anonymous ping when the game starts; set Enabled to Off to stop it |
 

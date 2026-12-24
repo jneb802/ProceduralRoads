@@ -93,6 +93,23 @@ public sealed class RoadGenerationPanelTests
     }
 
     [Fact]
+    public void TheStartingAreaAndEveryIslandAreSummedAndTheStartingIslandsDoneStayShown()
+    {
+        RoadIslandProgress Island(int slot, bool active, bool background, bool started = true) => new(slot, slot + 1, started ? 1 : 0, active,
+            active ? "Connecting" : started ? "Finished" : "Waiting", started ? 9 : 0, started ? 10 : 0, started ? 8 : 0, started ? 1500 : 0, 0, 0, 0, 0, 60,
+            unreached: 1, bridges: started ? 1 : 0, staircases: started ? 2 : 0, background: background);
+        var islands = System.Array.AsReadOnly(new[] { Island(0, false, false), Island(1, true, false), Island(2, false, true), Island(3, true, true), Island(4, false, true, started: false) });
+        var building = new RoadGenerationProgress(1, "Generating", 1, 2, 60, null, islands, 6, null, 0, RoadPlayNow.Preparing);
+        string[] lines = RoadGenerationPanel.TotalsText(building)!.Split((char)10);
+        Assert.EndsWith("1 of 2 islands done · 16 of 20 locations reached · 3.0 km · 2 bridges · 4 staircases", lines[0]);
+        Assert.Contains("Starting area", lines[0]);
+        Assert.Equal("All islands · 2 of 5 islands done · 32 of 40 locations reached · 6.0 km · 4 bridges · 8 staircases", lines[1]);
+        // The starting islands, done or not, and those of the background being built.
+        Assert.Equal(new[] { 1, 2, 4 }, RoadGenerationPanel.ShownRows(building).Select(r => r.Island));
+        Assert.Null(RoadGenerationPanel.TotalsText(new RoadGenerationProgress(1, "Generating", 1, 2, 60, null, islands, 6)));
+    }
+
+    [Fact]
     public void RowTextHasNoStepsSearchingOrStageSeconds()
     {
         string text = RoadGenerationPanel.RowText(Row());
@@ -193,7 +210,7 @@ public sealed class RoadGenerationPanelTests
         new(slot, island, assignment, active, stage, 4, 4, 3, 2100, 0, 0, 0, 0, 95, 1);
 
     /// <summary>The starting area's tag goes with Play now enabling, not away with it. While the starting area is
-    /// built the panel shows the islands being built, tagged; once the host waits (Play now enabled) the waiting snapshot carries
+    /// built the panel shows its islands, being built and done, tagged; once the host waits (Play now enabled) the waiting snapshot carries
     /// the run's last rows and the panel shows the starting area's islands as they finished (every slot an island was built in,
     /// in slot order; never an empty slot, no new drawing), still tagged in Play now's colour; with no Play now no row is tagged.</summary>
     [Fact]
@@ -201,7 +218,7 @@ public sealed class RoadGenerationPanelTests
     {
         var building = new[] { Slot(0, 1, 1, true, "Connecting"), Slot(1, 2, 1, false, "Finished"), Slot(2, 0, 0, false, "Waiting") };
         var preparing = Snapshot("Generating", RoadPlayNow.Preparing, 1, 2, islands: building);
-        Assert.Equal(new[] { 1 }, RoadGenerationPanel.ShownRows(preparing).Select(r => r.Island));
+        Assert.Equal(new[] { 1, 2 }, RoadGenerationPanel.ShownRows(preparing).Select(r => r.Island));
         Assert.True(RoadGenerationPanel.StartingRows(preparing));
 
         var finished = new[] { Slot(0, 3, 2, false, "Finished"), Slot(1, 2, 1, false, "Finished"), Slot(2, 0, 0, false, "Waiting") };

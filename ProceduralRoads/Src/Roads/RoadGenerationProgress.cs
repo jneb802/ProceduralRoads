@@ -889,10 +889,12 @@ public static partial class RoadLifecycleManager
 
     internal static void ReportPrepared(RoadNetworkGenerator.GenerationWork work)
     {
+        // A starting area's islands keep a row each once they are done (RoadGenerationPanel.TotalsText).
+        int rows = work.Later.Count > 0 ? work.Building : work.Workers;
 #if ROADS_TESTS
-        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(work.Workers, work.Building);
+        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(rows, work.Building);
 #else
-        work.Activity = new RoadIslandActivity(work.Workers, work.Building);
+        work.Activity = new RoadIslandActivity(rows, work.Building);
 #endif
         SetProgress("Generating", 0, work.Building);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Generating roads on {work.Building} islands ({work.Workers} thread(s)). This can take many minutes.");

@@ -140,7 +140,7 @@ internal static partial class RoadGenerationPanel
             playText.alignment=TextAlignmentOptions.Center; playText.raycastTarget=false; playText.textWrappingMode=TextWrappingModes.NoWrap;
             playText.enableAutoSizing=true; playText.fontSizeMin=12; playText.fontSizeMax=18;
             playObject.SetActive(false);
-            summary=MakeText("Run summary",panel.transform,template,18,TextAlignmentOptions.Center);
+            summary=MakeText("Run summary",panel.transform,template,18,TextAlignmentOptions.Top);
             var summaryRect=(RectTransform)summary.transform; summaryRect.anchorMin=new Vector2(0,1); summaryRect.anchorMax=Vector2.one;
             summaryRect.pivot=new Vector2(.5f,1); summaryRect.offsetMin=new Vector2(12,-40); summaryRect.offsetMax=new Vector2(-12,-8);
             status=MakeText("Generation status",view,template,18,TextAlignmentOptions.Center);
@@ -197,6 +197,15 @@ internal static partial class RoadGenerationPanel
         if(summary!=null) summary.text=waiting ? WaitingSummary(progress) : SummaryPrefix(progress)
             + (progress.Phase==RoadLifecycleManager.LoadingPhase ? $"Loading this world's roads · {(int)progress.ElapsedSeconds}s" : progress.Phase=="Preparing" ? $"Preparing roads · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed" : stopped ? "Road generation stopped; unpublished roads discarded." :
             $"{length} · {progress.Completed - progress.Failed}/{progress.Total} islands complete{(progress.Failed > 0 ? $" · {progress.Failed} failed" : "")} · {visibleCount} island{(visibleCount==1?"":"s")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed");
+        // The totals under the summary, and the rows below them.
+        string? totals=TotalsText(progress);
+        if(summary!=null)
+        {
+            if(totals!=null) summary.text+=$"\n<size=85%>{totals}</size>";
+            float strip=totals!=null ? TotalsStrip : 0;
+            ((RectTransform)summary.transform).offsetMin=new Vector2(12,-40-strip);
+            if(viewport!=null) viewport.offsetMax=new Vector2(-16,-46-strip);
+        }
         // While the host waits with the starting area's rows shown, the hint takes a strip at their foot (HintStrip, Relayout
         // lays the rows out above it); otherwise the status line fills the viewport when no row shows, as ever.
         hintStrip=waiting && visibleCount>0 ? HintStrip : 0;

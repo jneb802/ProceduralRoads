@@ -8933,9 +8933,14 @@ public static partial class RoadNetworkGenerator
     /// <summary>Every staircase end of the network as generated, read on its finished ground (StairEnds.AuditAll): the counts,
     /// and a line for each end with no way off it or not verified. The one invariant every gate reads ("ends: N ok, M miss,
     /// K gap"; beside it "U not verified", a foot whose road is not known, StairEnds.OntoItsRoad); and
-    /// beside it the network's twin ways into locations ("twins: N").</summary>
+    /// beside it the network's twin ways into locations ("twins: N"). The tests and the offline tools read it; in the game nobody
+    /// does and it would hold the frame for seconds, so there it is surveyed only with <see cref="RoadsLog"/> (road_stairs_ends
+    /// reads the ends when asked).</summary>
     internal static void LogStairEnds(RoadRules rules)
     {
+#if !ROADS_TESTS
+        if (!RoadsLog) return;
+#endif
         var world = GenerationWorld;
         var (lines, ok, miss, gap, unverified, unfinished) = StairEnds.AuditAll(run => StairEnds.GroundOf(world, rules), rules);
         Log.LogDebug($"  Staircase ends (StairEnds, on the finished ground): ends: {ok} ok, {miss} miss, {gap} gap, {unverified} not verified, {unfinished} unfinished; approaches laid with a bare top, no layout with a way off it: {RoadStairRuns.BareTopsKept}; merges' free layout not laid, both held ones out of budget: {RoadStairRuns.MergesFreeSkipped}");

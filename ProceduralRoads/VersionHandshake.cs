@@ -13,8 +13,8 @@ namespace ProceduralRoads
     {
         private static void Prefix(ZNetPeer peer, ref ZNet __instance)
         {
-            // A client's new connection: nothing an earlier server said about versions is shown for this one.
-            if (!__instance.IsServer()) JoinHold.Connecting();
+            // A client's new connection: nothing an earlier server said is shown for this one.
+            if (!__instance.IsServer()) JoinHold.Connecting(peer.m_rpc);
             // Register version check call
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Registering version RPC handler");
             peer.m_rpc.Register($"{ProceduralRoadsPlugin.ModName}_VersionCheck",
@@ -36,7 +36,7 @@ namespace ProceduralRoads
             if (!__instance.IsServer()) return true;
             // A modded client's version reply is queued before PeerInfo.
             RpcHandlers.OtherVersionPeers.TryGetValue(rpc, out string? version);
-            if (JoinHold.Refuse(rpc, version)) return false;
+            if (JoinHold.Refuse(rpc, version, RpcHandlers.ValidatedPeers.Contains(rpc))) return false;
             if (RpcHandlers.ValidatedPeers.Contains(rpc)) return true;
             string mod = ProceduralRoadsPlugin.ModName;
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(version != null

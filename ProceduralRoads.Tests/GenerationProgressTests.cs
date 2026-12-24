@@ -1172,7 +1172,11 @@ public sealed class GenerationProgressTests : IDisposable
 
     // A client joining this server through the game's handshake; the server's PeerInfo goes through JoinHold
     // first, as the mod's prefix on ZNet.RPC_PeerInfo does. Returns the status the client ends with.
-    private static ZNet.ConnectionStatus Join(long uid, string? version = null)
+    private static ZNet.ConnectionStatus Join(long uid, string? version = null) => Join(uid, version, sameVersion: false).status;
+
+    // The same, and the calls the server made to it. A client of the server's version has the mod's handler, as its prefix on
+    // ZNet.OnNewConnection registers it.
+    private static (ZNet.ConnectionStatus status, List<(string Method, object[] Args)> told) Join(long uid, string? version, bool sameVersion)
     {
         var server=ZNet.instance; var client=new ZNet { Uid=uid };
         var serverEnd=new ZSteamSocket(76561190000000000+(ulong)uid); var clientEnd=new ZSteamSocket(76561190000000001);
@@ -1181,16 +1185,46 @@ public sealed class GenerationProgressTests : IDisposable
         server.OnNewConnection(atServer);
         string? reported = null;
         atServer.m_rpc.Register<ZPackage>("VersionCheck", (_, pkg) => reported = pkg.ReadString());
-        atServer.m_rpc.Register<ZPackage>("PeerInfo",(rpc,pkg)=> { if(!JoinHold.Refuse(rpc, reported)) server.RPC_PeerInfo(rpc,pkg); });
+        atServer.m_rpc.Register<ZPackage>("PeerInfo",(rpc,pkg)=> { if(!JoinHold.Refuse(rpc, reported, sameVersion)) server.RPC_PeerInfo(rpc,pkg); });
         if (version != null)
         {
             var answer = new ZPackage();
             answer.Write(version);
             atClient.m_rpc.Invoke("VersionCheck", answer);
         }
+        if (sameVersion) JoinHold.Connecting(atClient.m_rpc);
         client.OnNewConnection(atClient);
         for(int i=0;i<4;i++) { server.UpdatePeers(0); client.UpdatePeers(0); }
-        return client.Status;
+        return (client.Status, atServer.m_rpc.Invoked);
+    }
+
+    /// <summary>A client of the server's version refused while the world is held is told why before the game's refusal, on the same
+    /// connection, and adds the line; one without the mod, or with another version, is sent what the game sends and nothing else. Joining
+    /// once the hold is over leaves no line, nor does a later "server full" of a server that is full.</summary>
+    [Fact]
+    public void AClientOfTheServersVersionIsToldWhyItIsHeldBeforeItIsRefused()
+    {
+        world.Gate = true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        var (status, told) = Join(301, null, sameVersion: true);
+        Assert.Equal(ZNet.ConnectionStatus.ErrorFull, status);
+        int why = told.FindIndex(c => c.Method == JoinHold.HeldRpc), refused = told.FindIndex(c => c.Method == "Error");
+        Assert.True(why >= 0 && why < refused, string.Join(", ", told.Select(c => c.Method)));
+        Assert.Equal(new object[] { (int)JoinHold.Hold.Building }, told[why].Args);
+        Assert.Equal("The roads are still being built. Try again in a few minutes.", JoinHold.ConnectFailedNote(status));
+
+        foreach (string? other in new[] { null, "1.4.4", "2.0.0" })
+        {
+            (status, told) = Join(302, other, sameVersion: false);
+            Assert.Equal(ZNet.ConnectionStatus.ErrorFull, status);
+            Assert.DoesNotContain(told, c => c.Method == JoinHold.HeldRpc);
+            Assert.Equal(new object[] { (int)ZNet.ConnectionStatus.ErrorFull }, told.Single(c => c.Method == "Error").Args);
+        }
+
+        world.Release.Set(); Finish();
+        (status, told) = Join(303, null, sameVersion: true);
+        Assert.Equal(ZNet.ConnectionStatus.Connected, status);
+        Assert.DoesNotContain(told, c => c.Method == JoinHold.HeldRpc);
+        Assert.Null(JoinHold.ConnectFailedNote(ZNet.ConnectionStatus.ErrorFull));
     }
     [Fact]
     public void RefusedAndPendingJoinsDoNotCancelAnOperatorRun()

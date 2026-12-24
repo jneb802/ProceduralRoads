@@ -172,6 +172,7 @@ public sealed class LoadOverFramesTests : IDisposable
             Assert.True(RoadLifecycleManager.HoldsForGeneration);
             Assert.False(RoadLifecycleManager.HasNetwork);
             Assert.False(RoadLifecycleManager.WritesTheNetwork);
+            Assert.Equal(JoinHold.Hold.Loading, JoinHold.Now);
             Assert.Equal("the world's roads are still loading", JoinHold.Reason);
             Assert.False(ManualRoads.Admits);
             Assert.Equal(RoadLifecycleManager.StillLoading, RoadLifecycleManager.WhyAnOperatorsRunCannotStart());

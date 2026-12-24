@@ -159,6 +159,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
 
         Assert.True(RoadLifecycleManager.ChoicePending);
         Assert.True(RoadLifecycleManager.HoldsTheWorld, "the host would spawn before answering");
+        Assert.Equal(JoinHold.Hold.Asking, JoinHold.Now);
         Assert.NotNull(JoinHold.Reason);
         Assert.False(RoadLifecycleManager.IsGenerating);
         // Another signal while asking decides nothing.

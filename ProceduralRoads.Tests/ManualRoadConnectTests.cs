@@ -340,6 +340,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.True(ManualRoads.Busy);
         // The world holds still while the search runs (as for a generation), and lets go when its result is said.
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal(JoinHold.Hold.ManualRoad, JoinHold.Now);
         // What the search reads was prepared and sealed on this thread before it was handed off, as for a generation's workers.
         Assert.True(LocationLevelling.Sealed);
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);

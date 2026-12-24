@@ -89,15 +89,25 @@ internal sealed class RoadIslandActivity
         /// (the slots <see cref="RoadIslandActivity.Claim"/> made) are counted, so reached never exceeds the total shown: replacement
         /// destinations, appended after them, are not in the panel's totals. Reached counts the chosen ones served; unreached the
         /// settled ones it does not serve, so a location a later road passes leaves "unreached".</summary>
-        internal void Measured(bool[] served) => owner.Update(this, s =>
+        internal void Measured(bool[] served) => owner.Update(this, s => Measure(s, served));
+        private static void Measure(Slot s, bool[] served)
         {
             int reached=0, unreached=0;
             for (int i=0;i<served.Length && i<s.Settled.Length;i++)
             {
                 if (served[i]) reached++;
-                else if (i<s.Settled.Length && s.Settled[i]) unreached++;
+                else if (s.Settled[i]) unreached++;
             }
             s.Reached=reached; s.Unreached=unreached;
+        }
+        /// <summary>The island is built on from a checkpoint (IslandRoute): the row holds what that checkpoint does, whatever a row of the
+        /// island said before, and counts on from there. <paramref name="settled"/> and <paramref name="served"/> by index, as
+        /// <see cref="Settled"/> and <see cref="Measured"/> take them.</summary>
+        internal void BuildsOn(bool[] settled, bool[] served, double metres, int bridges, int staircases) => owner.Update(this, s =>
+        {
+            Array.Copy(settled, s.Settled, Math.Min(settled.Length, s.Settled.Length));
+            Measure(s, served);
+            s.Metres=metres; s.Bridges=bridges; s.Staircases=staircases;
         });
         internal void Committed(float metres) => owner.Update(this, s => s.Metres+=metres);
         internal void BuiltStaircases(int count) { if (count>0) owner.Update(this, s => s.Staircases+=count); }

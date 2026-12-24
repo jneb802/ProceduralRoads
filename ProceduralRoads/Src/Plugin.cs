@@ -194,6 +194,7 @@ namespace ProceduralRoads
             }
             ManualRoads.Tick();
             RoadTopologyService.Tick();
+            RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)
             {
@@ -218,6 +219,8 @@ namespace ProceduralRoads
         private void OnDestroy()
         {
             RoadGenerationPanel.Clear();
+            ConnectPanel_Patch.Clear();
+            RoadGenerationStatusSync.Reset();
             ExistingWorldChoicePanel.Clear();
             RoadLifecycleManager.CancelAndDrain();
             AnyThreadLog.Drain();

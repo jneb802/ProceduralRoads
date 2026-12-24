@@ -77,7 +77,7 @@ internal static partial class GenerationMemory
         /// charge); Linux its resident anonymous memory and swap (RssAnon + VmSwap, else VmRSS); macOS its physical footprint
         /// (what Activity Monitor shows). Process.PrivateMemorySize64 is not used off Windows: Mono reports reserved address
         /// space there, not memory held.</summary>
-        private static long? Held()
+        internal static long? Held()
         {
             try
             {

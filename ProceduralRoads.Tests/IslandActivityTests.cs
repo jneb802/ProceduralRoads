@@ -57,6 +57,28 @@ public sealed class IslandActivityTests
         Assert.Equal(0,owner.Snapshot()[0].ActiveSearches);
         Assert.Equal(1024,owner.Snapshot()[0].SearchSteps);
     }
+    /// <summary>A row filled from a checkpoint holds what it says, whatever the island's row said before; what is settled, laid and
+    /// built after it counts on, and a destination it says is done counts once.</summary>
+    [Fact]
+    public void ARowBuiltOnFromACheckpointHoldsWhatItSaysAndCountsOn()
+    {
+        var owner=new RoadIslandActivity(1,1);
+        var before=owner.Claim(4,4);
+        for (int i=0;i<4;i++) before.Settled(i);
+        before.Committed(9000); before.BuiltBridges(5); before.BuiltStaircases(6); before.Finish();
+        var token=owner.Claim(4,4);
+        // A replacement appended after the chosen four is in no total.
+        token.BuildsOn(new[] { true,true,false,false,true }, new[] { true,false,false,false,true }, 2500, 1, 2);
+        var row=owner.Snapshot()[0];
+        Assert.Equal((2,4,1,1),(row.Processed,row.Destinations,row.Reached,row.Unreached));
+        Assert.Equal((2.5,1,2),(row.Kilometres,row.Bridges,row.Staircases));
+        token.Settled(0,served:false); token.Settled(2,served:false); token.Committed(500); token.BuiltBridges(1); token.BuiltStaircases(1);
+        row=owner.Snapshot()[0];
+        Assert.Equal((3,4,1,2),(row.Processed,row.Destinations,row.Reached,row.Unreached));
+        Assert.Equal((3.0,2,3),(row.Kilometres,row.Bridges,row.Staircases));
+        before.Committed(100);
+        Assert.Equal(3.0,owner.Snapshot()[0].Kilometres);
+    }
     [Fact]
     public void AFinishedIslandKeepsItsRowWhileThereIsRoom()
     {

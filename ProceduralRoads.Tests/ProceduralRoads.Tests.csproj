@@ -30,6 +30,7 @@
 
     <ItemGroup>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPreparation.cs" Link="ModSrc/RoadPreparation.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadGenerationStatus.cs" Link="ModSrc/RoadGenerationStatus.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/ManualRoadApplication.cs" Link="ModSrc/ManualRoadApplication.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/ManualRoadCommands.cs" Link="ModSrc/ManualRoadCommands.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureAppendQueue.cs" Link="ModSrc/StructureAppendQueue.cs"/>

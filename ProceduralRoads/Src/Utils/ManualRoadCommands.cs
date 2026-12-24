@@ -92,6 +92,14 @@ public static class ManualRoadCommands
     /// </summary>
     internal static Action<Func<ManualRoads.Plan>, Action<ManualRoads.Plan?, Exception?>>? OffMainThread;
 
+    /// <summary>When a command runs, for the time a second run confirms the first in (ManualRoads.ConfirmWindow).</summary>
+#if ROADS_TESTS
+    internal static DateTime? NowForTests;
+    private static DateTime Now => NowForTests ?? DateTime.UtcNow;
+#else
+    private static DateTime Now => DateTime.UtcNow;
+#endif
+
     private static void SearchThen(Func<ManualRoads.Plan> search, Action<ManualRoads.Plan?, Exception?> done)
     {
         if (OffMainThread != null) { OffMainThread(search, done); return; }
@@ -174,7 +182,7 @@ public static class ManualRoadCommands
                 if (ManualRoads.NoNetworkOn(rules, at)) throw new InvalidOperationException(ManualRoads.NoNetworkSaid(connect: true));
                 // Inside a location: the network is joined from the location, as the generator joins it, once asked twice.
                 location = ManualRoads.LocationAt(at, rules);
-                if (location != null && !ManualRoads.ConfirmLocation(actor, location, DateTime.UtcNow))
+                if (location != null && !ManualRoads.ConfirmLocation(actor, location, Now))
                 {
                     string warning = ManualRoads.InsideLocationWarning(at, location);
                     args.Context.AddString(warning);
@@ -268,7 +276,7 @@ public static class ManualRoadCommands
         }
         RequireSoloBuild();
         // Into zones players changed only on purpose: the same command a second time, or force.
-        if (!ManualRoads.ConfirmPlayerZones(actor, operation, plan, DateTime.UtcNow))
+        if (!ManualRoads.ConfirmPlayerZones(actor, operation, plan, Now))
         { args.Context.AddString(ManualRoads.PlayerZonesWarning(plan.PlayerZones, built: false)); return; }
         // Not saved here: the commit marks the network changed, and the next world save writes it whole
         // (RoadLifecycleManager.OnPrepareSave).

@@ -7,7 +7,7 @@ namespace ProceduralRoads;
 /// The searches a pathfinder remembers while an island's roads are planned (<see cref="RemembersSearches"/>): a road searched
 /// again after a refusal, its earthwork re-route priced up round points already priced up, a join asked again by the second
 /// attempt, each asked a search it made already, on the same network, and searched it all again. A search reads its asking
-/// (its ends, their costs, the points exempt from the zones it goes round, its locations, its budget, the junction it is
+/// (its ends, their costs, the zones it goes round and the points exempt from them, its locations, its budget, the junction it is
 /// joined through), this pathfinder's settings and its closings, openings, price-ups and bans, and the island's network
 /// (<see cref="RoadNetworkGenerator.IslandNetworkVersion"/>: its roads, staircases, viaducts, crossings and locations);
 /// the terrain it reads does not change in a generation. Asked again with all of those the same, bit for bit, it is answered
@@ -45,6 +45,8 @@ public partial class RoadPathfinder
         public int? IterationLimit;
         public int[] Settings = null!;
         public WorldGenerator World = null!;
+        /// <summary>The zones it goes round, as they stood (NetworkCutoff.PlanningStamp).</summary>
+        public object Planning = null!;
         public Vector2i[] NoStairs = null!, StairOpen = null!, Earthwork = null!;
         public (Vector2 from, Vector2 to)[] NoJumps = null!, NoViaducts = null!;
         public (Vector2 at, float radius)[] GridOnly = null!;
@@ -95,7 +97,7 @@ public partial class RoadPathfinder
         return new SearchAsked
         {
             Starts = s, Ends = e, ExemptStart = exemptStart, ExemptEnd = exemptEnd, Locations = locations,
-            JoinedThrough = joinedThrough, IterationLimit = iterationLimit, Settings = SettingsNow(), World = m_worldGen,
+            JoinedThrough = joinedThrough, IterationLimit = iterationLimit, Settings = SettingsNow(), World = m_worldGen, Planning = NetworkCutoff.PlanningStamp,
             NoStairs = Cells(m_noStairs), StairOpen = Cells(m_stairOpen), Earthwork = Cells(m_earthworkPenalty), NoJumps = m_noJumps.ToArray(),
             GridOnly = m_gridOnly.ToArray(), NoViaducts = m_noViaducts.ToArray(), StairLayerRefused = m_stairLayerRefused,
         };
@@ -149,7 +151,7 @@ public partial class RoadPathfinder
 
     private static bool Same(SearchAsked a, SearchAsked b)
     {
-        if (!ReferenceEquals(a.World, b.World) || a.IterationLimit != b.IterationLimit || a.StairLayerRefused != b.StairLayerRefused) return false;
+        if (!ReferenceEquals(a.World, b.World) || !ReferenceEquals(a.Planning, b.Planning) || a.IterationLimit != b.IterationLimit || a.StairLayerRefused != b.StairLayerRefused) return false;
         if (!Same(a.Starts, b.Starts) || !Same(a.Ends, b.Ends)) return false;
         if (!Same(a.ExemptStart, b.ExemptStart) || !Same(a.ExemptEnd, b.ExemptEnd) || !a.Locations.Same(b.Locations)
             || !Same(a.JoinedThrough, b.JoinedThrough)) return false;

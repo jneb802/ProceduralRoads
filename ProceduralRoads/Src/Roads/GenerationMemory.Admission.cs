@@ -118,10 +118,11 @@ internal static partial class GenerationMemory
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
         internal static volatile IslandAdmission? Running;
 
-        /// <summary>A layout laid ahead on a spare worker starts as one more island would (<see cref="OneMoreFits"/>, the same
-        /// decision, each one a share while it runs), never ahead of an island waiting to start; it does not wait: false, and the
-        /// layout is left to its island, laid there the same. One that starts is let go of by <see cref="Leave"/>.</summary>
-        internal bool TryEnterAhead()
+        /// <summary>Whether a layout may be laid ahead on a spare worker now: while the memory available holds the reserve and a
+        /// share for each island being built, as <see cref="OneMoreFits"/> asks for the last of them, and no island waits to
+        /// start. It takes no share of its own: all of an island's together take about one, and the memory available is read
+        /// again before each. It does not wait: false, and the layout is left to its island, laid there the same.</summary>
+        internal bool MayLayAhead()
         {
             lock (m_gate)
             {
@@ -130,9 +131,8 @@ internal static partial class GenerationMemory
                 {
                     long? available = m_available();
                     if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                    if (!OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
+                    if (!OneMoreFits(available, m_building - 1)) { m_aheadHeld++; return false; }
                 }
-                m_building++;
                 m_aheadStarted++;
                 return true;
             }

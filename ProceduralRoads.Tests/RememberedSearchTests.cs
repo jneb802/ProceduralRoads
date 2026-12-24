@@ -289,6 +289,8 @@ public class RememberedSearchTests : IDisposable
             "m_offGateAt", "m_offGateKnown", "m_offGateLanding", "m_offGateRun",
             // The memory itself.
             "m_remembers", "m_remembered",
+            // How many searches it was asked, read between an island's steps (RoadNetworkGenerator.RouteIsland), never by a search.
+            "<SearchesAsked>k__BackingField",
             // Whether its last search ended on its budget (LastSearchRanOut), that search's result read by the refusal it ended, never by a
             // search; set again by every search, a remembered one too, from m_lastIterations (left above, put back first).
             "<LastSearchRanOut>k__BackingField",

@@ -35,7 +35,8 @@ public sealed class GenerationMemoryAdmissionTests
         admission.Enter(1, timeout.Token);
         admission.Enter(2, timeout.Token, paired: true);
         Assert.Equal(2, admission.Building);
-        Assert.False(admission.TryEnterAhead());
+        // No stair layouts are laid ahead beside a pair: the memory does not hold the shares of both.
+        Assert.False(admission.MayLayAhead());
         admission.Leave();
         admission.Leave();
     }
@@ -53,13 +54,14 @@ public sealed class GenerationMemoryAdmissionTests
     }
 
     /// <summary>Builds <paramref name="islands"/> islands on <paramref name="workers"/> workers through one admission, as
-    /// GenerationWork.Compute does; returns the most observed building at once and the admission.</summary>
+    /// GenerationWork.Compute does; returns the most observed building at once and the admission. <paramref name="body"/> runs
+    /// while an island is built, with how many started before it.</summary>
     private static (int most, GenerationMemory.IslandAdmission admission, string[] log) Build(int islands, int workers, Func<long?> available,
-        Action<int>? body = null)
+        Action<GenerationMemory.IslandAdmission, int>? body = null)
     {
         var log = new ConcurrentQueue<string>();
         var admission = new GenerationMemory.IslandAdmission(available, log.Enqueue);
-        int now = 0, most = 0;
+        int now = 0, most = 0, began = 0;
         Parallel.ForEach(Partitioner.Create(Enumerable.Range(0, islands), EnumerablePartitionerOptions.NoBuffering),
             new ParallelOptions { MaxDegreeOfParallelism = workers },
             number =>
@@ -70,7 +72,7 @@ public sealed class GenerationMemoryAdmissionTests
                     int at = Interlocked.Increment(ref now);
                     int seen;
                     while ((seen = Volatile.Read(ref most)) < at && Interlocked.CompareExchange(ref most, at, seen) != seen) { }
-                    if (body != null) body(number); else Thread.Sleep(30);
+                    body?.Invoke(admission, Interlocked.Increment(ref began) - 1);
                     Interlocked.Decrement(ref now);
                 }
                 finally { admission.Leave(); }
@@ -82,7 +84,11 @@ public sealed class GenerationMemoryAdmissionTests
     public void IslandsWaitForOneToFinishWhenTheMemoryHoldsNoMore()
     {
         // Memory for two islands building: the third waits for one of them to finish.
-        var (most, admission, log) = Build(8, 4, () => Reserve + 2 * Share);
+        // The first two are built until the third waits.
+        var (most, admission, log) = Build(8, 4, () => Reserve + 2 * Share, (all, before) =>
+        {
+            if (before < 2) Hang.Until(() => all.Waited > 0, "no island waited");
+        });
         Assert.Equal(2, most);
         Assert.Equal(2, admission.MostAtOnce);
         Assert.True(admission.Waited > 0);
@@ -95,7 +101,11 @@ public sealed class GenerationMemoryAdmissionTests
     public void WithNoMemoryToSpareIslandsAreBuiltOneAfterAnotherAndAllFinish()
     {
         int reads = 0;
-        var (most, admission, _) = Build(6, 4, () => { Interlocked.Increment(ref reads); return 0L; });
+        // The first is built until another waits: the memory is read only beside an island being built.
+        var (most, admission, _) = Build(6, 4, () => { Interlocked.Increment(ref reads); return 0L; }, (all, before) =>
+        {
+            if (before == 0) Hang.Until(() => all.Waited > 0, "no island waited");
+        });
         Assert.Equal(1, most);
         Assert.Equal(1, admission.MostAtOnce);
         Assert.True(reads > 0);
@@ -106,7 +116,7 @@ public sealed class GenerationMemoryAdmissionTests
     {
         // Each island waits until three build at once: only reachable if all three workers' islands started together.
         using var all = new CountdownEvent(3);
-        var (most, admission, log) = Build(3, 3, () => null, _ => { all.Signal(); Assert.True(all.Wait(10000)); });
+        var (most, admission, log) = Build(3, 3, () => null, (_, _) => { all.Signal(); Hang.For(all, "the three islands were not built at once"); });
         Assert.Equal(3, most);
         Assert.Equal(0, admission.Waited);
         Assert.Empty(log);
@@ -129,41 +139,46 @@ public sealed class GenerationMemoryAdmissionTests
         using var cancel = new CancellationTokenSource();
         admission.Enter(1, cancel.Token);
         var waiting = Task.Run(() => admission.Enter(2, cancel.Token));
-        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(100)));
+        Hang.Until(() => admission.Waited == 1, "the island did not wait");
+        Assert.False(waiting.IsCompleted);
         cancel.Cancel();
         admission.Wake();
-        Assert.Same(waiting, await Task.WhenAny(waiting, Task.Delay(10000)));
+        await Hang.Ended(waiting, "the cancelled island went on waiting");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         admission.Leave();
         Assert.Equal(0, admission.Building);
     }
 
-    /// <summary>A layout laid ahead starts as one more island would (the same decision), never ahead of an island waiting to
-    /// start, and never waits: refused, its island lays it.</summary>
+    /// <summary>Layouts are laid ahead while the reserve and a share for each island being built are available, however many are
+    /// laid already (none is counted as an island), never ahead of an island waiting to start, and never wait: refused, its
+    /// island lays it.</summary>
     [Fact]
-    public async Task ALayoutLaidAheadStartsOnlyWhereOneMoreIslandsShareFits()
+    public async Task LayoutsAreLaidAheadWhileTheIslandsBeingBuiltHaveTheirShares()
     {
-        long available = Reserve + 2 * Share;
+        long available = Reserve + Share;
         var admission = new GenerationMemory.IslandAdmission(() => available);
         admission.Enter(1, CancellationToken.None);
-        Assert.True(admission.TryEnterAhead());
-        Assert.Equal(2, admission.Building);
-        Assert.False(admission.TryEnterAhead());
-        admission.Leave();
-        Assert.True(admission.TryEnterAhead());
-        admission.Leave();
+        for (int i = 0; i < 6; i++) Assert.True(admission.MayLayAhead());
+        Assert.Equal(1, admission.Building);
+        available--;
+        Assert.False(admission.MayLayAhead());
         // An island waiting to start goes first: no layout starts ahead of it, even with memory to spare once it is let start.
         available = 0;
         var waiting = Task.Run(() => admission.Enter(2, CancellationToken.None));
-        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(100)));
+        Hang.Until(() => admission.Waited == 1, "the island did not wait");
+        Assert.False(waiting.IsCompleted);
         available = 64L << 30;
-        Assert.False(admission.TryEnterAhead());
+        Assert.False(admission.MayLayAhead());
         admission.Wake();
-        Assert.Same(waiting, await Task.WhenAny(waiting, Task.Delay(10000)));
-        Assert.True(admission.TryEnterAhead());
-        admission.Leave(); admission.Leave(); admission.Leave();
+        await Hang.Ends(waiting, "the island was not let start");
+        // Two islands being built: a share for each.
+        available = Reserve + 2 * Share;
+        Assert.True(admission.MayLayAhead());
+        available--;
+        Assert.False(admission.MayLayAhead());
+        admission.Leave(); admission.Leave();
         Assert.Equal(0, admission.Building);
-        Assert.Contains("layouts laid ahead 3 started, 1 held back", admission.Describe(2));
+        Assert.Contains("layouts laid ahead 7 started, 2 held back", admission.Describe(2));
     }
 
     [Fact]

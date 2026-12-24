@@ -3595,6 +3595,10 @@ public static partial class StairLayout
         return false;
     }
 
+    /// <summary>Whether a body meets a walk of <paramref name="keepOut"/>. Its own method, so a row that asks for no supports makes no
+    /// closure (<see cref="SupportsClearOfWalks"/> is asked of every row tried).</summary>
+    private static Func<StairKeepOut.Box, bool> MeetsAWalk(StairKeepOut keepOut) => b => !float.IsNaN(keepOut.HighestWalkMetBy(new[] { b }));
+
     /// <summary>Whether the supports of candidate <paramref name="row"/> (and its turn wedge
     /// <paramref name="wedge"/>) stay clear of every other laid staircase's walking box in <paramref name="keepOut"/>
     /// (<see cref="StairKeepOut.Source.Walk"/>), or can span it with a valid arch overpass (<see cref="CanArchBridgeKeepOut"/>).
@@ -3608,7 +3612,7 @@ public static partial class StairLayout
         {
             StairSupport.Walk held = SupportWalk(row.Start, row.Heading, row.From, row.Rise, width, row.Kind, kit);
             List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null,
-                b => !float.IsNaN(keepOut.HighestWalkMetBy(new[] { b })));
+                MeetsAWalk(keepOut));
             float hitTop;
             if (supports != null)
             {
@@ -3631,7 +3635,7 @@ public static partial class StairLayout
         {
             StairSupport.Walk held = SupportWalk(row.Start, row.Heading, row.From, row.Rise, width, row.Kind, kit);
             if (StairSupport.SupportBoxesOf(kit, held, ground, null,
-                    b => !float.IsNaN(keepOut.HighestWalkMetBy(new[] { b }))) is { Count: > 0 } supports && keepOut.SupportMeetsWalk(supports))
+                    MeetsAWalk(keepOut)) is { Count: > 0 } supports && keepOut.SupportMeetsWalk(supports))
                 return false;
         }
     CheckWedge:
@@ -3644,7 +3648,7 @@ public static partial class StairLayout
                 if (!keepOut.HasWalkUnder(fc, f.Heading, f.Across, f.Depth, wedgeHeight)) continue;
                 StairSupport.Walk held = PieceWalk(kit, f.Prefab, f.Back, f.Heading, wedgeHeight, f.Across, f.Depth);
                 List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null,
-                b => !float.IsNaN(keepOut.HighestWalkMetBy(new[] { b })));
+                MeetsAWalk(keepOut));
                 float hitTop;
                 if (supports != null)
                 {

@@ -142,7 +142,7 @@ public static class RoadRockPolicy
     /// <summary>Where the players are, flat: each connected peer twice, where its character is now (<see cref="PeerPosition"/>:
     /// the freshest the server has) and its reference position (what the game generates and keeps zones round for it, sent
     /// every few seconds, so it lags), and the host's own player, which the peer list leaves out. Empty when nobody is. What
-    /// the bake orders its zones by and the staged queue its islands (StagedIslands.Tick, its 2-zone bound round each).</summary>
+    /// the bake orders its zones by and the staged queue its islands (StagedIslands.Tick, the zones about to be generated round each).</summary>
     internal static List<(float x, float z)> PlayerReferences()
     {
         var references = new List<(float x, float z)>();

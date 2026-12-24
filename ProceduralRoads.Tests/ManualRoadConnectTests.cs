@@ -44,11 +44,14 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadRules.AmbientForTests = Rules;
         RoadNetworkGenerator.ConfigureFinders(f => { f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
         ManualRoadCommands.Register();
+        // Every command runs at one time: a second run is within the first's window however long the test takes.
+        ManualRoadCommands.NowForTests = new DateTime(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
     }
 
     public void Dispose()
     {
         ManualRoadCommands.OffMainThread = null;
+        ManualRoadCommands.NowForTests = null;
         RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
         RoadRules.AmbientForTests = RoadRules.Plain;
         RoadNetworkGenerator.ConfigureFinders(null);

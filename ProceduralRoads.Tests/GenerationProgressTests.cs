@@ -1196,7 +1196,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public void AClientThatKnowsTheMessageIsToldWhyItIsHeldBeforeItIsRefused()
     {
-        world.Gate = true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate = true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var (status, told) = Join(301, null, knowsHolds: true);
         Assert.Equal(ZNet.ConnectionStatus.ErrorFull, status);
         int why = told.FindIndex(c => c.Method == JoinHold.HeldRpc), refused = told.FindIndex(c => c.Method == "Error");

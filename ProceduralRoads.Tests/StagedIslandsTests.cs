@@ -499,12 +499,15 @@ public class StagedIslandsTests : IDisposable
 
             // The session ends under a waiting logout (a world change, a run's failure or cancel): the logout still goes on,
             // and a quit still replaces a waiting logout after an earlier quit finished (s_quits was cleared).
+            // The island is held until both have been asked: it still stops, so they wait.
             StagedIslands.End();
+            stops.Reset();
             using var again = new System.Threading.CountdownEvent(1);
-            StagedIslands.Start(9, _ => false, _ => false, StopsAfter(again, () => { }));
+            StagedIslands.Start(9, _ => false, _ => false, StopsAfter(again, () => Hang.For(stops, "the test did not let the island stop")));
             Hang.For(again, "the island did not start");
             Assert.True(StagedLogout.Waits(() => left++));
             Assert.True(StagedLogout.Waits(() => left += 10, quits: true));
+            stops.Set();
             StagedIslands.End();
             Assert.True(StagedLogout.Waiting);
             StagedLogout.Tick();

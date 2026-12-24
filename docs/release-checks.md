@@ -1,6 +1,6 @@
 # Checks before a release
 
-The test suite says whether the mod does the right thing. It says nothing about how fast it is, how it looks, or how it feels, and no test may pass or fail on elapsed time. Those are checked here, in the game, on the build that will be released.
+The test suite says whether the mod does the right thing. It says nothing about how fast it is, how it looks or how it feels, and no test passes or fails on elapsed time. Those are checked here, in the game, on the build that will be released.
 
 Copy this list into a comment on the release's pull request and fill it in. For every number write what you measured, not only a tick. Where something is off, say what a player would notice, where it is (x, z), and what the log says.
 
@@ -10,41 +10,43 @@ Copy this list into a comment on the release's pull request and fill it in. For 
 - **PC:** processor and cores, memory, graphics; Windows, Mac or Linux
 - **World:** name, seed, new or loaded, and which version saved it
 
-Run section 1 on at least two PCs, one of them a laptop. Start each timed run with a cool, quiet PC and nothing else running, and do each twice.
-
 ## 1. Speed
-Targets are for the PCs named. A result more than a quarter slower needs a reason before the release. A freeze is the longest frame, from a frame-time overlay. The log helps: `[LOAD] roads loaded over frames in ... s, at most ... ms of it in one`, `[SAVE] Roads prepared for the save in ... ms`, and on leaving `the game waited ... ms`.
+Run this section on at least two PCs, one of them a laptop. Start each run with a cool, quiet PC and nothing else running, and do each twice. Use the same seeds for every release.
 
-| | Check | Target | Measured |
-|---|---|---|---|
-| ☐ | New world until **Play now** lights up, 16-core Windows PC | under 5 minutes | |
-| ☐ | The same, 16 GB MacBook Air | under 6 minutes | |
-| ☐ | Longest freeze on the loading screen while a new world's roads are built | under 0.5 seconds | |
-| ☐ | **Cancel and return to menu** on that screen: from the click to the menu | a few seconds, and the screen keeps moving | |
-| ☐ | World with 185 locations with roads: until the roads are ready | about 11 seconds | |
-| ☐ | Longest single freeze while loading that world | under 0.5 seconds | |
-| ☐ | Longest freeze when a background island is finished | under 0.15 seconds | |
-| ☐ | Longest freeze when the **last** island is finished | under 0.3 seconds | |
-| ☐ | Pauses for clearing memory while islands are built: how many a minute, how long each | no more, and no longer, than the last release | |
-| ☐ | Memory the game uses while islands are built, at its highest | no more than the last release | |
-| ☐ | Autosave while islands are built | no freeze you notice | |
-| ☐ | Leaving the world while islands are built: from the click to the menu | a few seconds, and the screen keeps moving | |
-| ☐ | Freeze at the click itself, and when the leaving then goes on ("the game waited" in the log) | under 0.1 seconds each | |
-| ☐ | Planning an admin road of about 200 metres over nearly flat ground: until "Road added" | a few seconds | |
-| ☐ | Adding that road to the world | no freeze over 0.35 seconds | |
-| ☐ | Undoing that road (once undo is in: see section 5) | no freeze you notice | |
+A **freeze** is the longest single frame: record the frame times with a tool such as PresentMon. Numbers marked **log** are in `BepInEx/LogOutput.log`.
+
+**Limit from:** *measured* means the limit is a number reached in the game with some room on top. *Goal* is what we want; nobody has measured it yet, so write down your number: it becomes the next limit. Over a limit, find the reason before the release.
+
+| | Do | Limit | Limit from | You measured |
+|---|---|---|---|---|
+| ☐ | Make a new world on a 16-core Windows PC. Time from the start of the road building until **Play now** lights up | 5 minutes | measured: 3 min 47 s, 4 islands | |
+| ☐ | The same on a 16 GB MacBook Air with `StagedFirstLoadRadius = 0` (the starting island alone) | 6 minutes | measured: 5 min 4 s, 24 roads | |
+| ☐ | The same on the MacBook with the default setting | 30 minutes | measured: 26 min, 5 islands | |
+| ☐ | Watch that loading screen: longest freeze | 0.5 s | goal | |
+| ☐ | Press **Cancel and return to menu** on it: time to the menu; the screen keeps moving | 5 s | goal | |
+| ☐ | Load a world with roads to about 185 locations: time until the roads are ready (**log:** `[LOAD] roads loaded over frames in ... s`) | 14 s | measured: 10 to 11 s | |
+| ☐ | The longest freeze of that load (**log:** same line, `at most ... ms of it in one`) | 0.5 s | measured: 0.4 s | |
+| ☐ | Play while islands are built in the background: freeze as one is finished (**log:** `published: road network`) | 0.15 s | goal | |
+| ☐ | Freeze as the **last** one is finished | 0.3 s | measured: 0.2 s | |
+| ☐ | Count the game's pauses to clear memory over ten minutes of that: how many, how long | 15 a minute, 0.12 s each | measured: 12 a minute, 0.09 s each, 7 islands | |
+| ☐ | Let the world save itself while islands are built: freeze (**log:** `[SAVE] Roads prepared for the save in ... ms` is our part) | 0.3 s | goal | |
+| ☐ | Leave the world while islands are built: time from the click to the menu; the screen keeps moving | 5 s | goal | |
+| ☐ | Freeze at that click, and as the leaving goes on (**log:** `the game waited ... ms`) | 0.1 s each | goal | |
+| ☐ | `road_path` over about 200 m of nearly flat ground: time until it says "Road added" (**log:** `Manual road: searched in ... ms`) | 5 s | goal | |
+| ☐ | Freeze as that road is added | 0.4 s | measured: about a third of a second | |
+| ☐ | `road_undo last` on that road, in a build that has the command: freeze | 0.4 s | goal | |
 
 ## 2. A new world
-- ☐ The loading screen moves, says what it is doing, and its counts are right
-- ☐ **Play now** puts you in the world at the first click, and the normal frame rate comes back
-- ☐ The islands around the start have roads; the rest are built in the background, the nearest first
-- ☐ Walking along the shore of an island while it is built does not start it over: `road_staged` goes on naming it, its seconds still counting up
+- ☐ Watch the loading screen: it moves, says what it is doing, and its counts are right
+- ☐ Press **Play now** once: you are in the world, and the normal frame rate comes back
+- ☐ Look at the map: the islands around the start have roads; the rest get theirs in the background, the nearest to you first
+- ☐ Walk along the shore of an island while it is built: `road_staged` goes on naming it, and it does not start over
 - ☐ Quit in the middle and load again: the building goes on where it was
 
 ## 3. Loading worlds
-- ☐ A world from the last release: its roads are all there and nothing in the log could not be read
-- ☐ A world without roads that has been played in: it asks once what to do with the explored land, and what players built or dug is left alone whatever the answer
-- ☐ Leaving while the roads load, twice, and coming back: the same roads
+- ☐ Load a world from the last release: its roads are all there, and nothing in the log says it could not be read
+- ☐ Load a world without roads that has been played in: it asks once what to do with the explored land, and what players built or dug is left alone whatever the answer
+- ☐ Leave while the roads load, twice, and come back: the same roads
 
 ## 4. Roads you can walk
 Walk or ride one of each, end to end, with a cart where a cart should pass:
@@ -58,7 +60,7 @@ Nothing floats, nothing sticks through a deck, no step is too high, and a ship p
 
 ## 5. Admin roads and undo
 - ☐ `road_connect`, `road_path` and `road_mark build` work with nobody else connected, and are refused with a reason otherwise
-- ☐ While islands are built they work on a finished island: the building pauses and goes on after the road. On an island still waiting they are refused
+- ☐ Use one on a finished island while others are built: the building pauses, and goes on after the road. On an island still waiting it is refused
 - ☐ Dig beside an older road, then build a road next to it: the digging is still there
 
 With `road_undo` (only in a build that has the command):
@@ -67,11 +69,11 @@ With `road_undo` (only in a build that has the command):
 - ☐ Undo while the world saves, then load: no stray pieces
 
 ## 6. Playing together
-- ☐ Before **Play now** nobody can join (they are told the server is full); after it a second player joins while islands are built, and sees the same roads
+- ☐ Join before the host pressed **Play now**: the server is full, and a line says why (the roads are still being built, or the host is not in the world yet). Join after it: you are in while islands are built, and see the same roads
 - ☐ Both see the roads of an island appear when it is finished
-- ☐ A road added while the host was alone is there for a player who joins after
-- ☐ Both see a road go when it is undone (`road_undo` builds only)
-- ☐ A player without the mod joins and walks the same roads; one with version 1.x is refused
+- ☐ Add a road while the host is alone, then join: the road is there
+- ☐ Undo a road (`road_undo` builds only): both see it go
+- ☐ Join without the mod: you walk the same roads. Join with version 1.x: you are refused
 - ☐ The same on a dedicated server
 
 ## 7. The log

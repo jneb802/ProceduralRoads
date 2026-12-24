@@ -553,7 +553,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 int me = CrossIslandReads.Me;
                 if (roads.AddOrUpdate(me, 1, (_, n) => n + 1) != 2) return;
                 held[me] = true;
-                while (!go.ContainsKey(me)) { RoadLifecycleManager.ThrowIfCancellationRequested(); System.Threading.Thread.Sleep(1); }
+                Hang.Until(() => go.ContainsKey(me), $"the test did not let island {me} go on", RoadLifecycleManager.ThrowIfCancellationRequested);
             };
             TickUntil(nobody, () => held.Count == 2);
             StagedIslands.Attempt back = StagedIslands.Building[0], other = StagedIslands.Building[1];

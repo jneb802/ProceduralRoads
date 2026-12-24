@@ -75,12 +75,12 @@ public sealed class LoadOverFramesTests : IDisposable
     private static int ToEnd(Action? everyFrame = null)
     {
         int frames = 0;
-        for (; RoadLifecycleManager.LoadingNetwork; frames++)
+        Hang.Until(() => !RoadLifecycleManager.LoadingNetwork, "the load did not end", () =>
         {
-            Assert.True(frames < 10000, "the load never ends");
+            frames++;
             everyFrame?.Invoke();
             RoadLifecycleManager.Tick();
-        }
+        });
         return frames;
     }
 

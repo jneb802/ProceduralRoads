@@ -145,7 +145,7 @@ public sealed class GenerationMemoryAdmissionTests
         available = 64L << 30;
         Assert.False(admission.MayLayAhead());
         admission.Wake();
-        Assert.Same(waiting, await Task.WhenAny(waiting, Task.Delay(10000)));
+        await Hang.Ends(waiting, "the island was not let start");
         // Two islands being built: a share for each.
         available = Reserve + 2 * Share;
         Assert.True(admission.MayLayAhead());

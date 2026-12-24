@@ -57,8 +57,10 @@ public static partial class RoadStairRuns
         internal static int Taken;
         /// <summary>Layouts laid ahead (tests).</summary>
         internal static int Laid;
-        /// <summary>Layouts offered ahead, queued for a spare worker (tests).</summary>
-        internal static int Offered;
+#if ROADS_TESTS
+        /// <summary>Called on the offering thread as its stretch's layouts are queued, with whether none of them is waiting or being laid.</summary>
+        internal static Action<Func<bool>>? OfferedForTests;
+#endif
         private static readonly Queue<Job> s_queue = new();
         /// <summary>What one <see cref="Start"/> opened: its spare workers and whether they are told to stop. <see cref="Stop"/> ends only the opening it is given, so a cancelled run that ends after the next one starts leaves the next one's workers.</summary>
         internal sealed class Opening
@@ -197,9 +199,11 @@ public static partial class RoadStairRuns
             {
                 if (!ReferenceEquals(s_open, open)) { Mine = null; return; }
                 foreach (Job job in mine) s_queue.Enqueue(job);
-                Interlocked.Add(ref Offered, mine.Count);
                 Monitor.PulseAll(s_gate);
             }
+#if ROADS_TESTS
+            OfferedForTests?.Invoke(() => mine.TrueForAll(job => Volatile.Read(ref job.State) >= 2));
+#endif
         }
 
         /// <summary>Drops this stretch's unused layouts, including searches already running.</summary>
@@ -233,7 +237,6 @@ public static partial class RoadStairRuns
             {
                 if (!ReferenceEquals(s_open, open)) { MineLocations = null; return; }
                 foreach (Job job in mine) s_queue.Enqueue(job);
-                Interlocked.Add(ref Offered, mine.Count);
                 Monitor.PulseAll(s_gate);
             }
         }

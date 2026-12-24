@@ -81,8 +81,8 @@ namespace ProceduralRoads
 
             ReadDebugSwitches();
 
-            // The road network's points to validated same-version clients (RoadNetworkSync): registered before Game.Start.
-            RoadNetworkSync.Register(peer => RpcHandlers.ValidatedPeers.Contains(peer.m_rpc));
+            // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
+            RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);

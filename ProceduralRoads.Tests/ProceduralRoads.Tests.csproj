@@ -151,6 +151,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadIslandActivity.cs" Link="ModSrc/RoadIslandActivity.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGenerationProgress.cs" Link="ModSrc/RoadGenerationProgress.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/JoinHold.cs" Link="ModSrc/JoinHold.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PeerFormat.cs" Link="ModSrc/PeerFormat.cs"/>
         <Compile Include="../ProceduralRoads/Src/Patches/ZoneSystem.SpawnZone.cs" Link="ModSrc/ZoneSystem.SpawnZone.cs"/>
         <Compile Include="../ProceduralRoads/Src/Patches/RoadGenerationPanel.Layout.cs" Link="ModSrc/RoadGenerationPanel.Layout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.cs" Link="ModSrc/RoadLifecycleManager.cs"/>

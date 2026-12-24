@@ -4,7 +4,7 @@ namespace ProceduralRoads;
 /// Holds joining players off while the world is held for the road network (the server or the hosting player builds it, or the host is asked about an explored world). A zone a player loads
 /// before the network exists gets its roads later from the server bake, which levels the road over whatever was built
 /// there meanwhile; a refused player can join again once generation has finished. The refusal is vanilla's own, so a
-/// player without the mod understands it; a client with this version of the mod is told why first, and adds a line. The hosting player is not a joining peer and is never held.
+/// player without the mod understands it; a client whose build knows the message is told why first, and adds a line. The hosting player is not a joining peer and is never held.
 /// </summary>
 internal static class JoinHold
 {
@@ -81,8 +81,8 @@ internal static class JoinHold
         _ => null,
     };
 
-    /// <summary>The server's word to a client of the same version, just before it refuses it, of what holds joins
-    /// (<see cref="Hold"/>): the game's own refusal looks the same as a full server's.</summary>
+    /// <summary>The server's word to a client that knows it (<see cref="PeerFormat.ToldOfHolds"/>), just before it refuses it, of what
+    /// holds joins (<see cref="Hold"/>): the game's own refusal looks the same as a full server's.</summary>
     internal const string HeldRpc = ProceduralRoadsPlugin.ModName + "_JoinHeld";
 
     /// <summary>Whether a handshake's <paramref name="version"/> is a 1.x release: refused both ways (1.x has no "only the
@@ -120,21 +120,21 @@ internal static class JoinHold
         s_serverNote is var (on, text) && on == status ? text : null;
 
     /// <summary>At PeerInfo, a generation hold takes precedence over version checks.
-    /// No reply means vanilla. A legacy client may still generate roads locally. A client of this version
-    /// (<paramref name="sameVersion"/>) is told what holds joins first, on the same connection, so it knows as the refusal
+    /// No reply means vanilla. A legacy client may still generate roads locally. A client that knows the message
+    /// (<see cref="PeerFormat.ToldOfHolds"/>) is told what holds joins first, on the same connection, so it knows as the refusal
     /// arrives; any other is sent the game's refusal alone.</summary>
-    internal static bool Refuse(ZRpc rpc, string? version = null, bool sameVersion = false)
+    internal static bool Refuse(ZRpc rpc, PeerFormat peer = default)
     {
         string? reason = Reason;
         if (reason == null)
         {
-            if (!Legacy(version)) return false;
+            if (!Legacy(peer.Version)) return false;
             rpc.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
-                $"Refused ProceduralRoads {version}. Update to 2.0 or later or join without the mod.");
+                $"Refused ProceduralRoads {peer.Version}. Update to 2.0 or later or join without the mod.");
             return true;
         }
-        if (sameVersion) rpc.Invoke(HeldRpc, (int)Now);
+        if (peer.ToldOfHolds) rpc.Invoke(HeldRpc, (int)Now);
         rpc.Invoke("Error", (int)Status);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
             $"Peer ({rpc.GetSocket().GetHostName()}) held off while the world is held for the road network ({reason}); " +

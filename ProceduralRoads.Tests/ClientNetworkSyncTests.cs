@@ -10,7 +10,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// The road network a modded client receives (RoadNetworkSync): the server sends it to its validated same-version peers once
+/// The road network a modded client receives (RoadNetworkSync): the server sends it to its modded peers once, each in a format it reads,
 /// when they join and once per network change, never on a timer and never again to a peer already at the current version; the
 /// client reads it through the one reader (RoadNetworkPersistence.ReadNetwork) and its road queries answer; a client holding a
 /// received network writes nothing (RoadLifecycleManager.WritesTheNetwork) on every write path.
@@ -19,7 +19,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new ValheimWorldScope()
         .WithWorld(new BridgeTests.WideRiverWorld()).WithZdos().WithZoneSystem().WithScene().WithNetwork(server: true);
-    private readonly HashSet<long> _modded = new();
+    private readonly Dictionary<long, PeerFormat> _modded = new();
     private static readonly Vector2s Zone = new(0, 0);
 
     public ClientNetworkSyncTests()
@@ -31,12 +31,12 @@ public sealed class ClientNetworkSyncTests : IDisposable
         NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
         NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing);
         NetworkCutoff.UseNewNetwork();
-        RoadNetworkSync.Register(peer => _modded.Contains(peer.m_uid));
+        RoadNetworkSync.Register(peer => _modded.TryGetValue(peer.m_uid, out PeerFormat said) ? said : default);
     }
 
     public void Dispose()
     {
-        RoadNetworkSync.Register(_ => false);
+        RoadNetworkSync.Register(_ => default);
         RoadNetworkSync.ForgetRecords();
         RoadNetworkSync.NetworkChanged -= OnChanged;
         RoadNetworkSync.Reset();
@@ -64,10 +64,10 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.True(RoadLifecycleManager.WritesTheNetwork);
     }
 
-    private void Join(long uid, bool modded = true)
+    private void Join(long uid, bool modded = true, PeerFormat? says = null)
     {
         ZNet.instance.Peers[uid] = new ZNetPeer();
-        if (modded) _modded.Add(uid);
+        if (modded) _modded[uid] = says ?? PeerFormat.Ours;
     }
 
     /// <summary>This process as the client: the server's package received after the client's own state was dropped.</summary>
@@ -285,6 +285,58 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Equal(3, Sent);
     }
 
+    // ---- Peers of other builds ----
+
+    /// <summary>What a peer can be sent is what it said it speaks, no more than this build does: one that says no format speaks the
+    /// first, whatever later 2.x it is, and a 1.x release none.</summary>
+    [Theory]
+    [InlineData("2.0.0", null, 1)]
+    [InlineData("2.0.1", 2, 2)]
+    [InlineData("3.1.0", 99, PeerFormat.Newest)]
+    [InlineData("1.4.4", null, 0)]
+    [InlineData("2.0.0", 0, 0)]
+    public void APeerIsSentWhatItSaidItSpeaks(string version, int? says, int expected)
+    {
+        var handshake = new ZPackage();
+        handshake.Write(version);
+        if (says is int format) handshake.Write(format);
+        PeerFormat said = PeerFormat.Read(new ZPackage(handshake.GetArray()));
+        Assert.Equal((expected, version), (said.Number, said.Version));
+        var ours = new ZPackage(PeerFormat.Say().GetArray());
+        Assert.Equal(ProceduralRoadsPlugin.ModVersion, ours.ReadString()); // all a build that says no format reads
+    }
+
+    /// <summary>Peers of each format are sent the same network at once, each in its own, one whose build says no format with the mod
+    /// version it compares; whatever mod version sent it, a client reads each. With no place among the networks the client takes them as they arrive.</summary>
+    [Fact]
+    public void EachPeerIsSentTheNetworkInItsOwnFormat()
+    {
+        int written = 0;
+        RoadNetworkSync.AddRecord("Test_Extra", () => { written++; return new byte[] { 1 }; }, _ => { });
+        ServerNetwork();
+        Join(2, says: new PeerFormat(1, "2.0.0")); Join(3); Join(4, says: new PeerFormat(PeerFormat.Newest, "2.7.1")); Join(5, says: new PeerFormat(1, "2.0.3"));
+        RoadNetworkSync.Publish();
+        Assert.Equal(1, written);
+        int first = RoadSpatialGrid.RoadNetworkVersion, second = ChangedNetwork(0f);
+        RoadNetworkSync.Publish();
+        RoadNetworkSync.Gone();
+        var sent = Rpc.Sent.GroupBy(s => s.Peer).ToDictionary(g => g.Key, g => g.Select(s => s.Package.GetArray()).ToArray());
+        (int format, string mod) Says(long peer) { var p = new ZPackage(sent[peer][0]); return (p.ReadInt(), p.ReadString()); }
+        Assert.Equal((1, "2.0.0"), Says(2));
+        Assert.Equal((PeerFormat.Newest, ProceduralRoadsPlugin.ModVersion), Says(3));
+        Assert.Equal(sent[3], sent[4]);
+        Assert.Equal((1, "2.0.3"), Says(5));
+
+        Assert.True(BecomeClientAndReceive(sent[2][1]));
+        Assert.Equal(second, RoadSpatialGrid.RoadNetworkVersion);
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(sent[2][0])));
+        Assert.Equal(first, RoadSpatialGrid.RoadNetworkVersion);
+        Assert.False(RoadNetworkSync.Receive(new ZPackage(sent[5][2])));
+        Assert.False(RoadLifecycleManager.HasNetwork);
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(sent[4][1])));
+        Assert.Equal(second, RoadSpatialGrid.RoadNetworkVersion);
+    }
+
     // ---- Another owner's hook: the change event and a record riding the same send ----
 
     private readonly List<int> _changes = new();
@@ -328,7 +380,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         ServerNetwork();
         Join(2);
         RoadNetworkSync.Publish();
-        Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkGenerator.SentRecords()), Rpc.Sent[0].Package.GetArray());
+        Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkGenerator.SentRecords(), PeerFormat.Ours), Rpc.Sent[0].Package.GetArray());
     }
 
     [Fact]
@@ -350,7 +402,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         byte[] package = Rpc.Sent[0].Package.GetArray();
         var expected = RoadNetworkGenerator.SentRecords();
         expected.Add(("Test_Extra", BitConverter.GetBytes(RoadSpatialGrid.RoadNetworkVersion)));
-        Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, expected), package);
+        Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, expected, PeerFormat.Ours), package);
         // No change: nothing more is sent or written.
         RoadNetworkSync.Publish();
         Assert.Equal(2, Sent);
@@ -360,7 +412,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Equal(BitConverter.GetBytes(version), read);
         Assert.True(RoadLifecycleManager.HasNetwork);
         // A package without the record: its reader is told it had none.
-        Assert.True(BecomeClientAndReceive(RoadNetworkSync.Package(version, RoadNetworkGenerator.SentRecords())));
+        Assert.True(BecomeClientAndReceive(RoadNetworkSync.Package(version, RoadNetworkGenerator.SentRecords(), PeerFormat.Ours)));
         Assert.Null(read);
     }
 
@@ -411,7 +463,6 @@ public sealed class ClientNetworkSyncTests : IDisposable
 
     [Theory]
     [InlineData("format")]
-    [InlineData("version")]
     [InlineData("record")]
     [InlineData("points")]
     [InlineData("identity")]
@@ -422,12 +473,11 @@ public sealed class ClientNetworkSyncTests : IDisposable
         var records = RoadNetworkGenerator.SentRecords();
         byte[] package = fault switch
         {
-            "format" => Rewrite(p => { p.Write(RoadNetworkSync.Format + 1); p.Write(ProceduralRoadsPlugin.ModVersion); }),
-            "version" => Rewrite(p => { p.Write(RoadNetworkSync.Format); p.Write("another"); p.Write(version); p.Write((byte)1); p.Write(0); }),
-            "record" => RoadNetworkSync.Package(version, new List<(string, byte[])> { ("ProceduralRoads_StairRuns", new byte[] { 1 }) }),
+            "format" => Rewrite(p => { p.Write(PeerFormat.Newest + 1); p.Write(ProceduralRoadsPlugin.ModVersion); }),
+            "record" => RoadNetworkSync.Package(version, new List<(string, byte[])> { ("ProceduralRoads_StairRuns", new byte[] { 1 }) }, PeerFormat.Ours),
             // A road-point record of a format this build does not read: the saved network's own refusal.
-            "points" => RoadNetworkSync.Package(version, new List<(string, byte[])> { ("ProceduralRoads_GlobalData", BitConverter.GetBytes(99)) }),
-            _ => RoadNetworkSync.Package(version + 1, records),
+            "points" => RoadNetworkSync.Package(version, new List<(string, byte[])> { ("ProceduralRoads_GlobalData", BitConverter.GetBytes(99)) }, PeerFormat.Ours),
+            _ => RoadNetworkSync.Package(version + 1, records, PeerFormat.Ours),
         };
         Assert.False(BecomeClientAndReceive(package));
         Assert.False(RoadLifecycleManager.HasNetwork);

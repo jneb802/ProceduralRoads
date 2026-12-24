@@ -624,7 +624,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void PeersAreSentTheFirstNetworkOnceThenOnceMorePerStagedIslandAndAJoinMidIslandGetsThePublishedOne()
     {
         var modded = new HashSet<long> { 2, 3 };
-        RoadNetworkSync.Register(peer => modded.Contains(peer.m_uid));
+        RoadNetworkSync.Register(peer => modded.Contains(peer.m_uid) ? PeerFormat.Ours : default);
         var rpc = Jotunn.Managers.NetworkManager.Instance.Rpcs[RoadNetworkSync.RpcName];
         try
         {
@@ -649,7 +649,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
         finally
         {
-            RoadNetworkSync.Register(_ => false);
+            RoadNetworkSync.Register(_ => default);
             RoadNetworkSync.Reset();
         }
     }

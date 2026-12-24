@@ -17,7 +17,7 @@ A Valheim mod that generates procedural roads connecting locations across your w
 2. Install [Jotunn](https://valheim.thunderstore.io/package/ValheimModding/Jotunn/)
 3. Drop `ProceduralRoads.dll` into `BepInEx/plugins/`
 
-On a dedicated server, install it on the server only. Players can join without the mod. Players running Procedural Roads 1.x must update to 2.0 or later or disable the mod before joining. Only matching versions receive the road network for local queries.
+On a dedicated server, install it on the server only. Players can join without the mod. Players running Procedural Roads 1.x must update to 2.0 or later or disable the mod before joining. Players with 2.0 or later also receive the road network for local queries.
 
 ## Generation
 

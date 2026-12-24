@@ -457,6 +457,50 @@ public sealed class NetworkRoundTripTests : IDisposable
         foreach (string k in keys) Assert.True(first[k]!.SequenceEqual(RoadNetworkPersistence.SavedRecord(k)!), $"{k} was not written again as it was read");
     }
 
+    /// <summary>A world saved by a build that speaks the first format (Fixtures/network-format-1), and what that build sent of it: loaded,
+    /// it is saved again byte for byte, so either build loads the other's; a peer of that build is sent the very bytes its own server
+    /// would send; and they are read here.</summary>
+    [Fact]
+    public void ABuildOfTheFirstFormatAndThisOneReadEachOthersSavesAndPackages()
+    {
+        var theirs = RecordFixture.Read("network-format-1");
+        SetupWorld();
+        // A point with no location mixes the runtime's own hash of NaN into the version: what they wrote says it as this runtime has it.
+        byte[] recorded = theirs["ProceduralRoads_ClearedZones"].Skip(4).Take(4).ToArray();
+        Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(theirs["ProceduralRoads_GlobalData"]));
+        byte[] here = BitConverter.GetBytes(RoadSpatialGrid.RoadNetworkVersion);
+        foreach (byte[] bytes in theirs.Values)
+            for (int i = 0; i + 4 <= bytes.Length; i++)
+                if (bytes.Skip(i).Take(4).SequenceEqual(recorded)) here.CopyTo(bytes, i);
+        RoadSpatialGrid.Clear();
+        RoadNetworkPersistence.Reset();
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        foreach (string k in RecordKeys) RoadNetworkPersistence.SetSavedRecord(k, (byte[])theirs[k].Clone());
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData(), RoadSpatialGrid.LastReadRefusal);
+        Assert.Empty(RoadNetworkPersistence.KeptRecords);
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        foreach (string k in RecordKeys) RoadNetworkPersistence.SetSavedRecord(k, Array.Empty<byte>());
+        RoadNetworkPersistence.SaveGlobalRoadData(RoadNetworkGenerator.GetRoadStartPoints(), RoadNetworkGenerator.GetRoadCrossings(), StructurePlans.SpawnedZones);
+        RoadNetworkGenerator.SaveClearedZones();
+        foreach (string k in RecordKeys) Assert.True(theirs[k].SequenceEqual(RoadNetworkPersistence.SavedRecord(k)!), k);
+
+        int version = RoadSpatialGrid.RoadNetworkVersion, points = RoadSpatialGrid.StoredPointRecords;
+        var peer = new PeerFormat(1, ProceduralRoadsPlugin.ModVersion);
+        Assert.Equal(theirs["package"], RoadNetworkSync.Package(version, RoadNetworkGenerator.SentRecords(), peer));
+        Assert.Equal(theirs["gone"], RoadNetworkSync.Package(0, null, peer));
+        var links = RoadNetworkGenerator.GetRoadCrossings().Select(c => (RoadTopology.SourceLink)(c.FromBank, c.ToBank)).ToList();
+        RoadTopology sent = RoadTopology.Deserialize(theirs["topology"])!;
+        Assert.Equal(sent.Hash, RoadTopology.Build(sent.NetworkVersion, RoadRide.Reach, RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => !p.cutOnly)
+            .Select(p => new RoadTopology.SourcePoint(p.p, p.h, p.w, p.IsRoad)), links, Array.Empty<RoadTopology.SourceLocation>()).Hash);
+
+        ZNet.instance.Server = false;
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(theirs["package"])));
+        Assert.Equal((version, points), (RoadSpatialGrid.RoadNetworkVersion, RoadSpatialGrid.StoredPointRecords));
+        Assert.False(RoadNetworkSync.Receive(new ZPackage(theirs["gone"])));
+        Assert.False(RoadLifecycleManager.HasNetwork);
+    }
+
     /// <summary>A start an island hidden while it builds records, even at the same place and label as a published one, waits
     /// for its show: the starts read (and saved, and sent) are the published ones; a list read before is not changed by a later
     /// record; shown, its starts join in the order it recorded them; forgotten while hidden, the published start stays.</summary>

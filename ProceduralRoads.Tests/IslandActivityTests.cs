@@ -58,6 +58,21 @@ public sealed class IslandActivityTests
         Assert.Equal(1024,owner.Snapshot()[0].SearchSteps);
     }
     [Fact]
+    public void AFinishedIslandKeepsItsRowWhileThereIsRoom()
+    {
+        var owner=new RoadIslandActivity(3,3);
+        owner.Claim(9,2).Finish();
+        owner.Claim(2,1).Finish();
+        Assert.Equal(new[] { 9, 2 }, owner.Snapshot().Where(r => r.Assignment>0).Select(r => r.Island));
+        // Built again, it takes its own row; with every row used, the next island takes a finished one's.
+        owner.Claim(9,2);
+        owner.Claim(5,1);
+        Assert.Equal(new[] { 9, 2, 5 }, owner.Snapshot().Select(r => r.Island));
+        owner.Claim(7,1);
+        Assert.Equal(new[] { 9, 7, 5 }, owner.Snapshot().Select(r => r.Island));
+    }
+
+    [Fact]
     public void RealCommitAccountingMatchesSharedPathsAndExcludesLevelledPieces()
     {
         using var scope=new ValheimWorldScope(); var world=new SyntheticWorld { HasRiver=false, HasMountain=false }; scope.WithWorld(world);
@@ -84,11 +99,11 @@ public sealed class IslandActivityTests
         var first=owner.Claim(9,2); var second=owner.Claim(2,1); first.Finish();
         var progress=new RoadGenerationProgress(1,"Generating",1,4,2,islands:owner.Snapshot());
         Assert.Equal(new[]{2},progress.ActiveIslands.Select(row=>row.Island));
-        var reused=owner.Claim(7,1);
+        var third=owner.Claim(7,1);
         var next=new RoadGenerationProgress(1,"Generating",1,4,3,islands:owner.Snapshot());
-        Assert.Equal(new[]{7,2},next.ActiveIslands.Select(row=>row.Island));
+        Assert.Equal(new[]{2,7},next.ActiveIslands.Select(row=>row.Island));
         Assert.Equal(new[]{2},progress.ActiveIslands.Select(row=>row.Island));
-        reused.Finish(); second.Finish();
+        third.Finish(); second.Finish();
         Assert.Empty(new RoadGenerationProgress(1,"Generating",4,4,4,islands:owner.Snapshot()).ActiveIslands);
     }
     [Fact]

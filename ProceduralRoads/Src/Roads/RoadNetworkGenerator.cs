@@ -2375,7 +2375,7 @@ public static partial class RoadNetworkGenerator
     /// everything the island workers read. The one way a network is prepared, for the whole world or (with
     /// <paramref name="islands"/>) for a set of islands, which either replace the network or are built again in it, the rest
     /// of it kept (<see cref="IslandSet.KeepTheRest"/>). <paramref name="staged"/>: a world's first network staged
-    /// (StagedIslands.Stages): the whole world is prepared and chosen as ever, and the chosen islands far from the spawn are
+    /// (StagedIslands.Stages): the whole world is prepared and chosen as ever, and the chosen islands off the starting area are
     /// left unbuilt (<see cref="GenerationWork.Later"/>).
     /// </summary>
     internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null,
@@ -2658,7 +2658,7 @@ public static partial class RoadNetworkGenerator
                 locations.Value.SpawnRadius, candidates));
             preparation.Checkpoint(); yield return true;
         }
-        // A staged first network (StagedIslands): the chosen islands far from the spawn wait, each keeping its place in the
+        // A staged first network (StagedIslands): the chosen islands off the starting area wait, each keeping its place in the
         // chosen order; everything above and below is prepared for every chosen island, as with every island built first.
         if (staged && only == null)
         {
@@ -3090,7 +3090,7 @@ public static partial class RoadNetworkGenerator
         /// Mistlands and steep land (<paramref name="weight"/>, <see cref="StartSteepness"/>): ordered by weighted steep cells
         /// descending (<c>mistlands + steep</c>), ties by steep cells then place (the chosen order). The one owner of "which
         /// island takes longest": the order an all-first run's workers start islands in (<see cref="StartOrder"/>) and the
-        /// order a staged queue builds the islands it left for later (StagedIslands.Next: the long tail starts early). A stable
+        /// order a staged queue builds islands as near as each other in (StagedIslands.Next). A stable
         /// order: islands of equal weight stay in the chosen order.</summary>
         internal static IEnumerable<int> SlowestFirst(IEnumerable<int> places, Func<int, (int mistlands, int steep)> weight) => places
             .OrderByDescending(i => weight(i).mistlands + weight(i).steep)

@@ -131,13 +131,14 @@ internal sealed class RoadIslandActivity
         lock(gate)
         {
             if(closed) throw new InvalidOperationException("Generation activity is closed.");
-            for(int i=0;i<slots.Length;i++) if(!slots[i].Active)
-            {
-                long epoch=slots[i].Epoch+1;
-                slots[i]=new Slot { Active=true, Island=island, Epoch=epoch, Settled=new bool[destinations], Stage="Preparing", Claimed=Stopwatch.GetTimestamp() };
-                return new Token(this,i,island,epoch);
-            }
-            throw new InvalidOperationException("No generation slot available.");
+            // The island's own slot when it is built again, else one never used, so a finished island keeps its row while there is room.
+            int free=Array.FindIndex(slots,s => !s.Active && s.Epoch>0 && s.Island==island);
+            if(free<0) free=Array.FindIndex(slots,s => s.Epoch==0);
+            if(free<0) free=Array.FindIndex(slots,s => !s.Active);
+            if(free<0) throw new InvalidOperationException("No generation slot available.");
+            long epoch=slots[free].Epoch+1;
+            slots[free]=new Slot { Active=true, Island=island, Epoch=epoch, Settled=new bool[destinations], Stage="Preparing", Claimed=Stopwatch.GetTimestamp() };
+            return new Token(this,free,island,epoch);
         }
     }
     private void Update(Token token, Action<Slot> update)

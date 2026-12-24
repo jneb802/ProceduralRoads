@@ -5,8 +5,8 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Staged generation (off by default): a world's first load builds the chosen islands near
-/// the spawn before play and leaves the rest of them to be built afterwards. The one owner of which first network is staged
+/// Staged generation: a world's first load builds the starter island and any chosen island near
+/// the spawn (<see cref="RoadRules.StagedFirstLoadRadius"/>) before play and leaves the rest to be built afterwards. The one owner of which first network is staged
 /// (<see cref="Stages"/>) and of which chosen islands wait (<see cref="Later"/>). The world's selection, each island's
 /// destinations, its number in the chosen order (its tag, <see cref="CrossIslandReads"/>) and its share of the pitch budget
 /// are the whole list's whatever waits (RoadNetworkGenerator.GenerationWork.Plan), so an island built later is built as it
@@ -118,7 +118,7 @@ internal static class StagedIslands
     internal static void StartersPublished() => s_starting = StartingArea.None;
 
     /// <summary>Whether the queue holds a run whose starting area is not published yet (<see cref="TakeStarting"/>): nobody is
-    /// in the world, so the queue starts islands as before any player is in (slowest first). Main thread.</summary>
+    /// in the world, so the queue starts islands as before any player is in (nearest the world's centre first). Main thread.</summary>
     internal static bool StartingAreaPending => s_starting != StartingArea.None;
 
     /// <summary>A saved staged queue's run being prepared again (RoadNetworkGenerator.BeginStagedResume), stepped by
@@ -604,7 +604,8 @@ internal static class StagedIslands
         return StillStopping > 0;
     }
 
-    /// <summary>The islands told to stop (<see cref="TellStop"/>) whose work has not ended yet. Main thread.</summary>
+    /// <summary>How many of <see cref="Building"/> still work: not those done and waiting to be published, nor, once told to stop
+    /// (<see cref="TellStop"/>), those that have stopped. Main thread.</summary>
     internal static int StillStopping => Building.Count(a => !a.Work.IsCompleted);
 
     /// <summary>The queue was stopped for the game going (<see cref="Stop"/>) until its session ends. Main thread.</summary>
@@ -720,7 +721,7 @@ internal static class StagedIslands
     /// <summary>
     /// The staged queue's frame (the plugin's Update, after RoadLifecycleManager.Tick), main thread: the island being built
     /// published or forgotten once its work ends (<see cref="Finish"/>); with none running, the next island left for later
-    /// started (<see cref="Next"/>: the slowest to build first until a player is in, then the nearest a player, never one a
+    /// started (<see cref="Next"/>: the nearest a player, or the world's centre until one is in, never one a
     /// player is near, <see cref="PlayersNear"/>), or, the queue empty, the session let go of. Nothing starts while
     /// <paramref name="players"/> is null (a host with a screen not yet spawned and not waiting to play: between Play now and
     /// its spawn, RoadLifecycleManager.WaitingToPlay), nor a saved queue's preparation
@@ -764,11 +765,12 @@ internal static class StagedIslands
     /// rate), and, with any being built, the machine's memory holds one more (GenerationMemory.OneMoreFits, the first load's
     /// island admission's rule; said once per wait). Beside the run's islands (a staged first load's starting area,
     /// <see cref="TakeStarting"/>) only once every one of those is let start (its admission, GenerationWork.RunIslandsToStart),
-    /// so none of them waits behind an island left for later, and the memory counts those of them still being built. Never
-    /// stops an island being built. Main thread.</summary>
+    /// so none of them waits behind an island left for later, and the memory counts those of them still being built. An island that
+    /// is done and waits to be published counts for neither, as a published one: it uses no worker, and the memory available is
+    /// read with what it holds already taken. Never stops an island being built. Main thread.</summary>
     private static bool MayStartAnother(RoadNetworkGenerator.GenerationWork work)
     {
-        int running = Building.Count;
+        int running = StillStopping;
         // Nor while the disk refuses checkpoints (CheckpointWriter.Stalled): the queue does not advance past what it cannot keep.
         if (s_toForget.Count > 0 || CheckpointWriter.Stalled != null || !RoadParallel.AnotherIsland(running)) return false;
         int beside = 0;
@@ -808,9 +810,9 @@ internal static class StagedIslands
     /// <summary>Of the places <paramref name="later"/> in <paramref name="chosen"/>, the island built next,
     /// never one that <paramref name="waits"/> (a player near enough to explore new land of it, <see cref="PlayersNear"/>). Before
     /// any player is in the world (<paramref name="players"/> empty: a hosted world's host waiting to play, a dedicated server
-    /// nobody joined) the slowest to build first (RoadNetworkGenerator.GenerationWork.SlowestFirst by <paramref name="weight"/>,
-    /// the owner the first load's workers start islands by), so the long tail starts early. Once a player is in, the one with a
-    /// land cell's centre nearest any of <paramref name="players"/>, ties in that slowest-first order. An island cancelled by a
+    /// nobody joined) the one with a land cell's centre nearest the world's centre, where a new player starts; once a player is in,
+    /// the one nearest any of <paramref name="players"/> (RoadRockPolicy.NearestReferenceDistanceSquared). Ties go to the slowest to
+    /// build (RoadNetworkGenerator.GenerationWork.SlowestFirst by <paramref name="weight"/>). An island cancelled by a
     /// zone explored under its build keeps its place and is built again as soon as nobody is near it. Islands keep their
     /// numbers, so the order changes no road. -1 when every one waits.</summary>
     internal static int Next(IReadOnlyList<Island> chosen, IEnumerable<int> later, System.Func<int, (int mistlands, int steep)> weight,
@@ -821,7 +823,6 @@ internal static class StagedIslands
         foreach (int place in RoadNetworkGenerator.GenerationWork.SlowestFirst(later, weight))
         {
             if (waits(place)) continue;
-            if (players.Count == 0) return place;
             Island island = chosen[place];
             float distance = float.PositiveInfinity;
             foreach (Vector2Int cell in island.Cells)

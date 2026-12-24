@@ -196,7 +196,7 @@ internal static partial class RoadGenerationPanel
         bool starting=StartingRows(progress), waiting=PlayEnabled(progress);
         if(summary!=null) summary.text=waiting ? WaitingSummary(progress) : SummaryPrefix(progress)
             + (progress.Phase==RoadLifecycleManager.LoadingPhase ? $"Loading this world's roads · {(int)progress.ElapsedSeconds}s" : progress.Phase=="Preparing" ? $"Preparing roads · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed" : stopped ? "Road generation stopped; unpublished roads discarded." :
-            $"{length} · {progress.Completed - progress.Failed}/{progress.Total} islands complete{(progress.Failed > 0 ? $" · {progress.Failed} failed" : "")} · {visibleCount} island{(visibleCount==1?"":"s")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed");
+            $"{length} · {progress.Completed - progress.Failed}/{progress.Total} islands complete{(progress.Failed > 0 ? $" · {progress.Failed} failed" : "")} · {Count(progress.ActiveIslands.Count,"island","islands")} active · {(int)progress.ElapsedSeconds/60}m {(int)progress.ElapsedSeconds%60:00}s elapsed");
         // The totals under the summary, and the rows below them.
         string? totals=TotalsText(progress);
         if(summary!=null)

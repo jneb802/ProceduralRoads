@@ -69,7 +69,7 @@ public class StagedIslandsTests : IDisposable
     }
 
     /// <summary>The starter island is built whatever the radius; any other waits unless one of its land cells is within the
-    /// radius of the spawn (its nearest cell, not its centre).</summary>
+    /// radius of the spawn (its nearest cell, not its centre). By default the starter island is built alone.</summary>
     [Fact]
     public void TheStarterIslandAndIslandsWithLandWithinTheRadiusAreBuiltFirst()
     {
@@ -81,17 +81,17 @@ public class StagedIslandsTests : IDisposable
         Vector3 spawn = new(10f, 30f, 0f);
 
         Assert.Equal(new[] { 0 }, StagedIslands.Later(chosen, spawn, 2000f).OrderBy(i => i));
-        Assert.Equal(new[] { 0, 2, 3 }, StagedIslands.Later(chosen, spawn, 0f).OrderBy(i => i));
+        Assert.Equal(new[] { 0, 2, 3 }, StagedIslands.Later(chosen, spawn, RoadRules.Default.StagedFirstLoadRadius).OrderBy(i => i));
         Assert.Empty(StagedIslands.Later(chosen, spawn, 5000f));
     }
 
-    /// <summary>The island the queue builds next: the slowest to build first, by the one owner of that weight
-    /// (GenerationWork.SlowestFirst, the first load's start order: weighted steep cells descending, <c>mistlands + steep</c>,
-    /// ties by steep cells then chosen order), whatever the players' places; never one a player is near enough to explore
+    /// <summary>The island the queue builds next: the nearest to a player, or to the world's centre with nobody in it, ties by
+    /// the slowest to build (GenerationWork.SlowestFirst: weighted steep cells descending, <c>mistlands + steep</c>,
+    /// ties by steep cells then chosen order); never one a player is near enough to explore
     /// (the game generates two zones round a player, so a player that far from the island's land and the ring round it holds
     /// it, one zone further does not; only while a zone of it near the player is not generated yet).</summary>
     [Fact]
-    public void TheIslandBuiltNextIsTheSlowestToBuildAndNeverOneAPlayerIsNear()
+    public void TheIslandBuiltNextIsTheNearestAndNeverOneAPlayerIsNear()
     {
         Island west = IslandOf(new Vector2Int(-30, 0));
         var nobody = Array.Empty<(float x, float z)>();
@@ -105,10 +105,13 @@ public class StagedIslandsTests : IDisposable
         // Islands in place p a hundred cells apart along x (place 0 at x = 0).
         var chosen = Enumerable.Range(0, 6).Select(p => IslandOf(new Vector2Int(p * 100, 0))).ToList();
         Assert.Equal(new[] { 1, 4, 3, 2, 5, 0 }, RoadNetworkGenerator.GenerationWork.SlowestFirst(later, p => weight[p]));
-        // Nobody in the world yet (a host waiting to play, a dedicated server nobody joined): slowest first.
-        Assert.Equal(1, StagedIslands.Next(chosen, later, p => weight[p], nobody, _ => false));
-        Assert.Equal(4, StagedIslands.Next(chosen, later, p => weight[p], nobody, p => p == 1));
-        Assert.Equal(3, StagedIslands.Next(chosen, later, p => weight[p], nobody, p => p == 1 || p == 4));
+        // Nobody in the world yet (a host waiting to play, a dedicated server nobody joined): nearest the world's centre first,
+        // and of two as near the slowest.
+        Assert.Equal(0, StagedIslands.Next(chosen, later, p => weight[p], nobody, _ => false));
+        Assert.Equal(1, StagedIslands.Next(chosen, later, p => weight[p], nobody, p => p == 0));
+        Assert.Equal(2, StagedIslands.Next(chosen, later, p => weight[p], nobody, p => p == 0 || p == 1));
+        var level = new[] { IslandOf(new Vector2Int(0, 50)), IslandOf(new Vector2Int(0, 50)) };
+        Assert.Equal(1, StagedIslands.Next(level, new[] { 0, 1 }, p => (0, p * 10), nobody, _ => false));
         Assert.Equal(0, StagedIslands.Next(chosen, new[] { 0 }, p => weight[p], nobody, _ => false));
         Assert.Equal(-1, StagedIslands.Next(chosen, later, p => weight[p], nobody, _ => true));
         // A player in the world: the nearest island first, never one that waits (a player near enough,

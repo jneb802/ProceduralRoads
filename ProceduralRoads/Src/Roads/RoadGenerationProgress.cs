@@ -119,7 +119,7 @@ public static partial class RoadLifecycleManager
         internal bool Operator;
         /// <summary>Replace a network already there.</summary>
         internal bool Force;
-        /// <summary>A world's first network built staged (StagedIslands.Stages): the chosen islands far from the spawn are left
+        /// <summary>A world's first network built staged (StagedIslands.Stages): the chosen islands off its starting area are left
         /// unbuilt (RoadNetworkGenerator.GenerationWork.Later). Set only by <see cref="FirstLoad"/>.</summary>
         internal bool Staged;
         /// <summary>Only these islands (road_regen_islands: the island at a point), replacing the whole network or built again in it.</summary>

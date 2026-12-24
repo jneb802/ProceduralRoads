@@ -264,6 +264,64 @@ public sealed class IslandSetRegenerationTests : IDisposable
              Starts(east: false).Concat(Starts(east: true)).ToArray(), Laid(east: false) + Laid(east: true), RoadSpatialGrid.RoadNetworkVersion);
     }
 
+    /// <summary>An island left for later that is done before the starting area is published holds neither a worker nor a share of
+    /// memory while it waits: on a budget of one island at a time, and memory for one beside the starting area, all three are
+    /// built, one after another, while the starting area is still being built.</summary>
+    [Fact]
+    public void ADoneIslandWaitingForTheStartingAreaHoldsNoSlot()
+    {
+        FourIslands();
+        Func<long?> memory = GenerationMemory.AvailableBytes;
+        GenerationMemory.AvailableBytes = () => GenerationMemory.ReserveBytes + 2 * GenerationMemory.IslandShareBytes;
+        using var starterGoes = new System.Threading.ManualResetEventSlim();
+        RoadNetworkGenerator.IslandBuildsForTests = (_, background) => { if (!background) starterGoes.Wait(); };
+        try
+        {
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            int most = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while ((StagedIslands.Building.Count < 3 || StagedIslands.StillStopping > 0) && clock.Elapsed < TimeSpan.FromMinutes(2))
+            {
+                RoadLifecycleManager.Tick();
+                StagedIslands.Tick(Array.Empty<(float x, float z)>());
+                most = Math.Max(most, StagedIslands.StillStopping);
+                System.Threading.Thread.Yield();
+            }
+            Assert.Equal(3, StagedIslands.Building.Count);
+            Assert.Equal(1, most);
+            Assert.True(StagedIslands.StartingAreaPending);
+            Assert.Equal(3, StagedIslands.Left);
+        }
+        finally
+        {
+            starterGoes.Set();
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            RoadLifecycleManager.CancelAndDrain();
+            GenerationMemory.AvailableBytes = memory;
+        }
+    }
+
+    /// <summary>A staged first load whose spawn is on no island with a destination builds none before play, and the queue then
+    /// builds every island.</summary>
+    [Fact]
+    public void AStagedFirstLoadWithNoStarterIslandLeavesEveryIslandForLater()
+    {
+        var zones = ZoneSystem.instance!;
+        Vector2s temple = ZoneSystem.GetZone(new Vector3(-1800f, 0f, 0f));
+        var start = zones.m_locationInstances[temple];
+        zones.m_locationInstances.Remove(temple);
+        start.m_position = new Vector3(0f, 45f, 0f);
+        TestLocations.Add(zones, start);
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal(2, StagedIslands.Left);
+        Assert.Empty(RoadSpatialGrid.SnapshotAllRoadPoints());
+        TickUntil(Array.Empty<(float x, float z)>(), () => !StagedIslands.Holds);
+        Assert.NotEmpty(Points(east: true));
+    }
+
     /// <summary>A logout while a hosted staged first load builds its starting area, an island left for later beside it
     /// (StagedLogout, RoadLifecycleManager.StopsForLeaving): the frame is not held; the run and the island are told to stop and
     /// end over frames (TickCancellation waits for both before it cleans up), the run returning to no menu; then the logout goes
@@ -382,15 +440,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
     }
 
-    /// <summary>The staged queue builds as many islands at once as the background budget holds (its workers at
-    /// two each where it can flex, one island on a machine whose half is one worker), and the network it ends with is the one
-    /// a first load building every island first makes, whatever that count: four islands, the starter built first, three
-    /// left for later, built one at a time (two workers) and two at once (eight workers, each held at its start until both are
-    /// being built); every point field but which append brought it, the starts, the laid roads and the version are the
-    /// all-first build's both times. Islands read only their own and untagged work (CrossIslandReads), so the order they
-    /// publish in changes no road.</summary>
-    [Fact]
-    public void AStagedQueueBuildingSeveralIslandsAtOnceFinishesAsTheNetworkBuiltAllFirst()
+    /// <summary>The queue's frames with <paramref name="players"/> in the world until <paramref name="done"/>.</summary>
+    private static void TickUntil((float x, float z)[] players, Func<bool> done)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2), StagedIslands.Status);
+            StagedIslands.Tick(players);
+            System.Threading.Thread.Yield();
+        }
+    }
+
+    private static void FourIslands()
     {
         TwoIslands.Four = true;
         foreach (var (name, x, z) in new[] { ("WoodVillage1", -4350f, 0f), ("WoodVillage1", -4050f, 150f), ("WoodVillage1", 4050f, 0f), ("WoodVillage1", 4350f, 150f) })
@@ -399,6 +461,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 m_position = new Vector3(x, 45f, z),
                 m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 12 },
             });
+    }
+
+    /// <summary>The staged queue builds as many islands at once as the background budget holds (its workers at
+    /// two each where it can flex, one island on a machine whose half is one worker), and the network it ends with is the one
+    /// a first load building every island first makes, whatever that count: four islands, the starter built first, three
+    /// left for later, built one at a time (two workers) and two at once (eight workers, each held at its start until the budget's
+    /// count work at once; one that is done and waits to be published is not at work); every point field but which append brought it, the starts, the laid roads and the version are the
+    /// all-first build's both times. Islands read only their own and untagged work (CrossIslandReads), so the order they
+    /// publish in changes no road.</summary>
+    [Fact]
+    public void AStagedQueueBuildingSeveralIslandsAtOnceFinishesAsTheNetworkBuiltAllFirst()
+    {
+        FourIslands();
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         try
@@ -418,18 +493,15 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 RoadLifecycleManager.RunToEndForTests();
                 Assert.Equal(3, StagedIslands.Left);
                 int most = 0;
-                using var together = new System.Threading.CountdownEvent(atOnce);
-                StagedIslands.BeforeLaterBuildForTests = () =>
-                {
-                    try { together.Signal(); } catch (InvalidOperationException) { }
-                    together.Wait(TimeSpan.FromMinutes(1));
-                };
+                using var together = new System.Threading.ManualResetEventSlim();
+                StagedIslands.BeforeLaterBuildForTests = () => together.Wait(TimeSpan.FromMinutes(1));
                 try
                 {
                     while (StagedIslands.Holds)
                     {
                         StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                        most = Math.Max(most, StagedIslands.Building.Count);
+                        most = Math.Max(most, StagedIslands.StillStopping);
+                        if (most >= atOnce) together.Set();
                         System.Threading.Thread.Yield();
                     }
                 }

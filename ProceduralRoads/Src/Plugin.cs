@@ -179,7 +179,10 @@ namespace ProceduralRoads
             else m_leavingShown = null;
             StagedLogout.Tick();
             if (RoadLifecycleManager.HoldsTheNetwork && RoadLifecycleManager.HasNetwork && !RoadLifecycleManager.IsGenerating)
+            {
                 ManualRoads.FindIslandsAhead(RoadRules.OfNetwork);
+                RoadNetworkPersistence.SaveAhead(RoadNetworkGenerator.NetworkDirty);
+            }
             ManualRoads.Tick();
             RoadTopologyService.Tick();
             RoadGenerationPanel.Synchronize();

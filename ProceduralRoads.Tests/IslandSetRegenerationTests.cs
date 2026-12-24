@@ -681,6 +681,70 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Null(StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue()));
     }
 
+    /// <summary>A save writes only the parts of the network it has not written before (SavedParts), and holds the same bytes as
+    /// writing it all afresh: with an island hidden while it is built, once it is published, with a stored point raised, a
+    /// location placed, and on the network loaded again. With nothing changed the bytes written ahead
+    /// (RoadNetworkPersistence.SaveAhead) are the save's.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ASaveHoldsTheSameBytesAsTheNetworkWrittenAfresh()
+    {
+        static byte[] Points()
+        {
+            byte[] kept = RoadSpatialGrid.SerializeAllRoadPoints()!;
+            Assert.Same(kept, RoadSpatialGrid.SerializeAllRoadPoints());
+            RoadSpatialGrid.ForgetSaved();
+            Assert.Equal(RoadSpatialGrid.SerializeAllRoadPoints(), kept);
+            return kept;
+        }
+        static byte[] Locations()
+        {
+            byte[] kept = PlacedLocations.Serialize();
+            Assert.Same(kept, PlacedLocations.Serialize());
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            writer.Write(1);
+            writer.Write(PlacedLocations.Write(PlacedLocations.All));
+            Assert.Equal(stream.ToArray(), kept);
+            return kept;
+        }
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        byte[] first = Points();
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+        await StagedIslands.Running!.Work;
+        Assert.Contains(RoadSpatialGrid.CellsForTests, c => c.Any(p => CrossIslandReads.IsHidden(p.island)));
+        Assert.Equal(first, Points());
+        while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
+        byte[] published = Points();
+        Assert.True(published.Length > first.Length);
+
+        RoadSpatialGrid.RoadPoint raised = RoadSpatialGrid.SnapshotAllRoadPoints().First(p => p.IsRoad);
+        Assert.True(RoadSpatialGrid.SetRoadHeights(new[] { (raised, raised.h + 1f) }) > 0);
+        Assert.NotEqual(published, Points());
+
+        Locations();
+        PlacedLocationRecord Placed(float x) => new() { Prefab = "Crypt2", Centre = new Vector2(x, 7f), Yaw = 0.1f, Rocks = { new LocationRock(new Vector2(x, 8f), 1f, 2f, 3f, 4f, 5f, top: new[] { 1.5f, float.NaN, 0.1f }, topW: 3) } };
+        PlacedLocations.Remember(Placed(9000f));
+        byte[] one = Locations();
+        PlacedLocations.Remember(Placed(-9000f));
+        Assert.True(Locations().Length > one.Length);
+        // Long enough for its length to take a third byte (past 16383).
+        for (int i = 0; i < 200; i++) PlacedLocations.Remember(Placed(9001f + i));
+        Assert.True(Locations().Length > 16384);
+
+        RoadNetworkPersistence.SaveAhead(points: true);
+        RoadNetworkPersistence.JoinSaveAheadForTests();
+        RoadLifecycleManager.OnPrepareSave();
+        Assert.Same(RoadSpatialGrid.SerializeAllRoadPoints(), RoadNetworkPersistence.SavedRecord("ProceduralRoads_GlobalData"));
+        Assert.Same(PlacedLocations.Serialize(), RoadNetworkPersistence.SavedRecord("ProceduralRoads_PlacedLocations"));
+        byte[] saved = Points();
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        Assert.Equal(saved, Points());
+        Locations();
+    }
+
     /// <summary>A staged island that cannot be forgotten (StagedIslands.Forget, from a publish that failed before it joined) throws
     /// out of no frame, drain or save: it stays hidden, so nothing of it reaches the saved network or its version, it counts
     /// failed (the saved record says so) and the queue goes on, said once; once the queue lets go, manual roads are admitted and

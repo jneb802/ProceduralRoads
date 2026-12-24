@@ -165,6 +165,7 @@ public static class PlacedLocations
     public static void Reset()
     {
         s_known.Clear();
+        lock (s_saved) s_saved.Clear();
         s_ready.Clear();
         s_ground.Clear();
         s_preloaded.Clear();
@@ -882,16 +883,34 @@ public static class PlacedLocations
     /// The locations placed before their roads, saved with the network: format 1, then their records as <see cref="Write"/>
     /// writes them. A load remembers them again (<see cref="Restore"/>) and the generator makes them ready
     /// (<see cref="Prepare"/>), so a staircase whose first zone is built after a restart is dressed on the ground it would
-    /// have been dressed on in the session that generated it, and the ground in their footprints is known again.
+    /// have been dressed on in the session that generated it, and the ground in their footprints is known again. Each record's
+    /// text is kept as last written (<see cref="SavedParts{T}"/>: a record never changes once remembered), so a save writes only
+    /// new ones. Any thread.
     /// </summary>
     public static byte[] Serialize()
     {
-        using var stream = new System.IO.MemoryStream();
-        using var writer = new System.IO.BinaryWriter(stream);
-        writer.Write(Format);
-        writer.Write(Write(All));
-        return stream.ToArray();
+        lock (s_saved)
+            return s_saved.Bytes(All, (writer, r) =>
+            {
+                var sb = new StringBuilder();
+                Write(sb, r);
+                writer.Write(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
+            }, length =>
+            {
+                // The format, then the text as BinaryWriter writes a string: its length in bytes, seven bits at a time, and its bytes.
+                byte[] first = System.Text.Encoding.UTF8.GetBytes(Header);
+                using var head = new System.IO.MemoryStream();
+                using var writer = new System.IO.BinaryWriter(head);
+                writer.Write(Format);
+                uint left = (uint)checked(first.Length + length);
+                for (; left >= 0x80; left >>= 7) writer.Write((byte)(left | 0x80));
+                writer.Write((byte)left);
+                writer.Write(first);
+                return head.ToArray();
+            }, Array.Empty<byte>());
     }
+
+    private static readonly SavedParts<PlacedLocationRecord> s_saved = new();
 
     /// <summary>Replace the remembered locations with saved ones (<see cref="Serialize"/>); none saved (a network saved before
     /// they were) leaves none. Not yet ready for the roads: <see cref="Prepare"/> makes them so. A damaged record throws and
@@ -920,27 +939,31 @@ public static class PlacedLocations
     /// </summary>
     public static string Write(IEnumerable<PlacedLocationRecord> records)
     {
-        var sb = new StringBuilder("# placed locations: location,prefab,cx,cz,yaw,root,rockRadius,keepSmallRocks,x0,z0,w,h | op,offsetX,offsetZ,height,radius,square,smoothRadius,smoothPower,sortOrder | rock,name,x,z,halfX,halfZ,yaw,minY,maxY,topX0,topZ0,topW[,built] | top,v;v;...\n");
-        foreach (PlacedLocationRecord r in records)
-        {
-            sb.Append("location,").Append(r.Prefab.Replace(',', '_')).Append(',').Append(F(r.Centre.x)).Append(',').Append(F(r.Centre.y)).Append(',')
-              .Append(F(r.Yaw)).Append(',').Append(F(r.Root)).Append(',').Append(F(r.RockRadius)).Append(',').Append(r.KeepSmallRocks ? 1 : 0).Append(',')
-              .Append(r.X0).Append(',').Append(r.Z0).Append(',').Append(r.W).Append(',').Append(r.H).Append('\n');
-            foreach (LevelOp op in r.Ops)
-                sb.Append("op,").Append(F(op.OffsetX)).Append(',').Append(F(op.OffsetZ)).Append(',').Append(F(op.Height)).Append(',').Append(F(op.Radius)).Append(',')
-                  .Append(op.Square ? 1 : 0).Append(',').Append(F(op.SmoothRadius)).Append(',').Append(F(op.SmoothPower)).Append(',').Append(op.SortOrder).Append('\n');
-            foreach (LocationRock k in r.Rocks)
-            {
-                sb.Append("rock,").Append(k.Name.Replace(',', '_')).Append(',').Append(F(k.At.x)).Append(',').Append(F(k.At.y)).Append(',').Append(F(k.HalfX)).Append(',')
-                  .Append(F(k.HalfZ)).Append(',').Append(F(k.Yaw)).Append(',').Append(F(k.MinY)).Append(',').Append(F(k.MaxY)).Append(',')
-                  .Append(k.TopX0).Append(',').Append(k.TopZ0).Append(',').Append(k.TopW).Append(k.Built ? ",built" : "").Append('\n');
-                sb.Append("top,");
-                if (k.Top != null)
-                    for (int i = 0; i < k.Top.Length; i++) sb.Append(i == 0 ? "" : ";").Append(float.IsNaN(k.Top[i]) ? "" : F(k.Top[i]));
-                sb.Append('\n');
-            }
-        }
+        var sb = new StringBuilder(Header);
+        foreach (PlacedLocationRecord r in records) Write(sb, r);
         return sb.ToString();
+    }
+
+    private const string Header = "# placed locations: location,prefab,cx,cz,yaw,root,rockRadius,keepSmallRocks,x0,z0,w,h | op,offsetX,offsetZ,height,radius,square,smoothRadius,smoothPower,sortOrder | rock,name,x,z,halfX,halfZ,yaw,minY,maxY,topX0,topZ0,topW[,built] | top,v;v;...\n";
+
+    private static void Write(StringBuilder sb, PlacedLocationRecord r)
+    {
+        sb.Append("location,").Append(r.Prefab.Replace(',', '_')).Append(',').Append(F(r.Centre.x)).Append(',').Append(F(r.Centre.y)).Append(',')
+          .Append(F(r.Yaw)).Append(',').Append(F(r.Root)).Append(',').Append(F(r.RockRadius)).Append(',').Append(r.KeepSmallRocks ? 1 : 0).Append(',')
+          .Append(r.X0).Append(',').Append(r.Z0).Append(',').Append(r.W).Append(',').Append(r.H).Append('\n');
+        foreach (LevelOp op in r.Ops)
+            sb.Append("op,").Append(F(op.OffsetX)).Append(',').Append(F(op.OffsetZ)).Append(',').Append(F(op.Height)).Append(',').Append(F(op.Radius)).Append(',')
+              .Append(op.Square ? 1 : 0).Append(',').Append(F(op.SmoothRadius)).Append(',').Append(F(op.SmoothPower)).Append(',').Append(op.SortOrder).Append('\n');
+        foreach (LocationRock k in r.Rocks)
+        {
+            sb.Append("rock,").Append(k.Name.Replace(',', '_')).Append(',').Append(F(k.At.x)).Append(',').Append(F(k.At.y)).Append(',').Append(F(k.HalfX)).Append(',')
+              .Append(F(k.HalfZ)).Append(',').Append(F(k.Yaw)).Append(',').Append(F(k.MinY)).Append(',').Append(F(k.MaxY)).Append(',')
+              .Append(k.TopX0).Append(',').Append(k.TopZ0).Append(',').Append(k.TopW).Append(k.Built ? ",built" : "").Append('\n');
+            sb.Append("top,");
+            if (k.Top != null)
+                for (int i = 0; i < k.Top.Length; i++) sb.Append(i == 0 ? "" : ";").Append(float.IsNaN(k.Top[i]) ? "" : F(k.Top[i]));
+            sb.Append('\n');
+        }
     }
 
     public static List<PlacedLocationRecord> Read(string text)

@@ -337,8 +337,10 @@ public static partial class RoadLifecycleManager
         // A client never saves a network: one it received is the server's. One still loading is not in use yet: the save keeps
         // the one it holds.
         if (IsGenerating || LoadingNetwork || !HoldsTheNetwork) return;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         // A staged queue's island in flight published or drained first, and the queue's record saved.
         StagedIslands.BeforeSave();
+        double queue = clock.Elapsed.TotalMilliseconds;
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();
@@ -351,7 +353,10 @@ public static partial class RoadLifecycleManager
         }
         // Either way, the zones whose vegetation now matches the roads, and
         // the zones generated with this network in place.
+        double network = clock.Elapsed.TotalMilliseconds;
         RoadNetworkGenerator.SaveClearedZones();
         RoadNetworkGenerator.SaveNetworkCutoff();
+        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(System.FormattableString.Invariant(
+            $"[SAVE] Roads prepared for the save in {clock.Elapsed.TotalMilliseconds:F0} ms: background islands {queue:F0}, network {network - queue:F0}, zones {clock.Elapsed.TotalMilliseconds - network:F0}"));
     }
 }

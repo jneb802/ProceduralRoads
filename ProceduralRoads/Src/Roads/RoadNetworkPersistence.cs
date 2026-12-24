@@ -134,6 +134,7 @@ public static class RoadNetworkPersistence
         NetworkRules = null;
         LastLoadUnreadable = false;
         s_kept.Clear();
+        s_ahead = default;
     }
 
     /// <summary>Saved records this build could not read at load, by key: not used this session and written back unchanged.
@@ -313,6 +314,37 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
+
+    /// <summary>
+    /// The records that take long to write written ahead of the next save, each frame on the main thread (the plugin's Update):
+    /// once the network has changed (loaded, generated, added to) a thread of its own below normal priority writes the road
+    /// points (where a save writes them, <paramref name="points"/>) and the placed locations, whose parts are kept
+    /// (<see cref="SavedParts{T}"/>), so the save itself writes only what changed since and never holds the game for all of it.
+    /// Only a cache is filled: a save that comes first writes them itself, and what is saved is the same either way.
+    /// </summary>
+    internal static void SaveAhead(bool points)
+    {
+        var now = (RoadSpatialGrid.RoadNetworkVersion, PlacedLocations.Count, points);
+        if (now == s_ahead || s_aheadThread is { IsAlive: true }) return;
+        s_ahead = now;
+        s_aheadThread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                if (points) RoadSpatialGrid.SerializeAllRoadPoints();
+                PlacedLocations.Serialize();
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { Log.LogDebug($"[SAVE] Records not written ahead (the save writes them): {e.Message}"); }
+        }) { IsBackground = true, Name = "ProceduralRoads save ahead", Priority = System.Threading.ThreadPriority.BelowNormal };
+        s_aheadThread.Start();
+    }
+    private static (int version, int placed, bool points) s_ahead;
+    private static System.Threading.Thread? s_aheadThread;
+
+#if ROADS_TESTS
+    /// <summary>The thread writing ahead waited for (<see cref="SaveAhead"/>).</summary>
+    internal static void JoinSaveAheadForTests() => s_aheadThread?.Join();
+#endif
 
     private static void WriteStructureRecords(ZDO metadataZdo, IReadOnlyCollection<Vector2s> bridgeZones)
     {

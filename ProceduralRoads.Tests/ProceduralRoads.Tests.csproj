@@ -160,6 +160,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Laid.cs" Link="ModSrc/RoadSpatialGrid.Laid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTerrainModifier.cs" Link="ModSrc/RoadTerrainModifier.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkPersistence.cs" Link="ModSrc/RoadNetworkPersistence.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/SavedParts.cs" Link="ModSrc/SavedParts.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSync.cs" Link="ModSrc/RoadNetworkSync.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/BiomeBlendedHeight.cs" Link="ModSrc/BiomeBlendedHeight.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NaturalGround.cs" Link="ModSrc/NaturalGround.cs"/>

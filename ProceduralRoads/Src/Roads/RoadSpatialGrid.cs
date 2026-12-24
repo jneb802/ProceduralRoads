@@ -305,6 +305,7 @@ public static partial class RoadSpatialGrid
         {
             m_roadCacheLock.ExitWriteLock();
         }
+        ForgetSaved();
     }
 
     /// <summary>
@@ -1768,6 +1769,7 @@ public static partial class RoadSpatialGrid
                 if (going.ByTag(hidden)) s_stagedLength.Remove(hidden);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        if (tag != null) ForgetSaved();
         return removed;
     }
 
@@ -3603,48 +3605,64 @@ public static partial class RoadSpatialGrid
     /// per point [px][py][w][h] floats, [paintOnly][cutOnly][intoLocation][unpainted][mound] bools, an into-location point's location (its
     /// centre, two floats), [addition] int; then the append block [count][parent ids] (count 0 when nothing was appended);
     /// then [known-length byte 0 or 1][committed planned-path length:float]. A released build (1.4.x) reads format 1 only
-    /// and refuses this one whole.
+    /// and refuses this one whole. Each cell's bytes are kept as last written (<see cref="SavedParts{T}"/>: a cell's array is
+    /// replaced, never edited), so a save writes only the cells changed since the last; written ahead off the main thread as the
+    /// network changes (RoadNetworkPersistence.SaveAhead). Any thread: the grid's lock is held only to copy which cells there are.
     /// </summary>
     public static byte[]? SerializeAllRoadPoints()
     {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        m_roadCacheLock.EnterReadLock();
-        try
+        lock (s_savedCells)
         {
-            // Zero cells is a saved network too. Writing its header replaces
-            // an older nonempty blob and distinguishes it from no saved data.
-            using var ms = new MemoryStream();
-            using var writer = new BinaryWriter(ms);
-            
-            writer.Write(SavedFormat);
-            writer.Write(SavedEncoding);
-            
+            CrossIslandReads.View view = CrossIslandReads.Capture();
+            List<KeyValuePair<Vector2i, RoadPoint[]>> ordered;
+            var tail = new MemoryStream();
+            m_roadCacheLock.EnterReadLock();
+            try
+            {
+                ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
+                using var end = new BinaryWriter(tail);
+                end.Write(s_appendParents.Count);
+                foreach (int parent in s_appendParents) end.Write(parent);
+                end.Write((byte)(m_committedPathLength.HasValue?1:0));
+                end.Write(m_committedPathLength ?? 0f);
+            }
+            finally
+            {
+                m_roadCacheLock.ExitReadLock();
+            }
             // Cells in a fixed order, so the saved bytes depend on the network only:
             // the grid's own order is its hash table's, and islands fill it in parallel.
-            var ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
             ordered.Sort((a, b) => a.Key.x != b.Key.x ? a.Key.x.CompareTo(b.Key.x) : a.Key.y.CompareTo(b.Key.y));
             // The published network only: an island hidden while it builds is not saved or sent.
-            if (!view.SeesAll)
-            {
-                var seen = new List<KeyValuePair<Vector2i, RoadPoint[]>>(ordered.Count);
-                var points = new List<RoadPoint>();
-                foreach (var kvp in ordered)
-                {
-                    points.Clear();
-                    AddSeen(points, kvp.Value, view);
-                    if (points.Count > 0) seen.Add(new KeyValuePair<Vector2i, RoadPoint[]>(kvp.Key, points.ToArray()));
-                }
-                ordered = seen;
-            }
-            writer.Write(ordered.Count);
-
+            var cells = new Dictionary<RoadPoint[], Vector2i>(ordered.Count);
+            var islands = new Dictionary<RoadPoint[], int>(ordered.Count);
+            var parts = new List<RoadPoint[]>(ordered.Count);
             foreach (var kvp in ordered)
             {
-                writer.Write(kvp.Key.x);
-                writer.Write(kvp.Key.y);
-
-                writer.Write(kvp.Value.Length);
-                foreach (var rp in kvp.Value)
+                RoadPoint[]? seen = kvp.Value;
+                if (!s_cellIslands.TryGetValue(kvp.Value, out int island)) island = IslandOf(kvp.Value);
+                islands[kvp.Value] = island;
+                if (island >= 0) { if (!view.Sees(island)) seen = null; }
+                else if (!view.SeesAll)
+                {
+                    var points = new List<RoadPoint>();
+                    AddSeen(points, kvp.Value, view);
+                    seen = points.Count == 0 ? null : points.Count == kvp.Value.Length ? kvp.Value : points.ToArray();
+                }
+                if (seen == null) continue;
+                cells[seen] = kvp.Key;
+                parts.Add(seen);
+            }
+            s_cellIslands = islands;
+            // Zero cells is a saved network too. Writing its header replaces
+            // an older nonempty blob and distinguishes it from no saved data.
+            return s_savedCells.Bytes(parts, (writer, points) =>
+            {
+                Vector2i cell = cells[points];
+                writer.Write(cell.x);
+                writer.Write(cell.y);
+                writer.Write(points.Length);
+                foreach (var rp in points)
                 {
                     writer.Write(rp.p.x);
                     writer.Write(rp.p.y);
@@ -3658,20 +3676,35 @@ public static partial class RoadSpatialGrid
                     if (rp.intoLocation) { writer.Write(rp.savedLocation.x); writer.Write(rp.savedLocation.y); }
                     writer.Write(rp.addition);
                 }
-            }
-            
-            writer.Write(s_appendParents.Count);
-            foreach (int parent in s_appendParents) writer.Write(parent);
-            writer.Write((byte)(m_committedPathLength.HasValue?1:0));
-            writer.Write(m_committedPathLength ?? 0f);
-            return ms.ToArray();
+            }, _ =>
+            {
+                var head = new MemoryStream();
+                using (var writer = new BinaryWriter(head)) { writer.Write(SavedFormat); writer.Write(SavedEncoding); writer.Write(parts.Count); }
+                return head.ToArray();
+            }, tail.ToArray());
         }
-        finally
+
+        static int IslandOf(RoadPoint[] points)
         {
-            m_roadCacheLock.ExitReadLock();
+            for (int i = 1; i < points.Length; i++) if (points[i].island != points[0].island) return -1;
+            return points.Length == 0 ? 0 : points[0].island;
         }
     }
 
+    /// <summary>The cells as last saved, and the island every point of each is of (-1 where they differ): the serializer's alone,
+    /// under a lock on the first.</summary>
+    private static readonly SavedParts<RoadPoint[]> s_savedCells = new();
+    private static Dictionary<RoadPoint[], int> s_cellIslands = new();
+
+#if ROADS_TESTS
+    internal static IEnumerable<RoadPoint[]> CellsForTests => m_roadPoints.Values;
+#endif
+
+    /// <summary>What the last save kept, let go of: the grid is empty, or its points were given another island in place.</summary>
+    internal static void ForgetSaved()
+    {
+        lock (s_savedCells) { s_savedCells.Clear(); s_cellIslands = new Dictionary<RoadPoint[], int>(); }
+    }
     /// <summary>
     /// The format this build writes the network in (<see cref="SerializeAllRoadPoints"/>): a number distinct from the
     /// released build's 1, so that build refuses it whole instead of misreading it.

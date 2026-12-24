@@ -77,7 +77,7 @@ internal static class StagedIslands
         s_unread = false;
         s_stopped = false;
         s_unforgotten.Clear();
-        s_checkpointExplored.Clear();
+        s_wentBack.Clear();
         s_zones = ZoneSystem.instance;
         s_explored = new HashSet<Vector2s>(explored ?? System.Array.Empty<Vector2s>());
         s_reach = new Dictionary<int, HashSet<Vector2s>>();
@@ -181,32 +181,9 @@ internal static class StagedIslands
         }
         s_resumeLeft = record.Islands.Count;
         s_stopped = false;
-        // Its islands built on from the checkpoints the loaded save continues from (CheckpointWriter.Open), the
-        // zones explored as it was saved kept to tell whether an island's inputs still hold (ReachUnchanged).
-        s_loadedExplored = new HashSet<Vector2s>(record.Explored);
+        // Its islands built on from the checkpoints the loaded save continues from (CheckpointWriter.Open).
         if (CheckpointStore.ForRun(record.Rules) is CheckpointStore store) CheckpointWriter.Open(store, RoadNetworkPersistence.LoadSaveId());
         s_resume = RoadNetworkGenerator.BeginStagedResume(record);
-    }
-
-    /// <summary>The zones explored as of the save the session was loaded from (its queue's record, <see cref="Resume"/>; none for a
-    /// first load). Main thread.</summary>
-    private static HashSet<Vector2s> s_loadedExplored = new();
-
-    /// <summary>By island tag, the zones explored when an island paused mid-session for a manual road (keeping its checkpoints,
-    /// <see cref="Finish"/>): <see cref="ReachUnchanged"/> compares against these rather than <see cref="s_loadedExplored"/> so
-    /// zones the island already planned round do not discard its checkpoint. Main thread.</summary>
-    private static Dictionary<int, HashSet<Vector2s>> s_checkpointExplored = new();
-
-    /// <summary>Whether no zone of the held run's island in place <paramref name="place"/>'s <see cref="Reach"/> was explored since
-    /// the save the session was loaded from (or since the island paused mid-session keeping its checkpoints): the island's inputs
-    /// are still those its checkpoints were built with (CheckpointWriter.BuildsOn, Saved). Main thread.</summary>
-    private static bool ReachUnchanged(RoadNetworkGenerator.GenerationWork work, int place)
-    {
-        HashSet<Vector2s> baseline = s_checkpointExplored.TryGetValue(place + 1, out HashSet<Vector2s>? paused) ? paused : s_loadedExplored;
-        HashSet<Vector2s> reach = ReachOf(work, place);
-        foreach (Vector2s zone in s_explored)
-            if (reach.Contains(zone) && !baseline.Contains(zone)) return false;
-        return true;
     }
 
     /// <summary>The loaded world's checkpoints deleted (CheckpointStore.DeleteOfLoadedWorld): its load leaves no island to build on
@@ -272,15 +249,15 @@ internal static class StagedIslands
     /// <summary>
     /// The zones players generated while the queue held its session (<see cref="BeforeZoneRead"/>: a zone not generated before
     /// its spawn, host, peer or ghost alike), main thread only. Not the zones the first load generated placing its locations:
-    /// it records from <see cref="Take"/> on, under the first load's world hold. Every island started after plans round them
-    /// (NetworkCutoff.PlanStaged), and those in an island's <see cref="Reach"/> are left alone once it leaves the queue
+    /// it records from <see cref="Take"/> on, under the first load's world hold. Every island plans round them, one being built
+    /// from then on (NetworkCutoff.PlanStaged), and those in an island's <see cref="Reach"/> are left alone once it leaves the queue
     /// (NetworkCutoff.ExcludeStaged, <see cref="Finish"/>). Roads never go through land players saw without them.
     /// </summary>
     private static HashSet<Vector2s> s_explored = new();
 
     /// <summary>The zones an island's roads and structures may write: its land's zones and the ring of zones round them (a road
-    /// point's writer reach, RoadSpatialGrid.ZoneReach, and its structures' bodies stay within one zone of its land). The zones a
-    /// reader drains its attempt for, and those explored on it that are left alone once it is built.</summary>
+    /// point's writer reach, RoadSpatialGrid.ZoneReach, and its structures' bodies stay within one zone of its land). The zones that
+    /// matter to its build as they are explored, and those explored on it that are left alone once it is built.</summary>
     internal static HashSet<Vector2s> Reach(Island island)
     {
         var reach = new HashSet<Vector2s>();
@@ -307,11 +284,11 @@ internal static class StagedIslands
     /// The zones the game generates next with <paramref name="players"/> where they are: those not generated yet that
     /// ZoneSystem.CreateGhostZones makes round the host's own player and each peer, by the server's own simulation distance (near
     /// plus far, a square of zones when classic, else a circle) whatever a peer's setting. An island whose
-    /// <see cref="Reach"/> holds one of them does not start: only a zone generated during its build cancels it
-    /// (<see cref="BeforeZoneRead"/>). It waits as long as the game takes to generate them, not until the players leave: a
-    /// player on ground generated already holds nothing. A player who then moves on brings new zones into that distance, and
-    /// one of them in the island's reach cancels its build, so a player exploring along its shore may cancel it again and again;
-    /// each time it is built round every zone explored so far. A zone generated already is the network's or explored (planned
+    /// <see cref="Reach"/> holds one of them does not start, so it is planned round them from the start. It waits as long as the
+    /// game takes to generate them, not until the players leave: a
+    /// player on ground generated already holds nothing. A player who then moves on brings new zones into that distance: its
+    /// build goes on round them, and goes back only for one a road of it runs through already (<see cref="BeforeZoneRead"/>).
+    /// A zone generated already is the network's or explored (planned
     /// round): the island writes into it only at its publish, as any append does.
     /// </summary>
     internal static HashSet<Vector2s> AboutToGenerate(IReadOnlyList<(float x, float z)> players, ZoneSystem game)
@@ -336,6 +313,14 @@ internal static class StagedIslands
     /// <summary>The places of the islands said to wait for players to leave (said once per wait). Main thread.</summary>
     private static HashSet<int> s_heldForPlayers = new();
 
+    /// <summary>The places of the islands that went back to a checkpoint (<see cref="GoesBack"/>) and have not started again, each
+    /// with the time since, or since the last zone of its reach was explored after. Main thread.</summary>
+    private static readonly Dictionary<int, System.Diagnostics.Stopwatch> s_wentBack = new();
+
+    /// <summary>How long (seconds) no zone of an island's reach may have been explored before it starts again once it went back,
+    /// with players in the world: one walking on along its roads sends it back once, not at every step.</summary>
+    internal static float SettlesAfter { get; set; } = 30f;
+
     /// <summary>The held session let go of, once: its queue is empty, or the network it builds on ends (an unload, a new run, a
     /// fault, RoadNetworkGenerator.ResetData). Nothing where none is held.</summary>
     internal static void Release()
@@ -348,7 +333,7 @@ internal static class StagedIslands
         s_chosen = System.Array.Empty<Island>();
         s_zones = null;
         s_explored = new HashSet<Vector2s>();
-        s_checkpointExplored.Clear();
+        s_wentBack.Clear();
         s_reach = new Dictionary<int, HashSet<Vector2s>>();
         s_heldForPlayers = new HashSet<int>();
         CheckpointWriter.Close();
@@ -504,11 +489,7 @@ internal static class StagedIslands
         bool faulted = FaultOf(attempt, out bool refused) != null;
         bool keep = attempt.KeepCheckpoints && !faulted && !refused;
         Drain(attempt, keepsCheckpoints: keep, forgets: true);
-        if (keep && !s_unforgotten.Contains(attempt.Tag))
-        {
-            s_checkpointExplored[attempt.Tag] = new HashSet<Vector2s>(s_explored);
-            CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
-        }
+        if (keep && !s_unforgotten.Contains(attempt.Tag)) CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
     }
 
     /// <summary>Why a manual road whose first waypoint is <paramref name="at"/> may not be made: the island there still waits for
@@ -638,8 +619,8 @@ internal static class StagedIslands
             if (s_kept is StagedQueueRecord kept)
             {
                 RoadNetworkPersistence.SaveStagedQueue(kept.WithExplored(s_explored).Serialize());
-                // Its islands' builds the loaded save continued from, while no zone was explored since (its run not taken yet).
-                Anchor((tag, loaded) => loaded && s_explored.Count == s_loadedExplored.Count && kept.Islands.Any(i => i.Number == tag));
+                // Its islands' builds the loaded save continued from (its run not taken yet).
+                Anchor(tag => kept.Islands.Any(i => i.Number == tag));
             }
             else if (s_finished)
             {
@@ -657,8 +638,8 @@ internal static class StagedIslands
         RoadNetworkPersistence.SaveStagedQueue(Record(work).Serialize());
         // Each island the record keeps waiting continues from its build this session: one being built, one stopped for the game
         // going (the quit's save, after the drain, is one it continues from), or one the loaded save continued from
-        // and no attempt built on yet while its inputs hold.
-        Anchor((tag, loaded) => work.Later.Contains(tag - 1) && (!loaded || ReachUnchanged(work, tag - 1)));
+        // and no attempt built on yet. Which of its checkpoints still holds is asked as it is built on (CheckpointWriter.BuildsOn).
+        Anchor(tag => work.Later.Contains(tag - 1));
         // A checkpoint the disk refused is tried again (CheckpointWriter: stalled until it is written).
         CheckpointWriter.Retry();
     }
@@ -667,7 +648,7 @@ internal static class StagedIslands
     /// never sent), beside the queue's record it saves, and anchored to the islands' builds it continues from
     /// (CheckpointWriter.Saved, <paramref name="keeps"/>): checkpoints are built on after a load only from the exact save they
     /// continue from. Main thread.</summary>
-    private static void Anchor(System.Func<int, bool, bool> keeps)
+    private static void Anchor(System.Func<int, bool> keeps)
     {
         var save = System.Guid.NewGuid();
         RoadNetworkPersistence.SaveSaveId(save);
@@ -720,8 +701,7 @@ internal static class StagedIslands
         s_toForget.Clear();
         s_kept = null;
         s_explored = new HashSet<Vector2s>();
-        s_loadedExplored = new HashSet<Vector2s>();
-        s_checkpointExplored.Clear();
+        s_wentBack.Clear();
         RoadNetworkGenerator.ApplyPendingRegistrations();
     }
 
@@ -764,7 +744,7 @@ internal static class StagedIslands
         if (players == null || ManualRoads.Busy || !MayStartAnother(work)) return;
         IReadOnlyList<Attempt> building = Building;
         HashSet<Vector2s> exploring = AboutToGenerate(players, ZoneSystem.instance);
-        int next = Next(s_chosen, work.Later, work.Slowness, players, place => building.Any(a => a.Tag == place + 1) || Waits(work, place, exploring));
+        int next = Next(s_chosen, work.Later, work.Slowness, players, place => building.Any(a => a.Tag == place + 1) || Waits(work, place, exploring, players.Count > 0));
         if (next >= 0) StartLater(work, next);
     }
 
@@ -805,13 +785,15 @@ internal static class StagedIslands
     private static readonly System.Diagnostics.Stopwatch s_memoryRead = new();
 
     /// <summary>Whether the island in place <paramref name="place"/> waits for players: the game is about to generate a zone of its
-    /// reach (<paramref name="exploring"/>, <see cref="AboutToGenerate"/>). Said once per wait.</summary>
-    private static bool Waits(RoadNetworkGenerator.GenerationWork work, int place, HashSet<Vector2s> exploring)
+    /// reach (<paramref name="exploring"/>, <see cref="AboutToGenerate"/>), or it went back and, with players in the world
+    /// (<paramref name="playing"/>), one was explored less than <see cref="SettlesAfter"/> ago. Said once per wait.</summary>
+    private static bool Waits(RoadNetworkGenerator.GenerationWork work, int place, HashSet<Vector2s> exploring, bool playing)
     {
-        if (!ReachOf(work, place).Overlaps(exploring)) { s_heldForPlayers.Remove(place); return false; }
+        bool settling = playing && s_wentBack.TryGetValue(place, out System.Diagnostics.Stopwatch? since) && since.Elapsed.TotalSeconds < SettlesAfter;
+        if (!settling && !ReachOf(work, place).Overlaps(exploring)) { s_heldForPlayers.Remove(place); return false; }
         if (s_heldForPlayers.Add(place))
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                $"Staged island {place + 1} (id {work.Islands[place].Island.Id}) waits: a player is near enough to explore new land of it; built once nobody is");
+                $"Staged island {place + 1} (id {work.Islands[place].Island.Id}) waits: a player explores new land of it; built once nobody does");
         return true;
     }
 
@@ -820,8 +802,8 @@ internal static class StagedIslands
     /// any player is in the world (<paramref name="players"/> empty: a hosted world's host waiting to play, a dedicated server
     /// nobody joined) the one with a land cell's centre nearest the world's centre, where a new player starts; once a player is in,
     /// the one nearest any of <paramref name="players"/> (RoadRockPolicy.NearestReferenceDistanceSquared). Ties go to the slowest to
-    /// build (RoadNetworkGenerator.GenerationWork.SlowestFirst by <paramref name="weight"/>). An island cancelled by a
-    /// zone explored under its build keeps its place and is built again as soon as nobody is near it. Islands keep their
+    /// build (RoadNetworkGenerator.GenerationWork.SlowestFirst by <paramref name="weight"/>). An island sent back by a
+    /// zone explored under its build keeps its place. Islands keep their
     /// numbers, so the order changes no road. -1 when every one waits.</summary>
     internal static int Next(IReadOnlyList<Island> chosen, IEnumerable<int> later, System.Func<int, (int mistlands, int steep)> weight,
         IReadOnlyList<(float x, float z)> players, System.Func<int, bool> waits)
@@ -861,6 +843,15 @@ internal static class StagedIslands
         internal bool Drained;
         /// <summary>Stopped to pause for a manual road: its checkpoints on the disk are kept so the island's next attempt builds on from them.</summary>
         internal bool KeepCheckpoints;
+        /// <summary>Stopped because a road of it runs through land explored meanwhile (<see cref="GoesBack"/>): its next attempt goes on
+        /// from its last checkpoint without such a road. Set on the main thread or its own.</summary>
+        internal volatile bool WentBack;
+        /// <summary>Every zone the roads it has stored write (<see cref="Stores"/>), those of the checkpoint it built on among them:
+        /// added to on its own thread, read on the main thread too. Under its own lock.</summary>
+        private readonly HashSet<Vector2s> m_zones = new();
+        internal void RunsThrough(IEnumerable<Vector2s> zones) { lock (m_zones) m_zones.UnionWith(zones); }
+        internal bool RunsThrough(Vector2s zone) { lock (m_zones) return m_zones.Contains(zone); }
+        internal IReadOnlyList<Vector2s> Zones() { lock (m_zones) return m_zones.OrderBy(z => z.x).ThenBy(z => z.y).ToList(); }
         /// <summary>Since the attempt started (<see cref="Status"/>).</summary>
         internal readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
         /// <summary>When it was told to stop (<see cref="TellStop"/>), when a worker of it first read that (<see cref="ThrowIfStopped"/>),
@@ -896,15 +887,18 @@ internal static class StagedIslands
     /// Island <paramref name="tag"/> hidden (CrossIslandReads.Hide) and <paramref name="work"/> started off the main thread
     /// with the attempt's stop: hidden before anything is scheduled or written. <paramref name="affects"/> names the zones no
     /// reader may read while it runs and <paramref name="onLand"/> its land, for its
-    /// discard (<see cref="Drain"/>); its checkpoints numbered on from <paramref name="after"/> (the one it builds on). Main
+    /// discard (<see cref="Drain"/>). Main
     /// thread; one attempt per island at a time, beside those of other islands.
     /// </summary>
     internal static Attempt Start(int tag, System.Func<Vector2s, bool> affects, System.Func<Vector2, bool> onLand,
-        System.Action<System.Threading.CancellationToken> work, int after = 0) =>
-        Start(tag, affects, onLand, (_, stop) => work(stop), after);
+        System.Action<System.Threading.CancellationToken> work) =>
+        Start(tag, affects, onLand, (_, _, stop) => work(stop), buildsOn: false);
 
+    /// <summary><see cref="Start(int, System.Func{Vector2s, bool}, System.Func{Vector2, bool}, System.Action{System.Threading.CancellationToken})"/>,
+    /// where <paramref name="buildsOn"/> from the checkpoint its island builds on (CheckpointWriter.BuildsOn, read on the attempt's
+    /// own thread and handed to <paramref name="work"/>), its own numbered on from it.</summary>
     private static Attempt Start(int tag, System.Func<Vector2s, bool> affects, System.Func<Vector2, bool> onLand,
-        System.Action<Attempt, System.Threading.CancellationToken> work, int after = 0)
+        System.Action<Attempt, CheckpointStore.Kept?, System.Threading.CancellationToken> work, bool buildsOn)
     {
         if (BuildingIsland(tag) != null) throw new System.InvalidOperationException($"island {tag} is already being built off the main thread");
         CrossIslandReads.Hide(tag);
@@ -915,7 +909,13 @@ internal static class StagedIslands
         // Built with checkpoints where the run has a store (CheckpointWriter.Island), on the attempt's own thread.
         attempt.Work = System.Threading.Tasks.Task.Factory.StartNew(() =>
             {
-                try { using (CheckpointWriter.Island(tag, attempt.Generation, stop, after)) work(attempt, stop); }
+                try
+                {
+                    stop.ThrowIfCancellationRequested();
+                    CheckpointStore.Kept? from = buildsOn ? CheckpointWriter.BuildsOn(tag) : null;
+                    if (from?.Zones != null) Stores(attempt, from.Zones);
+                    using (CheckpointWriter.Island(tag, attempt.Generation, stop, from?.Number ?? 0, attempt.Zones)) work(attempt, from, stop);
+                }
                 finally { System.Threading.Volatile.Write(ref attempt.Ended, System.Diagnostics.Stopwatch.GetTimestamp()); }
             },
             System.Threading.CancellationToken.None,
@@ -926,9 +926,9 @@ internal static class StagedIslands
     /// <summary>The island in place <paramref name="place"/> of <paramref name="work"/> (one it left for later) started: hidden
     /// under its number, built alone off the main thread through the run's island body (GenerationWork.BuildLater, its stop
     /// the attempt's), planning round the explored land (NetworkCutoff.PlanStaged: what the network leaves alone and the zones
-    /// players generated while islands waited), the zones of its <see cref="Reach"/> the ones a reader drains it for. Built on from
-    /// the checkpoint the loaded save continues from where its inputs still hold (CheckpointWriter.BuildsOn), else
-    /// from its start. Main thread.</summary>
+    /// players generated while islands waited), the zones of its <see cref="Reach"/> the ones it is told of as they are explored. Built on from
+    /// the last checkpoint that still holds of the build the loaded save continues from or that was stopped this session
+    /// (CheckpointWriter.BuildsOn), else from its start. Main thread.</summary>
     internal static Attempt StartLater(RoadNetworkGenerator.GenerationWork work, int place)
     {
         // Once the run's islands are built, one island at a time prices on the workers it has (a lone island's mode), as manual
@@ -937,17 +937,15 @@ internal static class StagedIslands
         Island island = work.Islands[place].Island;
         HashSet<Vector2s> zones = ReachOf(work, place);
         NetworkCutoff.PlanStaged(s_explored);
-        bool unchanged = ReachUnchanged(work, place);
-        s_checkpointExplored.Remove(place + 1);
-        CheckpointStore.Kept? resume = CheckpointWriter.BuildsOn(place + 1, unchanged);
-        Attempt attempt = Start(place + 1, zones.Contains, p => island.ContainsPoint(p.x, p.y), (a, stop) =>
+        s_wentBack.Remove(place);
+        Attempt attempt = Start(place + 1, zones.Contains, p => island.ContainsPoint(p.x, p.y), (a, from, stop) =>
         {
 #if ROADS_TESTS
             BeforeLaterBuildForTests?.Invoke();
 #endif
-            RoadNetworkGenerator.StagedPublishPrep? prep = work.BuildLater(place, stop, resume);
+            RoadNetworkGenerator.StagedPublishPrep? prep = work.BuildLater(place, stop, from);
             System.Threading.Volatile.Write(ref a.Prepared, prep);
-        }, after: resume?.Number ?? 0);
+        }, buildsOn: true);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {place + 1} (id {island.Id}) started in the background" +
             (StartingAreaPending ? " beside the starting area" : "") + $" ({Building.Count} being built there now)");
         return attempt;
@@ -957,7 +955,8 @@ internal static class StagedIslands
     /// <paramref name="attempt"/> at <paramref name="work"/>'s island, once its work has ended, on the main thread: published
     /// (RoadNetworkGenerator.PublishStagedIsland) when it built and may publish (<see cref="Publishes"/>); forgotten by its tag
     /// and said, with where road_regen_islands builds it again, when it failed (<see cref="Failed"/>: its body noted it, its work faulted, or its publish failed), never
-    /// tried again (the build is the same each time); let go of and left waiting when it was stopped. An island
+    /// tried again (the build is the same each time); let go of and left waiting when it was stopped, its checkpoints kept where it
+    /// yielded to a manual road or went back (<see cref="GoesBack"/>). An island
     /// published or failed leaves the queue (GenerationWork.Later), the zones explored in its reach left alone from then on
     /// (<see cref="LeavesQueue"/>), before its publish writes any loaded zone. False while its work runs.
     /// </summary>
@@ -978,14 +977,15 @@ internal static class StagedIslands
             if (fault == null) { Shown(attempt); return true; }
         }
         if (fault != null) Failed(work, attempt.Tag, fault);
-        bool keep = attempt.KeepCheckpoints && fault == null && !refusedCheckpoint && work.Later.Contains(place);
+        bool keep = (attempt.KeepCheckpoints || attempt.WentBack) && fault == null && !refusedCheckpoint && work.Later.Contains(place);
         Drain(attempt, keepsCheckpoints: keep, forgets: true);
         if (keep && work.Later.Contains(place) && !s_unforgotten.Contains(attempt.Tag))
         {
-            s_checkpointExplored[attempt.Tag] = new HashSet<Vector2s>(s_explored);
             CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                $"Staged island {attempt.Tag} paused at its checkpoint for a manual road; resumes once the manual road finishes");
+            if (attempt.WentBack) s_wentBack[place] = System.Diagnostics.Stopwatch.StartNew();
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(attempt.WentBack
+                ? $"Staged island {attempt.Tag} stopped: land one of its roads runs through was explored; it goes on from its last checkpoint without such a road"
+                : $"Staged island {attempt.Tag} paused at its checkpoint for a manual road; resumes once the manual road finishes");
         }
         return true;
     }
@@ -1013,7 +1013,6 @@ internal static class StagedIslands
         reach.IntersectWith(s_explored);
         NetworkCutoff.ExcludeStaged(reach);
         work.Later.Remove(place);
-        s_checkpointExplored.Remove(place + 1);
     }
 
     /// <summary>The workers' stop check (RoadLifecycleManager.ThrowIfCancellationRequested): on a thread working for the island
@@ -1175,15 +1174,13 @@ internal static class StagedIslands
     }
 
     /// <summary>
-    /// <paramref name="attempt"/> let go of because what it built no longer holds (a zone explored in its reach,
-    /// <see cref="BeforeZoneRead"/>; its failure or its publish's, <see cref="Finish"/>), on the main thread, before anything
-    /// reads what it might change: it is told to stop first (so no late callback publishes it), joined (its work and everything
+    /// <paramref name="attempt"/> let go of because what it built no longer holds (its failure or its publish's,
+    /// <see cref="Finish"/>), on the main thread: it is told to stop first (so no late callback publishes it), joined (its work and everything
     /// it waits on run off the main thread and take no lock the main thread holds), its outcome observed once (a fault other
     /// than its stop said); its checkpoints let go of (CheckpointWriter.Forget: none it handed over is put in place from then
     /// on, its files deleted, so nothing builds on from it; a delete the disk refuses is a forgetting that failed,
     /// <see cref="Unforgotten"/>) before, its island still hidden, everything it wrote is forgotten by its tag
-    /// (RoadNetworkGenerator.ForgetStagedIsland) and its island let go of (CrossIslandReads.Discard). Only then may a reader
-    /// read. Nothing where it is not being built.
+    /// (RoadNetworkGenerator.ForgetStagedIsland) and its island let go of (CrossIslandReads.Discard). Nothing where it is not being built.
     /// </summary>
     internal static void Drain(Attempt attempt) => Drain(attempt, keepsCheckpoints: false, forgets: true);
 
@@ -1214,11 +1211,14 @@ internal static class StagedIslands
         ForgetWhenNoneBuilds();
     }
 
-    /// <summary>The seam before a zone is read for the game (its spawn, ghost or live, before vanilla's placement reads it): a
-    /// zone this spawn generates while a queue holds its session is recorded as explored (<see cref="s_explored"/>), and each
-    /// attempt whose island's reach that new zone is in is drained first (<see cref="Drain"/>, a main-thread wait as long as its
-    /// worker's next stop check, said with the cancel) and its island built again, in its place in the order, once no player is near it
-    /// (<see cref="Next"/>, <see cref="AboutToGenerate"/>), round the new zone. Nothing where no queue holds one.</summary>
+    /// <summary>
+    /// The seam before a zone is read for the game (its spawn, ghost or live, before vanilla's placement reads it): a
+    /// zone this spawn generates while a queue holds its session is recorded as explored (<see cref="s_explored"/>). Where it is
+    /// in the reach of an island being built, what is planned from now on goes round it (NetworkCutoff.PlanStaged): a road being
+    /// planned meanwhile is judged against it before it is stored (RoadNetworkGenerator.RoadRefusal, <see cref="Stores"/>), so the island goes on. Only an
+    /// island that has a road there already goes back (<see cref="GoesBack"/>). The game is never held: what an island being
+    /// built has stored is in no read of it (CrossIslandReads). Nothing where no queue holds one.
+    /// </summary>
     internal static void BeforeZoneRead(Vector2s zone)
     {
         bool generates = !ZoneSystem.instance.IsZoneGenerated(zone);
@@ -1227,15 +1227,46 @@ internal static class StagedIslands
         // Only a zone generated now changes what the island must plan round; one generated already is read as the published
         // network leaves it (the island hidden) and owed the island at its publish (the bake's append branch).
         if (!generates) return;
+        if (s_held is RoadNetworkGenerator.GenerationWork work)
+            foreach (var back in s_wentBack)
+                if (ReachOf(work, back.Key).Contains(zone)) back.Value.Restart();
+        bool planned = false;
         foreach (Attempt attempt in Building)
         {
             if (!attempt.Affects(zone)) continue;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            Drain(attempt);
-            // An island whose forgetting failed counts failed (Forget): it is not built again.
-            if (s_held == null || !s_held.Later.Contains(attempt.Tag - 1)) continue;
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(System.FormattableString.Invariant(
-                $"Staged island {attempt.Tag} cancelled: zone ({zone.x}, {zone.y}) explored in its reach; built again once no player is near it (drain {clock.Elapsed.TotalMilliseconds:F0} ms)"));
+            // Planned round before the attempt's roads are asked, as Stores adds a road's zones before it asks what is planned
+            // round: whichever is first, one of the two sees the other.
+            if (!planned) { NetworkCutoff.PlanStaged(s_explored); planned = true; }
+            if (attempt.RunsThrough(zone)) GoesBack(attempt);
         }
+    }
+
+    /// <summary>
+    /// A road about to be stored on this thread, <paramref name="zones"/> every zone it writes: on an island being built in the
+    /// background they are its own from here on (<see cref="Attempt.RunsThrough(Vector2s)"/>, its next checkpoint's), and where one of them was
+    /// explored since the road was judged, the island goes back instead (<see cref="GoesBack"/>, thrown as its stop). Nothing elsewhere.
+    /// </summary>
+    internal static void Stores(System.Func<IEnumerable<Vector2s>> zones)
+    {
+        int me = CrossIslandReads.Me;
+        if (me != 0 && BuildingIsland(me) is Attempt attempt) Stores(attempt, zones());
+    }
+
+    private static void Stores(Attempt attempt, IEnumerable<Vector2s> zones)
+    {
+        attempt.RunsThrough(zones);
+        if (!zones.Any(NetworkCutoff.Avoids)) return;
+        GoesBack(attempt);
+        attempt.Stop.Token.ThrowIfCancellationRequested();
+    }
+
+    /// <summary><paramref name="attempt"/> told to stop because a road of its island runs through land explored since, its checkpoints
+    /// kept: once its work has ended (<see cref="Finish"/>) and no new land of it was explored for a while
+    /// (<see cref="SettlesAfter"/>), the island goes on from its last checkpoint without a road there
+    /// (CheckpointWriter.BuildsOn). Any thread.</summary>
+    private static void GoesBack(Attempt attempt)
+    {
+        attempt.WentBack = true;
+        attempt.Stop.Cancel();
     }
 }

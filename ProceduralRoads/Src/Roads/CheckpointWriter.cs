@@ -143,14 +143,15 @@ internal static class CheckpointWriter
     }
 
     /// <summary>
-    /// What island <paramref name="tag"/> builds on as an attempt at it starts (StagedIslands.StartLater), main thread: the
-    /// checkpoint of the build the loaded save continues from (<see cref="Open"/>), read whole and of that build, when the island's
-    /// inputs still hold (<paramref name="inputsHold"/>: no zone of its reach explored since that save); else null, said where a
+    /// What island <paramref name="tag"/> builds on as an attempt at it starts (StagedIslands.StartLater, on the attempt's thread): of
+    /// the build the loaded save continues from (<see cref="Open"/>), or one stopped this session (<see cref="KeepForResume"/>), the
+    /// newest checkpoint read whole with no road in a zone what is planned now goes round (<see cref="NetworkCutoff.Avoids(Vector2s)"/>:
+    /// land explored since), the later ones deleted (CheckpointStore.GoBack); else null, said where a
     /// build was named, and the island built from its start as a new build, its files deleted. Asked once per build named: an
     /// attempt that cannot build on it (its image or routing refused, <see cref="Refused"/>) is let go of, and the next is built
     /// from its start. Null where no store is open.
     /// </summary>
-    internal static CheckpointStore.Kept? BuildsOn(int tag, bool inputsHold)
+    internal static CheckpointStore.Kept? BuildsOn(int tag)
     {
         CheckpointStore? store = Store;
         if (store == null) return null;
@@ -162,19 +163,29 @@ internal static class CheckpointWriter
             s_loaded.Remove(tag);
         }
         var refused = new List<string>();
-        CheckpointStore.Kept? kept = named && inputsHold ? store.Read(tag, out refused, chain) : null;
+        int passed = 0;
+        CheckpointStore.Kept? kept = named ? store.Read(tag, out refused, chain, NetworkCutoff.Avoids, out passed) : null;
         if (kept != null)
         {
+            if (passed > 0)
+            {
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {tag} goes back to its checkpoint {kept.Number}: its later roads ran through land explored since");
+                try { store.GoBack(tag, kept.Number); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Say($"Staged island {tag}'s later checkpoints could not be deleted ({e.Message}); its new ones replace them");
+                }
+            }
             // The newest was refused (it did not read whole, or is of a build the save does not continue from) and the one before
             // it was not: said as the fallback taken, with which refusal it was.
-            if (refused.Count > 0)
+            else if (refused.Count > 0)
                 Say($"Staged island {tag} builds on its previous checkpoint ({kept.Number}): the newest " +
                     (refused[0].EndsWith(CheckpointStore.NotContinued, StringComparison.Ordinal) ? "is of a build the loaded save does not continue from" : "cannot be read") +
                     $" ({string.Join("; ", refused)})");
             return kept;
         }
         if (named)
-            Say($"Staged island {tag} is built from its start, not from its checkpoints: " + (!inputsHold ? "land in its reach was explored since the save"
+            Say($"Staged island {tag} is built from its start, not from its checkpoints: " + (passed > 0 ? "each has a road through land explored since"
                 : refused.Count > 0 ? $"they cannot be read ({string.Join("; ", refused)})" : "none is on the disk"));
         try { store.Forget(tag, 0); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -198,25 +209,25 @@ internal static class CheckpointWriter
     /// <summary>
     /// The save being prepared (its id, <paramref name="save"/>, RoadNetworkPersistence.SaveSaveId; StagedIslands.BeforeSave)
     /// anchored, main thread: it continues from this session's build of each island it keeps waiting
-    /// (<paramref name="keeps"/>, asked with whether no attempt has built on that build yet), written to the store's anchors
+    /// (<paramref name="keeps"/>), written to the store's anchors
     /// beside those of the loaded save and of the session's saves before it (a save that fails is never loaded, and the one
     /// before it is still anchored). A disk that refuses is said: after a load of that save its islands are built from their start.
     /// Nothing where no store is open.
     /// </summary>
-    internal static void Saved(Guid save, Func<int, bool, bool> keeps)
+    internal static void Saved(Guid save, Func<int, bool> keeps)
     {
         CheckpointStore? store;
-        List<(int tag, Guid chain, bool loaded)> chains;
+        List<(int tag, Guid chain)> chains;
         lock (s_gate)
         {
             store = s_store;
             if (store == null) return;
-            chains = new List<(int, Guid, bool)>();
-            foreach (var chain in s_chains) chains.Add((chain.Key, chain.Value, s_loaded.ContainsKey(chain.Key)));
+            chains = new List<(int, Guid)>();
+            foreach (var chain in s_chains) chains.Add((chain.Key, chain.Value));
         }
         var anchored = new Dictionary<int, Guid>();
-        foreach (var (tag, chain, loaded) in chains)
-            if (keeps(tag, loaded)) anchored[tag] = chain;
+        foreach (var (tag, chain) in chains)
+            if (keeps(tag)) anchored[tag] = chain;
         List<CheckpointStore.Anchor> anchors;
         lock (s_gate)
         {
@@ -304,7 +315,8 @@ internal static class CheckpointWriter
     }
 
     /// <summary>
-    /// Island <paramref name="tag"/>'s attempt <paramref name="upTo"/> paused (yielding to a manual road, StagedIslands.Finish):
+    /// Island <paramref name="tag"/>'s attempt <paramref name="upTo"/> stopped to be built on (it yields to a manual road, or land one
+    /// of its roads runs through was explored, StagedIslands.Finish):
     /// no further checkpoint of that attempt is put in place (<see cref="CheckpointStore.StopTaking"/>), a writer stalled on it
     /// drops it (<see cref="Retry"/>), and where a checkpoint of its build is already on the disk, that build is put back for
     /// the next attempt to build on (<see cref="BuildsOn"/>). Nothing where no store is open. Main thread.
@@ -376,7 +388,9 @@ internal static class CheckpointWriter
         internal readonly CancellationToken Stop;
         internal int Number;
         internal bool Holds, Off;
-        internal Writing(int tag, long attempt, Guid chain, CancellationToken stop, int number) { Tag = tag; Attempt = attempt; Chain = chain; Stop = stop; Number = number; }
+        internal readonly Func<IReadOnlyList<Vector2s>>? Zones;
+        internal Writing(int tag, long attempt, Guid chain, CancellationToken stop, int number, Func<IReadOnlyList<Vector2s>>? zones)
+        { Tag = tag; Attempt = attempt; Chain = chain; Stop = stop; Number = number; Zones = zones; }
 
         internal void Release()
         {
@@ -396,9 +410,10 @@ internal static class CheckpointWriter
     /// Island <paramref name="tag"/> built on this thread with checkpoints while a store is open (StagedIslands.Start, every
     /// background attempt, until the returned scope is disposed), its waits ended by <paramref name="stop"/> (its attempt's): each
     /// of its routing's checkpoints (RoadNetworkGenerator.RouteCheckpoint) written as its next, numbered on from
-    /// <paramref name="after"/> (a resumed island's last), of the island's build this session (<see cref="BuildsOn"/>). Null, and nothing set, where no store is open.
+    /// <paramref name="after"/> (a resumed island's last), of the island's build this session (<see cref="BuildsOn"/>), each with the zones its roads run through so far
+    /// (<paramref name="zones"/>). Null, and nothing set, where no store is open.
     /// </summary>
-    internal static IDisposable? Island(int tag, long attempt, CancellationToken stop, int after = 0)
+    internal static IDisposable? Island(int tag, long attempt, CancellationToken stop, int after = 0, Func<IReadOnlyList<Vector2s>>? zones = null)
     {
         Guid chain;
         lock (s_gate)
@@ -406,7 +421,7 @@ internal static class CheckpointWriter
             if (s_store == null) return null;
             s_chains.TryGetValue(tag, out chain);
         }
-        var writing = new Writing(tag, attempt, chain, stop, after);
+        var writing = new Writing(tag, attempt, chain, stop, after, zones);
         t_island = writing;
         RoadNetworkGenerator.RouteCheckpoint = Checkpoint;
         return writing;
@@ -441,7 +456,7 @@ internal static class CheckpointWriter
                 $"Staged generation: island {writing.Tag}'s checkpoint could not be made; it is built on without checkpoints (after a stop it is built again from its last one): {e}");
             return;
         }
-        var job = new Job(new CheckpointStore.Kept(writing.Tag, ++writing.Number, routing, image, writing.Chain), writing.Attempt, writing.Stop);
+        var job = new Job(new CheckpointStore.Kept(writing.Tag, ++writing.Number, routing, image, writing.Chain, writing.Zones?.Invoke()), writing.Attempt, writing.Stop);
         lock (s_gate)
         {
             if (s_store == null) throw new OperationCanceledException("the checkpoint store was closed under a running island");

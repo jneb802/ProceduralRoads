@@ -216,8 +216,8 @@ public class IslandRouteTests
             var save = new Guid("00010203-0405-0607-0809-0a0b0c0d0e0f");
             CheckpointWriter.NewBuildForTests = () => build;
             CheckpointWriter.Open(new CheckpointStore(directory, run), loaded: null);
-            Assert.Null(CheckpointWriter.BuildsOn(Tag, inputsHold: true));
-            CheckpointWriter.Saved(save, (_, _) => true);
+            Assert.Null(CheckpointWriter.BuildsOn(Tag));
+            CheckpointWriter.Saved(save, _ => true);
             CheckpointStore.StepForTests = (at, kept) =>
             {
                 if (kept.Number != killAt || at != step) return;
@@ -239,7 +239,7 @@ public class IslandRouteTests
                     CheckpointStore.StepForTests = null;
                     NewProcess(world, island);
                     CheckpointWriter.Open(new CheckpointStore(directory, run), save);
-                    CheckpointStore.Kept? kept = CheckpointWriter.BuildsOn(Tag, inputsHold: true);
+                    CheckpointStore.Kept? kept = CheckpointWriter.BuildsOn(Tag);
                     resumedFrom = kept?.Number;
                     CrossIslandReads.Current = Tag;
                     using (CheckpointWriter.Island(Tag, attempt: 2, System.Threading.CancellationToken.None, after: kept?.Number ?? 0))

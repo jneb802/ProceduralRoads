@@ -4892,8 +4892,10 @@ public static partial class RoadNetworkGenerator
             return true;
         }
 
-        // Stored from here on: on an island built with checkpoints, the commit permit first (CheckpointWriter).
+        // Stored from here on: on an island built with checkpoints, the commit permit first (CheckpointWriter); on a background
+        // island, where it runs, against the land explored meanwhile (StagedIslands.Stores).
         CheckpointWriter.BeforeStoring();
+        StagedIslands.Stores(() => ManualRoads.ZonesReached(written!.Footprint, written.Stored, rules));
 #if ROADS_TESTS
         BeforeRoadStorage?.Invoke();
         RoadChecked?.Invoke(written!);

@@ -1038,9 +1038,11 @@ public static partial class RoadNetworkGenerator
             if (version != m_version) { m_failed.Clear(); m_version = version; }
             var key = (location.Name, location.Position, location.Radius, HeightNeeded(new Vector2(location.Position.x, location.Position.z)));
             if (m_failed.Contains(key)) return false;
+            object goingRound = NetworkCutoff.PlanningStamp;
             if (m_join(location)) return true;
-            // A join that wrote to the network before it failed leaves a different network: nothing to remember.
-            if (IslandNetworkVersion == version) m_failed.Add(key);
+            // A join that wrote to the network before it failed leaves a different network: nothing to remember. Nor of one that land
+            // explored while it searched may have failed; one failed before fails still, with more to go round.
+            if (IslandNetworkVersion == version && ReferenceEquals(goingRound, NetworkCutoff.PlanningStamp)) m_failed.Add(key);
             return false;
         }
     }

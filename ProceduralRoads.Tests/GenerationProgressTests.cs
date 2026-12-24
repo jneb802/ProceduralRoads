@@ -1356,16 +1356,15 @@ public sealed class GenerationProgressTests : IDisposable
         world.Release.Set();
     }
 
-    /// <summary>An island built off the main thread (StagedIslands.Start) parks at a real stop check. The first reader of a zone
-    /// on its land it generates (the spawn's seam, before vanilla reads the zone) drains it first: told to stop, its worker leaves at the stop
-    /// check and is joined, what it wrote is forgotten by its tag while hidden, and only then does the reader go on, with no
-    /// island hidden, no attempt left to publish and none of its work left. With no attempt, and for a zone off its land, the
-    /// seam does nothing.</summary>
+    /// <summary>An island built off the main thread (StagedIslands.Start) parks at a real stop check with a road stored. A zone the
+    /// game generates now (the spawn's seam, before vanilla reads the zone) where no road of it runs leaves it going on; one its road
+    /// runs through tells it to stop, and it publishes no more. The game waits for it in neither: what it wrote is in no read of the
+    /// zone. Once let go of nothing of it is left. With no attempt, and for a zone off its land, the seam does nothing.</summary>
     [Fact]
-    public void TheFirstReaderOfAStagedIslandsLandDrainsItFirst()
+    public void AZoneGeneratedOnAStagedIslandsLandStopsItOnlyWhereItsRoadRuns()
     {
         const int tag = 4;
-        Vector2s near = ZoneSystem.GetZone(new Vector3(1925f, 0f, 0f)), far = ZoneSystem.GetZone(new Vector3(-1925f, 0f, 0f));
+        Vector2s near = ZoneSystem.GetZone(new Vector3(1925f, 0f, 0f)), beside = ZoneSystem.GetZone(new Vector3(1925f, 0f, 300f)), far = ZoneSystem.GetZone(new Vector3(-1925f, 0f, 0f));
         int Mine() => CrossIslandReads.On(tag, () => RoadSpatialGrid.GetRoadPointsInZone(near).Count);
         int before = Mine();
         ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
@@ -1374,6 +1373,7 @@ public sealed class GenerationProgressTests : IDisposable
         var attempt = StagedIslands.Start(tag, zone => zone.x > 0, p => p.x > 0f, stop => CrossIslandReads.On(tag, () =>
         {
             var path = new List<Vector2> { new(1900f, 0f), new(1950f, 0f) };
+            StagedIslands.Stores(() => new[] { near });
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => 45f), path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 50f, false));
             parked.Set();
             stop.WaitHandle.WaitOne();
@@ -1391,12 +1391,21 @@ public sealed class GenerationProgressTests : IDisposable
             Assert.Same(attempt, StagedIslands.Running);
             Assert.True(StagedIslands.Publishes(attempt));
 
-            // A zone of its land generated already is read as the published network leaves it: no drain.
+            // A zone of its land no road of it runs through: it goes on.
+            ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(beside);
+            Assert.True(StagedIslands.Publishes(attempt));
+
+            // A zone of its land generated already is read as the published network leaves it.
             ZoneSystem.instance!.m_generatedZones.Add(near);
             ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
             Assert.Same(attempt, StagedIslands.Running);
+            Assert.True(StagedIslands.Publishes(attempt));
             ZoneSystem.instance.m_generatedZones.Remove(near);
             ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(near);
+            Assert.True(attempt.Stop.IsCancellationRequested);
+            Assert.False(StagedIslands.Publishes(attempt));
+            Assert.Equal(before, RoadSpatialGrid.GetRoadPointsInZone(near).Count);
+            StagedIslands.Drain(attempt);
             Assert.True(attempt.Drained);
             Assert.False(pastTheStop);
             Assert.Null(StagedIslands.Running);

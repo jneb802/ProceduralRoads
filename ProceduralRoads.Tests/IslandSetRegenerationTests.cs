@@ -1352,10 +1352,10 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.False(NetworkCutoff.AvoidsAny);
     }
 
-    /// <summary>A zone explored in the reach of the island being built cancels it before the zone is read (drained
-    /// whatever its worker had done, nothing of it published), and it is built again first, round that zone, published once.</summary>
+    /// <summary>A zone explored in the reach of the island being built, no road of it stored yet: the game goes on at once, nothing of the
+    /// island published, and the same build goes on round that zone, published once.</summary>
     [Fact]
-    public void AZoneExploredOnTheIslandBeingBuiltRebuildsItRoundThatZone()
+    public void AnIslandBeingBuiltGoesOnRoundAZoneExploredMeanwhile()
     {
         RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
         Vector2s explored = AnEastRoadZone();
@@ -1365,19 +1365,150 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
-        StagedIslands.Tick(Array.Empty<(float x, float z)>());
-        Assert.NotNull(StagedIslands.Running);
-        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(explored);
-        ZoneSystem.instance!.m_generatedZones.Add(explored);
-        Assert.Null(StagedIslands.Running);
-        Assert.Empty(Points(east: true));
-        Assert.Single(log, l => l.Contains(" cancelled: zone ") && l.Contains("explored in its reach"));
+        using var go = new System.Threading.ManualResetEventSlim();
+        StagedIslands.BeforeLaterBuildForTests = go.Wait;
+        try
+        {
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            StagedIslands.Attempt building = StagedIslands.Running!;
+            Explore(explored);
+            Assert.Same(building, StagedIslands.Running);
+            Assert.True(StagedIslands.Publishes(building));
+            Assert.Empty(Points(east: true));
+        }
+        finally { go.Set(); StagedIslands.BeforeLaterBuildForTests = null; }
 
         while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
         Assert.Single(log, l => l.Contains(" published: road network "));
         Assert.NotEmpty(Points(east: true));
         Assert.Equal(0, EastPointsIn(explored));
         Assert.True(NetworkCutoff.Excludes(explored));
+    }
+
+    /// <summary>The east island with <paramref name="more"/> destinations more, a staged first load done, and its build in the background
+    /// run to the end, a frame with <paramref name="players"/> in the world (none unless said) and <paramref name="each"/> after it, with <paramref name="at"/> called on the test's thread each time one of its checkpoints is in place, the island
+    /// held there meanwhile. How often its build was started, and the log.</summary>
+    private (int starts, List<string> log) EastBuiltExploring((float x, float z)[] more, Action<int> at, (float x, float z)[]? players = null, Action? each = null)
+    {
+        foreach (var (x, z) in more)
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
+            });
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var log = scope.CaptureLog();
+        using var reached = new System.Threading.SemaphoreSlim(0);
+        using var go = new System.Threading.SemaphoreSlim(0);
+        int number = 0;
+        bool over = false;
+        try
+        {
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            RoadLifecycleManager.RunToEndForTests();
+            CheckpointStore.StepForTests = (step, kept) =>
+            {
+                if (step != "replaced" || System.Threading.Volatile.Read(ref over)) return;
+                number = kept.Number;
+                reached.Release();
+                go.Wait();
+            };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (StagedIslands.Holds)
+            {
+                Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2), StagedIslands.Status);
+                StagedIslands.Tick(players ?? Array.Empty<(float x, float z)>());
+                if (reached.Wait(1)) { at(number); go.Release(); }
+                each?.Invoke();
+            }
+        }
+        finally
+        {
+            System.Threading.Volatile.Write(ref over, true);
+            go.Release(100);
+            StagedIslands.End();
+            CheckpointStore.StepForTests = null;
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+        return (log.Count(l => l.Contains("Staged island 2 ") && l.Contains(" started in the background")), log);
+    }
+
+    private static readonly (float x, float z)[] FiveMoreEast = { (1500f, -250f), (1500f, 250f), (2100f, -250f), (2100f, 250f), (1800f, 300f) };
+
+    /// <summary>A zone the game generates now, its spawn's seam first.</summary>
+    private static void Explore(Vector2s zone)
+    {
+        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(zone);
+        ZoneSystem.instance!.m_generatedZones.Add(zone);
+    }
+
+    /// <summary>A player exploring along the shore of an island being built, three new zones at each of its checkpoints, none where a
+    /// road of it runs: its build goes on, started once, and every one of those zones is left alone.</summary>
+    [Fact]
+    public void ZonesExploredWhereNoRoadOfTheIslandBeingBuiltRunsDoNotStartItAgain()
+    {
+        var shore = new Queue<Vector2s>(Enumerable.Range(21, 14).Select(x => new Vector2s(x, -6)));
+        var explored = new List<Vector2s>();
+        var (starts, _) = EastBuiltExploring(FiveMoreEast, _ =>
+        {
+            for (int i = 0; i < 3 && shore.Count > 0; i++) { explored.Add(shore.Dequeue()); Explore(explored[explored.Count - 1]); }
+        });
+        Assert.True(explored.Count >= 9, $"{explored.Count} zones explored");
+        Assert.Equal(1, starts);
+        Assert.NotEmpty(Points(east: true));
+        Assert.All(explored, z => Assert.Equal(0, EastPointsIn(z)));
+        Assert.All(explored, z => Assert.True(NetworkCutoff.Excludes(z)));
+    }
+
+    /// <summary>A zone explored where the last road of the island being built runs, then, one after another, each zone its roads run
+    /// through further on, a player walking along them: the island goes back once, to the checkpoint before that road, waits while the player
+    /// goes on, and is built on from there round all of them, its roads before kept as they were.</summary>
+    [Fact]
+    public void AZoneExploredWhereARoadOfTheIslandBeingBuiltRunsSendsItBackOnceToTheCheckpointBeforeThatRoad()
+    {
+        const int Checkpoint = 4;
+        var destinations = FiveMoreEast.Concat(new[] { (1750f, 0f), (1950f, 150f) }).Select(d => ZoneSystem.GetZone(new Vector3(d.Item1, 0f, d.Item2))).ToHashSet();
+        HashSet<Vector2s> before = new();
+        var walk = new Queue<Vector2s>();
+        var explored = new List<Vector2s>();
+        string[] kept = Array.Empty<string>();
+        string[] Hidden() => CrossIslandReads.On(2, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => p.p.x > 0)
+            .Select(p => FormattableString.Invariant($"{p.p.x} {p.p.y}")).Distinct().ToArray());
+        float settles = StagedIslands.SettlesAfter;
+        StagedIslands.SettlesAfter = float.MaxValue;
+        StagedIslands.Attempt? first = null;
+        int frames = 0;
+        try
+        {
+            var (starts, log) = EastBuiltExploring(FiveMoreEast, number =>
+            {
+                first ??= StagedIslands.Running;
+                if (!ReferenceEquals(first, StagedIslands.Running)) return;
+                if (number == Checkpoint - 1) { before = first!.Zones().ToHashSet(); kept = Hidden(); }
+                if (number != Checkpoint) return;
+                foreach (Vector2s zone in first!.Zones().Where(z => !before.Contains(z) && !destinations.Contains(z))) walk.Enqueue(zone);
+                Assert.True(walk.Count > 1, $"{walk.Count} zone(s) of the last road alone");
+                explored.Add(walk.Dequeue());
+                Explore(explored[0]);
+                Assert.True(first.Stop.IsCancellationRequested);
+            }, players: new[] { (-1800f, 0f) }, each: () =>
+            {
+                if (explored.Count == 0 || StagedIslands.Running != null) return;
+                if (walk.Count > 0) { explored.Add(walk.Dequeue()); Explore(explored[explored.Count - 1]); }
+                else if (++frames == 20) StagedIslands.SettlesAfter = 0f;
+            });
+            Assert.Equal(2, starts);
+            Assert.Single(log, l => l.Contains($"Staged island 2 goes back to its checkpoint {Checkpoint - 1}"));
+            Assert.Single(log, l => l.Contains($"Staged island 2 builds on from its checkpoint {Checkpoint - 1}"));
+            Assert.All(explored, z => Assert.Equal(0, EastPointsIn(z)));
+            Assert.All(explored, z => Assert.True(NetworkCutoff.Excludes(z)));
+            Assert.NotEmpty(kept);
+            Assert.Subset(RoadSpatialGrid.SnapshotAllRoadPoints().Select(p => FormattableString.Invariant($"{p.p.x} {p.p.y}")).ToHashSet(), kept.ToHashSet());
+        }
+        finally { StagedIslands.SettlesAfter = settles; }
     }
 
     /// <summary>The game's frames for <paramref name="ms"/> milliseconds at least while the host waits to play: the lifecycle's,
@@ -1397,8 +1528,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     /// while its starting area is built (the islands it shows tagged as such), and holds the world with no gap from the run's
     /// frames to the host's wait: the run publishes and applies the starting area, then the host waits (respawn, zone streaming and
     /// joins held, the panel's snapshot "Waiting" with every chosen island counted and no estimate yet) while the queue builds
-    /// the island left for later with nobody in the world and no input. A zone explored under that island cancels it and it is
-    /// built again, counted once (the counts do not move on a retry). A click for another run is refused; Play now lets the
+    /// the island left for later with nobody in the world and no input. A zone explored under that island moves no count. A click for another run is refused; Play now lets the
     /// host in once (a second click does nothing), joins open, and the queue goes on and finishes behind it.</summary>
     [Fact]
     public void AHostedFirstLoadHoldsTheHostUntilPlayNowWhileTheQueueBuildsAndLetsItInOnce()
@@ -1444,11 +1574,9 @@ public sealed class IslandSetRegenerationTests : IDisposable
         // The queue starts without the host in the world or any input.
         Frames(2000, () => StagedIslands.Running != null);
         Assert.NotNull(StagedIslands.Running);
-        // A zone explored under it (a ghost zone, as a save's or another reader's): cancelled and built again, counted once.
-        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(explored);
-        ZoneSystem.instance!.m_generatedZones.Add(explored);
-        Assert.Single(log, l => l.Contains(" cancelled: zone "));
-        // The lifecycle's frames alone (the queue not ticked, so it does not start the island again yet): the snapshot republished.
+        // A zone explored under it (a ghost zone, as a save's or another reader's): it goes on, or goes back, counted once.
+        Explore(explored);
+        // The lifecycle's frames alone (the queue not ticked): the snapshot republished.
         for (var wait = System.Diagnostics.Stopwatch.StartNew(); wait.ElapsedMilliseconds < 300; System.Threading.Thread.Sleep(5)) RoadLifecycleManager.Tick();
         Assert.Equal((1, 2, 1), (RoadLifecycleManager.Progress.Completed, RoadLifecycleManager.Progress.Total, RoadLifecycleManager.Progress.Left));
         Assert.True(RoadLifecycleManager.WaitingToPlay);

@@ -63,7 +63,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
         var points = new List<Vector2>();
         int n = Mathf.CeilToInt(Vector2.Distance(a, b));
         for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
     }
 
     [Fact]

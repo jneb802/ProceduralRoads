@@ -336,7 +336,7 @@ public static partial class RoadLifecycleManager
     private static void BeginInitialGeneration(NetworkCutoff.Next cutoff)
     {
         if (IsGenerating || LoadingNetwork || m_initialAttempted || !RoadLifecycleManager.HoldsTheNetwork) return;
-        if (!RoadNetworkGenerator.GenerateOnLoad)
+        if (!DevBuild.GenerateOnLoad)
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("PROCEDURALROADS_GENERATE_ROADS_ON_LOAD is off: " +
                 "no roads until road_generate or road_regen_islands");
@@ -683,7 +683,7 @@ public static partial class RoadLifecycleManager
                     {
                         SetProgress("Preparing",0,0);
                         if(previousStage!=preparation.Stage)
-                            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(Progress.PreparationText);
+                            DevBuild.Say(Progress.PreparationText);
                         run.NextPublicationMs=run.Clock.Elapsed.TotalMilliseconds+PublishEveryMs;
                     }
                     return;

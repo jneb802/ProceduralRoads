@@ -67,7 +67,7 @@ public sealed class StairGalleryTests : IDisposable
         {
             var (plan, _) = Laid(e);
             Assert.Equal(0f, plan.StartHeading);
-            Assert.True(FloatBits.Abs(RailingCatalogue.Delta(StairLayout.Wrap(plan.StartHeading + e.Turn), plan.EndHeading)) < 0.01f,
+            Assert.True(FloatBits.Abs(StairRailing.Delta(StairLayout.Wrap(plan.StartHeading + e.Turn), plan.EndHeading)) < 0.01f,
                 $"{e}: leaves on {plan.EndHeading}, not turned {e.Turn}");
             Assert.Equal(0, plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair) % 2);
         }
@@ -220,7 +220,7 @@ public sealed class StairGalleryTests : IDisposable
             for (int j = i + 1; j < steps.Count; j++)
             {
                 StructurePiece a = steps[i], b = steps[j];
-                if (FloatBits.Abs(RailingCatalogue.Delta(a.YawDegrees, b.YawDegrees)) > 0.01f || FloatBits.Abs(a.Position.y - b.Position.y) > 0.01f) continue;
+                if (FloatBits.Abs(StairRailing.Delta(a.YawDegrees, b.YawDegrees)) > 0.01f || FloatBits.Abs(a.Position.y - b.Position.y) > 0.01f) continue;
                 Vector2 ca = new(a.Position.x, a.Position.z), cb = new(b.Position.x, b.Position.z);
                 Vector2 dir = StairLayout.Forward(a.YawDegrees), right = StairLayout.Right(a.YawDegrees);
                 if (FloatBits.Abs(Vector2.Dot(cb - ca, dir)) > 0.01f || FloatBits.Abs(FloatBits.Abs(Vector2.Dot(cb - ca, right)) - StairLayout.PieceRun) > 0.01f) continue;
@@ -749,7 +749,7 @@ public sealed class StairGalleryTests : IDisposable
         float whole = steps * StairLayout.HeadingStep;
         var fromFloor = run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep && FloatBits.Abs(p.Position.y - floor) < 0.01f).ToList();
         Assert.Equal(Mathf.RoundToInt(width / StairLayout.PieceRun), fromFloor.Count);
-        Assert.All(fromFloor, p => Assert.True(FloatBits.Abs(RailingCatalogue.Delta(StairLayout.Wrap(p.YawDegrees + 180f), whole)) < 0.01f, $"{over}: a stair off the floor at {p.YawDegrees + 180f}, not {whole}"));
+        Assert.All(fromFloor, p => Assert.True(FloatBits.Abs(StairRailing.Delta(StairLayout.Wrap(p.YawDegrees + 180f), whole)) < 0.01f, $"{over}: a stair off the floor at {p.YawDegrees + 180f}, not {whole}"));
         Assert.Contains(StairTurns.Of(run).ConvertAll(Said), s => s == FormattableString.Invariant($"OffAFloor {whole:F1}"));
         List<StructurePiece> dressed = StairGallery.Dress(run, Flat, FlatVertices, new StairSupport.Shortfall(), null);
         Assert.NotEmpty(dressed);
@@ -961,7 +961,7 @@ public sealed class StairGalleryTests : IDisposable
         StairGallery.Example e = StairGallery.Examples(StairKit.Stone).Single(x => x.ToString() == name);
         StairPlan plan = StairGallery.Compose(e, Foot, Ground, width).Lay(e.Kit, Flat);
         StairRun run = StairGallery.Run(e, Foot, Ground, Flat, width);
-        Assert.True(FloatBits.Abs(RailingCatalogue.Delta(StairLayout.Wrap(plan.StartHeading + e.Turn), plan.EndHeading)) < 0.01f,
+        Assert.True(FloatBits.Abs(StairRailing.Delta(StairLayout.Wrap(plan.StartHeading + e.Turn), plan.EndHeading)) < 0.01f,
             $"{e}: leaves on {plan.EndHeading}, not turned {e.Turn}");
         Assert.Equal(0, plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair) % 3);
         Assert.Equal(0, plan.Pieces.Count(p => p.Kind == StairPieceKind.Landing) % 3);

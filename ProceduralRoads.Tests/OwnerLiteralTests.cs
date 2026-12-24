@@ -110,7 +110,7 @@ public class OwnerLiteralTests
         new("rise 1 m", "Roads/StairChain.cs", "> 1f ||", Why.Unrelated, "a distance in metres behind a piece; the rise on the same line reads PieceRise"),
         new("run 2 m", "Roads/RoadRules.cs", "StairPrice = 2f", Why.Unrelated, "the stair price's global factor (times the stair prices), not a length"),
         new("run 2 m", "Roads/RoadStairRuns.cs", "piece.Position.y) < 2f", Why.Unrelated, "vertical closeness of two pieces, in metres of height (two lines)"),
-        new("run 2 m", "Utils/StairCommands.cs", "step < 2f", Why.Unrelated, "the console command's sampling step"),
+        new("run 2 m", "Debug/StairCommands.cs", "step < 2f", Why.Unrelated, "the console command's sampling step"),
         new("headroom 2 m", "Roads/PlacedLocationReader.cs", "box.MaxY + 2f", Why.Unrelated, "how far above a rock's box the downward probe starts"),
         new("clearance lift 0.1 m", "Roads/StairRailing.cs", "- bottom) < 0.1f", Why.Unrelated, "a tolerance between a walk's surface and a rail's bottom"),
         new("support growth 0.15 m", "Roads/BridgeLayout.cs", "deckShare: 0.15f", Why.Unrelated, "a share of a ruined bridge's deck pieces, not a height"),

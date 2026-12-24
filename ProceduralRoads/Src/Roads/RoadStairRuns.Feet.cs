@@ -355,6 +355,8 @@ public static partial class RoadStairRuns
     private static StairPlan? FromTheEndsHeight(List<Vector2> path, int from, int to, StairKit kit,
         StructureEnds.End end, Vector2 foot, WorldGenerator world, List<RoadStairSpan> spans, RoadRules rules, LayRefusal said)
     {
+        // Search counters (log only): a staircase laid again from its end's height.
+        DevBuild.Note(ref StairLayout.SearchCause, "R12-fromends");
         Vector2 a = path[from], b = path[to];
         LayoutGround levelled = LayoutGround.Levelled(world, end.Meet, foot, end.MeetHeight);
         Func<float, float, float> Levelled = levelled.Read;
@@ -493,10 +495,10 @@ public static partial class RoadStairRuns
     /// 3 on its own heading, 4 as laid), with the heading it set off on before and after.</summary>
     private static void SaidUnswung(int step, Vector2 foot, bool road, StairPlan laid, StairPlan kept)
     {
-        if (!RoadNetworkGenerator.RoadsLog) return;
+        if (!DevBuild.RoadsLog) return;
         string how = step == 2 ? "held, swing refused" : step == 3 ? "own heading" : "as laid";
         string after = step == 4 ? "" : FormattableString.Invariant($" -> set off {kept.StartHeading:F1}, {kept.Pieces.Count} pieces (was {laid.Pieces.Count})");
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] swing at the foot ({foot.x:F1}, {foot.y:F1}) of a {(road ? "road staircase" : "staircase searched down from a row (a deck flight or a chain's second)")}: unswung step {step} ({how}), set off {laid.StartHeading:F1}, settled {SettledHeading(laid, foot):F1}{after}"));
     }
 
@@ -694,23 +696,17 @@ public static partial class RoadStairRuns
     /// its stretch the one the search closes to stairs.</summary>
     internal static LayRefusal Refuse(RoadStairSpan span, string end, string detail = "")
     {
-        if (end == "top") System.Threading.Interlocked.Increment(ref RoadTopsAcross);
+        if (end == "top") DevBuild.Count(ref RoadTopsAcross);
         else
         {
-            System.Threading.Interlocked.Increment(ref RoadFeetAcross);
-            if (span.Merged) System.Threading.Interlocked.Increment(ref MergedFeetAcross);
+            DevBuild.Count(ref RoadFeetAcross);
+            if (span.Merged) DevBuild.Count(ref MergedFeetAcross);
         }
         Vector2 at = end == "top" != span.Plan.Reversed ? span.ToPoint : span.FromPoint;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] across its road: road staircase {end}{(span.Merged ? " (merged)" : "")} at ({at.x:F1}, {at.y:F1}), path {span.FromIndex}..{span.ToIndex}, {Laid(span.Plan)}: {detail}"));
         return new LayRefusal { Why = Refusal.AcrossItsRoad, Stretch = (span.FromIndex, span.ToIndex) };
     }
-
-    /// <summary>How a staircase met its road's end, for the log: from the ring it was laid against (its centre and the travel
-    /// it read), or at an end it decided itself.</summary>
-    internal static string Laid(StairPlan plan) => plan.Ring is RoadEndRing ring
-        ? FormattableString.Invariant($"laid {(plan.RingStart.HasValue ? "from" : "onto")} its ring at ({ring.Centre.x:F1}, {ring.Centre.y:F1}) on a travel of {ring.Travel:F1}{(ring.Through ? ", through" : "")}")
-        : "its ends its own";
 
     /// <summary>Ends of staircases laid this generation where a road ends at them (road staircases' feet and tops,
     /// approaches' road ends), by the heading they leave the road's end on, off the road's travel, in heading steps (22.5
@@ -723,18 +719,20 @@ public static partial class RoadStairRuns
     /// <summary>A staircase end laid at a road's end on <paramref name="ring"/>, leaving it on <paramref name="heading"/> (its
     /// foot's first heading, or the heading its top goes down on) from <paramref name="at"/>: counted in
     /// <see cref="RingEnds"/> and logged, the one tally of how staircases leave their roads.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void TallyRing(RoadEndRing ring, float heading, Vector2 at, string end)
     {
         float off = RoadEndRing.Turn(heading, ring.Travel);
         System.Threading.Interlocked.Increment(ref RingEnds[Mathf.Clamp(Mathf.RoundToInt(FloatBits.Abs(off) / StairLayout.HeadingStep), 0, 8)]);
-        if (ring.Through) System.Threading.Interlocked.Increment(ref RingEndsThrough);
+        if (ring.Through) DevBuild.Count(ref RingEndsThrough);
         float arc = RoadEndRing.Turn(StairLayout.Bearing(ring.Centre, at), ring.Travel);
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] ring {end} at ({ring.Centre.x:F1}, {ring.Centre.y:F1}): {off:F1} off its road (travel {ring.Travel:F1}), arc {arc:F1}, {Vector2.Distance(ring.Centre, at):F2} m out{(ring.Through ? ", through" : "")}"));
     }
 
     /// <summary>A road staircase joining the network on <paramref name="plans"/>: each end a planned piece ends at, tallied
     /// (<see cref="TallyRing"/>): its foot by its first heading, its top by the heading it goes down on.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void TallyRing(RoadStairSpan span, IReadOnlyList<RoadSpatialGrid.PlannedPath> plans)
     {
         StairPlan plan = span.Plan;
@@ -749,17 +747,13 @@ public static partial class RoadStairRuns
 
     /// <summary>An approach joining the network from a road's end: tallied by the ring it met there (<see cref="TallyRing"/>), its
     /// foot by its first heading, a flight going down from the road by the heading its top goes down on.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void TallyRing(StairPlan plan)
     {
         if (plan.Ring is not RoadEndRing ring) return;
         if (plan.RingStart is Vector2 start) TallyRing(ring, plan.StartHeading, start, "approach foot");
         else if (plan.Reversed) TallyRing(ring, StairLayout.Wrap(plan.EndHeading + 180f), new Vector2(plan.End.x, plan.End.z), "approach top");
     }
-
-    /// <summary>The counts of <see cref="RoadFeetAcross"/> and the rest, and of <see cref="RingEnds"/>, for the generation's
-    /// summary.</summary>
-    internal static string AcrossCounts() => FormattableString.Invariant(
-        $"road staircases {RoadFeetAcross} at the foot ({MergedFeetAcross} merged), {RoadTopsAcross} at the top; approach starts {ApproachStartsAcross} ({ApproachLayoutsAcross} layouts); location checks {LocationChecksAcross}; ends laid off their road by 22.5 degree step 0..8: {string.Join("/", RingEnds)} ({RingEndsThrough} on a through road)");
 
     /// <summary>What a staircase refused for crossing its road is refused as (<see cref="RoadEndRing.Intrudes(StairPlan, out string, bool, float)"/>).</summary>
     internal const string AcrossItsRoad = "across its road";
@@ -837,7 +831,7 @@ public static partial class RoadStairRuns
         Func<float, float, float> ground = (x, z) => GroundAt(x, z, world);
         int kept = plan.Pieces.Count - plan.SunkPieces;
         Vector3 was = plan.Foot.Value;
-        string? cases = RoadNetworkGenerator.RoadsLog ? string.Join(",", StairLayout.FootCases(plan, ground, Width)) : null;
+        string? cases = DevBuild.RoadsLog ? string.Join(",", StairLayout.FootCases(plan, ground, Width)) : null;
         StairLayout.FootFinish finish = StairLayout.FinishFoot(plan, ground, Width,
             p =>
             {
@@ -849,7 +843,7 @@ public static partial class RoadStairRuns
         // The roads log's line for every foot finished onto nothing, with the end rule's cases off it (a floor's case first: a
         // foot finished by the one finish table as a top is).
         if (cases != null && finish != StairLayout.FootFinish.None)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] foot finished onto nothing at ({was.x:F1}, {was.z:F1}, {was.y:F2}): cases {cases}, {finish}"));
         return finish == StairLayout.FootFinish.None ? null : plan.Foot;
     }
@@ -870,10 +864,10 @@ public static partial class RoadStairRuns
     {
         finished = FootFinished(plan, ground, rules);
         if (plan.FootLowered > 0 || plan.FootFloorsTrimmed > 0 || StairLayout.WalkedFoot(plan) is not Vector3 was) return null;
-        string? cases = RoadNetworkGenerator.RoadsLog ? string.Join(",", StairLayout.FootCases(plan, ground, WidthOf(plan))) : null;
+        string? cases = DevBuild.RoadsLog ? string.Join(",", StairLayout.FootCases(plan, ground, WidthOf(plan))) : null;
         StairLayout.FootFinish finish = StairLayout.FinishFoot(plan, ground, WidthOf(plan), fits, p => FootFinished(p, ground, rules));
         if (cases != null)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] foot finished onto its Location at ({was.x:F1}, {was.z:F1}, {was.y:F2}): cases {cases}, {finish}"));
         // Accepted only by the end reader: a finish laid was read finished before it was kept; none laid, the foot as laid is read.
         finished = finish != StairLayout.FootFinish.None || FootFinished(plan, ground, rules);
@@ -1103,8 +1097,8 @@ public static partial class RoadStairRuns
                 {
                     why = end.Verdict is StairEnds.Verdict.Gap or StairEnds.Verdict.Miss ? NoWayOffItsEnd
                         : end.OntoAnotherRoad ? FootOntoAnotherRoad : end.Top ? TopUnfinished : FootUnfinished;
-                    if (RoadNetworkGenerator.RoadsLog)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(StairEnds.Line(end) + " (as the road would be stored: refused)");
+                    if (DevBuild.RoadsLog)
+                        DevBuild.Say(StairEnds.Line(end) + " (as the road would be stored: refused)");
                     return end.Edge is Vector3 e ? new Vector2(e.x, e.z) : end.Top ? run.To : run.From;
                 }
             // No level run longer than a rest anywhere on it, its ends' finishes included, but a walkway carrying the road over a
@@ -1117,8 +1111,8 @@ public static partial class RoadStairRuns
                 if (flat.IsPastARest(rules))
                 {
                     why = LevelRunPastARest;
-                    if (RoadNetworkGenerator.RoadsLog)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                    if (DevBuild.RoadsLog)
+                        DevBuild.Say(FormattableString.Invariant(
                             $"[STAIRS] level run of {flat.Rows} rows at ({flat.At.x:F1}, {flat.At.y:F1}) on the staircase ({run.From.x:F1}, {run.From.y:F1}) -> ({run.To.x:F1}, {run.To.y:F1}), a rest is {StairLayout.RestFloorsOf(rules)}, ground {flat.EndA:F2} and {flat.EndB:F2} at its ends, {flat.Low:F2} at its lowest, {flat.Beside} rows beside a dip: {(StairChain.OverADip(flat.Low, flat.EndA, flat.EndB) ? "more than a rest beside the dip" : "no dip")} (as the road would be stored: refused)"));
                     return flat.At;
                 }
@@ -1171,9 +1165,9 @@ public static partial class RoadStairRuns
         foreach (RoadStairSpan st in stairs) runs.Add(StairRun.FromPlan(st.FromPoint, st.ToPoint, WidthOf(st.Plan), st.Plan, st.Kit));
         void Refused(RoadEndRing.Pad? pad, RoadEndRing r, string kind, string why) => Tally(l =>
         {
-            PadsRefused.AddOrUpdate(kind, 1, (_, n) => n + 1);
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Tally(PadsRefused, kind);
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STAIRS] start pad at ({(pad?.End ?? r.Centre).x:F1}, {(pad?.End ?? r.Centre).y:F1}) not laid on {l ?? "(unlabelled)"}: {why}"));
         });
         // Each end of each staircase where its road ends: the ring it was laid against (a road staircase's foot, an
@@ -1240,9 +1234,9 @@ public static partial class RoadStairRuns
             int count = points.Count;
             Tally(l =>
             {
-                System.Threading.Interlocked.Increment(ref laid.Top ? ref PadsAtTops : ref PadsAtFeet);
-                if (RoadNetworkGenerator.RoadsLog)
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                DevBuild.Count(ref laid.Top ? ref PadsAtTops : ref PadsAtFeet);
+                if (DevBuild.RoadsLog)
+                    DevBuild.Say(FormattableString.Invariant(
                         $"[STAIRS] start pad {(laid.Top ? "top" : "foot")} at ({laid.End.x:F1}, {laid.End.y:F1}) on {l ?? "(unlabelled)"}: {count} point(s) at {laid.Height:F2}, under {laid.Pieces} walked piece(s), cut {laid.MostCut:F2} m, fill {laid.MostFill:F2} m"));
             });
             pad.Points.Clear(); pad.Points.AddRange(points);

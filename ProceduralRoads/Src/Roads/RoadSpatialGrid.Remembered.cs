@@ -211,7 +211,7 @@ public static partial class RoadSpatialGrid
     private static PlannedPath? Replay(PieceAnswered known)
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
-        System.Threading.Interlocked.Increment(ref s_recalled);
+        DevBuild.Count(ref s_recalled);
         LastRefusal = known.LastRefusal;
         RefusedAt = known.RefusedAt;
         t_refusedPiece = known.RefusedPiece;

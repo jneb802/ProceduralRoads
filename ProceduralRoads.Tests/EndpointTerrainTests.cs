@@ -56,7 +56,7 @@ public class EndpointTerrainTests : System.IDisposable
             // The planner's own dense points for a straight line (RoadSpatialGrid.Densify at PlanRoadPathCore's quarter-width spacing).
             var points = RoadSpatialGrid.Densify(path, RoadWidth / 4f);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.GetHeight(p.x, p.y)),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadWidth, EastEnd - WestEnd, false));
+                RoadWidth, EastEnd - WestEnd, false));
         }
         RoadSpatialGrid.FinalizeRoadNetwork();
         return (world, path);
@@ -142,7 +142,7 @@ public class EndpointTerrainTests : System.IDisposable
         var points = new List<Vector2>();
         for (float x = WestEnd; x <= EastEnd + 0.01f; x += 1f) points.Add(new Vector2(x, 0f));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.GetHeight(p.x, p.y)),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadWidth, EastEnd - WestEnd, false));
+            RoadWidth, EastEnd - WestEnd, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         try
         {

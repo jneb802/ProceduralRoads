@@ -15,13 +15,9 @@ namespace ProceduralRoads;
 /// </summary>
 public static class RoadOwners
 {
-    /// <summary>Kept only with PROCEDURALROADS_ROADS_LOG on (<see cref="RoadNetworkGenerator.RoadsLog"/>), read once at
-    /// startup. Settable only in the tests' build.</summary>
-#if ROADS_TESTS
-    internal static bool Enabled = RoadNetworkGenerator.RoadsLog;
-#else
-    internal static readonly bool Enabled = RoadNetworkGenerator.RoadsLog;
-#endif
+    /// <summary>Kept only with PROCEDURALROADS_ROADS_LOG on (<see cref="DevBuild.RoadsLog"/>), read once at
+    /// startup. Only the tests set it.</summary>
+    internal static bool Enabled = DevBuild.RoadsLog;
 
     private static readonly object s_gate = new();
     private static readonly List<(string road, string kind, Vector2[] points)> s_pieces = new();

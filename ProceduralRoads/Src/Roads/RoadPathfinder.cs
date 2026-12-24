@@ -10,7 +10,6 @@ namespace ProceduralRoads;
 /// </summary>
 public partial class RoadPathfinder
 {
-    private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
     
     public const float CellSize = RoadConstants.PathfindingCellSize;
     /// <summary>This search's iteration budget: its rules' (<see cref="RoadRules.PathfindingMaxIterations"/>).</summary>
@@ -247,7 +246,6 @@ public partial class RoadPathfinder
     /// there could not be laid, so the road is searched again with stairs open everywhere else
     /// (RoadNetworkGenerator.GenerateRoad). Cleared, with <see cref="m_stairOpen"/>, when that road is done.</summary>
     private readonly HashSet<Vector2i> m_noStairs = new(RoadGridComparer.Instance);
-    public int NoStairCells => m_noStairs.Count;
     /// <summary>Release every exclusion and price belonging to the road that just ended, including a failed trial.</summary>
     internal void EndRoad()
     {
@@ -326,7 +324,6 @@ public partial class RoadPathfinder
     /// <see cref="OpenStairPrice"/> of the rest: at half its price, entry included, the search kept
     /// the switchbacks it had (the 1000 entry outweighs a 24 m climb of road).</summary>
     private readonly HashSet<Vector2i> m_stairOpen = new(RoadGridComparer.Instance);
-
     /// <summary>The network (RoadNetworkGenerator.IslandNetworkVersion) this finder's island saw no road point of; 0 for none.</summary>
     private int m_noRoadAt;
 
@@ -340,7 +337,6 @@ public partial class RoadPathfinder
         m_noRoadAt = any ? 0 : network;
         return any;
     }
-    public int OpenStairCells => m_stairOpen.Count;
     /// <summary>A staircase's price in cells opened to stairs, entry aside, as a share of its price elsewhere.</summary>
     internal const float OpenStairPrice = 0.5f;
     private bool OpenToStairsAt(Vector2i from, Vector2i to) =>
@@ -519,6 +515,7 @@ public partial class RoadPathfinder
     /// <summary>Hand this pathfinder's terrain-memo counters to the
     /// generation totals and clear them. Called when the pathfinder is
     /// finished with, so a discarded one does not take its numbers with it.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal void FoldTerrainMemoCounters()
     {
         m_terrain.FoldIntoTotals();
@@ -542,14 +539,13 @@ public partial class RoadPathfinder
         FindPath(start, end, null, locations, joinedThrough);
 
     public List<Vector2>? FindPath(Vector2 start, Vector2 end, int? iterationLimit, RoadLocationProtection.Targets locations = default,
-        Vector2? joinedThrough = null, int? statKind = null)
+        Vector2? joinedThrough = null, SearchKind? statKind = null)
     {
-        long began = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        long began = DevBuild.TimedFrom;
         m_lastIterations = 0;
         List<Vector2>? path = FindPathCore(new[] { (start, 0f) }, new[] { (end, 0f) }, start, end, locations, iterationLimit, joinedThrough);
         FoldSqueezes();
-        if (SearchStats.Enabled)
-            SearchStats.Record(statKind ?? (iterationLimit.HasValue ? SearchStats.Pricing : SearchStats.Building), path != null,
+        DevBuild.Searched(statKind ?? (iterationLimit.HasValue ? SearchKind.Pricing : SearchKind.Building), path != null,
                 m_lastIterations >= (iterationLimit ?? MaxIterations), m_lastIterations, began);
         LastSearchRanOut = path == null && m_lastIterations >= (iterationLimit ?? MaxIterations);
         return path;
@@ -611,12 +607,11 @@ public partial class RoadPathfinder
     public List<Vector2>? FindPathBetween(IReadOnlyList<(Vector2 at, float cost)> starts, IReadOnlyList<(Vector2 at, float cost)> ends,
         Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations = default, Vector2? joinedThrough = null)
     {
-        long began = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        long began = DevBuild.TimedFrom;
         m_lastIterations = 0;
         List<Vector2>? path = FindPathCore(starts, ends, exemptStart, exemptEnd, locations, null, joinedThrough);
         FoldSqueezes();
-        if (SearchStats.Enabled)
-            SearchStats.Record(SearchStats.Building, path != null, m_lastIterations >= MaxIterations, m_lastIterations, began);
+        DevBuild.Searched(SearchKind.Building, path != null, m_lastIterations >= MaxIterations, m_lastIterations, began);
         LastSearchRanOut = path == null && m_lastIterations >= MaxIterations;
         return path;
     }
@@ -939,7 +934,7 @@ public partial class RoadPathfinder
         string reason = !openSet.TrimClosed(closedSet) ? "no reachable path" : "max iterations reached";
         // Not a fault (screening declines pairs; the totals are in the closing summary): debug level.
         m_lastFailure = $"Pathfinding failed: {reason} after {iterations} iterations";
-        Log.LogDebug(m_lastFailure);
+        DevBuild.Say(m_lastFailure);
         return null;
 
         // The road to end e, from the start its cells lead back to; arrived: by the level arrival kept for it (joining).
@@ -992,13 +987,12 @@ public partial class RoadPathfinder
         IReadOnlyList<Vector2>? hints, System.Func<Vector2, bool>? targetAllowed,
         RoadLocationProtection.Targets locations, InsideLocationDeparture? insideDeparture = null, int? iterationLimit = null)
     {
-        long began = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        long began = DevBuild.TimedFrom;
         m_lastIterations = 0;
         int limit = iterationLimit ?? MaxIterations;
         List<Vector2>? path = FindPathToNetworkCore(starts, reach, hints, targetAllowed, served, locations, insideDeparture, limit);
         FoldSqueezes();
-        if (SearchStats.Enabled)
-            SearchStats.Record(SearchStats.Joining, path != null || AlreadyOnNetwork, m_lastIterations >= limit, m_lastIterations, began);
+        DevBuild.Searched(SearchKind.Joining, path != null || AlreadyOnNetwork, m_lastIterations >= limit, m_lastIterations, began);
         LastSearchRanOut = path == null && !AlreadyOnNetwork && m_lastIterations >= limit;
         return path;
     }
@@ -1623,7 +1617,6 @@ public partial class RoadPathfinder
             }
     }
     internal int EarthworkPenaltyCells => m_earthworkPenalty.Count;
-    internal int PenalizedWaypoints(List<Vector2> path) { int n = 0; foreach (var p in path) if (m_earthworkPenalty.Contains(WorldToGrid(p))) n++; return n; }
 
     /// <summary>
     /// A smooth low-frequency cost field adds up to this share of the base
@@ -1667,7 +1660,7 @@ public partial class RoadPathfinder
         CellRow row = RowOf(fromCell);
         int bit = 1 << (CellRow.MeanderShift + direction);
         if ((row.Known & bit) != 0) return MeanderPrice(toCell, slope, dist, row.Field(direction));
-        if (SearchStats.Enabled && (row.Known & CellRow.MeanderBits) == 0) SearchStats.MeanderRowKept();
+        DevBuild.RowKept(meander: true, isNew: (row.Known & CellRow.MeanderBits) == 0);
         var mid = (from + to) * 0.5f;
         float field = MeanderField(mid.x, mid.y);
         row.SetField(direction, field);
@@ -1873,9 +1866,7 @@ public partial class RoadPathfinder
         {
             Vector2 p = CellCentre(cell);
             m_squeezed[cell] = squeezed = LocationShoreSqueeze(p);
-            // Let through only because the shallows beside it are built out: counted once per cell.
-            if (!squeezed && RoadShoreFill.FillDepth > 0f && RoadShoreFill.Squeezed(m_worldGen, p, buildable: false, out _, Rules, Fords))
-                RecordShoreFill(p);
+            if (!squeezed) RecordShoreFill(p);
         }
         m_terrain.NoteSqueeze(cell, squeezed);
         return squeezed;
@@ -1885,8 +1876,11 @@ public partial class RoadPathfinder
     /// them: (centre x, centre z) -> cells. Folded once per search, as <see cref="SqueezeHits"/> is.</summary>
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int x, int z), int> ShoreFillCells = new();
     private readonly Dictionary<(int x, int z), int> m_shoreFills = new();
+    /// <summary>A cell let through, counted where only the shallows beside it being built out let it.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private void RecordShoreFill(Vector2 p)
     {
+        if (RoadShoreFill.FillDepth <= 0f || !RoadShoreFill.Squeezed(m_worldGen, p, buildable: false, out _, Rules, Fords)) return;
         if (!RoadLocationProtection.NearestFootprint(p, SqueezeCorridor, out var f)) return;
         var key = (Mathf.RoundToInt(f.Centre.x), Mathf.RoundToInt(f.Centre.y));
         m_shoreFills.TryGetValue(key, out int n);
@@ -1900,6 +1894,7 @@ public partial class RoadPathfinder
     /// recorded there per step, every worker took a lock (and allocated) on each step into a squeezed cell.</summary>
     private readonly Dictionary<(int x, int z), (int steps, int landings)> m_squeezeHits = new();
     private Dictionary<long, (int x, int z)?> m_squeezeOwner = new(MixedKey.Instance);
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private void RecordSqueeze(Vector2 p, bool landing)
     {
         long pk = ((long)FloatBits.ToInt(p.x) << 32) | (uint)FloatBits.ToInt(p.y);
@@ -1915,6 +1910,7 @@ public partial class RoadPathfinder
         m_squeezeHits.TryGetValue(key, out var n);
         m_squeezeHits[key] = landing ? (n.steps, n.landings + 1) : (n.steps + 1, n.landings);
     }
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private void FoldSqueezes()
     {
         foreach (var fill in m_shoreFills) ShoreFillCells.AddOrUpdate(fill.Key, fill.Value, (_, n) => n + fill.Value);
@@ -3034,7 +3030,7 @@ public partial class RoadPathfinder
         if (!m_cellRows.TryGetValue(cell, out m_cellRow))
         {
             m_cellRows[cell] = m_cellRow = new CellRow();
-            if (SearchStats.Enabled) SearchStats.CellRowKept();
+            DevBuild.RowKept(meander: false);
         }
         m_cellRowCell = cell;
         return m_cellRow;
@@ -3524,124 +3520,10 @@ public partial class RoadPathfinder
         Vector2 from = cameFrom.ContainsKey(before) ? CellCentre(beforeCell) : start;
         return Vector2.Dot(end - centre, from - centre) > 0f;
     }
-}
 
-/// <summary>
-/// Where generation time goes, by kind of search: how many, how many found
-/// a road, how many spent their whole iteration budget, and the wall time of
-/// each group summed over threads. Added after a full-world generation with
-/// stairs ran 10-100x longer than without. Thread-safe; reset per generation. Off unless
-/// PROCEDURALROADS_TIMINGS is on: off, no search reads the clock or counts.
-/// </summary>
-public static class SearchStats
-{
-    /// <summary>A line of the timings: Info with PROCEDURALROADS_TIMINGS (<see cref="Enabled"/>), so it needs no other switch, else Debug.</summary>
-    internal static void Say(string line)
-    {
-        if (Enabled) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line);
-        else ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(line);
-    }
+    public int NoStairCells => m_noStairs.Count;
 
-    /// <summary>PROCEDURALROADS_TIMINGS: time the searches and print the generation's timing and
-    /// tally lines. Off by default.</summary>
-    internal static readonly bool Enabled = DebugSwitches.Flag("TIMINGS", false);
+    public int OpenStairCells => m_stairOpen.Count;
 
-    /// <summary>Kinds; a landing entry (the way onto a placed location's landing, every start tried) includes the
-    /// stair layouts it ran, which are also counted as stair layouts.</summary>
-    public const int Pricing = 0, Building = 1, Joining = 2, StairLayout = 3, LandingEntry = 4;
-    private static readonly string[] Names = { "pricing searches", "build searches", "join searches", "stair layouts", "landing entries" };
-    private static readonly long[] s_count = new long[Names.Length], s_found = new long[Names.Length], s_maxed = new long[Names.Length], s_iterations = new long[Names.Length];
-    private static readonly long[] s_ticks = new long[Names.Length], s_maxedTicks = new long[Names.Length];
-
-    public static void Reset()
-    {
-        foreach (long[] a in new[] { s_count, s_found, s_maxed, s_iterations, s_ticks, s_maxedTicks }) System.Array.Clear(a, 0, a.Length);
-        System.Threading.Interlocked.Exchange(ref s_meanderRows, 0);
-        System.Threading.Interlocked.Exchange(ref s_cellRows, 0);
-        RoadPathfinder.ResetResumedCounts();
-    }
-
-    /// <summary>The meander rows the generation's pathfinders kept (RoadPathfinder.MeanderCost), each held until the
-    /// pathfinders are let go: one a cell a finder priced a step from, per finder.</summary>
-    private static long s_meanderRows;
-
-    /// <summary>A pathfinder kept a new meander row.</summary>
-    internal static void MeanderRowKept() => System.Threading.Interlocked.Increment(ref s_meanderRows);
-
-    /// <summary>The cell rows the generation's pathfinders kept (RoadPathfinder.RowOf: the interior water bits and the
-    /// meander fields of a cell's steps), each held until the pathfinders are let go.</summary>
-    private static long s_cellRows;
-
-    /// <summary>A pathfinder kept a new cell row.</summary>
-    internal static void CellRowKept() => System.Threading.Interlocked.Increment(ref s_cellRows);
-
-    /// <summary>The estimated bytes a meander row adds to its cell row: a float a direction, inline.</summary>
-    internal static long MeanderRowBytes => 4L * RoadPathfinder.Directions.Length;
-
-    // The same, for the thread's own island: an island is built on one worker, so these say
-    // where ONE island's time went (searches lent to other threads are not in them).
-    [System.ThreadStatic] private static long[]? t_count, t_maxed, t_ticks;
-
-    /// <summary>Start this thread's island tally.</summary>
-    public static void ResetThread()
-    {
-        t_count = new long[Names.Length]; t_maxed = new long[Names.Length]; t_ticks = new long[Names.Length];
-    }
-
-    /// <summary>This thread's island so far: seconds/searches (spent their budget) per kind.</summary>
-    public static string BriefThread()
-    {
-        if (t_count == null) return "nothing timed";
-        var parts = new List<string>();
-        for (int k = 0; k < Names.Length; k++)
-            if (t_count[k] > 0) parts.Add($"{Names[k]} {Seconds(t_ticks![k]):F0}s/{t_count[k]} ({t_maxed![k]} spent the budget)");
-        return parts.Count == 0 ? "nothing timed" : string.Join(", ", parts);
-    }
-
-    public static void Record(int kind, bool found, bool maxed, long iterations, long beganTimestamp)
-    {
-        long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - beganTimestamp;
-        if (t_count != null)
-        {
-            t_count[kind]++; t_ticks![kind] += ticks;
-            if (maxed) t_maxed![kind]++;
-        }
-        System.Threading.Interlocked.Increment(ref s_count[kind]);
-        if (found) System.Threading.Interlocked.Increment(ref s_found[kind]);
-        System.Threading.Interlocked.Add(ref s_iterations[kind], iterations);
-        System.Threading.Interlocked.Add(ref s_ticks[kind], ticks);
-        if (!maxed) return;
-        System.Threading.Interlocked.Increment(ref s_maxed[kind]);
-        System.Threading.Interlocked.Add(ref s_maxedTicks[kind], ticks);
-    }
-
-    private static double Seconds(long ticks) => ticks / (double)System.Diagnostics.Stopwatch.Frequency;
-
-    /// <summary>Thread time so far by kind, on one line: for the per-island
-    /// progress lines, so a run still loading says where its time goes.</summary>
-    public static string Brief()
-    {
-        var parts = new List<string>();
-        for (int k = 0; k < Names.Length; k++)
-            if (s_count[k] > 0) parts.Add($"{Names[k]} {Seconds(System.Threading.Interlocked.Read(ref s_ticks[k])):F0}s/{System.Threading.Interlocked.Read(ref s_count[k])}");
-        return parts.Count == 0 ? "nothing timed" : string.Join(", ", parts);
-    }
-
-    /// <summary>One line per kind that ran, and the meander rows kept.</summary>
-    public static IEnumerable<string> Describe()
-    {
-        long rows = System.Threading.Interlocked.Read(ref s_meanderRows), cells = System.Threading.Interlocked.Read(ref s_cellRows);
-        if (rows > 0)
-            yield return System.FormattableString.Invariant(
-                $"meander rows kept (RoadPathfinder.MeanderCost, all finders): {rows}, about {rows * MeanderRowBytes / (1024.0 * 1024.0):F1} MB ({MeanderRowBytes} B a row, inline in the cell rows: {cells} cell rows with their water bits, about {cells * (long)RoadPathfinder.CellRowBytes / (1024.0 * 1024.0):F1} MB, {RoadPathfinder.CellRowBytes} B a row)");
-        long resumed = System.Threading.Interlocked.Read(ref RoadPathfinder.SearchesResumed);
-        if (resumed > 0) yield return $"searches gone on from an earlier one: {resumed}, {System.Threading.Interlocked.Read(ref RoadPathfinder.StepsResumed)} iterations not made again; journals at most {RoadPathfinder.MostBytes / (1024.0 * 1024.0):F0} MB a worker";
-        for (int k = 0; k < Names.Length; k++)
-        {
-            if (s_count[k] == 0) continue;
-            yield return $"{Names[k]}: {s_count[k]}, {s_found[k]} succeeded, {s_maxed[k]} spent the whole budget " +
-                         $"({Seconds(s_maxedTicks[k]):F0} s of {Seconds(s_ticks[k]):F0} s summed over threads), " +
-                         $"{s_iterations[k] / (double)s_count[k]:F0} iterations each";
-        }
-    }
+    internal int PenalizedWaypoints(List<Vector2> path) { int n = 0; foreach (var p in path) if (m_earthworkPenalty.Contains(WorldToGrid(p))) n++; return n; }
 }

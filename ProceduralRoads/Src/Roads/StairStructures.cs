@@ -1773,7 +1773,7 @@ public sealed class StairStructures : IStructureSource
         if (IsStructuralWarning(shortfall))
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(message);
         else
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(message);
+            DevBuild.Say(message);
     }
 
     /// <summary>The pieces of a staircase as they are laid: those saved when its first zone was built

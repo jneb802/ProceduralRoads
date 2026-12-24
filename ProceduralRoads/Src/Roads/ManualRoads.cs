@@ -6,7 +6,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>Host-side append planning. All engine-facing command/sync work is in ManualRoadCommands.</summary>
-public static class ManualRoads
+public static partial class ManualRoads
 {
     private static readonly Dictionary<string, ManualRoadDraft> drafts = new();
     private static int worldEpoch;
@@ -26,17 +26,6 @@ public static class ManualRoads
     {
         if (Admits) return;
         throw new InvalidOperationException(RoadLifecycleManager.LoadingNetwork ? RoadLifecycleManager.StillLoading : Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
-    }
-
-    /// <summary>An append to the network (<paramref name="append"/>: RoadNetworkGenerator.AppendManualRoad) made with the guard held
-    /// (<see cref="Busy"/>), and the network published to the clients once it ends, whether it was laid or refused. Asks
-    /// <see cref="Admits"/> first. What a command that appends outside a manual road's plan (the stair gallery) calls.</summary>
-    internal static List<Vector2s> AppendHeld(Func<List<Vector2s>> append)
-    {
-        Admit();
-        // An append outside a manual road's plan (the stair gallery) has no island or reach to ask: none while a staged queue holds.
-        if (StagedIslands.Refusal is string queued) throw new InvalidOperationException(queued);
-        return Held(append);
     }
 
     /// <summary><see cref="AppendHeld"/> once admitted (<see cref="Commit"/> asks before its own checks).</summary>
@@ -1179,7 +1168,7 @@ public static partial class RoadNetworkGenerator
         using System.IDisposable stored = AsWritten(written, deckFlights);
         foreach (StairRun run in allRuns)
         {
-            var clips = new List<NetworkGround.Clip>();
+            var clips = DevBuild.Built ? new List<NetworkGround.Clip>() : null;
             if (StairStructures.Refusal(run, GenerationWorld, out at, rules, allRuns, ownRoads, clips) is string why)
             {
                 if (why.StartsWith(StairStructures.UnknownGroundRefusal, StringComparison.Ordinal))
@@ -1188,7 +1177,7 @@ public static partial class RoadNetworkGenerator
                 return why;
             }
             // Its railing's and parapet's clips, kept for the log if its road is stored.
-            if (clips.Count > 0) written.Clipped.Add(new NetworkGround.Clipped(NetworkGround.ClipName(run), clips));
+            if (clips is { Count: > 0 }) written.Clipped.Add(new NetworkGround.Clipped(NetworkGround.ClipName(run), clips));
         }
         at = default;
         return null;
@@ -1272,8 +1261,8 @@ public static partial class RoadNetworkGenerator
                 Log.LogInfo(FormattableString.Invariant(
                     $"[PITCH] manual road {RoadSpatialGrid.AppendCount}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1})"));
             string label = $"Manual road {RoadSpatialGrid.AppendCount}";
-            foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) RoadOwners.Record(label, "manual road", path.Points);
-            foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) RoadOwners.Record(label, "manual road into its location", path.Points);
+            foreach (RoadSpatialGrid.PlannedPath path in append.WithFills) DevBuild.Stored(label, "manual road", path.Points);
+            foreach (RoadSpatialGrid.PlannedPath path in append.IntoLocation) DevBuild.Stored(label, "manual road into its location", path.Points);
             // The road as stored, in travel order, with its fills' and pads' stretches along its line, for the ridge judge of a later
             // road that meets it (RoadSpatialGrid.JoinedAt) and the offline gate.
             RoadSpatialGrid.RecordLaid(RoadRidges.WithEnds(InTravelOrder(new List<RoadSpatialGrid.PlannedPath>(paths), append.IntoLocation), append.AtEnds), label, manual: true, committed);
@@ -1335,6 +1324,8 @@ public static partial class RoadNetworkGenerator
             ManualRoadRecordedForTests?.Invoke();
 #endif
         }
+        // Its bridges are in the network only once all of it is: what they lack is told then.
+        BridgeStructures.HoldTelling = true;
         try
         {
             RoadNetworkPersistence.EnsureMetadataInstance();
@@ -1353,10 +1344,12 @@ public static partial class RoadNetworkGenerator
             undo?.PutBack(crossings.Count > 0, rules);
             throw;
         }
+        finally { BridgeStructures.HoldTelling = false; }
         m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
         if (explored.Count > 0)
             Log.LogWarning(ManualRoads.ExploredZonesWarning(explored));
         if (walkedZones != null) VegetationClearing.Reached(walkedZones);
+        BridgeStructures.TellLacks(GetRoadCrossings());
         return explored;
     }
 
@@ -1365,12 +1358,12 @@ public static partial class RoadNetworkGenerator
     /// each record's own owner if the road is refused after its points went in: its crossings and start, the kits chosen on the
     /// network's crossings, the laid roads' record, the owners' record, its pitches, the structures saved (built bridges and
     /// staircases, theirs and the ones it released), the pieces owed, its staircases in the network and laid, the locations it
-    /// landed on and their walk-on corridors, the viaducts kept clear of, the viaduct reports said, and the ground held. The
+    /// landed on and their walk-on corridors, the viaducts kept clear of, and the ground held. The
     /// grid itself is put back by its owner (RoadSpatialGrid.TakeBack). Main thread, nothing else writing.
     /// </summary>
     private sealed class ManualUndo
     {
-        private int m_crossings, m_starts, m_owners, m_walkOn;
+        private int m_crossings, m_starts, m_walkOn;
         private bool m_kitsChosenBefore;
         private List<(RoadCrossing crossing, BridgeStructures.Kit? kit)> m_kits = null!;
         private RoadSpatialGrid.LaidMark m_laid;
@@ -1381,7 +1374,6 @@ public static partial class RoadNetworkGenerator
         private List<StairRun> m_runs = null!;
         private RoadStairRuns.Laying m_laying = null!;
         private List<Vector2> m_unlanded = null!;
-        private HashSet<(Vector2, Vector2, bool)> m_said = null!;
 
         internal static ManualUndo Take(List<(StairRun run, StairPlan plan, StairKit kit)> runs, IEnumerable<Vector2> landing)
         {
@@ -1394,7 +1386,7 @@ public static partial class RoadNetworkGenerator
             }
             u.m_kitsChosenBefore = m_kitsChosen;
             u.m_laid = RoadSpatialGrid.LaidNow();
-            u.m_owners = RoadOwners.Count;
+            DevBuild.StoredFromHere(takeBack: false);
             u.m_bridges = new HashSet<BuiltBridge>(BuiltBridges.Sites);
             u.m_stairs = new HashSet<BuiltStair>(BuiltStairs.Sites);
             u.m_owed = StructureAppendQueue.Owed();
@@ -1402,7 +1394,6 @@ public static partial class RoadNetworkGenerator
             u.m_laying = RoadStairRuns.BeforeLaying(runs.Select(r => (r.run, r.plan)));
             u.m_unlanded = landing.Where(centre => !PlacedLocations.Landed(centre)).ToList();
             u.m_walkOn = WalkOn.Count;
-            u.m_said = DvergrViaduct.Said();
             return u;
         }
 
@@ -1418,7 +1409,7 @@ public static partial class RoadNetworkGenerator
             }
             m_kitsChosen = m_kitsChosenBefore;
             RoadSpatialGrid.TakeBackLaid(m_laid);
-            RoadOwners.TakeBack(m_owners);
+            DevBuild.StoredFromHere(takeBack: true);
             RoadPitches.TakeBack(Pitches);
             BuiltBridges.Store.Forget(BuiltBridges.Sites.Where(s => !m_bridges.Contains(s)).ToList());
             BuiltStairs.Store.Forget(BuiltStairs.Sites.Where(s => !m_stairs.Contains(s)).ToList());
@@ -1433,7 +1424,6 @@ public static partial class RoadNetworkGenerator
                 ForgetViaducts();
                 KeepClearOfViaducts(m_roadCrossings, rules);
             }
-            DvergrViaduct.ForgetSaidSince(m_said);
             StructureGround.Rebuild();
             StructurePlans.InvalidatePlans();
             RoadClearAreaManager.ClearCache();

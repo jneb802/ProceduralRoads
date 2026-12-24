@@ -164,12 +164,6 @@ public static partial class BridgeLayout
         return (first, count, way.DeckWidth > 0f);
     }
 
-    /// <summary>Whether a point this far along the deck lies in a railed kit's open bays with their deck open
-    /// (<see cref="RailedNavigationBays"/>), strictly between the columns that bound them.</summary>
-    public static bool InRailedNavigationGap(RoadCrossing crossing, WorldGenerator world, RailedKit kit, float along) =>
-        RailedNavigationBays(crossing, world, kit) is (int first, int count, true)
-        && along > first * BayLength(kit) + 1e-3f && along < (first + count) * BayLength(kit) - 1e-3f;
-
     /// <summary>Which of <paramref name="kits"/> (those that fit the crossing, in a fixed order) a crossing draws: each at
     /// even odds, fixed by the world seed and the crossing (<see cref="Ruin"/>'s roll, its own role), so every visit draws
     /// the same. Of two kits, the first where the roll is under a half.</summary>

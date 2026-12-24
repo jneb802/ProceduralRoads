@@ -1632,7 +1632,7 @@ internal sealed class StairKeepOut
             foreach (RoadStairSpan span in stairs)
                 if (!span.Existing && StairLayout.OverItsOwnWalk(span.Plan, out string ownWalk) is Vector2 over)
                 {
-                    System.Threading.Interlocked.Increment(ref RoadStairRuns.OverItsOwnWalkRefused);
+                    DevBuild.Count(ref RoadStairRuns.OverItsOwnWalkRefused);
                     at = over;
                     return FormattableString.Invariant($"{WalkInABody}: {StairLayout.OverItsOwnWalkSaid}: {ownWalk} at ({over.x:F1}, {over.y:F1})");
                 }

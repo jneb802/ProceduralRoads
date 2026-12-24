@@ -229,7 +229,7 @@ public sealed class ReleasedSavePolicyTests : IDisposable
         {
             ExistingWorldFirstLoad.CanAsk = () => true;
             ExistingWorldFirstLoad.Tell = told.Add;
-            RoadNetworkGenerator.GenerateOnLoad = true;
+            DevBuild.GenerateOnLoad = true;
             var log = _world.CaptureLog();
             Open(released: true);
             Assert.False(RoadLifecycleManager.ChoicePending, "a load asked about an older version's network");
@@ -251,7 +251,7 @@ public sealed class ReleasedSavePolicyTests : IDisposable
             // The next load: the same, said once again.
             RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
             RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear();
-            RoadNetworkGenerator.GenerateOnLoad = true;
+            DevBuild.GenerateOnLoad = true;
             LegacyWorldTests.OpenWorld();
             Assert.True(RoadSpatialGrid.LoadedFromReleasedFormat);
             Assert.False(RoadLifecycleManager.ChoicePending);

@@ -31,7 +31,7 @@ public static class ServerBakePlanner
     /// <summary>Every zone the network owes work: the zones its roads write terrain into (<paramref name="roadZones"/> of them),
     /// those its structures stand in, and those whose vegetation its roads or structures reach (RoadClearAreaManager.ZonesReached,
     /// StructurePlans.ZonesWithWalks), and those a laid walking piece stands over, whose terrain write paints under it
-    /// (StructurePlans.ZonesWithLaidWalks, RoadTerrainModifier.OwesWrite): the bake's queue and road_bake vegetation alike.</summary>
+    /// (StructurePlans.ZonesWithLaidWalks, RoadTerrainModifier.OwesWrite): the bake's queue and a developer's road_bake alike.</summary>
     internal static HashSet<Vector2s> NetworkZones(out int roadZones)
     {
         HashSet<Vector2s> zones = RoadSpatialGrid.GetZonesWithRoadPoints();
@@ -172,7 +172,7 @@ public static class ServerBakePlanner
 
     /// <summary>
     /// The bake's current assessment of a zone's clearing, read only: the server bake acts on it (ServerTerrainBake's
-    /// vegetation pass) and road_bake zone and road_bake vegetation report it, so the report says what the pass would do
+    /// vegetation pass) and a developer's road_bake reports it, so the report says what the pass would do
     /// now. <paramref name="work"/> (whether the owed clearing reaches anything: road areas, road points, saved rocks)
     /// and <paramref name="playerNear"/> are asked only of a zone that owes it (<see cref="VegetationOwed"/>), the
     /// player only where there is work. Not a promise: the pass assesses again when it runs. The one owner of the bake

@@ -66,12 +66,12 @@ public class RoadOwnersTests
             RoadNetworkGenerator.MarkLocationsReady();
             var older = new List<Vector2>();
             for (float z = -60f; z <= -20f + 0.01f; z += 2f) older.Add(new Vector2(-24f, z));
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.ConvertAll(_ => 40f), older.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.ConvertAll(_ => 40f), 4f, 40f, false));
             RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
             int before = RoadSpatialGrid.RoadNetworkVersion;
             var road = new List<Vector2>();
             for (float x = -60f; x <= 0f + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
-            var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 40f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 60f, false);
+            var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 40f), 4f, 60f, false);
             RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), road[0], before, TestRecord.Current);
             Assert.Contains(RoadOwners.Near(-30f, 0f, 3f), line => line.StartsWith("Manual road") && line.Contains("(manual road)"));
         }

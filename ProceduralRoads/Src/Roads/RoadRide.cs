@@ -21,7 +21,7 @@ namespace ProceduralRoads;
 /// (RoadSpatialGrid.CommitRoad). Asked by the snap onto the network, the meeting refusals (RoadBeside, CrossesNetwork),
 /// and the commit.
 /// </summary>
-public static class RoadRide
+public static partial class RoadRide
 {
     /// <summary>Centrelines within this of each other are one road: the road's width (<see cref="RoadConstants.RoadWidth"/>; two
     /// roads nearer than it overlap). Every rule that follows the road's width reads it there (docs/OWNERS.md).</summary>
@@ -805,15 +805,8 @@ public static class RoadRide
             && lines.Nearest(c.Center, Reach, out _, dir)
             && lines.Nearest(c.ToBank, Reach, out _, dir);
     }
-
-    /// <summary>Ridden stretches the commit path caught and left out (none, unless a route reached it without
-    /// <see cref="Own"/>); counted per generation.</summary>
-    public static int CaughtAtCommit => m_caught;
     internal static int m_caught;
-    /// <summary>Metres of planned road left out as riding the network, and crossings left to the road that built them.</summary>
-    public static float RiddenMetres => m_riddenCentimetres / 100f;
     internal static long m_riddenCentimetres;
-    public static int CrossingsRidden => m_crossingsRidden;
     internal static int m_crossingsRidden;
     internal static void Reset() { m_caught = 0; m_riddenCentimetres = 0; m_crossingsRidden = 0; }
 #if ROADS_TESTS

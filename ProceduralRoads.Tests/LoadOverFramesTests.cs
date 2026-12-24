@@ -17,7 +17,7 @@ public sealed class LoadOverFramesTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
     private readonly DvergrViaductTests.MistValley _world = new();
-    private readonly int _workers = RoadParallel.Configured;
+    private readonly int _workers = DevBuild.IslandWorkers;
 
     public LoadOverFramesTests()
     {
@@ -30,7 +30,7 @@ public sealed class LoadOverFramesTests : IDisposable
             });
         _scope.WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 4;
+        DevBuild.IslandWorkers = 4;
         RoadPreparation.CheckpointsPerTickForTests = 1;
     }
 
@@ -40,7 +40,7 @@ public sealed class LoadOverFramesTests : IDisposable
         LocationLevelling.PrimeFootprints = null;
         if (ZoneSystem.instance != null) RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
         RoadPreparation.CheckpointsPerTickForTests = int.MaxValue;
-        RoadParallel.Configured = _workers;
+        DevBuild.IslandWorkers = _workers;
         RoadNetworkGenerator.Reset();
         RoadNetworkPersistence.Reset();
         PlacedLocations.Reset();
@@ -340,7 +340,7 @@ public sealed class LoadOverFramesTests : IDisposable
         goes.Set();
         await Hang.Ends(leaving.Work, "the leaving did not end once its items did");
         Assert.Equal(0, workingOnceLeft);
-        Assert.InRange(done, 1, 1 + RoadParallel.Configured);
+        Assert.InRange(done, 1, 1 + DevBuild.IslandWorkers);
 
         using var failed = new RoadParallel.SideWork<int, int>(Enumerable.Range(0, 30).ToArray(), i => i % 7 == 6 ? throw new InvalidDataException($"item {i}") : i);
         Assert.Equal("item 6", Assert.Throws<InvalidDataException>(() => { while (!failed.Advance(1)) { } }).Message);

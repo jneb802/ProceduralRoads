@@ -286,8 +286,8 @@ public class StairPlanKeyTests : IDisposable
         RoadStairRuns.ResetCache();
         List<RoadStairSpan>? alone = RoadStairRuns.Lay(ValleyRoad, steps, new List<RoadCrossing>(), world, TestRecord.Current);
         Assert.NotNull(alone);
-        int configured = RoadParallel.Configured;
-        RoadParallel.Configured = 4;
+        int configured = DevBuild.IslandWorkers;
+        DevBuild.IslandWorkers = 4;
         RoadParallel.Islands(1);
         var opening = RoadStairRuns.LayoutsAhead.Start();
         int taken = RoadStairRuns.LayoutsAhead.Taken, laid = RoadStairRuns.LayoutsAhead.Laid;
@@ -304,7 +304,7 @@ public class StairPlanKeyTests : IDisposable
             RoadStairRuns.LayoutsAhead.Drop();
             RoadStairRuns.LayoutsAhead.Stop(opening);
             RoadParallel.Islands(0);
-            RoadParallel.Configured = configured;
+            DevBuild.IslandWorkers = configured;
         }
         var differences = StairRowLayTests.Differences(alone, ahead);
         Assert.True(differences.Count == 0, Said(differences));

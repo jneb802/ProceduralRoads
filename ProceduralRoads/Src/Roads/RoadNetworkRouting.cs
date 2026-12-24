@@ -71,7 +71,7 @@ public static partial class RoadNetworkGenerator
                 var location = locations[i];
                 if (PlacedLocations.NotPlacedWhy(new Vector2(location.position.x, location.position.z)) is string why)
                 {
-                    if (CountsShown) System.Threading.Interlocked.Increment(ref m_destinationsNotPlaced);
+                    if (CountsShown) DevBuild.Count(ref m_destinationsNotPlaced);
                     if (Tally is IslandTally tally) System.Threading.Interlocked.Increment(ref tally.NotPlaced);
                     // By name and why, so a check in game can tell a location not placed before its roads from one no road could reach.
                     Log.LogInfo(System.FormattableString.Invariant($"  given no road, its landing not known ({why}): {location.name} at ({location.position.x:F0}, {location.position.z:F0})"));
@@ -177,7 +177,7 @@ public static partial class RoadNetworkGenerator
                     try
                     {
                         round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
-                            (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                            (location,result)=>DevBuild.Say($"Road destination {location.Name} at {location.Position}: {result}"),
                             settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
                     }
                     finally { foreach (var pricer in pricers.Values) pricer.LetGo(); }
@@ -189,7 +189,7 @@ public static partial class RoadNetworkGenerator
             if (round.Connection is RoadConnectionPlanner.Connection connection)
             {
                 RoadConnectionPlanner.Run(list,connection,Build,joins.Join,name => GetLocationPriority(name, rules),
-                    (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                    (location,result)=>DevBuild.Say($"Road destination {location.Name} at {location.Position}: {result}"),
                     settled, null, () => Stepped());
                 round.Connection = null; round.Connected = true;
             }
@@ -266,7 +266,7 @@ public static partial class RoadNetworkGenerator
                 var centre = new Vector2(d.position.x, d.position.z);
                 if (!restless!.Contains(LocationKey(centre)) || Reached(d.position, d.radius, rules, d.name)) return;
                 var location = new RoadConnectionPlanner.Location(d.name, d.position, d.radius);
-                System.Threading.Interlocked.Increment(ref m_lastResortDestinations);
+                DevBuild.Count(ref m_lastResortDestinations);
                 bool reachedNow = RoadPitches.AsLastResort("the destination " + d.name + FormattableString.Invariant($" ({d.position.x:F0}, {d.position.z:F0})"), () =>
                 {
                     if (JoinLocation(finder, world, hints, location, rules) && Reached(d.position, d.radius, rules, d.name)) return true;
@@ -283,7 +283,7 @@ public static partial class RoadNetworkGenerator
                     }
                     return from is RoadConnectionPlanner.Location anchor && Build(anchor, location) && Reached(d.position, d.radius, rules, d.name);
                 });
-                if (reachedNow) System.Threading.Interlocked.Increment(ref m_lastResortReached);
+                if (reachedNow) DevBuild.Count(ref m_lastResortReached);
             }
             if (restless != null && restless.Count > 0)
                 while (route.LastResortAt < locations.Count)
@@ -294,13 +294,13 @@ public static partial class RoadNetworkGenerator
             route.At = IslandRoute.Phase.Done;
         }
         int[] tried = route.Replacements.Tried, reached = route.Replacements.Reached;
-        System.Threading.Interlocked.Add(ref m_replacementsTried, tried.Sum());
-        System.Threading.Interlocked.Add(ref m_replacementsReached, reached.Sum());
-        if (replace != null)
+        DevBuild.Count(ref m_replacementsTried, tried.Sum());
+        DevBuild.Count(ref m_replacementsReached, reached.Sum());
+        if (DevBuild.Built && replace != null)
         {
             int target = route.Target, unreachedFirst = route.UnreachedFirst;
             int reachedNow = locations.Count - CountUnreached(locations, 0, locations.Count, rules);
-            Log.LogDebug(FormattableString.Invariant(
+            DevBuild.Say(FormattableString.Invariant(
                 $"Replacements, island {islandId}: target {target}, reached first {target - unreachedFirst}, replacements {tried[0]}/{reached[0]} then {tried[1]}/{reached[1]} (tried/reached), chosen reached {reachedNow} of target {target} ({locations.Count} chosen)"));
         }
     }
@@ -462,18 +462,12 @@ public static partial class RoadNetworkGenerator
     private static readonly int[] m_reverseTierBuilt = new int[6];
     private static int m_reverseTierFailed;
 
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private static void ResetReverseLeg()
     {
-        for (int i = 0; i < m_reverseTierTried.Length; i++) { m_reverseTierTried[i] = 0; m_reverseTierBuilt[i] = 0; }
+        System.Array.Clear(m_reverseTierTried, 0, 6);
+        System.Array.Clear(m_reverseTierBuilt, 0, 6);
         m_reverseTierFailed = 0;
-    }
-
-    private static void LogReverseLeg()
-    {
-        if (!RoadsLog) return;
-        int totalBuilt = m_reverseTierBuilt[1] + m_reverseTierBuilt[2] + m_reverseTierBuilt[3] + m_reverseTierBuilt[4] + m_reverseTierBuilt[5];
-        Log.LogDebug(FormattableString.Invariant(
-            $"  Reverse leg joins (entries: {totalBuilt + m_reverseTierFailed}): built {totalBuilt} [T1-door {m_reverseTierTried[1]}/{m_reverseTierBuilt[1]}, T2-near {m_reverseTierTried[2]}/{m_reverseTierBuilt[2]}, T3-landing {m_reverseTierTried[3]}/{m_reverseTierBuilt[3]}, T4-ring {m_reverseTierTried[4]}/{m_reverseTierBuilt[4]}, T5-forward {m_reverseTierTried[5]}/{m_reverseTierBuilt[5]}]; failed {m_reverseTierFailed}"));
     }
 
     /// <summary>The start points for one tier of a reversed Location-to-network join, reusing <see cref="Reached"/>,
@@ -705,7 +699,7 @@ public static partial class RoadNetworkGenerator
             if (tier != ReverseLegTier.Ring)
                 for (int i = 0; i < starts.Count; i++) earlierStarts.Add(starts[i].At);
 
-            System.Threading.Interlocked.Increment(ref m_reverseTierTried[(int)tier]);
+            DevBuild.Count(ref m_reverseTierTried[(int)tier]);
             RoadPathfinder.InsideLocationDeparture? departure = null;
             if (tier != ReverseLegTier.Ring && placed != null)
             {
@@ -723,7 +717,7 @@ public static partial class RoadNetworkGenerator
                 if (!finder.AlreadyOnNetwork)
                 {
                     LastReverseLegTier = tier;
-                    System.Threading.Interlocked.Increment(ref m_reverseTierBuilt[(int)tier]);
+                    DevBuild.Count(ref m_reverseTierBuilt[(int)tier]);
                 }
                 return true;
             }
@@ -741,7 +735,7 @@ public static partial class RoadNetworkGenerator
         if (!isServed() && !PlacedLocations.NotPlaced(point)
             && (lastPlaced != null || (!OwnLandingOnly(name) && !NoLevelDoor(point, radius, RoadConstants.RoadWidth, rules))))
         {
-            System.Threading.Interlocked.Increment(ref m_reverseTierTried[(int)ReverseLegTier.Forward]);
+            DevBuild.Count(ref m_reverseTierTried[(int)ReverseLegTier.Forward]);
             Vector2? priorReq = t_ringRequiresLanding;
             t_ringRequiresLanding = lastRingRequiresLanding ? point : null;
             bool fallbackBuilt;
@@ -752,8 +746,8 @@ public static partial class RoadNetworkGenerator
                 if (fallbackBuilt && !finder.AlreadyOnNetwork)
                 {
                     LastReverseLegTier = ReverseLegTier.Forward;
-                    System.Threading.Interlocked.Increment(ref m_reverseTierBuilt[(int)ReverseLegTier.Forward]);
-                    if (RoadsLog)
+                    DevBuild.Count(ref m_reverseTierBuilt[(int)ReverseLegTier.Forward]);
+                    if (DevBuild.RoadsLog)
                         Log.LogInfo(FormattableString.Invariant(
                             $"[REVERSELEG] built T5-forward: {name} at ({point.x:F1}, {point.y:F1}), try {fallbackTry + 1}"));
                 }
@@ -762,7 +756,7 @@ public static partial class RoadNetworkGenerator
             if (fallbackBuilt) return true;
             if (finder.AlreadyOnNetwork) return true;
         }
-        System.Threading.Interlocked.Increment(ref m_reverseTierFailed);
+        DevBuild.Count(ref m_reverseTierFailed);
         return false;
     }
 
@@ -817,7 +811,7 @@ public static partial class RoadNetworkGenerator
             if (finder.AlreadyOnNetwork) return true;
             if (joinedHere)
             {
-                if (RoadsLog)
+                if (DevBuild.RoadsLog)
                     Log.LogInfo(FormattableString.Invariant(
                         $"[REVERSELEG] built T{(int)tier} ({tier}): {name} at ({point.x:F1}, {point.y:F1}) from ({ctx.ChosenStart.x:F1}, {ctx.ChosenStart.y:F1}) -> ({ctx.ChosenEnd.x:F1}, {ctx.ChosenEnd.y:F1}), try {farAttempts + startDrops + 1}"));
                 return true;

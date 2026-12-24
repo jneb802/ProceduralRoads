@@ -33,11 +33,7 @@ namespace ProceduralRoads
         {
             var front = new ManualLogSource(ModName);
             AnyThreadLog.SendTo(registered.Log);
-            front.LogEvent += (_, e) =>
-            {
-                if (e.Level != LogLevel.Debug || RoadNetworkGenerator.RoadsLog)
-                    AnyThreadLog.Send(e.Level, e.Data);
-            };
+            front.LogEvent += (_, e) => AnyThreadLog.Send(e.Level, e.Data);
             return front;
         }
 
@@ -83,7 +79,7 @@ namespace ProceduralRoads
             ExistingWorldFirstLoad.SaveNow = WorldBackup.SaveNow;
             ExistingWorldFirstLoad.Tell = text => MessageHud.instance?.ShowMessage(MessageHud.MessageType.TopLeft, text);
 
-            ReadDebugSwitches();
+            DevBuild.ReadSwitches();
 
             // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
@@ -130,7 +126,7 @@ namespace ProceduralRoads
             PrefabManager.Instance.AddPrefab(customPrefab);
             prefab.SetActive(true);
 
-            ProceduralRoadsLogger.LogDebug($"Registered metadata prefab: {RoadNetworkGenerator.MetadataPrefabName}");
+            DevBuild.Say($"Registered metadata prefab: {RoadNetworkGenerator.MetadataPrefabName}");
         }
 
         /// <summary>
@@ -167,7 +163,7 @@ namespace ProceduralRoads
                 if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
                 {
                     if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
-                    else ProceduralRoadsLogger.LogDebug(budget);
+                    else DevBuild.Say(budget);
                 }
                 // While the run's starting area is still built (StagedIslands.StartingAreaPending) nobody is in the world: the islands
                 // left for later start beside it as before any player is in.
@@ -196,13 +192,13 @@ namespace ProceduralRoads
             RoadTopologyService.Tick();
             RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
-            if (Time.unscaledTime >= m_nextWriteLine)
+            if (DevBuild.Built && Time.unscaledTime >= m_nextWriteLine)
             {
                 // The terrain writer's minute line (RoadTerrainModifier.WriteStats), when it wrote any zone: debug
                 // information, as the rock pass's timing line is.
                 bool first = m_nextWriteLine == 0f;
                 m_nextWriteLine = Time.unscaledTime + RoadTerrainModifier.WriteStats.Period;
-                if (!first && RoadTerrainModifier.WriteStats.TakeLine() is string line) ProceduralRoadsLogger.LogDebug(line);
+                if (!first && RoadTerrainModifier.WriteStats.TakeLine() is string line) DevBuild.Say(line);
             }
             if (Time.time < m_nextTerrainSweep) return;
             m_nextTerrainSweep = Time.time + 3f;

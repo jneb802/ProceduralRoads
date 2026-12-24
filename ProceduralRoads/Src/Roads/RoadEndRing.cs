@@ -365,7 +365,7 @@ public readonly struct RoadEndRing
 
         /// <summary>As stored: levelled road points, never painted (the road's own paint is left as it was).</summary>
         public RoadSpatialGrid.PlannedPath ToPath() =>
-            new(new List<Vector2>(Points), new List<float>(Heights), Points.ConvertAll(_ => default(RoadPointDebugInfo)), PadPointWidth, 0f, false)
+            new(new List<Vector2>(Points), new List<float>(Heights), PadPointWidth, 0f, false)
             { Unpainted = Points.ConvertAll(_ => true), UnderAWalkedPiece = new List<bool>(UnderAPiece) };
 
         /// <summary>
@@ -414,7 +414,7 @@ public readonly struct RoadEndRing
                 if (points.Count < 2) return null;
                 float length = 0f;
                 for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-                return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), PadPointWidth, length, false);
+                return new RoadSpatialGrid.PlannedPath(points, heights, PadPointWidth, length, false);
             }
         }
     }

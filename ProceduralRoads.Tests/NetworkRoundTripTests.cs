@@ -586,7 +586,7 @@ public sealed class NetworkRoundTripTests : IDisposable
             try
             {
                 var points = new List<Vector2> { new(200f, -300f), new(240f, -300f), new(280f, -300f) };
-                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
+                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), 4f, 80f, false));
                 RoadNetworkGenerator.RecordStart(points[0], "Road hidden");
             }
             finally { CrossIslandReads.Current = 0; }

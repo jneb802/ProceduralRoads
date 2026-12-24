@@ -315,25 +315,6 @@ public static partial class RoadSpatialGrid
             throw new System.IO.InvalidDataException($"{count} {what} with {left} byte(s) left in the record");
     }
 
-    /// <summary>How many roads are recorded as laid (<see cref="RecordLaid"/>): read by the offline gate (its routes and ridge
-    /// judge, by reflection), never by the mod.</summary>
-    internal static int LaidCount
-    {
-        get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return SeenLaid(view).Count; }
-    }
-
-    /// <summary>Laid road <paramref name="road"/> of those this thread sees: its label and its pieces' points in travel order
-    /// (the offline gate's routes).</summary>
-    internal static (string? label, IReadOnlyList<Vector2[]> pieces) LaidRoadAt(int road)
-    {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (m_recordGate)
-        {
-            int r = SeenLaid(view)[road];
-            return (s_laid[r].Label, s_laid[r].Pieces);
-        }
-    }
-
     /// <summary>One laid road as another owner reads it (<see cref="ReadLaidRoads"/>).</summary>
     public readonly struct LaidRoadRead
     {
@@ -548,7 +529,7 @@ public static partial class RoadSpatialGrid
             if (toward) { points.Reverse(); heights.Reverse(); }
             float length = 0f;
             for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-            into.Add(new PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, length, false));
+            into.Add(new PlannedPath(points, heights, RoadConstants.RoadWidth, length, false));
         }
     }
 
@@ -797,8 +778,6 @@ public static partial class RoadSpatialGrid
             pieces[end.Piece] = kept;
             s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, Mathf.Max(0f, laid.Length - length));
             Refile(end.Road, end.Piece);
-            // The points' debug record, as Commit kept it.
-            foreach (Vector2 p in gone) m_debugInfo.Remove(p);
         }
         fill = RoadJunctionFillet.LetGo(gone);
         var taken = new List<Vector2>(gone);

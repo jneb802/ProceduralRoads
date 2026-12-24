@@ -50,7 +50,7 @@ public class RaiseCopyOnWriteTests
         {
             var points = Enumerable.Range(0, 5).Select(k => new Vector2(100f + k, 100f)).ToList();
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 10f),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 4f, false));
+                4f, 4f, false));
             RoadSpatialGrid.RoadPoint At(int k) => Assert.Single(RoadSpatialGrid.StoredAt(new[] { points[k] })!);
             RoadSpatialGrid.RoadPoint wider = At(1), close = At(2);
             wider.w = 6f; wider.w2 = 36f;
@@ -87,7 +87,7 @@ public class RaiseCopyOnWriteTests
         {
             Vector2 shared = new(100f, 100f), other = new(110f, 100f);
             RoadSpatialGrid.PlannedPath Road(Vector2 a, Vector2 b, float h) =>
-                new(new List<Vector2> { a, b }, new List<float> { h, h }, new List<RoadPointDebugInfo> { default, default }, 4f, 4f, false);
+                new(new List<Vector2> { a, b }, new List<float> { h, h }, 4f, 4f, false);
             RoadSpatialGrid.Commit(Road(shared, shared + new Vector2(0f, 4f), 38f));
             RoadSpatialGrid.Commit(Road(shared, shared + new Vector2(4f, 0f), 40f));
             RoadSpatialGrid.Commit(Road(other, other + new Vector2(0f, -4f), 40f));

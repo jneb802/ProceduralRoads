@@ -667,6 +667,7 @@ public static class VegetationClearing
 
     /// <summary>Counts a turned or run-through lying one, and notes the first <see cref="NotedMost"/>. Called where a verdict is
     /// carried out (generation's placing, the server's clearing), never by a count or a preview.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void Note(int prefab, Vector2 position, Lying verdict, float yaw, float turned)
     {
         if (verdict != Lying.Turned && verdict != Lying.Through && verdict != Lying.Remove || !s_lyingByHash.TryGetValue(prefab, out var lying)) return;

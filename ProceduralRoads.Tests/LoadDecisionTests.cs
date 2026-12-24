@@ -406,7 +406,7 @@ public class LoadDecisionTests : System.IDisposable
         byte[] bad = Unreadable(kind);
         metadata.Set(globalData, bad);
         byte[] saved = (byte[])metadata.GetByteArray(globalData)!.Clone();
-        Assert.True(RoadNetworkGenerator.GenerateOnLoad, "with generation at load off this test would prove nothing");
+        Assert.True(DevBuild.GenerateOnLoad, "with generation at load off this test would prove nothing");
 
         zones.LocationsGenerated = true;
         WorldDataArrives();

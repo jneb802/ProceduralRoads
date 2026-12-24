@@ -18,7 +18,7 @@ public sealed class LayoutsAheadTests : IDisposable
     private static object Queue => Ahead.GetField("s_queue", StaticPrivate)!.GetValue(null)!;
     private static int State(object job) => (int)job.GetType().GetField("State")!.GetValue(job)!;
     private readonly ValheimWorldScope scope = new();
-    private readonly int workers = RoadParallel.Configured;
+    private readonly int workers = DevBuild.IslandWorkers;
     private readonly RoadStairRuns.LayoutsAhead.Opening? opening;
 
     private sealed class Slope : WorldGenerator
@@ -31,7 +31,7 @@ public sealed class LayoutsAheadTests : IDisposable
     {
         scope.WithWorld(new Slope()).WithZoneSystem();
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         RoadParallel.Islands(1);
         opening = RoadStairRuns.LayoutsAhead.Start();
     }
@@ -42,7 +42,7 @@ public sealed class LayoutsAheadTests : IDisposable
         RoadStairRuns.LayoutsAhead.Drop();
         RoadStairRuns.LayoutsAhead.Stop(opening);
         RoadParallel.Islands(0);
-        RoadParallel.Configured = workers;
+        DevBuild.IslandWorkers = workers;
         RoadNetworkGenerator.Reset();
         scope.Dispose();
     }

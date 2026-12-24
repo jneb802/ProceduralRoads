@@ -264,10 +264,8 @@ public static class RoadJunctionFillet
         if (points.Count == 0) return null;
         if (carry != null && carryHeights != null)
             onLine!.Add(new RoadRidges.AtEnd(end, new RoadSpatialGrid.PlannedPath(carry, carryHeights,
-                carry.ConvertAll(_ => default(RoadPointDebugInfo)), width, Mathf.Max(0f, toLine), false)));
-        var debug = new List<RoadPointDebugInfo>(points.Count);
-        for (int i = 0; i < points.Count; i++) debug.Add(default);
-        return new RoadSpatialGrid.PlannedPath(points, heights, debug, width, 0f, false) { Fillet = new Shape(end, junction, rounded) };
+                width, Mathf.Max(0f, toLine), false)));
+        return new RoadSpatialGrid.PlannedPath(points, heights, width, 0f, false) { Fillet = new Shape(end, junction, rounded) };
     }
 
     /// <summary>One inside corner of a junction's fill: its points in the fill's (<see cref="From"/>, <see cref="Count"/>), the
@@ -296,7 +294,7 @@ public static class RoadJunctionFillet
         foreach (RoadSpatialGrid.PlannedPath fill in fills)
         {
             RoadSpatialGrid.CommitLevelled(fill.Points, fill.Heights, fill.Width);
-            RoadOwners.Record(label, "junction fill", fill.Points);
+            DevBuild.Stored(label, "junction fill", fill.Points);
             if (fill.Fillet is not Shape shape) continue;
             var laid = new Laid(CrossIslandReads.Tag, label, fill.Width, shape.End, shape.Junction, fill.Points.ToArray(), new bool[fill.Points.Count],
                 new List<Corner>(shape.Corners));
@@ -354,7 +352,7 @@ public static class RoadJunctionFillet
                 taken.AddRange(points);
                 told.Add((fill.Label, points));
             }
-        foreach (var (label, points) in told) RoadOwners.Forget(label, points);
+        foreach (var (label, points) in told) DevBuild.NotStored(label, points);
         return taken;
     }
 
@@ -403,9 +401,9 @@ public static class RoadJunctionFillet
                 if (!fill.Gone[i] && (i < c.From || i >= c.From + c.Arc)) { fill.Gone[i] = true; taken.Add(fill.Points[i]); }
             s_laid.RemoveAt(f);
         }
-        if (taken.Count > 0) RoadOwners.Forget(fill.Label, taken);
-        RoadOwners.Forget(fill.Label, new List<Vector2>(at.Arc));
-        RoadOwners.Record(road, "road", at.Arc);
+        DevBuild.NotStored(fill.Label, taken);
+        DevBuild.NotStored(fill.Label, new List<Vector2>(at.Arc));
+        DevBuild.Stored(road, "road", at.Arc);
         return taken;
     }
 
@@ -516,7 +514,7 @@ public static class RoadJunctionFillet
             if (world != null && !RoadWater.BuiltDry(world, q)) return false;
         }
         if (world == null || points.Count == 0) return true;
-        var fill = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), width, 0f, false);
+        var fill = new RoadSpatialGrid.PlannedPath(points, heights, width, 0f, false);
         // Any point past the cap refuses it: the measurement ends there (the worst earth then no longer matters).
         RoadNetworkGenerator.Earthwork earth = RoadNetworkGenerator.EarthworkAcross(fill, RoadNetworkGenerator.GroundBeforeRoads(world),
             rules.EarthworkLimit, null, _ => true);

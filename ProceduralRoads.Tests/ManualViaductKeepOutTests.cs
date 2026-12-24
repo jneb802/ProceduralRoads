@@ -104,7 +104,7 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         Vector2 under = near.Edge + near.Up * 1f;
         float h = _world.Top - 3f;
         return new RoadSpatialGrid.PlannedPath(new List<Vector2> { under + new Vector2(0f, -20f), under, under + new Vector2(0f, 20f) },
-            new List<float> { h, h, h }, new List<RoadPointDebugInfo>(), 4f, 40f, false);
+            new List<float> { h, h, h }, 4f, 40f, false);
     }
 
     /// <summary>

@@ -43,7 +43,7 @@ public partial class LocationsFirstTests
     }
 
     private RoadSpatialGrid.PlannedPath Laid(List<Vector2> points) =>
-        new(points, points.ConvertAll(p => _world.GetHeight(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f,
+        new(points, points.ConvertAll(p => _world.GetHeight(p.x, p.y)), 4f,
             points.Zip(points.Skip(1), Vector2.Distance).Sum(), false);
 
     /// <summary>The road serving the tower: from the north down its west side (x = -60), round its south and up its east side onto
@@ -116,7 +116,7 @@ public partial class LocationsFirstTests
     private List<Vector2> TowerServedFromTheEastOnly(PlacedLocation tower, WorldGenerator world)
     {
         List<Vector2> points = Through(new Vector2(120f, 0f), new Vector2(12f, 0f));
-        var road = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.GetHeight(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f,
+        var road = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => world.GetHeight(p.x, p.y)), 4f,
             points.Zip(points.Skip(1), Vector2.Distance).Sum(), false);
         RoadSpatialGrid.Commit(road);
         LocationWaysIn.Record(tower.Centre, LocationWaysIn.Of(road.Points, road.Heights, tower.Centre, locationEndIsLast: true)!);

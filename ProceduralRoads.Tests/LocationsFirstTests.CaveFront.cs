@@ -26,7 +26,7 @@ public partial class LocationsFirstTests
         void Road(Vector2 at)
         {
             var points = new List<Vector2> { at - entrance.Front, at };
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 6f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), 4f, 6f, false));
         }
         // Beside the mouth, in front: 5 m across, 2 m out.
         Road(landing + across * 5f + entrance.Front * 2f);

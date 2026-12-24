@@ -103,15 +103,15 @@ public static partial class RoadNetworkGenerator
             float round = placed ? PlacedLocation.EntranceArc(Mathf.Min(i, count - i) * PlacedLocations.AimStep, ring) : 0f;
             doors.Add(new RoadDoor(at, height, DoorWeight * (round + PlacedLocations.AimRise * off), off <= ReachRise));
         }
-        if (RoadsLog)
+        if (DevBuild.RoadsLog)
         {
-            System.Threading.Interlocked.Increment(ref m_doorLocations);
-            System.Threading.Interlocked.Add(ref m_doorCount, doors.Count);
-            if (doors.Count == 0) System.Threading.Interlocked.Increment(ref m_doorlessLocations);
+            DevBuild.Count(ref m_doorLocations);
+            DevBuild.Count(ref m_doorCount, doors.Count);
+            if (doors.Count == 0) DevBuild.Count(ref m_doorlessLocations);
             if (!placed && ApproachStairsAt(centre, LocationPrefabLevelling.PrefabAt(centre), rules))
             {
-                if (doors.Exists(d => d.Level)) System.Threading.Interlocked.Increment(ref m_levelDoorLocations);
-                else System.Threading.Interlocked.Increment(ref m_unlevelLocations);
+                if (doors.Exists(d => d.Level)) DevBuild.Count(ref m_levelDoorLocations);
+                else DevBuild.Count(ref m_unlevelLocations);
             }
         }
         return doors.ToArray();
@@ -209,7 +209,7 @@ public static partial class RoadNetworkGenerator
         {
             RoadSpatialGrid.LastRefusal = NoLevelDoorRefusal;
             CountReason(NoLevelDoorRefusal);
-            if (label != null) Log.LogDebug($"Road could not be built ({NoLevelDoorRefusal}), destination left unconnected: {label}");
+            if (label != null) DevBuild.Say($"Road could not be built ({NoLevelDoorRefusal}), destination left unconnected: {label}");
             NoteFailure(startCenter, endCenter, "refused: " + NoLevelDoorRefusal);
             return false;
         }
@@ -220,18 +220,18 @@ public static partial class RoadNetworkGenerator
             trial.Taken.Clear();
             trial.Found = false;
             bool built = GenerateRoadCore(startCenter, startRadius, endCenter, endRadius, width, label, networkHints, joinedThrough, default, rules, fromNetwork, iterationLimit);
-            if (RoadsLog && built && n > 0) System.Threading.Interlocked.Increment(ref m_doorRetriesBuilt);
+            if (DevBuild.RoadsLog && built && n > 0) DevBuild.Count(ref m_doorRetriesBuilt);
             if (built || trial.Taken.Count == 0 || !trial.Found || n + 1 >= DoorTries) return built;
             // A duplicate of a way into the location (ReEndOnAWayIn, PlanStop.Duplicate): dropped or searched again from that way's road (GenerateRoad), never tried
             // at another door of its own.
             if (t_reEnd != null) return false;
             trial.Tried.AddRange(trial.Taken);
-            if (RoadsLog) System.Threading.Interlocked.Increment(ref m_doorRetries);
-            if (RoadsLog && label != null)
+            if (DevBuild.RoadsLog) DevBuild.Count(ref m_doorRetries);
+            if (DevBuild.RoadsLog && label != null)
             {
                 // Each door once: every sub-search within the road notes the doors it took (NoteDoorsTaken).
                 var taken = trial.Taken.Distinct().ToList();
-                Log.LogDebug($"Road {label}: refused from the door{(taken.Count > 1 ? "s" : "")} it took ({string.Join(", ", taken)}: {RoadSpatialGrid.LastRefusal}); searched again to the others");
+                DevBuild.Say($"Road {label}: refused from the door{(taken.Count > 1 ? "s" : "")} it took ({string.Join(", ", taken)}: {RoadSpatialGrid.LastRefusal}); searched again to the others");
             }
         }
     }
@@ -280,14 +280,5 @@ public static partial class RoadNetworkGenerator
         var ends = new (Vector2 at, float cost)[doors.Count];
         for (int i = 0; i < doors.Count; i++) ends[i] = (doors[i].At, doors[i].Price);
         return ends;
-    }
-
-    private static void LogDoors()
-    {
-        if (!RoadsLog) return;
-        Log.LogDebug($"  Door catalogue: {m_doorLocations} location(s), {m_doorCount} door(s), {m_doorlessLocations} with none; " +
-                    $"level arrival asked: {m_levelDoorLocations} with a level door, {m_unlevelLocations} with none; " +
-                    $"roads searched to doors {m_doorRoads}, found {m_doorRoadsFound}; searched to a doorless location's centre {m_doorFallbacks}; " +
-                    $"searched again to the doors left after a refusal {m_doorRetries}, built {m_doorRetriesBuilt}");
     }
 }

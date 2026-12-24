@@ -9,7 +9,7 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// road_laid_dump: the saved road data as a TSV (<see cref="LaidDump"/>). Registered only with PROCEDURALROADS_DEV_COMMANDS on
-/// (<see cref="ConsoleCommands.DevCommands"/>).
+/// (<see cref="DevBuild.Commands"/>).
 /// <list type="bullet">
 /// <item>road_laid_dump [x z radius] [file=PATH]: every laid road with a point within radius of (x, z), all roads without
 /// arguments.</item>

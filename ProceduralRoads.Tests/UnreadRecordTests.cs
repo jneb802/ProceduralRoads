@@ -136,7 +136,7 @@ public class UnreadRecordTests : System.IDisposable
     private static RoadSpatialGrid.PlannedPath Line(float x, float z)
     {
         var points = new List<Vector2> { new(x, z), new(x + 8f, z), new(x + 16f, z) };
-        return new RoadSpatialGrid.PlannedPath(points, new List<float> { 40f, 40f, 40f }, points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        return new RoadSpatialGrid.PlannedPath(points, new List<float> { 40f, 40f, 40f },
             RoadConstants.RoadWidth, 16f, false);
     }
 

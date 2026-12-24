@@ -561,15 +561,6 @@ public static partial class DvergrViaduct
         return (crossing.FromBank + crossing.Direction * (first - Module * 0.5f), crossing.FromBank + crossing.Direction * (last + Module * 0.5f));
     }
 
-    /// <summary>How far the deck as built stands over the lowest ground between the banks, or over the
-    /// water where there is any (the rule's "above the ground or water").</summary>
-    public static float Clearance(RoadCrossing crossing, WorldGenerator world, RoadRules rules) =>
-        DeckHeight(crossing, world, rules) - Mathf.Max(crossing.RiverbedHeight, crossing.WaterLevel);
-
-    /// <summary>Whether the viaduct leaves a navigation bay: over a river whose ship does not pass under its deck
-    /// (<see cref="BridgeLayout.NavigationChannel"/>, every kit's one test, not a second one).</summary>
-    public static bool HasNavigationBay(RoadCrossing crossing, WorldGenerator world) => ShipWayUnder(crossing, world)?.DeckWidth > 0f;
-
     // ---------------------------------------------------------------- piers
 
     /// <summary>
@@ -1438,7 +1429,7 @@ public static partial class DvergrViaduct
             if (Same(other, a, b)) continue;
             if (islands != null && !CrossIslandReads.Sees(me, islands[k]))
             {
-                if (Clash(a, b, new[] { other }, null, out _, out _) == 0) CrossIslandReads.Skipped(CrossIslandReads.Kind.Viaducts, islands[k], other.from);
+                if (DevBuild.Built && Clash(a, b, new[] { other }, null, out _, out _) == 0) CrossIslandReads.Skipped(CrossIslandReads.Kind.Viaducts, islands[k], other.from);
                 continue;
             }
             if (Clashes(a, b, mine, other, out end, out theirs)) return k;
@@ -1851,19 +1842,15 @@ public static partial class DvergrViaduct
             // The calibration record (BridgeStructures.SupportLine): the pier ceiling's margin, a limit read in game, against the
             // rule's reading of what stands; once per viaduct, whole or ruined as it is first solved. A pier over the ceiling on
             // its mound (Mounds) is within the estimate: the margin is the natural ground's, the mound makes it up.
-            if (say && ruin == StructureWear.Enabled(rules) && !BridgeStructures.SupportSaid(crossing))
-                BridgeStructures.SaySupport(crossing, BridgeStructures.Read(BridgeStructures.Kit.DvergrViaduct,
-                    TallestPier(crossing, world, rules) <= PierCeiling || Mounds(crossing, world, rules).Count > 0,
-                    PierCeiling - TallestPier(crossing, world, rules), "m under the pier ceiling", ViaductSupport.Of(grounding, layout.Pieces)),
-                    refused ? "refused" : report.IronAlongs.Count > 0 || report.Dropped.Count > 0 ? "built, iron or ornaments taken" : "built");
+            if (say) SayCalibration(crossing, world, ruin, rules, grounding, layout, report, refused);
             if (refused)
             {
-                if (say) Say(crossing, ruin, report);
+                if (say) SayTheChange(crossing, ruin, report);
                 return new List<StructurePiece>();
             }
             layout.HangVines(crossing);
             if (ruin) layout.Ruin.ApplyLocationDamage(layout.Pieces); // vanilla's Location.m_applyRandomDamage (BridgeLayout.LocationDamageMin)
-            if (say) Say(crossing, ruin, report);
+            if (say) SayTheChange(crossing, ruin, report);
             return layout.Pieces;
         }
         finally
@@ -1964,44 +1951,46 @@ public static partial class DvergrViaduct
     /// is no reading, never a piece under the margin.</summary>
     internal static bool UnderMargin(ViaductSupport.Held h) => !float.IsNaN(h.Support) && h.Share < MarginOf(h.Piece);
 
-    /// <summary>Viaducts whose <see cref="HoldReport"/> was said, whole or ruined: once each a generation (<see cref="ForgetSaid"/>).</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Vector2, Vector2, bool), byte> s_said = new();
+    /// <summary>One line for a developer for each viaduct solved that the support rule changed, a candidate road's too (Src/Debug).</summary>
+    static partial void SayTheChange(RoadCrossing crossing, bool ruin, HoldReport report);
 
-    /// <summary>No viaduct's hold report said yet: a new generation says each again (RoadNetworkGenerator's counters reset), its
-    /// "refused, nothing laid" warning included.</summary>
-    internal static void ForgetSaid() => s_said.Clear();
+    /// <summary>A new generation says those lines afresh.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    internal static void ForgetSaid() => ForgetTheSaid();
+    static partial void ForgetTheSaid();
 
-    /// <summary>The viaducts whose hold report is said now, to put back (<see cref="ForgetSaidSince"/>).</summary>
-    internal static HashSet<(Vector2, Vector2, bool)> Said() => new(s_said.Keys);
+    /// <summary>What a viaduct solved so lacks, for a server's owner (BridgeStructures.Lack): all of it (<c>missing</c>), where a piece
+    /// that carries the deck would not hold, or the pieces left out; null where it is whole.</summary>
+    internal static (string line, bool missing)? Lacks(RoadCrossing crossing, bool ruin, HoldReport report) =>
+        report.Unheld.Count > 0 ? (HoldLine(crossing, ruin) + NothingLaid(report) + WhatTheRuleChanged(report), true)
+        : report.Dropped.Count > 0 || report.OffTheRoad.Count > 0 ? (HoldLine(crossing, ruin) + WhatTheRuleChanged(report), false) : null;
 
-    /// <summary>Reports said since <see cref="Said"/> unsaid, so a road refused after its viaducts were solved (a manual road,
-    /// RoadNetworkGenerator.AppendManualRoad) mutes no later report this generation.</summary>
-    internal static void ForgetSaidSince(HashSet<(Vector2, Vector2, bool)> said)
+    private static string NothingLaid(HoldReport report) =>
+        FormattableString.Invariant($"refused, nothing laid: {report.Unheld.Count} piece(s) carrying the deck under {HoldMargin} times their least ({report.Falling.Count} of them broken by the game's support rule): ")
+            + string.Join(", ", report.Unheld.Take(6).Select(p => FormattableString.Invariant($"{p.Prefab} ({p.Position.x:F1}, {p.Position.y:F1}, {p.Position.z:F1})"))) + "; ";
+
+    private static string HoldLine(RoadCrossing crossing, bool ruin) =>
+        FormattableString.Invariant($"[VIADUCT] viaduct ({crossing.FromBank.x:F1}, {crossing.FromBank.y:F1}) -> ({crossing.ToBank.x:F1}, {crossing.ToBank.y:F1}) {(ruin ? "ruined" : "whole")}: ");
+
+    private static string WhatTheRuleChanged(HoldReport report)
     {
-        foreach (var key in s_said.Keys) if (!said.Contains(key)) s_said.TryRemove(key, out _);
-    }
-
-    /// <summary>One line to the log for a viaduct the support rule changed: iron, ornaments left out (info), or the viaduct
-    /// refused for a piece that carries the deck under the margin (a warning: the layout's rules should not let one through).</summary>
-    private static void Say(RoadCrossing crossing, bool ruin, HoldReport report)
-    {
-        if (report.IronAlongs.Count == 0 && report.Dropped.Count == 0 && report.Unheld.Count == 0 && report.OffTheRoad.Count == 0
-            && report.Rocks.Count == 0) return;
-        if (!s_said.TryAdd((crossing.FromBank, crossing.ToBank, ruin), 0)) return;
-        string at = FormattableString.Invariant($"[VIADUCT] viaduct ({crossing.FromBank.x:F1}, {crossing.FromBank.y:F1}) -> ({crossing.ToBank.x:F1}, {crossing.ToBank.y:F1}) {(ruin ? "ruined" : "whole")}: ");
         // The rocks its piers stand on, each pier's centre and the rock's scale.
         string rocks = report.Rocks.Count == 0 ? "" : FormattableString.Invariant($"{report.Rocks.Count} pier rock(s): ")
             + string.Join(", ", report.Rocks.Select(r => FormattableString.Invariant($"({r.Root.x:F1}, {r.Root.z:F1}) scale {r.Scale:F2} footings at {r.Low:F1} on ground {r.Root.y:F1}"))) + "; ";
-        string what = rocks + FormattableString.Invariant($"{report.IronAlongs.Count} module(s) walked on iron; left out under the support rule: ")
+        return rocks + FormattableString.Invariant($"{report.IronAlongs.Count} module(s) walked on iron; left out under the support rule: ")
             + (report.Dropped.Count == 0 ? "nothing" : string.Join(", ", report.Dropped.OrderBy(kv => kv.Key).Select(kv => $"{kv.Value} {kv.Key}")))
             + (report.OffTheRoad.Count == 0 ? "" : FormattableString.Invariant($"; {report.OffTheRoad.Count} bank parapet piece(s) left off the road: ")
                 + string.Join(", ", report.OffTheRoad.Take(6).Select(p => FormattableString.Invariant($"{p.Prefab} ({p.Position.x:F1}, {p.Position.y:F1}, {p.Position.z:F1})"))));
-        var log = ProceduralRoadsPlugin.ProceduralRoadsLogger;
-        if (report.Unheld.Count == 0) { log?.LogInfo(at + what); return; }
-        log?.LogWarning(at + FormattableString.Invariant($"refused, nothing laid: {report.Unheld.Count} piece(s) carrying the deck under {HoldMargin} times their least ({report.Falling.Count} of them broken by the game's support rule): ")
-            + string.Join(", ", report.Unheld.Take(6).Select(p => FormattableString.Invariant($"{p.Prefab} ({p.Position.x:F1}, {p.Position.y:F1}, {p.Position.z:F1})")))
-            + "; " + what);
     }
+
+    /// <summary>The calibration record (<see cref="BridgeStructures.SaySupport"/>): the pier ceiling's margin, a limit read in game,
+    /// against the rule's reading of what stands; once per viaduct, whole or ruined as it is first solved.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    private static void SayCalibration(RoadCrossing crossing, WorldGenerator world, bool ruin, RoadRules rules,
+        ViaductSupport.Grounding grounding, Layout layout, HoldReport report, bool refused) =>
+        SayTheCalibration(crossing, world, ruin, rules, grounding, layout, report, refused);
+    static partial void SayTheCalibration(RoadCrossing crossing, WorldGenerator world, bool ruin, RoadRules rules,
+        ViaductSupport.Grounding grounding, Layout layout, HoldReport report, bool refused);
 
     /// <summary>One laying of a viaduct (<see cref="Lay"/>): its pieces and what its vines and ruin need after.</summary>
     private sealed class Layout
@@ -2549,4 +2538,13 @@ public static partial class DvergrViaduct
         return FormattableString.Invariant(
             $"viaduct at ({crossing.Center.x:F0}, {deck:F0}, {crossing.Center.y:F0}): {crossing.Width:F0} m from ({crossing.FromBank.x:F0}, {crossing.FromBank.y:F0}) to ({crossing.ToBank.x:F0}, {crossing.ToBank.y:F0}), deck {Clearance(crossing, world, rules):F1} m over the {(water ? "water" : "ground")}, {piers.Count} pier(s), tallest {TallestPier(crossing, world, rules):F1} m{(river ? ", navigation gap" : "")}{(raised > 0 ? $", raised {raised} step(s)" : "")}");
     }
+
+    /// <summary>How far the deck as built stands over the lowest ground between the banks, or over the
+    /// water where there is any (the rule's "above the ground or water").</summary>
+    public static float Clearance(RoadCrossing crossing, WorldGenerator world, RoadRules rules) =>
+        DeckHeight(crossing, world, rules) - Mathf.Max(crossing.RiverbedHeight, crossing.WaterLevel);
+
+    /// <summary>Whether the viaduct leaves a navigation bay: over a river whose ship does not pass under its deck
+    /// (<see cref="BridgeLayout.NavigationChannel"/>, every kit's one test, not a second one).</summary>
+    public static bool HasNavigationBay(RoadCrossing crossing, WorldGenerator world) => ShipWayUnder(crossing, world)?.DeckWidth > 0f;
 }

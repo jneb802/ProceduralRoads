@@ -831,10 +831,10 @@ public static partial class StairLayout
         {
             StairPlan plan = first ?? search(given, maxExpansions, totalExpansions);
             if (plan.Reached || StairLayout.Relaxing || StairLayout.SkipRelaxedRetry) return plan;
-            System.Threading.Interlocked.Increment(ref s_relaxedRetries);
+            DevBuild.Count(ref s_relaxedRetries);
             StairLayout.Relaxing = true;
             string? modWas = t_searchMod;
-            t_searchMod = modWas + "L1";
+            DevBuild.Note(ref t_searchMod, modWas + "L1");
             try
             {
                 int div = Math.Max(1, StairLayout.RelaxedBudgetDivisor);
@@ -844,20 +844,20 @@ public static partial class StairLayout
                 relaxed.Expansions += plan.Expansions;
                 return relaxed.Reached ? relaxed : plan;
             }
-            finally { StairLayout.Relaxing = false; t_searchMod = modWas; }
+            finally { StairLayout.Relaxing = false; DevBuild.Note(ref t_searchMod, modWas); }
         }
         StairPlan trusted = Retried(answers, plain);
         if (!trusted.Reached) return trusted;
         // Every reached trusted layout (Stone and BlackMarble alike) is verified once untrusted by PlanHeldWhy because trusted
         // search screens supports with coarse ±0.9*half edge reads (StairSupport.ChooseWalk).
-        System.Threading.Interlocked.Increment(ref s_planHeldReads);
+        DevBuild.Count(ref s_planHeldReads);
         var (from, to) = ends(trusted);
         if (PlanHeldWhy(from, to, width, trusted, kit, ground) is not string caught) return trusted;
-        System.Threading.Interlocked.Increment(ref s_trustRejects);
-        if (RoadNetworkGenerator.RoadsLog) s_trustCatches.AddOrUpdate(kit.Name + " " + caught, 1, (_, n) => n + 1);
+        DevBuild.Count(ref s_trustRejects);
+        if (DevBuild.RoadsLog) s_trustCatches.AddOrUpdate(kit.Name + " " + caught, 1, (_, n) => n + 1);
         StairLayout.Untrusted = true;
         string? untrustedWas = t_searchMod;
-        t_searchMod = untrustedWas + "L2";
+        DevBuild.Note(ref t_searchMod, untrustedWas + "L2");
         try
         {
             StairPlan full = Retried(null);
@@ -865,7 +865,7 @@ public static partial class StairLayout
             full.FromUntrusted = true;
             return full;
         }
-        finally { StairLayout.Untrusted = false; t_searchMod = untrustedWas; }
+        finally { StairLayout.Untrusted = false; DevBuild.Note(ref t_searchMod, untrustedWas); }
     }
 
     /// <summary>Trusted layouts the full support check rejected (each searched again untrusted; Build and
@@ -960,14 +960,14 @@ public static partial class StairLayout
         Func<Vector2, float, bool>? hugWas = t_hugApproach;
         t_hugApproach = HugApproachFootprint(from, to, maxBuried);
         var pooled = NodePool.Mark();
-        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        long began = DevBuild.Began;
         int againBefore = t_searchedAgain;
         try
         {
             StairPlan plan = BuildOnceBody(from, to, ground, width, kit, maxExpansions, arriving, leaving, corridor, totalExpansions, stallExpansions,
                 topLandings, sunkFoot, maxBuried, arriveWithin, allowed, footHeight, after, stairFirst, facing, topFacing, surfaceAllowed,
                 exitAllowed, ring, intoLocation, onLanding, answers, intoHeading, restFloors);
-            if (RoadNetworkGenerator.RoadsLog) RecordSearch(plan, began, t_searchedAgain - againBefore, stairFirst, kit ?? StairKit.Stone);
+            if (DevBuild.RoadsLog) RecordSearch(plan, began, t_searchedAgain - againBefore, stairFirst, kit ?? StairKit.Stone);
             return plan;
         }
         finally { NodePool.Release(pooled); t_hugApproach = hugWas; }
@@ -1214,7 +1214,7 @@ public static partial class StairLayout
         // This thread's open queue and seen states, kept between searches (a search allocated its own, the largest share of a
         // generation's garbage after the pieces themselves); a search inside another's (none today) makes its own.
         bool nested = t_searching;
-        long searchStarted = System.Diagnostics.Stopwatch.GetTimestamp(), rowsBefore = t_rows, rows180Before = t_rows180, skippedBefore = t_skipped, trenchBefore = t_trenchRefused;
+        long searchStarted = DevBuild.Began, rowsBefore = t_rows, rows180Before = t_rows180, skippedBefore = t_skipped, trenchBefore = t_trenchRefused;
         int ridgeBefore = t_ridgeRows, ridgeTrenchBefore = t_trenchRows, unheldBefore = t_unheld;
         if (t_search == null || t_search.Released) t_search = new SearchScratch();
         NodeHeap open = nested ? new NodeHeap() : t_search.Open ??= new NodeHeap();
@@ -1326,19 +1326,19 @@ public static partial class StairLayout
         }
         used = expansions;
         int dir = route.Down ? 1 : 0;
-        System.Threading.Interlocked.Increment(ref SearchCount[dir]);
-        System.Threading.Interlocked.Add(ref SearchExpansions[dir], expansions);
-        System.Threading.Interlocked.Add(ref SearchRows[dir], t_rows - rowsBefore);
-        System.Threading.Interlocked.Add(ref Search180Rows[dir], t_rows180 - rows180Before);
-        System.Threading.Interlocked.Add(ref SearchSkipped[dir], t_skipped - skippedBefore);
-        if (t_trenchRefused != trenchBefore) System.Threading.Interlocked.Add(ref RoadStairRuns.TrenchRefused, (int)(t_trenchRefused - trenchBefore));
-        if (t_ridgeRows != ridgeBefore) System.Threading.Interlocked.Add(ref s_ridgeRows, t_ridgeRows - ridgeBefore);
-        if (t_trenchRows != ridgeTrenchBefore) System.Threading.Interlocked.Add(ref s_trenchRows, t_trenchRows - ridgeTrenchBefore);
-        if (searchedAgain != 0) { System.Threading.Interlocked.Increment(ref SearchAgain[dir]); t_searchedAgain++; }
+        DevBuild.Count(ref SearchCount[dir]);
+        DevBuild.Count(ref SearchExpansions[dir], expansions);
+        DevBuild.Count(ref SearchRows[dir], t_rows - rowsBefore);
+        DevBuild.Count(ref Search180Rows[dir], t_rows180 - rows180Before);
+        DevBuild.Count(ref SearchSkipped[dir], t_skipped - skippedBefore);
+        if (t_trenchRefused != trenchBefore) DevBuild.Count(ref RoadStairRuns.TrenchRefused, (int)(t_trenchRefused - trenchBefore));
+        if (t_ridgeRows != ridgeBefore) DevBuild.Count(ref s_ridgeRows, t_ridgeRows - ridgeBefore);
+        if (t_trenchRows != ridgeTrenchBefore) DevBuild.Count(ref s_trenchRows, t_trenchRows - ridgeTrenchBefore);
+        if (searchedAgain != 0) { DevBuild.Count(ref SearchAgain[dir]); DevBuild.Add(ref t_searchedAgain); }
 #if ROADS_TESTS
         SearchedAgainForTests += searchedAgain;
 #endif
-        System.Threading.Interlocked.Add(ref SearchTicks[dir], System.Diagnostics.Stopwatch.GetTimestamp() - searchStarted);
+        DevBuild.Count(ref SearchTicks[dir], DevBuild.Began - searchStarted);
         return best;
         }
         finally
@@ -1347,7 +1347,7 @@ public static partial class StairLayout
             if (unheldDelta != 0)
             {
                 t_unheld = unheldBefore;
-                System.Threading.Interlocked.Add(ref s_supportRefusals, unheldDelta);
+                DevBuild.Count(ref s_supportRefusals, unheldDelta);
             }
             if (!nested) { t_searching = false; open.Clear(); children.Clear(); }
         }
@@ -2440,85 +2440,6 @@ public static partial class StairLayout
     private static long PointKey(Vector3 p) => ((long)FloatBits.ToInt(p.x) << 32) ^ (uint)FloatBits.ToInt(p.z)
         ^ ((long)FloatBits.ToInt(p.y) * 0x9E3779B1L);
 
-    private static void RecordSearch(StairPlan plan, long began, int again, bool stairFirst, StairKit kit)
-    {
-        string r = plan.Reason ?? "";
-        int outcome = plan.Reached ? 0 : r.Contains("no nearer") ? 1 : r.Contains("not reached within") || r.Contains("budget spent") ? 2
-            : r.Contains("no piece fits") ? 3 : 4;
-        long[]? walk = null;
-        if (plan.Reached)
-        {
-            var keys = new List<long>();
-            foreach (StairPiece p in plan.Pieces)
-                if (p.Kind is StairPieceKind.Stair or StairPieceKind.Landing) keys.Add(PointKey(p.Position));
-            walk = keys.ToArray();
-        }
-        string mod = t_searchMod + (stairFirst ? "L3" : "");
-        s_searches.Enqueue(new SearchRecord
-        {
-            Key = $"{SearchTier ?? "-"} {SearchCause ?? "untagged"} {(mod.Length == 0 ? "-" : mod)} {kit.Name}",
-            Ticks = System.Diagnostics.Stopwatch.GetTimestamp() - began, Expansions = plan.Expansions, Outcome = outcome, Again = again,
-            ShapedRows = plan.ShapedRows, MaxCut = plan.MaxCut, Walk = walk,
-        });
-    }
-
-    /// <summary>Search counters (the roads log's search tally, log only): every layout search by tier, cause, retry and kit: searches,
-    /// reached, stalled ("no nearer the goal"), out of budget, no piece fits, other; kept (at least half its walked pieces stand in
-    /// <paramref name="built"/>, the network's staircases as built), expansions, time summed over threads and its kept share, searches
-    /// run again (S5); then the totals, the time on layouts never kept, the kept layouts' cuts, the trust catches by kit and class,
-    /// and the shaped face's refusals by cause.</summary>
-    internal static IEnumerable<string> SearchTally(IReadOnlyList<StairRun> built)
-    {
-        var walked = new HashSet<long>();
-        foreach (StairRun run in built)
-            foreach (StructurePiece p in run.Pieces)
-                if (p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor) walked.Add(PointKey(p.Position));
-        var rows = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
-        long all = 0, keptTicks = 0, n = 0, kept = 0, keptShaped = 0, over4 = 0, over6 = 0, over8 = 0;
-        float deepest = 0f;
-        double f = System.Diagnostics.Stopwatch.Frequency;
-        foreach (SearchRecord s in s_searches)
-        {
-            bool isKept = false;
-            if (s.Walk is { Length: > 0 } w)
-            {
-                int on = 0;
-                foreach (long k in w) if (walked.Contains(k)) on++;
-                isKept = 2 * on >= w.Length;
-            }
-            if (!rows.TryGetValue(s.Key, out long[]? row)) rows[s.Key] = row = new long[11];
-            row[0]++; row[1 + s.Outcome]++;
-            if (isKept) { row[6]++; row[9] += s.Ticks; }
-            row[7] += s.Expansions; row[8] += s.Ticks; row[10] += s.Again;
-            n++; all += s.Ticks;
-            if (!isKept) continue;
-            kept++; keptTicks += s.Ticks;
-            if (s.ShapedRows > 0) keptShaped++;
-            deepest = Mathf.Max(deepest, s.MaxCut);
-            if (s.MaxCut > 4f) over4++;
-            if (s.MaxCut > 6f) over6++;
-            if (s.MaxCut > RoadRules.OfNetwork.ShapedLimit) over8++;
-        }
-        foreach (var kv in rows)
-        {
-            long[] r = kv.Value;
-            yield return FormattableString.Invariant(
-                $"[STAIRS] search tally {kv.Key}: {r[0]} searches, reached {r[1]}, stalled {r[2]}, budget {r[3]}, nofit {r[4]}, other {r[5]}, kept {r[6]}, expanded {r[7]}, {r[8] / f:F2} s, kept {r[9] / f:F2} s, again {r[10]}");
-        }
-        yield return FormattableString.Invariant(
-            $"[STAIRS] search tally totals: {n} searches, {kept} kept, {all / f:F1} s summed over threads, {(all - keptTicks) / f:F1} s on searches never kept ({(all == 0 ? 0 : 100.0 * (all - keptTicks) / all):F1} %); kept layouts shaped {keptShaped}, deepest cut {deepest:F2} m, cuts over 4 m {over4}, over 6 m {over6}, over the cap {over8}; built walked pieces {walked.Count}");
-        yield return "[STAIRS] search tally trust catches (kittrust, by kit and class): "
-            + (s_trustCatches.IsEmpty ? "none" : string.Join("; ", System.Linq.Enumerable.Select(System.Linq.Enumerable.OrderByDescending(s_trustCatches, kv => kv.Value), kv => $"{kv.Value} {kv.Key}")));
-        yield return FormattableString.Invariant(
-            $"[STAIRS] search tally shaped face refusals: row terrace past the cap {ShapedTerraceCapped}, row batter never meets the slope {ShapedNeverMet}, row face past the cap {ShapedFaceCapped}; wedge batter never meets {WedgeNeverMet}, wedge face past the cap {WedgeFaceCapped}; TrustRejects {TrustRejects}, RelaxedRetries {RelaxedRetries}, SearchAgain {SearchAgain[0] + SearchAgain[1]}");
-    }
-    internal static string SearchCost()
-    {
-        string One(int d) => FormattableString.Invariant(
-            $"{(d == 0 ? "up" : "down")} {SearchCount[d]} searches, {SearchExpansions[d]} expanded, {SearchRows[d]} rows tried ({Search180Rows[d]} in a 180's rows off a taken state, {SearchSkipped[d]} not fitted into an expanded state, {SearchAgain[d]} searches run again), {SearchTicks[d] * 1.0 / System.Diagnostics.Stopwatch.Frequency:F1} s");
-        return One(0) + "; " + One(1);
-    }
-
 #if ROADS_TESTS
     /// <summary>Tests: set on a thread, every move <see cref="Expand"/> offers off a piece (before the ground is read) is added.</summary>
     [ThreadStatic] internal static List<string>? OfferedForTests;
@@ -2833,7 +2754,7 @@ public static partial class StairLayout
                         for (int t = -MaxStairTurnSteps; t <= MaxStairTurnSteps; t++)
                         {
                             (Vector2 start, Vector2 pivot, float wedgeFrom, float heading) = OffSide(square2.Edge, square2.Heading, hand, t, width);
-                            t_rows180++;
+                            DevBuild.Add(ref t_rows180);
                             if (Candidate(square2, StairPieceKind.Stair, false, false, false, t, heading, start, pivot, 0f, true, hand, true, wedgeFrom) is Node flight)
                                 next.Add(flight);
                         }
@@ -2844,7 +2765,7 @@ public static partial class StairLayout
 #endif
                 if (Lay180Squares(from180, hand, null) is not Node at) continue;
                 (Vector2 rowStart, Vector2 rowPivot, float rowFrom, float rowHeading) = OffSide(at.Edge, at.Heading, hand, 0, width);
-                t_rows180++;
+                DevBuild.Add(ref t_rows180);
                 if (Candidate(at, StairPieceKind.Stair, false, false, false, 0, rowHeading, rowStart, rowPivot, 0f, true, hand, true, rowFrom) is Node row)
                     next.Add(row);
             }
@@ -2866,7 +2787,7 @@ public static partial class StairLayout
                 if (rowSpacer is FillerKind half) { rowStart += Forward(rowHeading) * half.Depth; rowPivot = rowStart; }
                 bool onFloor = at.Kind == StairPieceKind.Landing && at.Switchback == 0;
                 bool offStair = at.Kind == StairPieceKind.Stair && at.Switchback == 0;
-                t_rows180++;
+                DevBuild.Add(ref t_rows180);
                 Node? row = Candidate(at, StairPieceKind.Landing, false, onFloor, offStair, 0, rowHeading, rowStart, rowPivot, 0f, offRow,
                     offRow ? hand : 0, false, rowFrom, rowSpacer);
                 if (row != null && row.Pending != 0 && !Resolve(row, route, ground, width)) row = null;
@@ -2881,7 +2802,7 @@ public static partial class StairLayout
             Vector2 pivot, float startPrice, bool off, int offSide, bool back180, float wedgeFrom, FillerKind? halfRow = null)
         {
             // A location's arrival held from the root (IntoLocationFromRoot): its first stairs climb away from the location.
-            t_rows++;
+            DevBuild.Add(ref t_rows);
 #if ROADS_TESTS
             if (!compoundRow) OfferedForTests?.Add(FormattableString.Invariant($"{kind} turn {turn} off {offSide} 180 {back180}"));
 #endif
@@ -2910,7 +2831,7 @@ public static partial class StairLayout
             if (expanded != null && !first && AlreadyExpanded(expanded, node, kind, turn, offSide, edge, heading, rise, route, width, finishes != null))
             {
                 expanded.Skipped++;
-                t_skipped++;
+                DevBuild.Add(ref t_skipped);
                 return null;
             }
             Vector2 middle = start + dir * (PieceRun / 2f);
@@ -2941,7 +2862,7 @@ public static partial class StairLayout
             if (fitExit == 1) return null;
             if (fitExit == 2)
             {
-                t_trenchRefused++;
+                DevBuild.Add(ref t_trenchRefused);
                 return null;
             }
             if (route.KeptOffEarthwork) buried = route.Buried(kind == StairPieceKind.Stair, start, heading, node.Height, width, ground);
@@ -2961,7 +2882,7 @@ public static partial class StairLayout
             // Applies only to road staircases shaped in (CutFlight && !OffADeck), not Location approaches (Footprint) or deck flights.
             if (CutFlight && !OffADeck && route.Shapes && buried > route.MaxBuried && Trench(leftBuried, rightBuried, route.MaxBuried))
             {
-                t_trenchRefused++;
+                DevBuild.Add(ref t_trenchRefused);
                 return null;
             }
             if (checkTrench && !route.LanesAllowed(start, heading, node.Height, rise, width, kind)) return null;
@@ -3184,7 +3105,7 @@ public static partial class StairLayout
     {
         if (t_holding) t_held++;
         else if (t_searching) t_unheld++;
-        else System.Threading.Interlocked.Increment(ref s_supportRefusals);
+        else DevBuild.Count(ref s_supportRefusals);
     }
 
     [ThreadStatic] private static bool t_holding;
@@ -3206,7 +3127,7 @@ public static partial class StairLayout
     /// <summary>Adds unheld pieces a layout laid ahead held back (<see cref="Holding{T}"/>), once it is taken.</summary>
     internal static void AddUnheld(int held)
     {
-        if (held != 0) System.Threading.Interlocked.Add(ref s_supportRefusals, held);
+        if (held != 0) DevBuild.Count(ref s_supportRefusals, held);
     }
 
     /// <summary>Where a piece turned <paramref name="turn"/> heading steps off one ending on <paramref name="edge"/>
@@ -4660,5 +4581,27 @@ public static partial class StairLayout
     {
         float d = degrees % 360f;
         return d < 0f ? d + 360f : d;
+    }
+
+    private static void RecordSearch(StairPlan plan, long began, int again, bool stairFirst, StairKit kit)
+    {
+        string r = plan.Reason ?? "";
+        int outcome = plan.Reached ? 0 : r.Contains("no nearer") ? 1 : r.Contains("not reached within") || r.Contains("budget spent") ? 2
+            : r.Contains("no piece fits") ? 3 : 4;
+        long[]? walk = null;
+        if (plan.Reached)
+        {
+            var keys = new List<long>();
+            foreach (StairPiece p in plan.Pieces)
+                if (p.Kind is StairPieceKind.Stair or StairPieceKind.Landing) keys.Add(PointKey(p.Position));
+            walk = keys.ToArray();
+        }
+        string mod = t_searchMod + (stairFirst ? "L3" : "");
+        s_searches.Enqueue(new SearchRecord
+        {
+            Key = $"{SearchTier ?? "-"} {SearchCause ?? "untagged"} {(mod.Length == 0 ? "-" : mod)} {kit.Name}",
+            Ticks = System.Diagnostics.Stopwatch.GetTimestamp() - began, Expansions = plan.Expansions, Outcome = outcome, Again = again,
+            ShapedRows = plan.ShapedRows, MaxCut = plan.MaxCut, Walk = walk,
+        });
     }
 }

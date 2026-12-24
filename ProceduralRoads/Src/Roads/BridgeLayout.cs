@@ -361,16 +361,6 @@ public static partial class BridgeLayout
     public static float PierHeight(RoadCrossing crossing, WorldGenerator world) =>
         DeckHeight(crossing, world) - crossing.RiverbedHeight;
 
-    /// <summary>How much bank the stairs have to absorb: the fall from the
-    /// deck to each bank. Reported by the diagnostic; the deck itself is
-    /// level, so this is a property of the CROSSING, not of the deck.</summary>
-    public static (float from, float to) BankDrop(RoadCrossing crossing, WorldGenerator world)
-    {
-        (float from, float to) = DeckEndHeights(crossing, world);
-        float deck = Mathf.Max(from, to);
-        return (deck - from, deck - to);
-    }
-
     /// <summary>
     /// Horizontal distance between stations. The deck is level, so a plate
     /// spans exactly its own length and its corners land on its neighbours'.
@@ -995,29 +985,6 @@ public static partial class BridgeLayout
         Vector2 deckEnd = crossing.FromBank + dir * BuiltLength(crossing.Width);
         System.Func<Vector2, float> ground = Generator(world);
         return (StructureEnds.Decide(crossing.FromBank, dir, deckH, ground), StructureEnds.Decide(deckEnd, -dir, deckH, ground));
-    }
-
-    /// <summary>
-    /// Whether each of a crossing's two stair runs reaches the dirt, near end
-    /// first. The answer is geometry, not ruin -- a missing step is a repair,
-    /// a run that never lands is a crossing this layout cannot walk off --
-    /// so the diagnostic reports it apart from the missing pieces. An end the
-    /// road met (<see cref="RoadCrossing.FromEnd"/>) lands on the road; one not met is walked off onto the ground before roads by the
-    /// one walk-onto reader of a structure end (StructureEnds.WalksOntoItsRoad).
-    /// </summary>
-    public static (bool near, bool far) StairRunsLand(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
-    {
-        if (crossing == null || world == null || crossing.Width < DeckSpan)
-            return (true, true);
-        bool span = crossing.Kind == CrossingKind.Ford && crossing.Style == FordStyle.Span;
-        if (crossing.Kind == CrossingKind.Ford && !span)
-            return (true, true);   // a wading or raised ford is road, not pieces
-
-        var (near, far) = StructureEnds.Of(crossing, world, rules);
-        System.Func<Vector2, float> ground = Generator(world);
-        bool Lands(StructureEnds.End end, bool met) =>
-            met || StructureEnds.WalksOntoItsRoad(end, (x, z) => ground(new Vector2(x, z)), out _);
-        return (Lands(near, crossing.FromEnd != null), Lands(far, crossing.ToEnd != null));
     }
 
     /// <summary>A column of <paramref name="segment"/>-long posts (origin at their centre) from topHeight down until one

@@ -451,9 +451,12 @@ public static partial class StructureEnds
             if (PlannedAt(path, pc, world, cap, rules, planRank, out int planCombinations) is var (pn, pf))
                 plans[pc] = (pn, pf, planCombinations);
         }
-        (t_planned ??= new HashSet<RoadCrossing>()).Clear();
-        foreach (RoadCrossing pc in plans.Keys) t_planned.Add(pc);
-        System.Threading.Interlocked.Add(ref PlannedEnds, 2 * plans.Count);
+        if (DevBuild.Built)
+        {
+            (t_planned ??= new HashSet<RoadCrossing>()).Clear();
+            foreach (RoadCrossing pc in plans.Keys) t_planned.Add(pc);
+        }
+        DevBuild.Count(ref PlannedEnds, 2 * plans.Count);
         // The near end's ways of order[k] as its own turn below meets them (NearEndAfter at its site, its ends decided afresh),
         // asked where its far end shares a landing with the next crossing's near end, so that landing's choice pays its pair
         // price too (Share). Nothing it reads is changed before its turn: the path from its far foot on only.
@@ -511,7 +514,8 @@ public static partial class StructureEnds
                 if (farWays.Best is null)
                 {
                     if (plans.ContainsKey(c)) PlanMissed("far");
-                    LogUnmet(c, "far", far, cap, farRoad, MostSteps(c, world), n + 1 < order.Count ? $"the next crossing ({order[n + 1]})" : "the path's end");
+                    NoteUnmet(c, "far");
+                    SayUnmet(c, "far", far, cap, farRoad, MostSteps(c, world), n + 1 < order.Count ? $"the next crossing ({order[n + 1]})" : "the path's end");
                     return c;
                 }
             }
@@ -536,7 +540,7 @@ public static partial class StructureEnds
             if (!adopt && nearWays.Best is not null) SayPrice(c, nearRepriced, farRepriced, nearWays, farWays, nearMet, farMet);
             if (!farShared) Shift(order, n + 1, Bring(path, farMet.Way, c.ToIndex, farMet.K, +1, out _));
             if (nearWays.Best is null && shared == null && plans.ContainsKey(c)) PlanMissed("near");
-            if (nearWays.Best is null) { nearUnmet = true; LogUnmet(c, "near", near, cap, nearRoad, MostSteps(c, world), prev != null ? $"the previous crossing ({prev})" : "the path's start"); return c; }
+            if (nearWays.Best is null) { nearUnmet = true; NoteUnmet(c, "near"); SayUnmet(c, "near", near, cap, nearRoad, MostSteps(c, world), prev != null ? $"the previous crossing ({prev})" : "the path's start"); return c; }
             if (shared is SharedLanding landing)
             {
                 // The near end's way the pair took, and the far end of the previous crossing landed with it.
@@ -645,53 +649,10 @@ public static partial class StructureEnds
     /// for the [ENDS] line.</summary>
     [ThreadStatic] internal static string? RoadLabel;
 
-    /// <summary>Why an end was not met (roads log, debug only): the road, which end, where, the deck's height and the steps the
-    /// bank takes against the most, the height the road arrives at on the path, the ground at the foot and 8, 16 and 24 m out
-    /// along the road, what bounds the road's approach (the next crossing, the path's end, a stair step the search bought)
-    /// and how far, and how far its ways got and why each failed.</summary>
-    private static void LogUnmet(RoadCrossing c, string which, End end, float cap, Road road = default, int most = -1, string bounded = "")
-    {
-        (t_unmetWhich ??= new Dictionary<RoadCrossing, string>())[c] = which;
-        if (!RoadNetworkGenerator.RoadsLog || t_movingBanks) return;
-        var why = new System.Text.StringBuilder();
-        if (road.Path != null)
-        {
-            var (path, at, step, bound, _, isStep, _, earth) = road;
-            // The ground walking out along the road from the end's foot.
-            string Out(float d)
-            {
-                float walked = Vector2.Distance(end.Meet, path[at]);
-                Vector2 last = path[at];
-                if (walked >= d) return FormattableString.Invariant($"{earth(Vector2.Lerp(end.Meet, path[at], d / Mathf.Max(walked, 1e-3f))):F1}");
-                for (int i = at + step; i >= 0 && i < path.Count && (step > 0 ? i <= bound : i >= bound); i += step)
-                {
-                    float seg = Vector2.Distance(last, path[i]);
-                    if (walked + seg >= d) return FormattableString.Invariant($"{earth(Vector2.Lerp(last, path[i], (d - walked) / Mathf.Max(seg, 1e-3f))):F1}");
-                    walked += seg;
-                    last = path[i];
-                }
-                return "-";
-            }
-            int stairAt = -1;
-            float boundMetres = 0f, stairMetres = 0f;
-            for (int i = at + step; i >= 0 && i < path.Count && (step > 0 ? i <= bound : i >= bound); i += step)
-            {
-                boundMetres += Vector2.Distance(path[i - step], path[i]);
-                if (stairAt < 0 && (isStep?.Invoke(path[i - step], path[i]) ?? false)) { stairAt = i; stairMetres = boundMetres; }
-            }
-            int needs = Mathf.Max(0, StairLayout.WholeStairs(end.Height - t_arrival, StairLayout.RiseRounding.Up));
-            why.Append(FormattableString.Invariant(
-                $"; deck {end.Height:F2}, steps {end.Steps} needs {needs} most {most}, arrival {t_arrival:F2}, ground at the foot {earth(end.Meet):F1}, 8 m {Out(8f)}, 16 m {Out(16f)}, 24 m {Out(24f)}"));
-            why.Append(FormattableString.Invariant($"; bound {bounded} {Math.Abs(bound - at)} points {boundMetres:F0} m out"));
-            if (stairAt >= 0) why.Append(FormattableString.Invariant($", a bought stair step {Math.Abs(stairAt - at)} points {stairMetres:F0} m out"));
-        }
-        why.Append($"; ways failed: under the floor {t_waysUnderFloor}");
-        if (t_approachFails != null) foreach (var kv in t_approachFails) why.Append($", approach {kv.Key} {kv.Value}");
-        why.Append(FormattableString.Invariant($", land refused {t_landsRefused}, past the cap across {t_landsPastCap}{(t_landsRefused + t_landsPastCap > 0 ? $" (deepest {t_landsDeepest:F1} m)" : "")}{(t_landsStepCut > 0 ? $", the cut under its steps refused {t_landsStepCut}" : "")}"));
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
-            $"[ENDS] road {RoadLabel ?? "(unlabelled)"}: {which} end of {c} not met at ({end.Edge.x:F1}, {end.Edge.y:F1}) height {end.MeetHeight:F2}: {t_waysOffered} way(s) offered, {t_waysReached} reached from the road, {t_waysLanded} tried to land, none within the {cap:F1} m cap{why}"));
-    }
-
+    /// <summary>Notes that the <paramref name="which"/> end of a crossing was not met.</summary>
+    private static void NoteUnmet(RoadCrossing c, string which) => (t_unmetWhich ??= new Dictionary<RoadCrossing, string>())[c] = which;
+    /// <summary>Says to a developer why an end was not met (Src/Debug).</summary>
+    static partial void SayUnmet(RoadCrossing c, string which, End end, float cap, Road road, int most, string bounded);
     /// <summary>
     /// A crossing's two ends as its site alone meets them on their line gates (<see cref="GateRoad"/> along the search heading
     /// nearest each end's line: the road come straight in along the line, as <see cref="Gates"/> asks it), chosen as a pair
@@ -848,15 +809,16 @@ public static partial class StructureEnds
             List<Reached> reached = ReachedScratch.Rent();
             try
             {
-            t_waysOffered += ways.Count;
+            DevBuild.Add(ref t_waysOffered, ways.Count);
             for (int w = 0; w < ways.Count; w++)
             {
                 var (end, pad) = ways[w];
-                if (!OverTheFloor(end)) { t_waysUnderFloor++; continue; }
+                if (!OverTheFloor(end)) { DevBuild.Add(ref t_waysUnderFloor); continue; }
                 if (!TryApproach(path, end, at, step, bound, roadAtBound, pad, isStep, out ApproachWay way, out int k, out bool stair, out bool clear))
                 {
-                    if (RoadNetworkGenerator.RoadsLog)
+                    if (DevBuild.RoadsLog)
                     {
+                        // How each way's approach failed, for the [ENDS] line.
                         var fails = t_approachFails ??= new Dictionary<string, int>();
                         string key = (pad ? "pad " : "line ") + (t_approachWhy ?? "?");
                         fails[key] = fails.TryGetValue(key, out int had) ? had + 1 : 1;
@@ -866,7 +828,7 @@ public static partial class StructureEnds
                 float climb = FloatBits.Abs(end.MeetHeight - arrival);
                 float detour = Vector2.Distance(end.Edge, end.Meet) + way.Length() - walked[k] - before;
                 reached.Add(new Reached(w, end, pad, way, k, stair, clear, climb, detour, Price(Math.Abs(end.WaySteps), 0f, climb, pad || !clear, detour, LowFor(end))));
-                t_waysReached++;
+                DevBuild.Add(ref t_waysReached);
             }
             // The cheapest of each kind (Options.KindOf), flush, steps down and steps up: a way whose least already costs more than
             // the one landed of its kind is never landed, and none is once every kind with ways left has one landed cheaper.
@@ -906,7 +868,7 @@ public static partial class StructureEnds
                     unverified = false;
                 }
                 bool overWater = false;
-                t_waysLanded++;
+                DevBuild.Add(ref t_waysLanded);
                 // A way whose price, once its landing's earthwork is known, cannot take the place of the one landed of its kind
                 // (Takes, the choice below) is chosen by nothing whether the rest of its landing's checks pass or not: they are
                 // not asked (Lands' outpriced). Not where the first landed is taken
@@ -933,8 +895,8 @@ public static partial class StructureEnds
                     }
                     if (raised == null)
                     {
-                        if (t_landPastCap) t_landsPastCap++; else t_landsRefused++;
-                        t_landsDeepest = Mathf.Max(t_landsDeepest, t_landDepth);
+                        if (t_landPastCap) DevBuild.Add(ref t_landsPastCap); else DevBuild.Add(ref t_landsRefused);
+                        DevBuild.Note(ref t_landsDeepest, Mathf.Max(t_landsDeepest, t_landDepth));
                         continue;
                     }
                 }
@@ -943,9 +905,9 @@ public static partial class StructureEnds
                 if (fixedPoint != null && !r.stair && FixedInReach(candidateEnd, natural, fixedPoint, cap) && !StepBetween(r.k)
                     && !ToFixed(path, r.k, step, bound, in rWay, candidateEnd, fixedPoint, cap, width, rules, landingHeight, sharedHeld.HasValue))
                 {
-                    System.Threading.Interlocked.Increment(ref t_inSiteFixed ? ref FixedRefusedSite : ref FixedRefusedBuild);
-                    t_fixedRefused++;
-                    t_landsRefused++;
+                    DevBuild.Count(ref t_inSiteFixed ? ref FixedRefusedSite : ref FixedRefusedBuild);
+                    DevBuild.Add(ref t_fixedRefused);
+                    DevBuild.Add(ref t_landsRefused);
                     continue;
                 }
                 float price = Price(Math.Abs(candidateEnd.WaySteps), earth, r.climb, r.pad || !r.clear, r.detour, LowFor(candidateEnd));
@@ -976,7 +938,7 @@ public static partial class StructureEnds
             if ((low || lowUp) && !lowLands && !any && best0 is Met flush)
             {
                 // Log only (the [ENDPRICE] line): the way the end was met by with the low price, and which way it was low.
-                t_lowRepriced = (new Options(best0, bestOrder0, best1, bestOrder1, best2, bestOrder2, true).Best!.Value.End.WaySteps, lowUp);
+                if (DevBuild.Built) t_lowRepriced = (new Options(best0, bestOrder0, best1, bestOrder1, best2, bestOrder2, true).Best!.Value.End.WaySteps, lowUp);
                 best0 = flush with { Price = flush.Price - StairPrice(0, true) + StairPrice(0, false) };
             }
             return new Options(best0, bestOrder0, best1, bestOrder1, best2, bestOrder2, lowLands);
@@ -1072,26 +1034,27 @@ public static partial class StructureEnds
 
     /// <summary>Log only: the [ENDPRICE] lines of a crossing's two ends as <see cref="MeetEnds"/> met them (roads log), and the
     /// counts (<see cref="LowUpRepriced"/>).</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private static void SayPrice(RoadCrossing c, (int steps, bool up)? nearRepriced, (int steps, bool up)? farRepriced, Options nearWays, Options farWays, Met nearMet, Met farMet)
     {
         foreach (var (which, before, ways) in new[] { ("near", nearRepriced, nearWays), ("far", farRepriced, farWays) })
         {
             if (before is not var (was, up)) continue;
             int now = ways.Best!.Value.End.WaySteps;
-            System.Threading.Interlocked.Increment(ref up ? ref LowUpRepriced : ref LowDownRepriced);
-            if (now != was) System.Threading.Interlocked.Increment(ref up ? ref LowUpRepricedMoved : ref LowDownRepricedMoved);
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Count(ref up ? ref LowUpRepriced : ref LowDownRepriced);
+            if (now != was) DevBuild.Count(ref up ? ref LowUpRepricedMoved : ref LowDownRepricedMoved);
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                     $"[ENDPRICE] road {RoadLabel ?? "(unlabelled)"}: {which} end of {c} at ({ways.Best.Value.End.Edge.x:F1}, {ways.Best.Value.End.Edge.y:F1}): no step {(up ? "up" : "down")} lands, flush without the low price: met by {was} step(s) with it, {now} without"));
         }
         int n = nearWays.Best!.Value.End.WaySteps, f = farWays.Best!.Value.End.WaySteps;
         if ((nearWays.Low || farWays.Low) && n * f < 0)
         {
             bool moved = nearMet.End.WaySteps != n || farMet.End.WaySteps != f;
-            System.Threading.Interlocked.Increment(ref PairOpposite);
-            if (moved) System.Threading.Interlocked.Increment(ref PairOppositeMoved);
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Count(ref PairOpposite);
+            if (moved) DevBuild.Count(ref PairOppositeMoved);
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                     $"[ENDPRICE] road {RoadLabel ?? "(unlabelled)"}: {c}: its ends' own cheapest ways go down and up ({n}, {f}), met by ({nearMet.End.WaySteps}, {farMet.End.WaySteps}) as a pair"));
         }
     }
@@ -2021,7 +1984,7 @@ public static partial class StructureEnds
         if ((reach <= 0.25f && !(pad && clear)) || (pad && !clear && reach < PadTurn - 1e-3f) || (stair ? !pad && Across(path[k]) > reach : !clear && !(roadAtBound && k == bound) && reach < room))
         {
             // Log only (the [ENDS] line): which clause, and what stopped the walk out (a bought stair step, the bound).
-            if (RoadNetworkGenerator.RoadsLog)
+            if (DevBuild.RoadsLog)
                 t_approachWhy = (reach <= 0.25f && !(pad && clear) ? "behind the foot" : pad && !clear && reach < PadTurn - 1e-3f ? "short of the pad turn" : stair ? "stair off the line" : "short of the apron")
                     + (stair ? " at a stair step" : clear ? "" : " at the bound");
             way = default;
@@ -2102,7 +2065,6 @@ public static partial class StructureEnds
         usedOverWater = overWater;
         t_landPastCap = false;
         t_landDepth = 0f;
-        t_landByWater = false;
         // A way whose steps, down or up, lie on a stored road is refused (StepsOnARoad).
         if (StepsOnARoad(end)) return null;
         // The ease inline, not RoadGrade.EaseLength: one rounding of the whole sum, as on the game's Mono.
@@ -2137,7 +2099,6 @@ public static partial class StructureEnds
         for (int i = 0; i < points.Count; i++) heights.Add(ground(points[i]));
         t_landPastCap = false;
         t_landDepth = 0f;
-        t_landByWater = false;
         Func<float, float, float> ground2D = scratch.GetGround2D(ground);
         float[] raisedBuf = scratch.EnsureRaised(points.Count);
         float[]? raised = RoadStairRuns.Land(points, heights, removed, end.Meet, height, ground2D, earth, cap, out var others, rules, overWater, landedAcross: true,
@@ -2151,9 +2112,8 @@ public static partial class StructureEnds
         }
         if (raised == null)
         {
-            t_landByWater = RoadStairRuns.LastLandingByWater;
             // Log only (the [ENDS] line): how far the ground under the levelled apron stands off the foot's height.
-            for (int i = 0; i < apron && i < heights.Count; i++) t_landDepth = Mathf.Max(t_landDepth, FloatBits.Abs(heights[i] - height));
+            for (int i = 0; DevBuild.Built && i < apron && i < heights.Count; i++) t_landDepth = Mathf.Max(t_landDepth, FloatBits.Abs(heights[i] - height));
             return null;
         }
         // Its earthwork is known once it lands (a function of these heights alone): a way its price rules out
@@ -2161,20 +2121,20 @@ public static partial class StructureEnds
         float work = outpriced.Active ? Earthwork(points, heights, raised) : 0f;
         if (outpriced.Active && outpriced.IsOutpriced(work))
         {
-            WaysOutpriced++;
+            DevBuild.Add(ref WaysOutpriced);
             priced = true;
             return null;
         }
         if (!WithinCapAcross(points, heights, raised, apron, end, null, width, earth, cap, height))
         {
             t_landPastCap = true;
-            for (int i = 0; i < raised.Length && i < heights.Count; i++) t_landDepth = Mathf.Max(t_landDepth, FloatBits.Abs(raised[i] - heights[i]));
+            for (int i = 0; DevBuild.Built && i < raised.Length && i < heights.Count; i++) t_landDepth = Mathf.Max(t_landDepth, FloatBits.Abs(raised[i] - heights[i]));
             return null;
         }
         // A way whose steps (a kit's or a flight's) walk into a trench is refused (StepsCutFits).
         if (StepsCutFits(end, points, raised, earth, rules) is not null)
         {
-            t_landsStepCut++;
+            DevBuild.Add(ref t_landsStepCut);
             return null;
         }
         // A flush way whose landing rides a ridge or trench is not offered (FlushEarthFits).
@@ -2253,7 +2213,6 @@ public static partial class StructureEnds
         private Func<float, float, float>? m_lastGround2D;
         public readonly List<RoadSpatialGrid.PlannedPath> FlushPlans = new(1);
         public readonly List<RoadCrossing> FlushCrossings = new(1);
-        internal static readonly List<RoadPointDebugInfo> EmptyDebug = new(0);
         internal Func<float, float, float> GetGround2D(Func<Vector2, float> ground)
         {
             if (!ReferenceEquals(m_lastGround, ground))
@@ -2285,11 +2244,6 @@ public static partial class StructureEnds
         [ThreadStatic] private static LandScratch? t_mine;
         internal static LandScratch Mine() => t_mine is { Released: false } mine ? mine : t_mine = new LandScratch();
     }
-
-    /// <summary>Whether the last <see cref="Lands"/> on this thread that failed failed where landing over water could pass it
-    /// (RoadStairRuns.LastLandingByWater); a way past the cap across, or refused for anything else, lands the same heights over
-    /// water and fails the same way.</summary>
-    [ThreadStatic] private static bool t_landByWater;
 
     /// <summary>
     /// Whether the road a way lands (<paramref name="points"/>, from the ground at <paramref name="heights"/> to
@@ -2386,7 +2340,7 @@ public static partial class StructureEnds
         // The stored roads are read only as far as they cross the steps (RoadSpatialGrid.RoadsCrossSteps): a road near them that does
         // not is no change to a verdict kept on them.
         if (!RoadSpatialGrid.RoadsCrossSteps(centre, reach, end.Edge, outward, run, half)) return false;
-        System.Threading.Interlocked.Increment(ref StepsOnARoadRefused);
+        DevBuild.Count(ref StepsOnARoadRefused);
         return true;
     }
 
@@ -2441,7 +2395,7 @@ public static partial class StructureEnds
         // The one stair walk judge (RoadRidges.OnAWalk, a staircase's in its search alike): trenches only, the steps being a
         // deck's flight, through the steps.
         if (RoadRidges.OnAWalk(road, heights, earth, rules, RoadNetworkGenerator.BiomeAt, ridges: false, cut.Contains) == null) return null;
-        System.Threading.Interlocked.Increment(ref StepsCutTrenchRefused);
+        DevBuild.Count(ref StepsCutTrenchRefused);
         return StepsCutTrench;
     }
 
@@ -2494,7 +2448,7 @@ public static partial class StructureEnds
         var road = scratch.Road; road.Clear();
         var at = scratch.At; at.Clear();
         for (int i = 0; i < n; i++) { road.Add(points[i]); at.Add(raised[i]); }
-        var plan = new RoadSpatialGrid.PlannedPath(road, at, LandScratch.EmptyDebug, width, Length(road), false);
+        var plan = new RoadSpatialGrid.PlannedPath(road, at, width, Length(road), false);
         var plans = scratch.FlushPlans; plans.Clear(); plans.Add(plan);
         var crossings = scratch.FlushCrossings; crossings.Clear();
         if (t_endSite is SiteScope site) crossings.Add(site.Crossing);
@@ -2502,7 +2456,7 @@ public static partial class StructureEnds
         {
             foreach (RoadRidges.Stretch stretch in RoadNetworkGenerator.Ridges(plans, crossings, Array.Empty<RoadRidges.AtEnd>(), rules))
             {
-                System.Threading.Interlocked.Increment(ref stretch.Kind == RoadRidges.Kind.Ridge ? ref FlushRidgeRefused : ref FlushTrenchRefused);
+                DevBuild.Count(ref stretch.Kind == RoadRidges.Kind.Ridge ? ref FlushRidgeRefused : ref FlushTrenchRefused);
                 return stretch.Kind == RoadRidges.Kind.Ridge ? FlushOnARidge : FlushInATrench;
             }
             return null;

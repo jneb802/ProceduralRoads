@@ -58,7 +58,7 @@ public sealed class FinishedGroundRefusalTests : IDisposable
     {
         var list = at.ToList();
         var points = list.Select(p => new Vector2(p.x, p.z)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.y).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f,
+        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.y).ToList(), 4f,
             points.Zip(points.Skip(1), Vector2.Distance).Sum(), follow);
     }
 
@@ -196,7 +196,7 @@ public sealed class FinishedGroundRefusalTests : IDisposable
         var heights = new List<float>();
         for (int x = 0; x < 3; x++)
             for (int z = 0; z < 3; z++) { points.Add(new Vector2(8926.5f + x, -335.5f - z)); heights.Add(z == 2 ? 39.75f : 41.00f); }
-        var pad = new RoadSpatialGrid.PlannedPath(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 0f, false);
+        var pad = new RoadSpatialGrid.PlannedPath(points, heights, 4f, 0f, false);
         var road = Piece(Enumerable.Range(0, 8).Select(i => (8927.5f, -334.5f + i, 41.0f)));
         Assert.Null(RoadNetworkGenerator.WalkStep(new List<RoadSpatialGrid.PlannedPath> { road }, out _, new[] { pad }));
         string? step = RoadNetworkGenerator.WalkStep(new List<RoadSpatialGrid.PlannedPath> { road }, out Vector2 at,
@@ -224,7 +224,7 @@ public sealed class FinishedGroundRefusalTests : IDisposable
         var under = new List<bool>();
         for (int x = 0; x < 3; x++)
             for (int z = 0; z < 3; z++) { points.Add(new Vector2(8926.5f + x, -335.5f - z)); heights.Add(z == 2 ? 39.75f : 41.00f); under.Add(z == 2 && underAPiece); }
-        var pad = new RoadSpatialGrid.PlannedPath(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 0f, false)
+        var pad = new RoadSpatialGrid.PlannedPath(points, heights, 4f, 0f, false)
             { UnderAWalkedPiece = under };
         var road = Piece(Enumerable.Range(0, 8).Select(i => (8927.5f, -334.5f + i, 41.0f)));
         string? step = RoadNetworkGenerator.WalkStep(new List<RoadSpatialGrid.PlannedPath> { road }, out _,

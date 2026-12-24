@@ -38,7 +38,7 @@ public partial class LocationsFirstEntranceEndsTests
 
         // A way that ends on the landing, level with it, lands it: here a wade's painted bed, the ground's own surface.
         var onto = Enumerable.Range(0, 6).Select(k => landing + back * (5f - k)).ToList();
-        var painted = new RoadSpatialGrid.PlannedPath(onto, onto.ConvertAll(p => cave.Ground(p.x, p.y)), onto.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var painted = new RoadSpatialGrid.PlannedPath(onto, onto.ConvertAll(p => cave.Ground(p.x, p.y)),
             RoadConstants.RoadWidth, onto.Count - 1, true);
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { painted }, intoLocation: true);
         RoadSpatialGrid.FinalizeRoadNetwork();

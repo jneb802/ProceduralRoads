@@ -29,6 +29,18 @@
         <DefineConstants>TRACE</DefineConstants>
     </PropertyGroup>
 
+    <!-- What only developers, the tests and the offline tools read (Src/Utils/DevBuild.cs, Src/Debug) is in a build made with
+         -p:RoadsDiagnostics=true and in a Debug build. The released build has none of it: Src/Debug is not compiled, and code
+         behind DevBuild's constants is dropped (CS0162 says so at each place). -->
+    <PropertyGroup>
+        <RoadsDiagnostics Condition="'$(RoadsDiagnostics)' == '' and '$(Configuration)' == 'Debug'">true</RoadsDiagnostics>
+        <DefineConstants Condition="'$(RoadsDiagnostics)' == 'true'">$(DefineConstants);ROADS_DIAGNOSTICS</DefineConstants>
+        <NoWarn Condition="'$(RoadsDiagnostics)' != 'true'">$(NoWarn);CS0162</NoWarn>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(RoadsDiagnostics)' != 'true'">
+        <Compile Remove="Src/Debug/**/*.cs" />
+    </ItemGroup>
+
     <!-- One owner per ground (docs/OWNERS.md "Ground readers"): the world's raw height readers are banned at compile
          time (BannedSymbols.txt). Only NaturalGround (Src/Roads/NaturalGround*.cs), the blend and RoadBiome.At read them; RS0030 is an error in every build, not only -warnaserror. -->
     <PropertyGroup>
@@ -50,6 +62,57 @@
     </ItemGroup>
 
     <!-- Build Targets -->
+
+    <!-- Fails the build when the released assembly holds anything of a developer's build (Src/Utils/DevBuild.cs): a type of
+         Src/Debug, a debug line, one of its switches. Fails too when it lacks the one switch the released build reads
+         (Src/Roads/FixedLocationYaw.cs). Names are read from the assembly's metadata, where each ends with a zero byte; the text code
+         uses is UTF-16 there, after its length in bytes and one more. -->
+    <UsingTask TaskName="CheckReleased" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+        <ParameterGroup>
+            <Assembly ParameterType="System.String" Required="true"/>
+            <DebugSources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true"/>
+        </ParameterGroup>
+        <Task>
+            <Using Namespace="System"/>
+            <Using Namespace="System.Collections.Generic"/>
+            <Using Namespace="System.IO"/>
+            <Using Namespace="System.Text"/>
+            <Using Namespace="System.Text.RegularExpressions"/>
+            <Code Type="Fragment" Language="cs"><![CDATA[
+                string held = Encoding.GetEncoding("ISO-8859-1").GetString(File.ReadAllBytes(Assembly));
+                var names = new SortedSet<string>(StringComparer.Ordinal) { "LogDebug" };
+                var switches = new SortedSet<string>(StringComparer.Ordinal);
+                Func<string, bool> uses = text => held.IndexOf((char)(2 * text.Length + 1) + string.Join("\0", text.ToCharArray()) + "\0", StringComparison.Ordinal) >= 0;
+                foreach (var source in DebugSources)
+                {
+                    string code = File.ReadAllText(source.ItemSpec);
+                    foreach (Match read in Regex.Matches(code, @"DebugSwitches\.(?:Flag|Count)\(""(\w+)"""))
+                        switches.Add(read.Groups[1].Value);
+                    // DevBuild itself is in every build.
+                    if (Path.GetFileName(source.ItemSpec) == "DevBuild.cs") continue;
+                    foreach (Match type in Regex.Matches(code, @"(?m)^(?:public|internal) (?:static |sealed |readonly )*(?:class|struct|enum) (\w+)"))
+                        names.Add(type.Groups[1].Value);
+                }
+                foreach (string name in names)
+                    if (held.IndexOf("\0" + name + "\0", StringComparison.Ordinal) >= 0)
+                        Log.LogError("The released assembly holds " + name + ": what only developers read goes through DevBuild or lives in Src/Debug.");
+                foreach (string name in switches)
+                    if (uses(name))
+                        Log.LogError("The released assembly holds the switch " + name + ": read it through DevBuild.");
+                if (Regex.IsMatch(held, string.Join("\0", "PROCEDURALROADS_".ToCharArray()) + "\0[A-Z]\0"))
+                    Log.LogError("The released assembly holds the whole name of a PROCEDURALROADS_ switch: read it through DevBuild.");
+                if (!uses("PROCEDURALROADS_") || !uses("FIXED_LOCATION_YAW"))
+                    Log.LogError("The released assembly does not read PROCEDURALROADS_FIXED_LOCATION_YAW: it is for every build.");
+            ]]></Code>
+        </Task>
+    </UsingTask>
+    <Target Name="CheckReleasedAssembly" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(RoadsDiagnostics)' != 'true'">
+        <ItemGroup>
+            <DebugSource Include="Src/Debug/**/*.cs;Src/Utils/DevBuild.cs"/>
+        </ItemGroup>
+        <CheckReleased Assembly="@(IntermediateAssembly->'%(FullPath)')" DebugSources="@(DebugSource)"/>
+    </Target>
+
     <Target Name="ReadPluginAssemblyVersion" AfterTargets="Build">
         <GetAssemblyIdentity AssemblyFiles="$(TargetPath)">
             <Output TaskParameter="Assemblies" ItemName="Targets"/>

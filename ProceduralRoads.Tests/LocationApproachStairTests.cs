@@ -844,7 +844,7 @@ public class LocationApproachStairTests : IDisposable
         float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, -over) / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 52f + over), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 52f + over), 4f, 40f, false));
         try
         {
             Assert.False(RoadNetworkGenerator.Reached(new Vector2(0f, 0f), 10f, TestRecord.Current, "MwlFixtureAltar"));

@@ -17,7 +17,7 @@ public class WalkStepPadTests
     {
         int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(from, to)));
         var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(from, to, (float)k / n)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, n, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), 4f, n, false);
     }
 
     /// <summary>A pad: a 3 m square of points every half metre, level.</summary>
@@ -25,7 +25,7 @@ public class WalkStepPadTests
     {
         var points = new List<Vector2>();
         for (float x = 0f; x <= 3f; x += 0.5f) for (float z = 0f; z <= 3f; z += 0.5f) points.Add(corner + new Vector2(x, z));
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)), 0.5f, 0f, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), 0.5f, 0f, false);
     }
 
     [Fact]

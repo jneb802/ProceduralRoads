@@ -71,7 +71,7 @@ public sealed class GenerationProgressTests : IDisposable
     private readonly ValheimWorldScope scope = new();
     private readonly Islands world = new();
     private readonly TestConfig config = new();
-    private readonly int oldWorkers = RoadParallel.Configured;
+    private readonly int oldWorkers = DevBuild.IslandWorkers;
     public GenerationProgressTests()
     {
         scope.WithWorld(world).WithZdos().WithZoneSystem().WithNetwork(server: true);
@@ -79,9 +79,9 @@ public sealed class GenerationProgressTests : IDisposable
         // tests pin. A hosted load stages its far islands and waits for Play now (IslandSetRegenerationTests).
         ZNet.instance.Dedicated = true;
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.GenerateOnLoad = true;
+        DevBuild.GenerateOnLoad = true;
         ProceduralRoadsPlugin.IslandRoadPercentage.Value = 100;
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         foreach (var location in new[] { ("StartTemple", -1800f, 0f), ("WoodVillage1", -1600f, 150f), ("Eikthyrnir", 1750f, 0f), ("WoodVillage1", 1950f, 150f) })
             TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
             { m_position = new Vector3(location.Item2, 45, location.Item3), m_location = new ZoneSystem.ZoneLocation
@@ -91,7 +91,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public void APlanningExceptionRefusesOnlyItsRoadAndTheIslandContinues()
     {
-        RoadParallel.Configured = 1;
+        DevBuild.IslandWorkers = 1;
         TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
         { m_position = new Vector3(-1950f, 45f, 200f), m_location = new ZoneSystem.ZoneLocation
             { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 } });
@@ -159,8 +159,8 @@ public sealed class GenerationProgressTests : IDisposable
         world.Release.Set(); world.RightRelease.Set(); world.PricingRelease.Set();
         RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance!);
         config.Dispose();
-        RoadParallel.Configured = oldWorkers;
-        RoadNetworkGenerator.GenerateOnLoad = true;
+        DevBuild.IslandWorkers = oldWorkers;
+        DevBuild.GenerateOnLoad = true;
         scope.Dispose();
         world.Release.Dispose(); world.RightRelease.Dispose(); world.Entered.Dispose(); world.PricingEntered.Dispose(); world.PricingRelease.Dispose();
     }
@@ -526,7 +526,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public async Task AQuitWhileAWorkerLaysAStaircaseDrainsAtTheLayoutsNextCheck()
     {
-        RoadParallel.Configured = 1;
+        DevBuild.IslandWorkers = 1;
         // Unreached on eight checks' worth of steps (ACancelledGenerationsStairLayoutStopsAtItsNextCheck): the worker's layout is
         // still under way at its 1000th ground read.
         StairPlan whole = StairLayout.Build(new Vector2(0f, 0f), new Vector2(40f, 0f), Pillar, maxExpansions: 8 * 256);
@@ -887,7 +887,7 @@ public sealed class GenerationProgressTests : IDisposable
         Finish();
         var row=Assert.Single(RoadLifecycleManager.Progress.Islands);
         Assert.Equal(1,RoadLifecycleManager.Progress.Total);
-        Assert.Equal(2,RoadParallel.Configured);
+        Assert.Equal(2,DevBuild.IslandWorkers);
         Assert.True(row.PricesTotal>=3); Assert.Equal(row.PricesTotal,row.PricesCompleted);
         Assert.True(row.SearchSteps>0); Assert.Equal(0,row.ActiveSearches);
         Assert.Equal(row.Destinations,row.Processed);
@@ -918,7 +918,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public void AsyncTwoIslandNetworkMatchesSerialBytes()
     {
-        RoadParallel.Configured = 1;
+        DevBuild.IslandWorkers = 1;
         RoadLifecycleManager.DisableActivityForTests=true;
         RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
         byte[] serial = RoadSpatialGrid.SerializeAllRoadPoints()!;
@@ -927,7 +927,7 @@ public sealed class GenerationProgressTests : IDisposable
         var crossings = RoadNetworkPersistence.SerializeRoadCrossings(RoadNetworkGenerator.GetRoadCrossings());
         Assert.True(RoadSpatialGrid.TotalRoadPoints > 0);
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         RoadLifecycleManager.DisableActivityForTests=false;
         RoadPreparation.CheckpointsPerTickForTests=1;
         Begin(); Finish();
@@ -945,7 +945,7 @@ public sealed class GenerationProgressTests : IDisposable
         Func<long?> reader = GenerationMemory.AvailableBytes;
         try
         {
-            RoadParallel.Configured = 1;
+            DevBuild.IslandWorkers = 1;
             RoadLifecycleManager.DisableActivityForTests=true;
             RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
             byte[] serial = RoadSpatialGrid.SerializeAllRoadPoints()!;
@@ -955,7 +955,7 @@ public sealed class GenerationProgressTests : IDisposable
             foreach (long available in new[] { 0L, 64L << 30 })
             {
                 RoadNetworkGenerator.Reset();
-                RoadParallel.Configured = 2;
+                DevBuild.IslandWorkers = 2;
                 GenerationMemory.AvailableBytes = () => available;
                 var log = scope.CaptureLog();
                 RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
@@ -975,7 +975,7 @@ public sealed class GenerationProgressTests : IDisposable
         world.MistEast = true;
         try
         {
-            RoadParallel.Configured = 1;
+            DevBuild.IslandWorkers = 1;
             RoadLifecycleManager.DisableActivityForTests=true;
             RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
             byte[] serial = RoadSpatialGrid.SerializeAllRoadPoints()!;
@@ -985,7 +985,7 @@ public sealed class GenerationProgressTests : IDisposable
             RoadLifecycleManager.DisableActivityForTests=false;
             {
                 RoadNetworkGenerator.Reset();
-                RoadParallel.Configured = 2;
+                DevBuild.IslandWorkers = 2;
                 Begin(); AdvanceToCompute();
                 var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
                 var work=(RoadNetworkGenerator.GenerationWork)run.GetType().GetField("Work",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(run)!;
@@ -1135,7 +1135,7 @@ public sealed class GenerationProgressTests : IDisposable
     [InlineData(true, false)]
     public void DisabledAndNonHostLoadsNeverClaimARun(bool enabled, bool server)
     {
-        RoadNetworkGenerator.GenerateOnLoad = enabled;
+        DevBuild.GenerateOnLoad = enabled;
         ZNet.instance!.Server = server;
         Begin();
         Assert.False(RoadLifecycleManager.IsGenerating);
@@ -1398,7 +1398,7 @@ public sealed class GenerationProgressTests : IDisposable
         {
             var path = new List<Vector2> { new(1900f, 0f), new(1950f, 0f) };
             StagedIslands.Stores(() => new[] { near });
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => 45f), path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 50f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => 45f), 4f, 50f, false));
             parked.Set();
             stop.WaitHandle.WaitOne();
             RoadLifecycleManager.ThrowIfCancellationRequested();

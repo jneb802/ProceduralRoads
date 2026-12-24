@@ -13,11 +13,10 @@ namespace ProceduralRoads.Tests;
 public sealed class RoadStatisticsTests : IDisposable
 {
     private readonly ValheimWorldScope scope=new ValheimWorldScope().WithWorld(new SyntheticWorld());
-    private readonly bool debug=RoadSpatialGrid.RecordPointDebugInfo;
-    public RoadStatisticsTests() { scope.WithZdos().WithZoneSystem().WithNetwork(server:true); RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); RoadSpatialGrid.RecordPointDebugInfo=false; }
-    public void Dispose() { RoadSpatialGrid.BeforeStatisticsPublication=null; RoadSpatialGrid.BeforeVersionCalculation=null; RoadSpatialGrid.BeforeAppendTransaction=null; RoadSpatialGrid.AfterAppendPublication=null; RoadNetworkGenerator.Reset(); RoadNetworkPersistence.Reset(); RoadSpatialGrid.RecordPointDebugInfo=debug; scope.Dispose(); }
+    public RoadStatisticsTests() { scope.WithZdos().WithZoneSystem().WithNetwork(server:true); RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); }
+    public void Dispose() { RoadSpatialGrid.BeforeStatisticsPublication=null; RoadSpatialGrid.BeforeVersionCalculation=null; RoadSpatialGrid.BeforeAppendTransaction=null; RoadSpatialGrid.AfterAppendPublication=null; RoadNetworkGenerator.Reset(); RoadNetworkPersistence.Reset(); scope.Dispose(); }
     private static RoadSpatialGrid.PlannedPath Plan(float length=2)=>new(
-        new List<Vector2> {new(31,0),new(33,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,length,false);
+        new List<Vector2> {new(31,0),new(33,0)},new List<float> {40,40},4,length,false);
     private static void Commit()=>RoadSpatialGrid.Commit(Plan());
     private static byte[] Bytes()=>RoadSpatialGrid.SerializeAllRoadPoints()!;
     private static void AssertStatistics(int records,float? length)
@@ -73,7 +72,7 @@ public sealed class RoadStatisticsTests : IDisposable
     /// lays one (RoadSpatialGrid.CommitRoad, RecordLaid with what it committed).</summary>
     private static void Lay(float x,float length)
     {
-        var plan=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(x,0),new(x+2,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,length,false);
+        var plan=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(x,0),new(x+2,0)},new List<float> {40,40},4,length,false);
         float committed=RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true);
         Assert.Equal(length,committed);
         RoadSpatialGrid.RecordLaid(new[]{plan},committed:committed);
@@ -86,7 +85,7 @@ public sealed class RoadStatisticsTests : IDisposable
     {
         Lay(-500,123.25f); Lay(500,456.5f);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var manual=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(-300,0),new(-298,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,77f,false);
+        var manual=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(-300,0),new(-298,0)},new List<float> {40,40},4,77f,false);
         float appended=RoadSpatialGrid.CommitAppend(new[]{manual},RoadSpatialGrid.RoadNetworkVersion);
         Assert.Equal(77f,appended);
         RoadSpatialGrid.RecordLaid(new[]{manual},"Manual road 1",manual:true,committed:appended);
@@ -109,7 +108,7 @@ public sealed class RoadStatisticsTests : IDisposable
     private static void LayLine(IEnumerable<Vector2> points,float length)
     {
         var line=points.ToList();
-        var plan=new RoadSpatialGrid.PlannedPath(line,line.Select(_=>40f).ToList(),new List<RoadPointDebugInfo>(),4,length,false);
+        var plan=new RoadSpatialGrid.PlannedPath(line,line.Select(_=>40f).ToList(),4,length,false);
         RoadSpatialGrid.RecordLaid(new[]{plan},committed:RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true));
     }
     private static IEnumerable<Vector2> Steps(Vector2 from,Vector2 to)

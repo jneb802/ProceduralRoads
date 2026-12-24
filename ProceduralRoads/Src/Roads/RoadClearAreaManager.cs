@@ -120,7 +120,7 @@ public static class RoadClearAreaManager
     }
 
     /// <summary>
-    /// The clearing the server bake judges a zone's saved vegetation by (ServerTerrainBake's pass and road_bake: the bake
+    /// The clearing the server bake judges a zone's saved vegetation by (ServerTerrainBake's pass and a developer's road_bake: the bake
     /// adapter's one seam): the clear areas generation handed PlaceVegetation for it, built the same way
     /// (<see cref="AddRoadAreas"/>): the game's own first, the zone's location's where it clears its area
     /// (ZoneSystem.PlaceLocations adds a square of its exterior radius as it places it, so only a placed location's), then the

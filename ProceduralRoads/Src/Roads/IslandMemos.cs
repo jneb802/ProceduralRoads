@@ -204,8 +204,11 @@ internal sealed class IslandCache<TKey, TVal> : IIslandCache, IGenerationCacheSt
     {
         // Counted without a lock (the report's, a few lost where threads meet): this is read as the search runs.
         bool had = m_map.TryGetValue(key, out value!);
-        if (had) m_hit++;
-        else m_miss++;
+        if (DevBuild.Built)
+        {
+            if (had) m_hit++;
+            else m_miss++;
+        }
         return had;
     }
 
@@ -234,6 +237,7 @@ internal sealed class IslandCache<TKey, TVal> : IIslandCache, IGenerationCacheSt
         }
     }
 
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private void Charge()
     {
         System.Threading.Interlocked.Increment(ref m_charged);
@@ -244,12 +248,18 @@ internal sealed class IslandCache<TKey, TVal> : IIslandCache, IGenerationCacheSt
     {
         if (!m_map.IsEmpty)
         {
-            m_clears++;
-            m_peak = Math.Max(m_peak, m_map.Count);
+            if (DevBuild.Built)
+            {
+                m_clears++;
+                m_peak = Math.Max(m_peak, m_map.Count);
+            }
             m_map.Clear();
         }
-        long drained = System.Threading.Interlocked.Exchange(ref m_charged, 0);
-        if (drained != 0) GenerationCaches.ChargeTotal(-drained * m_bytes);
+        if (DevBuild.Built)
+        {
+            long drained = System.Threading.Interlocked.Exchange(ref m_charged, 0);
+            if (drained != 0) GenerationCaches.ChargeTotal(-drained * m_bytes);
+        }
     }
 
     string IGenerationCacheStats.Policy => "the island's";

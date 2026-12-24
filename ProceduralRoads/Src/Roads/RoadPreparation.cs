@@ -53,9 +53,9 @@ internal sealed class RoadPreparation : IDisposable
     {
         double now=clock();
         Accrue(now);
-        if(measure!=null) { measure.Wall=now-stageStarted; measure.Units=Completed; }
+        if(DevBuild.Built) Measure(now);
         Stage=name; Unit=unit; Total=total; Completed=0; batch=0; stageStarted=now;
-        measure=new StageMeasure {Name=timingGroup ?? name}; measures.Add(measure);
+        if(DevBuild.Built) measures.Add(measure=new StageMeasure {Name=timingGroup ?? name});
     }
     /// <summary>The preparation ends here with no work, and says why (logged, and told to whoever asked).</summary>
     internal void Refuse(string why)
@@ -108,20 +108,25 @@ internal sealed class RoadPreparation : IDisposable
         {
             double now=clock(); Accrue(now); advancing=false;
             MaxSliceMilliseconds=Math.Max(MaxSliceMilliseconds,now-begin);
-            if(Finished && measure!=null) { measure.Wall=now-stageStarted; measure.Units=Completed; }
+            if(DevBuild.Built && Finished) Measure(now);
         }
         return Finished;
+    }
+    private void Measure(double now)
+    {
+        if(measure!=null) { measure.Wall=now-stageStarted; measure.Units=Completed; }
     }
     private void Accrue(double now)
     {
         if(!advancing) return;
         double active=now-segmentStart;
         ActiveMilliseconds+=active;
-        if(measure!=null) measure.Active+=active;
+        if(DevBuild.Built && measure!=null) measure.Active+=active;
         segmentStart=now;
     }
     internal void Drain() { while(!Advance(true)) { } }
     internal RoadNetworkGenerator.GenerationWork? TakeResult() { var result=Result; Result=null; return result; }
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal void LogTimings()
     {
         // Coasts report per-island text, but retain one bounded timing record per kind of work.
@@ -132,8 +137,8 @@ internal sealed class RoadPreparation : IDisposable
             total.Active+=stage.Active; total.Wall+=stage.Wall; total.Units+=stage.Units;
         }
         foreach(var stage in grouped.Values)
-            SearchStats.Say($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
-        SearchStats.Say($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
+            DevBuild.SayTiming($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
+        DevBuild.SayTiming($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
     }
     // A custom priming iterator can fail both in MoveNext and Dispose. Keep the primary failure.
     internal static IEnumerable<bool> Own(IEnumerable<bool> work)

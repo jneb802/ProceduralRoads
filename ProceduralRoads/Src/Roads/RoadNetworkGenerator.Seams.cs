@@ -139,11 +139,11 @@ public static partial class RoadNetworkGenerator
                     if (!all) continue;
                     for (int k = first; k <= last; k++) plans[k] = again[k - first];
                     if (next != null) plans[last + 1] = next;
-                    System.Threading.Interlocked.Increment(ref m_seamGroupsRounded);
-                    System.Threading.Interlocked.Add(ref m_seamsRounded, seams.Count);
+                    DevBuild.Count(ref m_seamGroupsRounded);
+                    DevBuild.Count(ref m_seamsRounded, seams.Count);
                     return;
                 }
-                System.Threading.Interlocked.Increment(ref m_seamGroupsLeft);
+                DevBuild.Count(ref m_seamGroupsLeft);
             }
             finally
             {

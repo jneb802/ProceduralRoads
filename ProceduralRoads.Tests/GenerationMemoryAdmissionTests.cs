@@ -192,13 +192,13 @@ public sealed class GenerationMemoryAdmissionTests
             Assert.True(available > 0);
             Assert.NotEqual("unread", GenerationMemory.MachineMemory.Source);
         }
-        long machine = GenerationMemory.SimulatedMachineBytes;
+        long machine = DevBuild.MachineBytes;
         try
         {
             // A simulated machine no bigger than this process holds leaves nothing available.
-            GenerationMemory.SimulatedMachineBytes = 1;
+            DevBuild.MachineBytes = 1;
             if (available != null) Assert.Equal(0L, GenerationMemory.MachineMemory.Available());
         }
-        finally { GenerationMemory.SimulatedMachineBytes = machine; }
+        finally { DevBuild.MachineBytes = machine; }
     }
 }

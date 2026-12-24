@@ -88,7 +88,7 @@ internal static class RiverWeightReads
                         $"[ROADS] river reads: {differs}; the game's own method is read this generation (slower).");
                     return false;
                 }
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: {compared} river point(s) read as the game reads them.");
+                DevBuild.Say($"[ROADS] river reads: {compared} river point(s) read as the game reads them.");
                 // The river points near each point asked (CellIndex), where they give the game's weight and width to the bit.
                 int indexCompared = 0;
                 string[] weightPatches = WeightPatchedBy();
@@ -96,11 +96,11 @@ internal static class RiverWeightReads
                     : IndexCheck(world, out indexCompared);
                 indexed = indexDiffers == null;
                 if (indexDiffers == null)
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: indexed by their nearby river points ({indexCompared} point(s) checked to the bit).");
+                    DevBuild.Say($"[ROADS] river reads: indexed by their nearby river points ({indexCompared} point(s) checked to the bit).");
                 else if (weightPatches.Length > 0)
                     ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"[ROADS] river reads: every river point of a cell read through the game's GetWeight ({indexDiffers}; the index would pass that patch by).");
                 else
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[ROADS] river reads: every river point of a cell read ({indexDiffers}).");
+                    DevBuild.Say($"[ROADS] river reads: every river point of a cell read ({indexDiffers}).");
             }
             if (indexed is bool keep)
             {

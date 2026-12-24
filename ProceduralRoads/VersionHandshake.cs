@@ -16,12 +16,12 @@ namespace ProceduralRoads
             // A client's new connection: nothing an earlier server said is shown for this one.
             if (!__instance.IsServer()) JoinHold.Connecting(peer.m_rpc);
             // Register version check call
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Registering version RPC handler");
+            DevBuild.Say("Registering version RPC handler");
             peer.m_rpc.Register($"{ProceduralRoadsPlugin.ModName}_VersionCheck",
                 new Action<ZRpc, ZPackage>(RpcHandlers.RPC_ProceduralRoads_Version));
 
             // Make calls to check versions
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Invoking version check");
+            DevBuild.Say("Invoking version check");
             peer.m_rpc.Invoke($"{ProceduralRoadsPlugin.ModName}_VersionCheck", PeerFormat.Say());
         }
     }

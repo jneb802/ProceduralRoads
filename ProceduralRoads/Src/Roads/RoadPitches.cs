@@ -30,7 +30,7 @@ namespace ProceduralRoads;
 /// <see cref="BeginIsland"/>) and spread out (<see cref="PitchSpacing"/>), judged on the road as it is committed
 /// (<see cref="PitchRefusal"/>) and recorded once it is stored (<see cref="Record"/>). The search never prices one in.
 /// </summary>
-public static class RoadPitches
+public static partial class RoadPitches
 {
     /// <summary>How often a climb rests and how long a rest is, as set (RoadRules.EaseEveryMin, EaseEveryMax, EaseMin, EaseMax, the
     /// config's: one value for the planner's eases and the stair layer's rests, StairLayout.RestFloors).</summary>
@@ -86,9 +86,6 @@ public static class RoadPitches
     internal static void ForgetLastResort() => t_lastPlannedFor = null;
 
     private static int s_climbsTooSteepForRests;
-    /// <summary>Climbs too steep for their rests: the edges between the rests, at the cap, cannot make the climb's height.
-    /// A rest is never dropped for height; such a climb refuses its road (<see cref="Landing.TooSteepForRests"/>). Trials count too.</summary>
-    public static int ClimbsTooSteepForRests => s_climbsTooSteepForRests;
     public static void ResetCounters()
     {
         s_climbsTooSteepForRests = 0;
@@ -687,11 +684,11 @@ public static class RoadPitches
                     if (LastResort) pitch = OnePitch(s, a, b, allEases, ground ?? heights, rise, room, cap, eg, active.PitchLength);
                     if (pitch == null)
                     {
-                        System.Threading.Interlocked.Increment(ref s_climbsTooSteepForRests);
+                        DevBuild.Count(ref s_climbsTooSteepForRests);
                         if (!LastResort) t_restsRefusals++;
                         for (int i = a; i <= b; i++) tooSteep?.Add(points[i]);
                     }
-                    else System.Threading.Interlocked.Increment(ref s_pitchClimbs);
+                    else DevBuild.Count(ref s_pitchClimbs);
                 }
             }
             if (allEases.Count > 0)
@@ -711,8 +708,6 @@ public static class RoadPitches
     }
 
     private static int s_pitchClimbs;
-    /// <summary>Climbs given a last-resort pitch as they were planned (trials and refused roads too).</summary>
-    public static int PitchClimbs => s_pitchClimbs;
 
     private static bool InPitch(float s0, float s1, float from, float to) => s0 >= from - 1e-3f && s1 <= to + 1e-3f;
 
@@ -965,20 +960,6 @@ public static class RoadPitches
 
     /// <summary>None of the world's pitches held (a save's record not read).</summary>
     internal static void ForgetStored() { lock (s_stored) s_stored.Clear(); }
-
-    /// <summary>Every pitch the world stores (count, metres, longest), for the generation summary.</summary>
-    internal static (int count, float metres, float longest) Stored()
-    {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (s_stored)
-        {
-            float metres = 0f, longest = 0f;
-            int count = 0;
-            foreach (var (island, p, _) in s_stored)
-                if (view.SeesAll || view.Sees(island)) { count++; metres += p.Length; longest = Mathf.Max(longest, p.Length); }
-            return (count, metres, longest);
-        }
-    }
 
     private static float EdgeLimit(float s0, float s1, List<(float from, float to)> eases, float cap, float ease)
     {

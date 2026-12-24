@@ -203,7 +203,7 @@ public static class StructurePlacement
         // Recorded only once the plan is out.
         StructurePlans.MarkSpawned(zoneID);
         if (spawned > 0)
-            Log.LogDebug($"[BRIDGES] zone {zoneID}: spawned {spawned} bridge pieces");
+            DevBuild.Say($"[BRIDGES] zone {zoneID}: spawned {spawned} bridge pieces");
         return appended + spawned;
     }
 

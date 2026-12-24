@@ -17,9 +17,6 @@ public static partial class StairLayout
 {
     private static int s_ridgeRows, s_trenchRows;
     [ThreadStatic] private static int t_ridgeRows, t_trenchRows;
-    /// <summary>Rows the search did not fit for the ridge (<see cref="RoadRidges.Kind.Ridge"/>) or the trench their walk builds.</summary>
-    internal static int RidgeRows => s_ridgeRows;
-    internal static int TrenchRows => s_trenchRows;
     private static readonly int s_ridgeReadings = Mathf.Max(1, Mathf.RoundToInt(PieceRun / RoadRidges.WalkReading));
     private static readonly int s_ridgeRowSlots = s_ridgeReadings + 1;
 #if ROADS_TESTS
@@ -137,8 +134,8 @@ public static partial class StairLayout
             return null;
 #endif
         if (found == null) return null;
-        if (found == RoadRidges.Kind.Ridge) t_ridgeRows++;
-        else t_trenchRows++;
+        if (found == RoadRidges.Kind.Ridge) DevBuild.Add(ref t_ridgeRows);
+        else DevBuild.Add(ref t_trenchRows);
         return found;
     }
 

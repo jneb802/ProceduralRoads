@@ -116,7 +116,7 @@ public static class StructureGround
         {
             var heights = new List<float>(Points.Count);
             for (int i = 0; i < Points.Count; i++) heights.Add(Top);
-            return new RoadSpatialGrid.PlannedPath(new List<Vector2>(Points), heights, new List<RoadPointDebugInfo>(), Width, 0f, false) { Mound = true };
+            return new RoadSpatialGrid.PlannedPath(new List<Vector2>(Points), heights, Width, 0f, false) { Mound = true };
         }
     }
 

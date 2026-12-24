@@ -380,11 +380,11 @@ public partial class RoadPathfinder
         public long OffersNow, OffersWaiting, Landings, StairOffers, StairLandings;
         public void Fold()
         {
-            if (OffersNow != 0) { System.Threading.Interlocked.Add(ref GateOffersNow, OffersNow); OffersNow = 0; }
-            if (OffersWaiting != 0) { System.Threading.Interlocked.Add(ref GateOffersWaiting, OffersWaiting); OffersWaiting = 0; }
-            if (Landings != 0) { System.Threading.Interlocked.Add(ref GateLandings, Landings); Landings = 0; }
-            if (StairOffers != 0) { System.Threading.Interlocked.Add(ref StairGateOffers, StairOffers); StairOffers = 0; }
-            if (StairLandings != 0) { System.Threading.Interlocked.Add(ref StairGateLandings, StairLandings); StairLandings = 0; }
+            if (OffersNow != 0) { DevBuild.Count(ref GateOffersNow, OffersNow); OffersNow = 0; }
+            if (OffersWaiting != 0) { DevBuild.Count(ref GateOffersWaiting, OffersWaiting); OffersWaiting = 0; }
+            if (Landings != 0) { DevBuild.Count(ref GateLandings, Landings); Landings = 0; }
+            if (StairOffers != 0) { DevBuild.Count(ref StairGateOffers, StairOffers); StairOffers = 0; }
+            if (StairLandings != 0) { DevBuild.Count(ref StairGateLandings, StairLandings); StairLandings = 0; }
         }
     }
 
@@ -708,7 +708,7 @@ public partial class RoadPathfinder
         }
         else
         {
-            System.Threading.Interlocked.Increment(ref StairGateFarBought);
+            DevBuild.Count(ref StairGateFarBought);
             farBank = gj.Crossing.ToBank;
             if (path[path.Count - 1] != farBank) path.Add(farBank);
         }
@@ -720,7 +720,7 @@ public partial class RoadPathfinder
         }
         else
         {
-            System.Threading.Interlocked.Increment(ref StairGateNearBought);
+            DevBuild.Count(ref StairGateNearBought);
             nearBank = gj.Crossing.FromBank;
             if (nearBank != CellCentre(gj.Crossing.FromCell)) path.Add(nearBank);
         }

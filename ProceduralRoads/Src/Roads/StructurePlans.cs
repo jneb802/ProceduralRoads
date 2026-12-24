@@ -19,7 +19,7 @@ namespace ProceduralRoads;
 /// a zone whose pieces were all destroyed does not get them again on the next
 /// load. Pure logic: the game-facing spawning lives in StructurePlacement.
 /// </summary>
-public static class StructurePlans
+public static partial class StructurePlans
 {
     private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
@@ -167,20 +167,26 @@ public static class StructurePlans
             {
                 if (bridgeSource == null || !s_plansBySource.TryGetValue(bridgeSource, out var byZone))
                     return false;
-                var touchedZones = new HashSet<Vector2s>();
+                HashSet<Vector2s>? touchedZones = DevBuild.Built ? new HashSet<Vector2s>() : null;
                 for (int p = 0; p < bridgePieces.Count; p++)
-                    touchedZones.Add(AddPieceToCache(bridgePieces[p], s_plansByZone, byZone));
-                Log.LogInfo($"{bridgeSource.LogTag} appended {bridgePieces.Count} pieces across {touchedZones.Count} zones (incremental)");
+                {
+                    Vector2s zone = AddPieceToCache(bridgePieces[p], s_plansByZone, byZone);
+                    touchedZones?.Add(zone);
+                }
+                DevBuild.Say($"{bridgeSource.LogTag} appended {bridgePieces.Count} pieces across {touchedZones?.Count} zones (incremental)");
             }
 
             if (stairPieces != null && stairPieces.Count > 0)
             {
                 if (stairSource == null || !s_plansBySource.TryGetValue(stairSource, out var byZone))
                     return false;
-                var touchedZones = new HashSet<Vector2s>();
+                HashSet<Vector2s>? touchedZones = DevBuild.Built ? new HashSet<Vector2s>() : null;
                 for (int p = 0; p < stairPieces.Count; p++)
-                    touchedZones.Add(AddPieceToCache(stairPieces[p], s_plansByZone, byZone));
-                Log.LogInfo($"{stairSource.LogTag} appended {stairPieces.Count} pieces across {touchedZones.Count} zones (incremental)");
+                {
+                    Vector2s zone = AddPieceToCache(stairPieces[p], s_plansByZone, byZone);
+                    touchedZones?.Add(zone);
+                }
+                DevBuild.Say($"{stairSource.LogTag} appended {stairPieces.Count} pieces across {touchedZones?.Count} zones (incremental)");
             }
 
             s_laidWalkZones = null;
@@ -478,30 +484,6 @@ public static class StructurePlans
         return false;
     }
 
-    public static int PlannedPieceCount(Vector2s zone) => PlanFor(zone)?.Count ?? 0;
-
-    public static int TotalPlannedPieces
-    {
-        get
-        {
-            EnsurePlans();
-            int total = 0;
-            if (s_plansByZone != null)
-                foreach (var kv in s_plansByZone)
-                    total += kv.Value.Count;
-            return total;
-        }
-    }
-
-    public static int PlannedZoneCount
-    {
-        get
-        {
-            EnsurePlans();
-            return s_plansByZone?.Count ?? 0;
-        }
-    }
-
     /// <summary>The zones the plans put pieces in (a copy).</summary>
     public static List<Vector2s> PlannedZones
     {
@@ -780,7 +762,7 @@ public static class StructurePlans
     /// so a source that throws leaves no half-built plan behind for the next caller.</summary>
     private static void Make(Func<IStructureSource, IEnumerable<StructurePiece>> piecesOf)
     {
-        Builds++;
+        DevBuild.Add(ref Builds);
         var plansByZone = new Dictionary<Vector2s, List<StructurePiece>>();
         var plansBySource = new Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>();
         foreach (IStructureSource source in Sources)
@@ -791,13 +773,14 @@ public static class StructurePlans
             foreach (StructurePiece piece in piecesOf(source))
             {
                 AddPieceToCache(piece, plansByZone, byZone);
-                total++;
+                DevBuild.Add(ref total);
             }
-            if (total > 0)
-                Log.LogInfo($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
+            if (DevBuild.Built && total > 0)
+                DevBuild.Say($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
         }
-        if (SearchStats.Enabled) Log.LogInfo($"[BRIDGES] site solves: {BridgeStructures.SolveTimes.Summary()}");
+        DevBuild.SaySolves();
         s_plansBySource = plansBySource;
         s_plansByZone = plansByZone;
+        BridgeStructures.TellLacks(RoadNetworkGenerator.GetRoadCrossings());
     }
 }

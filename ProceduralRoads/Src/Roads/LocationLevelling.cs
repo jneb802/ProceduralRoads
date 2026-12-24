@@ -169,6 +169,16 @@ public static class LocationLevelling
         return true;
     }
 
+    private static readonly System.Collections.Generic.HashSet<string> m_unread = new();
+
+    /// <summary>A location's prefab, or a part of one, that could not be read, and what its roads do without it
+    /// (<paramref name="without"/>): a warning, once a prefab and consequence for as long as the game runs.</summary>
+    internal static void WarnUnread(string prefab, string without, System.Exception? error = null)
+    {
+        lock (m_reportGate) if (!m_unread.Add(prefab + ": " + without)) return;
+        ProceduralRoadsPlugin.ProceduralRoadsLogger?.LogWarning($"Could not read {prefab} ({(error == null ? "it did not load" : error.GetType().Name + ": " + error.Message)}): {without}");
+    }
+
     public static float CentreHeight(Vector2 centre, WorldGenerator world)
     {
         float? saved = PlacementHeightSource?.Invoke(centre);

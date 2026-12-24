@@ -9,22 +9,12 @@ namespace ProceduralRoads;
 /// <summary>
 /// The tables a debug gallery's pieces are captured in and the diff of a hand's corrections (road_stairgallery,
 /// StairGalleryCommands): each piece as it stands (<see cref="Placed"/>, a row of its table: <see cref="Row"/>,
-/// <see cref="Parse"/>), and what a hand changed against what its kit laid (<see cref="Diff"/>); and the signed turn between two
-/// headings (<see cref="Delta"/>).
+/// <see cref="Parse"/>), and what a hand changed against what its kit laid (<see cref="Diff"/>).
 /// Debug only: nothing here is laid by generation or
 /// saved with a network. Pure logic.
 /// </summary>
 public static class RailingCatalogue
 {
-    /// <summary>The signed turn from <paramref name="from"/> to <paramref name="to"/>, -180..180 degrees.</summary>
-    internal static float Delta(float from, float to)
-    {
-        float d = (to - from) % 360f;
-        if (d > 180f) d -= 360f;
-        else if (d < -180f) d += 360f;
-        return d;
-    }
-
     /// <summary>A piece as it stands: its prefab, where, its turn (degrees), and whether its kit laid it (not a hand).</summary>
     internal readonly struct Placed
     {
@@ -40,7 +30,7 @@ public static class RailingCatalogue
 
         public static Placed Of(StructurePiece p) => new(p.Prefab, p.Position, p.YawDegrees, p.PitchDegrees, p.RollDegrees, true);
 
-        private static float Signed(float a) => FloatBits.Abs(Delta(0f, a)) < 0.01f ? 0f : Delta(0f, a);
+        private static float Signed(float a) => FloatBits.Abs(StairRailing.Delta(0f, a)) < 0.01f ? 0f : StairRailing.Delta(0f, a);
     }
 
     /// <summary>The header of a piece table (<see cref="Row"/>).</summary>
@@ -89,7 +79,7 @@ public static class RailingCatalogue
 
     private static bool Same(Placed a, Placed b) =>
         a.Prefab == b.Prefab && Vector3.Distance(a.At, b.At) <= Kept && Turned(a.Yaw, b.Yaw, Period(a.Prefab)) < 1f
-        && FloatBits.Abs(Delta(a.Pitch, b.Pitch)) < 1f && FloatBits.Abs(Delta(a.Roll, b.Roll)) < 1f;
+        && FloatBits.Abs(StairRailing.Delta(a.Pitch, b.Pitch)) < 1f && FloatBits.Abs(StairRailing.Delta(a.Roll, b.Roll)) < 1f;
 
     /// <summary>What a hand changed: each piece its kit laid that stands as laid (kept), each gone (removed), each
     /// added, and a removed and an added piece of one prefab within <see cref="MovedReach"/> of each other paired as moved
@@ -121,7 +111,7 @@ public static class RailingCatalogue
         foreach (Placed p in left) lines.Add("added\t" + Where(p));
         foreach (var (from, to) in pairs)
             lines.Add("moved\t" + Where(from) + " -> " + FormattableString.Invariant(
-                $"({to.At.x:F3}, {to.At.y:F3}, {to.At.z:F3}) yaw {to.Yaw:F1}, by ({to.At.x - from.At.x:F3}, {to.At.y - from.At.y:F3}, {to.At.z - from.At.z:F3}) and {Delta(from.Yaw, to.Yaw):F1} degrees"));
+                $"({to.At.x:F3}, {to.At.y:F3}, {to.At.z:F3}) yaw {to.Yaw:F1}, by ({to.At.x - from.At.x:F3}, {to.At.y - from.At.y:F3}, {to.At.z - from.At.z:F3}) and {StairRailing.Delta(from.Yaw, to.Yaw):F1} degrees"));
         counts = (kept, pairs.Count, gone.Count, left.Count);
         return lines;
     }

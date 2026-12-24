@@ -132,7 +132,7 @@ internal static class RoadGenerationStatusSync
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[RoadGenerationStatusSync] Failed to serialize status: {ex.Message}");
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"[RoadGenerationStatusSync] Failed to serialize status: {ex.Message}");
         }
     }
 
@@ -149,7 +149,7 @@ internal static class RoadGenerationStatusSync
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[RoadGenerationStatusSync] Failed to read server status: {ex.Message}");
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"[RoadGenerationStatusSync] Failed to read server status: {ex.Message}");
         }
     }
 

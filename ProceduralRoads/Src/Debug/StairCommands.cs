@@ -8,7 +8,7 @@ namespace ProceduralRoads;
 /// <summary>
 /// Console commands for looking at the network's staircases in a world: road_stairs_turns (every turn, StairTurns), road_stairs_scan (highest and lowest ground
 /// round a point, the natural ground the game renders) and road_stairs_list (the staircases, tallest first). Registered only with
-/// PROCEDURALROADS_DEV_COMMANDS on (<see cref="ConsoleCommands.DevCommands"/>); off by default. Read-only.
+/// PROCEDURALROADS_DEV_COMMANDS on (<see cref="DevBuild.Commands"/>); off by default. Read-only.
 /// </summary>
 public static class StairCommands
 {

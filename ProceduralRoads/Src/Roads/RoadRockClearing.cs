@@ -107,7 +107,7 @@ public static class RoadRockClearing
         {
             var candidate = maps[i];
             if (candidate == null) continue;
-            if (s_done.TryGetValue(candidate.GetInstanceID(), out var done) && done.version == version) { RoadRockStats.Skipped++; continue; }
+            if (s_done.TryGetValue(candidate.GetInstanceID(), out var done) && done.version == version) { DevBuild.Add(ref RoadRockStats.Skipped); continue; }
             // A distant low-detail heightmap has no collider and no objects: nothing to probe.
             if (candidate.IsDistantLod) continue;
             Vector3 at = candidate.transform.position;
@@ -136,24 +136,24 @@ public static class RoadRockClearing
         // (the game creates them over several frames) and the terrain its
         // collider, and its road terrain must be written, or the road is
         // judged on the ungraded ground. Looked at again when it is ready.
-        if (s_retryAt.TryGetValue(candidate.GetInstanceID(), out float retry) && Time.unscaledTime < retry) { RoadRockStats.NotReady++; return false; }
+        if (s_retryAt.TryGetValue(candidate.GetInstanceID(), out float retry) && Time.unscaledTime < retry) { DevBuild.Add(ref RoadRockStats.NotReady); return false; }
         // Its readiness and its own rocks are read from every object round it (the area's instances, the zone's rocks' colliders):
         // work the tick's budget counts, as a probe is, so a wave of zones loading does not hold one frame (at least one per tick).
-        if (!RoadRockPolicy.CarvesMoreThisFrame(s_worked, TickMs(), ServerTerrainBake.FrameBudgetMs)) { RoadRockStats.NotReady++; return false; }
+        if (!RoadRockPolicy.CarvesMoreThisFrame(s_worked, TickMs(), ServerTerrainBake.FrameBudgetMs)) { DevBuild.Add(ref RoadRockStats.NotReady); return false; }
         s_worked++;
         if (s_done.TryGetValue(candidate.GetInstanceID(), out var done))
         {
             if (RoadRockPolicy.StillFinished(done.centre, done.reach, done.version))
             {
                 MarkDone(candidate, version, done.reach);
-                RoadRockStats.Skipped++;
+                DevBuild.Add(ref RoadRockStats.Skipped);
                 return false;
             }
             // Asked once: it is looked at again, when it is ready.
             s_done.Remove(candidate.GetInstanceID());
         }
         if (!TerrainWritten(candidate, centre) ||
-            !ZNetScene.instance.IsAreaReady(centre)) { RoadRockStats.NotReady++; return false; }
+            !ZNetScene.instance.IsAreaReady(centre)) { DevBuild.Add(ref RoadRockStats.NotReady); return false; }
         // Its own rocks are all alive now: a zone with road, or with a road or structure within their reach (a rock of a
         // roadless zone reaching over the road next door), is looked at that far (RoadRockPolicy.OwnRockReach, the
         // server's ghost and saved-rock passes' rule).
@@ -183,15 +183,15 @@ public static class RoadRockClearing
         // Objects created or moved since the last physics step are not where the
         // overlap queries look until the transforms are synced (the server's
         // pass for peers does the same).
-        long sync = RoadRockStats.Now;
+        long sync = DevBuild.Began;
         Physics.SyncTransforms();
-        RoadRockStats.SyncTicks += RoadRockStats.Now - sync;
+        DevBuild.AddTime(ref RoadRockStats.SyncTicks, sync);
         s_carves.Clear();
         s_carveNext = 0;
-        var lines = RoadRockProbe.RunPass(map.transform.position, radius, s_carves, out int cleared, rules);
+        RoadRockProbe.RunPass(map.transform.position, radius, s_carves, out int cleared, rules);
         var pass = new Pass
         {
-            Map = map, Zone = zone, Radius = radius, Line = lines[0], Version = version, Cleared = cleared,
+            Map = map, Zone = zone, Radius = radius, Line = RoadRockProbe.LastSaid, Version = version, Cleared = cleared,
             GroundMisses = RoadRockProbe.LastGroundMisses, NotOwner = RoadRockProbe.LastNotOwner, Unowned = RoadRockProbe.LastUnowned,
         };
         // The carves go over the next frames; the zone is judged once they are done.
@@ -220,7 +220,7 @@ public static class RoadRockClearing
         long started = RoadRockStats.Now;
         // As the pass: objects created or moved since the last physics step are synced first.
         Physics.SyncTransforms();
-        RoadRockStats.SyncTicks += RoadRockStats.Now - started;
+        DevBuild.AddTime(ref RoadRockStats.SyncTicks, started);
         Vector3 centre = pass.Map.transform.position;
         float dropRadius = RoadRockProbe.DropRadius(pass.Radius);
         int dropsBefore = RoadRockCarve.DropsNear(centre, dropRadius);
@@ -257,14 +257,14 @@ public static class RoadRockClearing
         bool notOwner = pass.NotOwner > 0 || pass.Skipped > 0;
         float settledBy = Time.time;
         int unsimulated = 0;
-        int settling = pass.GroundMisses == 0 && !notOwner ? Settling(map.transform.position, null, out settledBy, out unsimulated) : 0;
-        string skipped = pass.Skipped > 0 ? $" ({pass.Skipped} carve(s) skipped: the rock went or passed to another peer)" : "";
+        int settling = pass.GroundMisses == 0 && !notOwner ? Settling(map.transform.position, out settledBy, out unsimulated) : 0;
+        string skipped = DevBuild.Built && pass.Skipped > 0 ? $" ({pass.Skipped} carve(s) skipped: the rock went or passed to another peer)" : "";
         var verdict = RoadRockPolicy.JudgeZone(pass.GroundMisses, notOwner, settling, unsimulated, pass.Unowned);
         if (verdict == RoadRockPolicy.ZoneVerdict.Done)
         {
             MarkDone(map, version, pass.Radius);
             s_retryAt.Remove(map.GetInstanceID());
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: zone {zone} done: {pass.Line}");
+            DevBuild.Say($"Road rocks: zone {zone} done: {pass.Line}");
         }
         else if (verdict == RoadRockPolicy.ZoneVerdict.WaitForPlayerZone)
         {
@@ -275,7 +275,7 @@ public static class RoadRockClearing
             s_waitedVersion = version;
             s_retryAt[map.GetInstanceID()] = float.PositiveInfinity;
             s_waiting.Add(map.GetInstanceID());
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: zone {zone} waits for the player's zone to change " +
+            DevBuild.Say($"Road rocks: zone {zone} waits for the player's zone to change " +
                 $"({unsimulated} object(s) to fall or push up outside the active area round the player, which the game does not move until it is in it" +
                 $"{(pass.Unowned > 0 ? $", {pass.Unowned} rock(s) nobody owns until the active area reaches it" : "")}){skipped}: {pass.Line}");
         }
@@ -286,11 +286,11 @@ public static class RoadRockClearing
             // after they wake): look again once they have, not every retry delay.
             float wait = settling > 0 ? Mathf.Clamp(settledBy - Time.time, RetryDelay, 30f) : RetryDelay;
             s_retryAt[map.GetInstanceID()] = Time.unscaledTime + wait;
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: zone {zone} again later ({pass.GroundMisses} road points without ground" +
+            DevBuild.Say($"Road rocks: zone {zone} again later ({pass.GroundMisses} road points without ground" +
                 $"{(notOwner ? ", a rock owned elsewhere" : "")}{(settling > 0 ? $", {settling} object(s) still to fall or push up, again in {Mathf.Clamp(settledBy - Time.time, RetryDelay, 30f):F1} s" : "")}{(unsimulated > 0 ? $", {unsimulated} more outside the active area round the player" : "")}){skipped}: {pass.Line}");
         }
         if (pass.Cleared > 0)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: cleared {pass.Cleared} in zone {zone}");
+            DevBuild.Say($"Road rocks: cleared {pass.Cleared} in zone {zone}");
     }
 
     /// <summary>The zone of ZNet's reference position: the one StaticPhysics is simulated round (SlowUpdater).</summary>
@@ -303,6 +303,10 @@ public static class RoadRockClearing
         foreach (int id in s_waiting) s_retryAt.Remove(id);
         s_waiting.Clear();
     }
+
+    /// <summary>StaticPhysics.m_updateTime: when an object's first fall check is due (Time.time).</summary>
+    private static readonly System.Reflection.FieldInfo? s_updateTime =
+        typeof(StaticPhysics).GetField("m_updateTime", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
     /// <summary>
     /// Objects round a zone that the game will still move: StaticPhysics drops
@@ -317,15 +321,9 @@ public static class RoadRockClearing
     /// is counted in <c>unsimulated</c> instead, since the game does not move it
     /// until the player comes closer.
     /// </summary>
-    private static int Settling(Vector3 zoneCentre, out int unsimulated) => Settling(zoneCentre, null, out _, out unsimulated);
-
-    /// <summary>StaticPhysics.m_updateTime: when an object's first fall check is due (Time.time).</summary>
-    private static readonly System.Reflection.FieldInfo? s_updateTime =
-        typeof(StaticPhysics).GetField("m_updateTime", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-
     /// <param name="settledBy">Time.time by which every one of them will have moved: their first
     /// check (m_updateTime) is past, plus the fall itself (0.2 m every 0.05 s).</param>
-    private static int Settling(Vector3 zoneCentre, List<string>? named, out float settledBy, out int unsimulated)
+    private static int Settling(Vector3 zoneCentre, out float settledBy, out int unsimulated)
     {
         settledBy = Time.time;
         unsimulated = 0;
@@ -353,12 +351,6 @@ public static class RoadRockClearing
                 settledBy = Mathf.Max(settledBy, Mathf.Max(due, Time.time) + fall + 0.5f);
             }
             else unsimulated++;
-            if (named != null && named.Count < 12)
-            {
-                Vector3 p = physics.transform.position;
-                named.Add(System.FormattableString.Invariant(
-                    $"  settling: {RoadRockCarve.PrefabName(view.gameObject, view)} at ({p.x:F1},{p.y:F2},{p.z:F1}) -> y {(physics.IsFalling ? p.y : FallTarget(physics, out float t2) ? t2 : p.y):F2}{(physics.IsFalling ? " (falling)" : "")}{(simulated ? "" : " (outside the active area)")} fall={physics.m_fall} pushUp={physics.m_pushUp} checkSolids={physics.m_checkSolids}"));
-            }
         }
         return count;
     }
@@ -378,30 +370,6 @@ public static class RoadRockClearing
         if (physics.m_fall && p.y > floor + 0.05f) { y = floor; return true; }
         if (physics.m_pushUp && NaturalGround.Live(p, out float under) && p.y < under - 0.05f) { y = under; return true; }
         return false;
-    }
-
-    /// <summary>
-    /// Why the automatic pass does or does not look at the zone round a point
-    /// (a diagnostic: a static method a console tool can call with a point).
-    /// </summary>
-    public static List<string> Describe(Vector3 point)
-    {
-        var lines = new List<string>();
-        var zone = ZoneSystem.GetZone(point);
-        var map = Heightmap.FindHeightmap(point);
-        int version = RoadSpatialGrid.RoadNetworkVersion;
-        lines.Add($"zone {zone}: roads available {RoadLifecycleManager.HasNetwork}, network {version}, road points in zone {RoadSpatialGrid.GetRoadPointsInZone(zone).Count}");
-        if (map == null) { lines.Add("no heightmap here"); return lines; }
-        bool listed = Heightmap.GetAllHeightmaps().Contains(map);
-        bool done = s_done.TryGetValue(map.GetInstanceID(), out var finished);
-        lines.Add($"heightmap {map.GetInstanceID()} in the pass's list {listed}, distant LOD {map.IsDistantLod}, rebuild queued {map.HaveQueuedRebuild()}, " +
-                  $"area ready {(ZNetScene.instance != null && ZNetScene.instance.IsAreaReady(map.transform.position))}, terrain settled {RoadTerrainModifier.TerrainSettled(map.transform.position)}, " +
-                  $"done {(done ? (finished.version == version ? "yes" : $"for network {finished.version}, {finished.reach:F0} m round it") : "no")}, still to settle {Settling(map.transform.position, out int outside)} (and {outside} outside the active area round the player, " +
-                  $"waiting {s_waiting.Contains(map.GetInstanceID())}); {s_done.Count} zones marked; " +
-                  $"{Heightmap.GetAllHeightmaps().Count} heightmaps listed");
-        Settling(map.transform.position, lines, out float by, out _);
-        lines.Add($"  settled by t={by:F1} (now {Time.time:F1})");
-        return lines;
     }
 
     private static void MarkDone(Heightmap map, int version, float reach)

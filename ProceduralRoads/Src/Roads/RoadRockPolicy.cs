@@ -383,7 +383,7 @@ public static class RoadRockPolicy
     private static bool Free(bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
         !protectedLocation && !playerPiece && (!hasNetworkView || (validView && owned));
 
-    /// <summary>Every rock prefab clearing may touch, for road_rock_kinds: the lists above, written once.</summary>
+    /// <summary>Every rock prefab clearing may touch, the lists above written once.</summary>
     public static readonly string[] KnownRocks = NaturalBoulders.Concat(MistlandsBoulders).Concat(MistlandsCliffs).ToArray();
 
     /// <summary>

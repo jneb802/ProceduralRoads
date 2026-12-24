@@ -561,14 +561,14 @@ public sealed class EndGateTests : IDisposable
             var beside = new List<Vector2>();
             for (float z = -60f; z <= -30f + 0.01f; z += 2f) beside.Add(new Vector2(46f, z));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(beside, beside.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-                beside.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 48f, false));
+                4f, 48f, false));
             Assert.Same(kept, StructureEnds.Gates(Crossing(), world, cap, RoadRules.Ambient));
 
             // The older road, along the valley floor and over the ridge through the far end's landing, at the ground's height.
             var older = new List<Vector2>();
             for (float z = -60f; z <= 60f + 0.01f; z += 2f) older.Add(new Vector2(33f, z));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-                older.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
+                4f, 120f, false));
 
             // Served after the road was laid, and the build on the road the search bought before it.
             StructureEnds.CrossingGates served = StructureEnds.Gates(Crossing(), world, cap, RoadRules.Ambient);

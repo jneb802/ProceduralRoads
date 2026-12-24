@@ -162,7 +162,6 @@ public class Island
 
 public static class IslandDetector
 {
-    private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
     
     public static Vector2 CellToWorld(Vector2Int cell, float cellSize, float worldOffset)
     {
@@ -191,7 +190,7 @@ public static class IslandDetector
         var clock=System.Diagnostics.Stopwatch.StartNew();
         List<Island>? islands=null;
         foreach(var step in RoadIslandDetector.DetectSteps(world,preparation,value=>islands=value,rules:rules,toLand:rules.IslandScanToLand)) yield return step;
-        Log.LogDebug($"Road island detection: {islands!.Count} groups at {RoadIslandDetector.SampleSpacing} m in {clock.Elapsed.TotalSeconds:F1}s");
+        DevBuild.Say($"Road island detection: {islands!.Count} groups at {RoadIslandDetector.SampleSpacing} m in {clock.Elapsed.TotalSeconds:F1}s");
         complete(islands);
     }
 

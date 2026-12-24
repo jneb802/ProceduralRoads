@@ -46,7 +46,7 @@ public class PaintCentringTests
                 {
                     RoadSpatialGrid.FinalizeRoadNetwork();
                     RoadSpatialGrid.CommitAppend(new[] { new RoadSpatialGrid.PlannedPath(line, heights,
-                        new List<RoadPointDebugInfo>(), 4f, 80f, false) }, RoadSpatialGrid.RoadNetworkVersion);
+                        4f, 80f, false) }, RoadSpatialGrid.RoadNetworkVersion);
                     RoadTerrainModifier.ApplyAdditionsToLoadedZones();
                 }
                 else

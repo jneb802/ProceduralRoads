@@ -25,7 +25,7 @@ public partial class LocationsFirstTests
         {
             RoadSpatialGrid.Clear();
             var points = new List<Vector2> { landing + new Vector2(-3f, 4f), landing + new Vector2(0f, 4f), landing + new Vector2(3f, 4f) };
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground - under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 6f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground - under), 4f, 6f, false));
             return RoadNetworkGenerator.LandingReached(cave);
         }
         Assert.False(ReachedFrom(30f));

@@ -113,14 +113,14 @@ public static partial class StructureEnds
             (RoadSpatialGrid.LastRefusal, RoadSpatialGrid.RefusedAt) = (why, at);
             LocationLevelling.PreparationMissedHere = missed;
         }
-        System.Threading.Interlocked.Increment(ref FixedJudged);
+        DevBuild.Count(ref FixedJudged);
         // A stretch the planner refuses on its own is not judged here: the build has remedies the plain planner does not (an approach
         // staircase up to a Location's end, a stair added, the road shaped again), and judging it here refused ways the build then
         // builds. Only the earthwork of a stretch the planner plans is judged: no remedy moves a pinned point.
-        if (plan == null) System.Threading.Interlocked.Increment(ref FixedPlannerRefused);
+        if (plan == null) DevBuild.Count(ref FixedPlannerRefused);
         bool ok = plan == null || RoadNetworkGenerator.EarthworkAcross(plan, RoadNetworkGenerator.GroundBeforeRoads(fixedPoint.World), cap).Past == 0;
-        if ((!ok || plan == null) && RoadNetworkGenerator.RoadsLog)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if ((!ok || plan == null) && DevBuild.RoadsLog)
+            DevBuild.Say(FormattableString.Invariant(
                 $"[ENDFIXED] {(t_inSiteFixed ? "site" : "build")} road {RoadLabel ?? "(unlabelled)"}: the way from the end at ({end.Edge.x:F1}, {end.Edge.y:F1}) foot ({end.Meet.x:F1}, {end.Meet.y:F1}) at {end.MeetHeight:F2} to the fixed point ({fixedPoint.At.x:F1}, {fixedPoint.At.y:F1}){(fixedPoint.Height is float h ? FormattableString.Invariant($" at {h:F2}") : "")} {(plan == null ? $"is refused by the planner, left to the build ({refused ?? "?"}{(refusedAt is Vector2 ra ? FormattableString.Invariant($" at ({ra.x:F1}, {ra.y:F1})") : "")})" : "is past the earthwork cap")}"));
         return ok;
     }

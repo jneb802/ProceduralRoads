@@ -39,6 +39,15 @@ namespace ProceduralRoads;
 /// </summary>
 public static class StairRailing
 {
+    /// <summary>The signed turn from <paramref name="from"/> to <paramref name="to"/>, -180..180 degrees.</summary>
+    internal static float Delta(float from, float to)
+    {
+        float d = (to - from) % 360f;
+        if (d > 180f) d -= 360f;
+        else if (d < -180f) d += 360f;
+        return d;
+    }
+
     /// <summary>A level rail along a floor's edge, 2 m.</summary>
     public const string LevelRailPrefab = BridgeLayout.BeamPrefab;
 
@@ -382,7 +391,7 @@ public static class StairRailing
         foreach (StructurePiece b in standing)
         {
             if (b.Position.y <= a.Position.y + 0.01f || b.Position.y - a.Position.y > 2f - 0.05f) continue;
-            if (FloatBits.Abs(FloatBits.Abs(RailingCatalogue.Delta(a.YawDegrees, b.YawDegrees)) - 180f) > 1f) continue;
+            if (FloatBits.Abs(FloatBits.Abs(StairRailing.Delta(a.YawDegrees, b.YawDegrees)) - 180f) > 1f) continue;
             Vector2 d = new(b.Position.x - a.Position.x, b.Position.z - a.Position.z);
             if (FloatBits.Abs(Vector2.Dot(d, StairLayout.Right(a.YawDegrees))) <= StairLayout.PieceRun - 0.05f
                 && FloatBits.Abs(Vector2.Dot(d, StairLayout.Forward(a.YawDegrees))) <= 2f * ParapetHalf - 0.05f) return true;

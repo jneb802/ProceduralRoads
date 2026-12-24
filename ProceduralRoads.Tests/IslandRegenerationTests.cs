@@ -67,7 +67,7 @@ public class IslandRegenerationTests : System.IDisposable
     {
         if (ZoneSystem.instance != null) RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.GenerateOnLoad = true;
+        DevBuild.GenerateOnLoad = true;
     }
 
     public void Dispose() => _world.Dispose();
@@ -125,10 +125,10 @@ public class IslandRegenerationTests : System.IDisposable
     public void LoadTimeGenerationCanBeSwitchedOffAndIslandRegenerationStillWorks()
     {
         SetUp();
-        using var overrides = StaticOverride.Keep(() => RoadNetworkGenerator.GenerateOnLoad);
+        using var overrides = StaticOverride.Keep(() => DevBuild.GenerateOnLoad);
         try
         {
-            RoadNetworkGenerator.GenerateOnLoad = false;
+            DevBuild.GenerateOnLoad = false;
             StartLoad();
             Assert.False(RoadLifecycleManager.IsGenerating);
             Assert.False(RoadNetworkGenerator.RoadsAvailable);
@@ -137,7 +137,7 @@ public class IslandRegenerationTests : System.IDisposable
             Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0);
 
-            RoadNetworkGenerator.GenerateOnLoad = true;
+            DevBuild.GenerateOnLoad = true;
             RoadNetworkGenerator.Reset();
             StartLoad();
             Assert.True(RoadLifecycleManager.IsGenerating);
@@ -273,7 +273,7 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp();
         try
         {
-            RoadNetworkGenerator.GenerateOnLoad = false;
+            DevBuild.GenerateOnLoad = false;
             StartLoad();
             Assert.False(RoadLifecycleManager.IsGenerating);
             Assert.True(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string summary), summary);
@@ -324,7 +324,7 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp(("StartTemple", 0f, 0f, 25f), ("PortBefore", 240f, -60f, 12f));
         try
         {
-            RoadNetworkGenerator.GenerateOnLoad = false;
+            DevBuild.GenerateOnLoad = false;
             var port = ZoneSystem.instance!.GetLocationList().Single(l => l.m_location.m_prefab.name == "PortBefore");
             port.m_location.m_iconPlaced = true;
             using var config = new TestConfig();
@@ -350,7 +350,7 @@ public class IslandRegenerationTests : System.IDisposable
         SetUp(("StartTemple", 0f, 0f, 25f), ("ModCamp", 240f, -60f, 12f));
         try
         {
-            RoadNetworkGenerator.GenerateOnLoad = false;
+            DevBuild.GenerateOnLoad = false;
             Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, Vector3.zero, out string without));
             Assert.Contains("no road-eligible locations", without);
 

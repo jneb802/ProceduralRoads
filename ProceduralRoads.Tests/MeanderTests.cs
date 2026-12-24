@@ -118,7 +118,7 @@ public class MeanderTests
 
     /// <summary>A plan of these points and heights, 4 m wide, for the sway's earth comparison.</summary>
     private static RoadSpatialGrid.PlannedPath Plan(System.Collections.Generic.List<UnityEngine.Vector2> points, System.Collections.Generic.List<float> heights) =>
-        new(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 0f, false);
+        new(points, heights, 4f, 0f, false);
 
     private static System.Collections.Generic.List<UnityEngine.Vector2> Swayed(System.Func<UnityEngine.Vector2, float> ground)
     {

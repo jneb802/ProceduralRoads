@@ -209,7 +209,7 @@ public static partial class StructureEnds
                             mine.Result = had;
                             return had;
                         }
-                        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                        long started = DevBuild.Began;
                         Func<Vector2, float> G = RoadNetworkGenerator.GroundBeforeRoads(world);
                         // Probed when reached: the far end is asked only when a search reaches a near gate or the build plans the
                         // ends (CrossingGates.Far); its reads kept with the gates as the near end's are.
@@ -227,20 +227,20 @@ public static partial class StructureEnds
                             RoadCrossing farCrossing = SnapshotForGates(crossing);
                             lazy = new CrossingGates(nearOnly, nearRead.Count > 0 ? nearRead : null, () =>
                             {
-                                long asked = System.Diagnostics.Stopwatch.GetTimestamp();
+                                long asked = DevBuild.Began;
                                 EndGate[] farOnly = RoadSpatialGrid.CellsRead.Reading(() => EndGates(farCrossing, f, toBank, fromBank, G, cap, most, world, rules, false), out RoadSpatialGrid.CellsRead farRead);
-                                System.Threading.Interlocked.Add(ref SiteTicks, System.Diagnostics.Stopwatch.GetTimestamp() - asked);
-                                System.Threading.Interlocked.Increment(ref FarAsked);
-                                if (farOnly.Length == 0) System.Threading.Interlocked.Increment(ref SitesUnmet);
-                                System.Threading.Interlocked.Add(ref GatesFar, farOnly.Length);
+                                DevBuild.Count(ref SiteTicks, DevBuild.Began - asked);
+                                DevBuild.Count(ref FarAsked);
+                                if (farOnly.Length == 0) DevBuild.Count(ref SitesUnmet);
+                                DevBuild.Count(ref GatesFar, farOnly.Length);
                                 return (farOnly, farRead);
                             });
                         }
-                        System.Threading.Interlocked.Add(ref SiteTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started);
-                        System.Threading.Interlocked.Increment(ref SitesAsked);
-                        if (again) System.Threading.Interlocked.Increment(ref SitesAskedAgain);
-                        if (nearOnly.Length == 0) System.Threading.Interlocked.Increment(ref SitesUnmet);
-                        System.Threading.Interlocked.Add(ref GatesNear, nearOnly.Length);
+                        DevBuild.Count(ref SiteTicks, DevBuild.Began - started);
+                        DevBuild.Count(ref SitesAsked);
+                        if (again) DevBuild.Count(ref SitesAskedAgain);
+                        if (nearOnly.Length == 0) DevBuild.Count(ref SitesUnmet);
+                        DevBuild.Count(ref GatesNear, nearOnly.Length);
                         known.Set(key, lazy);
                         mine.Result = lazy;
                         return lazy;
@@ -755,9 +755,10 @@ public static partial class StructureEnds
 
     /// <summary>A planned end the build did not meet by its plan: counted, and why, from what the end rule's last call read, after
     /// the reasons of the tries before it (a raised deck, then at grade; moved banks; a flight's try).</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     private static void PlanMissed(string which)
     {
-        System.Threading.Interlocked.Increment(ref PlannedMissed);
+        DevBuild.Count(ref PlannedMissed);
         string why = t_waysOffered == 0 ? "way not offered"
             : t_waysUnderFloor == t_waysOffered ? "under the floor"
             : t_fixedRefused > 0 ? "earthwork to the pinned point"
@@ -772,14 +773,15 @@ public static partial class StructureEnds
 
     /// <summary>D11: the build gave <paramref name="unmet"/> up (RoadNetworkGenerator.MeetEnds): a backstop use, a defect where the
     /// search planned it, counted and classed, one [S5BACK] line under the roads log.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void Backstop(RoadCrossing unmet, RoadRules rules)
     {
         bool planned = t_planned?.Contains(unmet) ?? false;
-        System.Threading.Interlocked.Increment(ref planned ? ref BackstopPlanned : ref BackstopUnplanned);
+        DevBuild.Count(ref planned ? ref BackstopPlanned : ref BackstopUnplanned);
         string why = planned ? t_planWhy ?? "?" : "unplanned";
         BackstopWhy.AddOrUpdate(why, 1, (_, v) => v + 1);
-        if (RoadNetworkGenerator.RoadsLog)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (DevBuild.RoadsLog)
+            DevBuild.Say(FormattableString.Invariant(
                 $"[S5BACK] road {RoadLabel ?? "(unlabelled)"}: {unmet} given up at the build, {(planned ? "planned at its gates" : "not planned")}: {why}"));
     }
 
@@ -798,18 +800,5 @@ public static partial class StructureEnds
         RoadStairRuns.RowStairsRefusedBy.Clear();
         BackstopWhy.Clear();
         ForgetGates();
-    }
-
-    /// <summary>The gates' summary lines ([ENDSITE], [S5BACK]).</summary>
-    internal static IEnumerable<string> GateSummary()
-    {
-        yield return FormattableString.Invariant($"[ENDSITE] crossings asked at their gates {SitesAsked}, with no gate at an end {SitesUnmet}, asked again after a road was stored where their landings raise roads {SitesAskedAgain}; gates near {GatesNear}, far {GatesFar}; {SiteTicks * 1.0 / System.Diagnostics.Stopwatch.Frequency:F1} s summed over threads");
-        yield return FormattableString.Invariant($"[ENDSITE] far ends asked when a near gate was reached or the ends planned: {FarAsked}");
-        yield return FormattableString.Invariant($"[ENDSITE] search: crossings offered from an expanded near gate {RoadPathfinder.GateOffersNow}, waiting for one {RoadPathfinder.GateOffersWaiting}; far gate states pushed {RoadPathfinder.GateLandings}");
-        yield return FormattableString.Invariant($"[STAIRGATE] search: crossings offered from a near stair gate {RoadPathfinder.StairGateOffers}, far stair gate states pushed {RoadPathfinder.StairGateLandings}; on returned paths: near {RoadPathfinder.StairGateNearBought}, far {RoadPathfinder.StairGateFarBought}; build: stair-gate ends tried {StairGateEnds}, met flush {StairGateEndsMet} (up {StairGateEndsUp}); staircases off a deck's row laid {RoadStairRuns.RowStairsLaid}, refused {RoadStairRuns.RowStairsRefusedCount}");
-        foreach (var kv in RoadStairRuns.RowStairsRefusedBy.OrderByDescending(k => k.Value))
-            yield return FormattableString.Invariant($"[STAIRGATE]   {kv.Value} {kv.Key}");
-        yield return FormattableString.Invariant($"[S5BACK] planned ends at the build {PlannedEnds}, not met by their plan {PlannedMissed}; backstop uses: planned {BackstopPlanned}, unplanned {BackstopUnplanned}");
-        foreach (var kv in BackstopWhy.OrderByDescending(k => k.Value)) yield return FormattableString.Invariant($"[S5BACK]   {kv.Value} {kv.Key}");
     }
 }

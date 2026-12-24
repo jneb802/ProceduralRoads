@@ -17,11 +17,11 @@ namespace ProceduralRoads.Tests;
 /// </summary>
 public class StagedIslandsTests : IDisposable
 {
-    private readonly int _workers = RoadParallel.Configured;
+    private readonly int _workers = DevBuild.IslandWorkers;
 
     // Islands started here without a queue taking their session (StagedIslands.StartLater) leave the background budget made
     // at their first start; no Release ends it (RoadParallel.EndBudget), so the class does.
-    public void Dispose() { RoadParallel.EndBudget(); RoadParallel.Configured = _workers; }
+    public void Dispose() { RoadParallel.EndBudget(); DevBuild.IslandWorkers = _workers; }
 
     private const float Cell = 100f;
 
@@ -216,7 +216,7 @@ public class StagedIslandsTests : IDisposable
 
     private static RoadNetworkGenerator.GenerationWork Work(WorldGenerator world, int workers, params (Island island, int destinations)[] islands)
     {
-        RoadParallel.Configured = workers;
+        DevBuild.IslandWorkers = workers;
         var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, world, RoadRules.Plain);
         foreach (var (island, destinations) in islands)
             work.Islands.Add(new RoadNetworkGenerator.IslandWork(island,
@@ -406,7 +406,7 @@ public class StagedIslandsTests : IDisposable
     {
         using var scope = new ValheimWorldScope().WithWorld(new HalfMistWorld()).WithZoneSystem().WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 8;
+        DevBuild.IslandWorkers = 8;
         using var go = new System.Threading.ManualResetEventSlim();
         System.Action<System.Threading.CancellationToken> Waits() => stop => { go.Wait(stop); };
         try
@@ -443,7 +443,7 @@ public class StagedIslandsTests : IDisposable
     {
         using var scope = new ValheimWorldScope().WithWorld(new HalfMistWorld()).WithZoneSystem().WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 8;
+        DevBuild.IslandWorkers = 8;
         var log = scope.CaptureLog();
         const int Islands = 4;
         using var started = new System.Threading.CountdownEvent(Islands);
@@ -495,7 +495,7 @@ public class StagedIslandsTests : IDisposable
     {
         using var scope = new ValheimWorldScope().WithWorld(new HalfMistWorld()).WithZoneSystem().WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 8;
+        DevBuild.IslandWorkers = 8;
         var log = scope.CaptureLog();
         const int Islands = 3;
         using var started = new System.Threading.CountdownEvent(Islands);
@@ -614,9 +614,9 @@ public class StagedIslandsTests : IDisposable
         var config = new TestConfig();
         RoadNetworkGenerator.Reset();
         RoadTerrainModifier.ResetForWorld();
-        RoadNetworkGenerator.GenerateOnLoad = true;
+        DevBuild.GenerateOnLoad = true;
         ProceduralRoadsPlugin.IslandRoadPercentage.Value = 100;
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         foreach (var (name, x, z) in new[]
         {
             ("StartTemple", -1800f, 0f), ("WoodVillage1", -1600f, 150f),
@@ -940,9 +940,9 @@ public class StagedIslandsTests : IDisposable
         using var config = new TestConfig();
         RoadNetworkGenerator.Reset();
         RoadTerrainModifier.ResetForWorld();
-        RoadNetworkGenerator.GenerateOnLoad = true;
+        DevBuild.GenerateOnLoad = true;
         ProceduralRoadsPlugin.IslandRoadPercentage.Value = 100;
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         try
         {
             foreach (var (name, x, z) in new[]

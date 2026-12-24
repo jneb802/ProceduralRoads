@@ -244,7 +244,7 @@ public static partial class RoadStairRuns
             conflict = AcrossItsRoad;
             if (tally)
             {
-                System.Threading.Interlocked.Increment(ref LocationChecksAcross);
+                DevBuild.Count(ref LocationChecksAcross);
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant($"[STAIRS] across its road: location check at ({end.x:F1}, {end.y:F1}) to {centre}: {piece}"));
             }
         }

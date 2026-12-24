@@ -68,12 +68,12 @@ public class IslandRouteTests
         scope.WithWorld(world);
         NewProcess(world, island);
         // One pricing thread unless a test says: which pairs a checkpoint of the pricing holds is then the same each time.
-        int workers = RoadParallel.Configured;
-        RoadParallel.Configured = Pricers;
+        int workers = DevBuild.IslandWorkers;
+        DevBuild.IslandWorkers = Pricers;
         try { return run(world); }
         finally
         {
-            RoadParallel.Configured = workers;
+            DevBuild.IslandWorkers = workers;
             RoadNetworkGenerator.RouteCheckpoint = null;
             CrossIslandReads.Current = 0;
             CrossIslandReads.EndStaging();

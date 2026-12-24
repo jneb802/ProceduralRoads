@@ -37,7 +37,7 @@ public sealed class WalkStepRefusalTests : IDisposable
     }
 
     private static RoadSpatialGrid.PlannedPath Piece(params (float x, float z, float y)[] at) => new(
-        at.Select(p => new Vector2(p.x, p.z)).ToList(), at.Select(p => p.y).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
+        at.Select(p => new Vector2(p.x, p.z)).ToList(), at.Select(p => p.y).ToList(), 4f, 0f, false);
 
     private static string? Step(params RoadSpatialGrid.PlannedPath[] plans) => RoadNetworkGenerator.WalkStep(plans.ToList(), out _);
 
@@ -126,7 +126,7 @@ public sealed class WalkStepRefusalTests : IDisposable
         var points = new List<Vector2>();
         for (float x = -6f; x <= 14f + 1e-3f; x += spacing) points.Add(new Vector2(x, z));
         var heights = points.Select(p => PitchHeight(p.x)).ToList();
-        var path = new RoadSpatialGrid.PlannedPath(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f,
+        var path = new RoadSpatialGrid.PlannedPath(points, heights, 4f,
             points.Zip(points.Skip(1), Vector2.Distance).Sum(), false);
         if (scheduled)
             path.Grades = points.Select((p, i) => i > 0 && points[i - 1].x >= -1e-3f && p.x <= 8f + 1e-3f ? 0.5f : 0.35f).ToList();
@@ -146,7 +146,7 @@ public sealed class WalkStepRefusalTests : IDisposable
     {
         int n = Mathf.CeilToInt(Vector2.Distance(from, to));
         var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(from, to, k / (float)n)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => height).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(),
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => height).ToList(),
             4f, Vector2.Distance(from, to), false);
     }
 

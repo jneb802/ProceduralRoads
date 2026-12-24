@@ -208,7 +208,7 @@ public static partial class StructureEnds
     /// <summary>Log only: the end the last <see cref="MeetEndsRemembered"/> on this thread left unmet, which end and of which
     /// crossing ("the far end of Bridge ..."), null where it met every end (the death line names it, RoadNetworkGenerator).</summary>
     [ThreadStatic] internal static string? LastUnmetSaid;
-    /// <summary>Log only: which end of each crossing the passes of one <see cref="MeetEnds"/> left unmet (<see cref="LogUnmet"/>).</summary>
+    /// <summary>Log only: which end of each crossing the passes of one <see cref="MeetEnds"/> left unmet (<see cref="NoteUnmet"/>).</summary>
     [ThreadStatic] private static Dictionary<RoadCrossing, string>? t_unmetWhich;
 
     private static RoadCrossing? Said(RoadCrossing? unmet)
@@ -250,7 +250,7 @@ public static partial class StructureEnds
         if (remembered.TryGet(asked, out EndsAnswered? known))
         {
             RoadLifecycleManager.ThrowIfCancellationRequested();
-            System.Threading.Interlocked.Increment(ref s_recalled);
+            DevBuild.Count(ref s_recalled);
             path.Clear();
             path.AddRange(known.Path);
             for (int i = 0; i < crossings.Count; i++) known.Crossings[i].Put(crossings[i]);

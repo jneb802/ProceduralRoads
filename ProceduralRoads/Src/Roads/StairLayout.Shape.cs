@@ -106,11 +106,11 @@ public static partial class StairLayout
         Func<float, float, float> ground, float buried, float? shapedLimit = null)
     {
         float cap = shapedLimit ?? RoadRules.OfNetwork.ShapedLimit;
-        if (buried + CutBelowSurface > cap) { System.Threading.Interlocked.Increment(ref ShapedTerraceCapped); return -1f; }
+        if (buried + CutBelowSurface > cap) { DevBuild.Count(ref ShapedTerraceCapped); return -1f; }
         if (!FaceWorst(start, dir, right, width, baseHeight, rise, ground, cap, out bool met, out float worst))
         {
-            if (!met) System.Threading.Interlocked.Increment(ref ShapedNeverMet);
-            else System.Threading.Interlocked.Increment(ref ShapedFaceCapped);
+            if (!met) DevBuild.Count(ref ShapedNeverMet);
+            else DevBuild.Count(ref ShapedFaceCapped);
             return -1f;
         }
         return worst;
@@ -119,7 +119,7 @@ public static partial class StairLayout
     /// <summary>The battered face's cut points beside a shaped row, into the plan's cuts (the terrace is the row's own cuts).</summary>
     internal static void AddShape(StairPlan plan, Vector2 start, float heading, float baseHeight, float rise, float width, Func<float, float, float> ground)
     {
-        plan.ShapedRows++;
+        DevBuild.Add(ref plan.ShapedRows);
         Face(start, Forward(heading), Right(heading), width, baseHeight, rise, ground, (p, target, g) =>
         {
             plan.Cuts.Add(new Vector3(p.x, target, p.y));
@@ -144,8 +144,8 @@ public static partial class StairLayout
             FillerPiece f = StairFiller.At(around[i], pivot);
             if (!FaceWorst(f.Back, Forward(f.Heading), Right(f.Heading), f.Across, height, 0f, ground, cap, out bool met, out float partWorst, f.Depth))
             {
-                if (!met) System.Threading.Interlocked.Increment(ref WedgeNeverMet);
-                else System.Threading.Interlocked.Increment(ref WedgeFaceCapped);
+                if (!met) DevBuild.Count(ref WedgeNeverMet);
+                else DevBuild.Count(ref WedgeFaceCapped);
                 return -1f;
             }
             if (partWorst > worst) worst = partWorst;
@@ -157,7 +157,7 @@ public static partial class StairLayout
     internal static void AddWedgeShape(StairPlan plan, Vector2 pivot, float from, float height, int turn, float width, bool offFloor, StairKit kit,
         Func<float, float, float> ground)
     {
-        plan.ShapedWedges++;
+        DevBuild.Add(ref plan.ShapedWedges);
         foreach (FillerPiece f in StairFiller.Choose(pivot, from, turn, width, offFloor, kit.Fillers))
             Face(f.Back, Forward(f.Heading), Right(f.Heading), f.Across, height, 0f, ground, (p, target, g) =>
             {

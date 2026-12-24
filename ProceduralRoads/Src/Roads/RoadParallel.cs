@@ -6,13 +6,10 @@ namespace ProceduralRoads;
 /// Building and joining stay ordered within each island because they read the
 /// growing road network.
 ///
-/// 0 means "decide from the machine". 1 disables it and restores exactly the
-/// serial behaviour, which is what the determinism tests run against.
+/// How many is decided from the machine, or set by a developer (DevBuild.IslandWorkers).
 /// </summary>
 public static class RoadParallel
 {
-    public static int Configured = 0;
-
     /// <summary>How many islands may be built at once. Islands are isolated
     /// networks -- no road on one can join a road on another, and the network
     /// hash is computed in canonical order -- so building them together gives
@@ -41,7 +38,7 @@ public static class RoadParallel
     private static int BackgroundShare(BackgroundBudget? budget, int islands) =>
         budget == null ? Half : System.Math.Max(budget.Min, budget.Workers / System.Math.Max(1, islands));
 
-    private static int All => Configured > 0 ? Configured : System.Math.Max(1, System.Environment.ProcessorCount - 1);
+    private static int All => DevBuild.IslandWorkers > 0 ? DevBuild.IslandWorkers : System.Math.Max(1, System.Environment.ProcessorCount - 1);
     private static int Half => System.Math.Max(1, All / 2);
 
     private static volatile BelowNormal? s_threads;
@@ -95,7 +92,7 @@ public static class RoadParallel
 
     /// <summary>The session's background budget, made at its first ask (<see cref="BeginBackground"/>, <see cref="AnotherIsland"/>).</summary>
     private static BackgroundBudget Budget =>
-        s_budget ??= BackgroundBudget.ForMachine(Half, Configured > 0 ? Configured : System.Environment.ProcessorCount - 2);
+        s_budget ??= BackgroundBudget.ForMachine(Half, DevBuild.IslandWorkers > 0 ? DevBuild.IslandWorkers : System.Environment.ProcessorCount - 2);
 
     /// <summary>Whether the staged queue may start one more background island with <paramref name="running"/> being built
     /// (StagedIslands.Tick, main thread): the budget's call (<see cref="BackgroundBudget.TakesAnotherIsland"/>: spare workers

@@ -135,7 +135,7 @@ public partial class LocationsFirstWayInTests
         {
             int n = Mathf.Max(1, Mathf.RoundToInt(Vector2.Distance(a, b)));
             var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(a, b, k / (float)n)).ToList();
-            return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => height(p)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+            return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => height(p)),
                 RoadConstants.RoadWidth, points.Count - 1, false) { CrossingAtStart = atStart, CrossingAtEnd = atEnd };
         }
         float Land(Vector2 p) => RoadWater.AtLeastDryFloor(FordCryptGroundWithStartPool(p.x, p.y));

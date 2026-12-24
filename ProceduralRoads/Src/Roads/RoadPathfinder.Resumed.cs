@@ -270,8 +270,8 @@ public partial class RoadPathfinder
             resumed.Iterations = shared - 1;
             resumed.Goal = WriteAgain(mine.Entries, state, reached);
             m_lastIterations = resumed.Iterations;
-            System.Threading.Interlocked.Increment(ref SearchesResumed);
-            System.Threading.Interlocked.Add(ref StepsResumed, resumed.Iterations);
+            DevBuild.Count(ref SearchesResumed);
+            DevBuild.Count(ref StepsResumed, resumed.Iterations);
         }
         return mine;
     }
@@ -284,7 +284,7 @@ public partial class RoadPathfinder
         if (done.Iterations <= LeastResumed) { ReturnSpare(done); return; }
         if (m_journals.Count >= KeptSearches) { ReturnSpare(m_journals[0]); m_journals.RemoveAt(0); }
         m_journals.Add(done);
-        if (!SearchStats.Enabled) return;
+        if (!DevBuild.Timings) return;
         long bytes = 0;
         foreach (SearchJournal j in m_journals) bytes += j.Bytes;
         foreach (SearchJournal j in m_spareJournals) bytes += j.Bytes;

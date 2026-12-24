@@ -10,7 +10,7 @@ namespace ProceduralRoads;
 /// (<see cref="KitFor"/>), chosen when it is first built (<see cref="ChooseKit"/>), and laid as its pieces were solved
 /// when its first zone was built (<see cref="Build"/>). Pure logic.
 /// </summary>
-public sealed class BridgeStructures : IStructureSource
+public sealed partial class BridgeStructures : IStructureSource
 {
     public string LogTag => "[BRIDGES]";
 
@@ -103,7 +103,7 @@ public sealed class BridgeStructures : IStructureSource
     /// <inheritdoc cref="PlanCrossing(RoadCrossing, WorldGenerator, int)"/>
     internal static List<StructurePiece> PlanCrossing(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
     {
-        List<StructurePiece> bridge = PiecesOf(crossing, world, seed, rules);
+        List<StructurePiece> bridge = PlannedPieces(crossing, world, seed, rules);
         // Held back whole by every zone its pieces' bodies reach (StructurePlans.HoldWhole); started by the zones they are
         // laid in, debris on the riverbed not counted.
         StructurePlans.HoldWhole(bridge);
@@ -141,14 +141,6 @@ public sealed class BridgeStructures : IStructureSource
         /// where it fits (<see cref="BridgeLayout.StoneFits"/>).</summary>
         Stone = 5,
     }
-
-    /// <summary>The railed kit a crossing's kit names, or null for any other kit.</summary>
-    public static BridgeLayout.RailedKit? RailedKitOf(Kit? kit) => kit switch
-    {
-        Kit.WoodRail => BridgeLayout.Rail,
-        Kit.WoodBraced => BridgeLayout.Braced,
-        _ => null,
-    };
 
     /// <summary>The material kits this build has, in their fixed order, a new kit last: those a crossing not yet built may
     /// be built in (<see cref="KitsThatFit"/>). The viaduct is not among them: it is a kind of crossing the network
@@ -444,60 +436,74 @@ public sealed class BridgeStructures : IStructureSource
             read = CheckSupport(crossing, world, other, rules);
         }
         if (say)
-            SaySupport(crossing, check, (!check.Breaks ? "built" : built is Kit k ? $"refused, built in {k}" : "refused, no kit")
-                + (saved ? SavedReadAgain : ""));
+            SaySupport(crossing, check, !check.Breaks ? "built" : built is Kit k ? $"refused, built in {k}" : "refused, no kit", saved);
         return built;
     }
 
-    /// <summary>The crossings whose support record was said (<see cref="SaySupport"/>): once each, and once more when a record
-    /// said on ground not known (<see cref="SupportCheck.GroundNotKnown"/>, marked <see cref="s_saidOnUnknownGround"/>) is read.</summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadCrossing, object> s_saidSupport = new();
-    private static readonly object s_saidOnUnknownGround = new();
+    // ------------------------------------------- what a planned bridge lacks
 
-    /// <summary>
-    /// The calibration record of one selected candidate (docs/OWNERS.md, a structure's final support), said once
-    /// per crossing to the log, where the offline maps tool and a game log can read it: its kit, the cheap estimate's verdict
-    /// and margin, the support rule's reading of the same pieces (or that it was not read), and what the builder did. One line,
-    /// <c>[SUPPORT]</c> first. It decides nothing.
-    /// </summary>
-    internal static string SupportLine(RoadCrossing crossing, SupportCheck check, string response) => System.FormattableString.Invariant(
-        $"[SUPPORT] {check.Kit} ({crossing.FromBank.x:F1}, {crossing.FromBank.y:F1}) -> ({crossing.ToBank.x:F1}, {crossing.ToBank.y:F1}): estimate {(check.EstimateFits ? "fits" : "refuses")} ({check.EstimateMargin:F1} {check.EstimateUnit}); ")
-        + (check.FullRead
-            ? System.FormattableString.Invariant($"full {(check.Holds ? "holds" : "breaks")} {check.Falling} of {check.Pieces} (weakest {check.Weakest:F2} of its least, {check.WeakestPrefab}")
-                + (check.Unjudged > 0 ? System.FormattableString.Invariant($"; {check.Unjudged} falling against pieces not read, no verdict") : "") + "); "
-            : $"full not read ({check.Unread}); ")
-        + (check.FullRead && check.EstimateFits != check.Holds ? (check.EstimateFits ? "estimate optimistic; " : "estimate pessimistic; ") : "")
-        + "response " + response;
+    /// <summary>What a crossing's last plan lacks (<see cref="Lack"/>), until it is told.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadCrossing, Lack> s_lacks = new();
+    /// <summary>The bridges told of, by their banks and whether all of it was missing: once each until the next generation
+    /// (<see cref="ForgetTold"/>).</summary>
+    private static readonly HashSet<(Vector2 from, Vector2 to, bool missing)> s_told = new();
 
-    /// <summary>Whether <paramref name="crossing"/>'s support record was said already (<see cref="SaySupport"/>).</summary>
-    internal static bool SupportSaid(RoadCrossing crossing)
+    /// <summary>Set while roads join the network that may yet be taken back (a manual road's append, a background island's publish):
+    /// nothing is told until they are in. Main thread.</summary>
+    internal static bool HoldTelling;
+
+    /// <summary>A line for a server's owner: a bridge of the network that is not built (<see cref="Missing"/>), or not whole.</summary>
+    private sealed class Lack
     {
-        lock (s_saidSupport) return s_saidSupport.TryGetValue(crossing, out _);
+        internal readonly string Line;
+        internal readonly bool Missing;
+        internal Lack(string line, bool missing) { Line = line; Missing = missing; }
     }
 
-    /// <summary>What a saved kit's record read again says after its response (<see cref="KitAmong"/>).</summary>
-    internal const string SavedReadAgain = " (its saved kit read again on the ground as it stands)";
-
-    /// <summary>The crossings whose saved kit's record read again was said (<see cref="SaySupport"/>): once each.</summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadCrossing, object> s_saidSavedRead = new();
-
-    /// <summary>Say <see cref="SupportLine"/>, once per crossing; one said while its ground was not known is said again once
-    /// its reading is made. A saved kit's reading again (<see cref="SavedReadAgain"/>) is said once more, on its own.</summary>
-    internal static void SaySupport(RoadCrossing crossing, SupportCheck check, string response)
+    /// <summary>The pieces a crossing of the network is planned with (<see cref="PiecesOf"/>), what they lack kept to be told once the
+    /// crossing is in the published network (<see cref="TellLacks"/>). A crossing only tried by a search is never planned.</summary>
+    internal static List<StructurePiece> PlannedPieces(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
     {
-        System.Runtime.CompilerServices.ConditionalWeakTable<RoadCrossing, object> table =
-            response.EndsWith(SavedReadAgain, System.StringComparison.Ordinal) ? s_saidSavedRead : s_saidSupport;
-        lock (table)
+        if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
+        List<StructurePiece> pieces = Solve(crossing, world, seed, StructureWear.Enabled(rules), rules, out Lack? lack);
+        lock (s_told)
         {
-            if (table.TryGetValue(crossing, out object? said))
-            {
-                if (said != s_saidOnUnknownGround || check.GroundNotKnown) return;
-                table.Remove(crossing);
-            }
-            table.Add(crossing, check.GroundNotKnown ? s_saidOnUnknownGround : crossing);
+            s_lacks.Remove(crossing);
+            if (lack != null) s_lacks.Add(crossing, lack);
         }
-        ProceduralRoadsPlugin.ProceduralRoadsLogger?.LogInfo(SupportLine(crossing, check, response));
+        return pieces;
     }
+
+    /// <summary>Tells what the bridges of <paramref name="network"/> lack, one line a bridge, as they were last planned. The one place it
+    /// is told: as the plans are made (StructurePlans), and once a background island or a manual road is in the network
+    /// (<see cref="HoldTelling"/> until then). One of an island still hidden waits for its publish.</summary>
+    internal static void TellLacks(IEnumerable<RoadCrossing> network)
+    {
+        if (HoldTelling) return;
+        var log = ProceduralRoadsPlugin.ProceduralRoadsLogger;
+        foreach (RoadCrossing crossing in network)
+        {
+            if (crossing.Invalid || CrossIslandReads.IsHidden(crossing.Island)) continue;
+            lock (s_told)
+            {
+                if (!s_lacks.TryGetValue(crossing, out Lack? lack)) continue;
+                s_lacks.Remove(crossing);
+                if (!s_told.Add((crossing.FromBank, crossing.ToBank, lack.Missing))) continue;
+                if (lack.Missing) log?.LogWarning(lack.Line);
+                else log?.LogInfo(lack.Line);
+            }
+        }
+    }
+
+    /// <summary>A new generation tells of its bridges afresh.</summary>
+    internal static void ForgetTold() { lock (s_told) s_told.Clear(); }
+
+    /// <summary>The calibration record of one selected candidate (docs/OWNERS.md, a structure's final support): its kit, the cheap
+    /// estimate's verdict and margin, the support rule's reading of the same pieces, and what the builder did, said once per
+    /// crossing. <paramref name="readAgain"/>: a saved kit's record read again (<see cref="KitAmong"/>). It decides nothing.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    internal static void SaySupport(RoadCrossing crossing, SupportCheck check, string response, bool readAgain = false) => SayTheSupport(crossing, check, response, readAgain);
+    static partial void SayTheSupport(RoadCrossing crossing, SupportCheck check, string response, bool readAgain);
 
     /// <summary>
     /// One selected candidate's support read two ways (docs/OWNERS.md, a structure's final support): its kit's cheap estimate
@@ -577,7 +583,7 @@ public sealed class BridgeStructures : IStructureSource
             unit = "m under the measured ceiling";
         }
         List<StructurePiece> whole = SolveCompleteIn(kit, crossing, world, seed, rules);
-        List<StructurePiece> built = SolveIn(kit, crossing, world, seed, kit == Kit.Stone || StructureWear.Enabled(rules), rules);
+        List<StructurePiece> built = SolveIn(kit, crossing, world, seed, kit == Kit.Stone || StructureWear.Enabled(rules), rules, out _);
         var laid = new List<StructurePiece>(whole);
         laid.AddRange(built);
         if (StructureGround.FirstOnUnknownGround(laid, StructureGround.Vertices(world, rules)) is StructurePiece unknown)
@@ -690,12 +696,23 @@ public sealed class BridgeStructures : IStructureSource
         Solve(crossing, world, seed, StructureWear.Enabled(rules), rules);
 
     /// <inheritdoc cref="Solve(RoadCrossing, WorldGenerator, int)"/>
-    internal static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules)
+    internal static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules) =>
+        Solve(crossing, world, seed, weathered, rules, out _);
+
+    /// <inheritdoc cref="Solve(RoadCrossing, WorldGenerator, int)"/>
+    /// <param name="lack">What the bridge lacks, for a server's owner; null for a whole one, and for one refused with an error or a
+    /// warning of its own (ground not known, not in the world).</param>
+    private static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules, out Lack? lack)
     {
-        System.Threading.Interlocked.Increment(ref s_solves);
-        long started = SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        DevBuild.Count(ref s_solves);
+        long started = DevBuild.TimedFrom;
         Kit? kit = KitFor(crossing, world, rules);
-        List<StructurePiece> pieces = SolveIn(kit, crossing, world, seed, weathered, rules);
+        lack = null;
+        List<StructurePiece> pieces = SolveIn(kit, crossing, world, seed, weathered, rules, out DvergrViaduct.HoldReport? report);
+        if (report != null && DvergrViaduct.Lacks(crossing, weathered, report) is var (line, missing)) lack = new Lack(line, missing);
+        else if (kit == null && HasDeck(crossing))
+            lack = new Lack(System.FormattableString.Invariant(
+                $"[BRIDGES] bridge ({crossing.FromBank.x:F1}, {crossing.FromBank.y:F1}) -> ({crossing.ToBank.x:F1}, {crossing.ToBank.y:F1}) not built: no kind of bridge both fits there and holds up"), true);
         Func<int, int, float> vertex = StructureGround.Vertices(world, rules);
         // Ground not known under any piece: none is laid, said as an error (a kit lays no column, shaft or screen towards
         // NaN, so the solve itself finishes).
@@ -704,13 +721,17 @@ public sealed class BridgeStructures : IStructureSource
             StructureGround.NotLaid(crossing, System.FormattableString.Invariant(
                 $"[BRIDGES] {crossing.Kind} {kit} ({crossing.FromBank.x:F1}, {crossing.FromBank.y:F1}) -> ({crossing.ToBank.x:F1}, {crossing.ToBank.y:F1})"), on);
             pieces = new List<StructurePiece>();
+            lack = null;
         }
         else
         {
             // Not in the world whole (StructureSites.SpatialFault over its pieces and the ground its record would hold, as
             // BuiltBridges.Keep measures it): one verdict for laying and saving, so none of it is laid, in any zone.
             if (pieces.Count > 0 && StructureSites.Refuses(crossing, "bridge", crossing.FromBank, crossing.ToBank, pieces, StructureGround.Measure(pieces, vertex)))
+            {
                 pieces = new List<StructurePiece>();
+                lack = null;
+            }
         }
         foreach (StructurePiece piece in pieces)
         {
@@ -718,17 +739,21 @@ public sealed class BridgeStructures : IStructureSource
             piece.Kit = kit;
             if (!weathered) piece.HealthFraction = 1f;
         }
-        if (SearchStats.Enabled && HasDeck(crossing)) SolveTimes.Record(crossing, kit, System.Diagnostics.Stopwatch.GetTimestamp() - started);
+        DevBuild.Solved(crossing, kit, started);
         return pieces;
     }
 
     /// <summary>The pieces <paramref name="kit"/> lays over <paramref name="crossing"/>, as they are (<see cref="Solve"/>'s one
     /// switch over the kits), none for no kit. Weathered (StructureWear, the Structures.Weathered setting): pieces missing and
     /// worn, as a ruin; else whole and at full health, the gap over a ship's way still open for boats.</summary>
-    private static List<StructurePiece> SolveIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules) =>
-        kit switch
+    /// <param name="report">What the support rule changed of a viaduct; null for any other kit.</param>
+    private static List<StructurePiece> SolveIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules,
+        out DvergrViaduct.HoldReport? report)
+    {
+        report = null;
+        return kit switch
         {
-            Kit.DvergrViaduct => weathered ? DvergrViaduct.Solve(crossing, world, seed, rules) : DvergrViaduct.SolveComplete(crossing, world, seed, rules),
+            Kit.DvergrViaduct => DvergrViaduct.Solve(crossing, world, seed, weathered, out report, rules),
             Kit.DvergrWood => weathered ? DvergrWoodBridge.Solve(crossing, world, seed, rules) : DvergrWoodBridge.SolveWhole(crossing, world, seed, rules),
             Kit.WoodRail => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Rail, rules)
                 : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Rail, rules),
@@ -737,6 +762,7 @@ public sealed class BridgeStructures : IStructureSource
             Kit.Stone => weathered ? BridgeLayout.SolveStone(crossing, world, seed, rules) : BridgeLayout.SolveStoneComplete(crossing, world, seed, rules),
             _ => new List<StructurePiece>(),
         };
+    }
 
     /// <summary>
     /// Every piece <paramref name="crossing"/> may be laid with, before its kit is chosen: its kit is chosen only as it is
@@ -762,55 +788,13 @@ public sealed class BridgeStructures : IStructureSource
         int seed = world.GetSeed();
         foreach (Kit kit in kits)
             foreach (bool weathered in new[] { true, false })
-                yield return (kit, weathered, SolveIn(kit, crossing, world, seed, weathered, rules));
+                yield return (kit, weathered, SolveIn(kit, crossing, world, seed, weathered, rules, out _));
     }
 
     private static int s_solves;
 
     /// <summary>How many sites <see cref="Solve"/> has solved this process.</summary>
     internal static int Solves => System.Threading.Volatile.Read(ref s_solves);
-
-    /// <summary>
-    /// The wall time of every whole-site solve (<see cref="Solve"/>), by kind: viaduct, stone bridge, wood bridge (the railed
-    /// and Dvergr wood kits), ford span; a crossing laid as road is not counted. Recorded only with PROCEDURALROADS_TIMINGS
-    /// (<see cref="SearchStats.Enabled"/>).
-    /// </summary>
-    public static class SolveTimes
-    {
-        private static readonly Dictionary<string, List<double>> s_ms = new();
-
-        internal static void Record(RoadCrossing crossing, Kit? kit, long ticks)
-        {
-            string kind = crossing.Kind == CrossingKind.Ford ? "ford span"
-                : kit == Kit.DvergrViaduct ? "viaduct" : kit == Kit.Stone ? "stone bridge" : "wood bridge";
-            lock (s_ms)
-            {
-                if (!s_ms.TryGetValue(kind, out List<double>? times)) s_ms[kind] = times = new List<double>();
-                times.Add(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
-            }
-        }
-
-        public static void Reset() { lock (s_ms) s_ms.Clear(); }
-
-        /// <summary>Per kind: solves, total, p95 and max, milliseconds; "none timed" for none.</summary>
-        public static string Summary()
-        {
-            var parts = new List<string>();
-            lock (s_ms)
-                foreach (var kv in s_ms)
-                {
-                    var sorted = new List<double>(kv.Value);
-                    sorted.Sort();
-                    double total = 0;
-                    foreach (double t in sorted) total += t;
-                    double p95 = sorted[Mathf.Clamp(Mathf.CeilToInt(sorted.Count * 0.95f) - 1, 0, sorted.Count - 1)];
-                    parts.Add(System.FormattableString.Invariant(
-                        $"{kv.Key} {sorted.Count} solves, total {total:F0} ms, p95 {p95:F1} ms, max {sorted[sorted.Count - 1]:F1} ms"));
-                }
-            parts.Sort(System.StringComparer.Ordinal);
-            return parts.Count == 0 ? "none timed" : string.Join("; ", parts);
-        }
-    }
 
     /// <summary>The pieces of a crossing site as they are laid: those saved when its first zone was built
     /// (<see cref="BuiltBridges"/>, <see cref="StructureSites"/>), else solved now (<see cref="Solve"/>): a site nobody has reached, or one a world built
@@ -831,11 +815,6 @@ public sealed class BridgeStructures : IStructureSource
         if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world, rules));
         return pieces;
     }
-
-    /// <summary>The pieces of one crossing in its kit with nothing missing, the navigation gap filled in: what a player can
-    /// repair it to (<see cref="Solve"/>'s plan, unruined).</summary>
-    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
-        SolveCompleteIn(KitFor(crossing, world, rules), crossing, world, seed, rules);
 
     /// <summary>The repairable complete layout, shared by the support check and the repair plan.</summary>
     private static List<StructurePiece> SolveCompleteIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) => kit switch
@@ -1044,10 +1023,6 @@ public sealed class BridgeStructures : IStructureSource
         }
         return chosen;
     }
-
-    /// <summary>Pieces the plan puts at a crossing (0 for a ford that is not spanned).</summary>
-    public static int PiecesAt(RoadCrossing crossing, RoadRules rules) =>
-        WorldGenerator.instance == null ? 0 : PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules).Count;
 
     /// <summary>None: a bridge keeps vegetation off its walking surface (<see cref="AddWalks"/>), not off squares round its
     /// pieces.</summary>

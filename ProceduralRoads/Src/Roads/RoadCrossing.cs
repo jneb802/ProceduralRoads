@@ -396,12 +396,12 @@ public static class RoadCrossingDetector
                 walked.ToLand = to != crossing.ToBank ? crossing.ToLand ?? crossing.ToBank : crossing.ToLand;
                 if (GroundThroughDeck(from, to, BridgeStructures.DeckHeight(walked, world, rules), world) == null)
                 {
-                    System.Threading.Interlocked.Increment(ref DeckLineWalkedIn);
+                    DevBuild.Count(ref DeckLineWalkedIn);
                     return walked;
                 }
             }
         }
-        System.Threading.Interlocked.Increment(ref DeckLineRefused);
+        DevBuild.Count(ref DeckLineRefused);
         crossing.Invalid = true;
         return crossing;
     }
@@ -888,7 +888,7 @@ public static class RoadCrossingDetector
                     var span = RoadCrossing.Between(runStart, spanTo.Value, bed, fairwayCenter, fairwayWidth, CrossingKind.Ford, FordStyle.Span);
                     if (GroundThroughDeck(span.FromBank, span.ToBank, BridgeStructures.DeckHeight(span, world, rules), world) != null)
                     {
-                        System.Threading.Interlocked.Increment(ref DeckLineSpanDropped);
+                        DevBuild.Count(ref DeckLineSpanDropped);
                         eligible.Remove(FordStyle.Span);
                         spanTo = null;
                         c.Style = eligible.Count == 0 ? FordStyle.None : PickFordStyle(eligible, SiteHash(site), rules, standing: true);
@@ -1166,7 +1166,7 @@ public static class RoadCrossingDetector
         // not send the router anywhere, it just omits the crossing and leaves
         // the accepted path painted as ordinary road ACROSS THE WATER. A ford
         // drops Span and wades or raises instead (terrain carries no pieces); a
-        // bridge keeps the accepted line and road_bridge_repairs prints HEADING
+        // bridge keeps the accepted line and a developer's road_bridge_repairs prints HEADING
         // NOT PLACEABLE. That is honest reporting, not repairability: such a
         // site does NOT meet the ordinary-hammer criterion and says so.
         bool carriesPieces = !ford || style == FordStyle.Span;
@@ -1300,7 +1300,7 @@ public static class RoadCrossingDetector
             crossing = ClearOfGround(crossing, world, rules);
         else if (style == FordStyle.Span && GroundThroughDeck(from, to, BridgeStructures.DeckHeight(crossing, world, rules), world) != null)
         {
-            System.Threading.Interlocked.Increment(ref DeckLineSpanDropped);
+            DevBuild.Count(ref DeckLineSpanDropped);
             eligible.Remove(FordStyle.Span);
             crossing.Style = PickFordStyle(eligible, SiteHash(center), rules);
         }
@@ -1740,13 +1740,13 @@ public static class RoadCrossingDetector
             ? (edgeTo - edgeFrom).normalized
             : (to - from).normalized;
 
-        System.Threading.Interlocked.Increment(ref TrimSeen);
+        DevBuild.Count(ref TrimSeen);
         RoadCrossing current = RoadCrossing.Between(from, to, riverbed, fairwayCenter, fairwayWidth,
             CrossingKind.Bridge, FordStyle.None);
         float climbPier = BridgeLayout.PierHeight(current, world) ;
         if (climbPier <= ceiling)
         {
-            System.Threading.Interlocked.Increment(ref TrimAlreadyFine);
+            DevBuild.Count(ref TrimAlreadyFine);
             return;
         }
 
@@ -1763,7 +1763,7 @@ public static class RoadCrossingDetector
             if (trimmed == null || trimmed.Value.Deck - trimmed.Value.Bed > ceiling)
                 continue;
 
-            System.Threading.Interlocked.Increment(ref TrimTrimmed);
+            DevBuild.Count(ref TrimTrimmed);
             from = a.Value.point;
             to = b.Value.point;
             // The banks moved along the CROSSING, not along the path, so the
@@ -1777,12 +1777,12 @@ public static class RoadCrossingDetector
             fairwayWidth = trimmed.Value.Fairway;
             return;   // still sprung above the water: onTops stands
         }
-        System.Threading.Interlocked.Increment(ref TrimNoBanks);
+        DevBuild.Count(ref TrimNoBanks);
 
         var edge = Measure(edgeFrom, edgeTo);
         if (edge != null && edge.Value.Deck - edge.Value.Bed < climbPier)
         {
-            System.Threading.Interlocked.Increment(ref TrimToEdge);
+            DevBuild.Count(ref TrimToEdge);
             from = edgeFrom;
             to = edgeTo;
             fromIndex = edgeFromIndex;
@@ -1794,7 +1794,7 @@ public static class RoadCrossingDetector
         }
         else
         {
-            System.Threading.Interlocked.Increment(ref TrimStuck);
+            DevBuild.Count(ref TrimStuck);
         }
     }
 

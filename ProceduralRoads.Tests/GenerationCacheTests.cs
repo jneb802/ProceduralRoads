@@ -122,4 +122,20 @@ public class GenerationCacheTests
         Assert.Equal(1, b.Evictions);
         Assert.Equal(30, budget.Used);
     }
+
+    /// <summary>The registry holds few of the caches gone with their owners: a session makes thousands.</summary>
+    [Fact]
+    public void Caches_gone_with_their_owners_leave_the_registry()
+    {
+        var all = (System.Collections.ICollection)typeof(GenerationCaches).GetField("s_all",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        int before = all.Count;
+        for (int round = 0; round < 8; round++)
+        {
+            var maker = new System.Threading.Thread(() => { for (int i = 0; i < 1000; i++) Of(1, CacheEviction.Fifo).Set(1, "a"); });
+            maker.Start(); maker.Join();
+            System.GC.Collect(); System.GC.WaitForPendingFinalizers(); System.GC.Collect();
+        }
+        Assert.True(all.Count < 2 * before + 4000, $"{all.Count} held after 8000 made and gone, {before} before");
+    }
 }

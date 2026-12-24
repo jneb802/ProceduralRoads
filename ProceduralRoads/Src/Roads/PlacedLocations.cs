@@ -137,7 +137,7 @@ public sealed class PlacedLocation
 
 /// <summary>
 /// The locations placed this session (their approaches' jobs remember them, and the locations placed
-/// before the roads), written by road_placed_locations_dump and read back by offline tools.
+/// before the roads), written by a developer's road_placed_locations_dump and read back by offline tools.
 /// Placed before the roads, a location is reached by its road all the way onto its real
 /// landing (the locations are placed first and the roads built to their real landings; before, 14 of 36
 /// approaches were given up as "too far": the road ended at the
@@ -492,8 +492,6 @@ public static class PlacedLocations
         location = null!;
         return s_ready.TryGetValue(RoadNetworkGenerator.LocationKey(centre), out location!);
     }
-
-    public static int ReadyCount => s_ready.Count;
 
     /// <summary>The ground a placed location leaves at <paramref name="p"/> in its footprint, as it is published
     /// (a location on the preload list, its preload; <see cref="Preloaded"/>): the one lookup for the terrain writer (RoadTerrainModifier.ModifyVertexHeights) and the
@@ -934,39 +932,7 @@ public static class PlacedLocations
     private static string F(float v) => v.ToString("R", CultureInfo.InvariantCulture);
     private static float P(string s) => s.Length == 0 ? float.NaN : float.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
 
-    /// <summary>
-    /// One block per location: a "location" row, then its "op" rows, then a "rock" row per rock, each
-    /// followed by a "top" row of its real top over its grid (empty cells: nothing of it stands
-    /// there). Floats round-trip exactly.
-    /// </summary>
-    public static string Write(IEnumerable<PlacedLocationRecord> records)
-    {
-        var sb = new StringBuilder(Header);
-        foreach (PlacedLocationRecord r in records) Write(sb, r);
-        return sb.ToString();
-    }
-
     private const string Header = "# placed locations: location,prefab,cx,cz,yaw,root,rockRadius,keepSmallRocks,x0,z0,w,h | op,offsetX,offsetZ,height,radius,square,smoothRadius,smoothPower,sortOrder | rock,name,x,z,halfX,halfZ,yaw,minY,maxY,topX0,topZ0,topW[,built] | top,v;v;...\n";
-
-    private static void Write(StringBuilder sb, PlacedLocationRecord r)
-    {
-        sb.Append("location,").Append(r.Prefab.Replace(',', '_')).Append(',').Append(F(r.Centre.x)).Append(',').Append(F(r.Centre.y)).Append(',')
-          .Append(F(r.Yaw)).Append(',').Append(F(r.Root)).Append(',').Append(F(r.RockRadius)).Append(',').Append(r.KeepSmallRocks ? 1 : 0).Append(',')
-          .Append(r.X0).Append(',').Append(r.Z0).Append(',').Append(r.W).Append(',').Append(r.H).Append('\n');
-        foreach (LevelOp op in r.Ops)
-            sb.Append("op,").Append(F(op.OffsetX)).Append(',').Append(F(op.OffsetZ)).Append(',').Append(F(op.Height)).Append(',').Append(F(op.Radius)).Append(',')
-              .Append(op.Square ? 1 : 0).Append(',').Append(F(op.SmoothRadius)).Append(',').Append(F(op.SmoothPower)).Append(',').Append(op.SortOrder).Append('\n');
-        foreach (LocationRock k in r.Rocks)
-        {
-            sb.Append("rock,").Append(k.Name.Replace(',', '_')).Append(',').Append(F(k.At.x)).Append(',').Append(F(k.At.y)).Append(',').Append(F(k.HalfX)).Append(',')
-              .Append(F(k.HalfZ)).Append(',').Append(F(k.Yaw)).Append(',').Append(F(k.MinY)).Append(',').Append(F(k.MaxY)).Append(',')
-              .Append(k.TopX0).Append(',').Append(k.TopZ0).Append(',').Append(k.TopW).Append(k.Built ? ",built" : "").Append('\n');
-            sb.Append("top,");
-            if (k.Top != null)
-                for (int i = 0; i < k.Top.Length; i++) sb.Append(i == 0 ? "" : ";").Append(float.IsNaN(k.Top[i]) ? "" : F(k.Top[i]));
-            sb.Append('\n');
-        }
-    }
 
     public static List<PlacedLocationRecord> Read(string text)
     {
@@ -1009,5 +975,39 @@ public static class PlacedLocations
             }
         }
         return records;
+    }
+
+    public static int ReadyCount => s_ready.Count;
+
+    /// <summary>
+    /// One block per location: a "location" row, then its "op" rows, then a "rock" row per rock, each
+    /// followed by a "top" row of its real top over its grid (empty cells: nothing of it stands
+    /// there). Floats round-trip exactly.
+    /// </summary>
+    public static string Write(IEnumerable<PlacedLocationRecord> records)
+    {
+        var sb = new StringBuilder(Header);
+        foreach (PlacedLocationRecord r in records) Write(sb, r);
+        return sb.ToString();
+    }
+
+    private static void Write(StringBuilder sb, PlacedLocationRecord r)
+    {
+        sb.Append("location,").Append(r.Prefab.Replace(',', '_')).Append(',').Append(F(r.Centre.x)).Append(',').Append(F(r.Centre.y)).Append(',')
+          .Append(F(r.Yaw)).Append(',').Append(F(r.Root)).Append(',').Append(F(r.RockRadius)).Append(',').Append(r.KeepSmallRocks ? 1 : 0).Append(',')
+          .Append(r.X0).Append(',').Append(r.Z0).Append(',').Append(r.W).Append(',').Append(r.H).Append('\n');
+        foreach (LevelOp op in r.Ops)
+            sb.Append("op,").Append(F(op.OffsetX)).Append(',').Append(F(op.OffsetZ)).Append(',').Append(F(op.Height)).Append(',').Append(F(op.Radius)).Append(',')
+              .Append(op.Square ? 1 : 0).Append(',').Append(F(op.SmoothRadius)).Append(',').Append(F(op.SmoothPower)).Append(',').Append(op.SortOrder).Append('\n');
+        foreach (LocationRock k in r.Rocks)
+        {
+            sb.Append("rock,").Append(k.Name.Replace(',', '_')).Append(',').Append(F(k.At.x)).Append(',').Append(F(k.At.y)).Append(',').Append(F(k.HalfX)).Append(',')
+              .Append(F(k.HalfZ)).Append(',').Append(F(k.Yaw)).Append(',').Append(F(k.MinY)).Append(',').Append(F(k.MaxY)).Append(',')
+              .Append(k.TopX0).Append(',').Append(k.TopZ0).Append(',').Append(k.TopW).Append(k.Built ? ",built" : "").Append('\n');
+            sb.Append("top,");
+            if (k.Top != null)
+                for (int i = 0; i < k.Top.Length; i++) sb.Append(i == 0 ? "" : ";").Append(float.IsNaN(k.Top[i]) ? "" : F(k.Top[i]));
+            sb.Append('\n');
+        }
     }
 }

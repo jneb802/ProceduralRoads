@@ -13,9 +13,9 @@ namespace ProceduralRoads.Tests;
 /// </summary>
 public class IslandStartOrderTests : IDisposable
 {
-    private readonly int _workers = RoadParallel.Configured;
+    private readonly int _workers = DevBuild.IslandWorkers;
 
-    public void Dispose() => RoadParallel.Configured = _workers;
+    public void Dispose() => DevBuild.IslandWorkers = _workers;
 
     /// <summary>Mistlands east of x = 0, Meadows west of it.</summary>
     private sealed class HalfMistWorld : WorldGenerator
@@ -29,7 +29,7 @@ public class IslandStartOrderTests : IDisposable
 
     private static RoadNetworkGenerator.GenerationWork Work(WorldGenerator world, int workers, params Island[] islands)
     {
-        RoadParallel.Configured = workers;
+        DevBuild.IslandWorkers = workers;
         var work = new RoadNetworkGenerator.GenerationWork(DateTime.Now, world, RoadRules.Plain);
         foreach (Island island in islands)
             work.Islands.Add(new RoadNetworkGenerator.IslandWork(island, new List<(string, Vector3, float)>(), null, 0f));

@@ -80,7 +80,7 @@ public sealed class StructureEndFlexTests : IDisposable
         var points = new List<Vector2>();
         for (float d = StructureEnds.JoinOverlap; d >= -StructureEnds.ApronLength - 1e-3f; d -= 1f) points.Add(end.Meet + end.Up * d);
         var heights = points.ConvertAll(_ => end.MeetHeight);
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 0f, false);
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth, 0f, false);
         return RoadNetworkGenerator.EarthworkAcross(plan, RoadNetworkGenerator.GroundBeforeRoads(world), RoadConstants.TerrainDeltaMax).Past;
     }
 

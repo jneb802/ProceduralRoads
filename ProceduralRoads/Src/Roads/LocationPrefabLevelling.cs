@@ -142,35 +142,6 @@ public static partial class LocationPrefabLevelling
         return result;
     }
 
-    /// <summary>
-    /// Every location prefab of the loaded world with what it does to the ground,
-    /// as CSV: one row per levelling operation (a prefab that levels nothing has
-    /// one row with no operation), for offline tools.
-    /// Main thread, outside generation.
-    /// </summary>
-    public static string DescribeCsv()
-    {
-        var sb = new System.Text.StringBuilder("prefab,terrainRadius,offsetX,offsetZ,height,radius,square,smoothRadius,smoothPower,exteriorRadius,slopeRotation,randomRotation,unique,iconPlaced,iconAlways\n");
-        if (ZoneSystem.instance == null) return sb.ToString();
-        var seen = new HashSet<string>();
-        foreach (var inst in ZoneSystem.instance.GetLocationList())
-        {
-            string name = inst.m_location.m_prefab.name;
-            if (!seen.Add(name)) continue;
-            IReadOnlyList<LevelOp> ops = ForPrefab(inst.m_location);
-            m_terrainRadius.TryGetValue(name, out float terrainRadius);
-            string head = FormattableString.Invariant($"{name},{terrainRadius:F3}");
-            string tail = FormattableString.Invariant(
-                $",{inst.m_location.m_exteriorRadius:F3},{(inst.m_location.m_slopeRotation ? 1 : 0)},{(inst.m_location.m_randomRotation ? 1 : 0)}") +
-                FormattableString.Invariant($",{(inst.m_location.m_unique ? 1 : 0)},{(inst.m_location.m_iconPlaced ? 1 : 0)},{(inst.m_location.m_iconAlways ? 1 : 0)}\n");
-            if (ops.Count == 0) sb.Append(head).Append(",,,,,,,").Append(tail);
-            foreach (LevelOp op in ops)
-                sb.Append(head).Append(FormattableString.Invariant(
-                    $",{op.OffsetX:F3},{op.OffsetZ:F3},{op.Height:F3},{op.Radius:F3},{(op.Square ? 1 : 0)},{op.SmoothRadius:F3},{op.SmoothPower:F3}")).Append(tail);
-        }
-        return sb.ToString();
-    }
-
     public static void Reset()
     {
         if (LocationLevelling.Sealed)
@@ -232,7 +203,7 @@ public static partial class LocationPrefabLevelling
         catch (Exception e)
         {
             // Left to the read itself, which says what it could not read.
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Could not load {prefab.name} behind the game: {e.GetType().Name}");
+            DevBuild.Say($"Could not load {prefab.name} behind the game: {e.GetType().Name}");
             if (loader.m_assetLoaders[index].ReferenceCount > before) prefab.Release();
             return null;
         }
@@ -326,14 +297,18 @@ public static partial class LocationPrefabLevelling
                 }
                 return true;
             });
+            if (!read) LocationLevelling.WarnUnread(location.m_prefab.name, PlacingNotKnown);
             return read ? ops : null;
         }
         catch (Exception e) when (e is not RoadParallel.NeedsThisThread)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Could not replay {location.m_prefab.name}'s placement: {e.GetType().Name} {e.Message}");
+            LocationLevelling.WarnUnread(location.m_prefab.name, PlacingNotKnown, e);
             return null;
         }
     }
+
+    private const string PlacingNotKnown = "how it is placed is not known, so it may get no road",
+        LevelNotKnown = "roads to it end on the natural ground";
 
     private static bool FacesDownhillAt(Vector2 centre)
     {
@@ -359,7 +334,7 @@ public static partial class LocationPrefabLevelling
             var reference = location.m_prefab;
             var loader = AssetBundleLoader.Instance;
             int index = loader.m_assetIDToLoaderIndex[reference.m_assetID];
-            TemporaryAssetRead.Read(
+            bool read = TemporaryAssetRead.Read(
                 () => loader.m_assetLoaders[index].ReferenceCount,
                 () => reference.Load(),
                 () => reference.Release(),
@@ -389,11 +364,11 @@ public static partial class LocationPrefabLevelling
                 }
                 return true;
             });
+            if (!read) LocationLevelling.WarnUnread(name, LevelNotKnown);
         }
         catch (Exception e) when (e is not RoadParallel.NeedsThisThread)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
-                $"Could not read levelling for {name}: {e.GetType().Name}; road ends there meet natural terrain");
+            LocationLevelling.WarnUnread(name, LevelNotKnown, e);
             ops.Clear();
         }
 

@@ -63,7 +63,7 @@ public partial class LocationsFirstTests
                 if (Vector2.Distance(at, entrance.Landing) <= RoadNetworkGenerator.LandingReach) { onLanding++; continue; }
                 Vector2 across = new Vector2(-at.y, at.x).normalized * 3f;
                 var points = new List<Vector2> { at - across, at, at + across };
-                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => level), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 12f, false));
+                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => level), 4f, 12f, false));
                 bool side = location.OnEntranceSide(at);
                 Assert.Equal(side, RoadNetworkGenerator.Reached(Vector3.zero, radius, TestRecord.Current));
                 if (side) front++; else back++;

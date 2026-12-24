@@ -445,7 +445,7 @@ public class CheckpointWriterTests : IDisposable
     [Fact]
     public async Task ABackgroundIslandIsBuiltWithCheckpointsWhileAStoreIsOpen()
     {
-        int workers = RoadParallel.Configured;
+        int workers = DevBuild.IslandWorkers;
         async Task<bool> Asked(int tag)
         {
             bool asked = false;
@@ -460,7 +460,7 @@ public class CheckpointWriterTests : IDisposable
             CheckpointWriter.Open(new CheckpointStore(m_root, Run), loaded: null);
             Assert.True(await Asked(9));
         }
-        finally { StagedIslands.Drain(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+        finally { StagedIslands.Drain(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); DevBuild.IslandWorkers = workers; }
     }
 
     [Fact]
@@ -569,7 +569,7 @@ public class CheckpointWriterTests : IDisposable
     [Fact]
     public async Task ABackgroundIslandDrainedLeavesNoCheckpointAndOnePublishedOrStoppedForTheGameGoingKeepsItsOwn()
     {
-        int workers = RoadParallel.Configured;
+        int workers = DevBuild.IslandWorkers;
         try
         {
             RoadNetworkGenerator.Reset();
@@ -597,14 +597,14 @@ public class CheckpointWriterTests : IDisposable
             StagedIslands.Stop();
             Assert.True(Written(3));
         }
-        finally { StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+        finally { StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); DevBuild.IslandWorkers = workers; }
     }
 
     /// <summary>A checkpoint being written as the game goes is written whole, and is what the island is built on from.</summary>
     [Fact]
     public void ACheckpointBeingWrittenAsTheGameGoesIsKept()
     {
-        int workers = RoadParallel.Configured;
+        int workers = DevBuild.IslandWorkers;
         using var writing = new ManualResetEventSlim();
         using var goes = new ManualResetEventSlim();
         try
@@ -619,14 +619,14 @@ public class CheckpointWriterTests : IDisposable
             Hang.Until(() => CheckpointWriter.Queued == 0, "the writer did not end");
             Assert.True(File.Exists(Path.Combine(m_root, "island-3.ckpt")));
         }
-        finally { goes.Set(); StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+        finally { goes.Set(); StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); DevBuild.IslandWorkers = workers; }
     }
 
     /// <summary>A disk that refuses as the game goes keeps no island from being stopped and joined.</summary>
     [Fact]
     public void ADiskThatRefusesAsTheGameGoesLeavesNoIslandRunning()
     {
-        int workers = RoadParallel.Configured;
+        int workers = DevBuild.IslandWorkers;
         try
         {
             RoadNetworkGenerator.Reset();
@@ -639,7 +639,7 @@ public class CheckpointWriterTests : IDisposable
             Assert.True(first.Drained && second.Drained);
             Assert.Empty(StagedIslands.Building);
         }
-        finally { CheckpointStore.ListingForTests = null; StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+        finally { CheckpointStore.ListingForTests = null; StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); DevBuild.IslandWorkers = workers; }
     }
 
     /// <summary>An attempt's checkpoints that cannot be deleted as it is let go of: its island's forgetting failed (as any other
@@ -647,7 +647,7 @@ public class CheckpointWriterTests : IDisposable
     [Fact]
     public void AnAttemptWhoseCheckpointCannotBeDeletedAsItIsLetGoOfStaysHidden()
     {
-        int workers = RoadParallel.Configured;
+        int workers = DevBuild.IslandWorkers;
         try
         {
             RoadNetworkGenerator.Reset();
@@ -660,7 +660,7 @@ public class CheckpointWriterTests : IDisposable
             StagedIslands.Drain(attempt);
             Assert.True(CrossIslandReads.IsHidden(6), "an island whose checkpoint was not deleted was let go of");
         }
-        finally { StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+        finally { StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); DevBuild.IslandWorkers = workers; }
     }
 
     /// <summary>

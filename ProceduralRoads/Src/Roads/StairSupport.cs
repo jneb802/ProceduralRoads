@@ -29,7 +29,7 @@ namespace ProceduralRoads;
 /// No pillars. A piece whose downhill edge lies on the ground needs nothing. Whatever is laid is read with the game's
 /// support rule (<see cref="HoldUp"/>: nothing falls).
 /// </summary>
-public static class StairSupport
+public static partial class StairSupport
 {
     /// <summary>Stone stands on a wall up to this height of its underside over the ground under its downhill edge (4 to
     /// 5 m); higher, it is held from the slope.</summary>
@@ -90,19 +90,15 @@ public static class StairSupport
     /// <summary>Walking pieces <see cref="Lay"/> met that nothing within reach holds, left unheld, since the generation began
     /// (<see cref="ResetCounts"/>; each said where its staircase is dressed, <see cref="StairStructures.Dresser"/>).</summary>
     private static int s_unheld;
-    internal static int Unheld => s_unheld;
 
     /// <summary>Wall cells laid that stopped at <see cref="MostCourses"/> short of the finished ground, since the generation
     /// began (as <see cref="Unheld"/>).</summary>
     private static int s_shortWalls;
-    internal static int ShortWalls => s_shortWalls;
 
     /// <summary>Support pieces left out because the game's support rule would break them (<see cref="HoldUp"/>), and walking
     /// pieces it holds under <see cref="DvergrViaduct.HoldMargin"/> times their least, since the generation began (as
     /// <see cref="Unheld"/>).</summary>
     private static int s_fell, s_weak;
-    internal static int Fell => s_fell;
-    internal static int Weak => s_weak;
 
     /// <summary>Forget <see cref="Unheld"/>, <see cref="ShortWalls"/>, <see cref="Fell"/> and <see cref="Weak"/>: a generation
     /// begins (RoadStairRuns.ResetCache).</summary>
@@ -1071,7 +1067,7 @@ public static class StairSupport
                         continue;
                     }
                 }
-                System.Threading.Interlocked.Increment(ref s_unheld);
+                DevBuild.Count(ref s_unheld);
                 Vector2 middle = w.At(w.Depth / 2f, 0f);
                 shortfall?.Unheld.Add(new Vector3(middle.x, w.Underside, middle.y));
                 continue;
@@ -1922,7 +1918,7 @@ public static class StairSupport
             {
                 foreach (StructurePiece p in fell)
                 {
-                    System.Threading.Interlocked.Increment(ref s_fell);
+                    DevBuild.Count(ref s_fell);
                     shortfall?.Fell.Add(p.Position);
                 }
                 supports.RemoveAll(fell.Contains);
@@ -1931,7 +1927,7 @@ public static class StairSupport
             foreach (StructurePiece p in falling) shortfall?.Falling.Add(p.Position);
             foreach (StructurePiece p in weak)
             {
-                System.Threading.Interlocked.Increment(ref s_weak);
+                DevBuild.Count(ref s_weak);
                 shortfall?.Weak.Add(p.Position);
             }
             return;
@@ -2440,7 +2436,7 @@ public static class StairSupport
                         if (line.Left.Contains(i)) continue;
                         var (bottom, _, stopped) = line.CellCourses(i, finished, of[line].Rests, of[line].Most);
                         if (!stopped) continue;
-                        System.Threading.Interlocked.Increment(ref s_shortWalls);
+                        DevBuild.Count(ref s_shortWalls);
                         Vector2 cell = line.Cell(i);
                         shortfall?.ShortWalls.Add(new Vector3(cell.x, line.Tops[i] - bottom - 1f, cell.y));
                     }
@@ -3018,7 +3014,7 @@ public static class StairSupport
                 Bottom[i] = bottom;
                 if (stopped && !Left.Contains(i) && count)
                 {
-                    System.Threading.Interlocked.Increment(ref s_shortWalls);
+                    DevBuild.Count(ref s_shortWalls);
                     Vector2 cell = Cell(i);
                     shortfall?.ShortWalls.Add(new Vector3(cell.x, Tops[i] - bottom - 1f, cell.y));
                 }

@@ -184,4 +184,26 @@ public class PreparationBoundaryTests : System.IDisposable
         LocationLevelling.Seal();
         Assert.Equal(0, LocationLevelling.MissesAfterSealing);
     }
+
+    [Fact]
+    public void APrefabThatCannotBeReadIsAWarningOnce()
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        BepInEx.Logging.ManualLogSource.Captured = lines;
+        try
+        {
+            for (int i = 0; i < 3; i++) LocationLevelling.WarnUnread("AnUnreadPrefab", "roads to it end on the natural ground", new System.InvalidOperationException("no asset"));
+            LocationLevelling.WarnUnread("AnUnreadPrefab", "it may get no road", new System.InvalidOperationException("no asset"));
+        }
+        finally { BepInEx.Logging.ManualLogSource.Captured = null; }
+        Assert.Equal(2, lines.Count);
+        string first = lines[0];
+        // One that loads as nothing throws nothing: said the same.
+        lines.Clear();
+        BepInEx.Logging.ManualLogSource.Captured = lines;
+        try { LocationLevelling.WarnUnread("AnEmptyPrefab", "it may get no road"); }
+        finally { BepInEx.Logging.ManualLogSource.Captured = null; }
+        Assert.Contains("AnEmptyPrefab (it did not load): it may get no road", Assert.Single(lines));
+        Assert.Contains("AnUnreadPrefab (InvalidOperationException: no asset): roads to it end on the natural ground", first);
+    }
 }

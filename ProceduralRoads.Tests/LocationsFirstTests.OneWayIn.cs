@@ -36,7 +36,7 @@ public partial class LocationsFirstTests
         SetPathfinder(new RoadPathfinder(slope, RoadRules.Ambient) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
         if (approachRoad != null)
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(approachRoad, approachRoad.ConvertAll(p => slope.GetHeight(p.x, p.y)),
-                approachRoad.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, Vector2.Distance(approachRoad[0], approachRoad[approachRoad.Count - 1]), false));
+                4f, Vector2.Distance(approachRoad[0], approachRoad[approachRoad.Count - 1]), false));
         // Laid as an earlier road laid it (the network may keep a trimmed copy of it: told by its pieces below).
         if (approach != null) { StairStructures.Add(approach); StairStructures.MarkStanding(approach); }
         bool built = fromTheLocation
@@ -186,7 +186,7 @@ public partial class LocationsFirstTests
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             StartCenter = placedAtStart ? cave.Centre : other, EndCenter = placedAtStart ? other : cave.Centre, Path = path,
-            Plans = new List<RoadSpatialGrid.PlannedPath> { new(path, heights, path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, Vector2.Distance(path[0], path[path.Count - 1]), false) },
+            Plans = new List<RoadSpatialGrid.PlannedPath> { new(path, heights, 4f, Vector2.Distance(path[0], path[path.Count - 1]), false) },
             Ends = new RoadNetworkGenerator.LocationEndContext(placedAtStart ? 10f : 5f, placedAtStart ? 5f : 10f, true, true,
                 placedAtStart ? cave : null, placedAtStart ? null : cave, 4f, 0f, 0f),
         };

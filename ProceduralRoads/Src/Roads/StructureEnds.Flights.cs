@@ -166,11 +166,11 @@ public static partial class StructureEnds
         var (path, at, step, bound, _, isStep, _, _) = road;
         int gateFoot = NoGateAt(crossing, natural, world, cap, rules) ? StairGateFoot(path, at, step, bound, isStep) : -1;
         if (gateFoot < 0) return unmet;
-        System.Threading.Interlocked.Increment(ref StairGateEnds);
+        DevBuild.Count(ref StairGateEnds);
         float roadH = ground(path[gateFoot]);
         if (FloatBits.Abs(roadH - natural.Height) <= 1e-3f) return unmet;
-        System.Threading.Interlocked.Increment(ref StairGateEndsMet);
-        if (roadH > natural.Height) System.Threading.Interlocked.Increment(ref StairGateEndsUp);
+        DevBuild.Count(ref StairGateEndsMet);
+        if (roadH > natural.Height) DevBuild.Count(ref StairGateEndsUp);
         var flush = new End(natural.Edge, natural.Up, natural.Height, 0, rowStairs: true);
         return Options.Of(new Met(flush, new List<Vector2> { path[at] }, at, new List<(RoadSpatialGrid.RoadPoint at, float to)>(),
             false, false, false, 0f, RowStairs: true));
@@ -457,7 +457,7 @@ public static partial class StructureEnds
             if (m_asked == 0) return;
             int gen = s_pricedCounterGen;
             if (m_counterGen != gen) { m_asked = 0; m_counterGen = gen; return; }
-            System.Threading.Interlocked.Add(ref PricedAsked, m_asked);
+            DevBuild.Count(ref PricedAsked, m_asked);
             m_asked = 0;
         }
 
@@ -507,8 +507,8 @@ public static partial class StructureEnds
         bool priced = Priced(natural, steps, crossing, site.World, kit, most, rules, site) != null;
         if (priced != (flight != null))
         {
-            System.Threading.Interlocked.Increment(ref priced ? ref PricedRefusedAtCommit : ref RefusedPricedLaid);
-            if (RoadNetworkGenerator.RoadsLog)
+            DevBuild.Count(ref priced ? ref PricedRefusedAtCommit : ref RefusedPricedLaid);
+            if (DevBuild.RoadsLog)
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
                     $"[E1MODEL] {(steps < 0 ? "up" : "down")} {Math.Abs(steps)} off ({natural.Edge.x:F1}, {natural.Edge.y:F1}) deck {natural.Height:F2}: search price {(priced ? "met" : "refused")}, commit {(flight != null ? "laid" : "refused: " + stage)}"));
         }
@@ -574,7 +574,7 @@ public static partial class StructureEnds
     /// open asked outside a road and blocked by its own deck's posts asked inside one, and a crossing's gates kept either.</summary>
     internal static PricedWay PriceOf(End natural, int steps, WorldGenerator world, StairKit kit, StairKeepOut? model, int most, RoadRules rules)
     {
-        System.Threading.Interlocked.Increment(ref PricedFresh);
+        DevBuild.Count(ref PricedFresh);
         var way = new End(natural.Edge, natural.Up, natural.Height, steps);
         StairKeepOut bodies = model ?? StairKeepOut.None;
         DeckFlight? flight = ShortFlight(natural, way, kit, world, _ => bodies, null, most, out string stage, rules, priced: true);
@@ -767,7 +767,7 @@ public static partial class StructureEnds
         bool climbs = way.Climbs;
         // The flight's heading as it climbs: off the deck up, onto it down.
         float heading = StairLayout.SnapHeading(StairLayout.Bearing(natural.Edge, natural.Edge + (climbs ? -natural.Up : natural.Up)));
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long started = DevBuild.Began;
         int n = way.StepCount;
         PricedScratch scratch = PricedScratch.Mine();
         List<float> headings = scratch.Headings;
@@ -796,7 +796,7 @@ public static partial class StructureEnds
             plan = StairLayout.LayFlight(foot, natural.Height - n * StairLayout.PieceRise, headings, kit, latticeGround,
                 kinds, BridgeLayout.EndStairsWidth, down: true, skipMark: true, skipCuts: deferCuts);
         }
-        if (!priced) { System.Threading.Interlocked.Add(ref ShortFlightTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started); System.Threading.Interlocked.Increment(ref ShortFlightsSearched); }
+        if (!priced) { DevBuild.Count(ref ShortFlightTicks, DevBuild.Began - started); DevBuild.Count(ref ShortFlightsSearched); }
         StairKeepOut? bodies = bodiesOf(plan);
         if (deferCuts && plan.Reached && (climbs ? !plan.Reversed : plan.Reversed && plan.Foot.HasValue) && OnTheDeck(plan, natural))
         {
@@ -809,13 +809,14 @@ public static partial class StructureEnds
         DeckFlight? flight = Laid(natural, plan, climbs, kit, world, bodies, ground, out stage, out _, rules, verdictOnly: true, straight: true);
         if (flight == null) { CountShort(stage, priced); return null; }
         int steps = StairLayout.WholeStairs(flight.FootHeight - natural.Height, StairLayout.RiseRounding.Nearest) * (climbs ? 1 : -1);
-        if (steps < 1 || steps > most) { stage = PastMost; System.Threading.Interlocked.Increment(ref priced ? ref PricedPastMost : ref ShortFlightsPastMost); return null; }
-        if (!priced) System.Threading.Interlocked.Increment(ref ShortFlightsLaid);
+        if (steps < 1 || steps > most) { stage = PastMost; DevBuild.Count(ref priced ? ref PricedPastMost : ref ShortFlightsPastMost); return null; }
+        if (!priced) DevBuild.Count(ref ShortFlightsLaid);
         flight.Short = steps;
         return flight;
     }
 
-    private static void CountShort(string stage, bool priced) => System.Threading.Interlocked.Increment(ref priced
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    private static void CountShort(string stage, bool priced) => DevBuild.Count(ref priced
         ? ref stage == NotReached ? ref PricedNotReached : ref stage == OffTheDeck ? ref PricedOffTheDeck : ref stage == BlockedStage ? ref PricedBlocked : ref PricedOverCap
         : ref stage == NotReached ? ref ShortFlightsNotReached : ref stage == OffTheDeck ? ref ShortFlightsOffTheDeck : ref stage == BlockedStage ? ref ShortFlightsBlocked : ref ShortFlightsOverCap);
 

@@ -252,7 +252,7 @@ public sealed class PlannedGroundKeepClearTests : IDisposable
         {
             var points = new List<Vector2>();
             for (float z = -14f; z <= -4f; z += 1f) points.Add(new Vector2(stair.Position.x - 2f, z));
-            return new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 10f, false) };
+            return new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(_ => height), 4f, 10f, false) };
         }
         string? atBank = RoadNetworkGenerator.BuiltRoadRefusal(Road(32f), new List<RoadCrossing>(), out Vector2 beside, TestRecord.Current);
         Assert.True(atBank == null || !atBank.StartsWith(RoadNetworkGenerator.GroundUnderAStructure), $"{atBank} at {beside}");
@@ -297,7 +297,7 @@ public sealed class PlannedGroundKeepClearTests : IDisposable
             RoadNetworkGenerator.ManualAppend Into(bool intoLocation)
             {
                 var points = new List<Vector2> { new(12f, 0f), new(8f, 0f), new(4f, 0f), new(0f, 0f) };
-                var path = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 10f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 12f, false)
+                var path = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 10f), 4f, 12f, false)
                     { Locations = new RoadLocationProtection.Targets(null, intoLocation ? location : null) };
                 var written = new RoadNetworkGenerator.ManualAppend();
                 written.IntoLocation.Add(path);

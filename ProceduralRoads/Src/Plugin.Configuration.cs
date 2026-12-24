@@ -167,7 +167,7 @@ namespace ProceduralRoads
         {
             try
             {
-                ProceduralRoadsLogger.LogDebug("ReadConfigValues called");
+                DevBuild.Say("ReadConfigValues called");
                 config.Reload();
             }
             catch (System.Exception e)
@@ -175,21 +175,6 @@ namespace ProceduralRoads
                 ProceduralRoadsLogger.LogError($"There was an issue loading your {System.IO.Path.GetFileName(config.ConfigFilePath)}: {e.Message}");
                 ProceduralRoadsLogger.LogError("Please check your config entries for spelling and format!");
             }
-        }
-
-        /// <summary>The validation switches (DebugSwitches), read once at Awake: not settings.</summary>
-        internal static void ReadDebugSwitches()
-        {
-            RoadNetworkGenerator.GenerateOnLoad = DebugSwitches.Flag("GENERATE_ROADS_ON_LOAD", true);
-            // How many islands may be built at once. Unset is what the mod
-            // does on its own -- one fewer than the machine reports -- and 1
-            // is the fully serial path. A validation switch for measuring
-            // worker counts against each other, not a setting: the right
-            // number is a property of the machine, not of the player's taste.
-            RoadParallel.Configured = DebugSwitches.Count("ISLAND_WORKERS", 0, 0, 256);
-            // A machine of this many MB in all, for measuring a small machine's island admission on a large one
-            // (GenerationMemory.SimulatedMachineBytes). A validation switch, not a setting: unset is the machine as it is.
-            GenerationMemory.SimulatedMachineBytes = DebugSwitches.Count("MEMORY_LIMIT_MB", 0, 0, 1 << 22) * (1L << 20);
         }
     }
 }

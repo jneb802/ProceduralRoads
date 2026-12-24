@@ -82,6 +82,7 @@ public static class RoadTerrainModifier
         /// <summary>How often the plugin writes the line (<see cref="TakeLine"/>), in seconds.</summary>
         internal const float Period = 60f;
 
+        [System.Diagnostics.Conditional(DevBuild.Symbol)]
         internal static void Record(Vector2s zone, int version, long ticks, WriteOutcome outcome)
         {
             Writes++;
@@ -305,7 +306,7 @@ public static class RoadTerrainModifier
         Vector3 zonePos = ZoneSystem.GetZonePos(zoneID);
         if (TerrainComp.FindTerrainCompiler(zonePos) == null && HasSavedTerrainCompiler(zoneID))
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+            DevBuild.Say(
                 $"Zone {zoneID}: saved terrain compiler not alive yet, road terrain applied when it is");
             return;
         }
@@ -367,7 +368,7 @@ public static class RoadTerrainModifier
             return;
 
         if (QueueWrite(zoneID, roadPoints, context.Value.Heightmap, context.Value.TerrainComp, force: false) == WriteAnswer.Current)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+            DevBuild.Say(
                 $"Zone {zoneID}: terrain already carries road network version {RoadSpatialGrid.RoadNetworkVersion}, skipping");
     }
 
@@ -462,7 +463,7 @@ public static class RoadTerrainModifier
                 // Same as OnZoneSpawned: asking for a compiler now would make a
                 // second one; the saved one gets this write when it comes alive.
                 s_pendingForcedZones.Add(zoneID);
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+                DevBuild.Say(
                     $"Zone {zoneID}: saved terrain compiler not alive yet, road terrain applied when it is");
                 zonesWithRoads++;
                 continue;
@@ -575,7 +576,7 @@ public static class RoadTerrainModifier
                 return false;
             }
 
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long started = DevBuild.Began;
         var context = new TerrainContext
         {
             Heightmap = heightmap, TerrainComp = terrainComp,
@@ -601,7 +602,7 @@ public static class RoadTerrainModifier
             RoadLifecycleManager.WorkersOwnWorld ? System.Array.Empty<StairSupport.Walk>() : StructurePlans.LaidWalksNear(request.Zone), rules) + stats.KeptPaint;
         FinalizeTerrainMods(request.Zone, request.Points, stats, context, onlyCuts: pending.Count > 0 && pending.TrueForAll(p => p.cutOnly));
         SayUnknownGround(request.Zone, stats);
-        WriteStats.Record(request.Zone, request.Version, System.Diagnostics.Stopwatch.GetTimestamp() - started, LastWriteOutcome);
+        WriteStats.Record(request.Zone, request.Version, DevBuild.Began - started, LastWriteOutcome);
         // Vanilla now applies our deltas to this very array and rebuilds its
         // collider. Do not Poke again from here: that would queue another rebuild.
         return true;
@@ -2855,7 +2856,7 @@ public static class RoadTerrainModifier
             if (s_naturalLogged) return;
             s_naturalLogged = true;
         }
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("[PAINT] under walks in every biome: clear-vegetation paint, nothing falls back to the paved paint");
+        DevBuild.Say("[PAINT] under walks in every biome: clear-vegetation paint, nothing falls back to the paved paint");
     }
 
     private static void FinalizeTerrainMods(Vector2s zoneID, List<RoadSpatialGrid.RoadPoint> roadPoints, ModificationStats stats, TerrainContext context,
@@ -2885,7 +2886,7 @@ public static class RoadTerrainModifier
                     $"Zone {zoneID}: the terrain compiler did not save (not ours to write?); " +
                     "left unstamped so the roads are written again");
             }
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+            DevBuild.Say(
                 $"Zone {zoneID}: {stats.VerticesModified}/{stats.VerticesChecked} vertices modified, {paintOps} paint cells");
         }
         else
@@ -2902,13 +2903,13 @@ public static class RoadTerrainModifier
             // Only a point INSIDE the zone that changed nothing is suspicious
             // (a staircase's cut on ground already low enough is not).
             if (roadPoints.Count == 0)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+                DevBuild.Say(
                     $"Zone {zoneID}: no road, and its laid walks stand off its ground: nothing to paint");
             else if (!onlyCuts && AnyPointInside(zoneID, roadPoints))
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
                     $"Zone {zoneID}: {roadPoints.Count} road points but 0 vertices matched! Coordinate mismatch?");
             else if (!onlyCuts)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+                DevBuild.Say(
                     $"Zone {zoneID}: its {roadPoints.Count} road points lie outside it and change nothing in it");
         }
     }

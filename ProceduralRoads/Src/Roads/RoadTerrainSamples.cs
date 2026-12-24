@@ -49,9 +49,8 @@ internal sealed class RoadTerrainSamples
     /// <summary>Stopwatch ticks spent inside the world generator for this memo: the
     /// share of a search that is the game's terrain (and its river cache's lock),
     /// which in game cannot be told from the search's own work any other way.
-    /// Counted only with PROCEDURALROADS_TIMINGS (<see cref="SearchStats.Enabled"/>).</summary>
+    /// Counted only with PROCEDURALROADS_TIMINGS (<see cref="DevBuild.Timings"/>).</summary>
     internal long TerrainTicks;
-    private static long Now => SearchStats.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
     // Whole-generation totals. A memo is folded in when its owner is done,
     // so a pathfinder discarded mid-generation does not take its numbers with
@@ -68,13 +67,14 @@ internal sealed class RoadTerrainSamples
         System.Threading.Interlocked.Exchange(ref TotalTerrainTicks, 0);
     }
 
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal void FoldIntoTotals()
     {
-        System.Threading.Interlocked.Add(ref TotalHits, Hits);
-        System.Threading.Interlocked.Add(ref TotalMisses, Misses);
-        System.Threading.Interlocked.Add(ref TotalReplacements, Replacements);
-        System.Threading.Interlocked.Add(ref TotalTerrainCalls, TerrainCalls);
-        System.Threading.Interlocked.Add(ref TotalTerrainTicks, TerrainTicks);
+        DevBuild.Count(ref TotalHits, Hits);
+        DevBuild.Count(ref TotalMisses, Misses);
+        DevBuild.Count(ref TotalReplacements, Replacements);
+        DevBuild.Count(ref TotalTerrainCalls, TerrainCalls);
+        DevBuild.Count(ref TotalTerrainTicks, TerrainTicks);
         Hits = Misses = Replacements = TerrainCalls = TerrainTicks = 0;
     }
 
@@ -87,7 +87,7 @@ internal sealed class RoadTerrainSamples
         // Compared field by field: the game's Vector2i operators are calls its runtime does not inline (!= calls ==).
         if (sample.Position.x != position.x || sample.Position.y != position.y)
         {
-            if (sample.Flags != 0) Replacements++;
+            DevBuild.Add(ref Replacements, sample.Flags != 0 ? 1 : 0);
             sample = default;
             sample.Position = position;
         }
@@ -119,29 +119,29 @@ internal sealed class RoadTerrainSamples
         ref Sample sample = ref At(position);
         if ((sample.Flags & 1) == 0)
         {
-            Misses++;
+            DevBuild.Add(ref Misses);
             if (!SharedTerrain.TryHeight(world, position, out sample.Height))
             {
-                TerrainCalls++;
+                DevBuild.Add(ref TerrainCalls);
                 var p = RoadPathfinder.CellCentre(position);
-                long began = Now;
+                long began = DevBuild.TimedFrom;
                 sample.Height = NaturalGround.ForSearch(p.x, p.y, world, corners);
-                TerrainTicks += Now - began;
+                DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
                 SharedTerrain.PutHeight(world, position, sample.Height);
             }
             sample.Flags |= 1;
         }
-        else Hits++;
+        else DevBuild.Add(ref Hits);
         return sample.Height;
     }
     /// <summary>The natural ground at a point that is not a cell centre (<see cref="BiomeBlendedHeight"/>, not held): its
     /// heightmap corners' biomes read through this memo's <see cref="corners"/>, the same heights to the bit.</summary>
     public float NaturalAt(Vector2 point)
     {
-        TerrainCalls++;
-        long began = Now;
+        DevBuild.Add(ref TerrainCalls);
+        long began = DevBuild.TimedFrom;
         float height = NaturalGround.ForSearch(point.x, point.y, world, corners);
-        TerrainTicks += Now - began;
+        DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
         return height;
     }
     public float River(Vector2i position)
@@ -149,19 +149,19 @@ internal sealed class RoadTerrainSamples
         ref Sample sample = ref At(position);
         if ((sample.Flags & 2) == 0)
         {
-            Misses++;
+            DevBuild.Add(ref Misses);
             if (!SharedTerrain.TryRiver(world, position, out sample.River))
             {
-                TerrainCalls++;
+                DevBuild.Add(ref TerrainCalls);
                 var p = RoadPathfinder.CellCentre(position);
-                long began = Now;
+                long began = DevBuild.TimedFrom;
                 sample.River = RoadWater.RiverAt(world, p);
-                TerrainTicks += Now - began;
+                DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
                 SharedTerrain.PutRiver(world, position, sample.River);
             }
             sample.Flags |= 2;
         }
-        else Hits++;
+        else DevBuild.Add(ref Hits);
         return sample.River;
     }
     /// <summary>The ground a water test judges at <paramref name="position"/> (<see cref="RoadWater.Ground(Vector2, float)"/>): the
@@ -174,13 +174,13 @@ internal sealed class RoadTerrainSamples
         {
             float natural = Height(position);
             sample = ref At(position);
-            Misses++;
-            long began = Now;
+            DevBuild.Add(ref Misses);
+            long began = DevBuild.TimedFrom;
             sample.Ground = RoadWater.Ground(RoadPathfinder.CellCentre(position), natural);
-            TerrainTicks += Now - began;
+            DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
             sample.Flags |= 16;
         }
-        else Hits++;
+        else DevBuild.Add(ref Hits);
         return sample.Ground;
     }
     public Heightmap.Biome Biome(Vector2i position)
@@ -188,19 +188,19 @@ internal sealed class RoadTerrainSamples
         ref Sample sample = ref At(position);
         if ((sample.Flags & 4) == 0)
         {
-            Misses++;
+            DevBuild.Add(ref Misses);
             if (!SharedTerrain.TryBiome(world, position, out sample.Biome))
             {
-                TerrainCalls++;
+                DevBuild.Add(ref TerrainCalls);
                 var p = RoadPathfinder.CellCentre(position);
-                long began = Now;
+                long began = DevBuild.TimedFrom;
                 sample.Biome = RoadBiome.At(world, p);
-                TerrainTicks += Now - began;
+                DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
                 SharedTerrain.PutBiome(world, position, sample.Biome);
             }
             sample.Flags |= 4;
         }
-        else Hits++;
+        else DevBuild.Add(ref Hits);
         return sample.Biome;
     }
     /// <summary>
@@ -347,13 +347,13 @@ internal sealed class RoadTerrainSamples
         // Shared with the searches that measure roughness the same way (each measure its own shared value).
         if ((sample.Flags & 8) == 0 && SharedTerrain.TryVariance(world, position, QuadVariance, out float shared))
         {
-            Misses++;
+            DevBuild.Add(ref Misses);
             sample.Variance = shared;
             sample.Flags |= 8;
         }
         else if ((sample.Flags & 8) == 0)
         {
-            Misses++; TerrainCalls += RoadConstants.TerrainVarianceSampleCount;
+            DevBuild.Add(ref Misses); DevBuild.Add(ref TerrainCalls, RoadConstants.TerrainVarianceSampleCount);
             var p = RoadPathfinder.CellCentre(position);
             int n = RoadConstants.TerrainVarianceSampleCount;
             float radius = RoadConstants.TerrainVarianceSampleRadius;
@@ -361,7 +361,7 @@ internal sealed class RoadTerrainSamples
             float[] ring = t_ring is { } spare && spare.Length == n ? spare : t_ring = new float[n];
             float[][] trig = RingTrig(n);
             float[] cos = trig[0], sin = trig[1];
-            long began = Now;
+            long began = DevBuild.TimedFrom;
             for (int i = 0; i < n; i++)
             {
                 float h = NaturalGround.ForSearch(p.x + cos[i] * radius, p.y + sin[i] * radius, world, corners);
@@ -369,7 +369,7 @@ internal sealed class RoadTerrainSamples
                 min = Mathf.Min(min, h);
                 max = Mathf.Max(max, h);
             }
-            TerrainTicks += Now - began;
+            DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
             if (QuadVariance)
                 sample.Variance = QuadraticRoughness(centerHeight, ring);
             else
@@ -377,7 +377,7 @@ internal sealed class RoadTerrainSamples
             sample.Flags |= 8;
             SharedTerrain.PutVariance(world, position, QuadVariance, sample.Variance);
         }
-        else Hits++;
+        else DevBuild.Add(ref Hits);
         return sample.Variance;
     }
 }

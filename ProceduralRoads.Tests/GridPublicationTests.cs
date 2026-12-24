@@ -173,7 +173,7 @@ public sealed class GridPublicationTests : IDisposable
     public void ExplicitRoadCommitRetainsItsEmptyInitializationContract()
     {
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(new List<Vector2>(), new List<float>(),
-            new List<RoadPointDebugInfo>(), 4, 0, false));
+            4, 0, false));
         Assert.True(RoadSpatialGrid.IsInitialized);
         Assert.Equal(0, RoadSpatialGrid.StoredPointRecords);
     }

@@ -60,7 +60,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
             points.Add(from + along * k);
             heights.Add(k <= sunk ? Ground - depth : Ground);
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
+        return new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth,
             points.Count - 1, false);
     }
 
@@ -101,7 +101,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
         var heights = new List<float>(back.Heights);
         points.AddRange(road[0].Points.Skip(1));
         heights.AddRange(road[0].Heights.Skip(1));
-        var stored = new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
+        var stored = new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth,
             points.Count - 1, false);
 
         RoadRidges.Stretch line = Assert.Single(RoadNetworkGenerator.Ridges(new List<RoadSpatialGrid.PlannedPath> { stored }, new List<RoadCrossing>(), TestRecord.Current));
@@ -127,7 +127,7 @@ public sealed class RoadTravelOrderRidgeTests : IDisposable
         Vector2 landing = Start + toWayIn * length;
         int n = Mathf.Max(1, Mathf.CeilToInt(length));
         var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(landing, Start, (float)k / n)).ToList();
-        var wayIn = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Ground), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var wayIn = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Ground),
             RoadConstants.RoadWidth, points.Count - 1, false);
 
         List<RoadSpatialGrid.PlannedPath> ordered = RoadNetworkGenerator.InTravelOrder(road, new[] { wayIn });

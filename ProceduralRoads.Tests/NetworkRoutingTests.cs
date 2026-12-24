@@ -17,7 +17,7 @@ public class NetworkRoutingTests
     [InlineData(true)]
     public void PricingStoppedOnSeveralWorkersIsAStop(bool faulted)
     {
-        int workers = RoadParallel.Configured, islands = RoadParallel.IslandsRunning, asked = 0;
+        int workers = DevBuild.IslandWorkers, islands = RoadParallel.IslandsRunning, asked = 0;
         using var both = new System.Threading.CountdownEvent(2);
         float? Price(RoadConnectionPlanner.Location a, RoadConnectionPlanner.Location b)
         {
@@ -28,12 +28,12 @@ public class NetworkRoutingTests
         }
         try
         {
-            RoadParallel.Configured = 4; RoadParallel.IslandsRunning = 1;
+            DevBuild.IslandWorkers = 4; RoadParallel.IslandsRunning = 1;
             Exception? ended = Record.Exception(() => RoadConnectionPlanner.Begin(Enumerable.Range(0, 9).Select(i => P("p" + i, i * 100f)).ToArray(),
                 Price, _ => 1, (_, _) => { }, null, null, null, null, rooted: true));
             Assert.Equal(!faulted, RoadParallel.IsStop(Assert.IsType<AggregateException>(ended)));
         }
-        finally { RoadParallel.Configured = workers; RoadParallel.IslandsRunning = islands; }
+        finally { DevBuild.IslandWorkers = workers; RoadParallel.IslandsRunning = islands; }
     }
 
     [Fact]

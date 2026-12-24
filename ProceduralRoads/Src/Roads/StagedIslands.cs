@@ -779,7 +779,7 @@ internal static class StagedIslands
         if (work.Later.Count == 0)
         {
             // The network is whole now: its staircase ends surveyed once, as an all-first run surveys them at its end.
-            RoadNetworkGenerator.LogStairEnds(work.Rules);
+            DevBuild.SayStairEnds(work.Rules);
             Release();
             s_finished = true;
             int failed = work.FailedIslands.Count;

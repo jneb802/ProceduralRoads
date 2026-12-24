@@ -181,7 +181,7 @@ public partial class LocationsFirstWayInTests
         Vector2 At(float z) => new(0f, z);
         var path = Enumerable.Range(0, 9).Select(k => At(-22f - RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => At(path[0].y + k)).ToList();
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(p => cave.Ground(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(p => cave.Ground(p.x, p.y)),
             RoadConstants.RoadWidth, points.Count - 1, false) };
         var walker = PlacedLocationShape.Walker.Road(RoadConstants.RoadWidth);
         Assert.True(RoadLocationEntry.Route(path[path.Count - 1], cave.Shape, cave.Shape.Landing, walker).Count > 2, "the way in is not led round");
@@ -211,7 +211,7 @@ public partial class LocationsFirstWayInTests
         Vector2 At(float z) => new(0f, z);
         var path = Enumerable.Range(0, 9).Select(k => At(-22f - RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => At(path[0].y + k)).ToList();
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(p => cave.Ground(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(p => cave.Ground(p.x, p.y)),
             RoadConstants.RoadWidth, points.Count - 1, false) };
         bool entered = RoadNetworkGenerator.PlanEntry(cave, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), RoadConstants.RoadWidth,
             out _, out _, out string why, TestRecord.Current);

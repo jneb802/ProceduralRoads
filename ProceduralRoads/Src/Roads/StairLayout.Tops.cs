@@ -331,40 +331,6 @@ public static partial class StairLayout
     }
 
     /// <summary>
-    /// Log only (a count): the staircases of the network whose top a mirror of the foot's
-    /// first-flight rule (<see cref="FootStep"/>: no turn back within <see cref="FirstFlightStairs"/> stairs of the foot) would
-    /// change: a turn back (a stair row heading 90 degrees or more off the row above it, floors between read through) with
-    /// fewer than <see cref="FirstFlightStairs"/> stair rows above it. The same reading from the foot, the rule as it stands, is
-    /// counted beside it. Read off the stored runs, their stair rows by height; decides nothing.
-    /// </summary>
-    internal static IEnumerable<string> TopLastFlightCount(IReadOnlyList<StairRun> runs)
-    {
-        int tops = 0, feet = 0, read = 0;
-        var lines = new List<string>();
-        foreach (StairRun run in runs)
-        {
-            var rows = new List<(float height, float heading, Vector3 at)>();
-            foreach (StructurePiece p in run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).OrderBy(p => p.Position.y))
-                if (rows.Count == 0 || p.Position.y - rows[rows.Count - 1].height > 0.05f) rows.Add((p.Position.y, Wrap(p.YawDegrees + 180f), p.Position));
-            if (rows.Count < 2) continue;
-            read++;
-            static bool Back(float a, float b) => Geometry2D.YawApart(a, b) >= 90f - 0.01f;
-            int fromFoot = rows.Count, fromTop = rows.Count;
-            for (int i = 1; i < rows.Count; i++) if (Back(rows[i].heading, rows[i - 1].heading)) { fromFoot = i; break; }
-            for (int i = rows.Count - 2; i >= 0; i--) if (Back(rows[i].heading, rows[i + 1].heading)) { fromTop = rows.Count - 1 - i; break; }
-            if (fromFoot < FirstFlightStairs && fromFoot < rows.Count) feet++;
-            if (fromTop < FirstFlightStairs && fromTop < rows.Count)
-            {
-                tops++;
-                Vector3 top = rows[rows.Count - 1].at;
-                lines.Add(FormattableString.Invariant($"[STAIRS] last flight: top at ({top.x:F1}, {top.z:F1}, {top.y:F1}) turns back {fromTop} stair row(s) under it ({run.KitName}, {run.From} -> {run.To})"));
-            }
-        }
-        yield return FormattableString.Invariant($"[STAIRS] last flight (count only): {tops} of {read} staircases turn back within {FirstFlightStairs} stair rows of their top; by the same reading {feet} within {FirstFlightStairs} of their foot");
-        foreach (string line in lines) yield return line;
-    }
-
-    /// <summary>
     /// Whether a top finishing anywhere near its aim (an area to reach: a landing, a ledge) leaves the walker on the
     /// ground it leads onto: the ground just past it (<see cref="StairEnds.OverAhead"/>, the end reader's corners) stands no more than a rise and a
     /// step-up over it, which a crest (<see cref="ClimbOn"/> and <see cref="AddDescent"/>) or a step meets. Finishing within reach of the aim and up

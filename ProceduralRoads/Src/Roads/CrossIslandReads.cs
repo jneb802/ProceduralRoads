@@ -15,10 +15,10 @@ namespace ProceduralRoads;
 /// commands, a loaded network) everything is seen but the islands hidden from the game (<see cref="Hide"/>): an island a
 /// staged generation builds while the game plays, until it is shown (<see cref="Show"/>, its publish) or its work is
 /// forgotten (<see cref="Discard"/>). Nothing is hidden unless a staged run hides it, so every other generation reads as it
-/// always did. A read that passed over another island's work is counted (<see cref="Skipped"/>) for the generation
-/// summary; one off a worker that passed over a hidden island is counted apart (<see cref="HiddenSkips"/>): it is meant.
+/// always did. A read that passed over another island's work is counted (<see cref="Skipped"/>) for a developer's generation
+/// summary; one off a worker that passed over a hidden island is counted apart: it is meant.
 /// </summary>
-internal static class CrossIslandReads
+internal static partial class CrossIslandReads
 {
     internal enum Kind { Points, Lines, Staircases, Crossings, Viaducts }
     private static readonly string[] Names = { "road points", "ride lines", "staircases", "crossings", "viaducts" };
@@ -168,10 +168,11 @@ internal static class CrossIslandReads
 
     /// <summary>A read on this thread passed over work of island <paramref name="tag"/> (one count per read): off a worker,
     /// an island hidden while it builds (meant, counted apart); on one, another island's work.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void Skipped(Kind kind, int tag, Vector2 at)
     {
         if (tag == 0) return;
-        if (Me == 0) { Interlocked.Increment(ref s_hiddenSkips); return; }
+        if (Me == 0) { DevBuild.Count(ref s_hiddenSkips); return; }
         Interlocked.Increment(ref s_counts[(int)kind]);
         if (s_samples.Count < 6) s_samples.Enqueue(System.FormattableString.Invariant($"{Names[(int)kind]} of island {tag} passed over by island {Current} at ({at.x:F0}, {at.y:F0})"));
     }
@@ -181,20 +182,6 @@ internal static class CrossIslandReads
         for (int i = 0; i < s_counts.Length; i++) Interlocked.Exchange(ref s_counts[i], 0);
         Interlocked.Exchange(ref s_hiddenSkips, 0);
         while (s_samples.TryDequeue(out _)) { }
-    }
-
-    internal static long Total { get { long t = 0; for (int i = 0; i < s_counts.Length; i++) t += Interlocked.Read(ref s_counts[i]); return t; } }
-
-    /// <summary>Reads off a worker that passed over a hidden island: meant, so not in <see cref="Total"/>.</summary>
-    internal static long HiddenSkips => Interlocked.Read(ref s_hiddenSkips);
-
-    internal static string Describe()
-    {
-        var parts = new System.Collections.Generic.List<string>();
-        for (int i = 0; i < s_counts.Length; i++) parts.Add($"{Names[i]} {Interlocked.Read(ref s_counts[i])}");
-        string text = $"{Total} read(s) passed over another island's work (" + string.Join(", ", parts) + ")";
-        if (HiddenSkips != 0) text += $"; {HiddenSkips} read(s) off a worker passed over an island still hidden";
-        return s_samples.IsEmpty ? text : text + "; first: " + string.Join("; ", s_samples);
     }
 }
 

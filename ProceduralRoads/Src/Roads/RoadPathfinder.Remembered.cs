@@ -61,6 +61,7 @@ public partial class RoadPathfinder
         public float Cost;
         public (Vector2 from, Vector2 to)[] StairSteps = null!, ViaductJumps = null!;
         public int StartIndex, EndIndex, Iterations;
+        /// <summary>For the tally of squeezes alone (<see cref="SqueezeHits"/>): empty in the released build.</summary>
         public KeyValuePair<(int x, int z), (int steps, int landings)>[] Squeezes = null!;
         public string? Failure;
     }
@@ -190,7 +191,7 @@ public partial class RoadPathfinder
     private List<Vector2>? Replay(SearchAnswered known, Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations)
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
-        System.Threading.Interlocked.Increment(ref s_recalled);
+        DevBuild.Count(ref s_recalled);
         m_searchStart = exemptStart;
         m_searchEnd = exemptEnd;
         m_locations = locations;
@@ -211,7 +212,7 @@ public partial class RoadPathfinder
             m_squeezeHits[hit.Key] = (n.steps + hit.Value.steps, n.landings + hit.Value.landings);
         }
         m_lastFailure = known.Failure;
-        if (known.Failure != null) Log.LogDebug(known.Failure);
+        if (known.Failure != null) DevBuild.Say(known.Failure);
         return known.Path == null ? null : new List<Vector2>(known.Path);
     }
 }

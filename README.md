@@ -144,7 +144,7 @@ private static void RegisterRoadLocation(string locationName)
 
 ## Development
 
-Unit tests: `dotnet test ProceduralRoads.Tests`.
+Unit tests: `dotnet test ProceduralRoads.Tests`. Speed and looks are checked in the game before a release: [release checks](docs/release-checks.md).
 
 ## License
 

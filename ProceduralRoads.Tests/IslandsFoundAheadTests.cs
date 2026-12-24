@@ -73,7 +73,7 @@ public sealed class IslandsFoundAheadTests : IDisposable
         _world.Gate = new ManualResetEventSlim();
         ManualRoads.FindIslandsAhead(RoadRules.Plain);
         _world.Gate.Set();
-        SpinWait.SpinUntil(() => ManualRoads.FoundIslandsForTests, TimeSpan.FromSeconds(30));
+        Hang.Until(() => ManualRoads.FoundIslandsForTests, "the scan beside the game did not end");
         _world.Fails = false;
         Assert.Equal(2, ManualRoads.Islands(RoadRules.Plain).Count);
     }

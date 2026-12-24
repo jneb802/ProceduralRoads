@@ -352,7 +352,7 @@ public class StagedIslandsTests : IDisposable
         });
         try
         {
-            Assert.True(read.Wait(System.TimeSpan.FromMinutes(1)));
+            Hang.For(read, "the island's worker read nothing");
             main = LocationLevelling.Sealed;
             go.Set();
             await attempt.Work;
@@ -402,8 +402,8 @@ public class StagedIslandsTests : IDisposable
         finally { go.Set(); StagedIslands.Drain(); CrossIslandReads.EndStaging(); }
     }
 
-    /// <summary>The game going (StagedIslands.Stop) tells every island being built to stop at once and then joins them, so its
-    /// wait is the slowest island's time to see its stop, not their sum; what they built stays hidden (no forgetting in the
+    /// <summary>The game going (StagedIslands.Stop) tells every island being built to stop before it waits for any (each ends here
+    /// only once all have read their stop), and returns once all have ended; what they built stays hidden (no forgetting in the
     /// wait) until the session ends (End lets go of every hidden island). The line says when each island read its stop and
     /// when its work ended, and how long the game waited.</summary>
     [Fact]
@@ -413,18 +413,24 @@ public class StagedIslandsTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadParallel.Configured = 8;
         var log = scope.CaptureLog();
-        const int Islands = 4, SeesItsStopMs = 300;
+        const int Islands = 4;
         using var started = new System.Threading.CountdownEvent(Islands);
+        using var told = new System.Threading.CountdownEvent(Islands);
+        int endedAlone = 0;
         try
         {
-            for (int tag = 5; tag < 5 + Islands; tag++) StagedIslands.Start(tag, _ => false, _ => false, StopsAfter(started, SeesItsStopMs));
-            Assert.True(started.Wait(System.TimeSpan.FromSeconds(30)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int tag = 5; tag < 5 + Islands; tag++)
+                StagedIslands.Start(tag, _ => false, _ => false, StopsAfter(started, () =>
+                {
+                    told.Signal();
+                    // Told one after another, each joined before the next is told, the first would wait here for the others' stops.
+                    if (!told.Wait(Hang.Limit)) System.Threading.Interlocked.Increment(ref endedAlone);
+                }));
+            Hang.For(started, "the islands did not all start");
             StagedIslands.Stop();
-            clock.Stop();
+            Assert.Equal(0, endedAlone);
+            Assert.True(told.IsSet);
             Assert.Empty(StagedIslands.Building);
-            // Told one after another, the wait would be every island's time in turn (1.2 s).
-            Assert.True(clock.ElapsedMilliseconds < Islands * SeesItsStopMs / 2, $"the game going waited {clock.ElapsedMilliseconds} ms");
             Assert.All(Enumerable.Range(5, Islands), tag => Assert.True(CrossIslandReads.IsHidden(tag)));
             string line = Assert.Single(log, l => l.StartsWith($"Staged generation stopped for the game going: {Islands} island(s) being built stopped, the last ", StringComparison.Ordinal));
             Assert.All(Enumerable.Range(5, Islands), tag => Assert.Matches($"island {tag}: read its stop at [0-9]+ ms, ended at [0-9]+ ms", line));
@@ -436,14 +442,14 @@ public class StagedIslandsTests : IDisposable
     }
 
     /// <summary>A background island's work for the tests of the game going: started (<paramref name="started"/> signalled), it
-    /// waits for its stop, then takes <paramref name="ms"/> before its next stop check (the workers' own,
+    /// waits for its stop, then for <paramref name="then"/> before its next stop check (the workers' own,
     /// StagedIslands.ThrowIfStopped, on a thread of its island) reads it.</summary>
-    private static System.Action<System.Threading.CancellationToken> StopsAfter(System.Threading.CountdownEvent started, int ms) => stop =>
+    private static System.Action<System.Threading.CancellationToken> StopsAfter(System.Threading.CountdownEvent started, System.Action then) => stop =>
     {
         int tag = StagedIslands.Building.Single(a => a.Stop.Token == stop).Tag;
         started.Signal();
         stop.WaitHandle.WaitOne();
-        System.Threading.Thread.Sleep(ms);
+        then();
         CrossIslandReads.On(tag, () => { StagedIslands.ThrowIfStopped(); return 0; });
     };
 
@@ -459,45 +465,44 @@ public class StagedIslandsTests : IDisposable
         RoadNetworkGenerator.Reset();
         RoadParallel.Configured = 8;
         var log = scope.CaptureLog();
-        const int Islands = 3, SeesItsStopMs = 300;
+        const int Islands = 3;
         using var started = new System.Threading.CountdownEvent(Islands);
-        int left = 0;
+        using var stops = new System.Threading.ManualResetEventSlim();
+        int left = 0, runningAtTheShutdown = -1;
         try
         {
             Assert.False(StagedLogout.Waits(() => left++));
             Assert.Null(StagedLogout.Message);
             StagedIslands.End();
 
-            for (int tag = 5; tag < 5 + Islands; tag++) StagedIslands.Start(tag, _ => false, _ => false, StopsAfter(started, SeesItsStopMs));
-            Assert.True(started.Wait(System.TimeSpan.FromSeconds(30)));
-            var frame = System.Diagnostics.Stopwatch.StartNew();
+            for (int tag = 5; tag < 5 + Islands; tag++)
+                StagedIslands.Start(tag, _ => false, _ => false, StopsAfter(started, () => Hang.For(stops, "the test did not let the islands stop")));
+            Hang.For(started, "the islands did not all start");
             Assert.True(StagedLogout.Waits(() => { left++; StagedIslands.Stop(); }));
-            Assert.True(frame.ElapsedMilliseconds < SeesItsStopMs / 2, $"the logout held the frame {frame.ElapsedMilliseconds} ms");
+            // It returned with every island told and none ended (they are held until stops): the frame is not held.
+            Assert.Equal(Islands, StagedIslands.StillStopping);
             Assert.True(StagedIslands.Building.All(a => a.Stop.IsCancellationRequested));
             Assert.Equal($"Saving road networks… {Islands} island(s) stopping", StagedLogout.Message);
             Assert.True(StagedLogout.Waits(() => left += 10));
-            Assert.True(StagedLogout.Waits(() => { left += 100; StagedIslands.Stop(); }, quits: true));
+            Assert.True(StagedLogout.Waits(() => { left += 100; runningAtTheShutdown = StagedIslands.StillStopping; StagedIslands.Stop(); }, quits: true));
             Assert.True(StagedLogout.Waits(() => left += 1000));
-            StagedLogout.Tick();
+            for (int frame = 0; frame < 20; frame++) StagedLogout.Tick();
             Assert.Equal(0, left);
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (StagedLogout.Waiting && clock.Elapsed < System.TimeSpan.FromSeconds(30))
-            {
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            stops.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the islands had stopped", StagedLogout.Tick);
             Assert.Equal(100, left);
+            Assert.Equal(0, runningAtTheShutdown);
             Assert.Null(StagedLogout.Message);
             string line = Assert.Single(log, l => l.StartsWith("Staged generation stopped for the game going", StringComparison.Ordinal));
-            Assert.Matches("the game waited [0-9]{1,2} ms", line);
+            Assert.Contains("the game waited ", line);
             Assert.Contains(log, l => l.StartsWith("Leaving the world: the road work stopped in", StringComparison.Ordinal));
 
             // The session ends under a waiting logout (a world change, a run's failure or cancel): the logout still goes on,
             // and a quit still replaces a waiting logout after an earlier quit finished (s_quits was cleared).
             StagedIslands.End();
             using var again = new System.Threading.CountdownEvent(1);
-            StagedIslands.Start(9, _ => false, _ => false, StopsAfter(again, 0));
-            Assert.True(again.Wait(System.TimeSpan.FromSeconds(30)));
+            StagedIslands.Start(9, _ => false, _ => false, StopsAfter(again, () => { }));
+            Hang.For(again, "the island did not start");
             Assert.True(StagedLogout.Waits(() => left++));
             Assert.True(StagedLogout.Waits(() => left += 10, quits: true));
             StagedIslands.End();
@@ -506,7 +511,7 @@ public class StagedIslandsTests : IDisposable
             Assert.Equal(110, left);
             Assert.False(StagedLogout.Waiting);
         }
-        finally { StagedIslands.End(); CrossIslandReads.EndStaging(); }
+        finally { stops.Set(); StagedIslands.End(); CrossIslandReads.EndStaging(); }
     }
 
     /// <summary>An island the run left for later, built off the main thread after its first network (StagedIslands.StartLater,
@@ -633,7 +638,7 @@ public class StagedIslandsTests : IDisposable
                     firstCheckpointWritten.Set();
                     // Hold the writer thread right after checkpoint 1 is durably on disk so the island worker stays in flight
                     // (waiting on job.Done.Wait(stop)) until PauseForManualRoad cancels its token.
-                    releaseWriter.Wait(TimeSpan.FromSeconds(30));
+                    Hang.For(releaseWriter, "the test did not let the writer go on");
                 }
             };
             ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
@@ -643,7 +648,7 @@ public class StagedIslandsTests : IDisposable
             // Start the first background island and wait until it has written checkpoint #1 and is still in flight.
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
             Assert.NotEmpty(StagedIslands.Building);
-            Assert.True(firstCheckpointWritten.Wait(TimeSpan.FromSeconds(30)), "background island never wrote checkpoint 1");
+            Hang.For(firstCheckpointWritten, "background island never wrote checkpoint 1");
             Assert.NotEmpty(StagedIslands.Building);
             Assert.False(ManualRoads.Admits);
 
@@ -660,15 +665,11 @@ public class StagedIslandsTests : IDisposable
 
             // Unblock the writer thread now that the worker has been told to stop; step frames until the manual road finishes.
             releaseWriter.Set();
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((ManualRoads.Busy || ManualRoads.WaitingForStaged) && clock.Elapsed < TimeSpan.FromSeconds(30))
+            Hang.Until(() => !ManualRoads.Busy && !ManualRoads.WaitingForStaged, "the manual road did not end", () =>
             {
                 StagedIslands.Tick(Array.Empty<(float x, float z)>());
                 ManualRoads.Tick();
-                Thread.Sleep(5);
-            }
-            Assert.False(ManualRoads.Busy);
-            Assert.False(ManualRoads.WaitingForStaged);
+            });
             string[] allOut = console.Output.Skip(outFrom).ToArray();
             Assert.Contains(allOut, l => l.StartsWith("Trying to build a road from -1900, -100", StringComparison.Ordinal));
             Assert.Contains(allOut, l => l.StartsWith("Road added: ", StringComparison.Ordinal));
@@ -676,13 +677,7 @@ public class StagedIslandsTests : IDisposable
             Assert.Contains(log, l => l.Contains($"Staged island {pausedTag} paused at its checkpoint for a manual road"));
 
             // Background generation resumes automatically on subsequent frames and finishes all remaining islands.
-            clock.Restart();
-            while (StagedIslands.Holds && clock.Elapsed < TimeSpan.FromSeconds(60))
-            {
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                Thread.Sleep(5);
-            }
-            Assert.False(StagedIslands.Holds);
+            Hang.Until(() => !StagedIslands.Holds, "the queue did not end", () => StagedIslands.Tick(Array.Empty<(float x, float z)>()));
             Assert.Equal(appendsBefore + 3, RoadSpatialGrid.AppendCount); // 1 manual road + 2 staged islands.
             // The paused island built on from checkpoint #1 (its pricing, written again under that number until it is done, then the next).
             lock (replacedNumbers)
@@ -729,12 +724,12 @@ public class StagedIslandsTests : IDisposable
             StagedIslands.BeforeLaterBuildForTests = () =>
             {
                 started.Set();
-                release.Wait(TimeSpan.FromSeconds(30));
+                Hang.For(release, "the test did not let the island go on");
             };
             ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
 
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+            Hang.For(started, "no island was being built");
             var building = Assert.Single(StagedIslands.Building);
             // Identify which coordinates belong to the currently-building island vs the still-waiting island.
             Vector2 middleAt = new(1800f, 50f), farAt = new(4200f, 50f);
@@ -798,7 +793,7 @@ public class StagedIslandsTests : IDisposable
                 if (Interlocked.Increment(ref entered) == 1)
                 {
                     started.Set();
-                    letStopFinish.Wait(TimeSpan.FromSeconds(30));
+                    Hang.For(letStopFinish, "the test did not let the island stop");
                     StagedIslands.ThrowIfStopped();
                 }
             };
@@ -806,7 +801,7 @@ public class StagedIslandsTests : IDisposable
             int appendsBefore = RoadSpatialGrid.AppendCount;
 
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+            Hang.For(started, "no island was being built");
             var building = Assert.Single(StagedIslands.Building);
 
             string[] pauseOut = RunConsole(console, "road_connect -1900 -100");
@@ -828,14 +823,11 @@ public class StagedIslandsTests : IDisposable
 
             // Release the background worker; staged generation drains the paused attempt and automatically resumes to completion.
             letStopFinish.Set();
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (StagedIslands.Holds && clock.Elapsed < TimeSpan.FromSeconds(60))
+            Hang.Until(() => !StagedIslands.Holds, "the queue did not end", () =>
             {
                 StagedIslands.Tick(Array.Empty<(float x, float z)>());
                 ManualRoads.Tick();
-                Thread.Sleep(5);
-            }
-            Assert.False(StagedIslands.Holds);
+            });
             // Only the 2 staged islands appended; no manual road was added after cancelling.
             Assert.Equal(appendsBefore + 2, RoadSpatialGrid.AppendCount);
             Assert.DoesNotContain(console.Output, l => l.StartsWith("Road added:", StringComparison.Ordinal));

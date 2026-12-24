@@ -50,7 +50,7 @@ public class StairPlanKeyTests : IDisposable
         public override float GetHeight(float wx, float wy)
         {
             if (Environment.CurrentManagedThreadId == _owner && Offered > _offered && Laid <= _laid)
-                Assert.True(System.Threading.SpinWait.SpinUntil(() => Laid > _laid, 60000), "a layout was offered ahead and none laid in 60 s");
+                Hang.Until(() => Laid > _laid, "a layout was offered ahead and none laid");
             return base.GetHeight(wx, wy);
         }
     }

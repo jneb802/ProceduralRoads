@@ -206,16 +206,16 @@ public sealed class RoadParallelTests
             Assert.StartsWith("Background road work paused", RoadParallel.Frame(2f, background: true));
             Assert.True(RoadParallel.Paused);
             Assert.False(RoadParallel.AnotherIsland(0));
-            var waiting = System.Threading.Tasks.Task.Run(() => RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None));
+            var waiting = new Beside(() => RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None));
+            waiting.WaitsOrEnds("the worker neither waited nor went on");
             using (var stopped = new System.Threading.CancellationTokenSource())
             {
                 stopped.Cancel();
                 Assert.Throws<System.OperationCanceledException>(() => RoadParallel.WaitWhilePaused(stopped.Token));
             }
-            Assert.False(waiting.IsCompleted);
+            Assert.False(waiting.Work.IsCompleted);
             Assert.StartsWith("Background road work resumed", RoadParallel.Frame(1f, background: true));
-            Assert.Same(waiting, await System.Threading.Tasks.Task.WhenAny(waiting, System.Threading.Tasks.Task.Delay(System.TimeSpan.FromMinutes(1))));
-            await waiting;
+            await Hang.Ends(waiting.Work, "a worker stayed paused");
             RoadParallel.EndBackground();
             Assert.False(RoadParallel.Background);
         }
@@ -262,7 +262,7 @@ public sealed class RoadParallelTests
             using var together = new System.Threading.Barrier(4);
             int[] squares = CrossIslandReads.On(7, () => InOrder(items, i =>
             {
-                if (threads.TryAdd(System.Environment.CurrentManagedThreadId, i)) together.SignalAndWait(System.TimeSpan.FromSeconds(30));
+                if (threads.TryAdd(System.Environment.CurrentManagedThreadId, i)) Assert.True(together.SignalAndWait(Hang.Limit), "four threads never worked at once (the limit only guards against a hang)");
                 Assert.Equal(7, CrossIslandReads.Tag);
                 return i * i;
             }));

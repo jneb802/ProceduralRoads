@@ -135,7 +135,7 @@ public sealed class GridPublicationTests : IDisposable
                     RoadSpatialGrid.CommitLevelled(new[] { shared }, new[] { 31f }, 4f);
                     sawOwnMidway = RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
                     committedShared.Set();
-                    goOn.Wait(TimeSpan.FromSeconds(30));   // parked outside the writer: the main thread reads meanwhile
+                    Hang.For(goOn, "the test did not let the worker go on");   // parked outside the writer: the main thread reads meanwhile
                     RoadSpatialGrid.CommitLevelled(new[] { own }, new[] { 32f }, 4f);
                     sawOwnAtEnd = RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _) && RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
                 }
@@ -144,10 +144,10 @@ public sealed class GridPublicationTests : IDisposable
             worker.Start();
             try
             {
-                Assert.True(committedShared.Wait(TimeSpan.FromSeconds(30)), "the worker did not commit");
+                Hang.For(committedShared, "the worker did not commit");
                 ReadsAsA("midway");
             }
-            finally { goOn.Set(); Assert.True(worker.Join(TimeSpan.FromSeconds(30)), "the worker did not return"); }
+            finally { goOn.Set(); Hang.Until(() => !worker.IsAlive, "the worker did not return"); }
             Assert.True(sawOwnMidway && sawOwnAtEnd, "its own worker sees what it committed");
             ReadsAsA("built, still hidden");
             Assert.True(CrossIslandReads.On(hidden, () => RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _)));

@@ -305,25 +305,27 @@ public sealed class LoadOverFramesTests : IDisposable
     /// <summary>Left before its end, its threads take no more items and have ended when it is disposed; one that fails is said once
     /// every item has ended, the first in order.</summary>
     [Fact]
-    public void SideWorkLeftOrFailedLeavesNoThreadWorking()
+    public async System.Threading.Tasks.Task SideWorkLeftOrFailedLeavesNoThreadWorking()
     {
         int working = 0, done = 0;
+        using var goes = new System.Threading.ManualResetEventSlim();
         var left = new RoadParallel.SideWork<int, int>(Enumerable.Range(0, 1000).ToArray(), i =>
         {
             System.Threading.Interlocked.Increment(ref working);
-            System.Threading.Thread.Sleep(5);
+            if (i > 0) Hang.For(goes, "the items were not let go");
             System.Threading.Interlocked.Increment(ref done);
             System.Threading.Interlocked.Decrement(ref working);
             return i;
         });
         while (left.Done == 0) Assert.False(left.Advance(1));
-        left.Dispose();
-        int ended = done;
-        Assert.Equal(0, working);
-        Assert.InRange(ended, 1, 999);
-        System.Threading.Thread.Sleep(30);
-        Assert.Equal(ended, done);
-        Assert.Throws<ObjectDisposedException>(() => left.Advance(1));
+        // Every thread is held in an item as it is left: the leaving waits for those, and none takes another.
+        int workingOnceLeft = -1;
+        var leaving = new Beside(() => { left.Dispose(); workingOnceLeft = working; });
+        Hang.Until(() => { try { left.Advance(0); return false; } catch (ObjectDisposedException) { return true; } }, "it was not left");
+        goes.Set();
+        await Hang.Ends(leaving.Work, "the leaving did not end once its items did");
+        Assert.Equal(0, workingOnceLeft);
+        Assert.InRange(done, 1, 1 + RoadParallel.Configured);
 
         using var failed = new RoadParallel.SideWork<int, int>(Enumerable.Range(0, 30).ToArray(), i => i % 7 == 6 ? throw new InvalidDataException($"item {i}") : i);
         Assert.Equal("item 6", Assert.Throws<InvalidDataException>(() => { while (!failed.Advance(1)) { } }).Message);

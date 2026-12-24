@@ -204,7 +204,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 if (!background)
                 {
                     westPriority = RoadParallel.WorkerPriority;
-                    if (!eastStarted.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("the east island did not start beside the starting area");
+                    Hang.For(eastStarted, "the east island did not start beside the starting area");
                     return;
                 }
                 eastStartedWhileTheStartingAreaBuilt = StagedIslands.StartingAreaPending && RoadLifecycleManager.IsGenerating;
@@ -216,14 +216,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             RoadNetworkGenerator.StagedPublishStepForTests = step => publishedBeforeTheStartingArea |= step == "hidden" && StagedIslands.StartingAreaPending;
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (RoadLifecycleManager.IsGenerating && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
-            Assert.False(RoadLifecycleManager.IsGenerating);
+            Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the starting area was not built", Frame);
             Assert.Equal("Waiting", RoadLifecycleManager.Progress.Phase);
             Assert.Equal(RoadPlayNow.Ready, RoadLifecycleManager.Progress.PlayNow);
             Assert.True(eastStartedWhileTheStartingAreaBuilt);
@@ -280,14 +273,11 @@ public sealed class IslandSetRegenerationTests : IDisposable
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             int most = 0;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((StagedIslands.Building.Count < 3 || StagedIslands.StillStopping > 0) && clock.Elapsed < TimeSpan.FromMinutes(2))
+            Hang.Until(() => StagedIslands.Building.Count == 3 && StagedIslands.StillStopping == 0, "the three islands were not built", () =>
             {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
+                Frame();
                 most = Math.Max(most, StagedIslands.StillStopping);
-                System.Threading.Thread.Yield();
-            }
+            });
             Assert.Equal(3, StagedIslands.Building.Count);
             Assert.Equal(1, most);
             Assert.True(StagedIslands.StartingAreaPending);
@@ -335,40 +325,26 @@ public sealed class IslandSetRegenerationTests : IDisposable
         int menus = 0, left = 0;
         RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
         // Both islands hold at their start until their stop: the west (the starting area) and the east beside it.
-        RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
-        {
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
-        };
+        using var ends = new System.Threading.ManualResetEventSlim();
+        RoadNetworkGenerator.IslandBuildsForTests = (number, background) => HoldUntilStopped(number, ends);
         try
         {
             var log = scope.CaptureLog();
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (StagedIslands.Building.Count == 0 && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => StagedIslands.Building.Count > 0, "no island was built beside the starting area", Frame);
             Assert.True(RoadLifecycleManager.IsGenerating);
             Assert.Single(StagedIslands.Building);
 
-            var frame = System.Diagnostics.Stopwatch.StartNew();
             Assert.True(StagedLogout.Waits(() => left++));
-            Assert.True(frame.ElapsedMilliseconds < 100, $"the logout held the frame {frame.ElapsedMilliseconds} ms");
+            // It returned with neither ended (they are held until ends), and so do the frames after it.
+            Assert.Equal(1, StagedIslands.StillStopping);
             Assert.True(RoadLifecycleManager.StoppingForLeaving);
             Assert.NotNull(StagedLogout.Message);
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            for (int frame = 0; frame < 20; frame++) LeavingFrame();
+            Assert.Equal(0, left);
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, left);
             Assert.Equal(0, menus);
             Assert.False(RoadLifecycleManager.IsGenerating);
@@ -377,6 +353,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.ReturnToMenuForTests = null;
             RoadLifecycleManager.CancelAndDrain();
@@ -394,28 +371,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         using var eastHeld = new System.Threading.ManualResetEventSlim();
+        using var ends = new System.Threading.ManualResetEventSlim();
         RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
         {
             if (!background) return;
             eastHeld.Set();
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
+            HoldUntilStopped(number, ends);
         };
         int left = 0;
         try
         {
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((!RoadLifecycleManager.WaitingToPlay || !eastHeld.IsSet) && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => RoadLifecycleManager.WaitingToPlay && eastHeld.IsSet, "the host was not left waiting beside a building island", Frame);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             long runId = RoadLifecycleManager.Progress.RunId;
 
@@ -423,17 +391,14 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.False(RoadLifecycleManager.PlayNow(runId));
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
             Assert.True(RoadLifecycleManager.WaitingToPlay);
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, left);
             Assert.False(RoadLifecycleManager.WaitingToPlay);
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.CancelAndDrain();
             GenerationMemory.AvailableBytes = memory;
@@ -441,15 +406,31 @@ public sealed class IslandSetRegenerationTests : IDisposable
     }
 
     /// <summary>The queue's frames with <paramref name="players"/> in the world until <paramref name="done"/>.</summary>
-    private static void TickUntil((float x, float z)[] players, Func<bool> done)
+    private static void TickUntil((float x, float z)[] players, Func<bool> done) =>
+        Hang.Until(done, "the queue did not get there", () => StagedIslands.Tick(players));
+
+    /// <summary>The game's frame with nobody in the world: the lifecycle's, then the queue's (the plugin's Update).</summary>
+    private static void Frame()
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (!done())
+        RoadLifecycleManager.Tick();
+        if (StagedIslands.Holds) StagedIslands.Tick(Array.Empty<(float x, float z)>());
+    }
+
+    /// <summary>The game's frame while a logout waits for the road work to stop.</summary>
+    private static void LeavingFrame() { RoadLifecycleManager.Tick(); StagedLogout.Tick(); }
+
+    /// <summary>An island's work, going on until its next stop check finds it stopped, then ended only once <paramref name="ends"/> is set.</summary>
+    private static void HoldUntilStopped(int number, System.Threading.ManualResetEventSlim ends)
+    {
+        try
         {
-            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2), StagedIslands.Status);
-            StagedIslands.Tick(players);
-            System.Threading.Thread.Yield();
+            while (true)
+            {
+                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Yield();
+            }
         }
+        catch (OperationCanceledException) { Hang.For(ends, "the test did not let the stopped islands end"); throw; }
     }
 
     private static void BeginStaged()
@@ -502,7 +483,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 Assert.Equal(3, StagedIslands.Left);
                 int most = 0;
                 using var together = new System.Threading.ManualResetEventSlim();
-                StagedIslands.BeforeLaterBuildForTests = () => together.Wait(TimeSpan.FromMinutes(1));
+                StagedIslands.BeforeLaterBuildForTests = () => Hang.For(together, $"{atOnce} island(s) were never built at once");
                 try
                 {
                     while (StagedIslands.Holds)
@@ -1509,14 +1490,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 reached.Release();
                 go.Wait();
             };
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (StagedIslands.Holds)
+            Hang.Until(() => !StagedIslands.Holds, "the queue did not end", () =>
             {
-                Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2), StagedIslands.Status);
                 StagedIslands.Tick(players ?? Array.Empty<(float x, float z)>());
                 if (reached.Wait(1)) { at(number); go.Release(); }
                 each?.Invoke();
-            }
+            });
         }
         finally
         {
@@ -1605,19 +1584,6 @@ public sealed class IslandSetRegenerationTests : IDisposable
         finally { StagedIslands.SettlesAfter = settles; }
     }
 
-    /// <summary>The game's frames for <paramref name="ms"/> milliseconds at least while the host waits to play: the lifecycle's,
-    /// then the queue's with nobody in the world (the plugin's Update), so the wait's snapshot is republished on its cadence.</summary>
-    private static void Frames(int ms, Func<bool> until)
-    {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (clock.ElapsedMilliseconds < ms && !until())
-        {
-            RoadLifecycleManager.Tick();
-            if (StagedIslands.Holds) StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            System.Threading.Thread.Sleep(5);
-        }
-    }
-
     /// <summary>A hosted first load (staged whatever the flag) offers Play now from its start, disabled
     /// while its starting area is built (the islands it shows tagged as such), and holds the world with no gap from the run's
     /// frames to the host's wait: the run publishes and applies the starting area, then the host waits (respawn, zone streaming and
@@ -1634,17 +1600,14 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadRules rules = RoadRules.FromConfig() with { StagedGeneration = false, StagedFirstLoadRadius = 500f };
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         long run = RoadLifecycleManager.Progress.RunId;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (RoadLifecycleManager.IsGenerating)
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the run did not end", () =>
         {
-            Assert.True(clock.Elapsed.TotalSeconds < 600, "the run did not end");
             Assert.True(RoadLifecycleManager.HoldsTheWorld);
             Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);
             Assert.False(RoadGenerationPanel.PlayEnabled(RoadLifecycleManager.Progress));
             Assert.False(RoadLifecycleManager.PlayNow(run));
             RoadLifecycleManager.Tick();
-            System.Threading.Thread.Yield();
-        }
+        });
         // No frame between the run's end and the wait: the same tick that ended the run holds the world for the host.
         Assert.True(RoadLifecycleManager.WaitingToPlay);
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
@@ -1666,12 +1629,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Empty(Points(east: true));
 
         // The queue starts without the host in the world or any input.
-        Frames(2000, () => StagedIslands.Running != null);
-        Assert.NotNull(StagedIslands.Running);
+        Hang.Until(() => StagedIslands.Running != null, "the queue started no island", Frame);
         // A zone explored under it (a ghost zone, as a save's or another reader's): it goes on, or goes back, counted once.
         Explore(explored);
         // The lifecycle's frames alone (the queue not ticked): the snapshot republished.
-        for (var wait = System.Diagnostics.Stopwatch.StartNew(); wait.ElapsedMilliseconds < 300; System.Threading.Thread.Sleep(5)) RoadLifecycleManager.Tick();
+        var before = RoadLifecycleManager.Progress;
+        Hang.Until(() => !ReferenceEquals(before, RoadLifecycleManager.Progress), "the wait's snapshot was not republished", RoadLifecycleManager.Tick);
         Assert.Equal((1, 2, 1), (RoadLifecycleManager.Progress.Completed, RoadLifecycleManager.Progress.Total, RoadLifecycleManager.Progress.Left));
         Assert.True(RoadLifecycleManager.WaitingToPlay);
         Assert.NotSame(waiting, RoadLifecycleManager.Progress);
@@ -1752,15 +1715,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         using var eastHeld = new System.Threading.ManualResetEventSlim();
+        using var ends = new System.Threading.ManualResetEventSlim();
         RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
         {
             if (!background) return;
             eastHeld.Set();
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
+            HoldUntilStopped(number, ends);
         };
         int menus = 0;
         string[]? pointsAtLogout = null;
@@ -1779,13 +1739,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             // Refused before the starting area finishes (still generating).
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
 
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((!RoadLifecycleManager.WaitingToPlay || !eastHeld.IsSet) && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => RoadLifecycleManager.WaitingToPlay && eastHeld.IsSet, "the host was not left waiting beside a building island", Frame);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             string[] startingBefore = Points(east: false);
             int versionBefore = RoadSpatialGrid.RoadNetworkVersion;
@@ -1801,9 +1755,9 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.Equal(0, menus);
 
             // Valid click stops background islands over frames via StagedLogout and keeps the published starting area.
-            var frame = System.Diagnostics.Stopwatch.StartNew();
             Assert.True(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
-            Assert.True(frame.ElapsedMilliseconds < 100, $"ReturnToMenuFromWaiting held the frame {frame.ElapsedMilliseconds} ms");
+            // It returned with the island told and not ended (held until ends).
+            Assert.Equal(1, StagedIslands.StillStopping);
             Assert.True(StagedLogout.Waiting);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             Assert.True(RoadLifecycleManager.WaitingLeaving);
@@ -1816,12 +1770,10 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
             Assert.False(RoadLifecycleManager.PlayNow(runId));
 
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            for (int frame = 0; frame < 20; frame++) LeavingFrame();
+            Assert.Equal(0, menus);
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, menus);
             Assert.Equal(0, StagedIslands.StillStopping);
             Assert.True(inMemoryAtLogout);
@@ -1838,6 +1790,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.ReturnToMenuForTests = null;
             RoadLifecycleManager.MenuTransitionBlockedForTests = null;
@@ -2303,7 +2256,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             using var go = new System.Threading.ManualResetEventSlim();
             CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced" && kept.Number == 1) { written.Set(); go.Wait(); } };
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            Assert.True(written.Wait(TimeSpan.FromSeconds(60)), "the island wrote no checkpoint");
+            Hang.For(written, "the island wrote no checkpoint");
             RoadLifecycleManager.OnPrepareSave();
             Guid? midIsland = RoadNetworkPersistence.LoadSaveId();
             Assert.NotNull(midIsland);

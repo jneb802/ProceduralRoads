@@ -139,15 +139,12 @@ public sealed class GenerationProgressTests : IDisposable
     }
     private static void DrainPreparation()
     {
-        var timeout=Stopwatch.StartNew();
-        while(RoadLifecycleManager.Progress.Phase=="Preparing" && timeout.ElapsedMilliseconds<10000)
-            RoadLifecycleManager.Tick();
-        Assert.NotEqual("Preparing",RoadLifecycleManager.Progress.Phase);
+        Hang.Until(()=>RoadLifecycleManager.Progress.Phase!="Preparing","the preparation did not end",RoadLifecycleManager.Tick);
     }
     private static void Finish()
     {
         DrainPreparation();
-        Assert.True(SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000), "generation did not settle");
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
     }
     public void Dispose()
     {
@@ -172,7 +169,7 @@ public sealed class GenerationProgressTests : IDisposable
     {
         RoadPreparation.CheckpointsPerTickForTests=1;
         Begin();
-        Assert.True(SpinWait.SpinUntil(()=> { RoadLifecycleManager.Tick(); return RoadLifecycleManager.Progress.PreparationStage=="Mapping island terrain"; },1000));
+        Hang.Until(()=>RoadLifecycleManager.Progress.PreparationStage=="Mapping island terrain","the preparation did not reach Mapping island terrain",RoadLifecycleManager.Tick);
         var before=RoadLifecycleManager.Progress;
         for(int frame=0;frame<10;frame++) RoadLifecycleManager.Tick();
         var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
@@ -190,7 +187,6 @@ public sealed class GenerationProgressTests : IDisposable
         // The cancelling tick ends the mapping and waits for its runs: no thread reads the world after it.
         int allReads=world.AllReads;
         for(int frame=0;frame<4;frame++) RoadLifecycleManager.Tick();
-        Thread.Sleep(50);
         Assert.Equal(reads,world.MainReads); Assert.Equal(allReads,world.AllReads); Assert.Equal(0,world.ActiveReads);
         Assert.False(LocationLevelling.Sealed); Assert.False(RoadNetworkGenerator.RoadsAvailable);
         Assert.Empty(RoadLifecycleManager.Progress.PreparationStage);
@@ -211,7 +207,7 @@ public sealed class GenerationProgressTests : IDisposable
         }
         LocationLevelling.PrimeIncremental=Prime;
         Begin();
-        Assert.True(SpinWait.SpinUntil(()=> { RoadLifecycleManager.Tick(); return RoadLifecycleManager.Progress.PreparationStage=="Controlled location footprints"; },10000));
+        Hang.Until(()=>RoadLifecycleManager.Progress.PreparationStage=="Controlled location footprints","the preparation did not reach Controlled location footprints",RoadLifecycleManager.Tick);
         RoadPreparation.CheckpointsPerTickForTests=1;
         RoadLifecycleManager.Tick(); Assert.Equal(1,entered);
         if(replaceWorld) scope.WithWorld(new Islands());
@@ -262,7 +258,7 @@ public sealed class GenerationProgressTests : IDisposable
         }
         LocationLevelling.PrimeIncremental=Prime;
         Begin();
-        Assert.True(SpinWait.SpinUntil(()=> { RoadLifecycleManager.Tick(); return RoadLifecycleManager.Progress.PreparationStage=="Throwing cleanup"; },10000));
+        Hang.Until(()=>RoadLifecycleManager.Progress.PreparationStage=="Throwing cleanup","the preparation did not reach Throwing cleanup",RoadLifecycleManager.Tick);
         if(replaceWorld) scope.WithWorld(new Islands());
         else Assert.True(RoadLifecycleManager.RequestCancel(RoadLifecycleManager.Progress.RunId));
         RoadLifecycleManager.Tick();
@@ -341,7 +337,7 @@ public sealed class GenerationProgressTests : IDisposable
     public async Task CancelRequestTicksWithoutBlockingWhileWorkerDrainsThenDispatchesMenuOnce()
     {
         world.Gate=world.HoldCancellation=true;
-        Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var partial=RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-1800,0),new(-1750,0) },4,world, RoadRules.Plain)!;
         RoadSpatialGrid.Commit(partial);
         Assert.True(RoadSpatialGrid.SnapshotTotalKilometres()>0);
@@ -355,14 +351,14 @@ public sealed class GenerationProgressTests : IDisposable
         try
         {
             var tick=Task.Run(RoadLifecycleManager.Tick);
-            Assert.True(await Task.WhenAny(tick,Task.Delay(1000))==tick,"cancellation Tick blocked on live work");
-            await tick;
+            // The island's read is held until Release: a tick that waited for it would not return.
+            await Hang.Ends(tick,"the cancelling tick waits for live work");
             Assert.True(RoadLifecycleManager.IsGenerating);
             Assert.Equal(0,menu); Assert.True(world.ActiveReads>0); Assert.True(LocationLevelling.Sealed);
             RoadLifecycleManager.OnPrepareSave(); Assert.Empty(ZDOMan.instance!.Zdos);
         }
         finally { world.Release.Set(); }
-        Assert.True(SpinWait.SpinUntil(()=> { RoadLifecycleManager.Tick(); return menu==1; },5000));
+        Hang.Until(()=>menu==1,"the menu was not dispatched",RoadLifecycleManager.Tick);
         Assert.Equal(0,world.ActiveReads); Assert.False(LocationLevelling.Sealed);
         Assert.True(RoadLifecycleManager.IsGenerating); Assert.True(RoadLifecycleManager.WorkersOwnWorld);
         Assert.Equal("ReturningToMenu",RoadLifecycleManager.Progress.Phase);
@@ -381,7 +377,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public void EmergencyDrainClearsCommittedTotalBeforeTerminalAndNextRun()
     {
-        world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate=true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var partial=RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(-1800,0),new(-1750,0) },4,world, RoadRules.Plain)!;
         RoadSpatialGrid.Commit(partial); Assert.True(RoadSpatialGrid.SnapshotTotalKilometres()>0);
         RoadLifecycleManager.CancelAndDrain();
@@ -401,7 +397,7 @@ public sealed class GenerationProgressTests : IDisposable
         Begin(); AdvanceToCompute();
         var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
         var worker=(Task)run.GetType().GetField("Worker",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(run)!;
-        Assert.True(SpinWait.SpinUntil(()=>worker.IsCompleted,5000));
+        Hang.Until(() => worker.IsCompleted, "the generation's worker did not end");
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
         int menus=0; RoadLifecycleManager.ReturnToMenuForTests=()=>menus++;
         Assert.True(RoadLifecycleManager.RequestCancel(RoadLifecycleManager.Progress.RunId));
@@ -459,7 +455,7 @@ public sealed class GenerationProgressTests : IDisposable
         RoadLifecycleManager.OnZoneSystemStart(ZoneSystem.instance!);
         Assert.Equal(run, RoadLifecycleManager.Progress.RunId);
         AdvanceToCompute();
-        Assert.True(world.Entered.Wait(3000));
+        Hang.For(world.Entered, "no island worker read the world");
         for (int frame = 0; frame < 20; frame++) RoadLifecycleManager.Tick();
         Assert.Equal("Generating", RoadLifecycleManager.Progress.Phase);
         Assert.Equal(0, RoadLifecycleManager.Progress.Completed);
@@ -481,7 +477,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void CancellationDrainsBeforeResetAndCannotPublishIntoTheNextRun()
     {
         world.Gate = true;
-        Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         long run = RoadLifecycleManager.Progress.RunId;
         RoadNetworkGenerator.Reset();
         Assert.Equal(0, world.ActiveReads);
@@ -511,7 +507,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.False(whole.Reached);
         Assert.True(whole.Expansions > 4 * 256, $"the layout ran only {whole.Expansions} steps");
         world.Gate = true;
-        Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         long run = RoadLifecycleManager.Progress.RunId;
         int reads = 0;
         float Ground(float x, float z)
@@ -546,7 +542,7 @@ public sealed class GenerationProgressTests : IDisposable
             float Ground(float x, float z)
             {
                 // The quit arrives while the layout is under way.
-                if (++reads == 1000) { inLayout.Set(); quitting.Wait(10000); }
+                if (++reads == 1000) { inLayout.Set(); Hang.For(quitting, "the quit did not come"); }
                 return Pillar(x, z);
             }
             try { StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(40f, 0f), Ground); ended = $"ran to its end ({plan.Expansions} steps)"; }
@@ -555,20 +551,17 @@ public sealed class GenerationProgressTests : IDisposable
         try
         {
             Begin(); AdvanceToCompute();
-            Assert.True(inLayout.Wait(30000), "no worker laid the staircase");
+            Hang.For(inLayout, "no worker laid the staircase");
             var drain = Task.Run(() =>
             {
                 // The quit's own order: the token is cancelled first (CancelAndDrain), then the layout goes on.
-                var clock = Stopwatch.StartNew();
                 var gen = typeof(RoadLifecycleManager).GetField("m_generation", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
                 ((CancellationTokenSource)gen.GetType().GetField("Cancellation", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(gen)!).Cancel();
                 quitting.Set();
                 RoadLifecycleManager.CancelAndDrain();
-                return clock.Elapsed.TotalMilliseconds;
             });
-            Assert.True(await Task.WhenAny(drain, Task.Delay(60000)) == drain, "CancelAndDrain did not return within 60 s");
-            double ms = await drain;
-            Assert.True(ended == "cancelled", $"the worker's layout {ended}; CancelAndDrain took {ms:F0} ms");
+            await Hang.Ends(drain, "CancelAndDrain did not return");
+            Assert.True(ended == "cancelled", $"the worker's layout {ended}");
             Assert.False(RoadLifecycleManager.IsGenerating);
             Assert.Equal("Cancelled", RoadLifecycleManager.Progress.Phase);
             Assert.False(RoadNetworkGenerator.RoadsAvailable);
@@ -596,7 +589,7 @@ public sealed class GenerationProgressTests : IDisposable
         {
             Begin();
             AdvanceToCompute();
-            Assert.True(world.Entered.Wait(10000));
+            Hang.For(world.Entered, "no island worker read the world");
             ProceduralRoadsPlugin.CustomLocations.Value = "NewCamp";
             ProceduralRoadsPlugin.RequiredLocations.Value = "NewPort";
             world.Release.Set();
@@ -635,7 +628,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void QueuedRegistrationAppliesAfterEachTerminalPathOfADedicatedLoad(string terminal)
     {
         string name="QueuedIntegration"+terminal;
-        world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate=true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         try
         {
             RoadNetworkGenerator.RegisterLocation(name);
@@ -853,7 +846,7 @@ public sealed class GenerationProgressTests : IDisposable
     [Fact]
     public void HeldWorkersReuseSnapshotBetweenPublicationDeadlinesButCompletionPublishesImmediately()
     {
-        world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate=true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
         var clock=(Stopwatch)run.GetType().GetField("Clock",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(run)!;
         clock.Stop(); // Hold the real owner's clock between deadlines without adding a runtime scheduler abstraction.
@@ -875,7 +868,7 @@ public sealed class GenerationProgressTests : IDisposable
             { m_position = new Vector3(x, 45f, z), m_location = new ZoneSystem.ZoneLocation
                 { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 } });
         world.Gate=true;
-        Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
         var work=(RoadNetworkGenerator.GenerationWork)run.GetType().GetField("Work",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(run)!;
         world.PricingGate=()=> {
@@ -885,7 +878,7 @@ public sealed class GenerationProgressTests : IDisposable
         world.Gate=false; world.Release.Set();
         try
         {
-            Assert.True(world.PricingEntered.Wait(3000));
+            Hang.For(world.PricingEntered, "no island was pricing");
             var pricing=Assert.Single(work.Activity!.Snapshot());
             Assert.Equal("Pricing",pricing.Stage); Assert.True(pricing.SearchSteps>0); Assert.True(pricing.ActiveSearches>0);
             Assert.Equal(0,pricing.Processed); Assert.Equal(0,pricing.Reached);
@@ -904,7 +897,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void RealIslandRowsMatchFinalReachAndCommittedLengthAuthorities()
     {
         world.Gate=true; Begin(); AdvanceToCompute();
-        Assert.True(SpinWait.SpinUntil(()=>world.ActiveReads==2,5000));
+        Hang.Until(()=>world.ActiveReads==2,"the two islands did not both read the world");
         var run=typeof(RoadLifecycleManager).GetField("m_generation",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
         var work=(RoadNetworkGenerator.GenerationWork)run.GetType().GetField("Work",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(run)!;
         world.Release.Set(); Finish();
@@ -1038,14 +1031,14 @@ public sealed class GenerationProgressTests : IDisposable
     public void LastCompletionPublishedBetweenObservationAndTaskCheckIsConsumed()
     {
         world.Gate = true;
-        Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         var run = typeof(RoadLifecycleManager).GetField("m_generation", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
         var worker = (Task)run.GetType().GetField("Worker", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(run)!;
         RoadLifecycleManager.BeforeWorkerCompletionCheck = () =>
         {
             // Exactly the former race: the first drain has observed no completions, then the workers publish and exit.
             world.Release.Set();
-            Assert.True(SpinWait.SpinUntil(() => worker.IsCompleted, 5000));
+            Hang.Until(() => worker.IsCompleted, "the generation's worker did not end");
         };
         RoadLifecycleManager.Tick();
         RoadLifecycleManager.BeforeWorkerCompletionCheck = null;
@@ -1123,10 +1116,10 @@ public sealed class GenerationProgressTests : IDisposable
     {
         world.Gate = world.Reverse = true;
         Begin(); AdvanceToCompute();
-        Assert.True(world.Entered.Wait(3000));
+        Hang.For(world.Entered, "no island worker read the world");
         var initial = RoadLifecycleManager.Progress;
         world.RightRelease.Set();
-        Assert.True(SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return RoadLifecycleManager.Progress.Completed == 1; }, 5000));
+        Hang.Until(() => RoadLifecycleManager.Progress.Completed == 1, "the first island did not finish", RoadLifecycleManager.Tick);
         var middle = RoadLifecycleManager.Progress;
         Assert.Equal(0, initial.Completed);
         Assert.Equal(2, middle.Total);
@@ -1236,7 +1229,7 @@ public sealed class GenerationProgressTests : IDisposable
             world.Gate = true;
             Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.Plain, null, _ => { }));
             AdvanceToCompute();
-            Assert.True(world.Entered.Wait(3000));
+            Hang.For(world.Entered, "no island worker read the world");
             Assert.Equal(ZNet.ConnectionStatus.ErrorFull, Join(102));
             // Keep a second connection in the pre-PeerInfo state across the operator's next tick.
             ZNet.instance.Peers[103] = new ZNetPeer { Ready = false };
@@ -1263,7 +1256,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.Equal("Preparing",RoadLifecycleManager.Progress.Phase);
         Assert.Contains("s in",JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.ErrorFull,Join(102));
-        AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         Assert.StartsWith("Generating roads: 0 of 2 islands complete",JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.ErrorFull,Join(103));
         world.Release.Set(); Finish();
@@ -1329,9 +1322,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
         Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.p.x > 0f);
         var host = new[] { (-1800f, 0f) };
-        var clock = Stopwatch.StartNew();
-        while (StagedIslands.Running == null && clock.ElapsedMilliseconds < 10000) StagedIslands.Tick(host);
-        Assert.NotNull(StagedIslands.Running);
+        Hang.Until(() => StagedIslands.Running != null, "the queue started no island", () => StagedIslands.Tick(host));
         Assert.True(RoadLifecycleManager.PlayNow(run));
         Assert.False(RoadLifecycleManager.WaitingToPlay);
         Assert.False(RoadLifecycleManager.HoldsForGeneration);
@@ -1351,7 +1342,7 @@ public sealed class GenerationProgressTests : IDisposable
     {
         ZNet.instance.Dedicated = false;
         int menus = 0; RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
-        world.Gate = true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate = true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);
         Assert.Equal(RoadGenerationPanel.PreparingPrefix, RoadGenerationPanel.SummaryPrefix(RoadLifecycleManager.Progress));
         long run = RoadLifecycleManager.Progress.RunId;
@@ -1360,7 +1351,7 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.False(RoadGenerationPanel.PlayShown(RoadLifecycleManager.Progress));
         Assert.Equal("", RoadGenerationPanel.SummaryPrefix(RoadLifecycleManager.Progress));
         world.Release.Set();
-        Assert.True(SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return menus == 1; }, 10000), "the menu was not dispatched");
+        Hang.Until(() => menus == 1, "the menu was not dispatched", RoadLifecycleManager.Tick);
         Assert.Equal(("ReturningToMenu", RoadPlayNow.None), (RoadLifecycleManager.Progress.Phase, RoadLifecycleManager.Progress.PlayNow));
         Assert.False(RoadGenerationPanel.PlayShown(RoadLifecycleManager.Progress));
     }
@@ -1370,7 +1361,7 @@ public sealed class GenerationProgressTests : IDisposable
     [InlineData("cancel")]
     public void AGenerationThatEndsWithoutANetworkLeavesNoJoinHeld(string terminal)
     {
-        world.Gate=true; Begin(); AdvanceToCompute(); Assert.True(world.Entered.Wait(3000));
+        world.Gate=true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         Assert.NotNull(JoinHold.Reason);
         if(terminal=="failure") { world.Fail=true; world.Release.Set(); Finish(); Assert.Equal("Failed",RoadLifecycleManager.Progress.Phase); }
         else if(terminal=="stop")
@@ -1416,7 +1407,7 @@ public sealed class GenerationProgressTests : IDisposable
         }));
         try
         {
-            Assert.True(parked.Wait(5000), "the staged worker never parked");
+            Hang.For(parked, "the staged worker never parked");
             Assert.True(CrossIslandReads.IsHidden(tag));
             Assert.True(Mine() > before);
             Assert.Equal(before, RoadSpatialGrid.GetRoadPointsInZone(near).Count);

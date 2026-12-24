@@ -126,7 +126,7 @@ public sealed class GenerationScratchTests
                 try { references = Warm(); }
                 catch (Exception error) { failure = error; }
                 finally { ScrubStack(); warmed.Set(); }
-                if (!nextRun.WaitOne(10000)) break;
+                if (!nextRun.WaitOne(Hang.Limit)) break;
             }
         }) { IsBackground = true };
         worker.Start();
@@ -134,7 +134,7 @@ public sealed class GenerationScratchTests
         {
             for (int run = 0; run < 2; run++)
             {
-                Assert.True(warmed.Wait(5000), "worker did not warm its scratch");
+                Hang.For(warmed, "worker did not warm its scratch");
                 Assert.Null(failure);
                 Assert.NotNull(references);
                 Assert.All(references!, pair => Assert.True(pair.Value.IsAlive, pair.Key + " was not retained before release"));
@@ -152,7 +152,7 @@ public sealed class GenerationScratchTests
         {
             releaseWorker.Set();
             nextRun.Set();
-            Assert.True(worker.Join(5000));
+            Hang.Until(() => !worker.IsAlive, "the worker did not return");
             RoadParallel.Islands(0);
             RoadParallel.Configured = workers;
             RoadNetworkGenerator.ReleaseGenerationResources();

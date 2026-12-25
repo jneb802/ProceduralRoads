@@ -395,21 +395,25 @@ public class IslandRouteTests
     /// <summary>
     /// The same on an island holding every store: its roads cross a river on bridges and climb a scarp on staircases, so its
     /// image holds crossings, staircases with the plans and kits they were laid from, the cells its roads climbed. Stopped at
-    /// any checkpoint and resumed in a new process it ends as without a stop, every later checkpoint byte for byte. The one store
+    /// the first or the last checkpoint of any kind and resumed in a new process it ends as without a stop, every later checkpoint byte for byte. The one store
     /// the image does not keep (the laid layout a key gives, IslandImage.LaidLayoutsNotKept) is laid out again
     /// after a resume, so a resume may differ only where a later road of the island asks such a key again; here one is not
     /// kept at the last two stops and no later road asks it, so every stop is identical.
     /// </summary>
     [Fact]
-    public void AnIslandWithStaircasesAndBridgesStoppedAtAnyCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop()
+    public void AnIslandWithStaircasesAndBridgesStoppedAtAnyKindOfCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop()
     {
         var (checkpoints, whole) = Route(WithStructures, 0);
         Assert.True(whole.Staircases > 0, $"no staircase ({Kinds(checkpoints)})");
         Assert.True(whole.Bridges > 0, $"no bridge ({Kinds(checkpoints)})");
         Assert.True(checkpoints.Count >= 3, Kinds(checkpoints));
 
+        // Each stop builds the rest of the island again: the first and the last of each kind of step, with and without a laid
+        // layout that is not kept. A smaller island is stopped at every one of its steps.
+        var stops = Enumerable.Range(1, checkpoints.Count).GroupBy(n => (checkpoints[n - 1].Phase, checkpoints[n - 1].LayoutsNotKept > 0))
+            .SelectMany(kind => new[] { kind.First(), kind.Last() }).Distinct().OrderBy(n => n);
         var report = new List<string>();
-        for (int stop = 1; stop <= checkpoints.Count; stop++)
+        foreach (int stop in stops)
         {
             var (after, ended) = Route(WithStructures, stop);
             if (Differs(checkpoints, whole, stop, after, ended) is string d)

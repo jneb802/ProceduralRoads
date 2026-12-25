@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Xunit;
 
 namespace ProceduralRoads.Tests;
@@ -111,7 +112,6 @@ public sealed class RoadGenerationStatusTests
         Assert.Contains("1 failed", f2);
         Assert.Contains("#19 (Connecting 4/7, 3m 12s)", f2);
         Assert.Contains("41.2 km", f2);
-        Assert.Contains("Est. left: ~3h 24m", f2);
         Assert.Contains("Workers: 2/6", f2);
         Assert.Contains("8.0 GB used", f2);
         Assert.Contains("next island waits for RAM", f2);
@@ -121,7 +121,6 @@ public sealed class RoadGenerationStatusTests
         Assert.Contains("Background staged generation", joined);
         Assert.Contains("17/52 islands built (35%, 34 left, 1 failed)", joined);
         Assert.Contains("avg 9m/island", joined);
-        Assert.Contains("est. remaining ~3h 24m", joined);
         Assert.Contains("Process RAM: 8.0 GB", joined);
         Assert.Contains("Available RAM: 4.0 GB", joined);
         Assert.Contains("Throttle: next island waits for RAM", joined);
@@ -135,9 +134,9 @@ public sealed class RoadGenerationStatusTests
         Assert.Contains("road_status", summary!);
     }
 
-    /// <summary>The time left is guessed only once a few islands are done, and not while none is being built.</summary>
+    /// <summary>No time left is ever said: islands differ too much in size. Why the queue waits, and why an island stops, is.</summary>
     [Fact]
-    public void TheTimeLeftIsGuessedOnlyOnceAFewIslandsAreDoneAndWhileOneIsBuilt()
+    public void NoTimeLeftIsSaidButWhyTheQueueWaitsAndAnIslandStopsIs()
     {
         RoadGenerationStatusSnapshot After(int done, params ActiveIslandStatus[] active) => new()
         {
@@ -145,11 +144,9 @@ public sealed class RoadGenerationStatusTests
             SessionCompletedIslands = done, SessionElapsedSeconds = 600, WaitingForPlayersCount = active.Length == 0 ? 52 - done : 0, ActiveIslands = active,
         };
         var building = new ActiveIslandStatus(7, "Connecting", 1, 9, 1, 0, 0, 1, 0, 0, 60);
-        Assert.Null(After(2, building).EstimatedRemainingSeconds);
-        Assert.Contains("Est. left: estimating", RoadGenerationStatus.FormatF2Panel(After(2, building)));
-        Assert.Equal(200.0 * 49, After(3, building).EstimatedRemainingSeconds);
-        Assert.Null(After(10).EstimatedRemainingSeconds);
-        Assert.DoesNotContain("Est. left", RoadGenerationStatus.FormatF2Panel(After(10)));
+        foreach (var snap in new[] { After(2, building), After(10, building), After(10) })
+            foreach (string said in RoadGenerationStatus.FormatConsoleDetailed(snap).Append(RoadGenerationStatus.FormatF2Panel(snap)).Append(RoadGenerationStatus.FormatProgressSummaryLine(snap)!))
+                Assert.DoesNotMatch(@"(?i)est.|estimat|remaining|~d", said);
         Assert.Contains("42 wait while players explore them", RoadGenerationStatus.FormatF2Panel(After(10)));
 
         var back = new ActiveIslandStatus(7, "Connecting", 1, 9, 1, 0, 0, 1, 0, 0, 60, stopping: "going back, land of it was explored");

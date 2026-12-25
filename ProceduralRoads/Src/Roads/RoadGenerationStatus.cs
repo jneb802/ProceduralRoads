@@ -120,28 +120,6 @@ public sealed class RoadGenerationStatusSnapshot
         ? SessionCompletedSecondsSum / SessionCompletedIslands
         : null;
 
-    /// <summary>
-    /// Rough wall-clock ETA (seconds) for remaining islands based on this session's observed throughput
-    /// (<see cref="SessionElapsedSeconds"/> / <see cref="SessionCompletedIslands"/>, accounting for concurrency).
-    /// Null until <see cref="EstimatesAfter"/> islands are done this session (islands differ many times over in size, and the nearest,
-    /// not the average, are built first), and while none is being built: nothing says how long the queue waits.
-    /// </summary>
-    public double? EstimatedRemainingSeconds
-    {
-        get
-        {
-            if (LeftIslands <= 0 || SessionCompletedIslands < EstimatesAfter || ActiveIslands.Count == 0) return null;
-            double wallPerIsland = SessionElapsedSeconds > 0
-                ? SessionElapsedSeconds / SessionCompletedIslands
-                : (SessionCompletedSecondsSum / SessionCompletedIslands);
-            if (wallPerIsland <= 0 || double.IsNaN(wallPerIsland) || double.IsInfinity(wallPerIsland)) return null;
-            return wallPerIsland * LeftIslands;
-        }
-    }
-
-    /// <summary>The islands done this session before the time left is guessed.</summary>
-    public const int EstimatesAfter = 3;
-
     public byte[] Serialize()
     {
         using var ms = new MemoryStream();
@@ -398,13 +376,9 @@ public static class RoadGenerationStatus
                     sb.Append("State: ").Append(DescribeThrottleOrIdle(s));
                 }
 
-                // Line 3: Road length, elapsed time, and rough ETA.
+                // Line 3: Road length and elapsed time.
                 sb.Append(string.Format(CultureInfo.InvariantCulture, "\nBuilt: {0:F1} km  |  {1}: {2}",
                     s.NetworkKilometres, s.Kind == RoadGenerationStatusKind.StagedBackground ? "Building for" : "Elapsed", FormatDuration(s.SessionElapsedSeconds)));
-                if (s.EstimatedRemainingSeconds is double eta)
-                    sb.Append($"  |  Est. left: ~{FormatDuration(eta)}");
-                else if (s.LeftIslands > 0 && s.ActiveIslands.Count > 0)
-                    sb.Append("  |  Est. left: estimating...");
 
                 // Line 4: Workers, RAM usage (so players understand why RAM is elevated during generation), and throttle flags.
                 AppendF2ResourceLine(sb, s, scope);
@@ -476,15 +450,11 @@ public static class RoadGenerationStatus
             s.FailedIslands > 0 ? $", {s.FailedIslands} failed" : "",
             s.NetworkKilometres));
 
-        // Timing & ETA line.
+        // Timing line.
         var timing = new StringBuilder();
         timing.Append($"  Session: {FormatDuration(s.SessionElapsedSeconds)} {(s.Kind == RoadGenerationStatusKind.StagedBackground ? "building" : "elapsed")}, {s.SessionCompletedIslands} island(s) finished this session");
         if (s.AverageIslandSeconds is double avg)
             timing.Append($", avg {FormatDuration(avg)}/island");
-        if (s.EstimatedRemainingSeconds is double eta)
-            timing.Append($", est. remaining ~{FormatDuration(eta)}");
-        else if (s.LeftIslands > 0 && s.ActiveIslands.Count > 0)
-            timing.Append($", est. remaining: once {RoadGenerationStatusSnapshot.EstimatesAfter} islands are done");
         lines.Add(timing.ToString());
 
         // Workers, RAM, and throttle state.
@@ -538,11 +508,10 @@ public static class RoadGenerationStatus
             return null;
         if (s.Kind == RoadGenerationStatusKind.StagedPreparing)
             return $"Staged background: resuming ({s.LeftIslands} left; stage={s.ResumeStage ?? "preparing"}). Use road_status for details.";
-        string eta = s.EstimatedRemainingSeconds is double e ? $"~{FormatDuration(e)}" : "estimating";
         return string.Format(CultureInfo.InvariantCulture,
-            "Staged background: {0}/{1} islands ({2}%, {3} left, {4} active, est. {5}, {6:F1} km). Use road_status for full breakdown.",
+            "Staged background: {0}/{1} islands ({2}%, {3} left, {4} active, {5:F1} km). Use road_status for full breakdown.",
             Math.Max(0, s.CompletedIslands - s.FailedIslands), s.TotalIslands, s.PercentComplete,
-            s.LeftIslands, s.ActiveIslands.Count, eta, s.NetworkKilometres);
+            s.LeftIslands, s.ActiveIslands.Count, s.NetworkKilometres);
     }
 
     private static string FormatCompactIsland(ActiveIslandStatus a)

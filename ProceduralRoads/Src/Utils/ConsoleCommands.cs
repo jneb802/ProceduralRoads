@@ -86,7 +86,7 @@ public static class ConsoleCommands
                 });
             }
         });
-        new Terminal.ConsoleCommand("road_status", "Detailed road generation progress: completed/left islands, active island stages, ETA, workers, RAM, and terrain bake (works on server and multiplayer clients)", args =>
+        new Terminal.ConsoleCommand("road_status", "Detailed road generation progress: completed/left islands, active island stages, workers, RAM, and terrain bake (works on server and multiplayer clients)", args =>
         {
             if (!RoadLifecycleManager.HoldsTheNetwork)
                 args.Context.AddString("Requesting road generation status from server...");
@@ -96,7 +96,7 @@ public static class ConsoleCommands
                     args.Context.AddString(line);
             });
         });
-        new Terminal.ConsoleCommand("road_staged", "Staged generation's queue: islands left, active islands, ETA, worker/RAM state, and failures", args =>
+        new Terminal.ConsoleCommand("road_staged", "Staged generation's queue: islands left, active islands, worker/RAM state, and failures", args =>
         {
             if (RoadLifecycleManager.HoldsTheNetwork)
             {

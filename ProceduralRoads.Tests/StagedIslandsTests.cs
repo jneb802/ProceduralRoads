@@ -615,6 +615,9 @@ public class StagedIslandsTests : IDisposable
             Assert.NotEmpty(StagedIslands.Building);
             Assert.False(ManualRoads.Admits);
 
+            StagedIslands.Attempt paused = StagedIslands.Building.First(a => a.Tag == pausedTag);
+            Assert.Null(paused.Stopping);
+
             // Run road_connect on the finished west starter island while the background island is actively building.
             int outFrom = console.Output.Count;
             string[] immediate = RunConsole(console, "road_connect -1900 -100");
@@ -623,6 +626,7 @@ public class StagedIslandsTests : IDisposable
             Assert.True(ManualRoads.Busy);
             Assert.True(ManualRoads.WaitingForStaged);
             Assert.Contains("pausing for a manual road", StagedIslands.Status);
+            Assert.Equal("pausing for a manual road", paused.Stopping);
             // A second manual road command while waiting is cleanly told one is already running.
             Assert.Equal(new[] { ManualRoads.SearchBusy }, RunConsole(console, "road_connect -1900 -120"));
 
@@ -652,6 +656,13 @@ public class StagedIslandsTests : IDisposable
             }
             Assert.False(StagedIslands.Holds);
             Assert.Equal(appendsBefore + 3, RoadSpatialGrid.AppendCount); // 1 manual road + 2 staged islands.
+            // What the status says of the queue once it is done: its islands, those built, and the time they were being built, which stands.
+            Assert.Equal((3, 0, 2), (StagedIslands.LastKnownTotalIslands, StagedIslands.LastKnownFailedIslands, StagedIslands.SessionCompletedIslands));
+            double built = StagedIslands.SessionElapsedSeconds;
+            Assert.True(built > 0);
+            Thread.Sleep(20);
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            Assert.Equal(built, StagedIslands.SessionElapsedSeconds);
             // The paused island built on from checkpoint #1 (next checkpoint numbered >= 2, never restarted from 1).
             lock (replacedNumbers)
             {

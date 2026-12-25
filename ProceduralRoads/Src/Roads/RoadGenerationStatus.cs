@@ -14,6 +14,8 @@ public enum RoadGenerationStatusKind : byte
     StagedPreparing = 2,
     StagedBackground = 3,
     Complete = 4,
+    /// <summary>A client the server has not answered (it may run without this mod or an older version of it).</summary>
+    NoAnswer = 5,
 }
 
 /// <summary>Live per-island activity entry included in a <see cref="RoadGenerationStatusSnapshot"/>.</summary>
@@ -33,7 +35,8 @@ public sealed class ActiveIslandStatus
     public string? Destination { get; }
     public double DestinationMetres { get; }
     public bool Background { get; }
-    public bool PausingForManual { get; }
+    /// <summary>Why it stops, where it was told to (it pauses, or goes back to a checkpoint), or null.</summary>
+    public string? Stopping { get; }
 
     public ActiveIslandStatus(
         int islandNumber,
@@ -50,7 +53,7 @@ public sealed class ActiveIslandStatus
         string? destination = null,
         double destinationMetres = 0,
         bool background = true,
-        bool pausingForManual = false)
+        string? stopping = null)
     {
         IslandNumber = islandNumber;
         Stage = stage ?? string.Empty;
@@ -66,7 +69,7 @@ public sealed class ActiveIslandStatus
         Destination = destination;
         DestinationMetres = destinationMetres;
         Background = background;
-        PausingForManual = pausingForManual;
+        Stopping = stopping;
     }
 }
 
@@ -120,13 +123,14 @@ public sealed class RoadGenerationStatusSnapshot
     /// <summary>
     /// Rough wall-clock ETA (seconds) for remaining islands based on this session's observed throughput
     /// (<see cref="SessionElapsedSeconds"/> / <see cref="SessionCompletedIslands"/>, accounting for concurrency).
-    /// Null until at least one island has completed in the current session.
+    /// Null until <see cref="EstimatesAfter"/> islands are done this session (islands differ many times over in size, and the nearest,
+    /// not the average, are built first), and while none is being built: nothing says how long the queue waits.
     /// </summary>
     public double? EstimatedRemainingSeconds
     {
         get
         {
-            if (LeftIslands <= 0 || SessionCompletedIslands <= 0) return null;
+            if (LeftIslands <= 0 || SessionCompletedIslands < EstimatesAfter || ActiveIslands.Count == 0) return null;
             double wallPerIsland = SessionElapsedSeconds > 0
                 ? SessionElapsedSeconds / SessionCompletedIslands
                 : (SessionCompletedSecondsSum / SessionCompletedIslands);
@@ -134,6 +138,9 @@ public sealed class RoadGenerationStatusSnapshot
             return wallPerIsland * LeftIslands;
         }
     }
+
+    /// <summary>The islands done this session before the time left is guessed.</summary>
+    public const int EstimatesAfter = 3;
 
     public byte[] Serialize()
     {
@@ -184,7 +191,7 @@ public sealed class RoadGenerationStatusSnapshot
             w.Write(a.Destination ?? string.Empty);
             w.Write(a.DestinationMetres);
             w.Write(a.Background);
-            w.Write(a.PausingForManual);
+            w.Write(a.Stopping ?? string.Empty);
         }
         w.Flush();
         return ms.ToArray();
@@ -244,10 +251,10 @@ public sealed class RoadGenerationStatusSnapshot
             string dest = r.ReadString();
             double destM = r.ReadDouble();
             bool bg = r.ReadBoolean();
-            bool pausing = r.ReadBoolean();
+            string stopping = r.ReadString();
             active[i] = new ActiveIslandStatus(
                 num, stage, proc, dests, reached, pDone, pTot, ikm, bridges, stairs, elapsed,
-                string.IsNullOrEmpty(dest) ? null : dest, destM, bg, pausing);
+                string.IsNullOrEmpty(dest) ? null : dest, destM, bg, string.IsNullOrEmpty(stopping) ? null : stopping);
         }
         return new RoadGenerationStatusSnapshot
         {
@@ -336,6 +343,10 @@ public static class RoadGenerationStatus
                 sb.Append("<color=#FFCC66><b>Procedural Roads</b></color>: No road network loaded");
                 return sb.ToString();
 
+            case RoadGenerationStatusKind.NoAnswer:
+                sb.Append("<color=#FFCC66><b>Procedural Roads</b></color>: The server has not said how far its roads are");
+                return sb.ToString();
+
             case RoadGenerationStatusKind.Complete:
                 sb.Append("<color=#88EE99><b>Procedural Roads</b></color>: Complete");
                 if (s.TotalIslands > 0)
@@ -388,11 +399,11 @@ public static class RoadGenerationStatus
                 }
 
                 // Line 3: Road length, elapsed time, and rough ETA.
-                sb.Append(string.Format(CultureInfo.InvariantCulture, "\nBuilt: {0:F1} km  |  Elapsed: {1}",
-                    s.NetworkKilometres, FormatDuration(s.SessionElapsedSeconds)));
+                sb.Append(string.Format(CultureInfo.InvariantCulture, "\nBuilt: {0:F1} km  |  {1}: {2}",
+                    s.NetworkKilometres, s.Kind == RoadGenerationStatusKind.StagedBackground ? "Building for" : "Elapsed", FormatDuration(s.SessionElapsedSeconds)));
                 if (s.EstimatedRemainingSeconds is double eta)
                     sb.Append($"  |  Est. left: ~{FormatDuration(eta)}");
-                else if (s.LeftIslands > 0)
+                else if (s.LeftIslands > 0 && s.ActiveIslands.Count > 0)
                     sb.Append("  |  Est. left: estimating...");
 
                 // Line 4: Workers, RAM usage (so players understand why RAM is elevated during generation), and throttle flags.
@@ -411,6 +422,12 @@ public static class RoadGenerationStatus
         if (s.Kind == RoadGenerationStatusKind.NoNetwork)
         {
             lines.Add($"Road status{source}: No road network is loaded.");
+            return lines;
+        }
+
+        if (s.Kind == RoadGenerationStatusKind.NoAnswer)
+        {
+            lines.Add("Road status: the server has not answered (it may run without this mod, or with an older version of it).");
             return lines;
         }
 
@@ -461,13 +478,13 @@ public static class RoadGenerationStatus
 
         // Timing & ETA line.
         var timing = new StringBuilder();
-        timing.Append($"  Session: {FormatDuration(s.SessionElapsedSeconds)} elapsed, {s.SessionCompletedIslands} island(s) finished this session");
+        timing.Append($"  Session: {FormatDuration(s.SessionElapsedSeconds)} {(s.Kind == RoadGenerationStatusKind.StagedBackground ? "building" : "elapsed")}, {s.SessionCompletedIslands} island(s) finished this session");
         if (s.AverageIslandSeconds is double avg)
             timing.Append($", avg {FormatDuration(avg)}/island");
         if (s.EstimatedRemainingSeconds is double eta)
             timing.Append($", est. remaining ~{FormatDuration(eta)}");
-        else if (s.LeftIslands > 0)
-            timing.Append(", est. remaining: waiting for first island to finish");
+        else if (s.LeftIslands > 0 && s.ActiveIslands.Count > 0)
+            timing.Append($", est. remaining: once {RoadGenerationStatusSnapshot.EstimatesAfter} islands are done");
         lines.Add(timing.ToString());
 
         // Workers, RAM, and throttle state.
@@ -500,8 +517,8 @@ public static class RoadGenerationStatus
                     a.Kilometres, a.Bridges, a.Staircases, FormatDuration(a.ElapsedSeconds)));
                 if (!string.IsNullOrEmpty(a.Destination))
                     row.Append(string.Format(CultureInfo.InvariantCulture, " | -> {0} ({1:F0} m)", a.Destination, a.DestinationMetres));
-                if (a.PausingForManual)
-                    row.Append(" [pausing for manual road]");
+                if (a.Stopping != null)
+                    row.Append($" [{a.Stopping}]");
                 lines.Add(row.ToString());
             }
         }
@@ -539,7 +556,7 @@ public static class RoadGenerationStatus
         else
             detail = string.IsNullOrEmpty(a.Stage) ? "Building" : a.Stage;
         return string.Format(CultureInfo.InvariantCulture, "#{0} ({1}, {2})",
-            a.IslandNumber, detail, FormatDuration(a.ElapsedSeconds));
+            a.IslandNumber, a.Stopping ?? detail, FormatDuration(a.ElapsedSeconds));
     }
 
     private static void AppendF2ResourceLine(StringBuilder sb, RoadGenerationStatusSnapshot s, string scope)
@@ -581,10 +598,10 @@ public static class RoadGenerationStatus
     {
         var reasons = new List<string>(3);
         if (s.PausedForFps) reasons.Add("paused for low FPS");
-        if (s.HeldForMemory) reasons.Add("waiting for RAM");
+        if (s.HeldForMemory) reasons.Add("next island waits for RAM");
         if (s.PausedForManualRoad) reasons.Add("paused for manual road");
         if (s.CheckpointStalled) reasons.Add("checkpoint write stalled");
-        if (s.WaitingForPlayersCount > 0) reasons.Add($"{s.WaitingForPlayersCount} held for nearby players");
+        if (s.WaitingForPlayersCount > 0) reasons.Add($"{s.WaitingForPlayersCount} wait while players explore them");
         return reasons.Count > 0 ? string.Join(", ", reasons) : null;
     }
 

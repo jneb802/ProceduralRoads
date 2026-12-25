@@ -77,11 +77,9 @@ internal static class StagedIslands
         s_explored = new HashSet<Vector2s>(explored ?? System.Array.Empty<Vector2s>());
         s_reach = new Dictionary<int, HashSet<Vector2s>>();
         s_heldForPlayers = new HashSet<int>();
-        s_sessionClock.Restart();
+        s_sessionClock.Reset();
         s_sessionBuiltCount = 0;
         s_sessionBuiltSecondsSum = 0;
-        s_lastTotalIslands = work.Islands.Count;
-        s_lastFailedIslands = work.FailedIslands.Count;
         // Its islands' checkpoints written from now on, where the run has a store (CheckpointStore.ForRun): a first
         // load's, continuing from no save; a saved queue's store is open already (Resume).
         if (CheckpointWriter.Store == null && CheckpointStore.ForRun(work.Rules) is CheckpointStore store) CheckpointWriter.Open(store, loaded: null);
@@ -339,6 +337,8 @@ internal static class StagedIslands
     internal static void Release()
     {
         if (s_held == null) return;
+        s_lastTotalIslands = s_held.Islands.Count;
+        s_lastFailedIslands = s_held.FailedIslands.Count;
         s_held = null;
         s_activity?.Close();
         s_activity = null;
@@ -387,9 +387,12 @@ internal static class StagedIslands
     internal static QueueCounts? Counts =>
         s_held is RoadNetworkGenerator.GenerationWork work ? new QueueCounts(work.Islands.Count, work.Later.Count, work.FailedIslands.Count) : null;
 
+    /// <summary>How long islands were being built this session: stopped while none is (every one waits for players, a manual road) and
+    /// while they are paused for a low frame rate, so it is what an island takes, however long the queue stood still.</summary>
     private static readonly System.Diagnostics.Stopwatch s_sessionClock = new();
     private static int s_sessionBuiltCount;
     private static double s_sessionBuiltSecondsSum;
+    /// <summary>The islands of the last queue this world's session held, and those that failed (<see cref="Release"/>); 0 where none was.</summary>
     private static int s_lastTotalIslands;
     private static int s_lastFailedIslands;
 
@@ -397,23 +400,19 @@ internal static class StagedIslands
     internal static int HeldForPlayersCount => s_heldForPlayers.Count;
     internal static string? ResumeStage => s_resume?.Stage;
     internal static int ResumeLeft => s_resume != null ? s_resumeLeft : 0;
-    internal static double SessionElapsedSeconds => s_sessionClock.IsRunning ? s_sessionClock.Elapsed.TotalSeconds : 0;
+    internal static double SessionElapsedSeconds => s_sessionClock.Elapsed.TotalSeconds;
     internal static int SessionCompletedIslands => s_sessionBuiltCount;
     internal static double SessionCompletedSecondsSum => s_sessionBuiltSecondsSum;
     internal static int LastKnownTotalIslands => s_held?.Islands.Count ?? s_lastTotalIslands;
     internal static int LastKnownFailedIslands => s_held?.FailedIslands.Count ?? s_lastFailedIslands;
 
-    internal static List<(int Tag, double ElapsedSeconds, bool PausingForManual)> BuildingSummary()
-    {
-        IReadOnlyList<Attempt> building = Building;
-        var list = new List<(int, double, bool)>(building.Count);
-        for (int i = 0; i < building.Count; i++)
-        {
-            Attempt a = building[i];
-            list.Add((a.Tag, a.Clock.Elapsed.TotalSeconds, a.KeepCheckpoints));
-        }
-        return list;
-    }
+    /// <summary>The islands being built (not those done and waiting to be published, <see cref="DoneWaiting"/>), how long each has
+    /// been, and why it stops where it was told to (<see cref="Attempt.Stopping"/>). Main thread.</summary>
+    internal static List<(int Tag, double ElapsedSeconds, string? Stopping)> BuildingSummary() =>
+        Building.Where(a => !a.Work.IsCompleted).Select(a => (a.Tag, a.Clock.Elapsed.TotalSeconds, a.Stopping)).ToList();
+
+    /// <summary>The islands built and not yet published (they wait for the starting area). Main thread.</summary>
+    internal static int DoneWaiting => Building.Count(a => a.Work.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && !a.Stop.IsCancellationRequested);
 
     /// <summary>Why an operator's run (road_generate, road_regen_islands) or the stair gallery's append may not start while a staged queue
     /// holds (<see cref="Holds"/>), or null: the one text every refusal of the queue says. Then, while an island whose
@@ -568,7 +567,7 @@ internal static class StagedIslands
             string now = running.Count > 0
                 ? "building " + string.Join(", ", running.Select(a => System.FormattableString.Invariant(
                     $"island {a.Tag} for {a.Clock.Elapsed.TotalSeconds:F0} s")))
-                  + (running.Any(a => a.KeepCheckpoints) ? ", pausing for a manual road"
+                  + (running.Select(a => a.Stopping).FirstOrDefault(s => s != null) is string why ? ", " + why
                      : RoadParallel.Paused ? ", paused while the frame rate is low" : "")
                 : ManualRoads.Busy ? "paused for a manual road"
                 : s_heldForPlayers.Count > 0 && s_heldForPlayers.Count == work.Later.Count ? "nothing building: every island left waits for players to leave"
@@ -733,6 +732,9 @@ internal static class StagedIslands
         s_unforgotten.Clear();
         s_toForget.Clear();
         s_kept = null;
+        s_lastTotalIslands = s_lastFailedIslands = s_sessionBuiltCount = 0;
+        s_sessionBuiltSecondsSum = 0;
+        s_sessionClock.Reset();
         s_explored = new HashSet<Vector2s>();
         s_loadedExplored = new HashSet<Vector2s>();
         s_checkpointExplored.Clear();
@@ -756,6 +758,7 @@ internal static class StagedIslands
         RoadNetworkGenerator.GenerationWork? work = s_held;
         if (work == null) return;
         if (!ReferenceEquals(work.World, WorldGenerator.instance) || !ReferenceEquals(s_zones, ZoneSystem.instance)) { End(); return; }
+        if (StillStopping > 0 && !RoadParallel.Paused) s_sessionClock.Start(); else s_sessionClock.Stop();
         ForgetWhenNoneBuilds();
         // The run's starting area not published yet (TakeStarting): islands left for later only start, none is published ahead of it.
         if (s_starting == StartingArea.Built) return;
@@ -874,6 +877,8 @@ internal static class StagedIslands
         internal bool Drained;
         /// <summary>Stopped to pause for a manual road: its checkpoints on the disk are kept so the island's next attempt builds on from them.</summary>
         internal bool KeepCheckpoints;
+        /// <summary>Why it stops, said to a player (road_staged, the F2 panel), or null while it was not told to.</summary>
+        internal string? Stopping => !Stop.IsCancellationRequested ? null : KeepCheckpoints ? "pausing for a manual road" : "stopping";
         /// <summary>Since the attempt started (<see cref="Status"/>).</summary>
         internal readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
         /// <summary>When it was told to stop (<see cref="TellStop"/>), when a worker of it first read that (<see cref="ThrowIfStopped"/>),
@@ -996,8 +1001,9 @@ internal static class StagedIslands
             if (fault == null)
             {
                 s_sessionBuiltCount++;
-                s_sessionBuiltSecondsSum += attempt.Clock.Elapsed.TotalSeconds;
-                s_lastFailedIslands = work.FailedIslands.Count;
+                // Its build alone, not its wait to be published.
+                s_sessionBuiltSecondsSum += attempt.Clock.Elapsed.TotalSeconds
+                    - (System.Diagnostics.Stopwatch.GetTimestamp() - System.Threading.Volatile.Read(ref attempt.Ended)) / (double)System.Diagnostics.Stopwatch.Frequency;
                 Shown(attempt);
                 return true;
             }
@@ -1025,7 +1031,6 @@ internal static class StagedIslands
         int place = tag - 1;
         Island island = work.Islands[place].Island;
         if (!work.FailedIslands.Any(f => f.number == tag)) work.FailedIslands.Enqueue((tag, island, fault));
-        s_lastFailedIslands = work.FailedIslands.Count;
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(RoadNetworkGenerator.FailedIslandLine(work, tag, island, fault));
         if (work.Later.Contains(place)) LeavesQueue(work, place);
     }

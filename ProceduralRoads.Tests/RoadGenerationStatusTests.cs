@@ -37,8 +37,8 @@ public sealed class RoadGenerationStatusTests
             BakePaused = false,
             ActiveIslands = new[]
             {
-                new ActiveIslandStatus(19, "Connecting", 4, 7, 3, 0, 0, 2.35, 1, 2, 192, "Haldor", 420, background: true, pausingForManual: false),
-                new ActiveIslandStatus(21, "Pricing", 0, 5, 0, 12, 40, 0, 0, 0, 48, null, 0, background: true, pausingForManual: true),
+                new ActiveIslandStatus(19, "Connecting", 4, 7, 3, 0, 0, 2.35, 1, 2, 192, "Haldor", 420, background: true),
+                new ActiveIslandStatus(21, "Pricing", 0, 5, 0, 12, 40, 0, 0, 0, 48, null, 0, background: true, stopping: "pausing for memory"),
             },
         };
 
@@ -71,7 +71,8 @@ public sealed class RoadGenerationStatusTests
         Assert.Equal(19, decoded.ActiveIslands[0].IslandNumber);
         Assert.Equal("Haldor", decoded.ActiveIslands[0].Destination);
         Assert.Equal(21, decoded.ActiveIslands[1].IslandNumber);
-        Assert.True(decoded.ActiveIslands[1].PausingForManual);
+        Assert.Null(decoded.ActiveIslands[0].Stopping);
+        Assert.Equal("pausing for memory", decoded.ActiveIslands[1].Stopping);
     }
 
     [Fact]
@@ -113,7 +114,7 @@ public sealed class RoadGenerationStatusTests
         Assert.Contains("Est. left: ~3h 24m", f2);
         Assert.Contains("Workers: 2/6", f2);
         Assert.Contains("8.0 GB used", f2);
-        Assert.Contains("waiting for RAM", f2);
+        Assert.Contains("next island waits for RAM", f2);
 
         List<string> console = RoadGenerationStatus.FormatConsoleDetailed(snap);
         string joined = string.Join("\n", console);
@@ -123,7 +124,7 @@ public sealed class RoadGenerationStatusTests
         Assert.Contains("est. remaining ~3h 24m", joined);
         Assert.Contains("Process RAM: 8.0 GB", joined);
         Assert.Contains("Available RAM: 4.0 GB", joined);
-        Assert.Contains("Throttle: waiting for RAM", joined);
+        Assert.Contains("Throttle: next island waits for RAM", joined);
         Assert.Contains("Terrain bake: 300/350 zones settled (50 pending)", joined);
         Assert.Contains("Island #19: Connecting 4/7 locations (3 reached)", joined);
         Assert.Contains("-> StoneTower1 (310 m)", joined);
@@ -132,6 +133,31 @@ public sealed class RoadGenerationStatusTests
         Assert.NotNull(summary);
         Assert.Contains("17/52 islands (35%, 34 left", summary!);
         Assert.Contains("road_status", summary!);
+    }
+
+    /// <summary>The time left is guessed only once a few islands are done, and not while none is being built.</summary>
+    [Fact]
+    public void TheTimeLeftIsGuessedOnlyOnceAFewIslandsAreDoneAndWhileOneIsBuilt()
+    {
+        RoadGenerationStatusSnapshot After(int done, params ActiveIslandStatus[] active) => new()
+        {
+            Kind = RoadGenerationStatusKind.StagedBackground, TotalIslands = 52, CompletedIslands = done, LeftIslands = 52 - done,
+            SessionCompletedIslands = done, SessionElapsedSeconds = 600, WaitingForPlayersCount = active.Length == 0 ? 52 - done : 0, ActiveIslands = active,
+        };
+        var building = new ActiveIslandStatus(7, "Connecting", 1, 9, 1, 0, 0, 1, 0, 0, 60);
+        Assert.Null(After(2, building).EstimatedRemainingSeconds);
+        Assert.Contains("Est. left: estimating", RoadGenerationStatus.FormatF2Panel(After(2, building)));
+        Assert.Equal(200.0 * 49, After(3, building).EstimatedRemainingSeconds);
+        Assert.Null(After(10).EstimatedRemainingSeconds);
+        Assert.DoesNotContain("Est. left", RoadGenerationStatus.FormatF2Panel(After(10)));
+        Assert.Contains("42 wait while players explore them", RoadGenerationStatus.FormatF2Panel(After(10)));
+
+        var back = new ActiveIslandStatus(7, "Connecting", 1, 9, 1, 0, 0, 1, 0, 0, 60, stopping: "going back, land of it was explored");
+        Assert.Contains("#7 (going back, land of it was explored, 1m)", RoadGenerationStatus.FormatF2Panel(After(3, back)));
+        Assert.Contains("[going back, land of it was explored]", string.Join("\n", RoadGenerationStatus.FormatConsoleDetailed(After(3, back))));
+        var unanswered = new RoadGenerationStatusSnapshot { Kind = RoadGenerationStatusKind.NoAnswer, FromRemoteServer = true };
+        Assert.Contains("the server has not answered", Assert.Single(RoadGenerationStatus.FormatConsoleDetailed(unanswered)));
+        Assert.DoesNotContain("Complete", RoadGenerationStatus.FormatF2Panel(unanswered));
     }
 
     [Fact]

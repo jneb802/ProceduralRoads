@@ -135,6 +135,14 @@ public class IslandRouteTests
     /// not keep (IslandImage.LaidLayoutsNotKept, the one open gap).</summary>
     private sealed record Checkpoint(RoadNetworkGenerator.IslandRoute.Phase Phase, bool MidRound, int StitchPair, byte[] Route, byte[] Image, int LayoutsNotKept);
 
+    /// <summary>What the island's row says of what is built (RoadIslandActivity): how many of its destinations are done, of how many, the
+    /// metres of road, the bridges and the staircases.</summary>
+    private sealed record Row(int Processed, int Destinations, double Metres, int Bridges, int Staircases);
+
+    private static RoadIslandProgress Progress(RoadIslandActivity activity) => Assert.Single(activity.Snapshot());
+    private static Row Built(RoadIslandActivity activity) => Progress(activity) is var p
+        ? new Row(p.Processed, p.Destinations, Math.Round(p.Kilometres * 1000, 1), p.Bridges, p.Staircases) : null!;
+
     /// <summary>What the island's routing ended with: its image, then, shown, the network's records as a save writes them.</summary>
     private sealed record Ended(byte[] Image, byte[] Points, byte[] Starts, byte[] Laid, string Reached, int Staircases, int Bridges);
 
@@ -195,6 +203,80 @@ public class IslandRouteTests
             RoadSpatialGrid.SerializeLaid(),
             string.Join(";", RoadNetworkGenerator.ReachedLocations()),
             StairStructures.Runs.Count, RoadNetworkGenerator.GetRoadCrossings().Count(x => x.Kind == CrossingKind.Bridge));
+    }
+
+    /// <summary>
+    /// The island's row (RoadIslandActivity) at each of its checkpoints and at its end, stopped at checkpoint <paramref name="stopAt"/>
+    /// (0: never) and resumed with a row of its own, as an attempt claims one; and that row as the resumed routing is about to store its
+    /// first road (null: it stored none), with how many of its destinations the network it goes on from reaches.
+    /// </summary>
+    private static (List<Row> rows, (RoadIslandProgress row, int reached)? first) Rows(Island island, int stopAt) => WithWorld(island, world =>
+    {
+        var rows = new List<Row>();
+        (RoadIslandProgress row, int reached)? first = null;
+        (byte[] route, byte[] image)? kept = null;
+        RoadIslandActivity activity = null!;
+        void Claimed()
+        {
+            activity = new RoadIslandActivity(1, 1);
+            RoadNetworkGenerator.IslandActivity = activity.Claim(Tag, island.Destinations().Count);
+        }
+        RoadNetworkGenerator.RouteCheckpoint = route =>
+        {
+            rows.Add(Built(activity));
+            if (rows.Count != stopAt) return;
+            kept = (route.Encode(), IslandImage.Capture(Tag));
+            throw new OperationCanceledException("stopped at a checkpoint");
+        };
+        CrossIslandReads.Current = Tag;
+        try
+        {
+            Claimed();
+            try { RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, island.Destinations(), island.Rules, replace: null, islandId: 24); }
+            catch (OperationCanceledException) when (kept is var (route, image))
+            {
+                NewProcess(world, island);
+                IslandImage.Restore(Tag, image, island.Rules);
+                CrossIslandReads.Current = Tag;
+                Claimed();
+                RoadNetworkGenerator.BeforeRoadStorage = () => first ??= (Progress(activity),
+                    island.Destinations().Count(d => RoadNetworkGenerator.Reached(d.position, d.radius, island.Rules, d.name)));
+                RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, new List<(string, Vector3, float)>(), island.Rules, replace: null, islandId: 24,
+                    resume: RoadNetworkGenerator.IslandRoute.Decode(route));
+            }
+        }
+        finally { RoadNetworkGenerator.BeforeRoadStorage = null; RoadNetworkGenerator.IslandActivity = null; CrossIslandReads.Current = 0; }
+        rows.Add(Built(activity));
+        return (rows, first);
+    });
+
+    /// <summary>An island that builds on from a checkpoint shows what that checkpoint holds before its next road is stored, and counts on
+    /// from there: at every later checkpoint, and at its end, its row says what it says without a stop.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIslandBuiltOnFromACheckpointShowsWhatItHoldsAndCountsOnFromThere(bool structures)
+    {
+        Island island = structures ? WithStructures : Plain;
+        var (whole, _) = Rows(island, 0);
+        Row end = whole[whole.Count - 1];
+        Assert.Equal(end.Destinations, end.Processed);
+        Assert.True(end.Metres > 0);
+        if (structures) Assert.True(end.Bridges > 0 && end.Staircases > 0, $"{end}");
+        int went = 0;
+        for (int stop = 1; stop < whole.Count; stop++)
+        {
+            var (rows, first) = Rows(island, stop);
+            Assert.Equal(whole.Skip(stop), rows.Skip(stop));
+            if (first is not var (row, reached)) continue;
+            went++;
+            Row at = whole[stop - 1];
+            Assert.Equal((at.Metres, at.Bridges, at.Staircases), (Math.Round(row.Kilometres * 1000, 1), row.Bridges, row.Staircases));
+            Assert.InRange(row.Processed, at.Processed, (whole.Skip(stop).FirstOrDefault(r => r.Metres > at.Metres) ?? end).Processed);
+            Assert.Equal(reached, row.Reached);
+            Assert.True(row.Unreached <= row.Processed, $"{row.Unreached} unreached of {row.Processed}");
+        }
+        Assert.True(went > 0, "no resumed routing stored a road");
     }
 
     /// <summary>

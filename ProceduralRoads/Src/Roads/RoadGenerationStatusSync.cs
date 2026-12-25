@@ -15,12 +15,14 @@ internal static class RoadGenerationStatusSync
     private const string DataRpc = "ProceduralRoads.GenStatus.Data1";
     private const float ClientPollIntervalSeconds = 2.0f;
     private const float ServerPeerMinIntervalSeconds = 1.0f;
+    /// <summary>How long a console command waits for the server's answer before it says there is none.</summary>
+    private const float ConsoleWaitSeconds = 5.0f;
 
     private static ZNet? s_session;
     private static ZRoutedRpc? s_rpc;
     private static RoadGenerationStatusSnapshot? s_remoteSnapshot;
     private static float s_lastRequestTime = -10f;
-    private static float s_lastReceivedTime = -10f;
+    private static float s_consoleAskedTime;
     private static readonly Dictionary<long, float> s_peerLastServed = new();
     private static readonly List<Action<RoadGenerationStatusSnapshot>> s_pendingConsoleCallbacks = new();
 
@@ -47,6 +49,17 @@ internal static class RoadGenerationStatusSync
             s_rpc.Register<ZPackage>(RequestRpc, OnServerRequest);
             s_rpc.Register<ZPackage>(DataRpc, OnClientData);
         }
+        if (s_pendingConsoleCallbacks.Count == 0) return;
+        // The server drops a request soon after another of this client's (the F2 panel's): a command's is asked again, then given up.
+        if (Time.unscaledTime - s_consoleAskedTime > ConsoleWaitSeconds) Answer(BuildClientFallbackSnapshot());
+        else if (Time.unscaledTime - s_lastRequestTime > ServerPeerMinIntervalSeconds + 0.2f) RequestFromServer(onReply: null);
+    }
+
+    private static void Answer(RoadGenerationStatusSnapshot snapshot)
+    {
+        var callbacks = new List<Action<RoadGenerationStatusSnapshot>>(s_pendingConsoleCallbacks);
+        s_pendingConsoleCallbacks.Clear();
+        foreach (Action<RoadGenerationStatusSnapshot> callback in callbacks) callback(snapshot);
     }
 
     internal static void Reset()
@@ -55,7 +68,6 @@ internal static class RoadGenerationStatusSync
         s_rpc = null;
         s_remoteSnapshot = null;
         s_lastRequestTime = -10f;
-        s_lastReceivedTime = -10f;
         s_peerLastServed.Clear();
         s_pendingConsoleCallbacks.Clear();
     }
@@ -93,7 +105,11 @@ internal static class RoadGenerationStatusSync
 
     private static void RequestFromServer(Action<RoadGenerationStatusSnapshot>? onReply)
     {
-        if (onReply != null) s_pendingConsoleCallbacks.Add(onReply);
+        if (onReply != null)
+        {
+            if (s_pendingConsoleCallbacks.Count == 0) s_consoleAskedTime = Time.unscaledTime;
+            s_pendingConsoleCallbacks.Add(onReply);
+        }
         if (s_rpc == null || ZNet.instance == null) return;
         s_lastRequestTime = Time.unscaledTime;
         long serverId = s_rpc.GetServerPeerID();
@@ -129,14 +145,7 @@ internal static class RoadGenerationStatusSync
             byte[] bytes = pkg.ReadByteArray();
             RoadGenerationStatusSnapshot snap = RoadGenerationStatusSnapshot.Deserialize(bytes, markRemote: true);
             s_remoteSnapshot = snap;
-            s_lastReceivedTime = Time.unscaledTime;
-            if (s_pendingConsoleCallbacks.Count > 0)
-            {
-                var callbacks = new List<Action<RoadGenerationStatusSnapshot>>(s_pendingConsoleCallbacks);
-                s_pendingConsoleCallbacks.Clear();
-                for (int i = 0; i < callbacks.Count; i++)
-                    callbacks[i](snap);
-            }
+            Answer(snap);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -144,21 +153,9 @@ internal static class RoadGenerationStatusSync
         }
     }
 
-    private static RoadGenerationStatusSnapshot BuildClientFallbackSnapshot()
-    {
-        bool hasNet = RoadLifecycleManager.HasNetwork;
-        double km = RoadSpatialGrid.SnapshotTotalKilometres() ?? 0;
-        return new RoadGenerationStatusSnapshot
-        {
-            Kind = hasNet ? RoadGenerationStatusKind.Complete : RoadGenerationStatusKind.NoNetwork,
-            Phase = hasNet ? "Complete" : "Idle",
-            FromRemoteServer = true,
-            NetworkKilometres = km,
-            NetworkVersion = RoadSpatialGrid.RoadNetworkVersion,
-            ProcessMemoryBytes = GenerationMemory.MachineMemory.Held(),
-            AvailableMemoryBytes = GenerationMemory.AvailableBytes(),
-        };
-    }
+    /// <summary>What a client says before the server has answered: nothing of the server's is known here, not even whether it is done.</summary>
+    private static RoadGenerationStatusSnapshot BuildClientFallbackSnapshot() =>
+        new() { Kind = RoadGenerationStatusKind.NoAnswer, FromRemoteServer = true };
 
     /// <summary>Captures an authoritative live status snapshot on the peer that owns the road network (host or dedicated server).</summary>
     internal static RoadGenerationStatusSnapshot CaptureLocal()
@@ -168,28 +165,28 @@ internal static class RoadGenerationStatusSync
         long? procMem = GenerationMemory.MachineMemory.Held();
         long? availMem = GenerationMemory.AvailableBytes();
         var (bakeDone, bakeTotal, bakePending, bakePaused, _) = ServerTerrainBake.ProgressSummary();
-        var (bgWorkers, bgMaxWorkers, _) = RoadParallel.BackgroundWorkerStats();
+        var (bgWorkers, bgMaxWorkers) = RoadParallel.BackgroundWorkerStats();
 
         // 1. Foreground initial or operator generation holding the world.
         if (RoadLifecycleManager.IsGenerating)
         {
             RoadGenerationProgress p = RoadLifecycleManager.Progress;
-            var active = BuildActiveIslandsFromRows(p.ActiveIslands, pausingLookup: null);
+            var active = BuildActiveIslandsFromRows(p.ActiveIslands, building: null);
+            // A staged first load's starting area: every chosen island counted, those done beside it and waiting for it among the done.
+            StagedIslands.QueueCounts? all = StagedIslands.StartingAreaPending ? StagedIslands.Counts : null;
+            int total = all?.Total ?? p.Total, completed = p.Completed + (all != null ? StagedIslands.DoneWaiting : 0);
             return new RoadGenerationStatusSnapshot
             {
                 Kind = RoadGenerationStatusKind.Generating,
                 Phase = p.Phase,
-                TotalIslands = p.Total,
-                CompletedIslands = p.Completed,
-                LeftIslands = Math.Max(0, p.Total - p.Completed),
+                TotalIslands = total,
+                CompletedIslands = completed,
+                LeftIslands = Math.Max(0, total - completed),
                 FailedIslands = p.Failed,
                 NetworkKilometres = p.TotalKilometres ?? km,
                 NetworkVersion = netVersion,
                 SessionElapsedSeconds = p.ElapsedSeconds,
-                SessionCompletedIslands = p.Completed,
-                SessionCompletedSecondsSum = p.ElapsedSeconds,
-                ActiveWorkers = active.Count,
-                MaxWorkers = RoadParallel.IslandWorkers,
+                SessionCompletedIslands = completed,
                 ProcessMemoryBytes = procMem,
                 AvailableMemoryBytes = availMem,
                 BakeDoneZones = bakeDone,
@@ -226,16 +223,16 @@ internal static class RoadGenerationStatusSync
         // 3. Background staged generation actively running while players play.
         if (StagedIslands.Counts is { } counts)
         {
-            List<(int Tag, double ElapsedSeconds, bool PausingForManual)> building = StagedIslands.BuildingSummary();
-            var pausingByTag = new Dictionary<int, (double Elapsed, bool Pausing)>(building.Count);
+            List<(int Tag, double ElapsedSeconds, string? Stopping)> building = StagedIslands.BuildingSummary();
+            var buildingByTag = new Dictionary<int, (double Elapsed, string? Stopping)>(building.Count);
             for (int i = 0; i < building.Count; i++)
-                pausingByTag[building[i].Tag] = (building[i].ElapsedSeconds, building[i].PausingForManual);
+                buildingByTag[building[i].Tag] = (building[i].ElapsedSeconds, building[i].Stopping);
 
             var activeRows = new List<RoadIslandProgress>();
             foreach (RoadIslandProgress row in StagedIslands.Rows)
                 if (row.Active && row.Assignment > 0) activeRows.Add(row);
 
-            List<ActiveIslandStatus> active = BuildActiveIslandsFromRows(activeRows, pausingByTag);
+            List<ActiveIslandStatus> active = BuildActiveIslandsFromRows(activeRows, buildingByTag);
             // Include any running attempt that hasn't claimed an activity row yet.
             for (int i = 0; i < building.Count; i++)
             {
@@ -248,7 +245,7 @@ internal static class RoadGenerationStatusSync
                     active.Add(new ActiveIslandStatus(
                         tag, "Starting", 0, 0, 0, 0, 0, 0, 0, 0,
                         building[i].ElapsedSeconds, null, 0, background: true,
-                        pausingForManual: building[i].PausingForManual));
+                        stopping: building[i].Stopping));
                 }
             }
             active.Sort((a, b) => a.IslandNumber.CompareTo(b.IslandNumber));
@@ -308,18 +305,18 @@ internal static class RoadGenerationStatusSync
 
     private static List<ActiveIslandStatus> BuildActiveIslandsFromRows(
         IReadOnlyList<RoadIslandProgress> rows,
-        Dictionary<int, (double Elapsed, bool Pausing)>? pausingLookup)
+        Dictionary<int, (double Elapsed, string? Stopping)>? building)
     {
         var list = new List<ActiveIslandStatus>(rows.Count);
         for (int i = 0; i < rows.Count; i++)
         {
             RoadIslandProgress r = rows[i];
             double elapsed = r.IslandSeconds;
-            bool pausing = false;
-            if (pausingLookup != null && pausingLookup.TryGetValue(r.Island, out var info))
+            string? stopping = null;
+            if (building != null && building.TryGetValue(r.Island, out var info))
             {
                 if (info.Elapsed > elapsed) elapsed = info.Elapsed;
-                pausing = info.Pausing;
+                stopping = info.Stopping;
             }
             list.Add(new ActiveIslandStatus(
                 r.Island,
@@ -336,7 +333,7 @@ internal static class RoadGenerationStatusSync
                 r.Destination,
                 r.DestinationMetres,
                 r.Background,
-                pausing));
+                stopping));
         }
         return list;
     }

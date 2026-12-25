@@ -185,6 +185,14 @@ public static partial class RoadSpatialGrid
         }
     }
 
+    /// <summary>The length committed so far on hidden island <paramref name="tag"/>, in metres; 0 for none.</summary>
+    internal static float StagedLength(int tag)
+    {
+        m_roadCacheLock.EnterReadLock();
+        try { return s_stagedLength.TryGetValue(tag, out float staged) ? staged : 0f; }
+        finally { m_roadCacheLock.ExitReadLock(); }
+    }
+
     /// <summary>Island <paramref name="tag"/>'s staged length goes into the published network's (unknown stays unknown):
     /// its show, on the main thread, before CrossIslandReads.Show.</summary>
     internal static void FoldStaged(int tag)

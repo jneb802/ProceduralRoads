@@ -57,6 +57,7 @@ public static partial class RoadNetworkGenerator
             // The destinations as the routing had them (its replacements appended), in the caller's list.
             locations.Clear(); locations.AddRange(route.Locations);
             t_restsRefusedEnds!.UnionWith(route.RestsRefused);
+            ShowBuiltOn(route, rules);
         }
         else
         {

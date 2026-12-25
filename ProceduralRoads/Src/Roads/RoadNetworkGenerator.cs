@@ -4958,13 +4958,7 @@ public static partial class RoadNetworkGenerator
         foreach (RoadPitches.Pitch p in RoadPitches.Record(written.Footprint.Pitches))
             Log.LogDebug(FormattableString.Invariant(
                 $"[PITCH] road {label ?? "(unlabelled)"}: {p.Length:F1} m at up to {p.Steepest:P0} from ({p.Points[0].x:F1}, {p.Points[0].y:F1}) to ({p.Points[p.Points.Count - 1].x:F1}, {p.Points[p.Points.Count - 1].y:F1}), for {RoadPitches.LastResortRunFor ?? "-"}; island {CrossIslandReads.Me}"));
-        if (IslandActivity != null)
-        {
-            // A crossing snapped to a site an earlier road built is that bridge, not a new one.
-            int bridges = 0;
-            foreach (var c in crossings) if (c.Kind == CrossingKind.Bridge && !c.Shared && !c.Invalid) bridges++;
-            IslandActivity.BuiltBridges(bridges);
-        }
+        IslandActivity?.BuiltBridges(crossings.Count(IsABridgeOfItsOwn));
         // Its ways onto its locations' landings, its ends carried into them and its staircases, as its final check read them
         // (written.Ends, written.RunOf): the road's own pieces into the location owned before anything of it was stored.
         var deferredLandings = new List<(PlacedLocation placed, EntranceArrivals.Arrival? arrival, Vector2 ended)>();

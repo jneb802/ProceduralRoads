@@ -15,6 +15,22 @@ public static partial class RoadNetworkGenerator
     internal static Action<IslandRoute>? RouteCheckpoint { get => t_routeCheckpoint; set => t_routeCheckpoint = value; }
     [ThreadStatic] private static Action<IslandRoute>? t_routeCheckpoint;
 
+    /// <summary>The row of the island built on this thread (<see cref="IslandActivity"/>) filled with what the checkpoint
+    /// <paramref name="route"/> was read from holds, its share of the stores read back already (IslandImage.Restore): the destinations
+    /// done and reached, the length of its roads, its bridges and its staircases.</summary>
+    private static void ShowBuiltOn(IslandRoute route, RoadRules rules)
+    {
+        if (IslandActivity is not RoadIslandActivity.Token row) return;
+        int tag = CrossIslandReads.Me, bridges;
+        lock (m_recordGate) bridges = m_roadCrossings.Count(c => c.Island == tag && IsABridgeOfItsOwn(c));
+        row.BuildsOn(route.Settled(), ServedDestinations(route.Locations, rules), RoadSpatialGrid.StagedLength(tag), bridges,
+            StairStructures.Runs.Count(run => run.Island == tag));
+    }
+
+    /// <summary>Whether crossing <paramref name="c"/> counts as a bridge its road built: one snapped to a site an earlier road built is
+    /// that bridge, not a new one.</summary>
+    private static bool IsABridgeOfItsOwn(RoadCrossing c) => c.Kind == CrossingKind.Bridge && !c.Shared && !c.Invalid;
+
     /// <summary>
     /// One island's routing between two of its steps (<see cref="RouteIsland"/>): what it goes on from, none of it read again
     /// from the network. The phase (<see cref="Phase"/>); the island's own lists (its destinations as they grew with replacements,
@@ -43,6 +59,18 @@ public static partial class RoadNetworkGenerator
         internal Replacing Replacements = new();
         internal Stitching? Stitch;
         internal int LastResortAt;
+
+        /// <summary>Which of its destinations are done, by index, as the planner settled them (<see cref="RoadIslandActivity.Token.Settled"/>):
+        /// all once its own round is connected, and one given no place among <see cref="Planned"/> from the start.</summary>
+        internal bool[] Settled()
+        {
+            var settled = new bool[Locations.Count];
+            for (int i = 0; i < settled.Length; i++) settled[i] = true;
+            if (At == Phase.Plan && Planning is { Connected: false } round)
+                for (int p = 0; p < Planned.Count; p++)
+                    settled[Planned[p]] = round.Connection?.Remaining.Contains(p + 1) == false;
+            return settled;
+        }
 
         /// <summary>The live failed joins (<see cref="RoadNetworkGenerator.FailedJoins"/>): read at <see cref="Encode"/>.</summary>
         internal FailedJoins? Joins;

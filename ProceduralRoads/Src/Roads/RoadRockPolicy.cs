@@ -108,6 +108,25 @@ public static class RoadRockPolicy
     public static bool RoadWithin(UnityEngine.Vector3 centre, float reach) =>
         RoadSpatialGrid.GetRoadPointsNearPosition(centre, reach).Count > 0 || StructurePlans.AnyStructureNear(centre, reach);
 
+    /// <summary>Whether a zone the live pass finished with at network <paramref name="older"/>, probed <paramref name="reach"/> round
+    /// <paramref name="centre"/> (its own rocks' reach, <see cref="OwnRockReach"/>, whatever size they are), has nothing new to look at on
+    /// the network as it is: that is the same network with appends, and none of them changed a zone the probe reads
+    /// (RoadSpatialGrid.ZonesChangedSince; <see cref="Reads"/>). Never for a zone finished without its rocks read (an infinite reach).</summary>
+    public static bool StillFinished(UnityEngine.Vector3 centre, float reach, int older) =>
+        !float.IsInfinity(reach) && RoadSpatialGrid.ZonesChangedSince(older) is { } changed && !Reads(centre, reach, changed.Contains);
+
+    /// <summary>Whether a probe <paramref name="reach"/> round <paramref name="centre"/> reads any zone <paramref name="any"/> says: those
+    /// its road points stand in, as far out as their headings are read from (RockClearances.HeadingReach), and its structures' boxes.</summary>
+    public static bool Reads(UnityEngine.Vector3 centre, float reach, System.Func<Vector2s, bool> any)
+    {
+        if (float.IsInfinity(reach)) return true;
+        var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(new UnityEngine.Vector2(centre.x, centre.z), reach + RockClearances.HeadingReach);
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                if (any(new Vector2s(x, y))) return true;
+        return false;
+    }
+
     /// <summary>Squared distance on the ground plane (the live rock pass orders its zones by their distance from the player).</summary>
     public static float FlatDistanceSquared(float dx, float dz) => dx * dx + dz * dz;
 
@@ -174,6 +193,17 @@ public static class RoadRockPolicy
         float best = float.PositiveInfinity;
         for (int i = 0; i < references.Count; i++)
             best = System.Math.Min(best, FlatDistanceSquared(x - references[i].x, z - references[i].z));
+        return best;
+    }
+
+    /// <summary><see cref="NearestReferenceDistanceSquared(IReadOnlyList{ValueTuple{float, float}}, float, float)"/> from the nearest point of
+    /// the box <paramref name="min"/>..<paramref name="max"/>: no more than from any point in it.</summary>
+    public static float NearestReferenceDistanceSquared(IReadOnlyList<(float x, float z)> references, UnityEngine.Vector2 min, UnityEngine.Vector2 max)
+    {
+        float From(float x, float z) => FlatDistanceSquared(System.Math.Max(0f, System.Math.Max(min.x - x, x - max.x)), System.Math.Max(0f, System.Math.Max(min.y - z, z - max.y)));
+        if (references.Count == 0) return From(0f, 0f);
+        float best = float.PositiveInfinity;
+        for (int i = 0; i < references.Count; i++) best = System.Math.Min(best, From(references[i].x, references[i].z));
         return best;
     }
 

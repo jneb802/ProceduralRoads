@@ -38,6 +38,7 @@ public static partial class RoadLifecycleManager
         m_includedNote = null;
         EndWaiting(null);
         RoadNetworkGenerator.Reset();
+        ManualRoads.ForgetIslands();
         // This world's placed locations: another world's are not its. Kept through
         // a regeneration: the locations placed stay the world's.
         PlacedLocations.Reset();

@@ -268,6 +268,8 @@ public class RememberedSearchTests : IDisposable
             // Whether a river bridge jump is road (no gates), per cell and heading as its crossing facts (BridgeIsRoad): the
             // ground before roads alone (StructureEnds.IsRoad, the bank's natural ends).
             "m_bridgeIsRoad",
+            // The network its island saw no stored road on (AnyRoadToReuse).
+            "m_noRoadAt",
             // The bridge price a river viaduct is priced with, made once (BridgePrice, which reads the asked bridge settings when called).
             "m_riverViaductBridgePrice",
             // A search's own, set at its start.

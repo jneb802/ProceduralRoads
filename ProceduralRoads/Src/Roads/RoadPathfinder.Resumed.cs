@@ -286,7 +286,8 @@ public partial class RoadPathfinder
     {
         JournalAsked was = had.Asked;
         SearchAsked a = was.Asked, b = now.Asked;
-        if (had.Iterations <= atLeast || was.Join != now.Join || a.IterationLimit != b.IterationLimit || !ReferenceEquals(a.World, b.World)) return 0;
+        if (had.Iterations <= atLeast || was.Join != now.Join || a.IterationLimit != b.IterationLimit || !ReferenceEquals(a.World, b.World)
+            || !ReferenceEquals(a.Planning, b.Planning)) return 0;
         if (!Same(a.Starts, b.Starts) || !Same(a.Ends, b.Ends) || !Same(a.ExemptStart, b.ExemptStart) || !Same(a.ExemptEnd, b.ExemptEnd)
             || !a.Locations.Same(b.Locations) || !Same(a.JoinedThrough, b.JoinedThrough)) return 0;
         for (int i = 0; i < a.Settings.Length; i++) if (a.Settings[i] != b.Settings[i]) return 0;

@@ -436,8 +436,10 @@ public sealed class IslandSetRegenerationTests : IDisposable
             }
         }
         var pricers = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        var entered = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
         RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
         {
+            entered[number] = true;
             if (!pricing) { Held(number); return; }
             var places = Enumerable.Range(0, 9).Select(i => new RoadConnectionPlanner.Location("p" + i, new Vector3(i * 100f, 0f, 0f), 0f)).ToArray();
             RoadConnectionPlanner.Begin(places, (_, _) => { pricers.AddOrUpdate(number, 1, (_, n) => n + 1); Held(number); return null; },
@@ -445,32 +447,36 @@ public sealed class IslandSetRegenerationTests : IDisposable
         };
         try
         {
-            TickUntil(home, () => StagedIslands.Building.Count == 2);
+            // The first is let start before the second is offered, as after its minute alone.
+            StagedIslands.PairAfterSeconds = double.MaxValue;
+            pair.Until(home, () => entered.Count == 1);
+            StagedIslands.PairAfterSeconds = 0;
+            pair.Until(home, () => entered.Count == 2);
             StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
             // The stop is met by two of its pricing workers at once.
-            if (pricing) TickUntil(home, () => pricers.TryGetValue(second.Tag, out int at) && at >= 2);
+            if (pricing) pair.Until(home, () => pricers.TryGetValue(second.Tag, out int at) && at >= 2);
 
+            pair.Running = 0;
             pair.Room = GenerationMemory.PairRoom.Low;
-            TickUntil(home, () => pair.Running == 1);
+            pair.Until(home, () => pair.Running == 1);
             Assert.False(second.Stop.IsCancellationRequested);
             pair.Room = GenerationMemory.PairRoom.Fits;
-            TickUntil(home, () => pair.Running == 2);
+            pair.Until(home, () => pair.Running == 2);
             pair.Room = noRoom ? GenerationMemory.PairRoom.None : GenerationMemory.PairRoom.Low;
-            TickUntil(home, () => second.Stop.IsCancellationRequested);
+            pair.Until(home, () => second.Stop.IsCancellationRequested);
             Assert.Equal(noRoom ? 3 : 2 + StagedIslands.PairLowReads, pair.Running);
             Assert.False(first.Stop.IsCancellationRequested);
-            TickUntil(home, () => second.Drained);
+            pair.Until(home, () => second.Drained);
             Assert.Equal(3, StagedIslands.Left);
 
             pair.Room = GenerationMemory.PairRoom.Fits;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (clock.Elapsed.TotalSeconds < 1.5) { StagedIslands.Tick(home); Assert.Same(first, Assert.Single(StagedIslands.Building)); }
+            for (int frame = 0; frame < PairReads.TwoSeconds; frame++) { pair.Frame(home); Assert.Same(first, Assert.Single(StagedIslands.Building)); }
             StagedIslands.PairAfterSeconds = 1;
             go[first.Tag] = true;
-            TickUntil(home, () => StagedIslands.Building.Count == 2);
-            Assert.True(StagedIslands.Building[0].Clock.Elapsed.TotalSeconds >= 2, "the next pair did not wait twice as long");
+            pair.Until(home, () => StagedIslands.Building.Count == 2);
+            Assert.True(StagedIslands.Since(StagedIslands.Building[0].Started) >= 2, "the next pair did not wait twice as long");
             System.Threading.Volatile.Write(ref all, true);
-            TickUntil(home, () => !StagedIslands.Holds);
+            pair.Until(home, () => !StagedIslands.Holds);
         }
         finally { System.Threading.Volatile.Write(ref all, true); RoadNetworkGenerator.IslandBuildsForTests = null; StagedIslands.End(); }
         Assert.Equal(allFirst, Points(east: false, addition: false).Concat(Points(east: true, addition: false)).ToArray());
@@ -503,12 +509,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
         {
             // The first is let start before the second is offered, as after its minute alone.
             StagedIslands.PairAfterSeconds = double.MaxValue;
-            TickUntil(home, () => entered.Count == 1);
+            pair.Until(home, () => entered.Count == 1);
             StagedIslands.PairAfterSeconds = 0;
-            TickUntil(home, () => entered.Count == 2);
+            pair.Until(home, () => entered.Count == 2);
             StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
             pair.Room = GenerationMemory.PairRoom.None;
-            TickUntil(home, () => second.PausedForMemory);
+            pair.Until(home, () => second.PausedForMemory);
 
             GenerationMemory.AvailableBytes = () => 64L << 30;
             pair.Room = GenerationMemory.PairRoom.Fits;
@@ -516,21 +522,115 @@ public sealed class IslandSetRegenerationTests : IDisposable
             // Longer than the memory is read, the paused one still stopping, then gone.
             void NoneStarts(params StagedIslands.Attempt[] building)
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                while (clock.Elapsed.TotalSeconds < 1.5) { StagedIslands.Tick(home); Assert.Equal(building, StagedIslands.Building); }
+                for (int frame = 0; frame < PairReads.TwoSeconds; frame++) { pair.Frame(home); Assert.Equal(building, StagedIslands.Building); }
             }
             NoneStarts(first, second);
             maySeeItsStop.Set();
-            TickUntil(home, () => second.Drained);
+            pair.Until(home, () => second.Drained);
             NoneStarts(first);
             Assert.Equal(3, StagedIslands.Left);
 
             System.Threading.Volatile.Write(ref all, true);
-            TickUntil(home, () => !StagedIslands.Holds);
+            pair.Until(home, () => !StagedIslands.Holds);
         }
         finally
         {
             System.Threading.Volatile.Write(ref all, true);
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            StagedIslands.End();
+        }
+    }
+
+    /// <summary>Land explored where a road of one of two islands built as a pair runs. The second, paused for memory and still stopping
+    /// ("paused"): it goes back too, waiting for the player. The second alone ("second"): it goes back, no pause for memory however low the
+    /// memory reads, which would make the next pair wait longer. The first ("first"): it goes back and the second, alone
+    /// now, builds on whatever the memory reads. Every island is built in the end, and the zone left alone.</summary>
+    [Theory]
+    [InlineData("paused")]
+    [InlineData("second")]
+    [InlineData("first")]
+    public void AnIslandOfAPairWhoseLandIsExploredGoesBackAndTheOtherBuildsOn(string which)
+    {
+        FourIslands();
+        using var pair = new PairReads();
+        RoadParallel.Configured = 8;
+        BeginStaged();
+        var log = scope.CaptureLog();
+        var home = new[] { (-1800f, 0f) };
+        // A shore zone of each island, noted as one a road of it runs through.
+        Vector2s Shore(int tag) => new[] { -66, -28, 28, 66 }.Select(x => new Vector2s(x, -6))
+            .First(z => StagedIslands.Building.First(a => a.Tag == tag).Affects(z));
+        var stored = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        using var maySeeItsStop = new System.Threading.ManualResetEventSlim();
+        bool all = false;
+        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        {
+            if (System.Threading.Volatile.Read(ref all)) return;
+            CrossIslandReads.On(number, () => { StagedIslands.Stores(() => new[] { Shore(number) }); return 0; });
+            stored[number] = true;
+            while (!System.Threading.Volatile.Read(ref all))
+            {
+                if (maySeeItsStop.IsSet) CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Sleep(2);
+            }
+        };
+        float settles = StagedIslands.SettlesAfter;
+        StagedIslands.SettlesAfter = float.MaxValue;
+        try
+        {
+            // The first is let start before the second is offered, as after its minute alone.
+            StagedIslands.PairAfterSeconds = double.MaxValue;
+            pair.Until(home, () => stored.Count == 1);
+            StagedIslands.PairAfterSeconds = 0;
+            pair.Until(home, () => StagedIslands.Building.Count == 2 && StagedIslands.Building.All(a => stored.ContainsKey(a.Tag)));
+            StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
+            StagedIslands.Attempt back = which == "first" ? first : second, other = which == "first" ? second : first;
+            Vector2s zone = Shore(back.Tag);
+            pair.Room = GenerationMemory.PairRoom.None;
+            if (which == "paused") pair.Until(home, () => second.PausedForMemory);
+            Explore(zone);
+            Assert.True(back.WentBack);
+            // Longer than the memory is read, both still there.
+            for (int frame = 0; frame < PairReads.TwoSeconds; frame++) pair.Frame(home);
+            Assert.Equal(new[] { first, second }, StagedIslands.Building);
+            Assert.True(other.Working);
+            Assert.Equal(which == "paused", second.PausedForMemory);
+            // What road_staged and the F2 panel say of each.
+            var said = StagedIslands.BuildingSummary().ToDictionary(b => b.Tag, b => b.Stopping);
+            Assert.Null(said[other.Tag]);
+            Assert.Equal("going back, land of it was explored", said[back.Tag]);
+            Assert.Contains(said[back.Tag]!, StagedIslands.Status);
+            Assert.True(StagedIslands.SessionElapsedSeconds > 0);
+            maySeeItsStop.Set();
+            pair.Until(home, () => back.Drained);
+            Assert.Equal(3, StagedIslands.Left);
+            Assert.True(other.Working);
+            Assert.Equal(which == "paused" ? 1 : 0, log.Count(l => l.Contains(" paused for memory; ")));
+            Assert.Single(log, l => l.Contains($"Staged island {back.Tag} stopped: land one of its roads runs through was explored"));
+
+            // The other island and the third are built while the one gone back waits for the player.
+            System.Threading.Volatile.Write(ref all, true);
+            pair.Until(home, () => StagedIslands.Left == 1 && StagedIslands.Building.Count == 0);
+            for (int frame = 0; frame < 20; frame++) pair.Frame(home);
+            Assert.Empty(StagedIslands.Building);
+            Assert.Equal(2, StagedIslands.SessionCompletedIslands);
+            double built = StagedIslands.SessionElapsedSeconds;
+            System.Threading.Thread.Sleep(50);
+            StagedIslands.Tick(home);
+            Assert.Equal(built, StagedIslands.SessionElapsedSeconds);
+            StagedIslands.SettlesAfter = 0f;
+            pair.Until(home, () => !StagedIslands.Holds);
+            Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
+            Assert.True(NetworkCutoff.Excludes(zone));
+            Assert.Equal((4, 0), (StagedIslands.LastKnownTotalIslands, StagedIslands.LastKnownFailedIslands));
+            StagedIslands.End();
+            Assert.Equal(0, StagedIslands.LastKnownTotalIslands);
+        }
+        finally
+        {
+            System.Threading.Volatile.Write(ref all, true);
+            maySeeItsStop.Set();
+            StagedIslands.SettlesAfter = settles;
             RoadNetworkGenerator.IslandBuildsForTests = null;
             StagedIslands.End();
         }
@@ -560,21 +660,21 @@ public sealed class IslandSetRegenerationTests : IDisposable
         };
         try
         {
-            StagedIslands.Tick(new[] { (-1800f, 0f) });
+            pair.Frame(new[] { (-1800f, 0f) });
             Assert.Single(StagedIslands.Building);
             var near = new[] { (-4200f, 0f), (1800f, 0f), (4200f, 0f) };
             reads = 0;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            for (int frame = 0; frame < 200; frame++) StagedIslands.Tick(near);
+            for (int frame = 0; frame < 10 * PairReads.FramesASecond; frame++) pair.Frame(near);
             Assert.Single(StagedIslands.Building);
-            Assert.InRange(reads, 1, 1 + (int)clock.Elapsed.TotalSeconds);
+            Assert.Equal(10, reads);
             Assert.Equal(roomy ? 0 : reads, pair.Starting);
         }
         finally { System.Threading.Volatile.Write(ref all, true); RoadNetworkGenerator.IslandBuildsForTests = null; StagedIslands.End(); }
     }
 
     /// <summary>The memory a low-memory Mac reads, faked: too little for a second island by the admission's rule, with
-    /// <see cref="Room"/> for a pair, whose first island need not have run a minute.</summary>
+    /// <see cref="Room"/> for a pair, whose first island need not have run a minute. The queue goes by its clock, which moves on by a
+    /// frame at each <see cref="Frame"/> alone.</summary>
     private sealed class PairReads : IDisposable
     {
         private readonly Func<long?> memory = GenerationMemory.AvailableBytes;
@@ -582,12 +682,23 @@ public sealed class IslandSetRegenerationTests : IDisposable
         private readonly double after = StagedIslands.PairAfterSeconds;
         internal GenerationMemory.PairRoom Room = GenerationMemory.PairRoom.Fits;
         internal int Starting, Running;
+        internal const int FramesASecond = 4, TwoSeconds = 2 * FramesASecond;
+        private long now = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        internal void Frame((float x, float z)[] players)
+        {
+            System.Threading.Interlocked.Add(ref now, System.Diagnostics.Stopwatch.Frequency / FramesASecond);
+            StagedIslands.Tick(players);
+        }
+
+        internal void Until((float x, float z)[] players, Func<bool> done) => Hang.Until(done, "the queue did not get there", () => Frame(players));
 
         internal PairReads()
         {
             GenerationMemory.AvailableBytes = () => 700L << 20;
             GenerationMemory.PairRoomNow = (_, starting) => { if (starting) Starting++; else Running++; return Room; };
             StagedIslands.PairAfterSeconds = 0;
+            StagedIslands.ClockForTests = () => System.Threading.Interlocked.Read(ref now);
         }
 
         public void Dispose()
@@ -595,6 +706,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             GenerationMemory.AvailableBytes = memory;
             GenerationMemory.PairRoomNow = room;
             StagedIslands.PairAfterSeconds = after;
+            StagedIslands.ClockForTests = null;
         }
     }
 
@@ -632,6 +744,17 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.Equal(3, StagedIslands.Left);
+    }
+
+    private static void FourIslandsOfSeveralRoads()
+    {
+        FourIslands();
+        foreach (var (x, z) in new[] { (-4350f, -250f), (-4050f, -250f), (1500f, -250f), (2100f, -250f), (4050f, -250f), (4350f, -250f) })
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
+            });
     }
 
     private static void FourIslands()
@@ -711,44 +834,22 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandGoneBackBesideAnotherHoldsNeitherTheNextIslandNorItsOwnNextStart()
     {
-        FourIslands();
-        var more = new[] { (-4350f, -250f), (-4050f, -250f), (1500f, -250f), (2100f, -250f), (4050f, -250f), (4350f, -250f) };
-        foreach (var (x, z) in more)
-            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
-            {
-                m_position = new Vector3(x, 45f, z),
-                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
-            });
+        FourIslandsOfSeveralRoads();
         var locations = ZoneSystem.instance!.m_locationInstances.Keys.ToHashSet();
         var nobody = Array.Empty<(float x, float z)>();
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
-        // Each island's roads held as its second is about to be stored, until it is let go on.
-        var roads = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
-        var held = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
-        var go = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
-        string[] On(Func<Vector2, bool> land) => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => land(p.p))
-            .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
-            .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        using var islands = new HeldIslands();
         try
         {
             RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
             var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
-            string[] First(Func<Vector2, bool> land) => allFirst.Where(p => land(p.p))
-                .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
-                .OrderBy(s => s, StringComparer.Ordinal).ToArray();
             RoadNetworkGenerator.Reset();
             RoadParallel.Configured = 8;
             var log = scope.CaptureLog();
             BeginStaged();
-            RoadNetworkGenerator.BeforeRoadStorage = () =>
-            {
-                int me = CrossIslandReads.Me;
-                if (roads.AddOrUpdate(me, 1, (_, n) => n + 1) != 2) return;
-                held[me] = true;
-                Hang.Until(() => go.ContainsKey(me), $"the test did not let island {me} go on", RoadLifecycleManager.ThrowIfCancellationRequested);
-            };
-            TickUntil(nobody, () => held.Count == 2);
+            islands.HoldAtTheSecondRoad();
+            TickUntil(nobody, () => islands.Held.Count == 2);
             StagedIslands.Attempt back = StagedIslands.Building[0], other = StagedIslands.Building[1];
             Explore(back.Zones().First(z => !locations.Contains(z)));
             TickUntil(nobody, () => back.Drained);
@@ -766,27 +867,396 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 Assert.Equal(2, StagedIslands.Building.Count);
                 Assert.Same(other, StagedIslands.Building[0]);
                 started.Add(StagedIslands.Building[1]);
-                go[started[started.Count - 1].Tag] = true;
+                islands.Go(started[started.Count - 1].Tag);
                 TickUntil(nobody, () => StagedIslands.Left == left);
                 Assert.True(StagedIslands.Publishes(other));
             }
             Assert.Contains(started, a => a.Tag == back.Tag);
-            go[other.Tag] = true;
+            islands.Go(other.Tag);
             TickUntil(nobody, () => !StagedIslands.Holds);
             Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
-            Assert.NotEmpty(On(back.OnLand));
+            var now = RoadSpatialGrid.SnapshotAllRoadPoints();
+            Assert.NotEmpty(PointsOn(now, back.OnLand));
             foreach (StagedIslands.Attempt island in started.Append(other).Where(a => a.Tag != back.Tag))
             {
-                Assert.NotEmpty(On(island.OnLand));
-                Assert.Equal(First(island.OnLand), On(island.OnLand));
+                Assert.NotEmpty(PointsOn(now, island.OnLand));
+                Assert.Equal(PointsOn(allFirst, island.OnLand), PointsOn(now, island.OnLand));
             }
         }
         finally
         {
-            for (int tag = 1; tag <= 4; tag++) go[tag] = true;
-            RoadNetworkGenerator.BeforeRoadStorage = null;
+            islands.Dispose();
             StagedIslands.End();
             GenerationMemory.AvailableBytes = memory;
+        }
+    }
+
+    /// <summary>Two islands built as a pair, each with a road stored and in a checkpoint. The second is paused for memory: what it built
+    /// is forgotten at once, and none starts beside the first however much room there is. The first goes back (land that road runs
+    /// through is explored): the second builds on from its checkpoint at once, then the third, while the one gone back waits
+    /// for the player, and it is built last. The islands no land was explored on are, point for point, the ones a first load
+    /// building every island first makes.</summary>
+    [Fact]
+    public void AnIslandGoneBackWhileTheOtherRestsForMemoryLetsThatOneBuildOnFromItsCheckpoint()
+    {
+        FourIslandsOfSeveralRoads();
+        var locations = ZoneSystem.instance!.m_locationInstances.Keys.ToHashSet();
+        var home = new[] { (-1800f, 0f) };
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        float settles = StagedIslands.SettlesAfter;
+        StagedIslands.SettlesAfter = float.MaxValue;
+        using var pair = new PairReads();
+        using var islands = new HeldIslands();
+        try
+        {
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
+            RoadNetworkGenerator.Reset();
+            RoadParallel.Configured = 8;
+            var log = scope.CaptureLog();
+            BeginStaged();
+            islands.HoldOnceARoadIsInACheckpoint();
+            // The first is let start before the second is offered, as after its minute alone.
+            StagedIslands.PairAfterSeconds = double.MaxValue;
+            pair.Until(home, () => islands.Held.Count == 1);
+            StagedIslands.PairAfterSeconds = 0;
+            pair.Until(home, () => islands.Held.Count == 2);
+            StagedIslands.Attempt back = StagedIslands.Building[0], paused = StagedIslands.Building[1];
+            Assert.NotEmpty(CrossIslandReads.On(paused.Tag, () => PointsOn(RoadSpatialGrid.SnapshotAllRoadPoints(), paused.OnLand)));
+
+            RoadIslandProgress Row(int tag) => StagedIslands.Rows.Single(r => r.Island == tag);
+            RoadIslandProgress stopped = Row(paused.Tag);
+            Assert.True(stopped.Processed > 0 && stopped.Kilometres > 0);
+            pair.Room = GenerationMemory.PairRoom.None;
+            pair.Until(home, () => paused.Drained);
+            Assert.True(paused.PausedForMemory);
+            Assert.False(CrossIslandReads.IsHidden(paused.Tag));
+            Assert.Empty(CrossIslandReads.On(paused.Tag, () => PointsOn(RoadSpatialGrid.SnapshotAllRoadPoints(), paused.OnLand)));
+            Assert.NotEmpty(CrossIslandReads.On(back.Tag, () => PointsOn(RoadSpatialGrid.SnapshotAllRoadPoints(), back.OnLand)));
+            // Longer than the memory is read, with room for a pair again.
+            pair.Room = GenerationMemory.PairRoom.Fits;
+            for (int frame = 0; frame < PairReads.TwoSeconds; frame++) { pair.Frame(home); Assert.Same(back, Assert.Single(StagedIslands.Building)); }
+            Assert.True(StagedIslands.HeldForMemory);
+
+            Vector2s zone = back.Zones().First(z => !locations.Contains(z));
+            islands.Held.TryRemove(paused.Tag, out _);
+            StagedIslands.PairAfterSeconds = double.MaxValue;
+            Explore(zone);
+            pair.Until(home, () => back.Drained);
+            Assert.True(back.WentBack);
+            for (int frame = 0; frame < 3 && StagedIslands.Building.Count == 0; frame++) pair.Frame(home);
+            Assert.Equal(paused.Tag, StagedIslands.Building[0].Tag);
+            // Held again at its next checkpoint: its row counts on from the one it is built on from.
+            pair.Until(home, () => islands.Held.ContainsKey(paused.Tag));
+            RoadIslandProgress builtOn = Row(paused.Tag);
+            Assert.True(builtOn.Active && builtOn.Assignment > stopped.Assignment);
+            Assert.True(builtOn.Processed > stopped.Processed && builtOn.Kilometres > stopped.Kilometres,
+                $"{stopped.Processed} done, {stopped.Kilometres} km when it was paused; {builtOn.Processed}, {builtOn.Kilometres} km once built on");
+            StagedIslands.PairAfterSeconds = 0;
+            for (int tag = 1; tag <= 4; tag++) islands.Go(tag);
+            pair.Until(home, () => StagedIslands.Left == 1 && StagedIslands.Building.Count == 0);
+            Assert.Single(log, l => l.Contains($"Staged island {paused.Tag} builds on from its checkpoint "));
+            foreach (int tag in new[] { 1, 2, 3, 4 }.Where(t => t != back.Tag))
+                Assert.DoesNotContain(log, l => l.Contains($"Staged island {tag} stopped: land one of its roads runs through"));
+            StagedIslands.SettlesAfter = 0f;
+            pair.Until(home, () => !StagedIslands.Holds);
+            Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
+            Assert.Single(log, l => l.Contains(" paused for memory; "));
+            Assert.True(NetworkCutoff.Excludes(zone));
+            var now = RoadSpatialGrid.SnapshotAllRoadPoints();
+            Assert.NotEmpty(PointsOn(now, back.OnLand));
+            Assert.NotEmpty(PointsOn(now, paused.OnLand));
+            Assert.Equal(PointsOn(allFirst, p => !back.OnLand(p)), PointsOn(now, p => !back.OnLand(p)));
+        }
+        finally
+        {
+            islands.Dispose();
+            StagedIslands.End();
+            StagedIslands.SettlesAfter = settles;
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>Islands let go of while the network they build on stands (StagedIslands.Drain: an island of the starting area failed and
+    /// is left out beside them) build on from their checkpoints, none from its start.</summary>
+    [Fact]
+    public void IslandsDrainedWhileTheQueueGoesOnBuildOnFromTheirCheckpoints()
+    {
+        FourIslandsOfSeveralRoads();
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var nobody = Array.Empty<(float x, float z)>();
+        using var islands = new HeldIslands();
+        try
+        {
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
+            RoadNetworkGenerator.Reset();
+            RoadParallel.Configured = 8;
+            BeginStaged();
+            islands.HoldOnceARoadIsInACheckpoint();
+            TickUntil(nobody, () => islands.Held.Count == 2);
+            int[] drained = StagedIslands.Building.Select(a => a.Tag).ToArray();
+            StagedIslands.Drain();
+            Assert.Empty(StagedIslands.Building);
+            Assert.All(drained, tag => Assert.False(CrossIslandReads.IsHidden(tag)));
+            // On the writer's one thread: an island built from its start would write its first checkpoint again.
+            var written = new System.Collections.Concurrent.ConcurrentQueue<(int tag, int number)>();
+            CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced") written.Enqueue((kept.Tag, kept.Number)); };
+            for (int tag = 1; tag <= 4; tag++) islands.Go(tag);
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.All(drained, tag => Assert.True(written.Where(w => w.tag == tag).Select(w => w.number).DefaultIfEmpty(1).Min() > 1));
+            Assert.Equal(PointsOn(allFirst, _ => true), PointsOn(RoadSpatialGrid.SnapshotAllRoadPoints(), _ => true));
+        }
+        finally
+        {
+            CheckpointStore.StepForTests = null;
+            islands.Dispose();
+            StagedIslands.End();
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>An island that failed after a checkpoint and is let go of before the queue saw it end (a failed island of the starting
+    /// area left out) counts failed there and then: off the queue, its checkpoints gone, never built again, and the save says so.</summary>
+    [Fact]
+    public void AnIslandThatFailedIsFailedOnceLetGoOf()
+    {
+        FourIslandsOfSeveralRoads();
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var nobody = Array.Empty<(float x, float z)>();
+        try
+        {
+            RoadParallel.Configured = 2;
+            var log = scope.CaptureLog();
+            BeginStaged();
+            int written = 0;
+            RoadNetworkGenerator.IslandBuildsForTests = (tag, _) =>
+            {
+                var checkpoints = RoadNetworkGenerator.RouteCheckpoint;
+                RoadNetworkGenerator.RouteCheckpoint = route =>
+                {
+                    checkpoints!(route);
+                    if (CheckpointWriter.Store!.HasCheckpoint(tag)) written++;
+                    throw new InvalidOperationException("a fault after a checkpoint");
+                };
+            };
+            TickUntil(nobody, () => StagedIslands.Building.Count == 1);
+            StagedIslands.Attempt failed = StagedIslands.Building[0];
+            Hang.Until(() => failed.Work.IsCompleted, "the island did not end");
+            Assert.Equal(1, written);
+            CheckpointStore store = CheckpointWriter.Store!;
+            StagedIslands.Drain();
+            Assert.Equal(new StagedIslands.QueueCounts(4, 2, 1), StagedIslands.Counts);
+            Assert.False(store.HasCheckpoint(failed.Tag));
+            RoadLifecycleManager.OnPrepareSave();
+            StagedQueueRecord saved = StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue())!;
+            Assert.Equal(new[] { failed.Tag }, saved.Failed);
+            Assert.Equal(2, saved.Islands.Count);
+            Assert.DoesNotContain(saved.Islands, i => i.Number == failed.Tag);
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.Single(log, l => l.Contains($"Staged island {failed.Tag} (id ") && l.Contains(" started in the background"));
+            Assert.Equal(2, log.Count(l => l.Contains(" published: road network ")));
+        }
+        finally
+        {
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            StagedIslands.End();
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>The session ending (the game going, or the network) with an island in it that failed and the queue did not see end:
+    /// it only stops the island. Its checkpoints stay, the land explored round it is not left alone for it, and as the game goes it
+    /// still waits, in the queue and in the save alone.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASessionThatEndsLeavesAnIslandThatFailedAsItWas(bool quit)
+    {
+        FourIslandsOfSeveralRoads();
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var nobody = Array.Empty<(float x, float z)>();
+        try
+        {
+            RoadParallel.Configured = 2;
+            BeginStaged();
+            RoadNetworkGenerator.IslandBuildsForTests = (tag, _) =>
+            {
+                var checkpoints = RoadNetworkGenerator.RouteCheckpoint;
+                RoadNetworkGenerator.RouteCheckpoint = route => { checkpoints!(route); throw new InvalidOperationException("a fault after a checkpoint"); };
+            };
+            TickUntil(nobody, () => StagedIslands.Building.Count == 1);
+            StagedIslands.Attempt failed = StagedIslands.Building[0];
+            Hang.Until(() => failed.Work.IsCompleted, "the island did not end");
+            CheckpointStore store = CheckpointWriter.Store!;
+            Assert.True(store.HasCheckpoint(failed.Tag));
+            Vector2s zone = Enumerable.Range(-75, 151).SelectMany(x => Enumerable.Range(-20, 41).Select(z => new Vector2s(x, z)))
+                .First(z => failed.OnLand(new Vector2(z.x * 64f, z.y * 64f)) && !ZoneSystem.instance!.IsZoneGenerated(z));
+            Explore(zone);
+            if (quit) StagedIslands.Stop();
+            else StagedIslands.End();
+            Assert.Empty(StagedIslands.Building);
+            Assert.True(store.HasCheckpoint(failed.Tag));
+            Assert.False(NetworkCutoff.Excludes(zone));
+            if (!quit) return;
+            Assert.Equal(new StagedIslands.QueueCounts(4, 3, 1), StagedIslands.Counts);
+            RoadLifecycleManager.OnPrepareSave();
+            StagedQueueRecord saved = StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue())!;
+            Assert.Empty(saved.Failed);
+            Assert.Equal(3, saved.Islands.Count);
+            Assert.Contains(saved.Islands, i => i.Number == failed.Tag);
+        }
+        finally
+        {
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            StagedIslands.End();
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>An island left for later that failed beside the starting area, let go of as a failed island of that area is left out:
+    /// it stays in the queue until the starting area is published, then is off it, counted failed, and is not built again.</summary>
+    [Fact]
+    public void AnIslandThatFailedBesideTheStartingAreaLeavesTheQueueOnceThatIsPublished()
+    {
+        FourIslandsOfSeveralRoads();
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var nobody = Array.Empty<(float x, float z)>();
+        try
+        {
+            RoadParallel.Configured = 8;
+            var log = scope.CaptureLog();
+            using var beside = new System.Threading.ManualResetEventSlim();
+            int starters = 0, later = 0;
+            var forgetting = new List<(bool pending, int left)>();
+            RoadNetworkGenerator.StagedPublishStepForTests = step => { if (step == "forgetting") forgetting.Add((StagedIslands.StartingAreaPending, StagedIslands.Left)); };
+            RoadNetworkGenerator.IslandBuildsForTests = (tag, background) =>
+            {
+                if (background && System.Threading.Interlocked.CompareExchange(ref later, tag, 0) == 0)
+                {
+                    beside.Set();
+                    throw new InvalidOperationException("a fault beside the starting area");
+                }
+                if (background) return;
+                Hang.For(beside, "no island was built beside the starting area");
+                if (System.Threading.Interlocked.Increment(ref starters) == 1) throw new InvalidOperationException("a fault in the starting area");
+            };
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 2500f };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the starting area was not published", Frame);
+            Assert.Equal(2, starters);
+            Assert.NotEmpty(forgetting);
+            Assert.All(forgetting, f => Assert.Equal((true, 2), f));
+            Assert.Equal(new StagedIslands.QueueCounts(4, 1, 2), StagedIslands.Counts);
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.Single(log, l => l.Contains($"Staged island {later} (id ") && l.Contains(" started in the background"));
+            Assert.Single(log, l => l.Contains(" published: road network "));
+        }
+        finally
+        {
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            RoadNetworkGenerator.StagedPublishStepForTests = null;
+            StagedIslands.End();
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>An island whose checkpoint could not be built on (one a quit kept, say) costs that attempt alone: its checkpoints go,
+    /// and it is built from its start.</summary>
+    [Fact]
+    public void AnIslandWhoseCheckpointIsRefusedIsBuiltFromItsStart()
+    {
+        FourIslandsOfSeveralRoads();
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var nobody = Array.Empty<(float x, float z)>();
+        try
+        {
+            RoadParallel.Configured = 2;
+            var log = scope.CaptureLog();
+            BeginStaged();
+            RoadNetworkGenerator.IslandBuildsForTests = (tag, _) =>
+            {
+                var checkpoints = RoadNetworkGenerator.RouteCheckpoint;
+                RoadNetworkGenerator.RouteCheckpoint = route => { checkpoints!(route); throw new CheckpointWriter.Refused(tag, new System.IO.InvalidDataException("refused")); };
+            };
+            TickUntil(nobody, () => StagedIslands.Building.Count == 1);
+            StagedIslands.Attempt attempt = StagedIslands.Building[0];
+            Hang.Until(() => attempt.Work.IsCompleted, "the island did not end");
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            CheckpointStore store = CheckpointWriter.Store!;
+            Assert.True(store.HasCheckpoint(attempt.Tag));
+            StagedIslands.Tick(nobody);
+            Assert.True(attempt.Drained);
+            Assert.False(store.HasCheckpoint(attempt.Tag));
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.DoesNotContain(log, l => l.Contains(" builds on from its checkpoint "));
+            Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
+        }
+        finally
+        {
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            StagedIslands.End();
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+    }
+
+    /// <summary>The points of <paramref name="network"/> on <paramref name="land"/>, every field but which addition they came in, sorted.</summary>
+    private static string[] PointsOn(IEnumerable<RoadSpatialGrid.RoadPoint> network, Func<Vector2, bool> land) => network.Where(p => land(p.p))
+        .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
+        .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+
+    /// <summary>Islands held where a test stops them, each once, until it is let go on (<see cref="Go"/>) or told to stop.</summary>
+    private sealed class HeldIslands : IDisposable
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> roads = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> go = new();
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Held = new();
+
+        /// <summary>From now on, as its second road is about to be stored.</summary>
+        internal void HoldAtTheSecondRoad() => RoadNetworkGenerator.BeforeRoadStorage = () =>
+        {
+            int me = CrossIslandReads.Me;
+            if (roads.AddOrUpdate(me, 1, (_, n) => n + 1) == 2) Hold(me);
+        };
+
+        /// <summary>From now on, once a checkpoint with a road of it is on the disk: it holds back no other island's roads there.</summary>
+        internal void HoldOnceARoadIsInACheckpoint() => RoadNetworkGenerator.IslandBuildsForTests = (tag, _) =>
+        {
+            var checkpoints = RoadNetworkGenerator.RouteCheckpoint;
+            StagedIslands.Attempt attempt = StagedIslands.Building.First(a => a.Tag == tag);
+            RoadNetworkGenerator.RouteCheckpoint = route =>
+            {
+                checkpoints!(route);
+                if (attempt.Zones().Count > 0 && !Held.ContainsKey(tag)) Hold(tag);
+            };
+        };
+
+        private void Hold(int tag)
+        {
+            Held[tag] = true;
+            Hang.Until(() => go.ContainsKey(tag), $"the test did not let island {tag} go on", RoadLifecycleManager.ThrowIfCancellationRequested);
+        }
+
+        internal void Go(int tag) => go[tag] = true;
+
+        public void Dispose()
+        {
+            for (int tag = 1; tag <= 4; tag++) Go(tag);
+            RoadNetworkGenerator.BeforeRoadStorage = null;
+            RoadNetworkGenerator.IslandBuildsForTests = null;
         }
     }
 

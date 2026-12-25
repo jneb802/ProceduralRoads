@@ -1202,7 +1202,7 @@ public sealed class GenerationProgressTests : IDisposable
         int why = told.FindIndex(c => c.Method == JoinHold.HeldRpc), refused = told.FindIndex(c => c.Method == "Error");
         Assert.True(why >= 0 && why < refused, string.Join(", ", told.Select(c => c.Method)));
         Assert.Equal(new object[] { (int)JoinHold.Hold.Building }, told[why].Args);
-        Assert.Equal("The roads are still being built. Try again in a few minutes.", JoinHold.ConnectFailedNote(status));
+        Assert.Equal("The roads are still being built. Try again later.", JoinHold.ConnectFailedNote(status));
 
         foreach (string? other in new[] { null, "1.4.4", "2.0.0" })
         {

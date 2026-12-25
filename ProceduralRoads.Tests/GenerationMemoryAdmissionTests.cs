@@ -31,7 +31,7 @@ public sealed class GenerationMemoryAdmissionTests
         Assert.Equal(GenerationMemory.PairRoom.None, GenerationMemory.MachineMemory.RoomForPair(free, total, held, 4, false));
 
         var admission = new GenerationMemory.IslandAdmission(() => free);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(Hang.Limit);
         admission.Enter(1, timeout.Token);
         admission.Enter(2, timeout.Token, paired: true);
         Assert.Equal(2, admission.Building);

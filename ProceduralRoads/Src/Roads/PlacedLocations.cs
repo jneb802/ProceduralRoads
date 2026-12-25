@@ -165,7 +165,7 @@ public static class PlacedLocations
     public static void Reset()
     {
         s_known.Clear();
-        lock (s_saved) s_saved.Clear();
+        ForgetSaved();
         s_ready.Clear();
         s_ground.Clear();
         s_preloaded.Clear();
@@ -889,28 +889,30 @@ public static class PlacedLocations
     /// </summary>
     public static byte[] Serialize()
     {
-        lock (s_saved)
-            return s_saved.Bytes(All, (writer, r) =>
-            {
-                var sb = new StringBuilder();
-                Write(sb, r);
-                writer.Write(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
-            }, length =>
-            {
-                // The format, then the text as BinaryWriter writes a string: its length in bytes, seven bits at a time, and its bytes.
-                byte[] first = System.Text.Encoding.UTF8.GetBytes(Header);
-                using var head = new System.IO.MemoryStream();
-                using var writer = new System.IO.BinaryWriter(head);
-                writer.Write(Format);
-                uint left = (uint)checked(first.Length + length);
-                for (; left >= 0x80; left >>= 7) writer.Write((byte)(left | 0x80));
-                writer.Write((byte)left);
-                writer.Write(first);
-                return head.ToArray();
-            }, Array.Empty<byte>());
+        return s_saved.Bytes(All, (writer, r) =>
+        {
+            var sb = new StringBuilder();
+            Write(sb, r);
+            writer.Write(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
+        }, length =>
+        {
+            // The format, then the text as BinaryWriter writes a string: its length in bytes, seven bits at a time, and its bytes.
+            byte[] first = System.Text.Encoding.UTF8.GetBytes(Header);
+            using var head = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(head);
+            writer.Write(Format);
+            uint left = (uint)checked(first.Length + length);
+            for (; left >= 0x80; left >>= 7) writer.Write((byte)(left | 0x80));
+            writer.Write((byte)left);
+            writer.Write(first);
+            return head.ToArray();
+        }, Array.Empty<byte>());
     }
 
     private static readonly SavedParts<PlacedLocationRecord> s_saved = new();
+
+    /// <summary>What the last save kept, let go of.</summary>
+    internal static void ForgetSaved() => s_saved.Clear();
 
     /// <summary>Replace the remembered locations with saved ones (<see cref="Serialize"/>); none saved (a network saved before
     /// they were) leaves none. Not yet ready for the roads: <see cref="Prepare"/> makes them so. A damaged record throws and

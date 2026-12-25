@@ -116,6 +116,9 @@ internal sealed partial class CheckpointStore
     {
         var numbers = new List<int>();
         if (!System.IO.Directory.Exists(Directory)) return numbers;
+#if ROADS_TESTS
+        ListingForTests?.Invoke();
+#endif
         string before = Path.GetFileName(Newest(tag)) + ".";
         foreach (string path in System.IO.Directory.GetFiles(Directory, before + "*"))
         {
@@ -129,8 +132,10 @@ internal sealed partial class CheckpointStore
 
     /// <summary>Whether checkpoint <paramref name="number"/> is still kept once <paramref name="newest"/> is written: the first
     /// always (its pairs priced, no road yet), any other for twice as many checkpoints as the largest power of two its number
-    /// holds. So a few files an island, and one to go back to never much more than twice as far back as asked.</summary>
-    internal static bool StillKept(int number, int newest) => number == 1 || newest - number <= 2 * (number & -number);
+    /// holds. So a few files an island, and one to go back to never much more than twice as far back as asked. None later than the
+    /// newest: the island went back past it (<see cref="GoBack"/>).</summary>
+    internal static bool StillKept(int number, int newest) =>
+        number == 1 || (number <= newest && newest - number <= 2 * (number & -number));
 
 #if ROADS_TESTS
     /// <summary>Called as <see cref="Write"/> goes: "flushed" (the new file whole on the disk, not yet in place) and "replaced"
@@ -194,8 +199,7 @@ internal sealed partial class CheckpointStore
                         File.Move(previous, older);
                     }
                     InPlace(writing, newest, previous);
-                    foreach (int number in OlderNumbers(kept.Tag))
-                        if (!StillKept(number, kept.Number)) File.Delete(Older(kept.Tag, number));
+                    DeleteOlder(kept.Tag, number => !StillKept(number, kept.Number));
                 }
             }
 #if ROADS_TESTS
@@ -218,7 +222,7 @@ internal sealed partial class CheckpointStore
     }
 
     /// <summary>
-    /// Island <paramref name="tag"/>'s attempts up to <paramref name="upTo"/> let go of (StagedIslands.Drain, before what the
+    /// Island <paramref name="tag"/>'s attempts up to <paramref name="upTo"/> let go of (StagedIslands.LetGoOf, before what the
     /// attempt built out of sight is forgotten): none of their checkpoints is put in place from now on (<see cref="Write"/>), and
     /// the island's files are deleted, a file being written now left to its write, which deletes it. Throws what the disk throws
     /// as a file is deleted: the island's forgetting fails with it.
@@ -247,8 +251,9 @@ internal sealed partial class CheckpointStore
 
     /// <summary>
     /// Island <paramref name="tag"/>'s checkpoint <paramref name="number"/>, one read at <see cref="Read"/>, made its newest, and
-    /// every later one deleted: its next build goes on from it. Deleted newest first and moved last, so a stop part way leaves it
-    /// readable. Throws what the disk throws. No attempt at the island writes meanwhile.
+    /// every later one deleted: its next build goes on from it. Deleted newest first and put in place before the older ones are
+    /// deleted, so a stop part way leaves it readable. Throws what the disk throws, but not for the older ones
+    /// (<see cref="DeleteOlder"/>). No attempt at the island writes meanwhile.
     /// </summary>
     internal void GoBack(int tag, int number)
     {
@@ -258,57 +263,88 @@ internal sealed partial class CheckpointStore
             File.Delete(Newest(tag));
             if (File.Exists(at)) File.Delete(Previous(tag));
             else at = Previous(tag);
-            foreach (int later in OlderNumbers(tag))
-                if (later > number) File.Delete(Older(tag, later));
             File.Move(at, Newest(tag));
+            DeleteOlder(tag, later => later > number);
         }
     }
 
-    /// <summary>Whether island <paramref name="tag"/> has a checkpoint file already put in place on the disk.</summary>
+    /// <summary>Deletes those of island <paramref name="tag"/>'s older checkpoints that <paramref name="goes"/> says. Only room is made
+    /// by it: one the disk refuses to delete, or all where it refuses to list them, stay until the next checkpoint is written.</summary>
+    private void DeleteOlder(int tag, Predicate<int> goes)
+    {
+        List<int> numbers;
+        try { numbers = OlderNumbers(tag); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        foreach (int number in numbers)
+            if (goes(number))
+                try { File.Delete(Older(tag, number)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Whether island <paramref name="tag"/> has a checkpoint file already put in place on the disk, or may have: the older
+    /// ones are listed only where neither the newest nor the one before it is there, and a listing the disk refuses says nothing of
+    /// them (<see cref="Read"/> then says why). Never throws what the disk throws.</summary>
     internal bool HasCheckpoint(int tag)
     {
         lock (m_lock)
-            return System.IO.Directory.Exists(Directory) && (File.Exists(Newest(tag)) || File.Exists(Previous(tag)) || OlderNumbers(tag).Count > 0);
+        {
+            if (File.Exists(Newest(tag)) || File.Exists(Previous(tag))) return true;
+            try { return OlderNumbers(tag).Count > 0; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        }
     }
 
     /// <summary>Why <see cref="Read"/> refuses a checkpoint that reads whole but is of another build of the island than the one
-    /// named: a refusal ends with it (CheckpointWriter.BuildsOn says which fallback it took).</summary>
-    internal const string NotContinued = "of a build the loaded save does not continue from";
+    /// named.</summary>
+    private const string NotContinued = "of a build the loaded save does not continue from";
 
     /// <summary>
     /// Island <paramref name="tag"/>'s newest checkpoint that reads whole (the newest, else the one before it, and so on; a file being
     /// written is never read), of build <paramref name="chain"/> where one is named (one of another build is refused: work a save does not
     /// continue from), and with no road in a zone <paramref name="closed"/> says, where asked, or null when none does.
-    /// <paramref name="passed"/>: how many read whole and were passed over for such a road. Each file there that does not read is in <paramref name="refused"/> with why: null
+    /// <paramref name="passed"/>: how many read whole and were passed over for such a road. Each file there that does not read is in <paramref name="refused"/> with why, and
+    /// so is a listing of the older ones the disk refuses, asked only once the newest and the one before it do not answer: null
     /// with refusals is not "no checkpoint", it is checkpoints that cannot be trusted. An older one is the fallback only for such a road and for a file
     /// that does not read whole here (cut short, changed, of another format, run, build, island or build of the island): a newest
     /// that reads whole but whose routing or image the island then refuses (CheckpointWriter.Refused) is not retried from the
-    /// previous, the island is built from its start.
+    /// previous, the island is built from its start. <paramref name="notNewest"/>: null where what is
+    /// answered is the file in the newest's place, else what that place was found to be.
     /// </summary>
-    internal Kept? Read(int tag, out List<string> refused, Guid? chain = null) => Read(tag, out refused, chain, null, out _);
+    internal Kept? Read(int tag, out List<string> refused, Guid? chain = null) => Read(tag, out refused, chain, null, out _, out _);
 
-    internal Kept? Read(int tag, out List<string> refused, Guid? chain, Func<Vector2s, bool>? closed, out int passed)
+    internal Kept? Read(int tag, out List<string> refused, Guid? chain, Func<Vector2s, bool>? closed, out int passed, out string? notNewest)
     {
         refused = new List<string>();
         passed = 0;
+        notNewest = "is not on the disk";
         var paths = new List<string> { Newest(tag), Previous(tag) };
-        foreach (int number in OlderNumbers(tag)) paths.Add(Older(tag, number));
-        foreach (string path in paths)
+        for (int i = 0; ; i++)
         {
+            if (i == 2)
+                try { foreach (int number in OlderNumbers(tag)) paths.Add(Older(tag, number)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { refused.Add($"the older ones: {e.Message}"); }
+            if (i == paths.Count) return null;
+            string path = paths[i];
             if (!File.Exists(path)) continue;
             try
             {
                 Kept kept = Decode(File.ReadAllBytes(path), tag);
                 if (chain is Guid of && kept.Chain != of) throw new InvalidDataException(NotContinued);
-                if (closed != null && kept.Zones != null && System.Linq.Enumerable.Any(kept.Zones, closed)) { passed++; continue; }
+                if (closed != null && kept.Zones != null && System.Linq.Enumerable.Any(kept.Zones, closed))
+                {
+                    if (path == paths[0]) notNewest = "has a road through land explored since";
+                    passed++;
+                    continue;
+                }
+                if (path == paths[0]) notNewest = null;
                 return kept;
             }
             catch (Exception e) when (e is InvalidDataException or EndOfStreamException or IOException or UnauthorizedAccessException)
             {
+                if (path == paths[0]) notNewest = e.Message == NotContinued ? "is " + NotContinued : "cannot be read";
                 refused.Add($"{Path.GetFileName(path)}: {e.Message}");
             }
         }
-        return null;
     }
 
     /// <summary>The islands (tags) with any checkpoint file in the store, one being written among them, in tag order.</summary>
@@ -330,7 +366,7 @@ internal sealed partial class CheckpointStore
     }
 
 #if ROADS_TESTS
-    /// <summary>Run as <see cref="Islands"/> lists the directory: a test refuses the listing there, as the disk or its rights would.</summary>
+    /// <summary>Run as the directory is listed (<see cref="Islands"/>, an island's older ones): a test refuses the listing there, as the disk or its rights would.</summary>
     internal static Action? ListingForTests;
 #endif
 

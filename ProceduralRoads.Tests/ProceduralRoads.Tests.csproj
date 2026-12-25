@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><ToolkitPackageVersion Condition="'$(ToolkitPackageVersion)' == ''">0.6.0</ToolkitPackageVersion><DoublesPackageVersion Condition="'$(DoublesPackageVersion)' == ''">0.6.0</DoublesPackageVersion></PropertyGroup>
+  <PropertyGroup><ToolkitPackageVersion Condition="'$(ToolkitPackageVersion)' == ''">0.6.0</ToolkitPackageVersion><DoublesPackageVersion Condition="'$(DoublesPackageVersion)' == ''">0.6.2</DoublesPackageVersion></PropertyGroup>
 
     <PropertyGroup>
         <!--
@@ -191,6 +191,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/SupportGraph.cs" Link="ModSrc/SupportGraph.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ViaductSupport.cs" Link="ModSrc/ViaductSupport.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructurePlans.cs" Link="ModSrc/StructurePlans.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairWalkIndex.cs" Link="ModSrc/StairWalkIndex.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructurePlacement.cs" Link="ModSrc/StructurePlacement.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/RoadIslandDetector.cs" Link="ModSrc/RoadIslandDetector.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/IslandDetector.cs" Link="ModSrc/IslandDetector.cs"/>

@@ -16,7 +16,41 @@ public class Island
     public float CellSize { get; set; }
     public float WorldOffset { get; set; }
     
-    private HashSet<Vector2Int>? _cellSet;
+    private Land? _land;
+
+    /// <summary>Which cells of the box round them are the island's, a bit each.</summary>
+    private sealed class Land
+    {
+        private readonly int m_x, m_z, m_width, m_depth;
+        private readonly ulong[] m_bits;
+        internal Land(List<Vector2Int> cells)
+        {
+            if (cells.Count == 0) { m_bits = System.Array.Empty<ulong>(); return; }
+            (int x, int z) = (int.MinValue, int.MinValue);
+            (m_x, m_z) = (int.MaxValue, int.MaxValue);
+            foreach (Vector2Int c in cells)
+            {
+                if (c.x < m_x) m_x = c.x;
+                if (c.x > x) x = c.x;
+                if (c.y < m_z) m_z = c.y;
+                if (c.y > z) z = c.y;
+            }
+            (m_width, m_depth) = (x - m_x + 1, z - m_z + 1);
+            m_bits = new ulong[((long)m_width * m_depth + 63) / 64];
+            foreach (Vector2Int c in cells)
+            {
+                long at = (long)(c.y - m_z) * m_width + (c.x - m_x);
+                m_bits[at >> 6] |= 1UL << (int)(at & 63);
+            }
+        }
+        internal bool Contains(int x, int z)
+        {
+            x -= m_x; z -= m_z;
+            if (x < 0 || z < 0 || x >= m_width || z >= m_depth) return false;
+            long at = (long)z * m_width + x;
+            return (m_bits[at >> 6] & 1UL << (int)(at & 63)) != 0;
+        }
+    }
     
     /// <summary>Whether the point is in one of the island's cells: the cell nearest it, half a cell either side of the
     /// cell's centre. <see cref="Min"/> and <see cref="Max"/> are the outermost cells' centres, so the quick box test
@@ -27,11 +61,10 @@ public class Island
         if (worldX < Min.x - half || worldX > Max.x + half || worldZ < Min.y - half || worldZ > Max.y + half)
             return false;
         
-        _cellSet ??= new HashSet<Vector2Int>(Cells);
-        
+        Land land = _land ??= new Land(Cells);
         int cellX = Mathf.RoundToInt((worldX + WorldOffset) / CellSize);
         int cellZ = Mathf.RoundToInt((worldZ + WorldOffset) / CellSize);
-        return _cellSet.Contains(new Vector2Int(cellX, cellZ));
+        return land.Contains(cellX, cellZ);
     }
     
     public bool ContainsPoint(Vector3 worldPos) => ContainsPoint(worldPos.x, worldPos.z);
@@ -49,12 +82,20 @@ public class Island
         return zones;
     }
     
+    /// <summary>The same island, its cells shared (nobody changes them), what is worked out of them its own and not worked out yet.</summary>
+    internal Island Apart()
+    {
+        var apart = (Island)MemberwiseClone();
+        apart._land = null;
+        apart._shore = null;
+        return apart;
+    }
+
     internal IEnumerable<bool> PrepareMembership(RoadPreparation preparation)
     {
-        if(_cellSet!=null) yield break;
-        var copied=new HashSet<Vector2Int>();
-        foreach(var cell in Cells) { copied.Add(cell); if(preparation.Checkpoint()) yield return true; }
-        _cellSet=copied;
+        _land ??= new Land(Cells);
+        preparation.Checkpoint(Cells.Count);
+        yield return true;
     }
 
     public Vector2 CellToWorld(Vector2Int cell) => IslandDetector.CellToWorld(cell, CellSize, WorldOffset);
@@ -73,12 +114,12 @@ public class Island
     private List<ShoreBlock> Shore()
     {
         if (_shore != null) return _shore;
-        _cellSet ??= new HashSet<Vector2Int>(Cells);
+        Land land = _land ??= new Land(Cells);
         var blocks = new Dictionary<Vector2Int, ShoreBlock>();
         foreach (Vector2Int cell in Cells)
         {
-            if (_cellSet.Contains(new Vector2Int(cell.x + 1, cell.y)) && _cellSet.Contains(new Vector2Int(cell.x - 1, cell.y))
-                && _cellSet.Contains(new Vector2Int(cell.x, cell.y + 1)) && _cellSet.Contains(new Vector2Int(cell.x, cell.y - 1))) continue;
+            if (land.Contains(cell.x + 1, cell.y) && land.Contains(cell.x - 1, cell.y)
+                && land.Contains(cell.x, cell.y + 1) && land.Contains(cell.x, cell.y - 1)) continue;
             Vector2 p = CellToWorld(cell);
             var key = new Vector2Int(Mathf.FloorToInt(p.x / RoadConstants.ZoneSize), Mathf.FloorToInt(p.y / RoadConstants.ZoneSize));
             if (!blocks.TryGetValue(key, out ShoreBlock? block)) blocks[key] = block = new ShoreBlock();

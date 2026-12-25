@@ -29,6 +29,7 @@ public static class StructurePlans
 
     private static readonly object s_planGate = new();
     private static HashSet<StairRun>? s_buildableStaircases;
+    private static StairWalkIndex? s_stairWalks;
     private static HashSet<Vector2s>? s_laidWalkZones;
     private static Dictionary<Vector2s, List<StructurePiece>>? s_plansByZone;
     /// <summary>The same pieces, by source and then zone: clear areas are each source's own business.</summary>
@@ -116,11 +117,7 @@ public static class StructurePlans
                 return true;
             }
         }
-        if (crossings.Count == 0 && runs.Count == 0)
-        {
-            ForgetBuildableStaircases();
-            return true;
-        }
+        if (crossings.Count == 0 && runs.Count == 0) return true;
         if (world == null) return false;
 
         int seed = world.GetSeed();
@@ -186,7 +183,8 @@ public static class StructurePlans
                 Log.LogInfo($"{stairSource.LogTag} appended {stairPieces.Count} pieces across {touchedZones.Count} zones (incremental)");
             }
 
-            ForgetBuildableStaircases();
+            s_laidWalkZones = null;
+            AddBuildable(stairPieces);
             return true;
         }
     }
@@ -226,7 +224,7 @@ public static class StructurePlans
     /// <summary>Protection changed while the plans stayed the same: rebuild their buildable inventory on its next read.</summary>
     internal static void ForgetBuildableStaircases()
     {
-        lock (s_planGate) { s_buildableStaircases = null; s_laidWalkZones = null; }
+        lock (s_planGate) { s_buildableStaircases = null; s_stairWalks = null; s_laidWalkZones = null; }
     }
 
     /// <summary>All emitted pieces are being destroyed for a full respawn.
@@ -349,6 +347,31 @@ public static class StructurePlans
                         if (piece.Staircase is StairRun run) runs.Add(run);
             return s_buildableStaircases = runs;
         }
+    }
+
+    /// <summary>The walking boxes of <see cref="BuildableStaircases"/> by zone, even where burial leaves no planned piece to supply one,
+    /// kept as long as those are: none is kept while nothing is planned yet.</summary>
+    internal static StairWalkIndex StairWalks()
+    {
+        lock (s_planGate)
+        {
+            HashSet<StairRun> laid = BuildableStaircases();
+            if (s_stairWalks != null) return s_stairWalks;
+            var walks = new StairWalkIndex();
+            foreach (StairRun run in StairStructures.Runs)
+                if (laid.Contains(run)) walks.Add(run);
+            if (s_buildableStaircases != null) s_stairWalks = walks;
+            return walks;
+        }
+    }
+
+    /// <summary>The staircases of <paramref name="pieces"/>, just planned beside the rest, that may be laid join
+    /// <see cref="BuildableStaircases"/> and <see cref="StairWalks"/> where those are kept: whether any other may be laid is as it was.</summary>
+    private static void AddBuildable(IReadOnlyList<StructurePiece>? pieces)
+    {
+        if (pieces == null || s_buildableStaircases == null || Buildable(new List<StructurePiece>(pieces)) is not { } laid) return;
+        foreach (StructurePiece piece in laid)
+            if (piece.Staircase is StairRun run && s_buildableStaircases.Add(run)) s_stairWalks?.Add(run);
     }
 
     /// <summary>
@@ -626,8 +649,7 @@ public static class StructurePlans
     internal static HashSet<Vector2s> ZonesWithWalks()
     {
         var walkZones = new HashSet<Vector2s>(PlannedZones);
-        foreach (StairClearance box in StairStructures.WalkBoxes())
-            walkZones.Add(ZoneSystem.GetZone(box.Centre));
+        walkZones.UnionWith(StairWalks().Zones);
         return WithWalks(walkZones);
     }
 
@@ -661,8 +683,7 @@ public static class StructurePlans
             candidates.UnionWith(NearZones(zone));
         // A walk is read in the one zone it stands in (IStructureSource.AddWalksNear), so each zone is asked once for all those
         // round it, and the staircases' boxes are read once for all the zones.
-        var walked = new HashSet<Vector2s>();
-        foreach (StairClearance box in StairStructures.WalkBoxes()) walked.Add(ZoneSystem.GetZone(box.Centre));
+        var walked = new HashSet<Vector2s>(StairWalks().Zones);
         EnsurePlans();
         var asked = new HashSet<Vector2s>();
         var one = new List<Vector2s>(1);

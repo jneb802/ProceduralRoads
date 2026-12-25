@@ -132,6 +132,38 @@ public class StagedIslandsTests : IDisposable
         Assert.Equal(-1, StagedIslands.Next(chosen, later, p => weight[p], new[] { At(150) }, _ => true));
     }
 
+    /// <summary>The island built next is the one reading every land cell of every island gives, whoever is where and whichever waits; an
+    /// island whose box is no nearer than the nearest so far has none of its cells read.</summary>
+    [Fact]
+    public void TheNextIslandIsFoundWithoutReadingTheCellsOfThoseFartherOff()
+    {
+        // Rings of land, their boxes full of sea, and solid ones, overlapping some.
+        var random = new System.Random(5);
+        List<Vector2Int> Land(int x, int y, int side, bool ring) => Enumerable.Range(0, side * side).Select(i => new Vector2Int(i / side, i % side))
+            .Where(c => !ring || c.x == 0 || c.y == 0 || c.x == side - 1 || c.y == side - 1).Select(c => new Vector2Int(x + c.x, y + c.y)).ToList();
+        var chosen = Enumerable.Range(0, 30).Select(i => IslandOf(Land(random.Next(-900, 900), random.Next(-900, 900), random.Next(1, 60), i % 2 == 0).ToArray())).ToList();
+        int[] later = Enumerable.Range(0, 30).ToArray();
+        (int, int) Weight(int p) => (p % 3, p * 7 % 11);
+        long read = 0, asked = 0;
+        for (int n = 0; n < 60; n++)
+        {
+            var players = Enumerable.Range(0, n % 4).Select(_ => ((float)random.Next(-7000, 7000), (float)random.Next(-7000, 7000))).ToList();
+            var waits = new HashSet<int>(Enumerable.Range(0, n % 5).Select(_ => random.Next(30)));
+            int expected = -1;
+            float nearest = float.PositiveInfinity;
+            foreach (int place in RoadNetworkGenerator.GenerationWork.SlowestFirst(later, Weight).Where(p => !waits.Contains(p)))
+            {
+                asked += chosen[place].Cells.Count;
+                float distance = chosen[place].Cells.Select(c => chosen[place].CellToWorld(c)).Min(p => RoadRockPolicy.NearestReferenceDistanceSquared(players, p.x, p.y));
+                if (expected < 0 || distance < nearest) { expected = place; nearest = distance; }
+            }
+            StagedIslands.NextCellsForTests = 0;
+            Assert.Equal(expected, StagedIslands.Next(chosen, later, Weight, players, waits.Contains));
+            read += StagedIslands.NextCellsForTests;
+        }
+        Assert.True(read < asked / 4, $"{read} cells read of {asked}");
+    }
+
     /// <summary>The zones the game generates next round a player, which hold an island whose reach they are in: as far as the
     /// game's simulation distance says (near plus far zones, a square of them when classic, else a circle), only those not
     /// generated yet.</summary>

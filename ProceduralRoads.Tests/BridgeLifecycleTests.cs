@@ -392,7 +392,10 @@ public sealed class BridgeLifecycleTests : IDisposable
             var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
             for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
             ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(52f, -24f), new Vector2(84f, -24f) }, false, new[] { island });
+            int before = RoadSpatialGrid.RoadNetworkVersion;
             ManualRoads.Commit(plan, TestRecord.Current);
+            // The append reaches the bridge it released, not only its own road's zones: every reader of its scope is told.
+            Assert.Subset(RoadSpatialGrid.ZonesChangedSince(before)!.ToHashSet(), zones.ToHashSet());
             Assert.Contains(kept, plan.ExploredZonesWritten);
             Assert.False(NetworkCutoff.Excludes(kept));
             Assert.NotNull(StructureAppendQueue.ForZone(built));

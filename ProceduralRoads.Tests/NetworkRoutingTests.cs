@@ -22,7 +22,7 @@ public class NetworkRoutingTests
         float? Price(RoadConnectionPlanner.Location a, RoadConnectionPlanner.Location b)
         {
             int turn = System.Threading.Interlocked.Increment(ref asked);
-            if (turn <= 2) { both.Signal(); Assert.True(both.Wait(System.TimeSpan.FromSeconds(30))); }
+            if (turn <= 2) { both.Signal(); Hang.For(both, "two workers did not price at once"); }
             if (faulted && turn == 1) throw new InvalidOperationException("a fault");
             throw new OperationCanceledException();
         }

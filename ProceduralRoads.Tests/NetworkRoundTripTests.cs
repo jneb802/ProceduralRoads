@@ -671,7 +671,7 @@ public sealed class NetworkRoundTripTests : IDisposable
     }
 
     /// <summary>A record whose numbers cannot be a queue's is refused before anything is sized by them: a negative chosen
-    /// count, a waiting island numbered twice, a failed one outside the chosen, twice, or also waiting.</summary>
+    /// count, a waiting island numbered twice, a failed one outside the chosen or twice.</summary>
     [Fact]
     public void AStagedQueueRecordWithImpossibleNumbersIsRefused()
     {
@@ -684,6 +684,17 @@ public sealed class NetworkRoundTripTests : IDisposable
         Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 4 })));
         Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 0 })));
         Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 2, 2 })));
-        Assert.Throws<System.IO.InvalidDataException>(() => StagedQueueRecord.Read(Bytes(3, new() { Waiting(1) }, new() { 1 })));
+    }
+
+    /// <summary>A saved island that is both waiting and failed waits: the queue goes on with every other, and builds it again.</summary>
+    [Fact]
+    public void ASavedIslandBothWaitingAndFailedWaits()
+    {
+        StagedQueueRecord.Waiting Waiting(int number) => new(number, new Vector2(10f, 20f), 5, 0.5f, new(), new());
+        StagedQueueRecord read = StagedQueueRecord.Read(
+            new StagedQueueRecord(1, RoadRules.Default, 4, new() { Waiting(1), Waiting(3) }, new() { 1, 2 }, new() { new Vector2s(5, 6) }).Serialize())!;
+        Assert.Equal(new[] { 1, 3 }, read.Islands.Select(i => i.Number));
+        Assert.Equal(new[] { 2 }, read.Failed);
+        Assert.Equal(new[] { new Vector2s(5, 6) }, read.Explored);
     }
 }

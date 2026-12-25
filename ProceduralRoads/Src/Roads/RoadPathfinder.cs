@@ -326,6 +326,20 @@ public partial class RoadPathfinder
     /// <see cref="OpenStairPrice"/> of the rest: at half its price, entry included, the search kept
     /// the switchbacks it had (the 1000 entry outweighs a 24 m climb of road).</summary>
     private readonly HashSet<Vector2i> m_stairOpen = new(RoadGridComparer.Instance);
+
+    /// <summary>The network (RoadNetworkGenerator.IslandNetworkVersion) this finder's island saw no road point of; 0 for none.</summary>
+    private int m_noRoadAt;
+
+    /// <summary>Whether a search may go over a road already stored (RoadSpatialGrid.AnyRoad): that there is none is asked once while an
+    /// island's network stays as it was, since its pricing asks it at every search before its first road.</summary>
+    private bool AnyRoadToReuse()
+    {
+        int network = CrossIslandReads.Me == 0 ? 0 : RoadNetworkGenerator.IslandNetworkVersion;
+        if (network != 0 && network == m_noRoadAt) return false;
+        bool any = RoadSpatialGrid.IsInitialized && RoadSpatialGrid.AnyRoad;
+        m_noRoadAt = any ? 0 : network;
+        return any;
+    }
     public int OpenStairCells => m_stairOpen.Count;
     /// <summary>A staircase's price in cells opened to stairs, entry aside, as a share of its price elsewhere.</summary>
     internal const float OpenStairPrice = 0.5f;
@@ -695,7 +709,7 @@ public partial class RoadPathfinder
         float cheapestStart = float.PositiveInfinity;
         foreach (var st in starts) cheapestStart = Mathf.Min(cheapestStart, st.cost);
         float minPathRate = m_stairOpen.Count > 0 || BaseCost <= 0f ? 0f
-            : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
+            : AnyRoadToReuse() || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
         // One delegate of each for the search, asked of every state expanded.
@@ -1063,7 +1077,7 @@ public partial class RoadPathfinder
         float cheapestStart = float.PositiveInfinity;
         foreach (var st in starts) cheapestStart = Mathf.Min(cheapestStart, st.cost);
         float minPathRate = m_stairOpen.Count > 0 || BaseCost <= 0f ? 0f
-            : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
+            : AnyRoadToReuse() || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
         // One delegate of each for the search, asked of every state expanded.

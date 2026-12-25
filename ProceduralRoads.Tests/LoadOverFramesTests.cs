@@ -112,6 +112,21 @@ public sealed class LoadOverFramesTests : IDisposable
             .Select(f => $"{f.Name}: {(metadata.GetByteArray((int)f.GetValue(null)!, null) is byte[] bytes ? Convert.ToBase64String(bytes) : "none")}").ToList();
     }
 
+    /// <summary>The time a load is said to take begins with its first step, not as it is decided: the game goes on making its world in
+    /// between.</summary>
+    [Fact]
+    public void ALoadsTimeBeginsWithItsFirstStep()
+    {
+        Saved();
+        Load(overFrames: true);
+        Assert.True(RoadLifecycleManager.LoadingNetwork);
+        Assert.Equal(0.0, RoadLifecycleManager.Progress.ElapsedSeconds);
+        RoadLifecycleManager.Tick();
+        Assert.True(RoadLifecycleManager.LoadingNetwork);
+        Assert.True(RoadLifecycleManager.Progress.ElapsedSeconds > 0);
+        ToEnd();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

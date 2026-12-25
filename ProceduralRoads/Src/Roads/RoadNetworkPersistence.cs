@@ -321,7 +321,7 @@ public static class RoadNetworkPersistence
     /// <summary>
     /// The records that take long to write written ahead of the next save, each frame on the main thread (the plugin's Update):
     /// once the network has changed (loaded, generated, added to) a thread of its own below normal priority writes the road
-    /// points (where a save writes them, <paramref name="points"/>) and the placed locations, whose parts are kept
+    /// points and the laid roads (where a save writes them, <paramref name="points"/>), the staircases and the placed locations, whose parts are kept
     /// (<see cref="SavedParts{T}"/>), so the save itself writes only what changed since and never holds the game for all of it.
     /// Only a cache is filled: a save that comes first writes them itself, and what is saved is the same either way.
     /// </summary>
@@ -334,7 +334,12 @@ public static class RoadNetworkPersistence
         {
             try
             {
-                if (points) RoadSpatialGrid.SerializeAllRoadPoints();
+                if (points)
+                {
+                    RoadSpatialGrid.SerializeAllRoadPoints();
+                    RoadSpatialGrid.KeepLaid();
+                }
+                StairStructures.KeepSaved();
                 PlacedLocations.Serialize();
             }
             catch (Exception e) when (e is not OutOfMemoryException) { Log.LogDebug($"[SAVE] Records not written ahead (the save writes them): {e.Message}"); }
@@ -1357,9 +1362,9 @@ internal sealed class StagedQueueRecord
         for (int i = 0; i < failedCount; i++)
         {
             int number = r.ReadInt32();
-            if (number < 1 || number > chosen || !numbers.Add(number))
-                throw new InvalidDataException($"a failed island numbered {number} of {chosen}, twice or also waiting");
-            failed.Add(number);
+            if (number < 1 || number > chosen || failed.Contains(number)) throw new InvalidDataException($"a failed island numbered {number} of {chosen}, or twice");
+            // One that waits too is built again, the land explored on it kept for it (StagedIslands.LeavesQueue).
+            if (!numbers.Contains(number)) failed.Add(number);
         }
         List<Vector2s> explored = RoadNetworkPersistence.ReadZones(r, "staged explored zone");
         if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("the staged queue runs past its islands");

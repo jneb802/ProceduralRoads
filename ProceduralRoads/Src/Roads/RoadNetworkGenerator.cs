@@ -2421,7 +2421,7 @@ public static partial class RoadNetworkGenerator
         preparation.WhilePlaying = true;
         preparation.BeginStage("Finding the staged islands again"); yield return true;
         List<Island>? islands = null;
-        foreach (var step in IslandDetector.DetectRoadIslandsSteps(world, rules, preparation, value => islands = value)) yield return step;
+        foreach (var step in ManualRoads.IslandsForRoads(world, rules, preparation, value => islands = value)) yield return step;
         // A record cannot have chosen more islands than the world has (its bytes are refused before anything is sized by them).
         if (record.ChosenCount > islands!.Count)
         {
@@ -2581,7 +2581,7 @@ public static partial class RoadNetworkGenerator
         if(locations==null) { preparation.Refuse("No location data available"); yield break; }
 
         List<Island>? islands=null;
-        foreach(var step in IslandDetector.DetectRoadIslandsSteps(world,rules,preparation,value=>islands=value)) yield return step;
+        foreach(var step in ManualRoads.IslandsForRoads(world,rules,preparation,value=>islands=value)) yield return step;
         // Every island is indexed and its eligible destinations found as for the whole world: the world's selection is the
         // land the destination budget is shared over (RoadNetworkSelection.Shared), so an island built on its own gets the
         // same quota as in a whole-world generation.
@@ -3429,6 +3429,7 @@ public static partial class RoadNetworkGenerator
 
             var reach = new HashSet<Vector2s>();
             ManualRoads.StairZones(islandRuns, reach);
+            WalkOn.AddZones(reach, island: tag);
 
             WorldGenerator? world = WorldGenerator.instance;
             if (world == null)
@@ -7929,7 +7930,7 @@ public static partial class RoadNetworkGenerator
     /// What one approach trial reads, compared bit for bit: its key among its road's trials (<see cref="t_trials"/>). The road
     /// it plans and every other argument of <see cref="PlanCandidate"/>; of its search (the finder), the stair steps it bought
     /// and whether it lays fords, bridges and stairs; and what else the planning reads as it stands: the world, the island's
-    /// network (<see cref="IslandNetworkVersion"/>), the staircases' ground (RoadStairRuns.GroundGeneration), the ledge price
+    /// network (<see cref="IslandNetworkVersion"/>), the zones it goes round (NetworkCutoff.PlanningStamp), the staircases' ground (RoadStairRuns.GroundGeneration), the ledge price
     /// setting (StairLayout.UnpricedLedge) and the road shaper's switches (RoadSpatialGrid.SuppressWiggle, RoadSwitchbacks'
     /// SuppressFillets, SuppressSwitchbacks, SuppressBends, LeastBends: off at every trial, set and put back within a plan).
     /// The settings a generation keeps (the caps, the width) do not change within one road.
@@ -7948,6 +7949,7 @@ public static partial class RoadNetworkGenerator
         public readonly float Width;
         public readonly WorldGenerator? World;
         public readonly int Network, Ground;
+        public readonly object Planning;
         public readonly bool UnpricedLedge;
         public readonly int Shaping;
         private readonly int m_hash;
@@ -7955,12 +7957,12 @@ public static partial class RoadNetworkGenerator
         internal ApproachTrial(RoadPathfinder finder, IReadOnlyList<Vector2> road, IReadOnlyList<(Vector2 from, Vector2 to)> steps,
             bool fords, bool bridges, bool stairs, Vector2 startCenter, float startRadius, Vector2 endCenter, float endRadius,
             bool startPlaced, bool endPlaced, bool startReached, bool endReached, float width, WorldGenerator? world, int network,
-            int ground, bool unpricedLedge, int shaping)
+            object planning, int ground, bool unpricedLedge, int shaping)
         {
             (Finder, Road, Steps, Fords, Bridges, Stairs) = (finder, road.ToArray(), steps.ToArray(), fords, bridges, stairs);
             (StartCenter, StartRadius, EndCenter, EndRadius) = (startCenter, startRadius, endCenter, endRadius);
             (StartPlaced, EndPlaced, StartReached, EndReached, Width) = (startPlaced, endPlaced, startReached, endReached, width);
-            (World, Network, Ground, UnpricedLedge, Shaping) = (world, network, ground, unpricedLedge, shaping);
+            (World, Network, Planning, Ground, UnpricedLedge, Shaping) = (world, network, planning, ground, unpricedLedge, shaping);
             unchecked
             {
                 int h = Road.Length * 31 + Steps.Length;
@@ -7973,7 +7975,7 @@ public static partial class RoadNetworkGenerator
         public static ApproachTrial Of(RoadPathfinder finder, List<Vector2> road, Vector2 startCenter, float startRadius,
             Vector2 endCenter, float endRadius, bool startPlaced, bool endPlaced, bool startReached, bool endReached, float width) =>
             new(finder, road, finder.LastStairSteps, finder.Fords, finder.Bridges, finder.Stairs, startCenter, startRadius, endCenter, endRadius,
-                startPlaced, endPlaced, startReached, endReached, width, GenerationWorld, IslandNetworkVersion, RoadStairRuns.GroundGeneration,
+                startPlaced, endPlaced, startReached, endReached, width, GenerationWorld, IslandNetworkVersion, NetworkCutoff.PlanningStamp, RoadStairRuns.GroundGeneration,
                 StairLayout.UnpricedLedge,
                 (RoadSpatialGrid.SuppressWiggle ? 1 : 0) | (RoadSwitchbacks.SuppressFillets ? 2 : 0) | (RoadSwitchbacks.SuppressSwitchbacks ? 4 : 0)
                 | (RoadSwitchbacks.SuppressBends ? 8 : 0) | (RoadSwitchbacks.LeastBends ? 16 : 0));
@@ -7990,7 +7992,7 @@ public static partial class RoadNetworkGenerator
             if (Fords != o.Fords || Bridges != o.Bridges || Stairs != o.Stairs) return false;
             if (!Same(StartCenter, o.StartCenter) || !Same(StartRadius, o.StartRadius) || !Same(EndCenter, o.EndCenter) || !Same(EndRadius, o.EndRadius)) return false;
             if (StartPlaced != o.StartPlaced || EndPlaced != o.EndPlaced || StartReached != o.StartReached || EndReached != o.EndReached) return false;
-            if (!Same(Width, o.Width) || Network != o.Network || Ground != o.Ground || UnpricedLedge != o.UnpricedLedge || Shaping != o.Shaping) return false;
+            if (!Same(Width, o.Width) || Network != o.Network || !ReferenceEquals(Planning, o.Planning) || Ground != o.Ground || UnpricedLedge != o.UnpricedLedge || Shaping != o.Shaping) return false;
             if (Road.Length != o.Road.Length || Steps.Length != o.Steps.Length) return false;
             for (int i = 0; i < Road.Length; i++) if (!Same(Road[i], o.Road[i])) return false;
             for (int i = 0; i < Steps.Length; i++) if (!Same(Steps[i].from, o.Steps[i].from) || !Same(Steps[i].to, o.Steps[i].to)) return false;

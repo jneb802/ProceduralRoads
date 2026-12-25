@@ -408,18 +408,18 @@ public static class ServerTerrainBake
             // replaces whatever was queued for the old one.
             if (version != s_version)
             {
-                HashSet<Vector2s>? changed = s_version == 0 ? null : RoadSpatialGrid.ZonesChangedSince(s_version);
+                RoadSpatialGrid.ZoneSet? changed = s_version == 0 ? null : RoadSpatialGrid.ZonesChangedSince(s_version);
                 if (changed == null) Enqueue(version);
                 else EnqueueAppend(version, changed);
             }
             // Zones owed their clearing with no change to the network (a structure built once its ground was known, a
-            // zone generated without the road's test): queued as an append's are, and the live rock pass looks again.
+            // zone generated without the road's test): queued as an append's are, and the live rock pass looks at those near them again.
             if (VegetationClearing.TakeReached() is { } reached)
             {
                 int added = s_requests.Admit(s_queue, s_next, reached, s_ghostRepair.Holds);
                 s_counts.Zones += added;
                 if (added > 0) s_finished = false;
-                RoadRockClearing.LookAgain();
+                RoadRockClearing.LookAgain(reached);
             }
             RunSlice();
         }
@@ -868,7 +868,7 @@ public static class ServerTerrainBake
     /// committed scope reaches (RoadSpatialGrid.ZonesChangedSince: its road points' zones and its structures') are owed,
     /// a zone worked already included, each queued once (ServerBakeBuilderRequests.Admit).
     /// </summary>
-    private static void EnqueueAppend(int version, HashSet<Vector2s> zones)
+    private static void EnqueueAppend(int version, RoadSpatialGrid.ZoneSet zones)
     {
         s_version = version;
         RoadClearAreaManager.ClearCache();

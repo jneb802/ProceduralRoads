@@ -164,30 +164,35 @@ internal static class CheckpointWriter
             s_loaded.Remove(tag);
         }
         var refused = new List<string>();
+        string Refusals() => string.Join("; ", refused);
         int passed = 0;
-        CheckpointStore.Kept? kept = named ? store.Read(tag, out refused, chain, NetworkCutoff.Avoids, out passed) : null;
+        string? notNewest = null;
+        CheckpointStore.Kept? kept = named ? store.Read(tag, out refused, chain, NetworkCutoff.Avoids, out passed, out notNewest) : null;
         if (kept != null)
         {
             if (passed > 0)
             {
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {tag} goes back to its checkpoint {kept.Number}: its later roads ran through land explored since");
+                string back = $"Staged island {tag} goes back to its checkpoint {kept.Number}: its later roads ran through land explored since";
+                if (refused.Count == 0) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(back);
+                else Say($"{back}, and not every later checkpoint can be built on ({Refusals()})");
+            }
+            // The newest is gone or was refused (it did not read whole, or is of a build the save does not continue from) and the one
+            // before it was not: said as the fallback taken, with which refusal it was.
+            else if (notNewest != null)
+                Say($"Staged island {tag} builds on its previous checkpoint ({kept.Number}): the newest {notNewest}" +
+                    (refused.Count == 0 ? "" : $" ({Refusals()})"));
+            // It takes the newest's place and the ones passed over go, so that those written from here on are filed each under its own number.
+            if (notNewest != null)
                 try { store.GoBack(tag, kept.Number); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    Say($"Staged island {tag}'s later checkpoints could not be deleted ({e.Message}); its new ones replace them");
+                    Say($"Staged island {tag}'s checkpoint {kept.Number} could not be put in the newest's place ({e.Message}); its new ones replace it");
                 }
-            }
-            // The newest was refused (it did not read whole, or is of a build the save does not continue from) and the one before
-            // it was not: said as the fallback taken, with which refusal it was.
-            else if (refused.Count > 0)
-                Say($"Staged island {tag} builds on its previous checkpoint ({kept.Number}): the newest " +
-                    (refused[0].EndsWith(CheckpointStore.NotContinued, StringComparison.Ordinal) ? "is of a build the loaded save does not continue from" : "cannot be read") +
-                    $" ({string.Join("; ", refused)})");
             return kept;
         }
         if (named)
-            Say($"Staged island {tag} is built from its start, not from its checkpoints: " + (passed > 0 ? "each has a road through land explored since"
-                : refused.Count > 0 ? $"they cannot be read ({string.Join("; ", refused)})" : "none is on the disk"));
+            Say($"Staged island {tag} is built from its start, not from its checkpoints: " + (passed > 0 ? "each has a road through land explored since" + (refused.Count > 0 ? $" or cannot be read ({Refusals()})" : "")
+                : refused.Count > 0 ? $"they cannot be read ({Refusals()})" : "none is on the disk"));
         try { store.Forget(tag, 0); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -264,8 +269,8 @@ internal static class CheckpointWriter
         internal Refused(int tag, Exception why) : base($"island {tag}'s checkpoint cannot be built on ({why.Message})", why) { }
     }
 
-    /// <summary>The store closed as the queue's session ends (StagedIslands.Release, End), its islands drained first: the writer
-    /// stopped, what it still held for them dropped. Nothing where none is open.</summary>
+    /// <summary>The store closed as the queue's session ends (StagedIslands.Release, End), its islands joined first: the writer
+    /// stopped once the checkpoint it is writing is on the disk, those it had not begun dropped. Nothing where none is open.</summary>
     internal static void Close()
     {
         Thread? thread;
@@ -302,7 +307,7 @@ internal static class CheckpointWriter
     }
 
     /// <summary>
-    /// Island <paramref name="tag"/>'s attempts up to <paramref name="upTo"/> let go of, on the game's thread (StagedIslands.Drain,
+    /// Island <paramref name="tag"/>'s attempts up to <paramref name="upTo"/> let go of while the session goes on, on the game's thread (StagedIslands.LetGoOf,
     /// before what the attempt built out of sight is forgotten): the open store refuses their checkpoints from now on and deletes
     /// the island's files (<see cref="CheckpointStore.Forget"/>; throws what the disk throws), and a writer stalled on one of them
     /// tries again at once, so it drops it and is no longer stalled on it. Waits for no write but a replace under way. The

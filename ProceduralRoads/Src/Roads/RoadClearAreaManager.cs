@@ -257,9 +257,9 @@ public static class RoadClearAreaManager
         // A road's points follow one another through the same few zones: those of the last point's found already are not asked again.
         (int x0, int x1, int y0, int y1) last = default;
         var found = new List<Vector2s>();
-        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.SnapshotAllRoadPoints())
+        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.PointsSince(sinceAppend))
         {
-            if (!roadPoint.Walked || sinceAppend >= 0 && roadPoint.addition <= sinceAppend)
+            if (!roadPoint.Walked)
                 continue;
             float reach = Beyond + roadPoint.w * 0.5f;
             var range = RoadConstants.ZonesWithin(roadPoint.p, reach);

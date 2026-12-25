@@ -73,10 +73,10 @@ internal static class JoinHold
     /// know.</summary>
     private static string? HeldNote(Hold hold) => hold switch
     {
-        Hold.HostNotIn => "The host is not in the world yet. Try again in a few minutes.",
+        Hold.HostNotIn => "The host is not in the world yet. Try again later.",
         Hold.Loading => "The roads are still loading. Try again in a minute.",
-        Hold.Building => "The roads are still being built. Try again in a few minutes.",
-        Hold.Asking => "The host is still choosing where roads go. Try again in a few minutes.",
+        Hold.Building => "The roads are still being built. Try again later.",
+        Hold.Asking => "The host is still choosing where roads go. Try again later.",
         Hold.ManualRoad => "A road is being built. Try again in a minute.",
         _ => null,
     };

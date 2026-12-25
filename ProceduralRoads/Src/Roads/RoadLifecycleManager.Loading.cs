@@ -16,7 +16,8 @@ public static partial class RoadLifecycleManager
     {
         internal readonly WorldGenerator World = WorldGenerator.instance!;
         internal readonly ZoneSystem Zones = ZoneSystem.instance!;
-        internal readonly Stopwatch Clock = Stopwatch.StartNew();
+        /// <summary>Since the load's first step: the game goes on making its world after the load is decided.</summary>
+        internal readonly Stopwatch Clock = new();
         internal readonly RoadPreparation Steps;
         internal bool Read;
         internal Loading() => Steps = new RoadPreparation(p => RoadNetworkGenerator.LoadSteps(p, read => Read = read));
@@ -55,6 +56,7 @@ public static partial class RoadLifecycleManager
     private static void TickLoading(Loading loading)
     {
         if (!ReferenceEquals(loading.World, WorldGenerator.instance) || !ReferenceEquals(loading.Zones, ZoneSystem.instance)) { DropLoading(); return; }
+        loading.Clock.Start();
         bool ended;
         try { ended = loading.Steps.Advance(); }
         catch (Exception error)

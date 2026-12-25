@@ -122,8 +122,15 @@ internal static class StagedIslands
     }
 
     /// <summary>The run's network (the starting area) is published (RoadLifecycleManager, after CompleteGeneration): the islands
-    /// left for later are published as their work ends from now on (<see cref="Tick"/>). Main thread.</summary>
-    internal static void StartersPublished() => s_starting = StartingArea.None;
+    /// left for later are published as their work ends from now on (<see cref="Tick"/>), and those that failed beside it and were let
+    /// go of (<see cref="Failed"/>) leave the queue. Main thread.</summary>
+    internal static void StartersPublished()
+    {
+        s_starting = StartingArea.None;
+        if (s_held is not RoadNetworkGenerator.GenerationWork work) return;
+        foreach (var (tag, _, _) in work.FailedIslands)
+            if (work.Later.Contains(tag - 1) && BuildingIsland(tag) == null) LeavesQueue(work, tag - 1);
+    }
 
     /// <summary>Whether the queue holds a run whose starting area is not published yet (<see cref="TakeStarting"/>): nobody is
     /// in the world, so the queue starts islands as before any player is in (nearest the world's centre first). Main thread.</summary>
@@ -487,7 +494,7 @@ internal static class StagedIslands
         if (s_held == null)
         {
             foreach (Attempt attempt in Building)
-                if (attempt.KeepCheckpoints && attempt.Work.IsCompleted) { DrainPausedAttempt(attempt); break; }
+                if (attempt.KeepCheckpoints && attempt.Work.IsCompleted) { Drain(attempt); break; }
         }
         ForgetWaiting();
     }
@@ -503,31 +510,27 @@ internal static class StagedIslands
         {
             try { attempt.Work.Wait(); } catch (System.AggregateException) { }
             if (work != null) Finish(work, attempt);
-            else DrainPausedAttempt(attempt);
+            else Drain(attempt);
         }
         ForgetWaiting();
     }
 
-    /// <summary>What <paramref name="attempt"/>'s ended work failed of, null where it did not or was only stopped, however many of its
-    /// threads the stop ended at once; <paramref name="refused"/>: it ended on a checkpoint that could not be built on
+    /// <summary>What the island of <paramref name="attempt"/>, whose work has ended, failed of: noted by its body
+    /// (GenerationWork.FailedIslands), or its work's fault; null where it did not or was only stopped, however many of its
+    /// threads the stop ended at once. <paramref name="refused"/>: it ended on a checkpoint that could not be built on
     /// (CheckpointWriter.Refused).</summary>
-    private static System.Exception? FaultOf(Attempt attempt, out bool refused)
+    private static System.Exception? FaultOf(Attempt attempt, RoadNetworkGenerator.GenerationWork? work, out bool refused)
     {
         refused = false;
         System.Exception? fault = null;
+        if (work != null)
+            foreach (var failed in work.FailedIslands)
+                if (failed.number == attempt.Tag) fault = failed.error;
         if (attempt.Work.Exception is System.AggregateException error)
             foreach (System.Exception e in error.Flatten().InnerExceptions)
                 if (e is CheckpointWriter.Refused) refused = true;
                 else if (e is not System.OperationCanceledException) fault ??= e;
         return fault;
-    }
-
-    private static void DrainPausedAttempt(Attempt attempt)
-    {
-        bool faulted = FaultOf(attempt, out bool refused) != null;
-        bool keep = attempt.KeepCheckpoints && !faulted && !refused;
-        Drain(attempt, keepsCheckpoints: keep, forgets: true);
-        if (keep && !s_unforgotten.Contains(attempt.Tag)) CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
     }
 
     /// <summary>Why a manual road whose first waypoint is <paramref name="at"/> may not be made: the island there still waits for
@@ -602,7 +605,7 @@ internal static class StagedIslands
         var waited = System.Diagnostics.Stopwatch.StartNew();
         IReadOnlyList<Attempt> stopping = Building;
         TellStop();
-        DrainAll(forgets: false);
+        StopAll();
         if (stopping.Count == 0) return;
         long told = stopping.Min(a => a.StopTold);
         string Ms(long at) => System.FormattableString.Invariant($"{(at - told) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0} ms");
@@ -704,24 +707,26 @@ internal static class StagedIslands
     internal static StagedQueueRecord Record(RoadNetworkGenerator.GenerationWork work)
     {
         float[] shares = work.PitchShares();
-        var waiting = work.Later.OrderBy(p => p).Select(place =>
+        int[] later = work.Later.OrderBy(p => p).ToArray();
+        var waiting = later.Select(place =>
         {
             RoadNetworkGenerator.IslandWork island = work.Islands[place];
             return new StagedQueueRecord.Waiting(place + 1, island.Island.Center, island.Island.CellCount, shares[place],
                 island.Locations, island.Candidates);
         }).ToList();
         return new StagedQueueRecord(RoadSpatialGrid.RoadNetworkVersion, work.Rules, work.Islands.Count, waiting,
-            work.FailedIslands.Select(f => f.number).OrderBy(n => n).ToList(),
+            // One that failed and is not let go of yet (LetGoOf) waits.
+            work.FailedIslands.Select(f => f.number).Where(n => !later.Contains(n - 1)).OrderBy(n => n).ToList(),
             s_explored.OrderBy(z => z.x).ThenBy(z => z.y).ToList());
     }
 
     /// <summary>The staged session ended with the network it builds on, on the main thread (RoadLifecycleManager.CancelAndDrain:
-    /// the game going, the world unloaded; RoadNetworkGenerator.ResetData): the island being built drained, every hidden island
+    /// the game going, the world unloaded; RoadNetworkGenerator.ResetData): the islands being built stopped (what they built goes with the network), every hidden island
     /// let go of, the session released (a queue that emptied no longer clears its record: the session is over). Nothing where
     /// none is held.</summary>
     internal static void End()
     {
-        Drain();
+        StopAll();
         if (CrossIslandReads.AnyHidden) CrossIslandReads.EndStaging();
         Release();
         CheckpointWriter.Close();
@@ -797,7 +802,7 @@ internal static class StagedIslands
                 s_pair = attempt;
                 s_heldForMemory = false;
                 s_pairLow = 0;
-                s_pairCheck.Restart();
+                s_pairCheck = Now;
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Staged island {attempt.Tag} shares the background workers under macOS memory monitoring");
             }
         }
@@ -814,7 +819,7 @@ internal static class StagedIslands
     /// <summary>Pauses for memory in this queue: each doubles how long a first island runs before the next pair (<see cref="PairWait"/>).</summary>
     private static int s_pairPauses;
     private static int s_pairLow;
-    private static readonly System.Diagnostics.Stopwatch s_pairCheck = new();
+    private static long s_pairCheck;
     /// <summary>Low readings in a row, a second apart, that pause the second island.</summary>
     internal const int PairLowReads = 3;
 
@@ -827,8 +832,8 @@ internal static class StagedIslands
         Attempt? second = s_pair;
         if (second == null) return;
         if (Building.Count < 2 || Building[1] != second || !Building[0].Working || !second.Working) { s_pair = null; return; }
-        if (s_pairCheck.Elapsed.TotalSeconds < 1) return;
-        s_pairCheck.Restart();
+        if (Since(s_pairCheck) < 1) return;
+        s_pairCheck = Now;
         GenerationMemory.PairRoom room = GenerationMemory.PairRoomNow(GenerationMemory.AvailableBytes(), false);
         if (room == GenerationMemory.PairRoom.Fits) { s_pairLow = 0; return; }
         if (room == GenerationMemory.PairRoom.Low && ++s_pairLow < PairLowReads) return;
@@ -870,14 +875,14 @@ internal static class StagedIslands
         running += beside;
         if (running == 0) { s_heldForMemory = false; return true; }
         // Read at most once a second while it holds them back, or offers a start no island takes (every one waits for players).
-        if ((s_heldForMemory || s_offered) && s_memoryRead.Elapsed.TotalSeconds < 1) return false;
-        s_memoryRead.Restart();
+        if ((s_heldForMemory || s_offered) && Since(s_memoryRead) < 1) return false;
+        s_memoryRead = Now;
         s_offered = false;
         long? available = GenerationMemory.AvailableBytes();
         if (GenerationMemory.OneMoreFits(available, running)) { s_heldForMemory = false; return s_offered = true; }
         // A pair is the only two of Building (CheckPair): none starts while a done one is still to be published.
         if (playing && s_starting == StartingArea.None && running == 1 && Building.Count == 1 &&
-            Building[0].Clock.Elapsed.TotalSeconds >= PairWait &&
+            Since(Building[0].Started) >= PairWait &&
             GenerationMemory.PairRoomNow(available, true) == GenerationMemory.PairRoom.Fits)
         {
             paired = s_offered = true;
@@ -901,7 +906,16 @@ internal static class StagedIslands
 
     /// <summary>Whether the queue said it waits for memory (<see cref="MayStartAnother"/>), until one more fits. Main thread.</summary>
     private static bool s_heldForMemory;
-    private static readonly System.Diagnostics.Stopwatch s_memoryRead = new();
+    private static long s_memoryRead;
+
+#if ROADS_TESTS
+    internal static System.Func<long>? ClockForTests;
+    private static long Now => ClockForTests?.Invoke() ?? System.Diagnostics.Stopwatch.GetTimestamp();
+#else
+    private static long Now => System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+    /// <summary>The seconds since <paramref name="then"/>, by the clock the queue's reads of the memory and its pairs go by.</summary>
+    internal static double Since(long then) => (Now - then) / (double)System.Diagnostics.Stopwatch.Frequency;
 
     /// <summary>Whether the island in place <paramref name="place"/> waits for players: the game is about to generate a zone of its
     /// reach (<paramref name="exploring"/>, <see cref="AboutToGenerate"/>), or it went back and, with players in the world
@@ -927,22 +941,37 @@ internal static class StagedIslands
     internal static int Next(IReadOnlyList<Island> chosen, IEnumerable<int> later, System.Func<int, (int mistlands, int steep)> weight,
         IReadOnlyList<(float x, float z)> players, System.Func<int, bool> waits)
     {
-        int best = -1;
-        float bestDistance = float.PositiveInfinity;
+        // By the box round each island's land, which no cell of it is nearer than: once a box is farther than the nearest island so far,
+        // the cells of the rest are not read. The place in the slowest-first order settles a tie.
+        var boxes = new List<(float distance, int turn, int place)>();
+        int turns = 0;
         foreach (int place in RoadNetworkGenerator.GenerationWork.SlowestFirst(later, weight))
+            if (!waits(place)) boxes.Add((RoadRockPolicy.NearestReferenceDistanceSquared(players, chosen[place].Min, chosen[place].Max), turns++, place));
+        boxes.Sort();
+        int best = -1, bestTurn = 0;
+        float bestDistance = float.PositiveInfinity;
+        foreach (var (box, turn, place) in boxes)
         {
-            if (waits(place)) continue;
+            if (best >= 0 && box > bestDistance) break;
             Island island = chosen[place];
             float distance = float.PositiveInfinity;
             foreach (Vector2Int cell in island.Cells)
             {
+#if ROADS_TESTS
+                NextCellsForTests++;
+#endif
                 Vector2 centre = island.CellToWorld(cell);
                 distance = Mathf.Min(distance, RoadRockPolicy.NearestReferenceDistanceSquared(players, centre.x, centre.y));
             }
-            if (best < 0 || distance < bestDistance) { best = place; bestDistance = distance; }
+            if (best < 0 || distance < bestDistance || distance == bestDistance && turn < bestTurn) { best = place; bestDistance = distance; bestTurn = turn; }
         }
         return best;
     }
+
+#if ROADS_TESTS
+    /// <summary>How many land cells <see cref="Next"/> has read.</summary>
+    internal static long NextCellsForTests;
+#endif
 
     /// <summary>
     /// One attempt at building a hidden island off the main thread: its island's number (its tag, never its
@@ -960,9 +989,10 @@ internal static class StagedIslands
         internal System.Threading.Tasks.Task Work = System.Threading.Tasks.Task.CompletedTask;
         /// <summary>Its work goes on and it was not told to stop.</summary>
         internal bool Working => !Work.IsCompleted && !Stop.IsCancellationRequested;
-        /// <summary>The attempt's work has ended and been observed, once (<see cref="Drain"/>).</summary>
+        /// <summary>The attempt's work has ended and been observed, once (<see cref="LetGo"/>).</summary>
         internal bool Drained;
-        /// <summary>Stopped to pause for a manual road: its checkpoints on the disk are kept so the island's next attempt builds on from them.</summary>
+        /// <summary>Stopped while what it built still holds (a pause for a manual road or for memory, <see cref="Drain()"/>): its checkpoints on
+        /// the disk are kept, so the island's next attempt builds on from them.</summary>
         internal bool KeepCheckpoints;
         /// <summary>Stopped to pause for memory (<see cref="CheckPair"/>), its checkpoints kept as for a manual road.</summary>
         internal bool PausedForMemory;
@@ -980,6 +1010,8 @@ internal static class StagedIslands
         internal IReadOnlyList<Vector2s> Zones() { lock (m_zones) return m_zones.OrderBy(z => z.x).ThenBy(z => z.y).ToList(); }
         /// <summary>Since the attempt started (<see cref="Status"/>).</summary>
         internal readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+        /// <summary>When the attempt started, for <see cref="Since"/>.</summary>
+        internal readonly long Started = Now;
         /// <summary>When it was told to stop (<see cref="TellStop"/>), when a worker of it first read that (<see cref="ThrowIfStopped"/>),
         /// and when its work ended: Stopwatch timestamps, 0 for not yet (<see cref="Stop"/>'s line).</summary>
         internal long StopTold, StopSeen, Ended;
@@ -1090,11 +1122,7 @@ internal static class StagedIslands
     {
         if (!attempt.Work.IsCompleted) return false;
         int place = attempt.Tag - 1;
-        System.Exception? fault = null;
-        foreach (var failed in work.FailedIslands)
-            if (failed.number == attempt.Tag) fault = failed.error;
-        System.Exception? workFault = FaultOf(attempt, out bool refusedCheckpoint);
-        fault ??= workFault;
+        System.Exception? fault = FaultOf(attempt, work, out _);
         if (fault == null && attempt.Work.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && Publishes(attempt))
         {
             LeavesQueue(work, place);
@@ -1110,12 +1138,10 @@ internal static class StagedIslands
                 return true;
             }
         }
-        if (fault != null) Failed(work, attempt.Tag, fault);
-        bool keep = (attempt.KeepCheckpoints || attempt.WentBack) && fault == null && !refusedCheckpoint && work.Later.Contains(place);
-        Drain(attempt, keepsCheckpoints: keep, forgets: true);
-        if (keep && work.Later.Contains(place) && !s_unforgotten.Contains(attempt.Tag))
+        bool resumes = LetGoOf(attempt, work, fault);
+        ForgetWaiting();
+        if (resumes && work.Later.Contains(place))
         {
-            CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
             if (attempt.WentBack) s_wentBack[place] = System.Diagnostics.Stopwatch.StartNew();
             if (attempt.WentBack || !attempt.PausedForMemory)
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(attempt.WentBack
@@ -1125,18 +1151,18 @@ internal static class StagedIslands
         return true;
     }
 
-    /// <summary>The one failure of an island left for later, on the main thread (<see cref="Finish"/>): its body noted it, its
+    /// <summary>The one failure of an island left for later, on the main thread (<see cref="LetGoOf"/>): its body noted it, its
     /// work faulted, or its publish failed before it joined the network (RoadNetworkGenerator.PublishStagedIsland, which forgot
     /// it). Counted failed (GenerationWork.FailedIslands: road_staged's count, the saved record's failed numbers), said with
-    /// where road_regen_islands builds it again, and off the queue, which moves on; never tried again. What it
-    /// wrote while hidden is forgotten by the drain after (<see cref="Drain"/>).</summary>
+    /// where road_regen_islands builds it again, and off the queue (once the starting area is published, <see cref="StartersPublished"/>), which moves on; never tried again. What it
+    /// wrote while hidden is forgotten after (<see cref="Forget"/>).</summary>
     private static void Failed(RoadNetworkGenerator.GenerationWork work, int tag, System.Exception fault)
     {
         int place = tag - 1;
         Island island = work.Islands[place].Island;
         if (!work.FailedIslands.Any(f => f.number == tag)) work.FailedIslands.Enqueue((tag, island, fault));
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(RoadNetworkGenerator.FailedIslandLine(work, tag, island, fault));
-        if (work.Later.Contains(place)) LeavesQueue(work, place);
+        if (!StartingAreaPending && work.Later.Contains(place)) LeavesQueue(work, place);
     }
 
     /// <summary>The island in place <paramref name="place"/> off the queue (published or failed): the zones players explored in
@@ -1209,7 +1235,7 @@ internal static class StagedIslands
     }
 
     /// <summary>The one forgetting of a background island that will not be published (main thread, its worker drained): a
-    /// cancelled or failed one from <see cref="Drain"/>, or one whose publish failed before it joined the grid
+    /// cancelled or failed one from <see cref="LetGoOf"/>, or one whose publish failed before it joined the grid
     /// (RoadNetworkGenerator.PublishStagedIsland, <paramref name="folded"/> once its folds began): forgotten by its tag and
     /// land (RoadNetworkGenerator.ForgetStagedIsland), then let go of (CrossIslandReads.Discard). Never throws, so no frame,
     /// zone read or save fails for it. A forgetting that failed leaves the island hidden (what still carries
@@ -1268,12 +1294,15 @@ internal static class StagedIslands
     internal static void Forget(int tag, System.Func<Vector2, bool> onLand, bool folded)
     {
         if (s_unforgotten.Contains(tag)) return;
-        s_toForget[tag] = (onLand, folded || s_toForget.TryGetValue(tag, out var was) && was.folded);
+        WaitsToBeForgotten(tag, onLand, folded);
         ForgetWaiting();
     }
 
+    private static void WaitsToBeForgotten(int tag, System.Func<Vector2, bool> onLand, bool folded) =>
+        s_toForget[tag] = (onLand, folded || s_toForget.TryGetValue(tag, out var was) && was.folded);
+
     /// <summary>Island <paramref name="tag"/>'s forgetting failed with <paramref name="error"/> (<see cref="Forget"/>, or its
-    /// attempt's checkpoints not deleted as it was let go of, <see cref="Drain(Attempt)"/>): it stays hidden, counts failed and is
+    /// attempt's checkpoints not deleted as it was let go of, <see cref="LetGoOf"/>): it stays hidden, counts failed and is
     /// not tried again this session; the queue goes on.</summary>
     private static void Unforgotten(int tag, System.Exception error)
     {
@@ -1285,64 +1314,75 @@ internal static class StagedIslands
     }
 
     /// <summary>
-    /// Every attempt being built let go of while what they built must go (the network ending, <see cref="End"/>; a run's failed
-    /// islands left out beside them, RoadNetworkGenerator.LeaveOutFailedIslands), all told to stop at once, each as
-    /// <see cref="Drain(Attempt)"/> but with its checkpoints kept: what it built still holds, and its island is built on from
-    /// its last checkpoint after a load. The game going keeps what they built hidden instead (<see cref="Stop"/>). Nothing where
-    /// none runs.
+    /// Every attempt being built let go of while the queue goes on (a run's failed islands left out beside them,
+    /// RoadNetworkGenerator.LeaveOutFailedIslands), all told to stop at once, what they built forgotten in one pass: what an island
+    /// stopped so built still holds, and it is built on from its last checkpoint once the queue starts it again. Nothing where none runs.
     /// </summary>
-    internal static void Drain() => DrainAll(forgets: true);
-
-    /// <summary>Every attempt being built told to stop at once, then each joined and let go of with its checkpoints kept
-    /// (<see cref="Drain(Attempt, bool, bool)"/>): they stop together, so the wait is the slowest one's, not their sum. What
-    /// they built forgotten where <paramref name="forgets"/>, else left hidden for the session's end (<see cref="Stop"/>).</summary>
-    private static void DrainAll(bool forgets)
+    internal static void Drain()
     {
         Attempt[] attempts = Building.ToArray();
-        foreach (Attempt attempt in attempts) attempt.Stop.Cancel();
-        foreach (Attempt attempt in attempts) Drain(attempt, keepsCheckpoints: true, forgets: false);
-        if (!forgets) return;
-        foreach (Attempt attempt in attempts)
-            if (CrossIslandReads.IsHidden(attempt.Tag) && !s_unforgotten.Contains(attempt.Tag)) s_toForget[attempt.Tag] = (attempt.OnLand, false);
+        foreach (Attempt attempt in attempts) { attempt.KeepCheckpoints = true; attempt.Stop.Cancel(); }
+        foreach (Attempt attempt in attempts) LetGoOf(attempt, s_held);
         ForgetWaiting();
     }
 
-    /// <summary>
-    /// <paramref name="attempt"/> let go of because what it built no longer holds (its failure or its publish's,
-    /// <see cref="Finish"/>), on the main thread: it is told to stop first (so no late callback publishes it), joined (its work and everything
-    /// it waits on run off the main thread and take no lock the main thread holds), its outcome observed once (a fault other
-    /// than its stop said); its checkpoints let go of (CheckpointWriter.Forget: none it handed over is put in place from then
-    /// on, its files deleted, so nothing builds on from it; a delete the disk refuses is a forgetting that failed,
-    /// <see cref="Unforgotten"/>) before, its island still hidden, everything it wrote is forgotten by its tag
-    /// (RoadNetworkGenerator.ForgetStagedIsland) and its island let go of (CrossIslandReads.Discard). Nothing where it is not being built.
-    /// </summary>
-    internal static void Drain(Attempt attempt) => Drain(attempt, keepsCheckpoints: false, forgets: true);
-
-    private static void Drain(Attempt attempt, bool keepsCheckpoints, bool forgets)
+    /// <summary><paramref name="attempt"/> alone let go of (<see cref="LetGoOf"/>), what it built forgotten.</summary>
+    internal static void Drain(Attempt attempt)
     {
-        if (!ReferenceEquals(BuildingIsland(attempt.Tag), attempt)) return;
+        LetGoOf(attempt, s_held);
+        ForgetWaiting();
+    }
+
+    /// <summary>Every attempt being built stopped as the session ends (<see cref="Stop"/>, <see cref="End"/>), all told at once and each
+    /// joined, and no more: its island waits as it did, its checkpoints stay, one being written finished by the writer, and what it
+    /// built stays hidden until the network goes.</summary>
+    private static void StopAll()
+    {
+        Attempt[] attempts = Building.ToArray();
+        foreach (Attempt attempt in attempts) attempt.Stop.Cancel();
+        foreach (Attempt attempt in attempts) Join(attempt);
+    }
+
+    /// <summary><paramref name="attempt"/> told to stop first (so no late callback publishes it), joined (its work and everything it
+    /// waits on run off the main thread and take no lock the main thread holds), a fault other than its stop said.</summary>
+    private static void Join(Attempt attempt)
+    {
         attempt.Stop.Cancel();
         try { attempt.Work.Wait(); }
         catch (System.AggregateException error)
         {
-            foreach (System.Exception fault in error.Flatten().InnerExceptions)
-                if (fault is not System.OperationCanceledException)
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError($"Staged island {attempt.Tag}'s work failed: {fault}");
+            foreach (System.Exception e in error.Flatten().InnerExceptions)
+                if (e is not System.OperationCanceledException)
+                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogError($"Staged island {attempt.Tag}'s work failed: {e}");
         }
-        bool hidden = CrossIslandReads.IsHidden(attempt.Tag);
         LetGo(attempt);
-        if (!keepsCheckpoints)
-        {
+    }
+
+    /// <summary>
+    /// The one letting go of an attempt that is not published while the session goes on, on the main thread: joined (<see cref="Join"/>),
+    /// and what becomes of its island decided, once. It failed, by its body's note or its work's fault (<see cref="FaultOf"/>) or as it
+    /// was published (<paramref name="unpublished"/>): counted so, and off the queue (<see cref="Failed"/>). It is built on from its
+    /// checkpoints, where it was stopped for that (Attempt.KeepCheckpoints, WentBack), did not fail, ended on no checkpoint that could
+    /// not be built on, and still waits in the queue where one holds it (<paramref name="work"/>): they are named for its next attempt
+    /// (CheckpointWriter.KeepForResume). Else they are let go of (CheckpointWriter.Forget: none it handed over is put in place from then
+    /// on, its files deleted; a delete the disk refuses is a forgetting that failed, <see cref="Unforgotten"/>). What it wrote waits to
+    /// be forgotten by its tag (the caller's <see cref="ForgetWaiting"/>). Whether its island is built on. Nothing, and false, where it
+    /// is not being built.
+    /// </summary>
+    private static bool LetGoOf(Attempt attempt, RoadNetworkGenerator.GenerationWork? work, System.Exception? unpublished = null)
+    {
+        if (!ReferenceEquals(BuildingIsland(attempt.Tag), attempt)) return false;
+        Join(attempt);
+        System.Exception? fault = FaultOf(attempt, work, out bool refused) ?? unpublished;
+        if (fault != null && work != null) Failed(work, attempt.Tag, fault);
+        bool resumes = (attempt.KeepCheckpoints || attempt.WentBack) && fault == null && !refused
+            && !s_unforgotten.Contains(attempt.Tag) && work?.Later.Contains(attempt.Tag - 1) != false;
+        if (resumes) CheckpointWriter.KeepForResume(attempt.Tag, attempt.Generation);
+        else
             try { CheckpointWriter.Forget(attempt.Tag, attempt.Generation); }
-            catch (System.Exception error) when (error is System.IO.IOException or System.UnauthorizedAccessException)
-            {
-                Unforgotten(attempt.Tag, error);
-                hidden = false;
-            }
-        }
-        if (!forgets) return;
-        if (hidden) Forget(attempt.Tag, attempt.OnLand, folded: false);
-        ForgetWaiting();
+            catch (System.Exception error) when (error is System.IO.IOException or System.UnauthorizedAccessException) { Unforgotten(attempt.Tag, error); }
+        if (CrossIslandReads.IsHidden(attempt.Tag) && !s_unforgotten.Contains(attempt.Tag)) WaitsToBeForgotten(attempt.Tag, attempt.OnLand, folded: false);
+        return resumes;
     }
 
     /// <summary>

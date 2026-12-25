@@ -124,8 +124,188 @@ public class CheckpointWriterTests : IDisposable
             for (int i = 0; i < 3; i++) { resumed.Target++; RoadNetworkGenerator.RouteCheckpoint!(resumed); }
         }
         Assert.Equal(new[] { 1, 1, 1, 1, 1, 2, 3 }, numbers);
-        Assert.Equal(4, RoadNetworkGenerator.IslandRoute.Decode(store.Read(3, out _, null, _ => false, out _)!.Route).Target - 2);
+        Assert.Equal(4, RoadNetworkGenerator.IslandRoute.Decode(store.Read(3, out _, null, _ => false, out _, out _)!.Route).Target - 2);
         Assert.Equal(3, Directory.GetFiles(m_root, "island-3.*").Length);
+    }
+
+    /// <summary>The newest checkpoint cannot be read, or is gone: the island builds on from the one before it, that one its newest from then on, and
+    /// the ones it writes after are kept each under its own number, none that reads whole deleted before its turn.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnIslandBuiltOnPastADamagedCheckpointKeepsEachUnderItsOwnNumber(bool gone)
+    {
+        RoadNetworkGenerator.Reset();
+        CrossIslandReads.Hide(3);
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        Assert.Null(CheckpointWriter.BuildsOn(3));
+        var route = new RoadNetworkGenerator.IslandRoute
+        {
+            Planning = new(new List<RoadConnectionPlanner.Location> { new("a", default, 1f) }, 1, replacement: false) { Connected = true },
+        };
+        void Write(long attempt, int after, int count)
+        {
+            using (CheckpointWriter.Island(3, attempt, CancellationToken.None, after))
+                for (int i = 0; i < count; i++) RoadNetworkGenerator.RouteCheckpoint!(route);
+        }
+        Write(1, 0, 5);
+        CheckpointWriter.KeepForResume(3, 1);
+        var said = new List<string>();
+        CheckpointWriter.SaidForTests = said.Add;
+        string newest = Path.Combine(m_root, "island-3.ckpt");
+        if (gone) File.Delete(newest);
+        else File.WriteAllBytes(newest, File.ReadAllBytes(newest).Take(30).ToArray());
+
+        CheckpointStore.Kept from = CheckpointWriter.BuildsOn(3)!;
+        Assert.Equal(4, from.Number);
+        Assert.Contains(gone ? "checkpoint (4): the newest is not on the disk" : "checkpoint (4): the newest cannot be read", Assert.Single(said));
+        Same(from, store.Read(3, out var refused));
+        Assert.Empty(refused);
+        Write(2, from.Number, 2);
+        // Each file read alone, as an island's newest.
+        var held = new Dictionary<string, int>();
+        foreach (string file in Directory.GetFiles(m_root, "island-3.*"))
+        {
+            string alone = Path.Combine(m_root, "alone", Path.GetFileName(file));
+            Directory.CreateDirectory(alone);
+            File.Copy(file, Path.Combine(alone, "island-3.ckpt"));
+            held[Path.GetFileName(file)] = new CheckpointStore(alone, Run).Read(3, out _)?.Number ?? 0;
+        }
+        Assert.Equal(6, held["island-3.ckpt"]);
+        Assert.Equal(5, held["island-3.ckpt.prev"]);
+        Assert.Equal(4, held["island-3.ckpt.4"]);
+        foreach (var file in held.Where(f => int.TryParse(f.Key.Substring("island-3.ckpt.".Length > f.Key.Length ? f.Key.Length : "island-3.ckpt.".Length), out _)))
+            Assert.Equal(file.Key, "island-3.ckpt." + file.Value);
+    }
+
+    /// <summary>With the newest gone and the one before it damaged, what is said names each as it is.</summary>
+    [Fact]
+    public void AMissingNewestIsNotBlamedForAnOlderOnesDamage()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        ThreeCheckpoints();
+        CheckpointWriter.KeepForResume(3, 1);
+        File.Delete(Path.Combine(m_root, "island-3.ckpt"));
+        File.WriteAllBytes(Path.Combine(m_root, "island-3.ckpt.prev"), new byte[] { 1, 2, 3 });
+        var said = new List<string>();
+        CheckpointWriter.SaidForTests = said.Add;
+        Assert.Equal(1, CheckpointWriter.BuildsOn(3)!.Number);
+        string line = Assert.Single(said);
+        Assert.Contains("the newest is not on the disk", line);
+        Assert.Contains("island-3.ckpt.prev: ", line);
+    }
+
+    /// <summary>The older checkpoints are listed only where the newest and the one before it do not answer: a listing the disk refuses
+    /// costs an island neither of those, and is said as a refusal where they are damaged.</summary>
+    [Fact]
+    public void AListingTheDiskRefusesCostsNoCheckpointThatNeedsNone()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        for (int n = 1; n <= 3; n++) Assert.True(store.Write(Kept(3, n), Attempt));
+        CheckpointStore.ListingForTests = () => throw new IOException("listing refused");
+        Same(Kept(3, 3), store.Read(3, out var refused));
+        Assert.Empty(refused);
+        File.WriteAllBytes(Path.Combine(m_root, "island-3.ckpt"), new byte[] { 1, 2, 3 });
+        Same(Kept(3, 2), store.Read(3, out refused));
+        Assert.Single(refused);
+        File.WriteAllBytes(Path.Combine(m_root, "island-3.ckpt.prev"), new byte[] { 1, 2, 3 });
+        Assert.Null(store.Read(3, out refused));
+        Assert.Equal(3, refused.Count);
+        Assert.Contains("listing refused", refused[2]);
+        CheckpointStore.ListingForTests = null;
+        Same(Kept(3, 1), store.Read(3, out refused));
+    }
+
+    /// <summary>Where the disk refuses to list the older checkpoints, a checkpoint is still written once and an island still goes
+    /// back to the one it kept: no other is filed in its place.</summary>
+    [Fact]
+    public void AListingTheDiskRefusesLosesNoCheckpointWrittenOrGoneBackTo()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        for (int n = 1; n <= 4; n++) Assert.True(store.Write(Kept(3, n), Attempt));
+        CheckpointStore.ListingForTests = () => throw new IOException("listing refused");
+        Assert.True(store.Write(Kept(3, 5), Attempt));
+        File.WriteAllBytes(Path.Combine(m_root, "island-3.ckpt"), new byte[] { 1, 2, 3 });
+        Same(Kept(3, 4), store.Read(3, out _));
+        store.GoBack(3, 4);
+        Assert.True(store.Write(Kept(3, 5), Attempt));
+        CheckpointStore.ListingForTests = null;
+        foreach (int kept in new[] { 5, 4, 3 })
+        {
+            Same(Kept(3, kept), store.Read(3, out _));
+            File.Delete(Path.Combine(m_root, kept == 5 ? "island-3.ckpt" : "island-3.ckpt.prev"));
+        }
+    }
+
+    /// <summary>A later checkpoint the disk would not delete as an island went back goes with the next one written.</summary>
+    [Fact]
+    public void ALaterCheckpointLeftAsAnIslandWentBackGoesWithTheNextWritten()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        for (int n = 1; n <= 6; n++) Assert.True(store.Write(Kept(3, n), Attempt));
+        string left = Path.Combine(m_root, "island-3.ckpt.4");
+        Assert.True(File.Exists(left));
+        CheckpointStore.ListingForTests = () => throw new IOException("listing refused");
+        store.GoBack(3, 2);
+        CheckpointStore.ListingForTests = null;
+        Assert.True(File.Exists(left));
+        Same(Kept(3, 2), store.Read(3, out _));
+        Assert.True(store.Write(Kept(3, 3), Attempt));
+        Assert.False(File.Exists(left));
+        Same(Kept(3, 3), store.Read(3, out _));
+    }
+
+    /// <summary>An island with only an older checkpoint left on the disk is built on from it; where the disk refuses to list them, it
+    /// may have one, and nothing is thrown.</summary>
+    [Fact]
+    public void AnIslandWithOnlyAnOlderCheckpointIsBuiltOnFromIt()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        Assert.False(store.HasCheckpoint(3));
+        ThreeCheckpoints();
+        File.Delete(Path.Combine(m_root, "island-3.ckpt"));
+        File.Delete(Path.Combine(m_root, "island-3.ckpt.prev"));
+        Assert.True(store.HasCheckpoint(3));
+        CheckpointStore.ListingForTests = () => throw new IOException("listing refused");
+        Assert.True(store.HasCheckpoint(3));
+        CheckpointStore.ListingForTests = null;
+        CheckpointWriter.KeepForResume(3, 1);
+        Assert.Equal(1, CheckpointWriter.BuildsOn(3)!.Number);
+    }
+
+    /// <summary>With the newest damaged and the one before it through land explored since, what is said names both.</summary>
+    [Fact]
+    public void ADamagedNewestIsSaidWhereAnIslandGoesBackForLandExplored()
+    {
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        var explored = new Vector2s(5, 5);
+        ThreeCheckpoints(number => number == 1 ? Array.Empty<Vector2s>() : new[] { explored });
+        CheckpointWriter.KeepForResume(3, 1);
+        File.WriteAllBytes(Path.Combine(m_root, "island-3.ckpt"), new byte[] { 1, 2, 3 });
+        var said = new List<string>();
+        CheckpointWriter.SaidForTests = said.Add;
+        using (NetworkCutoff.AvoidWhilePlanning(new HashSet<Vector2s> { explored }, 0f)) Assert.Equal(1, CheckpointWriter.BuildsOn(3)!.Number);
+        string line = Assert.Single(said);
+        Assert.Contains("ran through land explored since", line);
+        Assert.Contains("island-3.ckpt: ", line);
+    }
+
+    /// <summary>Island 3's first attempt with three checkpoints on the disk, each with its zones (<paramref name="zones"/>, by number).</summary>
+    private static void ThreeCheckpoints(Func<int, IReadOnlyList<Vector2s>>? zones = null)
+    {
+        Assert.Null(CheckpointWriter.BuildsOn(3));
+        CrossIslandReads.Hide(3);
+        var route = new RoadNetworkGenerator.IslandRoute
+        {
+            Planning = new(new List<RoadConnectionPlanner.Location> { new("a", default, 1f) }, 1, replacement: false) { Connected = true },
+        };
+        int number = 0;
+        using (CheckpointWriter.Island(3, 1, CancellationToken.None, 0, zones == null ? null : () => zones(number)))
+            for (number = 1; number <= 3; number++) RoadNetworkGenerator.RouteCheckpoint!(route);
     }
 
     /// <summary>The older checkpoints an island keeps are sparser the older, its first always among them, so it goes back
@@ -147,7 +327,7 @@ public class CheckpointWriterTests : IDisposable
         Assert.InRange(Directory.GetFiles(all.Directory).Length, 3, 14);
         for (int first = 2; first <= Last; first++)
         {
-            CheckpointStore.Kept kept = all.Read(3, out _, null, z => z == Of(first), out int passed)!;
+            CheckpointStore.Kept kept = all.Read(3, out _, null, z => z == Of(first), out int passed, out _)!;
             Assert.True(kept.Number < first && passed > 0, $"road {first} explored: {kept.Number}");
             Assert.True(kept.Number == 1 || Last - kept.Number <= 2 * (Last - first + 1) + 1, $"road {first} explored: back at {kept.Number}");
         }
@@ -155,7 +335,7 @@ public class CheckpointWriterTests : IDisposable
         foreach (int first in new[] { 2, 21, 39, 40 })
         {
             CheckpointStore store = Written("road" + first);
-            int back = store.Read(3, out _, null, z => z == Of(first), out _)!.Number;
+            int back = store.Read(3, out _, null, z => z == Of(first), out _, out _)!.Number;
             store.GoBack(3, back);
             Assert.Equal(back, store.Read(3, out _)!.Number);
             for (int n = back + 1; n <= back + 6; n++) Assert.True(store.Write(Through(n), Attempt));
@@ -418,6 +598,48 @@ public class CheckpointWriterTests : IDisposable
             Assert.True(Written(3));
         }
         finally { StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+    }
+
+    /// <summary>A checkpoint being written as the game goes is written whole, and is what the island is built on from.</summary>
+    [Fact]
+    public void ACheckpointBeingWrittenAsTheGameGoesIsKept()
+    {
+        int workers = RoadParallel.Configured;
+        using var writing = new ManualResetEventSlim();
+        using var goes = new ManualResetEventSlim();
+        try
+        {
+            RoadNetworkGenerator.Reset();
+            CheckpointWriter.Open(new CheckpointStore(m_root, Run), loaded: null);
+            CheckpointStore.StepForTests = (step, _) => { if (step == "flushed") { writing.Set(); goes.Wait(); } };
+            StagedIslands.Start(3, _ => false, _ => false, _ => RoadNetworkGenerator.RouteCheckpoint!(new RoadNetworkGenerator.IslandRoute()));
+            Hang.For(writing, "the checkpoint was not written");
+            StagedIslands.Stop();
+            goes.Set();
+            Hang.Until(() => CheckpointWriter.Queued == 0, "the writer did not end");
+            Assert.True(File.Exists(Path.Combine(m_root, "island-3.ckpt")));
+        }
+        finally { goes.Set(); StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
+    }
+
+    /// <summary>A disk that refuses as the game goes keeps no island from being stopped and joined.</summary>
+    [Fact]
+    public void ADiskThatRefusesAsTheGameGoesLeavesNoIslandRunning()
+    {
+        int workers = RoadParallel.Configured;
+        try
+        {
+            RoadNetworkGenerator.Reset();
+            CheckpointWriter.Open(new CheckpointStore(m_root, Run), loaded: null);
+            Directory.CreateDirectory(m_root);
+            StagedIslands.Attempt Started(int tag) => StagedIslands.Start(tag, _ => false, _ => false, stop => { stop.WaitHandle.WaitOne(); stop.ThrowIfCancellationRequested(); });
+            StagedIslands.Attempt first = Started(1), second = Started(2);
+            CheckpointStore.ListingForTests = () => throw new IOException("the disk is gone");
+            StagedIslands.Stop();
+            Assert.True(first.Drained && second.Drained);
+            Assert.Empty(StagedIslands.Building);
+        }
+        finally { CheckpointStore.ListingForTests = null; StagedIslands.End(); CrossIslandReads.EndStaging(); RoadParallel.EndBudget(); RoadParallel.Configured = workers; }
     }
 
     /// <summary>An attempt's checkpoints that cannot be deleted as it is let go of: its island's forgetting failed (as any other

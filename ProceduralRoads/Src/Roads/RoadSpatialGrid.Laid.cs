@@ -162,34 +162,39 @@ public static partial class RoadSpatialGrid
     /// saved as its own, as the pitches are (RoadPitches.Serialize).</summary>
     internal static byte[] SerializeLaid()
     {
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new System.IO.BinaryWriter(ms))
+        List<LaidRoad> roads = SeenLaidRoads();
+        var head = new byte[2 * sizeof(int)];
+        System.BitConverter.GetBytes(LaidFormat).CopyTo(head, 0);
+        System.BitConverter.GetBytes(roads.Count).CopyTo(head, sizeof(int));
+        return s_savedLaid.Bytes(roads, WriteLaid, _ => head, System.Array.Empty<byte>());
+    }
+
+    /// <summary>The laid roads a save would write afresh, written ahead of it.</summary>
+    internal static void KeepLaid() => s_savedLaid.Keep(SeenLaidRoads(), WriteLaid);
+
+    private static List<LaidRoad> SeenLaidRoads()
+    {
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        lock (m_recordGate) return SeenLaidOrder(view).ConvertAll(r => s_laid[r]);
+    }
+
+    /// <summary>Each laid road's bytes as last written (<see cref="SerializeLaid"/>).</summary>
+    private static readonly SavedParts<LaidRoad> s_savedLaid = new();
+
+    private static void WriteLaid(System.IO.BinaryWriter writer, LaidRoad laid)
+    {
+        writer.Write(laid.Label != null);
+        if (laid.Label != null) writer.Write(laid.Label);
+        writer.Write(laid.Manual);
+        writer.Write(laid.Length);
+        writer.Write(laid.Phase);
+        writer.Write(laid.LaidBy);
+        writer.Write(laid.Pieces.Length);
+        foreach (Vector2[] piece in laid.Pieces)
         {
-            writer.Write(LaidFormat);
-            CrossIslandReads.View view = CrossIslandReads.Capture();
-            lock (m_recordGate)
-            {
-                List<int> order = SeenLaidOrder(view);
-                writer.Write(order.Count);
-                foreach (int r in order)
-                {
-                    LaidRoad laid = s_laid[r];
-                    writer.Write(laid.Label != null);
-                    if (laid.Label != null) writer.Write(laid.Label);
-                    writer.Write(laid.Manual);
-                    writer.Write(laid.Length);
-                    writer.Write(laid.Phase);
-                    writer.Write(laid.LaidBy);
-                    writer.Write(laid.Pieces.Length);
-                    foreach (Vector2[] piece in laid.Pieces)
-                    {
-                        writer.Write(piece.Length);
-                        foreach (Vector2 p in piece) { writer.Write(p.x); writer.Write(p.y); }
-                    }
-                }
-            }
+            writer.Write(piece.Length);
+            foreach (Vector2 p in piece) { writer.Write(p.x); writer.Write(p.y); }
         }
-        return ms.ToArray();
     }
 
     /// <summary>The record read from a save (<see cref="SerializeLaid"/>), in place of any held: untagged, as the network it

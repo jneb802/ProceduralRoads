@@ -216,8 +216,9 @@ public sealed class StairStructures : IStructureSource
     /// lowest a staircase's cut may take the ground there: the lowest walking surface over it, less
     /// <see cref="StairLayout.CutBelowSurface"/>, with the island that laid it. A cut lowers the ground only down to just under a
     /// walk (RoadTerrainModifier.CutAt): a flight's cut and its batter reaching under another flight beside it, or a row's
-    /// reaching under the higher treads of its own, dug a hollow under the walk its supports stood in. Made again as a whole and swapped in (<see cref="RebuildWalkFloor"/>),
-    /// so a reader on another thread never sees it half built.
+    /// reaching under the higher treads of its own, dug a hollow under the walk its supports stood in. Where staircases change, each vertex under them goes
+    /// from its floor before to its floor after in one step (<see cref="ChangeWalkFloor"/>); made again as a whole it is swapped in
+    /// (<see cref="RebuildWalkFloor"/>): a reader on another thread never sees a floor half made.
     /// </summary>
     private static volatile System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> s_walkFloor = new();
 
@@ -228,11 +229,17 @@ public sealed class StairStructures : IStructureSource
     internal static float CutFloor(Vector2 vertex, WalkFloor? notStored = null)
     {
         var key = (Mathf.RoundToInt(vertex.x), Mathf.RoundToInt(vertex.y));
-        bool has = notStored is { Replaces: true } ? notStored.Floors.TryGetValue(key, out var at) : s_walkFloor.TryGetValue(key, out at);
-        // A hidden island's own floors, kept apart until its show (s_hiddenFloors), read by its worker as the stored ones.
-        if (s_anyHidden && notStored is not { Replaces: true } && CrossIslandReads.Me is int me && me != 0
-            && s_hiddenFloors.TryGetValue(me, out var own) && own.TryGetValue(key, out var mine) && (!has || mine.floor < at.floor)) { at = mine; has = true; }
-        if (notStored is { Replaces: false } && notStored.Floors.TryGetValue(key, out var walk) && (!has || walk.floor < at.floor)) { at = walk; has = true; }
+        bool has;
+        (float floor, int island) at;
+        if (notStored?.Changed != null && notStored.Changed.TryGetValue(key, out var changed)) { has = changed.HasValue; at = changed.GetValueOrDefault(); }
+        else
+        {
+            has = s_walkFloor.TryGetValue(key, out at);
+            // A hidden island's own floors, kept apart until its show (s_hiddenFloors), read by its worker as the stored ones.
+            if (s_anyHidden && CrossIslandReads.Me is int me && me != 0
+                && s_hiddenFloors.TryGetValue(me, out var own) && own.TryGetValue(key, out var mine) && (!has || mine.floor < at.floor)) { at = mine; has = true; }
+        }
+        if (notStored != null && notStored.Floors.TryGetValue(key, out var walk) && (!has || walk.floor < at.floor)) { at = walk; has = true; }
         return has && CrossIslandReads.Sees(at.island) ? at.floor : float.NegativeInfinity;
     }
 
@@ -241,20 +248,14 @@ public sealed class StairStructures : IStructureSource
     internal sealed class WalkFloor
     {
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> Floors = new();
-        /// <summary>The whole walk floor as it will stand (a staircase swapped for itself cut back, <see cref="Swap"/>), read
-        /// instead of the stored one; else these runs' floors, read beside it.</summary>
-        internal readonly bool Replaces;
+        /// <summary>With a staircase swapped for itself cut back (<see cref="Swap"/>): the floors under either as they will stand, none
+        /// where nothing will, read instead of the stored ones there; null for no swap.</summary>
+        internal readonly Dictionary<(int, int), (float floor, int island)?>? Changed;
         internal WalkFloor(IEnumerable<StairRun> runs, StairRun? standing = null, StairRun? trimmed = null)
         {
             if (standing != null && trimmed != null)
-            {
-                // As Swap leaves it (RebuildWalkFloor over the runs, the trimmed one in its place, on its island), then these
-                // added as Add adds them.
-                Replaces = true;
                 lock (s_runs)
-                    foreach (StairRun run in s_runs)
-                        AddWalkFloor(ReferenceEquals(run, standing) ? trimmed : run, Floors, run.Island);
-            }
+                    Changed = FloorsUnder(new[] { standing, trimmed }, s_runs.Select(run => (ReferenceEquals(run, standing) ? trimmed : run, run.Island)));
             int island = CrossIslandReads.Tag;
             foreach (StairRun run in runs) AddWalkFloor(run, Floors, island);
         }
@@ -265,7 +266,18 @@ public sealed class StairStructures : IStructureSource
     private static void AddWalkFloor(StairRun run, System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> into) =>
         AddWalkFloor(run, into, run.Island);
 
-    private static void AddWalkFloor(StairRun run, System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> into, int island)
+#if ROADS_TESTS
+    /// <summary>How many pieces <see cref="AddWalkFloor(StairRun, System.Collections.Concurrent.ConcurrentDictionary{(int, int), (float floor, int island)})"/> has laid floors under.</summary>
+    internal static long WalkPiecesForTests;
+#endif
+
+    /// <summary>The farthest a vertex under a walked piece, or whose terrain cell touches it, stands from the piece's position either way:
+    /// past the 4 m floor's corner.</summary>
+    private const float WalkedReach = 8f;
+
+    /// <summary>With <paramref name="near"/>, only the pieces that may floor a vertex in that box.</summary>
+    private static void AddWalkFloor(StairRun run, System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> into, int island,
+        (Vector2 min, Vector2 max)? near = null)
     {
         // A vertex inside a piece's footprint reads that piece's walk there; one outside every footprint of the run whose
         // terrain cell touches a piece (the four cells it is a corner of: the mesh between whole-metre vertices) reads the
@@ -276,6 +288,11 @@ public sealed class StairStructures : IStructureSource
         foreach (StructurePiece p in run.Pieces)
         {
             if (p.Kind is not (StructurePieceKind.StairStep or StructurePieceKind.StairFloor or StructurePieceKind.StairFiller)) continue;
+            if (near is var (min, max) && (p.Position.x < min.x - WalkedReach || p.Position.x > max.x + WalkedReach
+                || p.Position.z < min.y - WalkedReach || p.Position.z > max.y + WalkedReach)) continue;
+#if ROADS_TESTS
+            System.Threading.Interlocked.Increment(ref WalkPiecesForTests);
+#endif
             var (back, heading, across, depth, height) = StairLayout.Footprint(StairRun.PieceOf(p));
             bool stair = p.Kind == StructurePieceKind.StairStep;
             Vector2 dir = StairLayout.Forward(heading), right = StairLayout.Right(heading);
@@ -317,8 +334,45 @@ public sealed class StairStructures : IStructureSource
         return FloatBits.Abs(Vector2.Dot(c, right)) < ha + FloatBits.Abs(right.x) + FloatBits.Abs(right.y);
     }
 
-    /// <summary><see cref="s_walkFloor"/> made again from the runs as they now stand (a run swapped or the runs replaced), on any
-    /// thread (a worker's swap, RoadStairRuns.LayLanding). An island's floors stay where they are kept now: apart while it has
+    /// <summary>The floor at every vertex any of <paramref name="under"/> floors, made of <paramref name="standing"/> (each with the island
+    /// that laid it) as <see cref="AddWalkFloor(StairRun, System.Collections.Concurrent.ConcurrentDictionary{(int, int), (float floor, int island)})"/> makes it; null where none of them stands.</summary>
+    private static Dictionary<(int, int), (float floor, int island)?> FloorsUnder(IEnumerable<StairRun> under, IEnumerable<(StairRun run, int island)> standing)
+    {
+        var at = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>();
+        foreach (StairRun run in under) AddWalkFloor(run, at, 0);
+        var floors = new Dictionary<(int, int), (float floor, int island)?>();
+        if (at.IsEmpty) return floors;
+        Vector2 min = new(float.PositiveInfinity, float.PositiveInfinity), max = new(float.NegativeInfinity, float.NegativeInfinity);
+        foreach (var vertex in at)
+        {
+            var (x, z) = vertex.Key;
+            min = new Vector2(Mathf.Min(min.x, x), Mathf.Min(min.y, z));
+            max = new Vector2(Mathf.Max(max.x, x), Mathf.Max(max.y, z));
+        }
+        var made = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>();
+        foreach (var (run, island) in standing) AddWalkFloor(run, made, island, (min, max));
+        foreach (var vertex in at) floors[vertex.Key] = made.TryGetValue(vertex.Key, out var floor) ? floor : null;
+        return floors;
+    }
+
+    /// <summary><see cref="s_walkFloor"/>, or a hidden island's own (<see cref="s_hiddenFloors"/>), as the runs now stand, where any of
+    /// <paramref name="changed"/> stands or stood: runs just gone, laid, or changed (as they were). As <see cref="RebuildWalkFloor"/> would
+    /// make it, the rest left as it is. Under the runs' lock.</summary>
+    private static void ChangeWalkFloor(IEnumerable<StairRun> changed)
+    {
+        foreach (var of in changed.GroupBy(run => s_hiddenFloors.ContainsKey(run.Island) ? run.Island : 0).ToList())
+        {
+            var into = of.Key != 0 ? s_hiddenFloors[of.Key] : s_walkFloor;
+            List<StairRun> beside = s_runs.FindAll(run => of.Key != 0 ? run.Island == of.Key : !s_hiddenFloors.ContainsKey(run.Island));
+            foreach (var floor in FloorsUnder(of, beside.Select(run => (run, run.Island))))
+                if (floor.Value is { } stands) into[floor.Key] = stands;
+                else into.TryRemove(floor.Key, out _);
+            if (of.Key != 0 && beside.Count == 0) s_hiddenFloors.TryRemove(of.Key, out _);
+        }
+        s_anyHidden = CrossIslandReads.KeepsStaged(!s_hiddenFloors.IsEmpty || !s_hiddenCells.IsEmpty);
+    }
+
+    /// <summary><see cref="s_walkFloor"/> made again from the runs as they now stand (the runs replaced, settled or tagged anew). An island's floors stay where they are kept now: apart while it has
     /// floors kept apart (<see cref="s_hiddenFloors"/>: from its first run added while hidden until its fold), else published.
     /// Not "is it hidden": between an island's fold at its publish and its show it is still hidden, and its folded floors put
     /// back apart there would never be folded again (its show folds nothing), leaving its published staircases with no cut
@@ -440,6 +494,7 @@ public sealed class StairStructures : IStructureSource
     public static void Reset()
     {
         lock (s_runs) { s_runs.Clear(); s_walkFloor = new(); s_hiddenFloors = new(); }
+        s_saved.Clear();
         s_hiddenCells.Clear();
         s_anyHidden = false;
         StairKeepOut.PartsChanged(0);
@@ -448,6 +503,7 @@ public sealed class StairStructures : IStructureSource
         s_anyStanding = false;
         RoadStairRuns.ForgetFlightBodies();
         StructurePlans.ForgetKept();
+        StructurePlans.ForgetBuildableStaircases();
         BuiltStairs.Reset();
     }
 
@@ -638,7 +694,7 @@ public sealed class StairStructures : IStructureSource
             trimmed.Island = standing.Island;
             s_runs[i] = trimmed;
             StairKeepOut.PartsChanged(trimmed.Island);
-            RebuildWalkFloor();
+            ChangeWalkFloor(new[] { standing, trimmed });
             StandNoMore(new HashSet<StairRun> { standing });
             MarkStanding(trimmed, rules ?? RoadRules.OfNetwork);
         }
@@ -840,10 +896,17 @@ public sealed class StairStructures : IStructureSource
             // Every island but one hidden while it builds (its own publish settles it, with its tag).
             runs = s_runs.FindAll(run => island == null ? !CrossIslandReads.IsHidden(run.Island) : run.Island == island);
         int dropped = 0;
+        var asTheyWere = new List<StairRun>();
         foreach (StairRun run in runs)
-            dropped += Settle(run, vertex, byPrefab);
+        {
+            var was = new StairRun { Island = run.Island };
+            was.Pieces.AddRange(run.Pieces);
+            int of = Settle(run, vertex, byPrefab);
+            if (of > 0) asTheyWere.Add(was);
+            dropped += of;
+        }
         // The cut floor from the pieces that stand, as a loaded network makes it (Replace).
-        if (dropped > 0) { RebuildWalkFloor(); if (island is not int only || !CrossIslandReads.IsHidden(only)) StructurePlans.InvalidatePlans(); }
+        if (dropped > 0) { lock (s_runs) if (island == null) RebuildWalkFloor(); else ChangeWalkFloor(asTheyWere); if (island is not int only || !CrossIslandReads.IsHidden(only)) StructurePlans.InvalidatePlans(); }
         return dropped;
     }
 
@@ -858,6 +921,7 @@ public sealed class StairStructures : IStructureSource
         int dropped = BuriedPieces.Drop(run, vertex, byPrefab);
         run.Ground.Clear();
         run.Ground.AddRange(StructureGround.Measure(run.Pieces, vertex));
+        ChangedAsStored(run);
         // A hidden island's ground is held at its show (FoldStaged): held ground is read by every terrain write.
         if (!CrossIslandReads.IsHidden(run.Island)) StructureGround.Hold(run.Ground);
         return dropped;
@@ -1752,12 +1816,7 @@ public sealed class StairStructures : IStructureSource
     /// </summary>
     public void AddWalksNear(IReadOnlyList<Vector2s> near, Func<Vector2s, List<StructurePiece>?> buildable, List<StairSupport.Walk> walks)
     {
-        foreach (StairClearance box in WalkBoxes())
-        {
-            Vector2s zone = ZoneSystem.GetZone(box.Centre);
-            for (int i = 0; i < near.Count; i++)
-                if (near[i].x == zone.x && near[i].y == zone.y) { walks.Add(WalkOf(box)); break; }
-        }
+        foreach (var (_, box) in StructurePlans.StairWalks().In(near)) walks.Add(WalkOf(box));
     }
 
     /// <summary>The walking surface of each laid walking piece of a staircase (a step, a floor, a filler), in its staircase's
@@ -1771,20 +1830,6 @@ public sealed class StairStructures : IStructureSource
             if (!piece.Walked) continue;
             StairKit kit = piece.Staircase is StairRun run ? KitOf(run) : StairKit.OfPrefab(piece.Prefab);
             if (StairSupport.WalkOf(piece, kit) is StairSupport.Walk walk) walks.Add(walk);
-        }
-    }
-
-    /// <summary>The stored walking boxes generation reads, of every staircase any of whose planned pieces may be laid
-    /// (<see cref="StructurePlans.BuildableStaircases"/>: one that lays nothing clears nothing), even where burial leaves no
-    /// planned piece to supply a zone. The bake's walk reach uses the same inventory.</summary>
-    internal static IEnumerable<StairClearance> WalkBoxes()
-    {
-        HashSet<StairRun> laid = StructurePlans.BuildableStaircases();
-        foreach (StairRun run in Runs)
-        {
-            if (!laid.Contains(run)) continue;
-            foreach (StairClearance box in run.Clearances)
-                yield return box;
         }
     }
 
@@ -1803,26 +1848,24 @@ public sealed class StairStructures : IStructureSource
     {
         var c = new Vector2(centre.x, centre.z);
         float reach = radius + StairLayout.PieceRun;
-        HashSet<StairRun> laid = StructurePlans.BuildableStaircases();
-        foreach (StairRun run in Runs)
+        foreach (var (run, boxes) in StructurePlans.StairWalks().Near(c, reach))
         {
-            if (!laid.Contains(run)) continue;
             // A row's lanes as one row box with one walker's corridor through its middle (RowsOf, RoadRockPolicy.MinOpening):
             // rock is cleared for a player to get through, and may overlap the rest of the stair over its tread layer.
-            foreach (StairClearance box in RowsOf(run, c, reach))
+            foreach (StairClearance box in RowsOf(boxes, run.Width, c, reach))
                 if (Vector2.Distance(new Vector2(box.Centre.x, box.Centre.z), c) <= reach)
                     clearances.Add(new StructureClearance(box.Centre, box.Half, box.YawDegrees, box.Surface, wholeOnly: false, run.KeepsLocationRocks,
                         RoadRockPolicy.MinOpening * 0.5f));
         }
     }
 
-    /// <summary>A run's stored walking boxes near <paramref name="c"/>, the lanes of one row (boxes abreast: the same heading, surface
+    /// <summary>A run's stored walking boxes (<paramref name="boxes"/>, <paramref name="width"/> wide) near <paramref name="c"/>, the lanes of one row (boxes abreast: the same heading, surface
     /// and place along the walk, side by side) as one row box. Its clearance (<see cref="AddClearances"/>) is one walker's corridor
     /// the narrowest a carve leaves (<see cref="RoadRockPolicy.MinOpening"/>, the player capsule and about a quarter metre either
     /// side) centred on the row, not each lane's own; the tread layer stays the row's whole width (RockClearances.AddBox).</summary>
-    internal static IEnumerable<StairClearance> RowsOf(StairRun run, Vector2 c, float reach)
+    internal static IEnumerable<StairClearance> RowsOf(IEnumerable<StairClearance> boxes, float width, Vector2 c, float reach)
     {
-        var near = run.Clearances.Where(b => Vector2.Distance(new Vector2(b.Centre.x, b.Centre.z), c) <= reach + run.Width).ToList();
+        var near = boxes.Where(b => Vector2.Distance(new Vector2(b.Centre.x, b.Centre.z), c) <= reach + width).ToList();
         var used = new bool[near.Count];
         for (int i = 0; i < near.Count; i++)
         {
@@ -1869,46 +1912,64 @@ public sealed class StairStructures : IStructureSource
 
     public static byte[] Serialize()
     {
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream);
-        writer.Write(FormatVersion);
-        IReadOnlyList<StairRun> runs = Runs;
-        writer.Write(runs.Count);
-        foreach (StairRun run in runs)
+        List<AsStored> runs = RunsAsStored();
+        var head = new byte[2 * sizeof(int)];
+        BitConverter.GetBytes(FormatVersion).CopyTo(head, 0);
+        BitConverter.GetBytes(runs.Count).CopyTo(head, sizeof(int));
+        return s_saved.Bytes(runs, (writer, run) => Write(writer, run.Run), _ => head, Array.Empty<byte>());
+    }
+
+    /// <summary>The staircases a save would write afresh, written ahead of it.</summary>
+    internal static void KeepSaved() => s_saved.Keep(RunsAsStored(), (writer, run) => Write(writer, run.Run));
+
+    private static List<AsStored> RunsAsStored() => Runs.Select(run => s_asStored.GetValue(run, r => new AsStored(r))).ToList();
+
+    /// <summary>A stored run as it stands since it last changed (<see cref="ChangedAsStored"/>): what its bytes in the record are kept by.</summary>
+    private sealed class AsStored
+    {
+        internal readonly StairRun Run;
+        internal AsStored(StairRun run) => Run = run;
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<StairRun, AsStored> s_asStored = new();
+    private static readonly SavedParts<AsStored> s_saved = new();
+
+    /// <summary><paramref name="run"/>, already stored, was changed in place: a save writes it afresh. Its settling (<see cref="Settle"/>)
+    /// and the road that meets its new foot (RoadStairRuns.MeetLanding) are the only such changes.</summary>
+    internal static void ChangedAsStored(StairRun run) => s_asStored.Remove(run);
+
+    private static void Write(BinaryWriter writer, StairRun run)
+    {
+        writer.Write(run.From.x); writer.Write(run.From.y);
+        writer.Write(run.To.x); writer.Write(run.To.y);
+        writer.Write(run.Width);
+        writer.Write(run.KeepsLocationRocks);
+        writer.Write(run.Kit?.Name ?? "");
+        writer.Write(run.Layout);
+        writer.Write(run.Pieces.Count);
+        foreach (StructurePiece p in run.Pieces)
         {
-            writer.Write(run.From.x); writer.Write(run.From.y);
-            writer.Write(run.To.x); writer.Write(run.To.y);
-            writer.Write(run.Width);
-            writer.Write(run.KeepsLocationRocks);
-            writer.Write(run.Kit?.Name ?? "");
-            writer.Write(run.Layout);
-            writer.Write(run.Pieces.Count);
-            foreach (StructurePiece p in run.Pieces)
-            {
-                writer.Write((int)p.Kind); writer.Write(p.Prefab);
-                writer.Write(p.Position.x); writer.Write(p.Position.y); writer.Write(p.Position.z);
-                writer.Write(p.YawDegrees);
-                writer.Write(p.Cantilevered);
-            }
-            writer.Write(run.Clearances.Count);
-            foreach (StairClearance b in run.Clearances)
-            {
-                writer.Write(b.Centre.x); writer.Write(b.Centre.y); writer.Write(b.Centre.z);
-                writer.Write(b.Half.x); writer.Write(b.Half.y); writer.Write(b.Half.z);
-                writer.Write(b.YawDegrees); writer.Write(b.Surface);
-            }
-            GroundPin.WriteAll(writer, run.Ground);
-            Vector2 fromMeet = run.FromMeet ?? run.From, toMeet = run.ToMeet ?? run.To;
-            writer.Write(fromMeet.x); writer.Write(fromMeet.y);
-            writer.Write(toMeet.x); writer.Write(toMeet.y);
-            foreach (StairRoad? road in new[] { run.FromRoad, run.ToRoad })
-            {
-                writer.Write(road?.Points.Count ?? -1);
-                if (road != null)
-                    foreach (Vector2 p in road.Points) { writer.Write(p.x); writer.Write(p.y); }
-            }
+            writer.Write((int)p.Kind); writer.Write(p.Prefab);
+            writer.Write(p.Position.x); writer.Write(p.Position.y); writer.Write(p.Position.z);
+            writer.Write(p.YawDegrees);
+            writer.Write(p.Cantilevered);
         }
-        return stream.ToArray();
+        writer.Write(run.Clearances.Count);
+        foreach (StairClearance b in run.Clearances)
+        {
+            writer.Write(b.Centre.x); writer.Write(b.Centre.y); writer.Write(b.Centre.z);
+            writer.Write(b.Half.x); writer.Write(b.Half.y); writer.Write(b.Half.z);
+            writer.Write(b.YawDegrees); writer.Write(b.Surface);
+        }
+        GroundPin.WriteAll(writer, run.Ground);
+        Vector2 fromMeet = run.FromMeet ?? run.From, toMeet = run.ToMeet ?? run.To;
+        writer.Write(fromMeet.x); writer.Write(fromMeet.y);
+        writer.Write(toMeet.x); writer.Write(toMeet.y);
+        foreach (StairRoad? road in new[] { run.FromRoad, run.ToRoad })
+        {
+            writer.Write(road?.Points.Count ?? -1);
+            if (road != null)
+                foreach (Vector2 p in road.Points) { writer.Write(p.x); writer.Write(p.y); }
+        }
     }
 
     /// <summary>Replace the runs with saved ones (none for null or empty data), the cells of their dressed supports left to
@@ -1944,9 +2005,12 @@ public sealed class StairStructures : IStructureSource
     {
         if (runs.Count == 0) return;
         var gone = new HashSet<StairRun>(runs);
-        lock (s_runs) s_runs.RemoveAll(gone.Contains);
+        lock (s_runs)
+        {
+            s_runs.RemoveAll(gone.Contains);
+            ChangeWalkFloor(gone);
+        }
         StairKeepOut.PartsChanged(0);
-        RebuildWalkFloor();
         StandNoMore(gone);
         StructureGround.Rebuild();
         foreach (StairRun run in gone)
@@ -2005,9 +2069,12 @@ public sealed class StairStructures : IStructureSource
         if (neverShown)
         {
             var goneSet = new HashSet<StairRun>(gone);
-            lock (s_runs) s_runs.RemoveAll(goneSet.Contains);
+            lock (s_runs)
+            {
+                s_runs.RemoveAll(goneSet.Contains);
+                ChangeWalkFloor(goneSet);
+            }
             StairKeepOut.PartsChanged(0);
-            RebuildWalkFloor();
             StandNoMore(goneSet);
             return all - kept.Count;
         }

@@ -1357,7 +1357,7 @@ public class BridgeTests
                     steps++;
                     var run = (StairRun)piece.Staircase;
                     Vector2 at2 = new(at.x, at.z);
-                    StairClearance row = StairStructures.RowsOf(run, at2, StairLayout.PieceRun).First(r =>
+                    StairClearance row = StairStructures.RowsOf(run.Clearances, run.Width, at2, StairLayout.PieceRun).First(r =>
                         Mathf.Abs(Vector2.Dot(at2 - new Vector2(r.Centre.x, r.Centre.z), StairLayout.Right(r.YawDegrees))) <= r.Half.x + 1e-3f
                         && Mathf.Abs(Vector2.Dot(at2 - new Vector2(r.Centre.x, r.Centre.z), StairLayout.Forward(r.YawDegrees))) <= r.Half.z + 1e-3f);
                     var middle = new Vector3(row.Centre.x, at.y + 1f, row.Centre.z);
@@ -1500,7 +1500,7 @@ public class BridgeTests
             {
                 var generation = RoadClearAreaManager.ForGeneration(zone, new List<ZoneSystem.ClearArea>(), judged: true, out _, out _);
                 // A staircase that lays no piece clears nothing (the owner's X16 decision): generation reads no walk for it,
-                // and the bake queues no zone for it, as both read the one inventory (StairStructures.WalkBoxes).
+                // and the bake queues no zone for it, as both read the one inventory (StructurePlans.StairWalks).
                 Assert.Empty(generation.Walks);
                 Assert.DoesNotContain(zone, queued);
             }

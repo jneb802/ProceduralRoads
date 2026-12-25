@@ -6,7 +6,7 @@
         <TargetFramework>net48</TargetFramework>
         <RootNamespace>ProceduralRoads</RootNamespace>
         <AssemblyName>ProceduralRoads</AssemblyName>
-        <LangVersion>10</LangVersion>
+        <LangVersion>11</LangVersion> <!-- 11 keeps the delegate of a static method group; 10 makes one at every use. -->
         <Nullable>enable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>

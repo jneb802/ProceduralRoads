@@ -4,8 +4,8 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_islands's), or the host is
-/// asked about an explored world's first network: hold respawn (and, ZoneSystem_Patch, the server's zone streaming), show
+/// While a road generation runs (the load's, the spawn fallback's, road_generate's, road_regen_islands's), a saved network
+/// loads over frames (RoadLifecycleManager.LoadingNetwork), or the host is asked about an explored world's first network: hold respawn (and, ZoneSystem_Patch, the server's zone streaming), show
 /// the generation panel, free the pointer for it, and drain the generation before the world shuts down. In the world the
 /// host's player is held where it stands (no input, no autorun) and is not hurt, so it never walks into land the held
 /// server has not made; an operator's generation starts, and goes on, only while the world can be held so

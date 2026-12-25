@@ -19,14 +19,14 @@ public static class ManualRoads
     /// its commit).
     /// The one owner of a manual road's admission: its search, its planning, its commit and an append another command makes
     /// (<see cref="AppendHeld"/>) all ask it.</summary>
-    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && StagedIslands.ManualRoadRefusal == null;
+    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && !RoadLifecycleManager.LoadingNetwork && StagedIslands.ManualRoadRefusal == null;
 
     /// <summary>Refuses a manual road's work that may not start now (<see cref="Admits"/>); while a staged queue builds or prepares
     /// an island, with its text (StagedIslands.ManualRoadRefusal).</summary>
     private static void Admit()
     {
         if (Admits) return;
-        throw new InvalidOperationException(Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
+        throw new InvalidOperationException(RoadLifecycleManager.LoadingNetwork ? RoadLifecycleManager.StillLoading : Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
     }
 
     /// <summary>An append to the network (<paramref name="append"/>: RoadNetworkGenerator.AppendManualRoad) made with the guard held
@@ -54,7 +54,7 @@ public static class ManualRoads
     }
     public static void Reset()
     {
-        drafts.Clear(); islands = null; worldEpoch++; s_confirm = null; s_locationConfirm = null;
+        drafts.Clear(); islands = null; s_findingIslands = null; worldEpoch++; s_confirm = null; s_locationConfirm = null;
         s_waitingForStaged = null;
         // A search still out on a worker is stopped and waited for, as a generation's workers are when the world goes
         // (RoadLifecycleManager.CancelAndDrain): what it reads (sealed for it) is cleared after this, never under it. Its
@@ -122,7 +122,7 @@ public static class ManualRoads
     internal static Plan SearchFor(Request request)
     {
         BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(request.World);
-        try { return RoadNetworkGenerator.GenerationScratch.ForManualSearch(() => Search(request)); }
+        try { return RoadNetworkGenerator.GenerationScratch.ForWorker(() => Search(request)); }
         finally { BiomeBlendedHeight.EndHeights(heights); }
     }
 
@@ -414,12 +414,45 @@ public static class ManualRoads
     {
         if (islands == null || islandsToLand != rules.IslandScanToLand)
         {
-            islands = IslandDetector.DetectRoadIslands(rules);
+            islands = FoundAhead(rules) ?? IslandDetector.DetectRoadIslands(rules);
             islandsToLand = rules.IslandScanToLand;
         }
         return islands;
     }
     private static bool islandsToLand;
+
+    /// <summary>The islands being found beside the game (<see cref="FindIslandsAhead"/>), and the scan they are found with.</summary>
+    private static (System.Threading.Tasks.Task<List<Island>> task, bool toLand)? s_findingIslands;
+
+    /// <summary>Find the world's islands beside the game, once per world, so that no command stops a frame for them. Asked each frame
+    /// a network stands (the plugin's Update). A scan still out when its world goes ends on its own, and is not read. Main thread.</summary>
+    internal static void FindIslandsAhead(RoadRules rules)
+    {
+        if (islands != null || s_findingIslands != null || WorldGenerator.instance is not { } world) return;
+        s_findingIslands = (System.Threading.Tasks.Task.Factory.StartNew(() =>
+        {
+            System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal;
+            return IslandDetector.DetectRoadIslands(world, rules);
+        }, System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default),
+            rules.IslandScanToLand);
+    }
+
+#if ROADS_TESTS
+    internal static bool FoundIslandsForTests => s_findingIslands is { } finding && finding.task.IsCompleted;
+#endif
+
+    /// <summary>What <see cref="FindIslandsAhead"/> found with <paramref name="rules"/>' scan, waited for where it is still out; null
+    /// where it was not asked, or failed.</summary>
+    private static List<Island>? FoundAhead(RoadRules rules)
+    {
+        if (s_findingIslands is not { } finding || finding.toLand != rules.IslandScanToLand) return null;
+        try { return finding.task.Result; }
+        catch (AggregateException error)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"The islands could not be found beside the game, and are found now: {error.GetBaseException()}");
+            return null;
+        }
+    }
 
     private static (string key, DateTime until)? s_locationConfirm;
 
@@ -732,6 +765,7 @@ public static class ManualRoads
     /// Shares <see cref="ValidateInputs"/> with <see cref="Ask"/>.</summary>
     internal static void ValidateBeforeYield(RoadRules rules, IReadOnlyList<Vector2> points, bool connect, Location? fromLocation)
     {
+        if (RoadLifecycleManager.LoadingNetwork) throw new InvalidOperationException(RoadLifecycleManager.StillLoading);
         if (Busy || RoadNetworkGenerator.IsGenerating) throw new InvalidOperationException("Road generation is busy.");
         if (StagedIslands.ManualRoadNonPausableRefusal is string blocked) throw new InvalidOperationException(blocked);
         ValidateInputs(rules, points, connect, null, fromLocation);

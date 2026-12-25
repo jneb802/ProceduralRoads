@@ -18,6 +18,14 @@ internal static partial class GenerationMemory
     /// read. Read before each island starts (<see cref="IslandAdmission"/>); tests put a fake reader here.</summary>
     internal static Func<long?> AvailableBytes = MachineMemory.Available;
 
+    /// <summary>The room for a second background island where <see cref="OneMoreFits"/> holds it back; Low also where the
+    /// memory could not be read.</summary>
+    internal enum PairRoom { None, Low, Fits }
+
+    /// <summary>The room for a second background island now, by the memory available and whether it would start or already runs
+    /// (<see cref="MachineMemory.MacPair"/>); read by the staged queue on the main thread, tests put a fake reader here.</summary>
+    internal static Func<long?, bool, PairRoom> PairRoomNow = MachineMemory.MacPair;
+
     /// <summary>A machine of this many bytes in all, for measuring a small machine on a large one (the MEMORY_LIMIT_MB
     /// validation switch, not a setting): available is then also at most this less what this process holds. 0 = the machine
     /// as it is.</summary>
@@ -74,7 +82,7 @@ internal static partial class GenerationMemory
 
         /// <summary>Island <paramref name="island"/> starts once it may (see the class); throws if the generation is cancelled
         /// while it waits (the waiter is woken by <see cref="Wake"/>).</summary>
-        internal void Enter(int island, CancellationToken cancellation)
+        internal void Enter(int island, CancellationToken cancellation, bool paired = false)
         {
             lock (m_gate)
             {
@@ -88,7 +96,8 @@ internal static partial class GenerationMemory
                         if (m_building == 0) break;
                         long? available = m_available();
                         if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                        if (OneMoreFits(available, m_building)) break;
+                        // Only the staged queue can grant a monitored second slot.
+                        if ((paired && m_building == 1) || OneMoreFits(available, m_building)) break;
                         if (!waits)
                         {
                             waits = true;
@@ -105,14 +114,15 @@ internal static partial class GenerationMemory
             }
         }
 
-        /// <summary>The admission of the generation being built now (GenerationWork.Compute), asked by the last island's layouts
+        /// <summary>The admission of the generation being built now (GenerationWork.Compute), asked by the islands' layouts
         /// laid ahead (RoadStairRuns.LayoutsAhead); null outside a generation.</summary>
         internal static volatile IslandAdmission? Running;
 
-        /// <summary>A layout laid ahead on a spare worker starts as one more island would (<see cref="OneMoreFits"/>, the same
-        /// decision, each one a share while it runs), never ahead of an island waiting to start; it does not wait: false, and the
-        /// layout is left to its island, laid there the same. One that starts is let go of by <see cref="Leave"/>.</summary>
-        internal bool TryEnterAhead()
+        /// <summary>Whether a layout may be laid ahead on a spare worker now: while the memory available holds the reserve and a
+        /// share for each island being built, as <see cref="OneMoreFits"/> asks for the last of them, and no island waits to
+        /// start. It takes no share of its own: all of an island's together take about one, and the memory available is read
+        /// again before each. It does not wait: false, and the layout is left to its island, laid there the same.</summary>
+        internal bool MayLayAhead()
         {
             lock (m_gate)
             {
@@ -121,9 +131,8 @@ internal static partial class GenerationMemory
                 {
                     long? available = m_available();
                     if (available is long read && (m_least is not long least || read < least)) m_least = read;
-                    if (!OneMoreFits(available, m_building)) { m_aheadHeld++; return false; }
+                    if (!OneMoreFits(available, m_building - 1)) { m_aheadHeld++; return false; }
                 }
-                m_building++;
                 m_aheadStarted++;
                 return true;
             }

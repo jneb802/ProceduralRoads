@@ -176,11 +176,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
                 failure = error;
                 ManualRoads.EndSearch();
             });
-            Assert.True(System.Threading.SpinWait.SpinUntil(() =>
-            {
-                ManualRoads.Tick();
-                return !ManualRoads.Busy;
-            }, TimeSpan.FromSeconds(30)));
+            Hang.Until(() => !ManualRoads.Busy, "the search did not end", () => ManualRoads.Tick());
             if (cancel) Assert.IsAssignableFrom<OperationCanceledException>(failure);
             else Assert.Null(failure);
             Assert.NotNull(cache);
@@ -376,9 +372,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
         Assert.Equal(new[] { still, still, still }, _console.Output.Skip(console).ToArray());
 
         go.Set();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-        while (ManualRoads.Busy && DateTime.UtcNow < deadline) { ManualRoads.Tick(221.0); System.Threading.Thread.Sleep(5); }
-        Assert.False(ManualRoads.Busy);
+        Hang.Until(() => !ManualRoads.Busy, "the search did not end", () => ManualRoads.Tick(221.0));
         Assert.Equal(5, _told.Count);
         Assert.Equal(ManualRoads.PlanningEndedSaid, _told[4]);
         ManualRoads.Tick(400.0);

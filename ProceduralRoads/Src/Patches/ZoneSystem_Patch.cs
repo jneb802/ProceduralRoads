@@ -262,7 +262,7 @@ public static partial class ZoneSystem_Patch
         [HarmonyPostfix]
         public static void Postfix(ZoneSystem __instance)
         {
-            if (!RoadLifecycleManager.IsGenerating) ServerTerrainBake.Tick();
+            if (!RoadLifecycleManager.IsGenerating && !RoadLifecycleManager.LoadingNetwork) ServerTerrainBake.Tick();
         }
     }
 

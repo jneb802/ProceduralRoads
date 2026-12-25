@@ -28,9 +28,10 @@ public static partial class RoadStairRuns
     /// its cells, then of its facing), each a pure layout of its call (<see cref="PlanKey"/>), so those are laid on spare
     /// workers while the first is laid, and <see cref="Plan"/> takes the one it asks for as if it had laid it itself, exactly:
     /// the same call, the same layout, stored as Plan stores its own (<see cref="PlanCache.Store"/>). A layout never asked for
-    /// is dropped, so the layouts made this generation are those laid without it. Nothing is laid ahead where no worker is
-    /// spare (while two or more islands are being built), on a thread no generation runs (<see cref="Start"/>), or for a layout
-    /// traced.
+    /// is dropped, so the layouts made this generation are those laid without it. A location's approach aims are laid ahead the
+    /// same way, and those also while several of a run's islands are still built, on the workers the finished ones left
+    /// (<see cref="RoadParallel.SpareForAims"/>). Nothing is laid ahead where no worker is spare, on a thread no generation runs
+    /// (<see cref="Start"/>), or for a layout traced.
     /// </summary>
     internal static class LayoutsAhead
     {
@@ -46,6 +47,8 @@ public static partial class RoadStairRuns
             public StairPlan? Plan;
             public StairKeepOut.ReadBox? Read;
             public bool Paid, Failed;
+            /// <summary>Whether its search turned an end away for its held heading alone (StairLayout.EndsTurnedAway).</summary>
+            public bool EndTurned;
             /// <summary>The unheld pieces its search tallied, added once it is taken (StairLayout.Holding).</summary>
             public int Unheld;
             public Job(PlanKey key, Func<StairPlan> make, int island, bool unpriced) { Key = key; Make = make; Island = island; Unpriced = unpriced; }
@@ -57,8 +60,10 @@ public static partial class RoadStairRuns
         internal static int Taken;
         /// <summary>Layouts laid ahead (tests).</summary>
         internal static int Laid;
-        /// <summary>Layouts offered ahead, queued for a spare worker (tests).</summary>
-        internal static int Offered;
+#if ROADS_TESTS
+        /// <summary>Called on the offering thread as its stretch's layouts are queued, with whether none of them is waiting or being laid.</summary>
+        internal static Action<Func<bool>>? OfferedForTests;
+#endif
         private static readonly Queue<Job> s_queue = new();
         /// <summary>What one <see cref="Start"/> opened: its spare workers and whether they are told to stop. <see cref="Stop"/> ends only the opening it is given, so a cancelled run that ends after the next one starts leaves the next one's workers.</summary>
         internal sealed class Opening
@@ -123,7 +128,11 @@ public static partial class RoadStairRuns
                     if (s_open != null) return null;
                     for (int i = 0; i < RoadParallel.IslandWorkers; i++)
                     {
-                        var t = new Thread(() => Work(opening)) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
+                        var t = new Thread(() => RoadNetworkGenerator.GenerationScratch.ForWorker(() =>
+                        {
+                            Work(opening);
+                            return true;
+                        })) { IsBackground = true, Name = "ProceduralRoads layouts ahead", Priority = RoadParallel.WorkerPriority };
                         opening.Threads.Add(t);
 #if ROADS_TESTS
                         beforeStart?.Invoke(t);
@@ -173,7 +182,7 @@ public static partial class RoadStairRuns
         /// a worker is spare now on an opening of this thread's side (<see cref="Opening.Background"/>), and only layouts Plan would lay (not cached, not refused unlaid).
         /// </summary>
         internal static void Offer(Vector2 a, Vector2 b, StairKit kit, LayoutGround ground, List<Vector2>? corridor, int topLandings, bool relayPads,
-            float? facing, float? topFacing, RoadEndRing? ring, IReadOnlyList<(float? arriving, float? leaving, bool corridor, bool retried, bool faced)> ladder, RoadRules rules)
+            float? facing, float? topFacing, RoadEndRing? ring, IReadOnlyList<(float? arriving, float? leaving, bool corridor, bool retried, bool faced)> ladder, RoadRules rules, bool skipRelaxed = false)
         {
             Drop();
             Opening? open = Volatile.Read(ref s_open);
@@ -184,11 +193,13 @@ public static partial class RoadStairRuns
                 List<Vector2>? cells = inCorridor ? corridor : null;
                 float? f = faced ? facing : null, tf = faced ? topFacing : null;
                 PlanKey key = KeyOf(a, b, kit, ground, arriving, leaving, cells, StairCover.RoadStaircase, topLandings, null, null, ShareOf(retried, rules),
-                    relayPads, f, tf, null, ring, null, rules);
+                    relayPads, f, tf, null, ring, null, rules, skipRelaxed);
                 if (s_plans.Has(key) || Unlaid(a, b, cells, ground, rules) != null) continue;
+                PlainLaid? plain = PlainOf(key);
+                if (plain is { Answers: true }) continue;
                 List<Vector2>? own = cells == null ? null : new List<Vector2>(cells);
                 (mine ??= new List<Job>()).Add(new Job(key,
-                    () => LayOut(key, arriving, leaving, own, StairCover.RoadStaircase, topLandings, null, null, relayPads, f, tf, null, ring, null),
+                    () => LayOut(key, arriving, leaving, own, StairCover.RoadStaircase, topLandings, null, null, relayPads, f, tf, null, ring, null, plain: plain),
                     CrossIslandReads.Current, StairLayout.UnpricedLedge));
             }
             if (mine == null) return;
@@ -197,9 +208,11 @@ public static partial class RoadStairRuns
             {
                 if (!ReferenceEquals(s_open, open)) { Mine = null; return; }
                 foreach (Job job in mine) s_queue.Enqueue(job);
-                Interlocked.Add(ref Offered, mine.Count);
                 Monitor.PulseAll(s_gate);
             }
+#if ROADS_TESTS
+            OfferedForTests?.Invoke(() => mine.TrueForAll(job => Volatile.Read(ref job.State) >= 2));
+#endif
         }
 
         /// <summary>Drops this stretch's unused layouts, including searches already running.</summary>
@@ -217,7 +230,7 @@ public static partial class RoadStairRuns
         {
             DropLocation();
             Opening? open = Volatile.Read(ref s_open);
-            if (open == null || open.Background != RoadParallel.OnBackgroundThread || StairLayout.Trace != null || RoadParallel.Spare <= 0 || lays.Count == 0) return;
+            if (open == null || open.Background != RoadParallel.OnBackgroundThread || StairLayout.Trace != null || RoadParallel.SpareForAims <= 0 || lays.Count == 0) return;
             List<Job>? mine = null;
             int island = CrossIslandReads.Current;
             bool unpriced = StairLayout.UnpricedLedge;
@@ -233,7 +246,6 @@ public static partial class RoadStairRuns
             {
                 if (!ReferenceEquals(s_open, open)) { MineLocations = null; return; }
                 foreach (Job job in mine) s_queue.Enqueue(job);
-                Interlocked.Add(ref Offered, mine.Count);
                 Monitor.PulseAll(s_gate);
             }
         }
@@ -262,10 +274,10 @@ public static partial class RoadStairRuns
         }
 
         /// <summary>Takes a <see cref="LocationLay"/> laid ahead by a spare worker (waiting if in progress); false if none was
-        /// started or it failed.</summary>
-        internal static bool TakeLocation(LocationLay lay, out StairPlan? plan, out StairKeepOut.ReadBox? read)
+        /// started or it failed. <paramref name="endTurned"/>: whether its search turned an end away for its held heading alone.</summary>
+        internal static bool TakeLocation(LocationLay lay, out StairPlan? plan, out StairKeepOut.ReadBox? read, out bool endTurned)
         {
-            plan = null; read = null;
+            plan = null; read = null; endTurned = false;
             List<Job>? mine = MineLocations;
             if (mine == null) return false;
             Job? job = null;
@@ -296,6 +308,7 @@ public static partial class RoadStairRuns
             }
             plan = job.Plan;
             read = job.Read;
+            endTurned = job.EndTurned;
             StairLayout.AddUnheld(job.Unheld);
             Interlocked.Increment(ref Taken);
             return true;
@@ -352,8 +365,6 @@ public static partial class RoadStairRuns
             while (true)
             {
                 Job? job = null;
-                // The generation's memory admission, asked as one more island would be (GenerationMemory.IslandAdmission).
-                GenerationMemory.IslandAdmission? admitted = null;
                 lock (s_gate)
                 {
                     while (true)
@@ -362,14 +373,13 @@ public static partial class RoadStairRuns
                         while (s_queue.Count > 0 && s_queue.Peek().State != 0) s_queue.Dequeue();
                         if (s_queue.Count > 0 && RoadParallel.TakeSpare())
                         {
-                            GenerationMemory.IslandAdmission? running = GenerationMemory.IslandAdmission.Running;
-                            if (running != null && !running.TryEnterAhead())
+                            // Only while the generation's memory allows (GenerationMemory.IslandAdmission).
+                            if (GenerationMemory.IslandAdmission.Running is { } admission && !admission.MayLayAhead())
                             {
                                 RoadParallel.ReturnSpare();
                                 Monitor.Wait(s_gate);
                                 continue;
                             }
-                            admitted = running;
                             job = s_queue.Dequeue();
                             job.State = 1;
                             break;
@@ -381,7 +391,6 @@ public static partial class RoadStairRuns
                 finally
                 {
                     RoadParallel.ReturnSpare();
-                    admitted?.Leave();
                     lock (s_gate)
                     {
                         if (job.State == 1) job.State = opening.Stopping ? 3 : 2;
@@ -412,7 +421,7 @@ public static partial class RoadStairRuns
                 ThrowIfAbandoned();
                 StairLayout.UnpricedLedge = job.Unpriced;
                 LocationLevelling.PreparationMissedHere = false;
-                int before = StairLayout.LedgePrices;
+                int before = StairLayout.LedgePrices, turned = StairLayout.EndsTurnedAway;
                 // Search counters (log only): a rung or approach aim laid ahead on a spare worker.
                 StairLayout.SearchTier = "ahead";
                 StairLayout.SearchCause = job.LocationKey != null ? "A-ahead" : "R7-ahead";
@@ -428,6 +437,7 @@ public static partial class RoadStairRuns
                     plan = StairLayout.Holding(() => CrossIslandReads.On(job.Island, job.Make), out job.Unheld);
                 }
                 job.Paid = StairLayout.LedgePrices != before;
+                job.EndTurned = StairLayout.EndsTurnedAway != turned;
                 job.Failed = LocationLevelling.PreparationMissedHere;
                 job.Plan = plan;
                 Interlocked.Increment(ref Laid);

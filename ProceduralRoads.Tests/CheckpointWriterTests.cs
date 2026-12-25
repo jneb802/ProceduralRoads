@@ -77,7 +77,7 @@ public class CheckpointWriterTests : IDisposable
 
         // Another run's store (another world or settings) reads none of them, and says why: not "no checkpoint".
         Assert.Null(new CheckpointStore(m_root, Run with { RulesHash = 14 }).Read(3, out refused));
-        Assert.Equal(2, refused.Count);
+        Assert.Equal(3, refused.Count);
         // Another island's are not this one's.
         Assert.Null(store.Read(4, out refused));
         Assert.Empty(refused);
@@ -88,6 +88,81 @@ public class CheckpointWriterTests : IDisposable
             File.WriteAllBytes(newest, torn);
             Same(Kept(3, 2), store.Read(3, out refused));
             Assert.Single(refused);
+        }
+    }
+
+    /// <summary>A round's pricing is one checkpoint: written again as it goes and once more when all is priced, and in a new session built
+    /// on from it, each time in the newest's place, the ones before it as they are.</summary>
+    [Fact]
+    public void ARoundsPricingIsOneCheckpointWrittenAgainAsItGoes()
+    {
+        RoadNetworkGenerator.Reset();
+        CrossIslandReads.Hide(3);
+        var store = new CheckpointStore(m_root, Run);
+        CheckpointWriter.Open(store, loaded: null);
+        Assert.Null(CheckpointWriter.BuildsOn(3));
+        static RoadNetworkGenerator.IslandRoute.Round Round(bool connected) =>
+            new(new List<RoadConnectionPlanner.Location> { new("a", default, 1f) }, 1, replacement: false) { Connected = connected };
+        RoadNetworkGenerator.IslandRoute route = new() { Planning = Round(connected: false) };
+        var numbers = new List<int>();
+        CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced") lock (numbers) numbers.Add(kept.Number); };
+        void Write(RoadNetworkGenerator.IslandRoute of, int after, int count)
+        {
+            using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, after))
+                for (int i = 0; i < count; i++) { of.Target++; RoadNetworkGenerator.RouteCheckpoint!(of); }
+        }
+        Write(route, 0, 3);
+        Assert.False(File.Exists(Path.Combine(m_root, "island-3.ckpt.prev")));
+        CheckpointStore.Kept kept = store.Read(3, out _)!;
+        // Built on from: priced further, then all priced, then two steps.
+        RoadNetworkGenerator.IslandRoute resumed = RoadNetworkGenerator.IslandRoute.Decode(kept.Route);
+        Assert.Equal(3, resumed.Target);
+        using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, kept.Number))
+        {
+            RoadNetworkGenerator.RouteCheckpoint!(resumed);
+            resumed.Planning = Round(connected: true);
+            for (int i = 0; i < 3; i++) { resumed.Target++; RoadNetworkGenerator.RouteCheckpoint!(resumed); }
+        }
+        Assert.Equal(new[] { 1, 1, 1, 1, 1, 2, 3 }, numbers);
+        Assert.Equal(4, RoadNetworkGenerator.IslandRoute.Decode(store.Read(3, out _, null, _ => false, out _)!.Route).Target - 2);
+        Assert.Equal(3, Directory.GetFiles(m_root, "island-3.*").Length);
+    }
+
+    /// <summary>The older checkpoints an island keeps are sparser the older, its first always among them, so it goes back
+    /// (CheckpointWriter.BuildsOn) to the last one before its first road through a zone explored since, never more than twice as far
+    /// back from its newest as it must, or to its first; the later ones go, and its next checkpoints are written on from there.</summary>
+    [Fact]
+    public void AnIslandGoesBackToItsLastCheckpointWithoutARoadThroughLandExplored()
+    {
+        const int Last = 40;
+        Vector2s Of(int number) => new(number, 0);
+        CheckpointStore.Kept Through(int number, params Vector2s[] zones) => Kept(3, number) with { Zones = zones };
+        CheckpointStore Written(string dir)
+        {
+            var store = new CheckpointStore(Path.Combine(m_root, dir), Run);
+            for (int n = 1; n <= Last; n++) Assert.True(store.Write(Through(n, Enumerable.Range(2, n - 1).Select(Of).ToArray()), Attempt));
+            return store;
+        }
+        CheckpointStore all = Written("all");
+        Assert.InRange(Directory.GetFiles(all.Directory).Length, 3, 14);
+        for (int first = 2; first <= Last; first++)
+        {
+            CheckpointStore.Kept kept = all.Read(3, out _, null, z => z == Of(first), out int passed)!;
+            Assert.True(kept.Number < first && passed > 0, $"road {first} explored: {kept.Number}");
+            Assert.True(kept.Number == 1 || Last - kept.Number <= 2 * (Last - first + 1) + 1, $"road {first} explored: back at {kept.Number}");
+        }
+
+        foreach (int first in new[] { 2, 21, 39, 40 })
+        {
+            CheckpointStore store = Written("road" + first);
+            int back = store.Read(3, out _, null, z => z == Of(first), out _)!.Number;
+            store.GoBack(3, back);
+            Assert.Equal(back, store.Read(3, out _)!.Number);
+            for (int n = back + 1; n <= back + 6; n++) Assert.True(store.Write(Through(n), Attempt));
+            Assert.Equal(back + 6, store.Read(3, out var refused)!.Number);
+            Assert.Empty(refused);
+            store.Forget(3, Attempt);
+            Assert.Empty(Directory.GetFiles(store.Directory));
         }
     }
 
@@ -108,22 +183,19 @@ public class CheckpointWriterTests : IDisposable
 
     /// <summary>Island <paramref name="tag"/> hidden with nothing written, and its checkpoint asked on its own thread as its
     /// routing asks it (RoadNetworkGenerator.RouteCheckpoint), with <paramref name="stop"/>; <paramref name="storing"/> first runs
-    /// on that thread (a road beginning to be stored, CheckpointWriter.BeforeStoring).</summary>
-    private static Task Checkpointing(int tag, CancellationToken stop, long attempt = Attempt, Action? storing = null, ManualResetEventSlim? stored = null, ManualResetEventSlim? go = null) =>
-        Task.Factory.StartNew(() =>
+    /// on that thread (a road beginning to be stored, CheckpointWriter.BeforeStoring), then <paramref name="stored"/>.</summary>
+    private static Beside Checkpointing(int tag, CancellationToken stop, long attempt = Attempt, Action? storing = null, Action? stored = null, ManualResetEventSlim? go = null, Action? gone = null) =>
+        new(() =>
         {
             using (CheckpointWriter.Island(tag, attempt, stop))
             {
                 storing?.Invoke();
-                stored?.Set();
+                stored?.Invoke();
                 go?.Wait(stop);
                 RoadNetworkGenerator.RouteCheckpoint!(new RoadNetworkGenerator.IslandRoute());
+                gone?.Invoke();
             }
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    private static async Task<bool> Within(Task task, TimeSpan span) => await Task.WhenAny(task, Task.Delay(span)) == task;
-
-    private static void Until(Func<bool> done, string what) => Assert.True(SpinWait.SpinUntil(done, TimeSpan.FromSeconds(30)), what);
+        });
 
     [Fact]
     public async Task ADiskThatRefusesStallsTheIslandUntilASaveTriesAgainAndADrainEndsTheWait()
@@ -133,28 +205,34 @@ public class CheckpointWriterTests : IDisposable
         var store = new CheckpointStore(m_root, Run);
         CheckpointWriter.Open(store, loaded: null);
         bool full = true;
-        CheckpointStore.StepForTests = (step, kept) => { if (full && step == "flushed") throw new IOException("no space left on the disk"); };
+        var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        CheckpointStore.StepForTests = (step, kept) =>
+        {
+            if (full && step == "flushed") { order.Enqueue("refused"); throw new IOException("no space left on the disk"); }
+            if (step == "replaced") order.Enqueue("on the disk");
+        };
 
-        Task island = Checkpointing(5, CancellationToken.None);
-        Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
+        Task island = Checkpointing(5, CancellationToken.None, gone: () => order.Enqueue("went on")).Work;
+        Hang.Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
         Assert.Contains("no space", CheckpointWriter.Stalled);
         Assert.False(island.IsCompleted, "the island went on past a checkpoint the disk refused");
         // A save tries again while the disk still refuses: still stalled.
         CheckpointWriter.Retry();
-        Assert.False(await Within(island, TimeSpan.FromMilliseconds(200)));
+        Hang.Until(() => order.Count(o => o == "refused") == 2, "the writer did not try again");
         full = false;
-        CheckpointWriter.Retry();
-        Assert.True(await Within(island, TimeSpan.FromSeconds(30)), "the island did not go on once the disk took its checkpoint");
+        Hang.Until(() => island.IsCompleted, "the island did not go on once the disk took its checkpoint", CheckpointWriter.Retry);
+        await island;
+        Assert.Equal(new[] { "refused", "refused", "on the disk", "went on" }, order);
         Assert.Null(CheckpointWriter.Stalled);
         Assert.Equal(1, store.Read(5, out _)!.Number);
 
         // Stalled again, the island's drain (its stop) ends its wait at once; the writer closes without writing it.
         full = true;
         using var stop = new CancellationTokenSource();
-        Task drained = Checkpointing(5, stop.Token);
-        Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
+        Task drained = Checkpointing(5, stop.Token).Work;
+        Hang.Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
         stop.Cancel();
-        Assert.True(await Within(drained, TimeSpan.FromSeconds(30)), "the drain did not end the island's wait");
+        await Hang.Ended(drained, "the drain did not end the island's wait");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drained);
         CheckpointWriter.Close();
         Assert.Equal(1, store.Read(5, out _)!.Number);
@@ -169,16 +247,17 @@ public class CheckpointWriterTests : IDisposable
         CheckpointWriter.Open(new CheckpointStore(m_root, Run), loaded: null);
         using var go = new ManualResetEventSlim(false);
         using var firstStored = new ManualResetEventSlim(false);
-        using var secondStored = new ManualResetEventSlim(false);
-        Task first = Checkpointing(1, CancellationToken.None, storing: CheckpointWriter.BeforeStoring, stored: firstStored, go: go);
-        Assert.True(firstStored.Wait(TimeSpan.FromSeconds(30)));
-        Task second = Checkpointing(2, CancellationToken.None, storing: CheckpointWriter.BeforeStoring, stored: secondStored);
+        var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced") order.Enqueue($"island {kept.Tag} on the disk"); };
+        Beside first = Checkpointing(1, CancellationToken.None, storing: CheckpointWriter.BeforeStoring, stored: () => { order.Enqueue("island 1 stored"); firstStored.Set(); }, go: go);
+        Hang.For(firstStored, "the first island stored nothing");
+        Beside second = Checkpointing(2, CancellationToken.None, storing: CheckpointWriter.BeforeStoring, stored: () => order.Enqueue("island 2 stored"));
         // The second island's road waits for the permit while the first's is not in a checkpoint.
-        Assert.False(secondStored.Wait(TimeSpan.FromMilliseconds(300)), "a second island stored a road while another's was not on the disk");
+        second.WaitsOrEnds("the second island neither waited nor ended");
         go.Set();
-        Assert.True(await Within(first, TimeSpan.FromSeconds(30)));
-        Assert.True(await Within(second, TimeSpan.FromSeconds(30)), "the permit was not let go once the first island's checkpoint was on the disk");
-        Assert.True(secondStored.IsSet);
+        await Hang.Ends(first.Work, "the first island did not go on");
+        await Hang.Ends(second.Work, "the permit was not let go once the first island's checkpoint was on the disk");
+        Assert.Equal(new[] { "island 1 stored", "island 1 on the disk", "island 2 stored", "island 2 on the disk" }, order);
     }
 
     /// <summary>Every background attempt (StagedIslands.Start) is built with checkpoints while a store is open, on its own thread,
@@ -191,7 +270,7 @@ public class CheckpointWriterTests : IDisposable
         {
             bool asked = false;
             var attempt = StagedIslands.Start(tag, _ => false, _ => false, _ => asked = RoadNetworkGenerator.RouteCheckpoint != null);
-            Assert.True(await Within(attempt.Work, TimeSpan.FromSeconds(30)));
+            await Hang.Ends(attempt.Work, "the island did not end");
             StagedIslands.Shown(attempt);
             return asked;
         }
@@ -254,7 +333,7 @@ public class CheckpointWriterTests : IDisposable
         CrossIslandReads.Hide(2);
         string alone = Path.Combine(m_root, "alone"), both = Path.Combine(m_root, "both");
         CheckpointWriter.Open(new CheckpointStore(alone, Run), loaded: null);
-        await Checkpointing(2, CancellationToken.None, attempt: 2);
+        await Checkpointing(2, CancellationToken.None, attempt: 2).Work;
         CheckpointWriter.Close();
 
         // Island 1's attempt let go of as its checkpoint is flushed, island 2's handed over meanwhile and written after it.
@@ -264,15 +343,15 @@ public class CheckpointWriterTests : IDisposable
         CheckpointStore.StepForTests = (step, kept) =>
         {
             if (kept.Tag != 1 || step != "flushed") return;
-            second = Checkpointing(2, CancellationToken.None, attempt: 2);
-            Until(() => CheckpointWriter.Queued == 2, "island 2's checkpoint was not handed over");
+            second = Checkpointing(2, CancellationToken.None, attempt: 2).Work;
+            Hang.Until(() => CheckpointWriter.Queued == 2, "island 2's checkpoint was not handed over");
             stop.Cancel();
             CheckpointWriter.Forget(1, upTo: 1);
         };
-        Task first = Checkpointing(1, stop.Token, attempt: 1);
+        Task first = Checkpointing(1, stop.Token, attempt: 1).Work;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
-        Until(() => second != null, "island 1's checkpoint was not written");
-        Assert.True(await Within(second!, TimeSpan.FromSeconds(30)), "island 2 did not go on");
+        Hang.Until(() => second != null, "island 1's checkpoint was not written");
+        await Hang.Ends(second!, "island 2 did not go on");
         CheckpointWriter.Close();
         var expected = Files(alone);
         var written = Files(both);
@@ -290,13 +369,13 @@ public class CheckpointWriterTests : IDisposable
         bool full = true;
         CheckpointStore.StepForTests = (step, kept) => { if (full && step == "flushed") throw new IOException("no space left on the disk"); };
         using var stop = new CancellationTokenSource();
-        Task island = Checkpointing(5, stop.Token);
-        Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
+        Task island = Checkpointing(5, stop.Token).Work;
+        Hang.Until(() => CheckpointWriter.Stalled != null, "the writer did not stall");
         stop.Cancel();
         CheckpointWriter.Forget(5, upTo: Attempt);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => island);
         // What the drain let go of is dropped: the writer is not stalled on it, though the disk still refuses.
-        Until(() => CheckpointWriter.Stalled == null, "the writer stayed stalled on a checkpoint let go of");
+        Hang.Until(() => CheckpointWriter.Stalled == null, "the writer stayed stalled on a checkpoint let go of");
         full = false;
         CheckpointWriter.Retry();
         CheckpointWriter.Close();
@@ -323,18 +402,18 @@ public class CheckpointWriterTests : IDisposable
             bool Written(int tag) => File.Exists(Path.Combine(m_root, $"island-{tag}.ckpt"));
 
             var drained = Started(1, waits: true);
-            Until(() => Written(1), "island 1's checkpoint was not written");
+            Hang.Until(() => Written(1), "island 1's checkpoint was not written");
             StagedIslands.Drain(drained);
             Assert.False(Written(1));
             Assert.Empty(Files(m_root));
 
             var published = Started(2, waits: false);
-            Assert.True(await Within(published.Work, TimeSpan.FromSeconds(30)));
+            await Hang.Ends(published.Work, "island 2 did not end");
             StagedIslands.Shown(published);
             Assert.True(Written(2));
 
             var going = Started(3, waits: true);
-            Until(() => Written(3), "island 3's checkpoint was not written");
+            Hang.Until(() => Written(3), "island 3's checkpoint was not written");
             StagedIslands.Stop();
             Assert.True(Written(3));
         }
@@ -344,7 +423,7 @@ public class CheckpointWriterTests : IDisposable
     /// <summary>An attempt's checkpoints that cannot be deleted as it is let go of: its island's forgetting failed (as any other
     /// failed forgetting, StagedIslands.Forget): it stays hidden and counts failed, its files out of every read.</summary>
     [Fact]
-    public async Task AnAttemptWhoseCheckpointCannotBeDeletedAsItIsLetGoOfStaysHidden()
+    public void AnAttemptWhoseCheckpointCannotBeDeletedAsItIsLetGoOfStaysHidden()
     {
         int workers = RoadParallel.Configured;
         try
@@ -353,8 +432,9 @@ public class CheckpointWriterTests : IDisposable
             CheckpointWriter.Open(new CheckpointStore(m_root, Run), loaded: null);
             // Its newest checkpoint's name taken by a folder: deleting it is refused.
             Directory.CreateDirectory(Path.Combine(m_root, "island-6.ckpt"));
-            var attempt = StagedIslands.Start(6, _ => false, _ => false, stop => { stop.WaitHandle.WaitOne(); stop.ThrowIfCancellationRequested(); });
-            Assert.False(await Within(attempt.Work, TimeSpan.FromMilliseconds(100)));
+            using var building = new ManualResetEventSlim();
+            var attempt = StagedIslands.Start(6, _ => false, _ => false, stop => { building.Set(); stop.WaitHandle.WaitOne(); stop.ThrowIfCancellationRequested(); });
+            Hang.For(building, "the island did not start");
             StagedIslands.Drain(attempt);
             Assert.True(CrossIslandReads.IsHidden(6), "an island whose checkpoint was not deleted was let go of");
         }
@@ -377,17 +457,17 @@ public class CheckpointWriterTests : IDisposable
         CrossIslandReads.Hide(3);
         var store = new CheckpointStore(m_root, Run);
         Guid s1 = Guid.NewGuid(), s2 = Guid.NewGuid(), failed = Guid.NewGuid(), s3 = Guid.NewGuid();
-        void Checkpoints(int count, int after = 0)
+        void Checkpoints(int count, int after = 0, Func<IReadOnlyList<Vector2s>>? zones = null)
         {
-            using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, after))
+            using (CheckpointWriter.Island(3, Attempt, CancellationToken.None, after, zones))
                 for (int i = 0; i < count; i++) RoadNetworkGenerator.RouteCheckpoint!(new RoadNetworkGenerator.IslandRoute());
         }
-        Func<int, bool, bool> keeps3 = (tag, _) => tag == 3;
+        Func<int, bool> keeps3 = tag => tag == 3;
 
         // A first load: no save to continue from. Island 3 begins its build; the save prepared before it started keeps no build.
         CheckpointWriter.Open(store, loaded: null);
         CheckpointWriter.Saved(s1, keeps3);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Checkpoints(2);
         // Saved mid-road: it continues from the island's build.
         CheckpointWriter.Saved(s2, keeps3);
@@ -398,7 +478,7 @@ public class CheckpointWriterTests : IDisposable
         for (int reopen = 0; reopen < 2; reopen++)
         {
             CheckpointWriter.Open(store, s2);
-            Assert.Equal(3, CheckpointWriter.BuildsOn(3, inputsHold: true)?.Number);
+            Assert.Equal(3, CheckpointWriter.BuildsOn(3)?.Number);
             CheckpointWriter.Close();
         }
         // Reopened from the save before it, when the island had no build: built from its start, its files deleted.
@@ -409,7 +489,7 @@ public class CheckpointWriterTests : IDisposable
         // A build saved, then a save that failed (never loaded): the save before it is loaded and still built on. A newest
         // checkpoint changed on the disk: the one before it.
         CheckpointWriter.Open(store, s2);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Checkpoints(2);
         CheckpointWriter.Saved(s3, keeps3);
         Checkpoints(1, after: 2);
@@ -420,7 +500,7 @@ public class CheckpointWriterTests : IDisposable
         bytes[bytes.Length / 2] ^= 0x10;
         File.WriteAllBytes(newest, bytes);
         CheckpointWriter.Open(store, s3);
-        Assert.Equal(2, CheckpointWriter.BuildsOn(3, inputsHold: true)?.Number);
+        Assert.Equal(2, CheckpointWriter.BuildsOn(3)?.Number);
         CheckpointWriter.Close();
 
         // Anchors changed on the disk: the ones before them (written at the save before), which name the same build.
@@ -429,35 +509,36 @@ public class CheckpointWriterTests : IDisposable
         bytes[bytes.Length / 2] ^= 0x10;
         File.WriteAllBytes(anchors, bytes);
         CheckpointWriter.Open(store, s3);
-        Assert.Equal(2, CheckpointWriter.BuildsOn(3, inputsHold: true)?.Number);
+        Assert.Equal(2, CheckpointWriter.BuildsOn(3)?.Number);
         CheckpointWriter.Close();
 
         // Another run's settings read no anchors (said): nothing is built on, and every file is deleted.
         CheckpointWriter.Open(new CheckpointStore(m_root, Run with { RulesHash = 14 }), s3);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Assert.Empty(Files(m_root).Keys.Where(f => f.StartsWith("island-", StringComparison.Ordinal)));
         CheckpointWriter.Close();
 
-        // Land explored in its reach since the save: built from its start, its files deleted, a new build begun.
+        // Every road of it through land explored since the save: built from its start, its files deleted, a new build begun.
         CheckpointWriter.Open(store, loaded: null);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
-        Checkpoints(1);
+        Assert.Null(CheckpointWriter.BuildsOn(3));
+        var there = new Vector2s(4, -2);
+        Checkpoints(1, zones: () => new[] { there });
         Guid s4 = Guid.NewGuid();
         CheckpointWriter.Saved(s4, keeps3);
         CheckpointWriter.Close();
         CheckpointWriter.Open(store, s4);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: false));
+        using (NetworkCutoff.AvoidWhilePlanning(new HashSet<Vector2s> { there }, 0f)) Assert.Null(CheckpointWriter.BuildsOn(3));
         Assert.Empty(Files(m_root).Keys.Where(f => f.StartsWith("island-", StringComparison.Ordinal)));
         CheckpointWriter.Close();
 
         // A kill before the first save: the world loads with no save id; nothing written before it is built on.
         CheckpointWriter.Open(store, loaded: null);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Checkpoints(1);
         CheckpointWriter.Close();
         CheckpointWriter.Open(store, loaded: null);
         Assert.Empty(Files(m_root).Keys.Where(f => f.StartsWith("island-", StringComparison.Ordinal)));
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
     }
 
     /// <summary>
@@ -514,10 +595,10 @@ public class CheckpointWriterTests : IDisposable
         var store = new CheckpointStore(m_root, Run);
         Guid save = Guid.NewGuid();
         CheckpointWriter.Open(store, loaded: null);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         using (CheckpointWriter.Island(3, Attempt, CancellationToken.None))
             RoadNetworkGenerator.RouteCheckpoint!(new RoadNetworkGenerator.IslandRoute());
-        CheckpointWriter.Saved(save, (tag, _) => tag == 3);
+        CheckpointWriter.Saved(save, tag => tag == 3);
         CheckpointWriter.Close();
         Assert.Equal(1, store.Read(3, out _)?.Number);
 
@@ -527,7 +608,7 @@ public class CheckpointWriterTests : IDisposable
         Assert.Empty(other.ReadAnchors(out refused, out _));
         Assert.Contains(refused, r => r.Contains("another build"));
         CheckpointWriter.Open(other, save);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Assert.Empty(Files(m_root).Keys.Where(f => f.StartsWith("island-", StringComparison.Ordinal)));
         CheckpointWriter.Close();
 
@@ -557,10 +638,10 @@ public class CheckpointWriterTests : IDisposable
         var store = new CheckpointStore(m_root, Run);
         Guid save = Guid.NewGuid();
         CheckpointWriter.Open(store, loaded: null);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         using (CheckpointWriter.Island(3, Attempt, CancellationToken.None))
             RoadNetworkGenerator.RouteCheckpoint!(new RoadNetworkGenerator.IslandRoute());
-        CheckpointWriter.Saved(save, (tag, _) => tag == 3);
+        CheckpointWriter.Saved(save, tag => tag == 3);
         CheckpointWriter.Close();
         Assert.True(store.Write(Kept(4, 1), Attempt));
 
@@ -568,7 +649,7 @@ public class CheckpointWriterTests : IDisposable
         try { CheckpointWriter.Open(store, save); }
         finally { CheckpointStore.ListingForTests = null; }
         Assert.Same(store, CheckpointWriter.Store);
-        Assert.Equal(1, CheckpointWriter.BuildsOn(3, inputsHold: true)?.Number);
+        Assert.Equal(1, CheckpointWriter.BuildsOn(3)?.Number);
         // Island 4's file, which no save continues from, is left for a later load to delete.
         Assert.True(File.Exists(Path.Combine(m_root, "island-4.ckpt")));
         CheckpointWriter.Close();
@@ -590,7 +671,7 @@ public class CheckpointWriterTests : IDisposable
         RoadNetworkGenerator.Reset();
         CrossIslandReads.Hide(3);
         var store = new CheckpointStore(m_root, Run);
-        Func<int, bool, bool> keeps3 = (tag, _) => tag == 3;
+        Func<int, bool> keeps3 = tag => tag == 3;
         long attempt = Attempt;
         void Checkpoints(int count, int after = 0)
         {
@@ -599,12 +680,12 @@ public class CheckpointWriterTests : IDisposable
         }
         Guid s1 = Guid.NewGuid(), s2 = Guid.NewGuid(), s3 = Guid.NewGuid();
         CheckpointWriter.Open(store, loaded: null);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Checkpoints(1);
         CheckpointWriter.Saved(s1, keeps3);
         // Its attempt let go of: its files deleted, a new build begun and saved.
         CheckpointWriter.Forget(3, attempt++);
-        Assert.Null(CheckpointWriter.BuildsOn(3, inputsHold: true));
+        Assert.Null(CheckpointWriter.BuildsOn(3));
         Checkpoints(2);
         CheckpointWriter.Saved(s2, keeps3);
         Checkpoints(1, after: 2);
@@ -629,7 +710,7 @@ public class CheckpointWriterTests : IDisposable
             bytes[bytes.Length / 2] ^= 0x10;
             File.WriteAllBytes(newest, bytes);
             CheckpointWriter.Open(store, s2);
-            Assert.Equal(2, CheckpointWriter.BuildsOn(3, inputsHold: true)?.Number);
+            Assert.Equal(2, CheckpointWriter.BuildsOn(3)?.Number);
         }
         finally { CheckpointWriter.SaidForTests = null; }
         Assert.Contains(said, s => s.Contains("the previous anchors are read") && s.Contains("continues from them"));

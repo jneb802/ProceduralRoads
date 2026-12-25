@@ -49,8 +49,9 @@ public static class LocationsFirstLoad
         preparation.BeginStage(ListingStage, selected.Count, "destinations"); yield return true;
         foreach (var (_, position, _) in selected)
         {
-            List(position);
-            if (preparation.Checkpoint()) yield return true;
+            // A destination a step: the first of its prefab may read that prefab (LocationLevelling.OpsAt).
+            foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.ReadLoaded(new Vector2(position.x, position.z), preparation, levellingOnly: true, () => List(position)))) yield return step;
+            preparation.Checkpoint(); yield return true;
         }
         if (RoadNetworkGenerator.RoadsLog) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
             $"[LOCATIONS] before the roads: {s_pending.Count} location(s) to predict, {s_placed.Count} already placed");
@@ -65,8 +66,11 @@ public static class LocationsFirstLoad
         int predicted = 0;
         foreach (var (centre, zone) in s_pending)
         {
-            if (Predict(centre, zone)) predicted++;
-            else PlacedLocations.NoteWhyNotPlaced(centre, "how the game will place it could not be predicted");
+            foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.ReadLoaded(centre, preparation, levellingOnly: false, () =>
+                {
+                    if (Predict(centre, zone)) predicted++;
+                    else PlacedLocations.NoteWhyNotPlaced(centre, "how the game will place it could not be predicted");
+                }))) yield return step;
             preparation.CompleteUnit();
             preparation.Checkpoint(); yield return true;
         }

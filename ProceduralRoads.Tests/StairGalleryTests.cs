@@ -430,9 +430,8 @@ public sealed class StairGalleryTests : IDisposable
         foreach (bool offFloor in new[] { false, true })
             for (int steps = 1; steps <= 3; steps++)
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
                 float hole = CornerHole(steps, StairGallery.Width, offFloor);
-                _out.WriteLine(FormattableString.Invariant($"4 m {steps * 22.5f:0.#} off a {(offFloor ? "floor" : "stair")}: {hole:F2} m² open ({clock.ElapsedMilliseconds} ms)"));
+                _out.WriteLine(FormattableString.Invariant($"4 m {steps * 22.5f:0.#} off a {(offFloor ? "floor" : "stair")}: {hole:F2} m² open"));
                 if (hole > MostCornerHole) holes.Add(FormattableString.Invariant($"{steps * 22.5f:0.#} off a {(offFloor ? "floor" : "stair")}: {hole:F2} m²"));
             }
         Assert.True(holes.Count == 0, string.Join("; ", holes));

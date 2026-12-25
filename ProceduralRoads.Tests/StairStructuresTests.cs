@@ -17,6 +17,18 @@ public class StairStructuresTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
+    /// <summary>An earlier format's record with no staircases reads as none; one that holds any is not read.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public void AnEarlierFormatIsReadOnlyAsAnEmptyList(int version)
+    {
+        byte[] Record(int runs) => BitConverter.GetBytes(version).Concat(BitConverter.GetBytes(runs)).ToArray();
+        Assert.Empty(StairStructures.Parse(Record(0)));
+        Assert.Throws<InvalidDataException>(() => StairStructures.Parse(Record(1)));
+    }
+
     /// <summary>The flight's own ground (<see cref="Ground"/>), so its kit lays its supports over the dip on it.</summary>
     private sealed class FlightWorld : SyntheticWorld
     {

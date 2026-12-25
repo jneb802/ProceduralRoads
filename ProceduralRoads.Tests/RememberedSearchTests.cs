@@ -74,6 +74,134 @@ public class RememberedSearchTests : IDisposable
         Assert.Equal(before, RoadPathfinder.Recalled);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void ASearchGoingOnFromAnEarlierOneFindsTheRoadOfOneFromTheStart(int seed)
+    {
+        var world = new SyntheticWorld { HasRiver = true, HasMountain = true };
+        var rules = RoadRules.Plain;
+        RoadSpatialGrid.Clear();
+        Assert.True(RoadSpatialGrid.AddRoadPath(new() { To + new Vector2(-60f, 0f), To + new Vector2(60f, 20f) }, 4f, world, rules));
+        RoadPathfinder Finder(bool remembers) => new(world, rules) { RemembersSearches = remembers, Stairs = true, Bridges = true, Fords = true, Viaducts = true, TurnWeight = 4f, Meander = 3f };
+        RoadPathfinder afresh = Finder(false), again = Finder(true);
+        var random = new System.Random(seed);
+        long resumed = RoadPathfinder.SearchesResumed;
+        List<Vector2>? path = null;
+        var refused = new List<Vector2>();
+        var hints = new List<Vector2> { To };
+        for (int turn = 0; turn < 48; turn++)
+        {
+            if (path is { Count: > 3 })
+            {
+                int k = random.Next(1, path.Count - 1);
+                Vector2 at = path[k], next = path[k + 1];
+                // Refusals close, ban or price up; the rest hand back, open, lower a price, or change the network or the asking.
+                int what = random.Next(14);
+                if (what == 10)
+                {
+                    RoadSpatialGrid.AddRoadPath(new() { at + new Vector2(12f, 0f), at + new Vector2(44f, 6f) }, 4f, world, rules);
+                    hints.Add(at + new Vector2(44f, 6f));
+                }
+                if (what == 11) refused.Clear();
+                float random9 = random.Next(2) == 0 ? 0.5f : 1.5f;
+                foreach (RoadPathfinder f in new[] { afresh, again })
+                    switch (what)
+                    {
+                        case 0: f.PenalizeAround(at, 16f); break;
+                        case 1: f.CloseToStairs(new[] { at }, 2); break;
+                        case 2: f.BanJump(at, next); break;
+                        case 3: f.BanViaduct(at, next); break;
+                        case 4: f.KeepToGridHeadingsAt(at, 24f); break;
+                        case 5: f.ClearNoStairs(); break;
+                        case 6: f.ClearEarthworkPenalty(); break;
+                        case 7: f.OpenToStairs(new[] { at }, 2); break;
+                        case 8: f.StairLayerRefused(); break;
+                        case 9: f.StairCostFixed *= random9; break;
+                        case 12: f.TurnWeight = f.TurnWeight == 4f ? 2f : 4f; break;
+                        case 13: f.Stairs = !f.Stairs; break;
+                    }
+            }
+            bool join = random.Next(2) == 0;
+            List<Vector2>? One(RoadPathfinder f) => join
+                ? f.FindPathToNetwork(new[] { (From, 0f) }, RoadPathfinder.CellSize, () => false, hints, p => !refused.Exists(r => (r - p).sqrMagnitude < 64f))
+                : f.FindPathBetween(new[] { (From, 0f), (From + new Vector2(24f, 0f), 5f) }, new[] { (To, 0f), (To + new Vector2(0f, 24f), 10f) }, From, To);
+            path = One(afresh);
+            SameAs(afresh, path, again, One(again));
+            Assert.Equal(afresh.StepsSoFar, again.StepsSoFar);
+            if (join && path != null && random.Next(3) == 0) refused.Add(path[path.Count - 1]);
+        }
+        Assert.True(RoadPathfinder.SearchesResumed > resumed, "no search went on from an earlier one");
+    }
+
+    /// <summary>As <see cref="ASearchGoingOnFromAnEarlierOneFindsTheRoadOfOneFromTheStart"/>, across a Mistlands valley a viaduct
+    /// spans: its deferred crossings, its waiting gates, the discounted stretch before and after it and its far bank's closing to
+    /// stairs all go on from the earlier search.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ASearchGoingOnAcrossAViaductFindsTheRoadOfOneFromTheStart(int seed)
+    {
+        var world = new DvergrViaductTests.MistValley();
+        _world.WithWorld(world);
+        RoadSpatialGrid.Clear();
+        Vector2 from = new(-100f, 0f), to = new(100f, 0f);
+        Assert.True(RoadSpatialGrid.AddRoadPath(new() { to + new Vector2(0f, -40f), to + new Vector2(0f, 40f) }, 4f, world, RoadRules.Plain));
+        RoadPathfinder Finder(bool remembers) => new(world, RoadRules.Plain)
+        {
+            RemembersSearches = remembers, Stairs = true, Viaducts = true, TerrainVarianceThreshold = 1000f, Meander = 0f,
+            ViaductApproachReach = RoadConstants.DefaultViaductApproachReach,
+        };
+        RoadPathfinder afresh = Finder(false), again = Finder(true);
+        var random = new System.Random(seed);
+        long resumed = RoadPathfinder.SearchesResumed;
+        int across = 0, acrossResumed = 0;
+        List<Vector2>? path = null;
+        var hints = new List<Vector2> { to };
+        for (int turn = 0; turn < 40; turn++)
+        {
+            if (path is { Count: > 3 })
+            {
+                int k = random.Next(1, path.Count - 1), what = random.Next(8);
+                Vector2 at = path[k], next = path[k + 1];
+                var jumps = new List<(Vector2 from, Vector2 to)>(afresh.LastViaductJumps);
+                foreach (RoadPathfinder f in new[] { afresh, again })
+                    switch (what)
+                    {
+                        case 0: f.PenalizeAround(at, 16f); break;
+                        case 1: f.CloseToStairs(new[] { at }, 2); break;
+                        case 2: if (jumps.Count > 0) f.BanViaduct(jumps[0].from, jumps[0].to); break;
+                        case 3: if (jumps.Count > 0) f.CloseToStairs(new[] { jumps[0].to }, 1); break;
+                        case 4: f.KeepToGridHeadingsAt(at, 24f); break;
+                        case 5: f.ClearNoStairs(); break;
+                        case 6: f.ClearEarthworkPenalty(); break;
+                        case 7: f.PenalizeAround(next, 8f); break;
+                    }
+            }
+            bool join = random.Next(2) == 0;
+            List<Vector2>? One(RoadPathfinder f) => join
+                ? f.FindPathToNetwork(new[] { (from, 0f) }, RoadPathfinder.CellSize, () => false, hints, null)
+                : f.FindPathBetween(new[] { (from, 0f), (from + new Vector2(0f, 24f), 5f) }, new[] { (to, 0f), (to + new Vector2(0f, 24f), 10f) }, from, to);
+            path = One(afresh);
+            long before = RoadPathfinder.SearchesResumed;
+            SameAs(afresh, path, again, One(again));
+            Assert.Equal(afresh.StepsSoFar, again.StepsSoFar);
+            if (afresh.LastViaductJumps.Count == 0) continue;
+            across++;
+            if (RoadPathfinder.SearchesResumed > before) acrossResumed++;
+        }
+        Assert.True(RoadPathfinder.SearchesResumed > resumed, "no search went on from an earlier one");
+        Assert.True(acrossResumed > 0, $"none of the {across} roads over a viaduct went on from an earlier search");
+    }
+
     [Fact]
     public void AWriteToTheNetworkForgetsEverySearch()
     {
@@ -133,6 +261,10 @@ public class RememberedSearchTests : IDisposable
             // it was (StructureEnds.CrossingGates.Unchanged), else worked out again: a fresh pathfinder works out the same gates for
             // the same key on the same network (EndGateTests.ARoadLaidAcrossAnEndsLandingAfterItsGatesWereKeptTurnsThoseGatesOff...).
             "m_bridgeGates", "m_lineGates",
+            // Whether the stored roads under a viaduct's line pass under it, by its line, on the network it was asked on.
+            "m_roadUnder", "m_roadUnderNetwork",
+            // What the searches before wrote, to go on from (RoadPathfinder.Resumed.cs): each read only as far as it was asked the same.
+            "m_journals", "m_journalNetwork", "m_journal", "m_spareJournals",
             // Whether a river bridge jump is road (no gates), per cell and heading as its crossing facts (BridgeIsRoad): the
             // ground before roads alone (StructureEnds.IsRoad, the bank's natural ends).
             "m_bridgeIsRoad",
@@ -157,6 +289,8 @@ public class RememberedSearchTests : IDisposable
             "m_offGateAt", "m_offGateKnown", "m_offGateLanding", "m_offGateRun",
             // The memory itself.
             "m_remembers", "m_remembered",
+            // How many searches it was asked, read between an island's steps (RoadNetworkGenerator.RouteIsland), never by a search.
+            "<SearchesAsked>k__BackingField",
             // Whether its last search ended on its budget (LastSearchRanOut), that search's result read by the refusal it ended, never by a
             // search; set again by every search, a remembered one too, from m_lastIterations (left above, put back first).
             "<LastSearchRanOut>k__BackingField",

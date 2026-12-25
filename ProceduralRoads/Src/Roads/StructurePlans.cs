@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using BepInEx.Logging;
 using UnityEngine;
 
@@ -41,7 +42,17 @@ public static class StructurePlans
     public static void Reset()
     {
         InvalidatePlans();
+        ForgetKept();
         s_spawnedZones.Clear();
+    }
+
+    /// <summary>Nothing worked out for one plan is taken again by the next: the network was replaced, or its roads were stored
+    /// uncounted by a generation (StructureGround.ChangesNear). Any other change leaves what stands away from it
+    /// (StairStructures.DressedOnce, BridgeStructures.PlanWork).</summary>
+    internal static void ForgetKept()
+    {
+        StairStructures.ForgetDressings();
+        BridgeStructures.ForgetPlans();
     }
 
     /// <summary>Island <paramref name="tag"/> was shown (CrossIslandReads.Show, a staged island's publish): its structures, which
@@ -648,7 +659,29 @@ public static class StructurePlans
         var candidates = new HashSet<Vector2s>();
         foreach (Vector2s zone in walkZones)
             candidates.UnionWith(NearZones(zone));
-        candidates.RemoveWhere(zone => WalksNear(zone).Count == 0);
+        // A walk is read in the one zone it stands in (IStructureSource.AddWalksNear), so each zone is asked once for all those
+        // round it, and the staircases' boxes are read once for all the zones.
+        var walked = new HashSet<Vector2s>();
+        foreach (StairClearance box in StairStructures.WalkBoxes()) walked.Add(ZoneSystem.GetZone(box.Centre));
+        EnsurePlans();
+        var asked = new HashSet<Vector2s>();
+        var one = new List<Vector2s>(1);
+        var walks = new List<StairSupport.Walk>();
+        bool Walked(Vector2s zone)
+        {
+            if (walked.Contains(zone)) return true;
+            if (!asked.Add(zone) || s_plansBySource == null) return false;
+            one.Clear(); one.Add(zone); walks.Clear();
+            foreach (IStructureSource source in Sources)
+            {
+                if (source is StairStructures) continue;
+                s_plansBySource.TryGetValue(source, out var byZone);
+                source.AddWalksNear(one, z => byZone != null && byZone.TryGetValue(z, out List<StructurePiece>? planned) ? Buildable(planned) : null, walks);
+            }
+            if (walks.Count > 0) walked.Add(zone);
+            return walks.Count > 0;
+        }
+        candidates.RemoveWhere(zone => !NearZones(zone).Exists(Walked));
         return candidates;
     }
 
@@ -688,35 +721,62 @@ public static class StructurePlans
     /// zone (they were once made again at every location's ground published, tens of thousands of pieces each time).</summary>
     internal static int Builds;
 
+    /// <summary>The plans made as a preparation's steps, a part of the structures a frame, for a saved network loading
+    /// (RoadLifecycleManager.LoadingNetwork: nothing else makes them meanwhile): the plans <see cref="EnsurePlans"/> would make.
+    /// Main thread.</summary>
+    internal static IEnumerable<bool> PlanSteps(RoadPreparation preparation, WorldGenerator world)
+    {
+        BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+        try
+        {
+            using IDisposable once = StairStructures.DressedOnce();
+            var bridges = BridgeStructures.PlanWork(world, world.GetSeed());
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(bridges, preparation, "Planning bridges", "bridges"))) yield return step;
+            var staircases = StairStructures.PlanWork(world);
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(staircases, preparation, "Planning staircases", "staircases"))) yield return step;
+            lock (s_planGate) Make(source => (source is BridgeStructures ? bridges.Results : staircases.Results).SelectMany(pieces => pieces));
+        }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
+    }
+
     private static void EnsurePlans()
     {
         lock (s_planGate)
         {
             if (RoadLifecycleManager.WorkersOwnWorld) throw new InvalidOperationException("Road generation is in progress.");
-            if (s_plansByZone != null || WorldGenerator.instance == null)
+            // A saved network loading makes them itself, once all they are planned on is read (PlanSteps).
+            if (s_plansByZone != null || WorldGenerator.instance == null || RoadLifecycleManager.LoadingNetwork)
                 return;
-            Builds++;
-
-            // Built whole, then published: a source that throws leaves no half-built plan behind for the next caller.
-            var plansByZone = new Dictionary<Vector2s, List<StructurePiece>>();
-            var plansBySource = new Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>();
-            int seed = WorldGenerator.instance.GetSeed();
-            foreach (IStructureSource source in Sources)
-            {
-                var byZone = new Dictionary<Vector2s, List<StructurePiece>>();
-                plansBySource[source] = byZone;
-                int total = 0;
-                foreach (StructurePiece piece in source.Plan(WorldGenerator.instance, seed))
-                {
-                    AddPieceToCache(piece, plansByZone, byZone);
-                    total++;
-                }
-                if (total > 0)
-                    Log.LogInfo($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
-            }
-            if (SearchStats.Enabled) Log.LogInfo($"[BRIDGES] site solves: {BridgeStructures.SolveTimes.Summary()}");
-            s_plansBySource = plansBySource;
-            s_plansByZone = plansByZone;
+            WorldGenerator world = WorldGenerator.instance;
+            BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+            using IDisposable once = StairStructures.DressedOnce();
+            try { Make(source => source.Plan(world, world.GetSeed())); }
+            finally { BiomeBlendedHeight.EndHeights(heights); }
         }
+    }
+
+    /// <summary>The plans made of every source's pieces (<paramref name="piecesOf"/>), under the gate: built whole, then published,
+    /// so a source that throws leaves no half-built plan behind for the next caller.</summary>
+    private static void Make(Func<IStructureSource, IEnumerable<StructurePiece>> piecesOf)
+    {
+        Builds++;
+        var plansByZone = new Dictionary<Vector2s, List<StructurePiece>>();
+        var plansBySource = new Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>();
+        foreach (IStructureSource source in Sources)
+        {
+            var byZone = new Dictionary<Vector2s, List<StructurePiece>>();
+            plansBySource[source] = byZone;
+            int total = 0;
+            foreach (StructurePiece piece in piecesOf(source))
+            {
+                AddPieceToCache(piece, plansByZone, byZone);
+                total++;
+            }
+            if (total > 0)
+                Log.LogInfo($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
+        }
+        if (SearchStats.Enabled) Log.LogInfo($"[BRIDGES] site solves: {BridgeStructures.SolveTimes.Summary()}");
+        s_plansBySource = plansBySource;
+        s_plansByZone = plansByZone;
     }
 }

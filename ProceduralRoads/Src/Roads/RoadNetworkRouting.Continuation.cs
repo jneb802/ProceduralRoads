@@ -9,11 +9,27 @@ namespace ProceduralRoads;
 
 public static partial class RoadNetworkGenerator
 {
-    /// <summary>Called on an island's thread after each step of its routing that wrote a road (and once its pairs are priced), the
-    /// step's bookkeeping done, with the island's routing as it stands (<see cref="IslandRoute"/>): the one point an island's
+    /// <summary>Called on an island's thread after each step of its routing that wrote a road or searched for one in vain, after each
+    /// pair priced on that thread (<see cref="IslandRoute.Pricing"/>) and once all are, the step's bookkeeping done, with the island's routing as it stands (<see cref="IslandRoute"/>): the one point an island's
     /// routing may be checkpointed at. Null: nobody asks. Set on the island's thread by whoever keeps its checkpoints.</summary>
     internal static Action<IslandRoute>? RouteCheckpoint { get => t_routeCheckpoint; set => t_routeCheckpoint = value; }
     [ThreadStatic] private static Action<IslandRoute>? t_routeCheckpoint;
+
+    /// <summary>The row of the island built on this thread (<see cref="IslandActivity"/>) filled with what the checkpoint
+    /// <paramref name="route"/> was read from holds, its share of the stores read back already (IslandImage.Restore): the destinations
+    /// done and reached, the length of its roads, its bridges and its staircases.</summary>
+    private static void ShowBuiltOn(IslandRoute route, RoadRules rules)
+    {
+        if (IslandActivity is not RoadIslandActivity.Token row) return;
+        int tag = CrossIslandReads.Me, bridges;
+        lock (m_recordGate) bridges = m_roadCrossings.Count(c => c.Island == tag && IsABridgeOfItsOwn(c));
+        row.BuildsOn(route.Settled(), ServedDestinations(route.Locations, rules), RoadSpatialGrid.StagedLength(tag), bridges,
+            StairStructures.Runs.Count(run => run.Island == tag));
+    }
+
+    /// <summary>Whether crossing <paramref name="c"/> counts as a bridge its road built: one snapped to a site an earlier road built is
+    /// that bridge, not a new one.</summary>
+    private static bool IsABridgeOfItsOwn(RoadCrossing c) => c.Kind == CrossingKind.Bridge && !c.Shared && !c.Invalid;
 
     /// <summary>
     /// One island's routing between two of its steps (<see cref="RouteIsland"/>): what it goes on from, none of it read again
@@ -44,6 +60,25 @@ public static partial class RoadNetworkGenerator
         internal Stitching? Stitch;
         internal int LastResortAt;
 
+        /// <summary>Whether its round's pairs are still being priced: what it goes on from is the prices asked so far.</summary>
+        internal bool Pricing => Planning is { Connected: false, Connection: null };
+
+        /// <summary>Whether its last checkpoint was made while <see cref="Pricing"/>: the next one takes its place (CheckpointWriter), so
+        /// a round's pricing is one checkpoint.</summary>
+        internal bool KeptPricing;
+
+        /// <summary>Which of its destinations are done, by index, as the planner settled them (<see cref="RoadIslandActivity.Token.Settled"/>):
+        /// all once its own round is connected, and one given no place among <see cref="Planned"/> from the start.</summary>
+        internal bool[] Settled()
+        {
+            var settled = new bool[Locations.Count];
+            for (int i = 0; i < settled.Length; i++) settled[i] = true;
+            if (At == Phase.Plan && Planning is { Connected: false } round)
+                for (int p = 0; p < Planned.Count; p++)
+                    settled[Planned[p]] = round.Connection?.Remaining.Contains(p + 1) == false;
+            return settled;
+        }
+
         /// <summary>The live failed joins (<see cref="RoadNetworkGenerator.FailedJoins"/>): read at <see cref="Encode"/>.</summary>
         internal FailedJoins? Joins;
 
@@ -62,9 +97,11 @@ public static partial class RoadNetworkGenerator
                 WriteInts(w, Planned);
                 w.Write(Target); w.Write(UnreachedFirst);
                 w.Write(Hints.Count); foreach (var h in Hints) WriteVector2(w, h);
+                // The pairs asked first: other threads price on meanwhile, each its price before it is asked, so every pair asked here
+                // has its price here.
+                var asked = Asked.ToArray(); Array.Sort(asked, (a, b) => ComparePair(a.Key, b.Key));
                 var prices = Prices.ToArray(); Array.Sort(prices, (a, b) => ComparePair(a.Key, b.Key));
                 w.Write(prices.Length); foreach (var p in prices) { WriteVector3(w, p.Key.Item1); WriteVector3(w, p.Key.Item2); w.Write(p.Value); }
-                var asked = Asked.ToArray(); Array.Sort(asked, (a, b) => ComparePair(a.Key, b.Key));
                 w.Write(asked.Length);
                 foreach (var p in asked)
                 {
@@ -117,6 +154,7 @@ public static partial class RoadNetworkGenerator
             if (r.ReadBoolean()) route.Stitch = Stitching.Read(r);
             route.LastResortAt = r.ReadInt32();
             End(r, "island route");
+            route.KeptPricing = route.Pricing;
             return route;
         }
 

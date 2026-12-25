@@ -56,6 +56,23 @@ public sealed class BridgeLifecycleTests : IDisposable
         Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData()); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
     }
 
+    /// <summary>What an append still owes is written with the world's save alone, not as its pieces go out: a world saved part way
+    /// through and loaded again puts out the rest, each piece once.</summary>
+    [Fact] public void PiecesOwedAreWrittenWithTheWorldsSaveAndPutOutOnceAfterALoad()
+    {
+        Dictionary<string, int> owed = Owed();
+        RegisterPrefabs();
+        RoadLifecycleManager.OnPrepareSave();
+        StructurePlacement.ApplyPendingAppends();
+        Dictionary<string, int> left = Owed();
+        Assert.InRange(left.Values.Sum(), 1, owed.Values.Sum() - 1);
+        Reload();
+        Assert.Equal(left.OrderBy(k => k.Key, StringComparer.Ordinal), Owed().OrderBy(k => k.Key, StringComparer.Ordinal));
+        Drain(100);
+        Assert.Equal(0, StructureAppendQueue.Count);
+        Assert.Equal(owed.OrderBy(k => k.Key, StringComparer.Ordinal), Emitted().OrderBy(k => k.Key, StringComparer.Ordinal));
+    }
+
     /// <summary>
     /// Pieces (bridges, staircases) never go into a zone explored before the network (NetworkCutoff): neither the
     /// append queue nor a zone spawn puts them there, and the zone is not marked spawned, while every other zone of

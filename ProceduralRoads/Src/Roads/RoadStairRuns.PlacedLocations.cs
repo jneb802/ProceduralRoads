@@ -853,7 +853,7 @@ public static partial class RoadStairRuns
             boxes.Add(new StairKeepOut.Box(back + f * (depth * 0.5f), f, halfAlong, halfAcross,
                 float.NegativeInfinity, float.PositiveInfinity, StructurePieceKind.StairStep, StairKeepOut.Source.Structure));
         }
-        return boxes.Count == 0 ? null : new StairKeepOut(boxes);
+        return boxes.Count == 0 ? null : s_plans.Bodies(boxes);
     }
 
     /// <summary>One leg of a way onto a placed location's landing, laid through the layouts made this generation
@@ -937,6 +937,10 @@ public static partial class RoadStairRuns
             }
             finally { StairLayout.KeptOut = keptOut; }
         }
+
+        /// <summary>This call with its end not held.</summary>
+        internal LocationLay EndNotHeld() => new(From, To, Bounds, Kit, Width, Legs, Arriving, null, Corridor, Total, Stall, TopLandings, SunkFoot, MaxBuried, ArriveWithin,
+            OnLanding, RaisedArrival, After, Facing, Ring, IntoLocation, Generation, UnpricedLedge, EndGuardReach, KeepOut, IntoHeading, RestFloors);
 
         private static int Bits(float v) => TerrainFingerprint.Bits(v);
         private static bool Same(float a, float b) => Bits(a) == Bits(b);

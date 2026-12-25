@@ -575,24 +575,29 @@ public partial class RoadPathfinder
     /// <summary>The open set's entry for "ended at end <c>e</c>", priced with what ending there costs: never a cell.</summary>
     private const int FinishMark = int.MinValue;
 
+    /// <summary>How many searches this pathfinder was asked, one answered from memory among them: whether a step of an island's
+    /// routing did work a checkpoint should keep (RoadNetworkGenerator.RouteIsland).</summary>
+    internal long SearchesAsked { get; private set; }
+
     /// <summary>The search (<see cref="SearchCore"/>), or, while this pathfinder remembers its searches
     /// (<see cref="RemembersSearches"/>), the one it made already on the same network with the same asking, answered as it was
     /// (<see cref="Remembered"/>).</summary>
     private List<Vector2>? FindPathCore(IReadOnlyList<(Vector2 at, float cost)> starts, IReadOnlyList<(Vector2 at, float cost)> ends,
         Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations, int? iterationLimit, Vector2? joinedThrough)
     {
+        SearchesAsked++;
         if (!RemembersSearches) return SearchCore(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough);
         SearchAsked asked = Asking(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough);
         if (Recall(asked) is SearchAnswered known) return Replay(known, exemptStart, exemptEnd, locations);
         int squeezesBefore = m_squeezeHits.Count;
         var squeezedBefore = squeezesBefore == 0 ? null : new Dictionary<(int x, int z), (int steps, int landings)>(m_squeezeHits);
-        List<Vector2>? path = SearchCore(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough);
+        List<Vector2>? path = SearchCore(starts, ends, exemptStart, exemptEnd, locations, iterationLimit, joinedThrough, asked);
         Remember(asked, path, squeezedBefore);
         return path;
     }
 
     private List<Vector2>? SearchCore(IReadOnlyList<(Vector2 at, float cost)> starts, IReadOnlyList<(Vector2 at, float cost)> ends,
-        Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations, int? iterationLimit, Vector2? joinedThrough)
+        Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations, int? iterationLimit, Vector2? joinedThrough, SearchAsked? asked = null)
     {
         using var activity = new RoadSearchActivity(Activity);
         m_lastFailure = null;
@@ -693,8 +698,11 @@ public partial class RoadPathfinder
             : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
-        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound, c => startAt.ContainsKey(c), onlyPinned);
-        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+        // One delegate of each for the search, asked of every state expanded.
+        System.Func<Vector2i, float> boundOf = Bound;
+        System.Func<Vector2i, bool> startsAt = startAt.ContainsKey;
+        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf, startsAt, onlyPinned);
+        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
         // The cheapest level arrival into a joined junction's network cell found so far (joining), its end entry in the open set.
         bool haveGoal = false;
         float goalCost = 0f;
@@ -704,9 +712,15 @@ public partial class RoadPathfinder
         m_crossingDestination = cell => goalAt.TryGetValue(cell, out int e) ? ends[e].at : null;
         m_goalHeights = new float[goalCells.Length];
         for (int e = 0; e < goalCells.Length; e++) m_goalHeights[e] = m_terrain.Height(goalCells[e]);
-        // The bound as one delegate for the search (OfferViaducts asks it of every state expanded).
-        System.Func<Vector2i, float> boundOf = Bound;
         var deferBounds = new DeferBounds(starts, cheapestStart, leastCost, boundOf, minPathRate);
+        // A search again goes on from where it parts from an earlier one (BeginJournal). A pricing's pair is searched once.
+        if (asked != null && iterationLimit == null)
+        {
+            m_journal = BeginJournal(new JournalAsked { Asked = asked }, null, state,
+                e => (reachedCost[e.Stair], reachedAt[e.Stair], reachedDirect[e.Stair], reachedDirectStair[e.Stair]) = (e.Cost, e.At, e.Flag, e.From.x), out Resumed from);
+            iterations = from.Iterations;
+            if (from.Goal is Entry kept) (haveGoal, goalCost, goalBefore, goalStair) = (true, kept.Cost, kept.From, kept.Stair);
+        }
         while (TrimClosedAndDeferred(openSet, closedSet, offerDeferred, offerDeferredStair) && iterations < (iterationLimit ?? MaxIterations))
         {
             // Every 256 iterations: a cancelled generation drains within milliseconds, without a
@@ -715,6 +729,7 @@ public partial class RoadPathfinder
             iterations++;
             activity.Step();
             m_lastIterations = iterations;
+            m_journal?.Entries.Begin();
 
             var current = openSet.Pop();
             m_turnFor = null; m_offGateKnown = false;
@@ -733,16 +748,18 @@ public partial class RoadPathfinder
             {
                 // Ended here at no more than the bound promised: no cheaper end is left. Else the end goes in the open
                 // set at its full price, and the search carries on past it.
-                if (gCosts[currentPos] < reachedCost[goal]) { reachedCost[goal] = gCosts[currentPos]; reachedAt[goal] = currentPos; reachedDirect[goal] = false; reachedDirectStair[goal] = 0; }
+                if (gCosts[currentPos] < reachedCost[goal]) { reachedCost[goal] = gCosts[currentPos]; reachedAt[goal] = currentPos; reachedDirect[goal] = false; reachedDirectStair[goal] = 0; m_journal?.Entries.Add(new Entry { Kind = Wrote.Reached, Stair = (sbyte)goal, Cost = gCosts[currentPos], At = currentPos }); }
                 if (ends[goal].cost <= Bound(currentPos)) return Finished(goal, false);
                 openSet.Push((gCosts[currentPos] + ends[goal].cost, new Vector2i(FinishMark, goal)));
+                m_journal?.Entries.Add(new Entry { Kind = Wrote.Finish, Priority = gCosts[currentPos] + ends[goal].cost, At = new Vector2i(FinishMark, goal) });
             }
 
             closedSet.Add(currentPos);
             ClosedInOrder(currentPos, closedSet, iterations);
+            m_journal?.Entries.Add(new Entry { Kind = Wrote.Closed, At = currentPos, Closed = iterations });
             // Landed on its goal by a crossing's exact gate there: the road ends at the goal, it goes on nowhere.
             if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(currentPos, out GateJump? pinnedEnd) && pinnedEnd.FarPinned) continue;
-            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
             // Neither changes while the cell's neighbours are relaxed: only other cells are written.
             float currentG = gCosts[currentPos];
             int arriving = byStair.TryGetValue(currentPos, out int stairHere) ? stairHere : 0;
@@ -801,6 +818,11 @@ public partial class RoadPathfinder
                                     reachedDirect[directGoal] = true;
                                     reachedDirectStair[directGoal] = directStair;
                                     openSet.Push((directG + ends[directGoal].cost, new Vector2i(FinishMark, directGoal)));
+                                    if (m_journal != null)
+                                    {
+                                        m_journal.Entries.Add(new Entry { Kind = Wrote.Reached, Stair = (sbyte)directGoal, Cost = directG, At = currentPos, Flag = true, From = new Vector2i(directStair, 0) });
+                                        m_journal.Entries.Add(new Entry { Kind = Wrote.Finish, Priority = directG + ends[directGoal].cost, At = new Vector2i(FinishMark, directGoal) });
+                                    }
                                 }
                             }
                         }
@@ -829,6 +851,11 @@ public partial class RoadPathfinder
                     goalBefore = currentPos;
                     goalStair = stair;
                     openSet.Push((tentativeG + ends[0].cost, new Vector2i(FinishMark, 0)));
+                    if (m_journal != null)
+                    {
+                        m_journal.Entries.Add(new Entry { Kind = Wrote.Goal, Cost = goalCost, From = goalBefore, Stair = (sbyte)goalStair });
+                        m_journal.Entries.Add(new Entry { Kind = Wrote.Finish, Priority = tentativeG + ends[0].cost, At = new Vector2i(FinishMark, 0) });
+                    }
                 }
                 if (closed) continue;
 
@@ -841,7 +868,9 @@ public partial class RoadPathfinder
                     m_stairGates.Remove(target);
                     if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * CellSize;
                     gCosts[target] = tentativeG;
-                    openSet.Push((tentativeG + Bound(target), target));
+                    float priority = tentativeG + Bound(target);
+                    openSet.Push((priority, target));
+                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * CellSize : 0f);
                 }
             }
 
@@ -881,7 +910,7 @@ public partial class RoadPathfinder
             return ReconstructPath(cameFrom, byStair, byViaduct, cell, starts[LastStartIndex].at, ends[e].at, directStairStep);
         }
         }
-        finally { FoldGateCounters(); m_crossingDestination = null; m_goalHeights = null; ReturnSearchState(state); }
+        finally { KeepJournal(); FoldGateCounters(); m_crossingDestination = null; m_goalHeights = null; ReturnSearchState(state); }
     }
 
     /// <summary>Search from a destination towards any existing road. Sampled hints
@@ -943,6 +972,17 @@ public partial class RoadPathfinder
         SearchState state = RentSearchState();
         try
         {
+
+        // Kept to go on from (BeginJournal), a search notes each junction its caller admits or not.
+        bool journals = RemembersSearches;
+        System.Func<Vector2, bool>? admits = targetAllowed;
+        if (journals)
+            targetAllowed = p =>
+            {
+                bool allowed = admits == null || admits(p);
+                m_journal?.NoteTarget(m_lastIterations, p, allowed);
+                return allowed;
+            };
 
         // Each cell's distance to the hints is fixed for the search, and the hints are the island's whole list (a point
         // per 64 m of every road built): worked out once per cell, not once per relaxation.
@@ -1026,8 +1066,11 @@ public partial class RoadPathfinder
             : (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.GridCellsWithRoads > 0) || StairStructures.AnyStanding
                 ? BaseCost * Mathf.Min(1f, Mathf.Min(ReuseFactor, RoadConstants.SharedCrossingCostFraction))
                 : BaseCost;
-        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound, c => startAt.ContainsKey(c), onlyPinned);
-        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+        // One delegate of each for the search, asked of every state expanded.
+        System.Func<Vector2i, float> boundOf = Bound;
+        System.Func<Vector2i, bool> startsAt = startAt.ContainsKey;
+        System.Action<GatedCrossing, bool> offerDeferred = (x, onlyPinned) => OfferGates(x, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf, startsAt, onlyPinned);
+        System.Action<GatedCrossing, Vector2i> offerDeferredStair = (x, stairAt) => OfferFromStair(x, stairAt, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
         // A junction is judged per arrival, not per cell: the step into a network cell that arrives level with
         // the road there may end the search there (a goal, kept here until it is the cheapest thing left);
         // one arriving off grade may not (it is refused, not priced), and the cell stays open to every other
@@ -1073,8 +1116,25 @@ public partial class RoadPathfinder
         }
 
         m_crossingDestination = JoinAt;
-        System.Func<Vector2i, float> boundOf = Bound;
         var deferBounds = new DeferBounds(starts, cheapestStart, 0f, boundOf, minPathRate);
+        if (journals)
+        {
+            var asked = new JournalAsked
+            {
+                Asked = Asking(starts, System.Array.Empty<(Vector2 at, float cost)>(), m_searchStart, null, locations, iterationLimit, null),
+                Join = true, Reach = reach, Hints = hints, HintCount = hints?.Count ?? 0, Inside = insideDeparture,
+            };
+            m_journal = BeginJournal(asked, admits, state, null, out Resumed from);
+            iterations = from.Iterations;
+            if (from.Goal is Entry kept)
+                (haveGoal, goalKey, goalCost, goalBefore, goalJunction, goalStair, goalDirect) =
+                    (true, (kept.Priority, kept.At), kept.Cost, kept.From, new Vector2(kept.X, kept.Y), kept.Stair, kept.Flag);
+        }
+        void NoteGoal() => m_journal?.Entries.Add(new Entry
+        {
+            Kind = Wrote.Goal, At = goalKey.pos, Priority = goalKey.priority, Cost = goalCost, From = goalBefore,
+            X = goalJunction.x, Y = goalJunction.y, Stair = (sbyte)goalStair, Flag = goalDirect,
+        });
         while (iterations < iterationLimit)
         {
             bool open = openSet.TrimClosed(closedSet);
@@ -1082,13 +1142,18 @@ public partial class RoadPathfinder
                 return TakeGoal();
             if (!open) break;
             // A deferred crossing reached before the goal kept: worked out and offered (Defer), not an iteration.
-            if (openSet.Min.pos.x == DeferMark) { RunDeferred(m_deferred[openSet.Pop().pos.y], offerDeferred, offerDeferredStair); continue; }
+            if (openSet.Min.pos.x == DeferMark)
+            {
+                RunNextDeferred(openSet, offerDeferred, offerDeferredStair);
+                continue;
+            }
             // Every 256 iterations: a cancelled generation drains within milliseconds, without a
             // static read and token check on each of the millions of nodes a world searches.
             if ((iterations & 255) == 0) RoadLifecycleManager.ThrowIfCancellationRequested();
             iterations++;
             activity.Step();
             m_lastIterations = iterations;
+            m_journal?.Entries.Begin();
             var current = openSet.Pop();
             m_turnFor = null; m_offGateKnown = false;
             Vector2i currentPos = current.pos;
@@ -1124,9 +1189,10 @@ public partial class RoadPathfinder
 
             closedSet.Add(currentPos);
             ClosedInOrder(currentPos, closedSet, iterations);
+            m_journal?.Entries.Add(new Entry { Kind = Wrote.Closed, At = currentPos, Closed = iterations });
             // Landed on its goal by a crossing's exact gate there: the road ends at the goal, it goes on nowhere.
             if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(currentPos, out GateJump? pinnedEnd) && pinnedEnd.FarPinned) continue;
-            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, Bound);
+            OfferWaiting(currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, boundOf);
             // Neither changes while the cell's neighbours are relaxed: only other cells are written.
             float currentG = gCosts[currentPos];
             int arriving = byStair.TryGetValue(currentPos, out int stairHere) ? stairHere : 0;
@@ -1181,6 +1247,7 @@ public partial class RoadPathfinder
                                     goalJunction = directMeets;
                                     goalStair = directStair;
                                     goalDirect = true;
+                                    NoteGoal();
                                 }
                             }
                         }
@@ -1214,6 +1281,7 @@ public partial class RoadPathfinder
                         goalJunction = meets;
                         goalStair = stair;
                         goalDirect = false;
+                        NoteGoal();
                     }
                 }
                 if (closed) continue;
@@ -1226,7 +1294,9 @@ public partial class RoadPathfinder
                     m_stairGates.Remove(target);
                     if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * CellSize;
                     gCosts[target] = tentativeG;
-                    openSet.Push((tentativeG + Bound(target), target));
+                    float priority = tentativeG + Bound(target);
+                    openSet.Push((priority, target));
+                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * CellSize : 0f);
                 }
             }
 
@@ -1238,7 +1308,7 @@ public partial class RoadPathfinder
         LastPathCost = 0f;
         return null;
         }
-        finally { FoldGateCounters(); m_crossingDestination = null; m_insideDeparture = null; ReturnSearchState(state); }
+        finally { KeepJournal(); FoldGateCounters(); m_crossingDestination = null; m_insideDeparture = null; ReturnSearchState(state); }
     }
 
     /// <summary>The ground a road arriving at <paramref name="cell"/> stands on, the one every junction rule reads
@@ -2124,7 +2194,9 @@ public partial class RoadPathfinder
     /// search bought (<see cref="m_stairLayerRefused"/>), so the entry is whole.</summary>
     private float RiseLeft(Vector2i cell)
     {
-        if (m_goalHeights == null || m_stairLayerRefused) return 0f;
+        if (m_goalHeights == null) return 0f;
+        if (m_journal != null && m_lastIterations < m_journal.FirstRise) m_journal.FirstRise = m_lastIterations;
+        if (m_stairLayerRefused) return 0f;
         float h = m_terrain.Height(cell), least = float.PositiveInfinity;
         foreach (float goal in m_goalHeights) least = Mathf.Min(least, FloatBits.Abs(goal - h));
         return least;
@@ -2140,6 +2212,8 @@ public partial class RoadPathfinder
     {
         /// <summary>The directions worked out, one bit each.</summary>
         public int Known;
+        /// <summary>Each direction's crossing as last offered with its gates known (<see cref="TryGetViaduct"/>).</summary>
+        public readonly GatedCrossing?[] Offered = new GatedCrossing?[RoadRules.ViaductHeadings];
         public readonly (Vector2i landing, float cost, Vector2 from, Vector2 to)?[] Found = new (Vector2i landing, float cost, Vector2 from, Vector2 to)?[RoadRules.ViaductHeadings];
     }
 
@@ -2216,6 +2290,7 @@ public partial class RoadPathfinder
         (Vector2i to, float price, Vector2 a, Vector2 b) = found.Value;
         // The gates of its ends, kept with the jump (ViaductOverTerrain) and worked out lazily when the search reaches the
         // viaduct's admissible floor (Defer). Where gates are already kept on this pathfinder and unchanged, use them immediately.
+        if (m_journal != null) { NoteBank(from, a, b); m_journal.FarBanks.Add((m_lastIterations, to)); }
         bool hasLine = m_lineGates.TryGetValue((a, b), out var known);
         StructureEnds.CrossingGates? cachedGates = hasLine && known.gates is { Unchanged: true } kept ? kept : null;
         if (!byStairHere && cachedGates is { NearMet: false } && !PinNear(a, b)) return false;
@@ -2243,7 +2318,11 @@ public partial class RoadPathfinder
             nearStair = true;
         }
         // Entered at its gates (or stair gates).
-        m_lastGated = new GatedCrossing(a, b, gates, cost, true, nearStair, farStair, from, to, d);
+        // The same crossing is offered by every search that expands its cell: made once, while it is the same.
+        GatedCrossing? offered = row.Offered[d];
+        if (offered == null || !ReferenceEquals(offered.Gates, gates) || offered.Price != cost || offered.NearStair != nearStair || offered.FarStair != farStair)
+            row.Offered[d] = offered = new GatedCrossing(a, b, gates, cost, true, nearStair, farStair, from, to, d);
+        m_lastGated = offered;
         return true;
     }
 
@@ -2343,8 +2422,16 @@ public partial class RoadPathfinder
             if (cell == from || cell == to || cell == WorldToGrid(a) || cell == WorldToGrid(b)) continue;
             if (StairStructures.Standing(cell.x, cell.y) || DvergrViaduct.Standing(cell.x, cell.y)) return false;
         }
-        return RoadUnderLineClear(a, b);
+        // Asked of the same line by every search that comes past it: worked out once on the network as it stands.
+        int network = RoadNetworkGenerator.IslandNetworkVersion;
+        if (m_roadUnderNetwork != network) { m_roadUnder.Clear(); m_roadUnderNetwork = network; }
+        if (!m_roadUnder.TryGetValue((a, b), out bool clear)) m_roadUnder[(a, b)] = clear = RoadUnderLineClear(a, b);
+        return clear;
     }
+
+    // RoadUnderLineClear by line, on network m_roadUnderNetwork.
+    private readonly Dictionary<(Vector2 a, Vector2 b), bool> m_roadUnder = new();
+    private int m_roadUnderNetwork;
 
     /// <summary>
     /// Whether every stored road under a valley viaduct's deck line from <paramref name="a"/> to <paramref name="b"/> may pass
@@ -2612,6 +2699,7 @@ public partial class RoadPathfinder
             return false;
         }
         Vector2 world = CellCentre(facts.Landing);
+        if (m_journal != null) NoteBank(from, fromWorld, world);
         if (m_noJumps.Count > 0 && Banned(fromWorld, world))
             return false;
         if (m_gridOnly.Count > 0 && KnightJump(direction.x, direction.y) && GridOnlyAt(fromWorld, world))
@@ -3367,6 +3455,13 @@ public partial class RoadPathfinder
 /// </summary>
 public static class SearchStats
 {
+    /// <summary>A line of the timings: Info with PROCEDURALROADS_TIMINGS (<see cref="Enabled"/>), so it needs no other switch, else Debug.</summary>
+    internal static void Say(string line)
+    {
+        if (Enabled) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(line);
+        else ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(line);
+    }
+
     /// <summary>PROCEDURALROADS_TIMINGS: time the searches and print the generation's timing and
     /// tally lines. Off by default.</summary>
     internal static readonly bool Enabled = DebugSwitches.Flag("TIMINGS", false);
@@ -3383,6 +3478,7 @@ public static class SearchStats
         foreach (long[] a in new[] { s_count, s_found, s_maxed, s_iterations, s_ticks, s_maxedTicks }) System.Array.Clear(a, 0, a.Length);
         System.Threading.Interlocked.Exchange(ref s_meanderRows, 0);
         System.Threading.Interlocked.Exchange(ref s_cellRows, 0);
+        RoadPathfinder.ResetResumedCounts();
     }
 
     /// <summary>The meander rows the generation's pathfinders kept (RoadPathfinder.MeanderCost), each held until the
@@ -3458,6 +3554,8 @@ public static class SearchStats
         if (rows > 0)
             yield return System.FormattableString.Invariant(
                 $"meander rows kept (RoadPathfinder.MeanderCost, all finders): {rows}, about {rows * MeanderRowBytes / (1024.0 * 1024.0):F1} MB ({MeanderRowBytes} B a row, inline in the cell rows: {cells} cell rows with their water bits, about {cells * (long)RoadPathfinder.CellRowBytes / (1024.0 * 1024.0):F1} MB, {RoadPathfinder.CellRowBytes} B a row)");
+        long resumed = System.Threading.Interlocked.Read(ref RoadPathfinder.SearchesResumed);
+        if (resumed > 0) yield return $"searches gone on from an earlier one: {resumed}, {System.Threading.Interlocked.Read(ref RoadPathfinder.StepsResumed)} iterations not made again; journals at most {RoadPathfinder.MostBytes / (1024.0 * 1024.0):F0} MB a worker";
         for (int k = 0; k < Names.Length; k++)
         {
             if (s_count[k] == 0) continue;

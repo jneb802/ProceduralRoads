@@ -116,6 +116,37 @@ public sealed class ReleasedSavePolicyTests : IDisposable
         Assert.Equal(ReleasedCells, RoadSpatialGrid.GridCellsWithRoads);
     }
 
+    /// <summary>A released network with an earlier format's staircases beside it (another build's network, which 1.4.4 could not
+    /// read and generated over): none of them stands on the released roads, said without an error, and the record is kept.</summary>
+    [Fact]
+    public void AnEarlierFormatsStaircasesDoNotStandOnAReleasedNetwork()
+    {
+        const string Stairs = "ProceduralRoads_StairRuns";
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(3);
+        writer.Write(1);
+        foreach (float coordinate in new[] { 1f, 2f, 3f, 4f, 4f }) writer.Write(coordinate);
+        writer.Write(false);
+        writer.Write("");
+        writer.Write(1);
+        writer.Write((int)StructurePieceKind.StairStep);
+        writer.Write("stone_stair");
+        foreach (float value in new[] { 2f, 40f, 3f, 0f }) writer.Write(value);
+        writer.Write(false);
+        writer.Write(0);
+        byte[] record = stream.ToArray();
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        LegacyWorldTests.Metadata().Set(Stairs.GetStableHashCode(), record);
+
+        Open(released: true);
+
+        Assert.Empty(StairStructures.Runs);
+        Assert.True(RoadNetworkPersistence.StairRecordKept);
+        RoadLifecycleManager.OnPrepareSave();
+        Assert.Equal(record, RoadNetworkPersistence.SavedRecord(Stairs));
+    }
+
     /// <summary>Every full save over the released network leaves it as saved, an addition refused first; in this build's
     /// format the same save writes the crossings.</summary>
     [Theory]

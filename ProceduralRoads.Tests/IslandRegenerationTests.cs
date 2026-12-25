@@ -49,23 +49,9 @@ public class IslandRegenerationTests : System.IDisposable
     }
 
     /// <summary>A generation run to its end as the game's frames run it (<see cref="RoadLifecycleManager.Tick"/>),
-    /// each frame timed: the frames it took, and the longest. One already ended takes none.</summary>
-    private static (int frames, double longestMs) FinishLoad()
-    {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        int frames = 0;
-        double longest = 0;
-        while (RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 120)
-        {
-            var frame = System.Diagnostics.Stopwatch.StartNew();
-            RoadLifecycleManager.Tick();
-            longest = Math.Max(longest, frame.Elapsed.TotalMilliseconds);
-            frames++;
-            System.Threading.Thread.Sleep(1);
-        }
-        Assert.False(RoadLifecycleManager.IsGenerating, "the load-time generation did not finish in 120 s");
-        return (frames, longest);
-    }
+    /// none for one already ended.</summary>
+    private static void FinishLoad() =>
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the load-time generation did not end", RoadLifecycleManager.Tick);
 
     /// <summary>The world loads as the game loads it, a host's: the load-time generation starts
     /// (<see cref="RoadLifecycleManager"/>, under the loading screen) and the frames run it.</summary>
@@ -162,38 +148,48 @@ public class IslandRegenerationTests : System.IDisposable
     }
 
     /// <summary>At world load the main thread is never held for the choosing or the building: the call that
-    /// starts it returns before any road is built, and the frames go on, each short, while workers build the
-    /// network (the choosing once held the loading screen's main thread, so the harness's CLI answered nothing
-    /// for 30 s). With the load-time lifecycle the choosing is sliced on the main thread and the
-    /// building runs on workers; the locations are placed (LocationsFirst) from a frame, on the main thread.</summary>
+    /// starts it returns before any road is built, the choosing takes frames, and the frames go on while workers build the
+    /// network: with every island held on its worker, each frame still returns, and no road is there. The locations are placed
+    /// (LocationsFirst) from a frame, on the main thread.</summary>
     [Fact]
     public void LoadTimeGenerationKeepsTheFramesGoingWhileWorkersBuildTheRoads()
     {
         SetUp();
+        using var building = new System.Threading.ManualResetEventSlim();
+        using var goes = new System.Threading.ManualResetEventSlim();
         try
         {
             int main = Environment.CurrentManagedThreadId;
             var chosenOn = new List<int>();
             IEnumerable<bool> Record() { chosenOn.Add(Environment.CurrentManagedThreadId); yield break; }
             RoadNetworkGenerator.LocationsFirst = (_, _) => Record();
-            var started = System.Diagnostics.Stopwatch.StartNew();
+            int builtOnMain = 0;
+            RoadNetworkGenerator.IslandBuildsForTests = (_, _) =>
+            {
+                if (Environment.CurrentManagedThreadId == main) builtOnMain++;
+                building.Set();
+                if (Environment.CurrentManagedThreadId != main) Hang.For(goes, "the test did not let the islands go");
+            };
 
             StartLoad();
 
-            double startMs = started.Elapsed.TotalMilliseconds;
+            Assert.True(RoadLifecycleManager.IsGenerating);
+            Assert.False(building.IsSet, "a road was being built before a frame");
+            int frames = 0;
+            Hang.Until(() => building.IsSet, "no island was built", () => { RoadLifecycleManager.Tick(); frames++; });
+            Assert.True(frames > 2, $"the choosing took {frames} frame(s)");
+            for (int frame = 0; frame < 20; frame++) RoadLifecycleManager.Tick();
             Assert.True(RoadLifecycleManager.IsGenerating);
             Assert.False(RoadNetworkGenerator.RoadsAvailable);
-            var (frames, longest) = FinishLoad();
-            double total = started.Elapsed.TotalMilliseconds;
+            goes.Set();
+            FinishLoad();
+            Assert.Equal(0, builtOnMain);
             Assert.True(RoadNetworkGenerator.RoadsAvailable);
             Assert.True(RoadSpatialGrid.TotalRoadPoints > 0);
             // Locations are placed (LocationsFirst) on the main thread, from a frame.
             Assert.Equal(new[] { main }, chosenOn);
-            Assert.True(frames > 2, $"{frames} frame(s) over {total:F0} ms");
-            Assert.True(startMs < total / 2 && longest < total / 2,
-                $"the start held the main thread {startMs:F0} ms and the longest frame {longest:F0} ms of {total:F0} ms");
         }
-        finally { RoadNetworkGenerator.LocationsFirst = null; TearDown(); }
+        finally { goes.Set(); RoadNetworkGenerator.IslandBuildsForTests = null; RoadNetworkGenerator.LocationsFirst = null; TearDown(); }
     }
 
     /// <summary>At world load the roads wait for the locations that are placed first ("locations first"):
@@ -217,9 +213,7 @@ public class IslandRegenerationTests : System.IDisposable
             RoadNetworkGenerator.LocationsFirst = Hold;
 
             StartLoad();
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (RoadLifecycleManager.Progress.PreparationStage != PredictingStage && RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 30)
-                RoadLifecycleManager.Tick();
+            Hang.Until(() => RoadLifecycleManager.Progress.PreparationStage == PredictingStage || !RoadLifecycleManager.IsGenerating, "the locations were not asked for", RoadLifecycleManager.Tick);
             for (int frame = 0; frame < 10; frame++) RoadLifecycleManager.Tick();
 
             Assert.True(RoadLifecycleManager.IsGenerating);

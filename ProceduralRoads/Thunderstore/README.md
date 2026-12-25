@@ -2,88 +2,105 @@
 
 # Procedural Roads
 
-Adds roads between dungeons, settlements, ruins, boss altars and quest locations. Roads and stairs are 4 m wide. You'll find fords and ruined bridges along the way and Dvergr viaducts in the Mistlands. You can repair the bridges and stairs with your hammer.
+Generates a network of roads throughout the Valheim world. Increases world generation time. You'll find ruined wood and stone bridges over rivers, staircases that follow the hillside and Dvergr viaducts in the Mistlands.
 
-## Updating to 2.0
+For Valheim 1.0.32 install BepInExPack Valheim 5.4.2360 and Jotunn 2.30.3.
 
-**Update the server and everyone using Procedural Roads together.** Anyone still on 1.x will get a message to update. You can also install it on the server only. Players without the mod can join.
+Thanks to [Tys von Gaza](https://github.com/tvongaza) for writing most of 2.0!
 
-Your 1.x world keeps its roads. Updating won't extend them or rebuild them. If you want the new roads on unexplored islands, run `road_regen_islands` and check the list before you confirm.
+## Features
 
-## Installation
+- Adds road networks throughout the world.
+- Roads on the same island can join up, pass under arches and take you right up to the door of a dungeon.
+- Roads and stairs are 4 meters wide. You can repair bridges and stairs with your hammer.
+- Roads are generated per island. The IslandRoadPercentage setting controls what percentage of islands the mod will *attempt* to generate roads on.
+- API for mod developers to register their locations for road network connection.
+- Support for custom locations from Expand World Data or other mods.
+- Anonymous analytics to help improve the mod (opt-out available in config).
+- You can install the mod on the server only. Players without the mod can join and use the roads.
+- Checkout my youtube video showcasing the mod. Click the banner image above.
 
-For Valheim 1.0.32, install BepInExPack Valheim 5.4.2360 and Jotunn 2.30.3. If you're installing manually, put `ProceduralRoads.dll` in `BepInEx/plugins`.
+## Road generation process
+- Road generation starts after all locations have been placed.
+- First we detect all the islands in the world. 
+- With road generation on, we start with the starter island. By default the mod tries to spread the rest evenly across biomes.
+- Within the island, we find locations and build a network of roads between them. Some locations are prioritized over others, such as bosses and dungeons. Some locations are excluded entirely.
+- Once we have locations, we use A* pathfinding to find a route between them. Roads can cross rivers at fords or bridges.
+- Once a road is defined, paint it as a stone path and smooth its height to fit the surrounding terrain.
 
-## When do I get roads?
-
-On a new world hosted from the game, you'll see **Play now** once the starter island and nearby islands have roads. You can wait for all the roads or start playing and let the rest finish in the background. You'll get the same roads either way.
-
-Dedicated servers build all the roads before anyone joins by default. Set `StagedGeneration` to On to let players in sooner. Generation uses a lot of memory and CPU. I suggest generating the world on your fastest machine and copying it over once it's done.
-
-If you've already explored a world without roads, you can back it up and add roads through explored land too, stick to new areas or skip generation. Roads go around zones where you've built or changed the terrain. Dedicated servers include explored land by default.
+## Instructions
+- Roads will automatically generate for new worlds. 
+- If you're hosting a new world from the game, click Play now once the starter island and nearby islands have roads. The rest will generate in the background.
+- In tests on new worlds it took about 9 to 25 minutes to get to Play now. The rest took another 1 hour 21 minutes on a Windows PC and up to 9 hours 19 minutes on an 8 GB Mac mini.
+- Dedicated servers generate all roads before anyone joins by default. Set `StagedGeneration` to On to let players join sooner.
+- If you're updating from 1.x, update the server to 2.0. Anyone still using 1.x will need to update or disable the mod to join.
+- Your 1.x world keeps its roads. To get 2.0 roads, start a new world or use `road_regen_islands` on unexplored islands.
+- Please make a backup before adding roads to an existing world! 
+- If you've already explored a world without roads, you can add roads to explored areas too, only add them to new areas or skip generation. Roads avoid areas where you've built or changed the terrain.
+- To add roads to an existing world, use the road_generate command shown below. This only works if the world has no road network yet. You can validate using the road_pins command to see where roads were placed. Then you can use road_clearpins to remove the road_pins on your map.
 
 ## Configuration
 
 Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or server settings apply.
 
-2.0 removes `RoadWidth` and `PathfindingMaxIterations` from your config. Both are fixed now. `WorldDestinationBudget` replaces `MaxLocationsPerIsland`.
+2.0 removes `RoadWidth` and `PathfindingMaxIterations`. Both are fixed now. `WorldDestinationBudget` replaces `MaxLocationsPerIsland`.
 
 | Setting | Default | Range | Description |
 |---------|---------|-------|-------------|
-| `IslandRoadPercentage` | 33 | 0-100 | Percentage of islands the mod will attempt to generate roads on (starter island guaranteed, the rest chosen by `IslandSelectionMode`). 0 disables generation. Setting this to 100 does not guarantee every island will have roads. See "Why some islands have no roads" below. |
-| `WorldDestinationBudget` | 272 | 50-2000 | World target. Each selected island gets at least four slots even if that exceeds the target. Remaining slots are shared by land area and rounded per island. Required locations can exceed the quota, and too few candidates can leave slots unused. Higher targets can increase generation and loading time. Lower IslandRoadPercentage to select fewer islands. |
-| `IslandSelectionMode` | RandomBiomeEqualSpread | Random, LargestFirst, RandomBiomeEqualSpread, LargestFirstBiomeEqualSpread | Which islands fill `IslandRoadPercentage`. Random: drawn by the world seed, weighted by island land. LargestFirst: the largest islands. RandomBiomeEqualSpread: drawn by the world seed while keeping the chosen land about equal across Meadows, Black Forest, Swamp, Mountains, Plains and Mistlands. LargestFirstBiomeEqualSpread: the largest islands with that same balance. The number of islands and destinations is the same in every mode. |
-| `CustomLocations` | *(empty)* | | Comma-separated list of location names (exact case) to include in road generation. Use this for locations added by Expand World Data or other mods. |
-| `RequiredLocations` | *(empty)* | | Comma-separated list of location names that are always destinations, past `WorldDestinationBudget`. An island holding one always gets roads (unless `IslandRoadPercentage` is 0). A listed name counts as a custom location too. |
-| `ExcludedDestinationBiomes` | AshLands, DeepNorth | biome names, comma-separated, or None | Biomes whose locations are never chosen as destinations. Roads may still pass through them. Ashlands and Deep North islands hold no other biome, so with the default list roads do not reach them at all. |
-| `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What the first load of a world explored before it had roads does. A dedicated server takes IncludeExplored when set to Ask. |
-| `StagedGeneration` | Off | On, Off | Build distant islands while players are online. Always on for worlds hosted from the game. |
+| `IslandRoadPercentage` | 33 | 0-100 | Percentage of islands the mod will attempt to generate roads on. 0 disables road generation. Setting this to 100 does not guarantee every island will have roads. See "Why some islands have no roads" below. |
+| `WorldDestinationBudget` | 272 | 50-2000 | Target number of locations to connect across the whole world. Larger islands get a bigger share. |
+| `IslandSelectionMode` | RandomBiomeEqualSpread | Random, LargestFirst, RandomBiomeEqualSpread, LargestFirstBiomeEqualSpread | Select islands randomly or start with the largest islands first. The EqualSpread options balance the amount of land picked in each biome. |
+| `CustomLocations` | *(empty)* | | Comma-separated list of location names to include in road generation. Use this for locations added by Expand World Data or other mods. Custom locations are prioritized at the same level as dungeons. |
+| `RequiredLocations` | *(empty)* | | Comma-separated list of locations to include even if you go over the budget. The mod still needs to find a route. |
+| `ExcludedDestinationBiomes` | AshLands, DeepNorth | Comma-separated biome names or None | Roads can pass through these biomes but won't pick locations in them. |
+| `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What to do the first time you load an explored world without roads. Dedicated servers use IncludeExplored for Ask. |
+| `StagedGeneration` | Off | On, Off | Generate roads on distant islands while players are online. Always on when hosting from the game. |
+| `StagedFirstLoadRadius` | 2000 | 0-20000 | With staged generation on, islands within this many meters of spawn get roads before you start playing. Set to 0 for just the starter island. |
+| `Weathered` | true | true, false | Generate bridges, stairs and viaducts as ruins. Set to false to build them intact. Gaps for boats stay open either way. |
+| `Enabled` (Analytics) | On | On, Off | Set to Off to disable anonymous analytics. |
+| `InstanceID` (Analytics) | Random | | Random ID for analytics. |
 
-| `StagedFirstLoadRadius` | 2000 | 0-20000 | A hosted world's first load, and a dedicated server's with `StagedGeneration` On: how far from the spawn, in metres, an island may be for its roads to be built before play. The starter island always is. 0 builds it alone. |
-| `Weathered` (section Structures) | true | true, false | Whether road structures (bridges, Dvergr viaducts, and staircases) are built as old ruins players can repair (some pieces missing, every piece worn). When false, they are built whole and at full health (a bridge's gap for boats stays open either way). Saved with the network when it is generated. |
-| `Enabled`, `InstanceID` (section Analytics) | On, random | | One anonymous ping when the game starts. Set `Enabled` to Off to stop it. |
-
-The config reloads when you edit it. Changes apply to future generation. Rebuilt islands and manual roads keep the world's original `Weathered` setting.
-
-## Staged generation
-
-Run `road_staged` to see what's left. The slowest islands go first until someone joins. Then the islands closest to players get priority. Generation pauses if your frame rate drops.
-
-After a quit or crash, unfinished islands resume from checkpoints in `<world>.roads-checkpoints/`. The folder goes away once they're done. Updating the game or mod can restart work on unfinished islands.
-
-You can add manual roads on finished islands. Wait for all islands to finish before using `road_generate` or `road_regen_islands`.
+Changes apply to future road generation. Rebuilding islands keeps the original `Weathered` setting.
 
 ## Why some islands have no roads
-
 Even with IslandRoadPercentage set to 100, some islands may not receive roads. This setting controls which islands the mod *attempts* to place roads on, but road generation can still fail for several reasons:
 
-- **Not enough key locations**: roads are built between recognized points of interest (bosses, dungeons, crypts, etc.). If an island has fewer than 2 recognized locations, no road network can be created.
-- **Terrain is impassable**: if no route between two locations holds the grade and location rules, that road is not built.
-- **Search limit**: a road's search has a fixed budget. A complex or very long route may run out of it.
-- **Island is too small**: very small landmasses are not detected as islands.
+- **Not enough key locations** — Roads are built between recognized points of interest (bosses, dungeons, crypts, etc.). If an island has fewer than 2 recognized locations, no road network can be created.
+- **Terrain is impassable**. If there is no viable path between two locations, that road will not be generated.
+- **Pathfinding iteration limit**. Complex or long-distance routes may require more iterations than the fixed limit allows.
+- **Island is too small** — Very small landmasses are not detected as islands during the island detection phase.
 
 To improve road coverage, try raising `WorldDestinationBudget` and adding location names to `CustomLocations`.
 
-## Console commands
+## Console Commands
 
-`road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone. The others need cheats enabled (`devcommands`). `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
+Anyone can use `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest`. All other commands require cheats enabled (`devcommands`).
 
 | Command | Description |
 |---------|-------------|
-| `road_generate [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Generate the network on a world that has none. The land explored so far is treated as you choose: `IncludeExplored` (the default) backs up the world and builds through it, round your buildings and terrain edits. `NewZonesOnly` builds only in land explored from now on. `Skip` does nothing. |
-| `road_regen_islands [x z] [force]` | Build every unexplored island again (or the one at x z), keeping the rest. It first lists what it would build again. Run it again within 2 minutes, or add `force`. |
-| `road_connect [x z] [budget <steps>] [force]` | Join the network on your island from where you stand (or x z). |
-| `road_path x,z x,z ... [budget <steps>] [force]` | Build a road through the given points in order. |
-| `road_mark add\|list\|undo\|build\|clear\|cancel` | Collect waypoints while exploring, then build a road through them. `cancel` stops a running search. |
-| `road_progress` | Generation phase and island count. |
-| `road_topology [all]`, `road_topology_nearest [radius]` | The road network as other mods see it, and the road nearest you. |
-| `road_staged` | While islands are built in the background (a hosted world after Play now, or `StagedGeneration` On): islands left, the ones being built, and failures. |
-| `road_pins` | Place map pins at road start points. |
+| `road_generate [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Generate roads for an existing world without roads. Use NewZonesOnly to leave explored areas alone. |
+| `road_regen_islands [x z] [force]` | List unexplored islands to rebuild or specify one island at x z. Run the same command again within 2 minutes to confirm. |
+| `road_pins` | Place map pins at road start points for visualization. |
 | `road_islands` | Detect islands and place pins at their centers. |
 | `road_clearpins` | Remove all map pins added by ProceduralRoads. |
+| `road_connect [x z] [budget <steps>] [force]` | Connect your position or the coordinates you give to the road network on your island. |
+| `road_path x,z x,z ... [budget <steps>] [force]` | Build a road through the points in order. |
+| `road_mark add\|list\|undo\|build\|clear\|cancel` | Mark points as you explore and build a road through them. Use cancel to stop the search. |
+| `road_progress` | Show road generation progress. |
+| `road_staged` | Show which islands are left, in progress or failed. |
+| `road_topology [all]` | Show the road network as other mods see it. |
+| `road_topology_nearest [radius]` | Show the road nearest you. |
 
-Manual roads (`road_connect`, `road_path`, `road_mark build`) are built only while no other players are connected, follow the same rules as generated roads, and go round zones players changed unless `force` is given. `budget <steps>` lets the search go further than the default 30,000 steps. Marks inside protected places are rejected right away.
+Run generation and manual road commands on the host or server. Wait for all islands to finish before using `road_generate` or `road_regen_islands`. You can build manual roads on finished islands when no other players are connected.
 
-## Donations
+## Donations/Tips
+I make mods because I enjoy it and want to make Valheim more enjoyable for everyone. If you feel like saying thanks you can tip me here.
 
-I make mods because I enjoy it. If you'd like to say thanks you can [tip me here](https://ko-fi.com/warpalicious).
+| My Ko-fi: | [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/warpalicious) |
+|-----------|---------------|
+
+## Source Code
+Source code is available on Github.
+
+| Github Repository: | <img height="18" src="https://github.githubassets.com/favicons/favicon-dark.svg"></img><a href="https://github.com/jneb802/ProceduralRoads"> Procedural Roads</a> |
+|-----------|---------------|

@@ -454,6 +454,65 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
     }
 
+    /// <summary>The second of a pair paused for memory: no other starts beside the first until that has ended, though the memory would
+    /// hold every island left, neither while the paused one is still stopping nor once it has stopped. Then the queue goes on.</summary>
+    [Fact]
+    public void AfterAPauseForMemoryTheOlderIslandGoesOnAloneHoweverMuchMemoryIsFree()
+    {
+        FourIslands();
+        using var pair = new PairReads();
+        RoadParallel.Configured = 16;
+        BeginStaged();
+        var home = new[] { (-1800f, 0f) };
+        using var maySeeItsStop = new System.Threading.ManualResetEventSlim();
+        var entered = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        bool all = false;
+        RoadNetworkGenerator.IslandBuildsForTests = (number, _) =>
+        {
+            entered[number] = true;
+            while (!System.Threading.Volatile.Read(ref all))
+            {
+                if (maySeeItsStop.IsSet) CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Sleep(2);
+            }
+        };
+        try
+        {
+            // The first is let start before the second is offered, as after its minute alone.
+            StagedIslands.PairAfterSeconds = double.MaxValue;
+            TickUntil(home, () => entered.Count == 1);
+            StagedIslands.PairAfterSeconds = 0;
+            TickUntil(home, () => entered.Count == 2);
+            StagedIslands.Attempt first = StagedIslands.Building[0], second = StagedIslands.Building[1];
+            pair.Room = GenerationMemory.PairRoom.None;
+            TickUntil(home, () => second.PausedForMemory);
+
+            GenerationMemory.AvailableBytes = () => 64L << 30;
+            pair.Room = GenerationMemory.PairRoom.Fits;
+            Assert.True(RoadParallel.AnotherIsland(2), "the workers hold no third island");
+            // Longer than the memory is read, the paused one still stopping, then gone.
+            void NoneStarts(params StagedIslands.Attempt[] building)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (clock.Elapsed.TotalSeconds < 1.5) { StagedIslands.Tick(home); Assert.Equal(building, StagedIslands.Building); }
+            }
+            NoneStarts(first, second);
+            maySeeItsStop.Set();
+            TickUntil(home, () => second.Drained);
+            NoneStarts(first);
+            Assert.Equal(3, StagedIslands.Left);
+
+            System.Threading.Volatile.Write(ref all, true);
+            TickUntil(home, () => !StagedIslands.Holds);
+        }
+        finally
+        {
+            System.Threading.Volatile.Write(ref all, true);
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            StagedIslands.End();
+        }
+    }
+
     /// <summary>A second island offered, as a pair or with memory to spare, while every one left waits for players: the memory is read
     /// once a second, not a frame.</summary>
     [Theory]

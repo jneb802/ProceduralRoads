@@ -219,8 +219,7 @@ public class LoadDecisionTests : System.IDisposable
         WorldDataArrives();
 
         Assert.True(RoadLifecycleManager.IsGenerating);
-        Assert.True(System.Threading.SpinWait.SpinUntil(() =>
-        { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
         Assert.True(RoadNetworkGenerator.RoadsGenerated, "a world with no saved roads did not get any");
         Assert.False(RoadNetworkGenerator.RoadsLoadedFromZDO);
     }
@@ -235,8 +234,7 @@ public class LoadDecisionTests : System.IDisposable
         zones.LocationsGenerated = true;
         Assert.True(RoadLifecycleManager.IsGenerating);
         Assert.False(RoadNetworkGenerator.RoadsAvailable);
-        Assert.True(System.Threading.SpinWait.SpinUntil(() =>
-        { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
     }
 
@@ -260,8 +258,7 @@ public class LoadDecisionTests : System.IDisposable
         else
         {
             Assert.True(RoadLifecycleManager.IsGenerating);
-            Assert.True(System.Threading.SpinWait.SpinUntil(() =>
-            { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 10000));
+            Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
             Assert.True(RoadNetworkGenerator.RoadsGenerated);
         }
     }

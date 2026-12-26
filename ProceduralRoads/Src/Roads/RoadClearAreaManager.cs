@@ -254,17 +254,26 @@ public static class RoadClearAreaManager
     internal static HashSet<Vector2s> ZonesReached(int sinceAppend = -1)
     {
         var zones = new HashSet<Vector2s>();
-        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.SnapshotAllRoadPoints())
+        // A road's points follow one another through the same few zones: those of the last point's found already are not asked again.
+        (int x0, int x1, int y0, int y1) last = default;
+        var found = new List<Vector2s>();
+        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.SnapshotRoadPointsSince(sinceAppend))
         {
             if (!roadPoint.Walked || sinceAppend >= 0 && roadPoint.addition <= sinceAppend)
                 continue;
             float reach = Beyond + roadPoint.w * 0.5f;
-            var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(roadPoint.p, reach);
-            for (int y = y0; y <= y1; y++)
-                for (int x = x0; x <= x1; x++)
+            var range = RoadConstants.ZonesWithin(roadPoint.p, reach);
+            if (range != last) { last = range; found.Clear(); }
+            for (int y = range.y0; y <= range.y1; y++)
+                for (int x = range.x0; x <= range.x1; x++)
                 {
+                    bool known = false;
+                    foreach (Vector2s had in found) if (had.x == x && had.y == y) { known = true; break; }
+                    if (known) continue;
                     var zone = new Vector2s(x, y);
-                    if (!zones.Contains(zone) && Gathers(ZoneSystem.GetZonePos(zone), roadPoint, sinceAppend)) zones.Add(zone);
+                    if (!Gathers(ZoneSystem.GetZonePos(zone), roadPoint, sinceAppend)) continue;
+                    zones.Add(zone);
+                    found.Add(zone);
                 }
         }
         return zones;

@@ -13,8 +13,8 @@ namespace ProceduralRoads
     {
         private static void Prefix(ZNetPeer peer, ref ZNet __instance)
         {
-            // A client's new connection: nothing an earlier server said about versions is shown for this one.
-            if (!__instance.IsServer()) JoinHold.Connecting();
+            // A client's new connection: nothing an earlier server said is shown for this one.
+            if (!__instance.IsServer()) JoinHold.Connecting(peer.m_rpc);
             // Register version check call
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Registering version RPC handler");
             peer.m_rpc.Register($"{ProceduralRoadsPlugin.ModName}_VersionCheck",
@@ -22,9 +22,7 @@ namespace ProceduralRoads
 
             // Make calls to check versions
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Invoking version check");
-            ZPackage zpackage = new();
-            zpackage.Write(RpcHandlers.LocalVersion);
-            peer.m_rpc.Invoke($"{ProceduralRoadsPlugin.ModName}_VersionCheck", zpackage);
+            peer.m_rpc.Invoke($"{ProceduralRoadsPlugin.ModName}_VersionCheck", PeerFormat.Say());
         }
     }
 
@@ -35,20 +33,17 @@ namespace ProceduralRoads
         {
             if (!__instance.IsServer()) return true;
             // A modded client's version reply is queued before PeerInfo.
-            RpcHandlers.OtherVersionPeers.TryGetValue(rpc, out string? version);
-            if (JoinHold.Refuse(rpc, version)) return false;
-            if (RpcHandlers.ValidatedPeers.Contains(rpc)) return true;
-            string mod = ProceduralRoadsPlugin.ModName;
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(version != null
-                ? $"A peer with {mod} {version} joined: it receives the roads as vanilla terrain"
-                : $"A peer without {mod} joined: it receives the roads as vanilla terrain");
+            PeerFormat peer = PeerFormat.Of(rpc);
+            if (JoinHold.Refuse(rpc, peer)) return false;
+            if (!peer.GetsTheNetwork)
+                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"A peer without {ProceduralRoadsPlugin.ModName} joined: it receives the roads as vanilla terrain");
             return true;
         }
 
         private static void Postfix(ZRpc rpc, ZNet __instance)
         {
-            // A validated peer whose PeerInfo the game took (it has its id and is routed to): sent the network, once.
-            if (__instance.IsServer() && RpcHandlers.ValidatedPeers.Contains(rpc) && __instance.GetPeer(rpc) is { } joined && joined.IsReady())
+            // A peer that reads the network, whose PeerInfo the game took (it has its id and is routed to): sent it, once, in the frame it is written by.
+            if (__instance.IsServer() && PeerFormat.Of(rpc).GetsTheNetwork && __instance.GetPeer(rpc) is { } joined && joined.IsReady())
                 RoadNetworkSync.Publish();
         }
     }
@@ -74,53 +69,20 @@ namespace ProceduralRoads
         private static void Prefix(ZNetPeer peer, ref ZNet __instance)
         {
             if (!__instance.IsServer()) return;
-            // Remove peer from validated list
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                $"Peer ({peer.m_rpc.m_socket.GetHostName()}) disconnected, removing from validated list");
-            _ = RpcHandlers.ValidatedPeers.Remove(peer.m_rpc);
+            PeerFormat.Forget(peer.m_rpc);
             RoadNetworkSync.PeerLeft(peer.m_uid);
-            _ = RpcHandlers.OtherVersionPeers.Remove(peer.m_rpc);
         }
     }
 
     public static class RpcHandlers
     {
-        public static readonly List<ZRpc> ValidatedPeers = new();
-        /// <summary>Peers that answered the version check with another version.</summary>
-        internal static readonly Dictionary<ZRpc, string> OtherVersionPeers = new();
-        internal static readonly string LocalVersion = ProceduralRoadsPlugin.ModVersion;
-
         public static void RPC_ProceduralRoads_Version(ZRpc rpc, ZPackage pkg)
         {
-            string version = pkg.ReadString();
-
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("Version check, local: " +
-                                                                LocalVersion +
-                                                                ",  remote: " + version);
-            if (!ZNet.instance.IsServer()) JoinHold.ServerVersion(version);
-            if (version != LocalVersion)
-            {
-                if (!ZNet.instance.IsServer()) return;
-                ValidatedPeers.Remove(rpc);
-                OtherVersionPeers[rpc] = version;
-            }
-            else
-            {
-                if (!ZNet.instance.IsServer())
-                {
-                    // Enable mod on client if versions match
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                        "Received same version from server!");
-                }
-                else
-                {
-                    // Add client to validated list
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
-                        $"Adding peer ({rpc.m_socket.GetHostName()}) to validated list");
-                    OtherVersionPeers.Remove(rpc);
-                    if (!ValidatedPeers.Contains(rpc)) ValidatedPeers.Add(rpc);
-                }
-            }
+            PeerFormat peer = PeerFormat.Read(pkg);
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
+                $"Version check, local: {ProceduralRoadsPlugin.ModVersion},  remote: {peer.Version}" + (peer.GetsTheNetwork ? $" (road messages in format {peer.Number})" : ""));
+            if (ZNet.instance.IsServer()) PeerFormat.Heard(rpc, peer);
+            else JoinHold.ServerVersion(peer.Version!);
         }
     }
 }

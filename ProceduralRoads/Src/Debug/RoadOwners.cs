@@ -78,6 +78,13 @@ public static class RoadOwners
         lock (s_gate) if (s_pieces.Count > count) s_pieces.RemoveRange(count, s_pieces.Count - count);
     }
 
+    /// <summary>Removes all debug owner entries recorded for <paramref name="road"/> (called when a manual road commit is reverted).</summary>
+    internal static void ForgetByRoad(string road)
+    {
+        if (string.IsNullOrEmpty(road)) return;
+        lock (s_gate) s_pieces.RemoveAll(p => p.road == road);
+    }
+
     /// <summary>One line per stored piece with points within <paramref name="radius"/> of (<paramref name="x"/>,
     /// <paramref name="z"/>), nearest first: its road, what it is, how many of its points are within reach, the nearest, and
     /// the piece's ends.</summary>

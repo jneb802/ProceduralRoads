@@ -37,6 +37,8 @@ public static partial class RoadSpatialGrid
         /// <see cref="CommitAppend"/>'s return): what the network's length is summed from again when roads are forgotten
         /// (<see cref="ForgetOn"/>, <see cref="KeptLength"/>).</summary>
         public readonly float Length;
+        /// <summary>A road forgotten in place (<see cref="EmptyLaid"/>): its number stays taken, and nothing of it is read.</summary>
+        public bool Emptied => Island < 0;
         public LaidRoad(Vector2[][] pieces, int island, int phase, int order, string? label, bool manual, float length)
         { Pieces = pieces; Island = island; Phase = phase; LaidBy = order; Label = label; Manual = manual; Length = length; }
     }
@@ -145,7 +147,7 @@ public static partial class RoadSpatialGrid
     {
         var seen = new List<int>(s_laid.Count);
         for (int r = 0; r < s_laid.Count; r++)
-            if (view.SeesAll || view.Sees(s_laid[r].Island)) seen.Add(r);
+            if (!s_laid[r].Emptied && (view.SeesAll || view.Sees(s_laid[r].Island))) seen.Add(r);
         return seen;
     }
 
@@ -292,6 +294,28 @@ public static partial class RoadSpatialGrid
         }
     }
 
+    /// <summary>Removes the manual laid road with <paramref name="label"/> (called by <see cref="RoadNetworkCommitLog.TryRevertCommit"/>)
+    /// and re-indexes <see cref="s_laidCells"/> cleanly.</summary>
+    internal static bool ForgetLaidByLabel(string label)
+    {
+        if (string.IsNullOrEmpty(label)) return false;
+        lock (m_recordGate)
+        {
+            int idx = -1;
+            for (int i = s_laid.Count - 1; i >= 0; i--)
+                if (s_laid[i].Manual && s_laid[i].Label == label) { idx = i; break; }
+            if (idx < 0) return false;
+            var remaining = new List<LaidRoad>(s_laid.Count - 1);
+            for (int i = 0; i < s_laid.Count; i++)
+                if (i != idx) remaining.Add(s_laid[i]);
+            s_laid.Clear();
+            s_laidCells.Clear();
+            s_laidCount = 0;
+            foreach (LaidRoad r in remaining) AddLaid(r);
+            return true;
+        }
+    }
+
     /// <summary>A save's record that could not be read (RoadNetworkPersistence.ReadOrKeep): none held, as <see cref="ClearLaid"/>,
     /// and the network's committed length no longer summed from it (<see cref="s_laidCoversLength"/>).</summary>
     internal static void ForgetUnreadLaid()
@@ -312,7 +336,7 @@ public static partial class RoadSpatialGrid
     /// judge, by reflection), never by the mod.</summary>
     internal static int LaidCount
     {
-        get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return view.SeesAll ? s_laid.Count : SeenLaid(view).Count; }
+        get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return SeenLaid(view).Count; }
     }
 
     /// <summary>Laid road <paramref name="road"/> of those this thread sees: its label and its pieces' points in travel order
@@ -322,7 +346,7 @@ public static partial class RoadSpatialGrid
         CrossIslandReads.View view = CrossIslandReads.Capture();
         lock (m_recordGate)
         {
-            int r = view.SeesAll ? road : SeenLaid(view)[road];
+            int r = SeenLaid(view)[road];
             return (s_laid[r].Label, s_laid[r].Pieces);
         }
     }
@@ -582,6 +606,42 @@ public static partial class RoadSpatialGrid
     internal static void ClearLaid()
     {
         lock (m_recordGate) { s_laid.Clear(); s_laidCount = 0; s_laidCells.Clear(); s_laidPhase = 0; s_laidPhaseIslands = false; s_laidCoversLength = true; }
+    }
+
+    /// <summary>The roads <paramref name="going"/> takes (hidden islands', <see cref="Going.Hidden"/>) out of the record in place, every
+    /// other road keeping its number: the worker of an island being built holds the numbers of its own roads from one read to the
+    /// next (<see cref="LaidEnd"/>). An emptied place goes when the record is next made again (<see cref="ForgetOn(Going, int?)"/>,
+    /// <see cref="ClearLaid"/>).</summary>
+    private static void EmptyLaid(Going going)
+    {
+        lock (m_recordGate)
+        {
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                if (laid.Emptied || !going.ByTag(laid.Island)) continue;
+                s_laid[r] = new LaidRoad(System.Array.Empty<Vector2[]>(), -1, laid.Phase, laid.LaidBy, null, false, 0f);
+                foreach (Vector2[] piece in laid.Pieces)
+                    foreach (Vector2 p in piece)
+                        if (s_laidCells.TryGetValue(LaidCell(p), out var list))
+                        {
+                            list.RemoveAll(e => e.road == r);
+                            if (list.Count == 0) s_laidCells.Remove(LaidCell(p));
+                        }
+            }
+        }
+    }
+
+    /// <summary>Every laid road carries <paramref name="tag"/> from now on (<see cref="ForgetOn(Going, int?)"/>, nothing going):
+    /// its place, its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>) stay.</summary>
+    private static void RetagLaid(int tag)
+    {
+        lock (m_recordGate)
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                s_laid[r] = new LaidRoad(laid.Pieces, tag, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length);
+            }
     }
 
     /// <summary>Some laid roads' lines (their pieces' segments, a one-point piece as a point), filed by cell, for whether a point

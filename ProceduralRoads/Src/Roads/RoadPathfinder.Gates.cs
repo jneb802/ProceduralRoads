@@ -194,7 +194,7 @@ public partial class RoadPathfinder
                 continue;
             if (m_lastGated is GatedCrossing { PendingViaduct: not null } pending) { Defer(pending, openSet, deferBounds, iteration); continue; }
             if (m_lastGated is GatedCrossing { NearStair: true } sx) { if (!atStart) OfferFromStair(sx, currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound); continue; }
-            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, c => startAt.ContainsKey(c), onlyPinned: atStart);
+            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, startAt.ContainsKey, onlyPinned: atStart);
         }
     }
 

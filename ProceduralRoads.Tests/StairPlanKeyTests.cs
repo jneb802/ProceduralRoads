@@ -37,24 +37,6 @@ public class StairPlanKeyTests : IDisposable
         public override int GetSeed() => 76;
     }
 
-    /// <summary>The valley, its ground read by the road's own thread held from when it has offered a layout ahead
-    /// (RoadStairRuns.LayoutsAhead.Offered) until a worker has laid one (LayoutsAhead.Laid): a layout laid ahead is then ready
-    /// before the road asks for it, however the threads are scheduled. Unheld, the road could lay every rung itself before a
-    /// worker finished one, and nothing was laid ahead.</summary>
-    private sealed class AheadGate : SharedFloorValleyWorld
-    {
-        private int _owner = -1, _offered, _laid;
-        internal void Arm(int offered, int laid) { _offered = offered; _laid = laid; _owner = Environment.CurrentManagedThreadId; }
-        private static int Offered => System.Threading.Volatile.Read(ref RoadStairRuns.LayoutsAhead.Offered);
-        private static int Laid => System.Threading.Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid);
-        public override float GetHeight(float wx, float wy)
-        {
-            if (Environment.CurrentManagedThreadId == _owner && Offered > _offered && Laid <= _laid)
-                Assert.True(System.Threading.SpinWait.SpinUntil(() => Laid > _laid, 60000), "a layout was offered ahead and none laid in 60 s");
-            return base.GetHeight(wx, wy);
-        }
-    }
-
     /// <summary>The road through a valley (StairRowLayTests.ValleyRoad): down to the bottom at index 4, up to index 6.</summary>
     private static readonly List<Vector2> ValleyRoad = new()
     {
@@ -292,12 +274,13 @@ public class StairPlanKeyTests : IDisposable
 
     /// <summary>
     /// The last island's later layouts laid ahead on spare workers (RoadStairRuns.LayoutsAhead) are the ones its own worker
-    /// lays: a road laid with them gets the staircases it gets laid on one thread, and a layout laid ahead is taken.
+    /// lays: a road laid with them gets the staircases it gets laid on one thread, and a layout laid ahead is taken. The road goes on
+    /// only once the workers have laid every layout it offered: each is ready before the road asks for it.
     /// </summary>
     [Fact]
     public void ARoadsStaircasesLaidAheadAreThoseItsOwnWorkerLays()
     {
-        var world = new AheadGate();
+        var world = new SharedFloorValleyWorld();
         _scope.WithWorld(world);
         var steps = new List<(Vector2 from, Vector2 to)> { (ValleyRoad[3], ValleyRoad[4]), (ValleyRoad[4], ValleyRoad[5]), (ValleyRoad[5], ValleyRoad[6]) };
         RoadStairRuns.ResetCache();
@@ -308,7 +291,7 @@ public class StairPlanKeyTests : IDisposable
         RoadParallel.Islands(1);
         var opening = RoadStairRuns.LayoutsAhead.Start();
         int taken = RoadStairRuns.LayoutsAhead.Taken, laid = RoadStairRuns.LayoutsAhead.Laid;
-        world.Arm(RoadStairRuns.LayoutsAhead.Offered, laid);
+        RoadStairRuns.LayoutsAhead.OfferedForTests = allLaid => Hang.Until(allLaid, "the layouts offered ahead were not laid");
         List<RoadStairSpan>? ahead;
         try
         {
@@ -317,6 +300,7 @@ public class StairPlanKeyTests : IDisposable
         }
         finally
         {
+            RoadStairRuns.LayoutsAhead.OfferedForTests = null;
             RoadStairRuns.LayoutsAhead.Drop();
             RoadStairRuns.LayoutsAhead.Stop(opening);
             RoadParallel.Islands(0);

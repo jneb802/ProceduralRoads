@@ -330,6 +330,15 @@ public static class LocationWaysIn
         lock (s_feet) s_feet.RemoveAll(r => Gone(r));
     }
 
+    /// <summary>These very ways in are gone: the road that recorded them was refused as it was built, or torn up
+    /// (RoadNetworkGenerator.ManualUndo).</summary>
+    internal static void Forget(IReadOnlyCollection<Way> ways)
+    {
+        if (ways.Count == 0) return;
+        foreach (var store in new[] { s_roads, s_feet })
+            lock (store) store.RemoveAll(r => System.Linq.Enumerable.Contains(ways, r.way));
+    }
+
     /// <summary>The ways in recorded by the islands <paramref name="byTag"/> takes that are hidden while they build go with them
     /// (RoadNetworkGenerator.ForgetNetworkOn); nothing outside a staged run.</summary>
     internal static void ForgetStaged(Func<int, bool> byTag)

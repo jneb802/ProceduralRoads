@@ -4013,15 +4013,51 @@ public static partial class RoadStairRuns
 
     private sealed class FlightUnderEntry
     {
-        public readonly int Count, GroundVersion;
+        public readonly int Count;
+        public readonly Surroundings Near;
         public readonly WorldGenerator? World;
         public readonly object? Dresser;
         public readonly BuiltStair? Saved;
         public readonly RoadRules Rules;
         public readonly FlightUnder Bodies;
-        public FlightUnderEntry(int count, WorldGenerator? world, object? dresser, BuiltStair? saved, RoadRules rules, int groundVersion, FlightUnder bodies)
+        public FlightUnderEntry(int count, WorldGenerator? world, object? dresser, BuiltStair? saved, RoadRules rules, Surroundings near, FlightUnder bodies)
         {
-            Count = count; World = world; Dresser = dresser; Saved = saved; Rules = rules; GroundVersion = groundVersion; Bodies = bodies;
+            Count = count; World = world; Dresser = dresser; Saved = saved; Rules = rules; Near = near; Bodies = bodies;
+        }
+    }
+
+    /// <summary>What a staircase's dressing, or a bridge's plan, reads round it, as it stood when this was made (before it): its box
+    /// and <see cref="Reach"/> round it.</summary>
+    internal sealed class Surroundings
+    {
+        /// <summary>A zone's width: past anything a structure's supports stand on or a staircase meets end to end.</summary>
+        private const float Reach = 64f;
+        private readonly Vector2 m_low, m_high;
+        private readonly int m_changes;
+        private volatile int m_version;
+
+        internal Surroundings(StairRun run) : this(BoxOf(run)) { }
+
+        internal Surroundings((Vector2 low, Vector2 high) box)
+        {
+            var (low, high) = box;
+            var reach = new Vector2(Reach, Reach);
+            m_low = low - reach; m_high = high + reach;
+            m_version = StructureGround.Version;
+            m_changes = StructureGround.ChangesNear(m_low, m_high);
+        }
+
+        /// <summary>Whether nothing changed there since (StructureGround.ChangesNear), however much elsewhere.</summary>
+        internal bool Stand
+        {
+            get
+            {
+                int version = StructureGround.Version;
+                if (m_version == version) return true;
+                if (StructureGround.ChangesNear(m_low, m_high) != m_changes) return false;
+                m_version = version;
+                return true;
+            }
         }
     }
 
@@ -4033,27 +4069,40 @@ public static partial class RoadStairRuns
     private static volatile System.Runtime.CompilerServices.ConditionalWeakTable<StairRun, FlightUnderSlot> s_flightUnder = new();
 
     /// <summary>Cached <see cref="FlightUnder"/> for a laid staircase: built once per run, saved built site, world, dresser,
-    /// rules, and held-ground version while its layout pieces stand; held weakly so temporary candidate runs are GC-eligible,
-    /// and invalidated on StairStructures.Reset / Swap / Replace, StructureGround.Rebuild, StairKeepOut.Reset, and whenever
-    /// BuiltStairs.Of changes.</summary>
+    /// rules, and what is near it (StructureGround.ChangesNear: the ground held, roads and staircases joining or taken back) while its
+    /// layout pieces stand; held weakly so temporary candidate runs are GC-eligible, and invalidated on StairStructures.Reset /
+    /// Swap / Replace, StairKeepOut.Reset, a generation's settling, and whenever BuiltStairs.Of changes.</summary>
     internal static FlightUnder FlightUnderOf(StairRun run, WorldGenerator? world, RoadRules rules)
     {
         int count = run.Pieces.Count;
         BuiltStair? saved = BuiltStairs.Of(run);
         object? dresser = saved == null && world != null ? StairStructures.Dressing : null;
-        int groundVersion = saved == null && world != null ? StructureGround.Version : 0;
         FlightUnderSlot slot = s_flightUnder.GetOrCreateValue(run);
         FlightUnderEntry? known = slot.Entry;
         if (known != null && known.Count == count && ReferenceEquals(known.Saved, saved)
             && (saved != null || (ReferenceEquals(known.World, world) && ReferenceEquals(known.Dresser, dresser)
-                && known.GroundVersion == groundVersion && (ReferenceEquals(known.Rules, rules) || Equals(known.Rules, rules)))))
+                && (world == null || known.Near.Stand) && (ReferenceEquals(known.Rules, rules) || Equals(known.Rules, rules)))))
             return known.Bodies;
+        var near = new Surroundings(run);
         var built = new FlightUnder(run, world, rules, saved);
-        slot.Entry = new FlightUnderEntry(count, world, dresser, saved, rules, groundVersion, built);
+        slot.Entry = new FlightUnderEntry(count, world, dresser, saved, rules, near, built);
         return built;
     }
 
-    /// <summary>Forget every laid staircase's cached pass-under bodies (StairStructures.Reset / Replace, StructureGround.Rebuild, StairKeepOut.Reset).</summary>
+    /// <summary>The box a staircase's ends and pieces stand in.</summary>
+    internal static (Vector2 low, Vector2 high) BoxOf(StairRun run)
+    {
+        float minX = Mathf.Min(run.From.x, run.To.x), maxX = Mathf.Max(run.From.x, run.To.x);
+        float minZ = Mathf.Min(run.From.y, run.To.y), maxZ = Mathf.Max(run.From.y, run.To.y);
+        foreach (StructurePiece piece in run.Pieces)
+        {
+            minX = Mathf.Min(minX, piece.Position.x); maxX = Mathf.Max(maxX, piece.Position.x);
+            minZ = Mathf.Min(minZ, piece.Position.z); maxZ = Mathf.Max(maxZ, piece.Position.z);
+        }
+        return (new Vector2(minX, minZ), new Vector2(maxX, maxZ));
+    }
+
+    /// <summary>Forget every laid staircase's cached pass-under bodies (StairStructures.Reset / Replace, a generation's settling, StairKeepOut.Reset).</summary>
     internal static void ForgetFlightBodies() => s_flightUnder = new();
 
     /// <summary>Forget one laid staircase's cached pass-under bodies (StairStructures.Swap).</summary>

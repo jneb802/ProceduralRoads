@@ -40,9 +40,11 @@ public static class RoadTerrainModifier
     internal static readonly int WriterVersionHash = "ProceduralRoads_WriterVersion".GetStableHashCode();
 
     /// <summary>A zone's compiler carries the current network's roads as this writer wrote them (<see cref="AppliedVersionHash"/>):
-    /// the one place a stamp is written, from <see cref="FinalizeTerrainMods"/>.</summary>
+    /// the one place a stamp is written, from <see cref="FinalizeTerrainMods"/>. Never by a client, which takes a road torn up out of the
+    /// zones it owns and leaves every road still owed there to the server.</summary>
     private static void Stamp(TerrainComp terrainComp)
     {
+        if (RoadNetworkGenerator.NetworkReceived) return;
         ZDO zdo = terrainComp.m_nview.GetZDO();
         zdo.Set(AppliedVersionHash, RoadSpatialGrid.RoadNetworkVersion);
         if (RoadNetworkPersistence.AllowsNetworkChanges) zdo.Set(WriterVersionHash, WriterVersion);
@@ -232,9 +234,647 @@ public static class RoadTerrainModifier
     {
         s_pendingForcedZones.Clear();
         s_pendingWrites.Clear();
+        s_pendingTerrainReverts.Clear();
         s_swept.Clear();
         s_sweepWrites.Clear();
         WriteStats.Reset();
+    }
+
+    /// <summary>A road torn up, as a zone is owed it: which of the network's additions it was, its points there (with those of older
+    /// roads it had raised), those that level ground inside a location marked (<see cref="InLocations"/>), and, where it was forced, what goes with it.</summary>
+    internal sealed class TornUp
+    {
+        internal readonly int Addition;
+        internal readonly List<RoadSpatialGrid.RoadPoint> Points;
+        /// <summary>Null for one not forced: what players did stays.</summary>
+        internal readonly Goes? With;
+        internal TornUp(int addition, List<RoadSpatialGrid.RoadPoint> points, Goes? with) { Addition = addition; Points = points; With = with; }
+    }
+
+    /// <summary>What players had done on a road's ground in one zone when it was torn up by force, which goes with it (<see cref="GoesWith"/>):
+    /// what they do while the zone waits for it stays.</summary>
+    internal sealed class Goes
+    {
+        /// <summary>The vertices no longer as the roads written there left them, as they were then.</summary>
+        internal readonly Dictionary<int, WrittenGround.Vertex> Worked = new();
+        /// <summary>Where their pieces stood on ground it had raised or lowered, or on a structure of its own.</summary>
+        internal readonly List<Vector3> Pieces = new();
+    }
+
+    /// <summary>By zone, the roads torn up whose ground is still to be put back there, in the order they were torn up.</summary>
+    private static readonly Dictionary<Vector2s, List<TornUp>> s_pendingTerrainReverts = new();
+
+    /// <summary>Extra reach margin (metres) added when clearing reverted road terrain to cover Valheim's half-cell grass-clear offset.</summary>
+    internal const float RevertGrassClearPadding = 1.0f;
+
+    /// <summary>Whether <paramref name="zone"/> has a pending reverted road footprint waiting to be cleared.</summary>
+    internal static bool HasPendingTerrainRevert(Vector2s zone) => s_pendingTerrainReverts.ContainsKey(zone);
+
+    /// <summary>Zones currently holding pending reverted road footprints (used by the server bake and tests).</summary>
+    internal static ICollection<Vector2s> PendingTerrainRevertZones() => s_pendingTerrainReverts.Keys;
+
+    /// <summary>Removes <paramref name="zone"/> from pending terrain reverts when no terrain compiler exists to clear.</summary>
+    internal static bool ClearPendingTerrainRevert(Vector2s zone)
+    {
+        if (!s_pendingTerrainReverts.Remove(zone)) return false;
+        if (RoadLifecycleManager.HoldsTheNetwork) RoadNetworkCommitLog.MarkDirty();
+        return true;
+    }
+
+    /// <summary>Snapshot of pending per-zone terrain reverts for persistence in <c>ProceduralRoads_CommitLog</c>.</summary>
+    internal static List<(Vector2s Zone, List<TornUp> Roads)> ExportPendingTerrainReverts()
+    {
+        var list = new List<(Vector2s, List<TornUp>)>(s_pendingTerrainReverts.Count);
+        foreach (var kv in s_pendingTerrainReverts) list.Add((kv.Key, new List<TornUp>(kv.Value)));
+        return list;
+    }
+
+    /// <summary>Restores persisted pending per-zone terrain reverts loaded from <c>ProceduralRoads_CommitLog</c>.</summary>
+    internal static void RestorePendingTerrainReverts(IReadOnlyList<(Vector2s Zone, List<TornUp> Roads)> entries)
+    {
+        s_pendingTerrainReverts.Clear();
+        foreach (var (zone, roads) in entries) s_pendingTerrainReverts[zone] = new List<TornUp>(roads);
+    }
+
+    /// <summary>Returns whether a point with <paramref name="reach"/> intersects the 64 m square of <paramref name="zone"/>.</summary>
+    private static bool PointReachesZone(Vector2 p, float reach, Vector2s zone)
+    {
+        Vector3 zonePos = ZoneSystem.GetZonePos(zone);
+        float minX = zonePos.x - RoadConstants.HalfZoneSize, maxX = zonePos.x + RoadConstants.HalfZoneSize;
+        float minZ = zonePos.z - RoadConstants.HalfZoneSize, maxZ = zonePos.z + RoadConstants.HalfZoneSize;
+        float cx = p.x < minX ? minX : (p.x > maxX ? maxX : p.x);
+        float cz = p.y < minZ ? minZ : (p.y > maxZ ? maxZ : p.y);
+        float dx = p.x - cx, dz = p.y - cz;
+        return dx * dx + dz * dz <= reach * reach;
+    }
+
+    private static bool CanWriteRevertCompiler(ZNetView nview) =>
+        RoadLifecycleManager.HoldsTheNetwork ? TakeIfReleased(nview) : nview.IsOwner();
+
+    /// <summary>The zones a road's points (<paramref name="added"/>) and the older roads' points it raised
+    /// (<paramref name="raised"/>) are written in, each with those that reach it, and of <paramref name="zones"/>, the rest its
+    /// structures reach, with none.</summary>
+    private static Dictionary<Vector2s, List<RoadSpatialGrid.RoadPoint>> WrittenIn(IEnumerable<Vector2s>? zones,
+        IReadOnlyList<CellPointEntry> added, IReadOnlyList<RaisedPointEntry> raised)
+    {
+        var written = new Dictionary<Vector2s, List<RoadSpatialGrid.RoadPoint>>();
+        if (zones != null) foreach (Vector2s zone in zones) written[zone] = new List<RoadSpatialGrid.RoadPoint>();
+        var points = new List<RoadSpatialGrid.RoadPoint>(added.Count + raised.Count);
+        foreach (CellPointEntry e in added) points.Add(e.Point);
+        foreach (RaisedPointEntry r in raised) points.Add(new RoadSpatialGrid.RoadPoint(r.Position, r.Width, r.NewHeight));
+        var seen = new HashSet<(float x, float y, float h, float w)>();
+        foreach (RoadSpatialGrid.RoadPoint pt in points)
+        {
+            if (!seen.Add((pt.p.x, pt.p.y, pt.h, pt.w))) continue;
+            float reach = RoadSpatialGrid.ZoneReach(pt.w) + RevertGrassClearPadding;
+            for (int zx = RoadConstants.ZoneIndex(pt.p.x - reach); zx <= RoadConstants.ZoneIndex(pt.p.x + reach); zx++)
+                for (int zz = RoadConstants.ZoneIndex(pt.p.y - reach); zz <= RoadConstants.ZoneIndex(pt.p.y + reach); zz++)
+                {
+                    var zone = new Vector2s((short)zx, (short)zz);
+                    if (!PointReachesZone(pt.p, reach, zone)) continue;
+                    if (!written.TryGetValue(zone, out var there)) written[zone] = there = new List<RoadSpatialGrid.RoadPoint>();
+                    there.Add(pt);
+                }
+        }
+        return written;
+    }
+
+    /// <summary>Records a road torn up (the network's addition <paramref name="addition"/>) for each zone it was written in: loaded
+    /// ones are put back a few a frame, the others as they load or are baked, saved with the commit log until then. A zone the
+    /// network leaves as it is (NetworkCutoff.Excludes) was never written for it, and is owed nothing.</summary>
+    /// <param name="with">For a forced one, what goes with it in each zone that has any.</param>
+    /// <param name="inLocations">Its points that level ground inside a location (<see cref="InLocations"/>).</param>
+    /// <returns>How many zones are owed it.</returns>
+    internal static int RecordRevertedZones(IEnumerable<Vector2s>? zones, int addition, IReadOnlyDictionary<Vector2s, Goes>? with,
+        IReadOnlyList<CellPointEntry> removedPoints, IReadOnlyList<RaisedPointEntry> restoredRaises, IReadOnlyList<Vector2> inLocations)
+    {
+        int added = 0;
+        foreach (var written in WrittenIn(zones, removedPoints, restoredRaises))
+        {
+            var (zone, points) = (written.Key, written.Value);
+            if (NetworkCutoff.Excludes(zone)) continue;
+            // No point of it there: only what its structures changed (the paint under their walks), where any was written.
+            if (points.Count == 0 && !(GroundBefore(zone, out _) is { } ground && System.Linq.Enumerable.Any(ground.At.Values, w => w.Exists(e => e.ChangedBy(addition))))) continue;
+            if (!s_pendingTerrainReverts.TryGetValue(zone, out var owed)) s_pendingTerrainReverts[zone] = owed = new List<TornUp>();
+            if (owed.Exists(r => r.Addition == addition)) continue;
+            for (int i = 0; i < points.Count; i++)
+            {
+                RoadSpatialGrid.RoadPoint pt = points[i];
+                pt.intoLocation = System.Linq.Enumerable.Contains(inLocations, pt.p);
+                points[i] = pt;
+            }
+            owed.Add(new TornUp(addition, points, with != null && with.TryGetValue(zone, out Goes? goes) ? goes : null));
+            added++;
+        }
+        if (added > 0 && RoadLifecycleManager.HoldsTheNetwork)
+            RoadNetworkCommitLog.MarkDirty();
+        return added;
+    }
+
+    /// <summary>The server: which of a road's points level ground inside the location it runs into. A client knows no footprint, and is told.</summary>
+    internal static List<Vector2> InLocations(IReadOnlyList<CellPointEntry> points)
+    {
+        var inside = new List<Vector2>();
+        foreach (CellPointEntry e in points)
+            if (e.Point.intoLocation && RoadLocationProtection.NearestFootprint(e.Point.p, RoadLocationEntry.InsideReach(e.Point.w), out _) && !inside.Contains(e.Point.p)) inside.Add(e.Point.p);
+        return inside;
+    }
+
+    /// <summary>What a zone's saved compiler holds of the ground before its roads; null for none.</summary>
+    private static WrittenGround? GroundBefore(Vector2s zone, out ZDO? compiler)
+    {
+        List<ZDO> saved = SavedTerrainCompilers(zone);
+        compiler = saved.Count == 1 ? saved[0] : null;
+        return compiler != null ? WrittenGround.Read(compiler) : null;
+    }
+
+    /// <summary>
+    /// What tearing the road <paramref name="addition"/> up would undo of what players did since on the ground it changed, by zone, the
+    /// zones with none left out: the vertices no longer as the roads written there left them (dug, raised, levelled or painted), and
+    /// the pieces that stand on ground it raised or lowered (<see cref="BuiltOn.On"/>) or on its own bridges and staircases
+    /// (<see cref="BuiltOn.Structures"/>). What they did on another road's ground, where its
+    /// bank only ends (<see cref="OnAnother"/>), stays and is not counted. Read from each zone's saved compiler, loaded or not and whoever owns it: a zone it was not written in holds nothing
+    /// of it, and another player's edit of the last moment is not seen until it arrives. It cannot tell who or what changed
+    /// ground: another mod's edit counts as a player's. The Deep North's snow grows back over paint by itself, so paint there is not counted.
+    /// </summary>
+    internal static Dictionary<Vector2s, Goes> GoesWith(IEnumerable<Vector2s>? zones, int addition, IReadOnlyList<CellPointEntry> added,
+        IReadOnlyList<RaisedPointEntry> raised, IReadOnlyList<StructurePieceRef> structures)
+    {
+        var goes = new Dictionary<Vector2s, Goes>();
+        foreach (Vector3 piece in BuiltOn.Structures(structures))
+        {
+            Vector2s zone = ZoneSystem.GetZone(piece);
+            if (!goes.TryGetValue(zone, out Goes? with)) goes[zone] = with = new Goes();
+            with.Pieces.Add(piece);
+        }
+        foreach (var written in WrittenIn(zones, added, raised))
+        {
+            Vector2s zone = written.Key;
+            if (NetworkCutoff.Excludes(zone) || GroundBefore(zone, out ZDO? compiler) is not { } ground || WrittenGround.Saved(compiler!) is not { } now) continue;
+            int width = Mathf.RoundToInt(Mathf.Sqrt(now.Length)) - 1;
+            Vector3 centre = ZoneSystem.GetZonePos(zone);
+            var another = new OnAnother(written.Value, RoadSpatialGrid.GetRoadPointsInZone(zone).FindAll(p => p.addition != addition), centre, width, RoadRules.OfNetwork);
+            var built = new BuiltOn(zone, centre, width, now);
+            Goes its = goes.TryGetValue(zone, out Goes? on) ? on : new Goes();
+            foreach (var vertexWrites in ground.At)
+            {
+                var (vertex, writes) = (vertexWrites.Key, vertexWrites.Value);
+                int first = writes.FindIndex(e => e.ChangedBy(addition));
+                if (first < 0 || vertex >= now.Length) continue;
+                bool worked = !WrittenGround.Untouched(writes, first, now[vertex], height: true)
+                    || !WrittenGround.Untouched(writes, first, now[vertex], height: false)
+                        && !RoadBiome.SnowGrowsOverPaint(WorldGenerator.instance, VertexAt(vertex, centre, width));
+                foreach (Vector3 piece in built.On(vertex, writes[first], another)) if (!its.Pieces.Contains(piece)) its.Pieces.Add(piece);
+                if (worked && !another.At(vertex)) its.Worked[vertex] = now[vertex];
+            }
+            if (its.Worked.Count > 0 || its.Pieces.Count > 0) goes[zone] = its;
+        }
+        return goes;
+    }
+
+    /// <summary>Where a vertex of <see cref="Goes.Worked"/> stands.</summary>
+    internal static Vector2 WorkedAt(Vector2s zone, int vertex) => VertexAt(vertex, ZoneSystem.GetZonePos(zone), (int)RoadConstants.ZoneSize);
+
+    /// <summary>The players' pieces that stand on a zone's ground (<see cref="PlayerChanges.PiecesNear"/>), the zones beside it included, read
+    /// from the objects this peer holds, loaded or not. What moves about, a cart or a boat, stands nowhere.</summary>
+    private sealed class BuiltOn
+    {
+        private static readonly List<Vector3> None = new();
+        /// <summary>How far round a piece's origin the ground bears it: half the game's widest building piece.</summary>
+        private const float Reach = 2f;
+        /// <summary>How high over the ground the origin of a piece that stands on it may be: half the game's tallest, and half a metre.</summary>
+        private const float Height = 2.5f;
+        /// <summary>By vertex, those within <see cref="Reach"/>.</summary>
+        private readonly Dictionary<int, List<Vector3>> m_on = new();
+        internal BuiltOn(Vector2s zone, Vector3 centre, int width, WrittenGround.Vertex[] now, List<Vector3>? but = null)
+        {
+            float spacing = RoadConstants.ZoneSize / width, reach = RoadConstants.HalfZoneSize + Reach;
+            int round = Mathf.CeilToInt(Reach / spacing);
+            foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true))
+            {
+                if (FloatBits.Abs(piece.x - centre.x) > reach || FloatBits.Abs(piece.z - centre.z) > reach || but != null && but.Contains(piece)) continue;
+                int x = Mathf.Clamp(Mathf.RoundToInt((piece.x - centre.x) / spacing + width / 2f), 0, width), z = Mathf.Clamp(Mathf.RoundToInt((piece.z - centre.z) / spacing + width / 2f), 0, width);
+                WrittenGround.Vertex under = now[z * (width + 1) + x];
+                // Where the ground is not known, it stands on it.
+                if (WorldGenerator.instance is { } world && piece.y - BaseGround(piece.x, piece.z, world) - under.Level - under.Smooth > Height) continue;
+                for (int row = Mathf.Max(0, z - round); row <= Mathf.Min(width, z + round); row++)
+                    for (int column = Mathf.Max(0, x - round); column <= Mathf.Min(width, x + round); column++)
+                    {
+                        int vertex = row * (width + 1) + column;
+                        if (!Beside(piece, VertexAt(vertex, centre, width))) continue;
+                        if (!m_on.TryGetValue(vertex, out List<Vector3>? here)) m_on[vertex] = here = new List<Vector3>();
+                        here.Add(piece);
+                    }
+            }
+        }
+
+        private static bool Beside(Vector3 piece, Vector2 at) => (piece.x - at.x) * (piece.x - at.x) + (piece.z - at.y) * (piece.z - at.y) <= Reach * Reach;
+
+        /// <summary>Whether any stands on the ground at a vertex.</summary>
+        internal bool Any(int vertex) => m_on.ContainsKey(vertex);
+
+        /// <summary>Those a road's own ground bears at a vertex: where it raised or lowered ground (<paramref name="write"/>, its first there) that is
+        /// not another road's.</summary>
+        internal List<Vector3> On(int vertex, in WrittenGround.Entry write, OnAnother another) =>
+            m_on.TryGetValue(vertex, out List<Vector3>? here) && FloatBits.Abs(write.After.Level + write.After.Smooth - write.Before.Level - write.Before.Smooth) > RoadConstants.MinHeightDeltaThreshold
+                && !another.At(vertex) ? here : None;
+
+        /// <summary>The players' pieces that stand on a road's own bridges and staircases, each once: beside one of its floors or steps
+        /// (known by its size: as wide as a walk, no higher than a step), not under it.</summary>
+        internal static IEnumerable<Vector3> Structures(IReadOnlyList<StructurePieceRef> pieces)
+        {
+            var walked = new Dictionary<Vector2i, List<(Vector3 at, float top)>>();
+            var zones = new HashSet<Vector2s>();
+            Vector2i Cell(Vector3 at) => new(Mathf.FloorToInt(at.x / Reach), Mathf.FloorToInt(at.z / Reach));
+            foreach (StructurePieceRef piece in pieces)
+            {
+                if (!BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max) || max.x - min.x < 1.9f || max.z - min.z < 1.9f || max.y - min.y > 1.2f) continue;
+                Vector2i cell = Cell(piece.Position);
+                if (!walked.TryGetValue(cell, out var there)) walked[cell] = there = new List<(Vector3, float)>();
+                there.Add((piece.Position, piece.Position.y + max.y));
+                zones.Add(ZoneSystem.GetZone(piece.Position));
+            }
+            var on = new HashSet<Vector3>();
+            foreach (Vector2s zone in zones)
+                foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true))
+                {
+                    if (on.Contains(piece)) continue;
+                    Vector2i cell = Cell(piece);
+                    for (int i = 0; i < 9 && !on.Contains(piece); i++)
+                        if (walked.TryGetValue(new Vector2i(cell.x + i % 3 - 1, cell.y + i / 3 - 1), out var near)
+                            && near.Exists(w => piece.y >= w.at.y && piece.y <= w.top + Height && Beside(piece, new Vector2(w.at.x, w.at.z))))
+                            on.Add(piece);
+                }
+            return on;
+        }
+    }
+
+    /// <summary>Which vertices of a zone a road's points there write (<see cref="NearRow.AnyReaches"/>, a staircase's cuts); every one
+    /// for a road with no point there, whose structures alone changed it.</summary>
+    private sealed class ReachedBy
+    {
+        private readonly Vector3 m_centre;
+        private readonly int m_width;
+        private readonly List<RoadSpatialGrid.RoadPoint> m_points, m_cuts;
+        private readonly RoadRules m_rules;
+        private FitPoints? m_fit;
+        private readonly Dictionary<int, NearRow> m_rows = new();
+        internal ReachedBy(List<RoadSpatialGrid.RoadPoint> points, Vector3 centre, int width, RoadRules rules)
+        {
+            m_centre = centre; m_width = width; m_points = points; m_cuts = points.FindAll(p => p.cutOnly); m_rules = rules;
+        }
+        internal bool At(int vertex)
+        {
+            if (m_points.Count == 0) return true;
+            m_fit ??= FitPoints.Of(m_points, FillExtras(m_points, WorldGenerator.instance, m_rules), ShoulderExtras(m_points, WorldGenerator.instance));
+            Vector2 v = VertexAt(vertex, m_centre, m_width);
+            int row = vertex / (m_width + 1);
+            if (!m_rows.TryGetValue(row, out NearRow? near)) m_rows[row] = near = new NearRow(m_fit, m_cuts, v.y, cull: true);
+            return near.AnyReaches(v) || !float.IsPositiveInfinity(LowestCut(near.Cuts, v));
+        }
+    }
+
+    /// <summary>Whose ground a vertex is where a road's bank ends in the ground of a road that stays: that one's, where it reaches the
+    /// vertex and is the nearer, or walks over it. A player's work there is on the road that stays, whichever road is torn up.</summary>
+    private sealed class OnAnother
+    {
+        private readonly List<RoadSpatialGrid.RoadPoint> m_road, m_staying;
+        private readonly Vector3 m_centre;
+        private readonly int m_width;
+        private readonly ReachedBy m_reach;
+        internal OnAnother(List<RoadSpatialGrid.RoadPoint> road, List<RoadSpatialGrid.RoadPoint> staying, Vector3 centre, int width, RoadRules rules)
+        {
+            m_road = road; m_staying = staying; m_centre = centre; m_width = width; m_reach = new ReachedBy(staying, centre, width, rules);
+        }
+        internal bool At(int vertex)
+        {
+            if (m_road.Count == 0 || m_staying.Count == 0) return false;
+            Vector2 v = VertexAt(vertex, m_centre, m_width);
+            float staying = Off(m_staying, v);
+            return (staying <= 0f || staying < Off(m_road, v)) && m_reach.At(vertex);
+        }
+        /// <summary>How far off the road's edge.</summary>
+        private static float Off(List<RoadSpatialGrid.RoadPoint> road, Vector2 v)
+        {
+            float off = float.PositiveInfinity;
+            foreach (RoadSpatialGrid.RoadPoint p in road) off = Mathf.Min(off, Vector2.Distance(p.p, v) - p.w * 0.5f);
+            return off;
+        }
+    }
+
+    /// <summary>Where a vertex of a zone's grid stands.</summary>
+    private static Vector2 VertexAt(int vertex, Vector3 centre, int width)
+    {
+        float spacing = RoadConstants.ZoneSize / width;
+        return new Vector2(centre.x + (vertex % (width + 1) - width / 2f) * spacing, centre.z + (vertex / (width + 1) - width / 2f) * spacing);
+    }
+
+    /// <summary>
+    /// Which additions of one write changed each vertex of its zone, read as if they had been written one after the other: an addition
+    /// changed the ground where the roads up to it ask for another height than those before it (<see cref="RoadWrite"/>), and
+    /// the paint where it paints stronger than they do (<see cref="PaintGiven"/>). Asked only where two of them reach a vertex; what one
+    /// alone reaches is that one's. Paint no road's own points give (under a structure's walks, across its mouth) is every
+    /// road's that reaches it, or has no point in the zone at all.
+    /// </summary>
+    private sealed class Shares
+    {
+        private sealed class Laid
+        {
+            /// <summary>0 for the roads before the first asked about.</summary>
+            internal int Addition;
+            internal List<RoadSpatialGrid.RoadPoint> Points = null!;
+            internal ReachedBy Reach = null!;
+            /// <summary>Every road up to it, as the writer reads them: made where two reach a vertex.</summary>
+            internal ZonePoints? UpTo;
+        }
+
+        private static readonly int[] Nobody = new int[0];
+        private readonly List<Laid> m_laid = new();
+        private readonly List<int[]> m_known = new();
+        private readonly List<RoadSpatialGrid.RoadPoint> m_points;
+        private readonly TerrainContext m_context;
+        private readonly RoadRules m_rules;
+
+        /// <param name="points">Every road point of the zone; those of additions before <paramref name="additions"/>' first count as one.</param>
+        internal Shares(List<RoadSpatialGrid.RoadPoint> points, IEnumerable<int> additions, TerrainContext context, RoadRules rules)
+        {
+            m_points = points; m_context = context; m_rules = rules;
+            var asked = new List<int>(additions);
+            asked.Sort();
+            void Add(int addition, List<RoadSpatialGrid.RoadPoint> its) => m_laid.Add(new Laid
+            {
+                Addition = addition, Points = its, Reach = new ReachedBy(its, context.HeightmapPosition, context.TerrainComp.m_width, rules)
+            });
+            var before = points.FindAll(p => p.addition < asked[0]);
+            if (before.Count > 0) Add(0, before);
+            foreach (int addition in asked) Add(addition, points.FindAll(p => p.addition == addition));
+        }
+
+        /// <summary>The additions that changed a vertex from <paramref name="before"/> to <paramref name="now"/>, first to last.</summary>
+        internal int[] Of(int vertex, in WrittenGround.Vertex before, in WrittenGround.Vertex now)
+        {
+            if (m_laid.Count == 1) return Known(m_laid[0].Addition);
+            var reaching = m_laid.FindAll(r => r.Points.Count > 0 && r.Reach.At(vertex));
+            var its = new List<int>();
+            void Changed(int addition) { if (addition > 0 && !its.Contains(addition)) its.Add(addition); }
+            Vector2 v = VertexAt(vertex, m_context.HeightmapPosition, m_context.TerrainComp.m_width);
+            if (!now.HeightSavedAs(before))
+            {
+                bool told = reaching.Count == 1;
+                if (told) Changed(reaching[0].Addition);
+                else
+                {
+                    float ground = WriterBase(m_context, vertex), current = ground + before.Level + before.Smooth;
+                    bool inside = RoadLocationProtection.Contains(v);
+                    float? without = null;
+                    foreach (Laid road in reaching)
+                    {
+                        ZonePoints upTo = road.UpTo ??= new ZonePoints(m_points.FindAll(p => p.addition <= road.Addition || road.Addition == 0 && p.addition < m_laid[1].Addition),
+                            WorldGenerator.instance, m_rules);
+                        float? with = RoadWrite(v, ground, current, inside, upTo.Fit, upTo.Cuts, inside ? EnteringAt(v, upTo.Entering) : NoPoints, out _, near: upTo.Near(Mathf.RoundToInt(v.y)));
+                        if (with != without) { Changed(road.Addition); told = true; }
+                        without = with;
+                    }
+                }
+                if (!told) foreach (Laid road in reaching) Changed(road.Addition);
+            }
+            if (!now.PaintSavedAs(before))
+            {
+                bool told = false;
+                float strongest = 0f;
+                foreach (Laid road in reaching)
+                {
+                    float most = 0f;
+                    foreach (RoadSpatialGrid.RoadPoint p in road.Points)
+                        if (p.Painted) most = Mathf.Max(most, PaintGiven(p, v, m_context.VertexSpacing));
+                    if (most > strongest) { strongest = most; Changed(road.Addition); told = true; }
+                }
+                if (!told) foreach (Laid road in m_laid) if (road.Points.Count == 0 || reaching.Contains(road)) Changed(road.Addition);
+            }
+            its.Sort();
+            return Known(its.ToArray());
+        }
+
+        private int[] Known(params int[] its)
+        {
+            if (its.Length == 0) return Nobody;
+            int k = m_known.FindIndex(a => WrittenGround.Same(a, its));
+            if (k < 0) { k = m_known.Count; m_known.Add(its); }
+            return m_known[k];
+        }
+    }
+
+    /// <summary>Restores terrain under reverted road footprints in the zones loaded here, at most <paramref name="most"/> of them (the host, or a client
+    /// owning the compiler), and writes the roads left there again. How many were put back or queued.</summary>
+    internal static int ApplyRevertedZonesToLoaded(int most = int.MaxValue)
+    {
+        if (s_pendingTerrainReverts.Count == 0 || RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HasNetwork) return 0;
+        var heightmaps = Heightmap.GetAllHeightmaps();
+        if (heightmaps == null) return 0;
+        int updated = 0;
+        foreach (Heightmap heightmap in heightmaps)
+        {
+            if (heightmap == null || heightmap.IsDistantLod) continue;
+            Vector2s zone = ZoneSystem.GetZone(heightmap.transform.position);
+            if (!s_pendingTerrainReverts.ContainsKey(zone)) continue;
+            TerrainComp? tc = TerrainComp.FindTerrainCompiler(heightmap.transform.position);
+            if (tc == null || tc.m_nview == null || !tc.m_nview.IsValid() || !CanWriteRevertCompiler(tc.m_nview)) continue;
+            // Its write is on its way: the zone is put back as its heightmap rebuilds.
+            if (s_pendingWrites.TryGetValue(tc, out PendingWrite? queued) && queued.Version == RoadSpatialGrid.RoadNetworkVersion) continue;
+            PutRevertedZoneBack(zone, heightmap, tc);
+            if (++updated >= most) break;
+        }
+        return updated;
+    }
+
+    /// <summary>
+    /// Puts back the ground of a road torn up in one zone: where roads or walks are left there, with their write (<see cref="QueueWrite"/>,
+    /// <see cref="ApplyPendingTerrain"/>: the footprint cleared and written again from the roads left, in one go, and nothing else of the
+    /// zone touched), else here. The zone stays owed it until it is done and saved, so it never says it carries the network before.
+    /// </summary>
+    private static void PutRevertedZoneBack(Vector2s zone, Heightmap heightmap, TerrainComp terrainComp)
+    {
+        List<RoadSpatialGrid.RoadPoint> remaining = RoadSpatialGrid.GetRoadPointsInZone(zone);
+        if (OwesWrite(zone, remaining))
+        {
+            QueueWrite(zone, remaining, heightmap, terrainComp, force: false);
+            return;
+        }
+        ZDO zdo = terrainComp.m_nview.GetZDO();
+        WrittenGround? ground = WrittenGround.Read(zdo);
+        bool clearedAny = ground != null && TakeOut(zone, terrainComp, ground, remaining, null, RoadRules.OfNetwork);
+        if (clearedAny && !SaveTerrain(terrainComp)) return;
+        if (clearedAny) ground!.Save(zdo);
+        Stamp(terrainComp);
+        LastWriteOutcome = clearedAny ? WriteOutcome.Written : WriteOutcome.NothingToWrite;
+        ClearPendingTerrainRevert(zone);
+        if (clearedAny) heightmap.Poke(1);
+    }
+
+    /// <summary>
+    /// The roads torn up in this zone (<see cref="s_pendingTerrainReverts"/>) taken out of its ground: each vertex one of them changed is
+    /// again as it was before that road was written (<see cref="WrittenGround"/>), a player's digging then included, and gets
+    /// what the roads left there laid in the same write or since. No other vertex is touched, nor one a player changed since, nor the height
+    /// of one built on since (but for what goes with a forced one, <see cref="TornUp.With"/>). A player's work on the ground of a road that stays (<see cref="OnAnother"/>) is kept,
+    /// forced or not, as deep or high as it was over the ground as it is without the road, and as painted. A zone never written for the road holds nothing of it. Whether anything changed.
+    /// </summary>
+    /// <param name="context">The write the zone is in; null where no road is left in the zone.</param>
+    private static bool TakeOut(Vector2s zone, TerrainComp terrainComp, WrittenGround ground, List<RoadSpatialGrid.RoadPoint> left,
+        TerrainContext? context, RoadRules rules)
+    {
+        if (!s_pendingTerrainReverts.TryGetValue(zone, out List<TornUp>? owed)) return false;
+        bool any = false;
+        WrittenGround.Vertex[] start = WrittenGround.Now(terrainComp);
+        foreach (TornUp road in owed)
+        {
+            WrittenGround.Vertex[] now = WrittenGround.Now(terrainComp);
+            var reached = new ReachedBy(road.Points, terrainComp.m_hmap.transform.position, terrainComp.m_width, rules);
+            // By the append the ground had before, where a road left was written over it: its height, its paint.
+            var again = new Dictionary<int, (bool[] height, bool[] paint)>();
+            var rewritten = new List<(int vertex, WrittenGround.Entry was, int to)>();
+            var emptied = new List<int>();
+            var another = new OnAnother(road.Points, left, terrainComp.m_hmap.transform.position, terrainComp.m_width, rules);
+            var kept = new List<(int vertex, float level, float smooth, bool painted, Color paint)>();
+            var built = new BuiltOn(zone, terrainComp.m_hmap.transform.position, terrainComp.m_width, now, road.With?.Pieces);
+            // A client knows no location's footprint, so not where the roads that stay may be laid again in one: ground a road into
+            // a location changed there it leaves to the server, with what is remembered of it.
+            var into = RoadNetworkGenerator.NetworkReceived ? road.Points.FindAll(p => p.intoLocation) : NoPoints;
+            bool InALocation(int vertex)
+            {
+                Vector2 v = into.Count > 0 ? VertexAt(vertex, terrainComp.m_hmap.transform.position, terrainComp.m_width) : default;
+                return into.Exists(p => Vector2.Distance(p.p, v) <= RoadLocationEntry.InsideReach(p.w));
+            }
+            foreach (var vertexWrites in ground.At)
+            {
+                var (vertex, writes) = (vertexWrites.Key, vertexWrites.Value);
+                int first = writes.FindIndex(e => e.ChangedBy(road.Addition));
+                bool its = first >= 0;
+                // It changed nothing here itself, but a later road's bank met its own: that one is laid again without it.
+                if (!its) first = road.Points.Count > 0 ? writes.FindIndex(e => e.ChangedByOneAfter(road.Addition)) : -1;
+                if (first < 0 || vertex >= now.Length || !(its || reached.At(vertex)) || InALocation(vertex)) continue;
+                WrittenGround.Entry was = writes[first];
+                bool height = WrittenGround.Untouched(writes, first, now[vertex], height: true);
+                bool paint = WrittenGround.Untouched(writes, first, now[vertex], height: false);
+                // Not its ground: a player's work there stays, and the road it is on as it is.
+                if (!its && !(height && paint && !built.Any(vertex))) continue;
+                if (!(height && paint) && another.At(vertex))
+                {
+                    var (level, smooth) = WrittenGround.Work(writes, first, now[vertex]);
+                    kept.Add((vertex, level, smooth, !paint, now[vertex].Paint));
+                    height = paint = true;
+                }
+                else
+                {
+                    if (road.With != null && road.With.Worked.TryGetValue(vertex, out WrittenGround.Vertex then))
+                    {
+                        height |= then.SameHeight(start[vertex]);
+                        paint |= then.SamePaint(start[vertex]);
+                    }
+                    if (its && built.On(vertex, was, another).Count > 0) height = false;
+                }
+                if (height)
+                {
+                    terrainComp.m_modifiedHeight[vertex] = was.Before.Modified;
+                    terrainComp.m_levelDelta[vertex] = was.Before.Level;
+                    terrainComp.m_smoothDelta[vertex] = was.Before.Smooth;
+                }
+                if (paint)
+                {
+                    terrainComp.m_modifiedPaint[vertex] = was.Before.Painted;
+                    terrainComp.m_paintMask[vertex] = was.Before.Painted ? was.Before.Paint : GeneratedPaint(terrainComp, vertex);
+                }
+                any = true;
+                if (!its || !was.Alone || first + 1 < writes.Count)
+                {
+                    if (!again.TryGetValue(was.Past, out var over)) again[was.Past] = over = (new bool[now.Length], new bool[now.Length]);
+                    over.height[vertex] = height;
+                    over.paint[vertex] = paint;
+                    if (height && paint) rewritten.Add((vertex, was, writes[writes.Count - 1].To));
+                }
+                writes.RemoveRange(first, writes.Count - first);
+                if (writes.Count == 0) emptied.Add(vertex);
+            }
+            foreach (int vertex in emptied) ground.At.Remove(vertex);
+            // A road that stays in the zone is laid again by its write: with no road left there is none to be on.
+            if (context is not TerrainContext write) continue;
+            var shares = new Dictionary<int, Shares?>();
+            foreach (var over in again)
+            {
+                var since = left.FindAll(p => p.addition > over.Key);
+                float[] deltas = left.Count == 0 ? NoHeights(write).RoadDeltas : ModifyVertexHeights(zone, left, write, rules, since, over.Value.height).RoadDeltas;
+                ApplyRoadPaint(since, terrainComp, deltas, write, StructurePlans.LaidWalksNear(zone), rules, over.Value.paint);
+                var roads = new HashSet<int>();
+                foreach (RoadSpatialGrid.RoadPoint p in since) if (p.addition > 0) roads.Add(p.addition);
+                shares[over.Key] = roads.Count > 0 ? new Shares(left, roads, write, rules) : null;
+            }
+            now = WrittenGround.Now(terrainComp);
+            foreach (var (vertex, was, to) in rewritten)
+                if ((!now[vertex].HeightSavedAs(was.Before) || !now[vertex].PaintSavedAs(was.Before))
+                    && shares[was.Past]?.Of(vertex, was.Before, now[vertex]) is { Length: > 0 } roads)
+                    ground.Add(vertex, new WrittenGround.Entry(was.From, to, roads, was.Before, now[vertex]));
+            foreach (var (vertex, level, smooth, painted, paint) in kept)
+            {
+                if (level != 0f || smooth != 0f)
+                {
+                    terrainComp.m_modifiedHeight[vertex] = true;
+                    terrainComp.m_levelDelta[vertex] = Clamped(now[vertex].Level + level);
+                    terrainComp.m_smoothDelta[vertex] = now[vertex].Smooth + smooth;
+                }
+                if (!painted) continue;
+                terrainComp.m_modifiedPaint[vertex] = true;
+                terrainComp.m_paintMask[vertex] = paint;
+            }
+        }
+        return any;
+    }
+
+    /// <summary>What the game shows at a vertex without paint of its own, how much grows there included: paint laid there later keeps that.</summary>
+    private static Color GeneratedPaint(TerrainComp terrainComp, int vertex) =>
+        terrainComp.m_hmap.m_buildData is { } build && vertex < build.m_baseMask.Length ? build.m_baseMask[vertex] : default;
+
+    /// <summary>What a write changed, remembered for the roads in it that can be torn up (<paramref name="roads"/>): each vertex as it
+    /// was before (<paramref name="before"/>) and is now, and which of the roads written changed it (<see cref="Shares"/>). Where it
+    /// wrote over such a road's ground for others alone, that road's entry goes on to it. True where there is something new to save.</summary>
+    /// <param name="points">Every road point of the zone; <paramref name="written"/> those the write was for.</param>
+    private static bool Remember(WrittenGround ground, WrittenGround.Vertex[] before, TerrainContext context,
+        List<int> roads, List<RoadSpatialGrid.RoadPoint> points, List<RoadSpatialGrid.RoadPoint> written, int applied, RoadRules rules)
+    {
+        WrittenGround.Vertex[] now = WrittenGround.Now(context.TerrainComp);
+        var theirs = written.FindAll(p => roads.Contains(p.addition));
+        bool others = theirs.Count < written.Count;
+        // One road alone in the write: its own entry, whatever else the network got elsewhere since the zone was last written.
+        int from = RoadSpatialGrid.AppendsCarriedBy(applied) >= 0 ? applied : 0, to = RoadSpatialGrid.RoadNetworkVersion;
+        if (roads.Count == 1 && !others)
+        {
+            from = RoadSpatialGrid.VersionBefore(roads[0]);
+            if (roads[0] < RoadSpatialGrid.AppendCount) to = RoadSpatialGrid.VersionBefore(roads[0] + 1);
+        }
+        var reached = new ReachedBy(theirs, context.HeightmapPosition, context.TerrainComp.m_width, rules);
+        int other = 0;
+        foreach (RoadSpatialGrid.RoadPoint p in written) if (p.addition > other && !roads.Contains(p.addition)) other = p.addition;
+        Shares? shares = null;
+        if (roads.Count > 0)
+        {
+            int first = int.MaxValue;
+            foreach (int road in roads) first = System.Math.Min(first, road);
+            var asked = new HashSet<int>(roads);
+            foreach (RoadSpatialGrid.RoadPoint p in written) if (p.addition > first) asked.Add(p.addition);
+            shares = new Shares(others || roads.Count > 1 ? points : theirs, asked, context, rules);
+        }
+        bool any = false;
+        for (int i = 0; i < now.Length; i++)
+        {
+            if (now[i].HeightSavedAs(before[i]) && now[i].PaintSavedAs(before[i])) continue;
+            // One of theirs changed it, or another road's bank met one of theirs there.
+            if (shares != null && shares.Of(i, before[i], now[i]) is { Length: > 0 } its && (System.Array.Exists(its, roads.Contains) || reached.At(i)))
+                ground.Add(i, new WrittenGround.Entry(from, to, its, before[i], now[i]));
+            else if (ground.At.TryGetValue(i, out var writes) && writes[writes.Count - 1] is var over
+                && over.After.SameHeight(before[i]) && over.After.SamePaint(before[i]))
+                writes[writes.Count - 1] = new WrittenGround.Entry(over.From, to, over.ChangedByOneAfter(other - 1) ? over.Roads : new List<int>(over.Roads) { other }.ToArray(), over.Before, now[i]);
+            else continue;
+            any = true;
+        }
+        return any;
     }
 
     /// <summary>
@@ -325,6 +965,11 @@ public static class RoadTerrainModifier
             return;
 
         Vector2s zoneID = ZoneSystem.GetZone(terrainComp.m_hmap.transform.position);
+        if (s_pendingTerrainReverts.ContainsKey(zoneID) && CanWriteRevertCompiler(terrainComp.m_nview))
+        {
+            PutRevertedZoneBack(zoneID, terrainComp.m_hmap, terrainComp);
+            return;
+        }
         List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
         // Forced only by ApplyToLoadedZones, which asks it of zones the network
         // may write; otherwise a zone explored before this network is left exactly as it is.
@@ -405,15 +1050,18 @@ public static class RoadTerrainModifier
     {
         int version = RoadSpatialGrid.RoadNetworkVersion;
         if (version == 0 || applied == 0) return false;
+        if (s_pendingTerrainReverts.ContainsKey(zone)) return false;
         if (applied == version) return true;
+        if (RoadSpatialGrid.ZoneRevertedSince(zone, applied)) return false;
         List<RoadSpatialGrid.RoadPoint> points = RoadSpatialGrid.GetRoadPointsInZone(zone);
         if (points.Count > 0 || !OwesWrite(zone, points))
             return RoadSpatialGrid.PendingPoints(points, applied).Count == 0;
         return RoadSpatialGrid.AppendsCarriedBy(applied) >= 0 && !RoadSpatialGrid.ZoneChangedSince(zone, applied);
     }
 
-    /// <summary>Write appended roads into the loaded zones at once (a manual road's command): stamped and pre-network
-    /// zones are left alone, and each zone gets only what it does not carry yet (OnTerrainCompilerReady).</summary>
+    /// <summary>Write appended roads into the loaded zones at once (a manual road's command, a staged island's publish): zones that
+    /// carry the network and those it leaves as they are (NetworkCutoff.Excludes) are left alone, and each other gets only what
+    /// it does not carry yet (OnTerrainCompilerReady).</summary>
     public static void ApplyAdditionsToLoadedZones()
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return;
@@ -520,15 +1168,23 @@ public static class RoadTerrainModifier
         return WriteAnswer.Owed;
     }
 
+    private static int s_wroteLoaded = -1;
+    /// <summary>A loaded zone's terrain was written this frame (TerrainComp_Patch; not one the bake writes on terrain of its own).</summary>
+    internal static void NoteLoadedZoneWritten() => s_wroteLoaded = Time.frameCount;
+    /// <summary>Whether a zone loaded here was written this frame or the one before (<see cref="ApplyPendingTerrain"/>): the game
+    /// rebuilds its mesh and the grass round the player with it, and the work that can wait leaves those frames to it.</summary>
+    internal static bool WroteLoadedZone => s_wroteLoaded >= 0 && Time.frameCount - s_wroteLoaded is 0 or 1;
+
     /// <summary>
     /// Prefix of vanilla TerrainComp.ApplyToHeightmap. These heights already
     /// include location modifiers but not this compiler's deltas. Computing
     /// against WorldGenerator here would apply the location's shaping twice.
+    /// Whether it wrote.
     /// </summary>
-    public static void ApplyPendingTerrain(TerrainComp terrainComp, Heightmap heightmap, List<float> heights, RoadRules rules)
+    public static bool ApplyPendingTerrain(TerrainComp terrainComp, Heightmap heightmap, List<float> heights, RoadRules rules)
     {
         if (!s_pendingWrites.TryGetValue(terrainComp, out var request))
-            return;
+            return false;
         s_pendingWrites.Remove(terrainComp);
         // Ownership can change between queueing and rebuilding: the game
         // releases objects outside the player's active area, and a zone at the
@@ -547,7 +1203,7 @@ public static class RoadTerrainModifier
             terrainComp.m_hmap != heightmap || terrainComp.m_nview == null ||
             !terrainComp.m_nview.IsValid() || !terrainComp.m_nview.IsOwner() ||
             (!request.Force && (NetworkCutoff.Excludes(request.Zone) || CarriesCurrentRoads(terrainComp))))
-            return;
+            return false;
 
         int gridSize = terrainComp.m_width + 1;
         int count = gridSize * gridSize;
@@ -556,14 +1212,14 @@ public static class RoadTerrainModifier
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
                 $"Zone {request.Zone}: road terrain not written: height arrays do not match the compiler grid");
-            return;
+            return false;
         }
         for (int i = 0; i < count; i++)
             if (float.IsNaN(heights[i]) || float.IsInfinity(heights[i]))
             {
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
                     $"Zone {request.Zone}: road terrain not written: non-finite baseline height");
-                return;
+                return false;
             }
 
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -577,24 +1233,42 @@ public static class RoadTerrainModifier
         context.Placed = PlacedGround(context);
         // A compiler carrying an ancestor needs only the new road footprint.
         // Old roads in this same zone may contain player edits: never replay them.
-        var pending = request.Force ? request.Points : RoadSpatialGrid.PendingPoints(
-            request.Points, terrainComp.m_nview.GetZDO().GetInt(AppliedVersionHash, 0));
+        ZDO zdo = terrainComp.m_nview.GetZDO();
+        int applied = zdo.GetInt(AppliedVersionHash, 0);
+        // A client only takes out a road torn up, among the roads the zone carries: one not written there yet is the server's to lay.
+        List<RoadSpatialGrid.RoadPoint> points = !RoadNetworkGenerator.NetworkReceived ? request.Points
+            : request.Points.FindAll(p => p.addition <= RoadSpatialGrid.AppendsCarriedBy(applied));
+        var pending = RoadNetworkGenerator.NetworkReceived ? NoPoints : request.Force ? points : RoadSpatialGrid.PendingPoints(points, applied);
+        WrittenGround? ground = WrittenGround.Read(zdo);
+        bool tornUp = s_pendingTerrainReverts.ContainsKey(request.Zone);
+        bool cleared = tornUp && ground != null && TakeOut(request.Zone, terrainComp, ground, points, context, rules);
+        // The roads in this write that can be torn up again: what it changes for them is remembered.
+        List<int> tearable = RoadNetworkCommitLog.TearableSince(request.Force ? RoadSpatialGrid.AppendCount : RoadSpatialGrid.AppendsCarriedBy(applied), request.Zone, pending);
+        WrittenGround.Vertex[]? before = ground != null || tearable.Count > 0 ? WrittenGround.Now(terrainComp) : null;
         // The pending points say which vertices to write; every road point of the zone says to
         // what height, as a full write would: written from the new points alone, the north zone
         // of a frost cave's approach stood 0.43 m above its neighbour along their shared edge, a
         // tear.
         // A zone no road point reaches is written for the laid walks over it alone (OwesWrite): the paint under them, no
-        // height and no road edge.
-        ModificationStats stats = request.Points.Count == 0 ? NoHeights(context)
-            : ModifyVertexHeights(request.Zone, request.Points, context,
-                rules, ReferenceEquals(pending, request.Points) || pending.Count == request.Points.Count ? null : pending);
+        // height and no road edge. One a road was only taken out of keeps the paint under the walks it has.
+        ModificationStats stats = points.Count == 0 ? NoHeights(context)
+            : ModifyVertexHeights(request.Zone, points, context,
+                rules, ReferenceEquals(pending, points) || pending.Count == points.Count ? null : pending);
         stats.PaintedTexels = ApplyRoadPaint(pending, terrainComp, stats.RoadDeltas, context,
-            RoadLifecycleManager.WorkersOwnWorld ? System.Array.Empty<StairSupport.Walk>() : StructurePlans.LaidWalksNear(request.Zone), rules) + stats.KeptPaint;
-        FinalizeTerrainMods(request.Zone, request.Points, stats, context, onlyCuts: pending.Count > 0 && pending.TrueForAll(p => p.cutOnly));
+            RoadLifecycleManager.WorkersOwnWorld || cleared && pending.Count == 0 ? System.Array.Empty<StairSupport.Walk>() : StructurePlans.LaidWalksNear(request.Zone), rules) + stats.KeptPaint;
+        stats.Cleared = cleared;
+        bool remembered = before != null && Remember(ground ??= new WrittenGround(), before, context, tearable, points, pending, applied, rules);
+        FinalizeTerrainMods(request.Zone, points, pending, stats, context);
+        if (LastWriteOutcome != WriteOutcome.SaveRefused)
+        {
+            if (cleared || remembered) ground!.Save(zdo);
+            if (tornUp) ClearPendingTerrainRevert(request.Zone);
+        }
         SayUnknownGround(request.Zone, stats);
         WriteStats.Record(request.Zone, request.Version, System.Diagnostics.Stopwatch.GetTimestamp() - started, LastWriteOutcome);
         // Vanilla now applies our deltas to this very array and rebuilds its
         // collider. Do not Poke again from here: that would queue another rebuild.
+        return true;
     }
 
     /// <summary>
@@ -614,6 +1288,12 @@ public static class RoadTerrainModifier
     /// <summary>Finish a server-owned zone through the same writer as live terrain.</summary>
     internal static void BakeRoadTerrain(Vector2s zone, Heightmap heightmap, TerrainComp compiler)
     {
+        if (s_pendingTerrainReverts.ContainsKey(zone))
+        {
+            PutRevertedZoneBack(zone, heightmap, compiler);
+            CompletePendingTerrain(compiler, heightmap);
+            return;
+        }
         // A zone already carrying the network is not rebuilt (WriteAsked, as QueueWrite asks it).
         if (QueueWrite(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), heightmap, compiler, force: false) == WriteAnswer.Current) return;
         CompletePendingTerrain(compiler, heightmap);
@@ -701,6 +1381,8 @@ public static class RoadTerrainModifier
         public float[] RoadDeltas;
         /// <summary>Border texels given the paint a zone left as it is holds there (<see cref="KeptGround"/>).</summary>
         public int KeptPaint;
+        /// <summary>A road torn up was taken out of the ground before this write (<see cref="TakeOut"/>): saved, whatever it wrote.</summary>
+        public bool Cleared;
         /// <summary>Vertices a road into a location would level whose location's ground is not known: not written, said as an error
         /// (<see cref="SayUnknownGround"/>); the first of them and the road point there.</summary>
         public int UnknownGround;
@@ -720,10 +1402,7 @@ public static class RoadTerrainModifier
         {
             public int Width;
             public Vector3 Centre;
-            public float[] Delta = null!;
-            public bool[] Modified = null!;
-            public Color[] Paint = null!;
-            public bool[] Painted = null!;
+            public WrittenGround.Vertex[] At = null!;
         }
 
         private readonly Dictionary<Vector2s, Zone?> m_zones = new();
@@ -751,7 +1430,7 @@ public static class RoadTerrainModifier
             Zone? kept = Of(zone);
             if (kept == null) return null;
             int i = Index(kept, p);
-            return kept.Modified[i] ? kept.Delta[i] : null;
+            return kept.At[i].Modified ? kept.At[i].Level + kept.At[i].Smooth : null;
         }
 
         /// <summary>The paint the kept zone holds nearest <paramref name="p"/>, where it holds any.</summary>
@@ -761,8 +1440,8 @@ public static class RoadTerrainModifier
             Zone? kept = Of(zone);
             if (kept == null) return false;
             int i = Index(kept, p);
-            if (!kept.Painted[i]) return false;
-            paint = kept.Paint[i];
+            if (!kept.At[i].Painted) return false;
+            paint = kept.At[i].Paint;
             return true;
         }
 
@@ -772,58 +1451,10 @@ public static class RoadTerrainModifier
             TerrainComp? live = TerrainComp.FindTerrainCompiler(centre);
             if (live != null && live.m_initialized && live.m_levelDelta != null && live.m_smoothDelta != null &&
                 live.m_modifiedHeight != null && live.m_paintMask != null && live.m_modifiedPaint != null)
-            {
-                var delta = new float[live.m_levelDelta.Length];
-                for (int i = 0; i < delta.Length; i++) delta[i] = live.m_levelDelta[i] + live.m_smoothDelta[i];
-                return new Zone
-                {
-                    Width = live.m_width, Centre = centre, Delta = delta, Modified = (bool[])live.m_modifiedHeight.Clone(),
-                    Paint = (Color[])live.m_paintMask.Clone(), Painted = (bool[])live.m_modifiedPaint.Clone(),
-                };
-            }
+                return new Zone { Width = live.m_width, Centre = centre, At = WrittenGround.Now(live) };
             List<ZDO> saved = SavedTerrainCompilers(zone);
-            return saved.Count == 1 ? FromSave(saved[0].GetByteArray(ZDOVars.s_TCData), centre) : null;
-        }
-
-        /// <summary>The game's saved terrain (TerrainComp.Save, see <see cref="TerrainFingerprint"/>), read as its Load
-        /// reads it; null where there is none or it does not read.</summary>
-        private static Zone? FromSave(byte[]? data, Vector3 centre)
-        {
-            if (data == null || data.Length == 0) return null;
-            try
-            {
-                var package = new ZPackage(Utils.Decompress(data));
-                package.ReadInt();
-                package.ReadInt();
-                package.ReadVector3();
-                package.ReadSingle();
-                int vertices = package.ReadInt();
-                int width = Mathf.RoundToInt(Mathf.Sqrt(vertices)) - 1;
-                if (width <= 0 || (width + 1) * (width + 1) != vertices) return null;
-                var kept = new Zone
-                {
-                    Width = width, Centre = centre, Delta = new float[vertices], Modified = new bool[vertices],
-                    Paint = new Color[vertices], Painted = new bool[vertices],
-                };
-                for (int i = 0; i < vertices; i++)
-                {
-                    kept.Modified[i] = package.ReadBool();
-                    if (kept.Modified[i]) kept.Delta[i] = package.ReadSingle() + package.ReadSingle();
-                }
-                // Paint saved on the (width + 1)^2 grid; an older width^2 grid is left unread (heights only).
-                if (package.ReadInt() == vertices)
-                    for (int i = 0; i < vertices; i++)
-                    {
-                        kept.Painted[i] = package.ReadBool();
-                        if (kept.Painted[i])
-                            kept.Paint[i] = new Color(package.ReadSingle(), package.ReadSingle(), package.ReadSingle(), package.ReadSingle());
-                    }
-                return kept;
-            }
-            catch (System.Exception)
-            {
-                return null;
-            }
+            return saved.Count == 1 && WrittenGround.Saved(saved[0]) is { } at
+                ? new Zone { Width = Mathf.RoundToInt(Mathf.Sqrt(at.Length)) - 1, Centre = centre, At = at } : null;
         }
     }
 
@@ -831,8 +1462,9 @@ public static class RoadTerrainModifier
     /// <param name="only">Write only the vertices these points reach (an incremental write of
     /// appended points); null for every vertex any point reaches. Heights always come from all
     /// of <paramref name="roadPoints"/>.</param>
+    /// <param name="within">Of those, only the vertices it holds true for; null for all.</param>
     private static ModificationStats ModifyVertexHeights(Vector2s zoneID, List<RoadSpatialGrid.RoadPoint> roadPoints, TerrainContext context,
-        RoadRules rules, List<RoadSpatialGrid.RoadPoint>? only = null)
+        RoadRules rules, List<RoadSpatialGrid.RoadPoint>? only = null, bool[]? within = null)
     {
         ModificationStats stats = new ModificationStats { RoadDeltas = new float[context.GridSize * context.GridSize] };
         for (int i = 0; i < stats.RoadDeltas.Length; i++) stats.RoadDeltas[i] = float.NaN;
@@ -852,13 +1484,26 @@ public static class RoadTerrainModifier
         // A road onto a location's landing (RoadLocationEntry): the only points that level
         // the ground inside a location's footprint, their own location's alone, and there only close to them.
         var entering = Entering(roadPoints);
-        float[]? onlyFill = only != null ? FillExtras(only, WorldGenerator.instance, rules) : null;
-        float[]? onlyShoulder = only != null ? ShoulderExtras(only, WorldGenerator.instance) : null;
+        FitPoints? onlyFit = only != null ? FitPoints.Of(only, FillExtras(only, WorldGenerator.instance, rules), ShoulderExtras(only, WorldGenerator.instance)) : null;
         var onlyCuts = only?.FindAll(rp => rp.cutOnly);
         var onlyEntering = only != null ? Entering(only) : null;
+        // The roads the zone carries already, without those: where the ground they ask for is the same, nothing is written
+        // over it, and what a player dug there stays.
+        FitPoints? carried = null;
+        if (only is { Count: > 0 } && within == null)
+        {
+            int first = int.MaxValue;
+            foreach (RoadSpatialGrid.RoadPoint p in only) first = System.Math.Min(first, p.addition);
+            var older = roadPoints.FindAll(p => p.addition < first);
+            carried = FitPoints.Of(older, FillExtras(older, WorldGenerator.instance, rules), ShoulderExtras(older, WorldGenerator.instance));
+        }
 
         for (int vz = 0; vz < context.GridSize; vz++)
         {
+            float rowZ = context.HeightmapPosition.z + (vz - context.TerrainComp.m_width / 2f) * context.VertexSpacing;
+            var near = new NearRow(fit, cuts, rowZ, rules.CullFarPoints);
+            NearRow? onlyNear = only != null ? new NearRow(onlyFit!, onlyCuts!, rowZ, cull: true) : null;
+            NearRow? carriedNear = carried != null ? new NearRow(carried, NoPoints, rowZ, rules.CullFarPoints) : null;
             for (int vx = 0; vx < context.GridSize; vx++)
             {
                 stats.VerticesChecked++;
@@ -866,7 +1511,7 @@ public static class RoadTerrainModifier
                 Vector3 vertexWorldPos = new Vector3(
                     context.HeightmapPosition.x + (vx - context.TerrainComp.m_width / 2f) * context.VertexSpacing,
                     0f,
-                    context.HeightmapPosition.z + (vz - context.TerrainComp.m_width / 2f) * context.VertexSpacing);
+                    rowZ);
                 Vector2 vertexPos2D = new Vector2(vertexWorldPos.x, vertexWorldPos.z);
                 bool inside = RoadLocationProtection.Contains(vertexPos2D);
                 List<RoadSpatialGrid.RoadPoint> own = inside ? EnteringAt(vertexPos2D, entering) : NoPoints;
@@ -910,19 +1555,22 @@ public static class RoadTerrainModifier
                 }
                 // A cut is never written on ground the location's is not known for (the predictor reads 0 there).
                 if (cutsIn && !(held.HasValue && seam <= 0f) && float.IsNaN(context.Placed[index])) continue;
-                if (only != null && !(inside
+                // Off the vertices asked for the road's surface is only read, for its paint.
+                bool writes = within != null && !within[index] ? false : only == null || (inside
                         ? EnteringAt(vertexPos2D, onlyEntering!) is { Count: > 0 } onlyOwn && CalculateBlendedHeight(onlyOwn, vertexPos2D, baseHeight, bounded: true).InfluencingPoints > 0
-                          || (cutsIn && onlyCuts!.Count > 0 && !float.IsPositiveInfinity(LowestCut(onlyCuts, vertexPos2D)))
-                        : AnyReaches(only, vertexPos2D, onlyFill, onlyShoulder)
-                          || (onlyCuts!.Count > 0 && !float.IsPositiveInfinity(LowestCut(onlyCuts, vertexPos2D)))))
-                    continue;
+                          || (cutsIn && !float.IsPositiveInfinity(LowestCut(onlyNear!.Cuts, vertexPos2D)))
+                        : onlyNear!.AnyReaches(vertexPos2D) || !float.IsPositiveInfinity(LowestCut(onlyNear.Cuts, vertexPos2D)));
+                if (!writes && within == null) continue;
                 // With no road point here the vertex keeps what the compiler already
                 // holds (an older road's cut, a player's digging): a staircase's cut
                 // added later must lower it from there, never lift it back up.
                 bool modified = context.TerrainComp.m_modifiedHeight[index];
                 float current = baseHeight + (modified ? context.TerrainComp.m_levelDelta[index] + context.TerrainComp.m_smoothDelta[index] : 0f);
-                float? written = WrittenDelta(vertexPos2D, baseHeight, current, inside, fit, cuts, own, out BlendResult blendResult);
-                if (held is float from)
+                float? written = WrittenDelta(vertexPos2D, baseHeight, current, inside, fit, cuts, own, out BlendResult blendResult, near: near);
+                if (writes && carriedNear != null && !inside && seam >= 1f && StructureGround.Held(vertexPos2D) == null && float.IsPositiveInfinity(LowestCut(near.Cuts, vertexPos2D))
+                    && WrittenDelta(vertexPos2D, baseHeight, current, inside, carried!, NoPoints, NoPoints, out _, near: carriedNear) == written)
+                    writes = false;
+                if (writes && held is float from)
                 {
                     // From the kept zone's ground to the road's (or the generator's ground, off the road): the kept zone's
                     // earthwork is walked out instead of ending in a wall. Off the road a vertex this zone already holds is
@@ -936,7 +1584,7 @@ public static class RoadTerrainModifier
                         stats.VerticesModified++;
                     }
                 }
-                else if (written is float delta)
+                else if (writes && written is float delta)
                 {
                     if (seam >= 1f)
                     {
@@ -1033,9 +1681,9 @@ public static class RoadTerrainModifier
     /// </summary>
     private static float? WrittenDelta(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
-        float? road = RoadWrite(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks);
+        float? road = RoadWrite(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks, near);
         if (StructureGround.Held(vertex) is not float held) return road;
         // The road's own delta where it leaves the held ground exactly: the ground a structure was laid on by this writer.
         if (road is float same && baseHeight + same == held) return same;
@@ -1057,11 +1705,11 @@ public static class RoadTerrainModifier
     /// else the road's earthwork and a staircase's cut (<see cref="RoadDelta"/>); null where they write none.</summary>
     private static float? RoadWrite(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
         blend = default;
         if (inside && entering.Count == 0 && !CutsInside(vertex, cuts)) return null;
-        return RoadDelta(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks);
+        return RoadDelta(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks, near);
     }
 
     /// <summary>
@@ -1115,7 +1763,7 @@ public static class RoadTerrainModifier
                 return 0f;
             }
             float Written(ZonePoints p, StairStructures.WalkFloor? walks) =>
-                RoadWrite(v, baseHeight, baseHeight, inside, p.Fit, p.Cuts, inside ? EnteringAt(v, p.Entering) : NoPoints, out _, walks) ?? 0f;
+                RoadWrite(v, baseHeight, baseHeight, inside, p.Fit, p.Cuts, inside ? EnteringAt(v, p.Entering) : NoPoints, out _, walks, p.Near(z)) ?? 0f;
             return Written(points.with, m_road.Walks) - Written(points.without, null);
         }
     }
@@ -1131,9 +1779,60 @@ public static class RoadTerrainModifier
         public readonly FitPoints Fit;
         public readonly List<RoadSpatialGrid.RoadPoint> Cuts;
         public readonly List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)> Entering;
+        private readonly bool m_cull;
+        private readonly Dictionary<int, NearRow> m_rows = new();
+        /// <summary>Those that can reach the whole-metre vertices at <paramref name="z"/>. One caller at a time.</summary>
+        public NearRow Near(int z)
+        {
+            if (!m_rows.TryGetValue(z, out NearRow? row)) m_rows[z] = row = new NearRow(Fit, Cuts, z, m_cull);
+            return row;
+        }
         public ZonePoints(List<RoadSpatialGrid.RoadPoint> all, WorldGenerator? world, RoadRules rules)
         {
+            m_cull = rules.CullFarPoints;
             All = all; Fill = FillExtras(all, world, rules); Shoulder = ShoulderExtras(all, world); Fit = FitPoints.Of(all, Fill, Shoulder); Cuts = all.FindAll(rp => rp.cutOnly); Entering = RoadTerrainModifier.Entering(all);
+        }
+    }
+
+    /// <summary>A zone's points that can reach a vertex on one row across it (the vertices at one z): what
+    /// <see cref="WrittenDelta"/> reads there in their stead, the same ground to the bit. A staircase puts hundreds of cuts
+    /// in a zone, and each reaches a few metres.</summary>
+    private sealed class NearRow
+    {
+        private readonly FitPoints m_points;
+        /// <summary>The cuts within their reach of the row, in the zone's order.</summary>
+        public readonly List<RoadSpatialGrid.RoadPoint> Cuts;
+        /// <summary>The points the fit reads (<see cref="BlendedHeight"/>), by index in the zone's order; null: all of them, where
+        /// the far ones are not passed over (RoadRules.CullFarPoints).</summary>
+        public readonly int[]? Fit;
+        public readonly int FitCount;
+
+        public NearRow(FitPoints points, List<RoadSpatialGrid.RoadPoint> cuts, float z, bool cull)
+        {
+            m_points = points;
+            // A little over each one's reach, for rounding: a point kept that reaches nothing changes nothing.
+            Cuts = cuts.Count == 0 ? cuts : cuts.FindAll(c => FloatBits.Abs(c.p.y - z) <= Mathf.Sqrt(c.w2) * 0.5f + CutBatterReach + 0.01f);
+            if (!cull) return;
+            var fit = new int[points.Count];
+            int n = 0;
+            for (int k = 0; k < points.Count; k++)
+                if ((points.Levelled[k] || points.PaintOnly[k]) && FloatBits.Abs(points.Y[k] - z) <= points.Far[k]) fit[n++] = k;
+            Fit = fit;
+            FitCount = n;
+        }
+
+        /// <summary>Whether any of the points may reach the vertex at <paramref name="vertex"/>, on this row: the vertices an
+        /// incremental write rewrites, every one whose fit those points enter (<see cref="BlendedHeight"/>, the road's last
+        /// stretch past an end).</summary>
+        public bool AnyReaches(Vector2 vertex)
+        {
+            for (int j = 0; j < FitCount; j++)
+            {
+                int k = Fit![j];
+                float dx = m_points.X[k] - vertex.x, dy = m_points.Y[k] - vertex.y;
+                if (dx * dx + dy * dy < m_points.FarSq[k]) return true;
+            }
+            return false;
         }
     }
 
@@ -1200,12 +1899,12 @@ public static class RoadTerrainModifier
     /// none.</summary>
     private static float? RoadDelta(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
         blend = inside
             ? CalculateBlendedHeight(entering, vertex, baseHeight, bounded: true)
-            : BlendedHeight(roadPoints, vertex, baseHeight);
-        float cut = (!inside || CutsInside(vertex, cuts)) && cuts.Count > 0 ? CutAt(cuts, vertex, walks) : float.PositiveInfinity;
+            : BlendedHeight(roadPoints, vertex, baseHeight, only: near?.Fit, onlyCount: near?.FitCount ?? 0);
+        float cut = (!inside || CutsInside(vertex, cuts)) && cuts.Count > 0 ? CutAt(near?.Cuts ?? cuts, vertex, walks) : float.PositiveInfinity;
         if (blend.InfluencingPoints == 0 && float.IsPositiveInfinity(cut)) return null;
         float finalHeight = blend.InfluencingPoints == 0 ? current : RoadTarget(blend, vertex, baseHeight);
         bool cutHere = cut < finalHeight;
@@ -1393,7 +2092,7 @@ public static class RoadTerrainModifier
                 float? written = roadSurface
                     ? RoadLevelDelta(inside ? CalculateBlendedHeight(entering, v, baseHeight, bounded: true)
                         : BlendedHeight(points.Fit, v, baseHeight), v, baseHeight)
-                    : WrittenDelta(v, baseHeight, baseHeight, inside, points.Fit, points.Cuts, entering, out _, zones.Walks);
+                    : WrittenDelta(v, baseHeight, baseHeight, inside, points.Fit, points.Cuts, entering, out _, zones.Walks, points.Near(z));
                 if (written is float delta) h = baseHeight + delta;
             }
             heights[key] = h;
@@ -1486,8 +2185,9 @@ public static class RoadTerrainModifier
     internal static float LowestCut(IReadOnlyList<Vector3> cuts, Vector2 vertex)
     {
         float lowest = float.PositiveInfinity;
-        foreach (Vector3 c in cuts)
+        for (int i = 0; i < cuts.Count; i++)
         {
+            Vector3 c = cuts[i];
             float h = CutHeightAt(new Vector2(c.x, c.z), c.y, StairLayout.CutRadius, vertex);
             if (h < lowest) lowest = h;
         }
@@ -2074,17 +2774,6 @@ public static class RoadTerrainModifier
     /// <summary>A thread's own reader of a road's height as it will stand (<see cref="RoadHeightNear"/>).</summary>
     [System.ThreadStatic] private static RoadSpatialGrid.SurfaceReader? t_storedSurface;
 
-    /// <summary>Whether any road point of <paramref name="points"/> may reach the vertex at <paramref name="vertex"/>
-    /// (<see cref="Reaches"/>): the vertices an incremental write rewrites, every one whose fit those points enter
-    /// (<see cref="CalculateBlendedHeight"/>, the road's last stretch past an end).</summary>
-    private static bool AnyReaches(List<RoadSpatialGrid.RoadPoint> points, Vector2 vertex, float[]? fill, float[]? shoulder = null)
-    {
-        float widest = WidestMargin();
-        for (int k = 0; k < points.Count; k++)
-            if ((points[k].Levelled || points[k].paintOnly) && Reaches(points[k], (points[k].p - vertex).sqrMagnitude, Mathf.Min(RoadEarthworkNoise.FillSpreadMax, (fill != null ? fill[k] : 0f) + (shoulder != null ? shoulder[k] : 0f)), widest)) return true;
-        return false;
-    }
-
     /// <summary>The widest margin any road point can have past its half width and fill spread: the noise at its widest and
     /// the widest batter (<see cref="Reaches"/>).</summary>
     internal static float WidestMargin(RoadRules rules) =>
@@ -2254,13 +2943,24 @@ public static class RoadTerrainModifier
         };
     }
 
+    /// <summary>How strongly a road point paints the texel at <paramref name="texel"/>, before anything that keeps paint off it: the
+    /// shared cross-section profile, solid in the core and fading out strictly inside the levelled footprint (unpainted verge).
+    /// From the road point itself, not its snapped vertex; the cell is centred on its vertex the way vanilla reads a paint cell
+    /// (Heightmap.WorldToVertexMask). The game's grass test reads the same texel for the cell half a cell toward +x/+z
+    /// (Heightmap.IsCleared), so the texel takes the stronger of the profile at its vertex and at that cell's middle: grass is
+    /// kept off the painted road on its -x/-z side too.</summary>
+    private static float PaintGiven(in RoadSpatialGrid.RoadPoint road, Vector2 texel, float scale) =>
+        Mathf.Max(RoadProfile.PaintStrength(Vector2.Distance(texel, road.p), road.w),
+            RoadProfile.PaintStrength(Vector2.Distance(texel + new Vector2(0.5f * scale, 0.5f * scale), road.p), road.w));
+
     /// <summary>Paint the road into the compiler; returns how many of its texels were written. The one owner of the painted edge and footprint of a road (docs/OWNERS.md).</summary>
     /// <param name="roadDeltas">Per vertex, the level delta the road's own earthwork asks for
     /// (<see cref="ModificationStats.RoadDeltas"/>).</param>
     /// <param name="walks">The walking pieces laid round the zone (StructurePlans.LaidWalksNear): the ground under each is
     /// painted as a road's core is (<see cref="PaintUnderWalks"/>), so the game's grass is kept off it.</param>
+    /// <param name="within">Only the texels it holds true for are painted; null for all.</param>
     private static int ApplyRoadPaint(List<RoadSpatialGrid.RoadPoint> roadPoints, TerrainComp terrainComp,
-        float[] roadDeltas, TerrainContext context, IReadOnlyList<StairSupport.Walk> walks, RoadRules rules)
+        float[] roadDeltas, TerrainContext context, IReadOnlyList<StairSupport.Walk> walks, RoadRules rules, bool[]? within = null)
     {
         Heightmap hmap = terrainComp.m_hmap;
         if (hmap == null)
@@ -2282,9 +2982,7 @@ public static class RoadTerrainModifier
 
         foreach (RoadSpatialGrid.RoadPoint roadPoint in roadPoints)
         {
-            if (roadPoint.cutOnly) continue; // stone pieces cover a staircase; its cut is not painted
-            // The road a structure stands on past its stairs' foot, and a mound, are levelled, not painted.
-            if (roadPoint.unpainted || roadPoint.mound) continue;
+            if (!roadPoint.Painted) continue;
             Vector3 worldPos = new Vector3(roadPoint.p.x, 0f, roadPoint.p.y);
             Vector3 localPos = worldPos - terrainPos;
             int halfWidth = (terrainComp.m_width + 1) / 2;
@@ -2354,24 +3052,11 @@ public static class RoadTerrainModifier
                         terrainPos.z + (vy - halfWidth) * scale);
                     // The cheap tests first, the footprint and ground reads only for a texel this point can still raise:
                     // every texel keeps the strongest paint any point gives it, so the order changes nothing painted.
-                    // From the road point itself, not its snapped vertex; the cell is centred on its vertex
-                    // the way vanilla reads a paint cell (Heightmap.WorldToVertexMask).
-                    float distMetres = Vector2.Distance(paintPosition, roadPoint.p);
-                    // The game's grass test reads the same texel for the cell half a cell toward +x/+z
-                    // (Heightmap.IsCleared), so the texel takes the stronger of the profile at its vertex and at
-                    // that cell's middle: grass is kept off the painted road on its -x/-z side too.
-                    float grassMetres = Vector2.Distance(paintPosition + new Vector2(0.5f * scale, 0.5f * scale), roadPoint.p);
-                    if (Mathf.Min(distMetres, grassMetres) > radius)
-                        continue;
-
-                    // Paint follows the shared cross-section profile: solid
-                    // in the core, fading out strictly inside the leveled
-                    // footprint (unpainted verge).
-                    float blendFactor = Mathf.Max(RoadProfile.PaintStrength(distMetres, roadPoint.w), RoadProfile.PaintStrength(grassMetres, roadPoint.w))
-                        * (seamNear ? NetworkCutoff.SeamWeight(paintPosition) : 1f);
+                    float blendFactor = PaintGiven(roadPoint, paintPosition, scale) * (seamNear ? NetworkCutoff.SeamWeight(paintPosition) : 1f);
                     if (blendFactor <= 0f)
                         continue;
                     int index = vy * gridSize + vx;
+                    if (within != null && !within[index]) continue;
                     if (blendFactor <= strongest[index])
                         continue;
                     // Inside a footprint only a road into that location paints, where no other location's footprint lies,
@@ -2425,8 +3110,9 @@ public static class RoadTerrainModifier
             }
             return sharedAt!(x, y);
         };
-        PaintEntranceThresholds(walks, roadPoints, strongest, context, seamNear, groundAt, (x, y) =>
-            (x == 0 || y == 0 || x == gridSize - 1 || y == gridSize - 1) ? sharedAt : null);
+        System.Func<int, int, System.Func<int, int, float>?> sharedFor = (x, y) =>
+            (x == 0 || y == 0 || x == gridSize - 1 || y == gridSize - 1) ? sharedAt : null;
+        PaintEntranceThresholds(walks, roadPoints, strongest, context, seamNear, groundAt, sharedFor);
         // The walks' own natural paint, per texel, apart from the road's (PaintUnderWalks).
         float[]? cleared = walks.Count > 0 ? new float[strongest.Length] : null;
         // The ground under a texel as the road's paint reads it: a shared border row's the network's finished ground.
@@ -2436,8 +3122,9 @@ public static class RoadTerrainModifier
         {
             float blendFactor = strongest[index];
             float clear = cleared != null ? cleared[index] : 0f;
-            if (!(blendFactor > 0f) && !(clear > 0f)) continue;
-            Color currentColor = terrainComp.m_paintMask[index];
+            if (!(blendFactor > 0f) && !(clear > 0f) || within != null && !within[index]) continue;
+            // Where nothing is painted yet, what the ground shows: another peer that took paint away here leaves the compiler its colour.
+            Color currentColor = terrainComp.m_modifiedPaint[index] ? terrainComp.m_paintMask[index] : hmap.GetPaintMask(index % gridSize, index / gridSize);
             float alpha = currentColor.a;
             Color newColor = currentColor;
             if (blendFactor > 0f)
@@ -2476,7 +3163,7 @@ public static class RoadTerrainModifier
         for (int i = 0; i < roadPoints.Count; i++)
         {
             RoadSpatialGrid.RoadPoint rp = roadPoints[i];
-            if (!rp.cutOnly && !rp.unpainted && !rp.mound) paintedRoads.Add(rp);
+            if (rp.Painted) paintedRoads.Add(rp);
         }
         if (paintedRoads.Count == 0) return;
 
@@ -2703,8 +3390,10 @@ public static class RoadTerrainModifier
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("[PAINT] under walks in every biome: clear-vegetation paint, nothing falls back to the paved paint");
     }
 
-    private static void FinalizeTerrainMods(Vector2s zoneID, List<RoadSpatialGrid.RoadPoint> roadPoints, ModificationStats stats, TerrainContext context,
-        bool onlyCuts = false)
+    /// <param name="roadPoints">Every road point the zone sees.</param>
+    /// <param name="owed">Those of them this write was for.</param>
+    private static void FinalizeTerrainMods(Vector2s zoneID, List<RoadSpatialGrid.RoadPoint> roadPoints, List<RoadSpatialGrid.RoadPoint> owed,
+        ModificationStats stats, TerrainContext context)
     {
         // Texels actually written, not the dedupe cells: a zone whose road
         // points all lie just outside it fills the dedupe set without painting
@@ -2712,7 +3401,7 @@ public static class RoadTerrainModifier
         // an empty compiler.
         int paintOps = stats.PaintedTexels;
         
-        if (stats.VerticesModified > 0 || paintOps > 0)
+        if (stats.VerticesModified > 0 || paintOps > 0 || stats.Cleared)
         {
             // Stamp only what was saved. TerrainComp.Save does nothing unless
             // this peer owns the compiler, and a stamp without the data behind
@@ -2744,30 +3433,27 @@ public static class RoadTerrainModifier
             LastWriteOutcome = WriteOutcome.NothingToWrite;
             // A point just outside the zone reaches into it only faintly, so a
             // zone whose points all lie outside it can have nothing to change.
-            // Only a point INSIDE the zone that changed nothing is suspicious
-            // (a staircase's cut on ground already low enough is not).
+            // Only a point this write was for, INSIDE the zone, that changed
+            // nothing is suspicious (a staircase's cut on ground already low
+            // enough is not, nor is a road the zone carries already).
+            int inside = owed.FindAll(rp => !rp.cutOnly && IsInside(zoneID, rp)).Count;
             if (roadPoints.Count == 0)
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
                     $"Zone {zoneID}: no road, and its laid walks stand off its ground: nothing to paint");
-            else if (!onlyCuts && AnyPointInside(zoneID, roadPoints))
+            else if (inside > 0)
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
-                    $"Zone {zoneID}: {roadPoints.Count} road points but 0 vertices matched! Coordinate mismatch?");
-            else if (!onlyCuts)
+                    $"Zone {zoneID}: {inside} road points but 0 vertices matched! Coordinate mismatch?");
+            else if (owed.Exists(rp => !rp.cutOnly))
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
-                    $"Zone {zoneID}: its {roadPoints.Count} road points lie outside it and change nothing in it");
+                    $"Zone {zoneID}: its {owed.Count} road points to write lie outside it and change nothing in it");
         }
     }
 
-    private static bool AnyPointInside(Vector2s zoneID, List<RoadSpatialGrid.RoadPoint> roadPoints)
+    private static bool IsInside(Vector2s zoneID, RoadSpatialGrid.RoadPoint rp)
     {
         Vector3 zonePos = ZoneSystem.GetZonePos(zoneID);
-        foreach (RoadSpatialGrid.RoadPoint rp in roadPoints)
-        {
-            if (FloatBits.Abs(rp.p.x - zonePos.x) <= RoadConstants.HalfZoneSize &&
-                FloatBits.Abs(rp.p.y - zonePos.z) <= RoadConstants.HalfZoneSize)
-                return true;
-        }
-        return false;
+        return FloatBits.Abs(rp.p.x - zonePos.x) <= RoadConstants.HalfZoneSize &&
+            FloatBits.Abs(rp.p.y - zonePos.z) <= RoadConstants.HalfZoneSize;
     }
 
     /// <summary>

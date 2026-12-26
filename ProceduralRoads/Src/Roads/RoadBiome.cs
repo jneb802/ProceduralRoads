@@ -44,6 +44,10 @@ public static class RoadBiome
     internal static BiomeBlendedHeight.Ground GroundAt(WorldGenerator world, Vector2 p, BiomeBlendedHeight.Corners? corners) =>
         BiomeBlendedHeight.GroundAt(p.x, p.y, world, corners);
 
+    /// <summary>Whether the game itself lets snow grow back over paint at <paramref name="p"/> (the Deep North): a change of paint
+    /// there is nobody's work.</summary>
+    internal static bool SnowGrowsOverPaint(WorldGenerator? world, Vector2 p) => world != null && At(world, p) == Heightmap.Biome.DeepNorth;
+
     /// <summary>A location's biome: the biome at its centre.</summary>
     public static Heightmap.Biome OfLocation(WorldGenerator world, Vector2 centre) => At(world, centre.x, centre.y);
 

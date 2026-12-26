@@ -44,11 +44,14 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadRules.AmbientForTests = Rules;
         RoadNetworkGenerator.ConfigureFinders(f => { f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
         ManualRoadCommands.Register();
+        // Every command runs at one time: a second run is within the first's window however long the test takes.
+        ManualRoadCommands.NowForTests = new DateTime(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
     }
 
     public void Dispose()
     {
         ManualRoadCommands.OffMainThread = null;
+        ManualRoadCommands.NowForTests = null;
         RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
         RoadRules.AmbientForTests = RoadRules.Plain;
         RoadNetworkGenerator.ConfigureFinders(null);
@@ -340,6 +343,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.True(ManualRoads.Busy);
         // The world holds still while the search runs (as for a generation), and lets go when its result is said.
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal(JoinHold.Hold.ManualRoad, JoinHold.Now);
         // What the search reads was prepared and sealed on this thread before it was handed off, as for a generation's workers.
         Assert.True(LocationLevelling.Sealed);
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);
@@ -492,6 +496,47 @@ public sealed class ManualRoadConnectTests : IDisposable
             LocationWaysIn.Way way = Assert.Single(LocationWaysIn.There(RuinAt));
             Assert.Null(way.Approach);
             Assert.Same(way, LocationWaysIn.Joining(RuinAt, way, out _, TestRecord.Current));
+        }
+        finally { LocationWaysIn.Reset(); }
+    }
+
+    /// <summary>A road refused as it is built, and one torn up, leave no way into the location they joined: the next road there is
+    /// planned as if none had been, and is a way in itself.</summary>
+    [Fact]
+    public void ARoadRefusedOrTornUpLeavesNoWayIntoTheLocationItJoined()
+    {
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        LocationWaysIn.Reset();
+        try
+        {
+            float ground = WorldGenerator.instance!.GetHeight(0f, 0f);
+            RoadSpatialGrid.Commit(Laid(new Vector2(-40f, -16f), new Vector2(40f, -16f), ground));
+            RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+            ARuin();
+            var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadConstants.RoadWidth) * 0.5f, 0f);
+            string line = FormattableString.Invariant($"road_connect {at.x} {at.y}");
+            Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
+            int recorded = 0;
+            RoadNetworkGenerator.ManualRoadRecordedForTests = () =>
+            {
+                recorded = LocationWaysIn.There(RuinAt).Count;
+                throw new InvalidOperationException("the build faulted");
+            };
+            try { Run(line); }
+            finally { RoadNetworkGenerator.ManualRoadRecordedForTests = null; }
+            Assert.Equal(1, recorded);
+            Assert.Empty(LocationWaysIn.There(RuinAt));
+
+            for (int i = 0; i < 2; i++)
+            {
+                if (LocationWaysIn.There(RuinAt).Count == 0 && !Run(line).Any(s => s.StartsWith("Road added: ")))
+                    Assert.Contains(Run(line), s => s.StartsWith("Road added: "));
+                Assert.Single(LocationWaysIn.There(RuinAt));
+                NetworkDeltaCommit commit = RoadNetworkCommitLog.LatestRevertibleManualCommit()!;
+                Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, TestRecord.Current, out _, out string error), error);
+                Assert.Empty(LocationWaysIn.There(RuinAt));
+            }
         }
         finally { LocationWaysIn.Reset(); }
     }

@@ -9,8 +9,8 @@ namespace ProceduralRoads;
 
 public static partial class RoadNetworkGenerator
 {
-    /// <summary>Called on an island's thread after each step of its routing that wrote a road (and once its pairs are priced), the
-    /// step's bookkeeping done, with the island's routing as it stands (<see cref="IslandRoute"/>): the one point an island's
+    /// <summary>Called on an island's thread after each step of its routing that wrote a road or searched for one in vain, after each
+    /// pair priced on that thread (<see cref="IslandRoute.Pricing"/>) and once all are, the step's bookkeeping done, with the island's routing as it stands (<see cref="IslandRoute"/>): the one point an island's
     /// routing may be checkpointed at. Null: nobody asks. Set on the island's thread by whoever keeps its checkpoints.</summary>
     internal static Action<IslandRoute>? RouteCheckpoint { get => t_routeCheckpoint; set => t_routeCheckpoint = value; }
     [ThreadStatic] private static Action<IslandRoute>? t_routeCheckpoint;
@@ -44,6 +44,13 @@ public static partial class RoadNetworkGenerator
         internal Stitching? Stitch;
         internal int LastResortAt;
 
+        /// <summary>Whether its round's pairs are still being priced: what it goes on from is the prices asked so far.</summary>
+        internal bool Pricing => Planning is { Connected: false, Connection: null };
+
+        /// <summary>Whether its last checkpoint was made while <see cref="Pricing"/>: the next one takes its place (CheckpointWriter), so
+        /// a round's pricing is one checkpoint.</summary>
+        internal bool KeptPricing;
+
         /// <summary>The live failed joins (<see cref="RoadNetworkGenerator.FailedJoins"/>): read at <see cref="Encode"/>.</summary>
         internal FailedJoins? Joins;
 
@@ -62,9 +69,11 @@ public static partial class RoadNetworkGenerator
                 WriteInts(w, Planned);
                 w.Write(Target); w.Write(UnreachedFirst);
                 w.Write(Hints.Count); foreach (var h in Hints) WriteVector2(w, h);
+                // The pairs asked first: other threads price on meanwhile, each its price before it is asked, so every pair asked here
+                // has its price here.
+                var asked = Asked.ToArray(); Array.Sort(asked, (a, b) => ComparePair(a.Key, b.Key));
                 var prices = Prices.ToArray(); Array.Sort(prices, (a, b) => ComparePair(a.Key, b.Key));
                 w.Write(prices.Length); foreach (var p in prices) { WriteVector3(w, p.Key.Item1); WriteVector3(w, p.Key.Item2); w.Write(p.Value); }
-                var asked = Asked.ToArray(); Array.Sort(asked, (a, b) => ComparePair(a.Key, b.Key));
                 w.Write(asked.Length);
                 foreach (var p in asked)
                 {
@@ -117,6 +126,7 @@ public static partial class RoadNetworkGenerator
             if (r.ReadBoolean()) route.Stitch = Stitching.Read(r);
             route.LastResortAt = r.ReadInt32();
             End(r, "island route");
+            route.KeptPricing = route.Pricing;
             return route;
         }
 

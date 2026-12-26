@@ -528,6 +528,57 @@ public sealed class ManualRoadPipelineTests : IDisposable
         Assert.All(StairStructures.Runs, run => Assert.True(Stands(run), "a loaded staircase stands for later roads"));
     }
 
+    /// <summary>A manual road over a face with its staircase, or a river with its bridge, joined to an older road, a later one
+    /// close beside it, its zones saved and loaded: nobody dug along it, so it is torn up unforced, and leaves the ground and paint
+    /// of every zone exactly as without it.</summary>
+    [Theory]
+    [InlineData("stairs", false)]
+    [InlineData("stairs", true)]
+    [InlineData("bridge", false)]
+    [InlineData("bridge", true)]
+    public void AManualRoadNobodyDugAlongIsTornUpAndLeavesTheGroundAsWithoutIt(string over, bool zonesWrittenAtOnce)
+    {
+        WorldGenerator world = over == "stairs" ? new Scarp() : new River();
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        void Build(params Vector2[] marks) => ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, marks, false, new[] { Everywhere() }), TestRecord.Current);
+        // The older road; the road, from it; and another beside it, too far to be joined and near enough for their banks to meet.
+        void Older() => Build(new Vector2(-60f, -60f), new Vector2(-60f, 60f));
+        float beside = 0f;
+        void Later()
+        {
+            var points = Enumerable.Range(0, 20).Select(i => new Vector2(-46f + i, beside)).ToList();
+            float ground = world.GetHeight(-46f, 0f) + 1.5f;
+            var bank = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 19f, false);
+            RoadNetworkGenerator.AppendManualRoad(new[] { bank }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), points[0], RoadSpatialGrid.RoadNetworkVersion, TestRecord.Current);
+        }
+        List<TerrainComp> Zones() => Enumerable.Range(-2, 5).SelectMany(x => Enumerable.Range(-1, 3).Select(z => _scope.RegisterHeightmap(new Vector2s(x, z)).m_terrainComp!)).ToList();
+
+        var zones = Zones();
+        void Written() { if (!zonesWrittenAtOnce) RoadTerrainModifier.ApplyAdditionsToLoadedZones(); }
+        Older(); Written();
+        Build(new Vector2(-60f, 0f), new Vector2(100f, 0f)); Written();
+        NetworkDeltaCommit road = RoadNetworkCommitLog.LatestRevertibleManualCommit()!;
+        Assert.True(over == "stairs" ? StairStructures.Runs.Count > 0 : road.AddedCrossingEnds.Count > 0, "the road has no structure");
+        beside = road.AddedCellPoints.Select(e => e.Point.p).Where(p => p.x is > -56f and < -16f).Max(p => p.y) + 8.1f;
+        Later();
+        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+        Assert.True(zonesWrittenAtOnce || zones.Exists(tc => WrittenGround.Read(tc.m_nview.GetZDO())?.At.Values.Any(w => w.Count > 1) == true), "the banks do not meet");
+        foreach (TerrainComp tc in zones) if (tc.m_nview.GetZDO().GetByteArray(ZDOVars.s_TCData) != null) Assert.True(tc.Load());
+        Assert.Equal(0, RoadNetworkCommitLog.EarthworksOn(road.CommitId, out _));
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(road.CommitId, TestRecord.Current, out _, out string refused), refused);
+        var left = zones.Select(TerrainSnapshot.Of).ToList();
+
+        // The same world with the other two alone.
+        RoadNetworkGenerator.Reset(); RoadTerrainModifier.ResetForWorld(); Heightmap.s_heightmaps.Clear();
+        _scope.WithZdos();
+        RoadNetworkGenerator.MarkLocationsReady();
+        zones = Zones();
+        Older(); Written(); Later();
+        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+        for (int i = 0; i < zones.Count; i++) TerrainAssert.Unchanged(left[i], zones[i], $"zone {ZoneSystem.GetZone(zones[i].m_hmap.transform.position)}");
+    }
+
     /// <summary>
     /// A manual road is stored with its structures or not at all (RoadNetworkGenerator.AppendManualRoad, RoadSpatialGrid.CommitAppend's
     /// built): a fault while its bridge or staircases are built, or after they are saved and every record of the road is

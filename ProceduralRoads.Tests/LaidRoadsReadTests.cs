@@ -136,6 +136,49 @@ public sealed class LaidRoadsReadTests : IDisposable
         finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }
 
+    /// <summary>An island hidden while it builds forgotten beside another being built (RoadNetworkGenerator.ForgetStagedIsland): every road
+    /// of the other keeps its number, which its worker holds from one read to the next, though roads laid before it went; the
+    /// other's next road is laid after them, and the record saved once it is shown is the one made without the island gone.</summary>
+    [Fact]
+    public void AHiddenIslandForgottenMovesNoRoadOfAnotherBeingBuilt()
+    {
+        const int gone = 5, builds = 6;
+        void Published() => Lay("A", Piece(new Vector2(100f, 100f), East, 6, 60f));
+        void First() => Lay("B1", Piece(new Vector2(110f, 104f), East, 4, 61f));
+        void Second() => Lay("B2", Piece(new Vector2(110f, 140f), North, 4, 61f));
+        byte[] Saved(bool beside)
+        {
+            RoadSpatialGrid.Clear();
+            Published();
+            CrossIslandReads.Hide(builds);
+            if (beside)
+            {
+                CrossIslandReads.Hide(gone);
+                CrossIslandReads.On(gone, () => { Lay("X1", Piece(new Vector2(112f, 104f), East, 6, 70f)); return 0; });
+            }
+            CrossIslandReads.On(builds, () => { First(); return 0; });
+            if (beside)
+            {
+                CrossIslandReads.On(gone, () => { Lay("X2", Piece(new Vector2(114f, 104f), East, 6, 70f)); return 0; });
+                var ends = CrossIslandReads.On(builds, () => RoadSpatialGrid.LaidEndsNear(new Vector2(110f, 104f), 60f)).Where(e => e.Label == "B1").ToList();
+                Assert.Equal(2, ends.Count);
+                RoadNetworkGenerator.ForgetStagedIsland(gone, _ => false);
+                CrossIslandReads.Discard(gone);
+                foreach (var end in ends) Assert.Equal(end, CrossIslandReads.On(builds, () => RoadSpatialGrid.EndOf(end.Road, end.AtStart)));
+                Assert.Equal(1, RoadSpatialGrid.LaidCount);
+                // Built again under its number, it finds nothing of what went.
+                CrossIslandReads.Hide(gone);
+                Assert.All(CrossIslandReads.On(gone, () => RoadSpatialGrid.LaidEndsNear(new Vector2(112f, 104f), 60f)), e => Assert.Equal("A", e.Label));
+                CrossIslandReads.Discard(gone);
+            }
+            CrossIslandReads.On(builds, () => { Second(); return 0; });
+            CrossIslandReads.Show(builds);
+            return RoadSpatialGrid.SerializeLaid();
+        }
+        try { Assert.Equal(Saved(beside: false), Saved(beside: true)); }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
     /// <summary>
     /// The laid order (RoadSpatialGrid.LaidBefore: laying turn, then island, then as laid) is the same after a staged queue
     /// resumes from a save as without the stop, each island laying in one turn. Islands 3 and 5 build side by side after a

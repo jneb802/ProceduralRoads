@@ -204,7 +204,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 if (!background)
                 {
                     westPriority = RoadParallel.WorkerPriority;
-                    if (!eastStarted.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("the east island did not start beside the starting area");
+                    Hang.For(eastStarted, "the east island did not start beside the starting area");
                     return;
                 }
                 eastStartedWhileTheStartingAreaBuilt = StagedIslands.StartingAreaPending && RoadLifecycleManager.IsGenerating;
@@ -216,14 +216,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             RoadNetworkGenerator.StagedPublishStepForTests = step => publishedBeforeTheStartingArea |= step == "hidden" && StagedIslands.StartingAreaPending;
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (RoadLifecycleManager.IsGenerating && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
-            Assert.False(RoadLifecycleManager.IsGenerating);
+            Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the starting area was not built", Frame);
             Assert.Equal("Waiting", RoadLifecycleManager.Progress.Phase);
             Assert.Equal(RoadPlayNow.Ready, RoadLifecycleManager.Progress.PlayNow);
             Assert.True(eastStartedWhileTheStartingAreaBuilt);
@@ -264,6 +257,61 @@ public sealed class IslandSetRegenerationTests : IDisposable
              Starts(east: false).Concat(Starts(east: true)).ToArray(), Laid(east: false) + Laid(east: true), RoadSpatialGrid.RoadNetworkVersion);
     }
 
+    /// <summary>An island left for later that is done before the starting area is published holds neither a worker nor a share of
+    /// memory while it waits: on a budget of one island at a time, and memory for one beside the starting area, all three are
+    /// built, one after another, while the starting area is still being built.</summary>
+    [Fact]
+    public void ADoneIslandWaitingForTheStartingAreaHoldsNoSlot()
+    {
+        FourIslands();
+        Func<long?> memory = GenerationMemory.AvailableBytes;
+        GenerationMemory.AvailableBytes = () => GenerationMemory.ReserveBytes + 2 * GenerationMemory.IslandShareBytes;
+        using var starterGoes = new System.Threading.ManualResetEventSlim();
+        RoadNetworkGenerator.IslandBuildsForTests = (_, background) => { if (!background) starterGoes.Wait(); };
+        try
+        {
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            int most = 0;
+            Hang.Until(() => StagedIslands.Building.Count == 3 && StagedIslands.StillStopping == 0, "the three islands were not built", () =>
+            {
+                Frame();
+                most = Math.Max(most, StagedIslands.StillStopping);
+            });
+            Assert.Equal(3, StagedIslands.Building.Count);
+            Assert.Equal(1, most);
+            Assert.True(StagedIslands.StartingAreaPending);
+            Assert.Equal(3, StagedIslands.Left);
+        }
+        finally
+        {
+            starterGoes.Set();
+            RoadNetworkGenerator.IslandBuildsForTests = null;
+            RoadLifecycleManager.CancelAndDrain();
+            GenerationMemory.AvailableBytes = memory;
+        }
+    }
+
+    /// <summary>A staged first load whose spawn is on no island with a destination builds none before play, and the queue then
+    /// builds every island.</summary>
+    [Fact]
+    public void AStagedFirstLoadWithNoStarterIslandLeavesEveryIslandForLater()
+    {
+        var zones = ZoneSystem.instance!;
+        Vector2s temple = ZoneSystem.GetZone(new Vector3(-1800f, 0f, 0f));
+        var start = zones.m_locationInstances[temple];
+        zones.m_locationInstances.Remove(temple);
+        start.m_position = new Vector3(0f, 45f, 0f);
+        TestLocations.Add(zones, start);
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal(2, StagedIslands.Left);
+        Assert.Empty(RoadSpatialGrid.SnapshotAllRoadPoints());
+        TickUntil(Array.Empty<(float x, float z)>(), () => !StagedIslands.Holds);
+        Assert.NotEmpty(Points(east: true));
+    }
+
     /// <summary>A logout while a hosted staged first load builds its starting area, an island left for later beside it
     /// (StagedLogout, RoadLifecycleManager.StopsForLeaving): the frame is not held; the run and the island are told to stop and
     /// end over frames (TickCancellation waits for both before it cleans up), the run returning to no menu; then the logout goes
@@ -277,40 +325,26 @@ public sealed class IslandSetRegenerationTests : IDisposable
         int menus = 0, left = 0;
         RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
         // Both islands hold at their start until their stop: the west (the starting area) and the east beside it.
-        RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
-        {
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
-        };
+        using var ends = new System.Threading.ManualResetEventSlim();
+        RoadNetworkGenerator.IslandBuildsForTests = (number, background) => HoldUntilStopped(number, ends);
         try
         {
             var log = scope.CaptureLog();
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (StagedIslands.Building.Count == 0 && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => StagedIslands.Building.Count > 0, "no island was built beside the starting area", Frame);
             Assert.True(RoadLifecycleManager.IsGenerating);
             Assert.Single(StagedIslands.Building);
 
-            var frame = System.Diagnostics.Stopwatch.StartNew();
             Assert.True(StagedLogout.Waits(() => left++));
-            Assert.True(frame.ElapsedMilliseconds < 100, $"the logout held the frame {frame.ElapsedMilliseconds} ms");
+            // It returned with neither ended (they are held until ends), and so do the frames after it.
+            Assert.Equal(1, StagedIslands.StillStopping);
             Assert.True(RoadLifecycleManager.StoppingForLeaving);
             Assert.NotNull(StagedLogout.Message);
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            for (int frame = 0; frame < 20; frame++) LeavingFrame();
+            Assert.Equal(0, left);
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, left);
             Assert.Equal(0, menus);
             Assert.False(RoadLifecycleManager.IsGenerating);
@@ -319,6 +353,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.ReturnToMenuForTests = null;
             RoadLifecycleManager.CancelAndDrain();
@@ -336,28 +371,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         using var eastHeld = new System.Threading.ManualResetEventSlim();
+        using var ends = new System.Threading.ManualResetEventSlim();
         RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
         {
             if (!background) return;
             eastHeld.Set();
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
+            HoldUntilStopped(number, ends);
         };
         int left = 0;
         try
         {
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((!RoadLifecycleManager.WaitingToPlay || !eastHeld.IsSet) && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => RoadLifecycleManager.WaitingToPlay && eastHeld.IsSet, "the host was not left waiting beside a building island", Frame);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             long runId = RoadLifecycleManager.Progress.RunId;
 
@@ -365,32 +391,57 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.False(RoadLifecycleManager.PlayNow(runId));
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
             Assert.True(RoadLifecycleManager.WaitingToPlay);
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, left);
             Assert.False(RoadLifecycleManager.WaitingToPlay);
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.CancelAndDrain();
             GenerationMemory.AvailableBytes = memory;
         }
     }
 
-    /// <summary>The staged queue builds as many islands at once as the background budget holds (its workers at
-    /// two each where it can flex, one island on a machine whose half is one worker), and the network it ends with is the one
-    /// a first load building every island first makes, whatever that count: four islands, the starter built first, three
-    /// left for later, built one at a time (two workers) and two at once (eight workers, each held at its start until both are
-    /// being built); every point field but which append brought it, the starts, the laid roads and the version are the
-    /// all-first build's both times. Islands read only their own and untagged work (CrossIslandReads), so the order they
-    /// publish in changes no road.</summary>
-    [Fact]
-    public void AStagedQueueBuildingSeveralIslandsAtOnceFinishesAsTheNetworkBuiltAllFirst()
+    /// <summary>The queue's frames with <paramref name="players"/> in the world until <paramref name="done"/>.</summary>
+    private static void TickUntil((float x, float z)[] players, Func<bool> done) =>
+        Hang.Until(done, "the queue did not get there", () => StagedIslands.Tick(players));
+
+    /// <summary>The game's frame with nobody in the world: the lifecycle's, then the queue's (the plugin's Update).</summary>
+    private static void Frame()
+    {
+        RoadLifecycleManager.Tick();
+        if (StagedIslands.Holds) StagedIslands.Tick(Array.Empty<(float x, float z)>());
+    }
+
+    /// <summary>The game's frame while a logout waits for the road work to stop.</summary>
+    private static void LeavingFrame() { RoadLifecycleManager.Tick(); StagedLogout.Tick(); }
+
+    /// <summary>An island's work, going on until its next stop check finds it stopped, then ended only once <paramref name="ends"/> is set.</summary>
+    private static void HoldUntilStopped(int number, System.Threading.ManualResetEventSlim ends)
+    {
+        try
+        {
+            while (true)
+            {
+                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
+                System.Threading.Thread.Yield();
+            }
+        }
+        catch (OperationCanceledException) { Hang.For(ends, "the test did not let the stopped islands end"); throw; }
+    }
+
+    private static void BeginStaged()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal(3, StagedIslands.Left);
+    }
+
+    private static void FourIslands()
     {
         TwoIslands.Four = true;
         foreach (var (name, x, z) in new[] { ("WoodVillage1", -4350f, 0f), ("WoodVillage1", -4050f, 150f), ("WoodVillage1", 4050f, 0f), ("WoodVillage1", 4350f, 150f) })
@@ -399,6 +450,19 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 m_position = new Vector3(x, 45f, z),
                 m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(name), m_exteriorRadius = 12 },
             });
+    }
+
+    /// <summary>The staged queue builds as many islands at once as the background budget holds (its workers at
+    /// two each where it can flex, one island on a machine whose half is one worker), and the network it ends with is the one
+    /// a first load building every island first makes, whatever that count: four islands, the starter built first, three
+    /// left for later, built one at a time (two workers) and two at once (eight workers, each held at its start until the budget's
+    /// count work at once; one that is done and waits to be published is not at work); every point field but which append brought it, the starts, the laid roads and the version are the
+    /// all-first build's both times. Islands read only their own and untagged work (CrossIslandReads), so the order they
+    /// publish in changes no road.</summary>
+    [Fact]
+    public void AStagedQueueBuildingSeveralIslandsAtOnceFinishesAsTheNetworkBuiltAllFirst()
+    {
+        FourIslands();
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         try
@@ -418,18 +482,15 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 RoadLifecycleManager.RunToEndForTests();
                 Assert.Equal(3, StagedIslands.Left);
                 int most = 0;
-                using var together = new System.Threading.CountdownEvent(atOnce);
-                StagedIslands.BeforeLaterBuildForTests = () =>
-                {
-                    try { together.Signal(); } catch (InvalidOperationException) { }
-                    together.Wait(TimeSpan.FromMinutes(1));
-                };
+                using var together = new System.Threading.ManualResetEventSlim();
+                StagedIslands.BeforeLaterBuildForTests = () => Hang.For(together, $"{atOnce} island(s) were never built at once");
                 try
                 {
                     while (StagedIslands.Holds)
                     {
                         StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                        most = Math.Max(most, StagedIslands.Building.Count);
+                        most = Math.Max(most, StagedIslands.StillStopping);
+                        if (most >= atOnce) together.Set();
                         System.Threading.Thread.Yield();
                     }
                 }
@@ -450,6 +511,92 @@ public sealed class IslandSetRegenerationTests : IDisposable
              Starts(east: false).Concat(Starts(east: true)).ToArray(), Laid(east: false) + Laid(east: true), RoadSpatialGrid.RoadNetworkVersion);
     }
 
+    /// <summary>Two islands being built, each with a road stored: one goes back (land that road runs through is explored). What it built is
+    /// forgotten at once, beside the other's, which builds on; the third island and the one gone back start while it does, and
+    /// are published before it. A save meanwhile holds nothing of the island gone back and keeps it waiting. The islands no land
+    /// was explored on are, point for point, the ones a first load building every island first makes.</summary>
+    [Fact]
+    public void AnIslandGoneBackBesideAnotherHoldsNeitherTheNextIslandNorItsOwnNextStart()
+    {
+        FourIslands();
+        var more = new[] { (-4350f, -250f), (-4050f, -250f), (1500f, -250f), (2100f, -250f), (4050f, -250f), (4350f, -250f) };
+        foreach (var (x, z) in more)
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
+            });
+        var locations = ZoneSystem.instance!.m_locationInstances.Keys.ToHashSet();
+        var nobody = Array.Empty<(float x, float z)>();
+        Func<long?> memory = GenerationMemory.AvailableBytes;
+        GenerationMemory.AvailableBytes = () => null;
+        // Each island's roads held as its second is about to be stored, until it is let go on.
+        var roads = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        var held = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        var go = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        string[] On(Func<Vector2, bool> land) => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => land(p.p))
+            .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
+            .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        try
+        {
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
+            string[] First(Func<Vector2, bool> land) => allFirst.Where(p => land(p.p))
+                .Select(p => string.Join("|", PointFields.Where(f => f.Name != "addition").Select(f => FormattableString.Invariant($"{f.GetValue(p)}"))))
+                .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+            RoadNetworkGenerator.Reset();
+            RoadParallel.Configured = 8;
+            var log = scope.CaptureLog();
+            BeginStaged();
+            RoadNetworkGenerator.BeforeRoadStorage = () =>
+            {
+                int me = CrossIslandReads.Me;
+                if (roads.AddOrUpdate(me, 1, (_, n) => n + 1) != 2) return;
+                held[me] = true;
+                Hang.Until(() => go.ContainsKey(me), $"the test did not let island {me} go on", RoadLifecycleManager.ThrowIfCancellationRequested);
+            };
+            TickUntil(nobody, () => held.Count == 2);
+            StagedIslands.Attempt back = StagedIslands.Building[0], other = StagedIslands.Building[1];
+            Explore(back.Zones().First(z => !locations.Contains(z)));
+            TickUntil(nobody, () => back.Drained);
+            Assert.Empty(CrossIslandReads.On(back.Tag, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => back.OnLand(p.p)).ToList()));
+            Assert.NotEmpty(CrossIslandReads.On(other.Tag, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => other.OnLand(p.p)).ToList()));
+            RoadLifecycleManager.OnPrepareSave();
+            Assert.Equal(3, StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue()!)!.Islands.Count);
+            Assert.DoesNotContain(RoadSpatialGrid.SnapshotAllRoadPoints(), p => back.OnLand(p.p) || other.OnLand(p.p));
+
+            // The next frames start another beside it, and once that is published the last one, the other island building on.
+            var started = new List<StagedIslands.Attempt>();
+            for (int left = 2; left > 0; left--)
+            {
+                for (int frame = 0; frame < 3 && StagedIslands.Building.Count < 2; frame++) StagedIslands.Tick(nobody);
+                Assert.Equal(2, StagedIslands.Building.Count);
+                Assert.Same(other, StagedIslands.Building[0]);
+                started.Add(StagedIslands.Building[1]);
+                go[started[started.Count - 1].Tag] = true;
+                TickUntil(nobody, () => StagedIslands.Left == left);
+                Assert.True(StagedIslands.Publishes(other));
+            }
+            Assert.Contains(started, a => a.Tag == back.Tag);
+            go[other.Tag] = true;
+            TickUntil(nobody, () => !StagedIslands.Holds);
+            Assert.Equal(3, log.Count(l => l.Contains(" published: road network ")));
+            Assert.NotEmpty(On(back.OnLand));
+            foreach (StagedIslands.Attempt island in started.Append(other).Where(a => a.Tag != back.Tag))
+            {
+                Assert.NotEmpty(On(island.OnLand));
+                Assert.Equal(First(island.OnLand), On(island.OnLand));
+            }
+        }
+        finally
+        {
+            for (int tag = 1; tag <= 4; tag++) go[tag] = true;
+            RoadNetworkGenerator.BeforeRoadStorage = null;
+            StagedIslands.End();
+            GenerationMemory.AvailableBytes = memory;
+        }
+    }
+
     /// <summary>Modded peers while a staged queue builds (RoadNetworkSync, its one sender): a peer is sent the first
     /// network once; one joining while an island is being built is sent the network as published, byte for byte the first
     /// network's package (nothing of the hidden island); the island's publish sends each peer the network once more; no peer
@@ -458,7 +605,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void PeersAreSentTheFirstNetworkOnceThenOnceMorePerStagedIslandAndAJoinMidIslandGetsThePublishedOne()
     {
         var modded = new HashSet<long> { 2, 3 };
-        RoadNetworkSync.Register(peer => modded.Contains(peer.m_uid));
+        RoadNetworkSync.Register(peer => modded.Contains(peer.m_uid) ? PeerFormat.Ours : default);
         var rpc = Jotunn.Managers.NetworkManager.Instance.Rpcs[RoadNetworkSync.RpcName];
         try
         {
@@ -467,23 +614,25 @@ public sealed class IslandSetRegenerationTests : IDisposable
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
+            SyncPump.Deliver();
             Assert.Equal(new long[] { 2 }, rpc.Sent.Select(s => s.Peer));
 
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
             Assert.NotNull(StagedIslands.Running);
             ZNet.instance.Peers[3] = new ZNetPeer();
-            RoadNetworkSync.Publish();
+            SyncPump.Publish();
             Assert.Equal(new long[] { 2, 3 }, rpc.Sent.Select(s => s.Peer));
             Assert.Equal(rpc.Sent[0].Package.GetArray(), rpc.Sent[1].Package.GetArray());
 
             while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
+            SyncPump.Deliver();
             Assert.Equal(new long[] { 2, 3 }, rpc.Sent.Skip(2).Select(s => s.Peer).OrderBy(p => p));
             Assert.Single(log, l => l.Contains(" published: road network "));
             Assert.DoesNotContain(log, l => l.Contains("the road network is gone"));
         }
         finally
         {
-            RoadNetworkSync.Register(_ => false);
+            RoadNetworkSync.Register(_ => default);
             RoadNetworkSync.Reset();
         }
     }
@@ -547,6 +696,23 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Single(log, l => l.Contains("Staged generation not resumed: the saved network's staircases could not be read"));
         RoadLifecycleManager.OnPrepareSave();
         Assert.Equal(saved, RoadNetworkPersistence.LoadStagedQueue());
+    }
+
+    /// <summary>A saved queue resumes on a network whose road history could not be read.</summary>
+    [Fact]
+    public void AStagedQueueResumesOnANetworkWhoseRoadHistoryCouldNotBeRead()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        RoadLifecycleManager.OnPrepareSave();
+        RoadNetworkPersistence.SetSavedRecord("ProceduralRoads_CommitLog", new byte[] { 1, 2, 3 });
+
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        StagedIslands.Resume();
+        Assert.True(StagedIslands.Holds);
     }
 
     /// <summary>A saved queue that chose more islands than the world has is refused once the islands are found again, before
@@ -681,6 +847,70 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Null(StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue()));
     }
 
+    /// <summary>A save writes only the parts of the network it has not written before (SavedParts), and holds the same bytes as
+    /// writing it all afresh: with an island hidden while it is built, once it is published, with a stored point raised, a
+    /// location placed, and on the network loaded again. With nothing changed the bytes written ahead
+    /// (RoadNetworkPersistence.SaveAhead) are the save's.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ASaveHoldsTheSameBytesAsTheNetworkWrittenAfresh()
+    {
+        static byte[] Points()
+        {
+            byte[] kept = RoadSpatialGrid.SerializeAllRoadPoints()!;
+            Assert.Same(kept, RoadSpatialGrid.SerializeAllRoadPoints());
+            RoadSpatialGrid.ForgetSaved();
+            Assert.Equal(RoadSpatialGrid.SerializeAllRoadPoints(), kept);
+            return kept;
+        }
+        static byte[] Locations()
+        {
+            byte[] kept = PlacedLocations.Serialize();
+            Assert.Same(kept, PlacedLocations.Serialize());
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            writer.Write(1);
+            writer.Write(PlacedLocations.Write(PlacedLocations.All));
+            Assert.Equal(stream.ToArray(), kept);
+            return kept;
+        }
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        byte[] first = Points();
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+        await StagedIslands.Running!.Work;
+        Assert.Contains(RoadSpatialGrid.CellsForTests, c => c.Any(p => CrossIslandReads.IsHidden(p.island)));
+        Assert.Equal(first, Points());
+        while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
+        byte[] published = Points();
+        Assert.True(published.Length > first.Length);
+
+        RoadSpatialGrid.RoadPoint raised = RoadSpatialGrid.SnapshotAllRoadPoints().First(p => p.IsRoad);
+        Assert.True(RoadSpatialGrid.SetRoadHeights(new[] { (raised, raised.h + 1f) }) > 0);
+        Assert.NotEqual(published, Points());
+
+        Locations();
+        PlacedLocationRecord Placed(float x) => new() { Prefab = "Crypt2", Centre = new Vector2(x, 7f), Yaw = 0.1f, Rocks = { new LocationRock(new Vector2(x, 8f), 1f, 2f, 3f, 4f, 5f, top: new[] { 1.5f, float.NaN, 0.1f }, topW: 3) } };
+        PlacedLocations.Remember(Placed(9000f));
+        byte[] one = Locations();
+        PlacedLocations.Remember(Placed(-9000f));
+        Assert.True(Locations().Length > one.Length);
+        // Long enough for its length to take a third byte (past 16383).
+        for (int i = 0; i < 200; i++) PlacedLocations.Remember(Placed(9001f + i));
+        Assert.True(Locations().Length > 16384);
+
+        RoadNetworkPersistence.SaveAhead(points: true);
+        RoadNetworkPersistence.JoinSaveAheadForTests();
+        RoadLifecycleManager.OnPrepareSave();
+        Assert.Same(RoadSpatialGrid.SerializeAllRoadPoints(), RoadNetworkPersistence.SavedRecord("ProceduralRoads_GlobalData"));
+        Assert.Same(PlacedLocations.Serialize(), RoadNetworkPersistence.SavedRecord("ProceduralRoads_PlacedLocations"));
+        byte[] saved = Points();
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        Assert.Equal(saved, Points());
+        Locations();
+    }
+
     /// <summary>A staged island that cannot be forgotten (StagedIslands.Forget, from a publish that failed before it joined) throws
     /// out of no frame, drain or save: it stays hidden, so nothing of it reaches the saved network or its version, it counts
     /// failed (the saved record says so) and the queue goes on, said once; once the queue lets go, manual roads are admitted and
@@ -795,7 +1025,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         float? length = RoadSpatialGrid.CommittedPathLengthMeters;
         var counts = RoadNetworkGenerator.SummaryCountsForTests;
         // The east island's land loaded (its zones generated before it was built): a loaded zone never spawns again, so only the
-        // publish gives it its terrain and bridges (ApplyGeneratedNetworkToLoadedZones), owed still after a fault past the join.
+        // publish gives it its terrain and bridges (RoadNetworkGenerator.ApplyIslandToLoadedZones), owed still after a fault past the join.
         Island eastLand = ManualRoads.Islands(staged).Single(i => i.Center.x > 0f);
         var loaded = eastLand.Zones().Select(zone => scope.RegisterHeightmap(zone, 64, withCompiler: false)).ToList();
         RoadNetworkGenerator.StagedPublishStepForTests = at => { if (at == step) throw new InvalidOperationException("stubbed publish fault"); };
@@ -851,6 +1081,84 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.False(StagedIslands.Holds);
         Assert.Single(log, l => l.Contains(kept ? "Staged generation finished: every island left for later is built"
             : "Staged generation finished: 1 island(s) of the run failed and have no roads"));
+    }
+
+    /// <summary>A background island stopped for a manual road while several of its threads work ends on all their stops together: it
+    /// waits to be built on, never counted failed, and is built once the road is made.</summary>
+    [Fact]
+    public void AnIslandWhoseThreadsAreAllStoppedForAManualRoadIsStillBuilt()
+    {
+        var log = scope.CaptureLog();
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        using var building = new System.Threading.ManualResetEventSlim();
+        using var stopped = new System.Threading.ManualResetEventSlim();
+        RoadNetworkGenerator.IslandBuildsForTests = (_, background) =>
+        {
+            if (!background) return;
+            building.Set();
+            stopped.Wait();
+            throw new AggregateException(new OperationCanceledException(), new OperationCanceledException());
+        };
+        try
+        {
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            building.Wait();
+            Assert.NotNull(StagedIslands.PauseForManualRoad());
+            stopped.Set();
+            StagedIslands.PauseAndDrainForManualRoad();
+        }
+        finally { stopped.Set(); RoadNetworkGenerator.IslandBuildsForTests = null; }
+        Assert.Null(StagedIslands.Running);
+        Assert.DoesNotContain(log, l => l.Contains("has no roads"));
+        Assert.Contains("1 of the 2 chosen island(s) left, 0 failed", StagedIslands.Status);
+
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+        ((IAsyncResult)StagedIslands.Running!.Work).AsyncWaitHandle.WaitOne();
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+        Assert.NotEmpty(Points(east: true));
+    }
+
+    /// <summary>An island published while the game is played writes the loaded zones that do not carry the network: its own, and one no
+    /// network was written in yet. A zone that carries its roads already is left as its players made it, dug into the road and all.</summary>
+    [Fact]
+    public void AStagedIslandsPublishLeavesWhatPlayersDugInTheRoadsAlreadyThere()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        List<Vector2s> roads = RoadSpatialGrid.GetZonesWithRoadPoints().Where(z => RoadSpatialGrid.GetRoadPointsInZone(z).Any(p => p.Walked && p.p.x < 0f)).ToList();
+        Assert.True(roads.Count >= 2);
+        TerrainComp written = scope.RegisterHeightmap(roads[0], 64).m_terrainComp!, unwritten = scope.RegisterHeightmap(roads[1], 64).m_terrainComp!;
+        RoadTerrainModifier.ApplyRoadTerrainMods(roads[0], RoadSpatialGrid.GetRoadPointsInZone(roads[0]));
+        Assert.True(RoadTerrainModifier.CarriesCurrentRoads(written));
+        Assert.False(RoadTerrainModifier.CarriesCurrentRoads(unwritten));
+        int saves = written.SaveCount;
+        // Dug 2 m into the road, smoothed and its paving hoed off.
+        List<int> road = Enumerable.Range(0, written.m_modifiedHeight.Length).Where(i => written.m_modifiedHeight[i]).ToList();
+        Assert.NotEmpty(road);
+        foreach (int i in road) { written.m_levelDelta[i] -= 2f; written.m_smoothDelta[i] = 0.5f; }
+        for (int i = 0; i < written.m_paintMask.Length; i++) written.m_paintMask[i] = new Color(1f, 0f, 0f, 0f);
+        float[] dug = (float[])written.m_levelDelta.Clone();
+        Island eastLand = ManualRoads.Islands(staged).Single(i => i.Center.x > 0f);
+        var loaded = eastLand.Zones().Select(zone => scope.RegisterHeightmap(zone, 64, withCompiler: false)).ToList();
+
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+        ((IAsyncResult)StagedIslands.Running!.Work).AsyncWaitHandle.WaitOne();
+        StagedIslands.Tick(Array.Empty<(float x, float z)>());
+
+        Assert.NotEmpty(Points(east: true));
+        Assert.Equal(dug, written.m_levelDelta);
+        Assert.All(road, i => Assert.Equal(0.5f, written.m_smoothDelta[i]));
+        Assert.All(written.m_paintMask, paint => Assert.Equal(new Color(1f, 0f, 0f, 0f), paint));
+        Assert.Equal(saves, written.SaveCount);
+        Assert.True(RoadTerrainModifier.CarriesCurrentRoads(unwritten));
+        Assert.Contains(true, unwritten.m_modifiedHeight);
+        // Every loaded zone the island's roads reach carries them.
+        var owed = loaded.Where(hm => RoadSpatialGrid.GetRoadPointsInZone(ZoneSystem.GetZone(hm.transform.position)).Count > 0).ToList();
+        Assert.NotEmpty(owed);
+        Assert.All(owed, hm => Assert.True(hm.m_terrainComp != null && RoadTerrainModifier.CarriesCurrentRoads(hm.m_terrainComp)));
     }
 
     /// <summary>A staged queue saved with an island waiting, the world unloaded and loaded again: the queue's run is
@@ -925,6 +1233,89 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Equal(eastLaid, Laid(east: true));
         RoadLifecycleManager.OnPrepareSave();
         Assert.Equal(Array.Empty<byte>(), RoadNetworkPersistence.LoadStagedQueue());
+    }
+
+    /// <summary>Three bridges on the west island's land, in the network's record: what later roads keep clear of holds each
+    /// one's solved deck (RoadNetworkGenerator.LaidStructures).</summary>
+    private static void AddWestBridges()
+    {
+        foreach (float z in new[] { -300f, -250f, 300f })
+        {
+            Vector2 from = new(-1900f, z), to = new(-1876f, z);
+            RoadNetworkGenerator.CrossingRegistry.Add(new RoadCrossing
+                { Kind = CrossingKind.Bridge, FromBank = from, ToBank = to, Center = (from + to) * 0.5f, Width = 24f });
+        }
+    }
+
+    /// <summary>A saved queue's run is prepared again while the game plays (RoadNetworkGenerator.KeepLoadedNetworkApart), so the
+    /// loaded network is only tagged as another island's: at no step is a deck later roads keep clear of missing or measured
+    /// again, nor are the structure plans made again, and an island's worker sees none of it afterwards.</summary>
+    [Fact]
+    public void AResumedQueueTagsTheLoadedNetworkAndMakesNoneOfItAgain()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        AddWestBridges();
+        RoadLifecycleManager.OnPrepareSave();
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        Assert.Equal(3, RoadNetworkGenerator.LaidStructures().Count);
+        Assert.Equal(3, CrossIslandReads.On(1, () => RoadNetworkGenerator.LaidStructures().Count));
+        Assert.True(StructurePlans.PlannedZoneCount > 0);
+        int plans = StructurePlans.Builds, laid = RoadSpatialGrid.ReadLaidRoads().Count;
+        BridgeStructures.UnderDeck?[] decks = LaidUnders();
+
+        RoadPreparation.CheckpointsPerTickForTests = 1;
+        try
+        {
+            StagedIslands.Resume();
+            while (CrossIslandReads.On(1, () => RoadNetworkGenerator.LaidStructures().Count) > 0)
+            {
+                StagedIslands.Tick(Array.Empty<(float x, float z)>());
+                Assert.True(StagedIslands.Holds);
+                Assert.Equal(3, RoadNetworkGenerator.LaidStructures().Count);
+            }
+        }
+        finally { RoadPreparation.CheckpointsPerTickForTests = int.MaxValue; }
+        Assert.Equal(decks, LaidUnders());
+        Assert.True(StructurePlans.PlannedZoneCount > 0);
+        Assert.Equal(plans, StructurePlans.Builds);
+        Assert.Equal(laid, RoadSpatialGrid.ReadLaidRoads().Count);
+        Assert.All(RoadSpatialGrid.SnapshotAllRoadPoints(), p => Assert.Equal(CrossIslandReads.Kept, p.island));
+        Assert.Empty(CrossIslandReads.On(1, () => RoadSpatialGrid.SnapshotAllRoadPoints()));
+
+        // The decks as measured, by reference: one measured again is another object.
+        static BridgeStructures.UnderDeck?[] LaidUnders() => RoadNetworkGenerator.LaidUndersForTests();
+    }
+
+    /// <summary>An island set built again measures the kept network's decks one a step (RoadNetworkGenerator.KeepNetworkOff,
+    /// KeepClearOfViaductsSteps), so the frame budget of its preparation holds between them.</summary>
+    [Fact]
+    public void AnIslandSetBuiltAgainMeasuresOneKeptDeckAStep()
+    {
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        AddWestBridges();
+        RoadPreparation.CheckpointsPerTickForTests = 1;
+        int most = 0;
+        try
+        {
+            Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.FromConfig(), null, _ => { }, islands: East));
+            int had = RoadNetworkGenerator.LaidStructures().Count;
+            while (RoadLifecycleManager.Progress.Phase == "Preparing")
+            {
+                RoadLifecycleManager.Tick();
+                int now = RoadNetworkGenerator.LaidStructures().Count;
+                most = Math.Max(most, now - had);
+                had = now;
+            }
+            Assert.Equal(3, had);
+        }
+        finally { RoadPreparation.CheckpointsPerTickForTests = int.MaxValue; }
+        Assert.Equal(1, most);
+        RoadLifecycleManager.RunToEndForTests();
+        Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
     }
 
     /// <summary>A dedicated server with Roads.StagedGeneration Off (its default), through the load's own decision
@@ -1055,10 +1446,10 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.False(NetworkCutoff.AvoidsAny);
     }
 
-    /// <summary>A zone explored in the reach of the island being built cancels it before the zone is read (drained
-    /// whatever its worker had done, nothing of it published), and it is built again first, round that zone, published once.</summary>
+    /// <summary>A zone explored in the reach of the island being built, no road of it stored yet: the game goes on at once, nothing of the
+    /// island published, and the same build goes on round that zone, published once.</summary>
     [Fact]
-    public void AZoneExploredOnTheIslandBeingBuiltRebuildsItRoundThatZone()
+    public void AnIslandBeingBuiltGoesOnRoundAZoneExploredMeanwhile()
     {
         RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
         Vector2s explored = AnEastRoadZone();
@@ -1068,13 +1459,18 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
-        StagedIslands.Tick(Array.Empty<(float x, float z)>());
-        Assert.NotNull(StagedIslands.Running);
-        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(explored);
-        ZoneSystem.instance!.m_generatedZones.Add(explored);
-        Assert.Null(StagedIslands.Running);
-        Assert.Empty(Points(east: true));
-        Assert.Single(log, l => l.Contains(" cancelled: zone ") && l.Contains("explored in its reach"));
+        using var go = new System.Threading.ManualResetEventSlim();
+        StagedIslands.BeforeLaterBuildForTests = go.Wait;
+        try
+        {
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            StagedIslands.Attempt building = StagedIslands.Running!;
+            Explore(explored);
+            Assert.Same(building, StagedIslands.Running);
+            Assert.True(StagedIslands.Publishes(building));
+            Assert.Empty(Points(east: true));
+        }
+        finally { go.Set(); StagedIslands.BeforeLaterBuildForTests = null; }
 
         while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
         Assert.Single(log, l => l.Contains(" published: road network "));
@@ -1083,25 +1479,135 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.True(NetworkCutoff.Excludes(explored));
     }
 
-    /// <summary>The game's frames for <paramref name="ms"/> milliseconds at least while the host waits to play: the lifecycle's,
-    /// then the queue's with nobody in the world (the plugin's Update), so the wait's snapshot is republished on its cadence.</summary>
-    private static void Frames(int ms, Func<bool> until)
+    /// <summary>The east island with <paramref name="more"/> destinations more, a staged first load done, and its build in the background
+    /// run to the end, a frame with <paramref name="players"/> in the world (none unless said) and <paramref name="each"/> after it, with <paramref name="at"/> called on the test's thread each time one of its checkpoints is in place, the island
+    /// held there meanwhile. How often its build was started, and the log.</summary>
+    private (int starts, List<string> log) EastBuiltExploring((float x, float z)[] more, Action<int> at, (float x, float z)[]? players = null, Action? each = null)
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (clock.ElapsedMilliseconds < ms && !until())
+        foreach (var (x, z) in more)
+            TestLocations.Add(ZoneSystem.instance!, new ZoneSystem.LocationInstance
+            {
+                m_position = new Vector3(x, 45f, z),
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>("WoodVillage1"), m_exteriorRadius = 12 },
+            });
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "roads-ckpt-" + Guid.NewGuid().ToString("N"));
+        CheckpointStore.Root = root;
+        var log = scope.CaptureLog();
+        using var reached = new System.Threading.SemaphoreSlim(0);
+        using var go = new System.Threading.SemaphoreSlim(0);
+        int number = 0;
+        bool over = false;
+        try
         {
-            RoadLifecycleManager.Tick();
-            if (StagedIslands.Holds) StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            System.Threading.Thread.Sleep(5);
+            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+            RoadLifecycleManager.RunToEndForTests();
+            CheckpointStore.StepForTests = (step, kept) =>
+            {
+                if (step != "replaced" || System.Threading.Volatile.Read(ref over)) return;
+                number = kept.Number;
+                reached.Release();
+                go.Wait();
+            };
+            Hang.Until(() => !StagedIslands.Holds, "the queue did not end", () =>
+            {
+                StagedIslands.Tick(players ?? Array.Empty<(float x, float z)>());
+                if (reached.Wait(1)) { at(number); go.Release(); }
+                each?.Invoke();
+            });
         }
+        finally
+        {
+            System.Threading.Volatile.Write(ref over, true);
+            go.Release(100);
+            StagedIslands.End();
+            CheckpointStore.StepForTests = null;
+            CheckpointStore.Root = null;
+            try { System.IO.Directory.Delete(root, recursive: true); } catch (System.IO.IOException) { }
+        }
+        return (log.Count(l => l.Contains("Staged island 2 ") && l.Contains(" started in the background")), log);
+    }
+
+    private static readonly (float x, float z)[] FiveMoreEast = { (1500f, -250f), (1500f, 250f), (2100f, -250f), (2100f, 250f), (1800f, 300f) };
+
+    /// <summary>A zone the game generates now, its spawn's seam first.</summary>
+    private static void Explore(Vector2s zone)
+    {
+        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(zone);
+        ZoneSystem.instance!.m_generatedZones.Add(zone);
+    }
+
+    /// <summary>A player exploring along the shore of an island being built, three new zones at each of its checkpoints, none where a
+    /// road of it runs: its build goes on, started once, and every one of those zones is left alone.</summary>
+    [Fact]
+    public void ZonesExploredWhereNoRoadOfTheIslandBeingBuiltRunsDoNotStartItAgain()
+    {
+        var shore = new Queue<Vector2s>(Enumerable.Range(21, 14).Select(x => new Vector2s(x, -6)));
+        var explored = new List<Vector2s>();
+        var (starts, _) = EastBuiltExploring(FiveMoreEast, _ =>
+        {
+            for (int i = 0; i < 3 && shore.Count > 0; i++) { explored.Add(shore.Dequeue()); Explore(explored[explored.Count - 1]); }
+        });
+        Assert.True(explored.Count >= 9, $"{explored.Count} zones explored");
+        Assert.Equal(1, starts);
+        Assert.NotEmpty(Points(east: true));
+        Assert.All(explored, z => Assert.Equal(0, EastPointsIn(z)));
+        Assert.All(explored, z => Assert.True(NetworkCutoff.Excludes(z)));
+    }
+
+    /// <summary>A zone explored where the last road of the island being built runs, then, one after another, each zone its roads run
+    /// through further on, a player walking along them: the island goes back once, to the checkpoint before that road, waits while the player
+    /// goes on, and is built on from there round all of them, its roads before kept as they were.</summary>
+    [Fact]
+    public void AZoneExploredWhereARoadOfTheIslandBeingBuiltRunsSendsItBackOnceToTheCheckpointBeforeThatRoad()
+    {
+        const int Checkpoint = 4;
+        var destinations = FiveMoreEast.Concat(new[] { (1750f, 0f), (1950f, 150f) }).Select(d => ZoneSystem.GetZone(new Vector3(d.Item1, 0f, d.Item2))).ToHashSet();
+        HashSet<Vector2s> before = new();
+        var walk = new Queue<Vector2s>();
+        var explored = new List<Vector2s>();
+        string[] kept = Array.Empty<string>();
+        string[] Hidden() => CrossIslandReads.On(2, () => RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => p.p.x > 0)
+            .Select(p => FormattableString.Invariant($"{p.p.x} {p.p.y}")).Distinct().ToArray());
+        float settles = StagedIslands.SettlesAfter;
+        StagedIslands.SettlesAfter = float.MaxValue;
+        StagedIslands.Attempt? first = null;
+        int frames = 0;
+        try
+        {
+            var (starts, log) = EastBuiltExploring(FiveMoreEast, number =>
+            {
+                first ??= StagedIslands.Running;
+                if (!ReferenceEquals(first, StagedIslands.Running)) return;
+                if (number == Checkpoint - 1) { before = first!.Zones().ToHashSet(); kept = Hidden(); }
+                if (number != Checkpoint) return;
+                foreach (Vector2s zone in first!.Zones().Where(z => !before.Contains(z) && !destinations.Contains(z))) walk.Enqueue(zone);
+                Assert.True(walk.Count > 1, $"{walk.Count} zone(s) of the last road alone");
+                explored.Add(walk.Dequeue());
+                Explore(explored[0]);
+                Assert.True(first.Stop.IsCancellationRequested);
+            }, players: new[] { (-1800f, 0f) }, each: () =>
+            {
+                if (explored.Count == 0 || StagedIslands.Running != null) return;
+                if (walk.Count > 0) { explored.Add(walk.Dequeue()); Explore(explored[explored.Count - 1]); }
+                else if (++frames == 20) StagedIslands.SettlesAfter = 0f;
+            });
+            Assert.Equal(2, starts);
+            Assert.Single(log, l => l.Contains($"Staged island 2 goes back to its checkpoint {Checkpoint - 1}"));
+            Assert.Single(log, l => l.Contains($"Staged island 2 builds on from its checkpoint {Checkpoint - 1}"));
+            Assert.All(explored, z => Assert.Equal(0, EastPointsIn(z)));
+            Assert.All(explored, z => Assert.True(NetworkCutoff.Excludes(z)));
+            Assert.NotEmpty(kept);
+            Assert.Subset(RoadSpatialGrid.SnapshotAllRoadPoints().Select(p => FormattableString.Invariant($"{p.p.x} {p.p.y}")).ToHashSet(), kept.ToHashSet());
+        }
+        finally { StagedIslands.SettlesAfter = settles; }
     }
 
     /// <summary>A hosted first load (staged whatever the flag) offers Play now from its start, disabled
     /// while its starting area is built (the islands it shows tagged as such), and holds the world with no gap from the run's
     /// frames to the host's wait: the run publishes and applies the starting area, then the host waits (respawn, zone streaming and
     /// joins held, the panel's snapshot "Waiting" with every chosen island counted and no estimate yet) while the queue builds
-    /// the island left for later with nobody in the world and no input. A zone explored under that island cancels it and it is
-    /// built again, counted once (the counts do not move on a retry). A click for another run is refused; Play now lets the
+    /// the island left for later with nobody in the world and no input. A zone explored under that island moves no count. A click for another run is refused; Play now lets the
     /// host in once (a second click does nothing), joins open, and the queue goes on and finishes behind it.</summary>
     [Fact]
     public void AHostedFirstLoadHoldsTheHostUntilPlayNowWhileTheQueueBuildsAndLetsItInOnce()
@@ -1113,17 +1619,14 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadRules rules = RoadRules.FromConfig() with { StagedGeneration = false, StagedFirstLoadRadius = 500f };
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         long run = RoadLifecycleManager.Progress.RunId;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (RoadLifecycleManager.IsGenerating)
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the run did not end", () =>
         {
-            Assert.True(clock.Elapsed.TotalSeconds < 600, "the run did not end");
             Assert.True(RoadLifecycleManager.HoldsTheWorld);
             Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);
             Assert.False(RoadGenerationPanel.PlayEnabled(RoadLifecycleManager.Progress));
             Assert.False(RoadLifecycleManager.PlayNow(run));
             RoadLifecycleManager.Tick();
-            System.Threading.Thread.Yield();
-        }
+        });
         // No frame between the run's end and the wait: the same tick that ended the run holds the world for the host.
         Assert.True(RoadLifecycleManager.WaitingToPlay);
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
@@ -1145,14 +1648,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Empty(Points(east: true));
 
         // The queue starts without the host in the world or any input.
-        Frames(2000, () => StagedIslands.Running != null);
-        Assert.NotNull(StagedIslands.Running);
-        // A zone explored under it (a ghost zone, as a save's or another reader's): cancelled and built again, counted once.
-        ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(explored);
-        ZoneSystem.instance!.m_generatedZones.Add(explored);
-        Assert.Single(log, l => l.Contains(" cancelled: zone "));
-        // The lifecycle's frames alone (the queue not ticked, so it does not start the island again yet): the snapshot republished.
-        for (var wait = System.Diagnostics.Stopwatch.StartNew(); wait.ElapsedMilliseconds < 300; System.Threading.Thread.Sleep(5)) RoadLifecycleManager.Tick();
+        Hang.Until(() => StagedIslands.Running != null, "the queue started no island", Frame);
+        // A zone explored under it (a ghost zone, as a save's or another reader's): it goes on, or goes back, counted once.
+        Explore(explored);
+        // The lifecycle's frames alone (the queue not ticked): the snapshot republished.
+        var before = RoadLifecycleManager.Progress;
+        Hang.Until(() => !ReferenceEquals(before, RoadLifecycleManager.Progress), "the wait's snapshot was not republished", RoadLifecycleManager.Tick);
         Assert.Equal((1, 2, 1), (RoadLifecycleManager.Progress.Completed, RoadLifecycleManager.Progress.Total, RoadLifecycleManager.Progress.Left));
         Assert.True(RoadLifecycleManager.WaitingToPlay);
         Assert.NotSame(waiting, RoadLifecycleManager.Progress);
@@ -1233,15 +1734,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Func<long?> memory = GenerationMemory.AvailableBytes;
         GenerationMemory.AvailableBytes = () => null;
         using var eastHeld = new System.Threading.ManualResetEventSlim();
+        using var ends = new System.Threading.ManualResetEventSlim();
         RoadNetworkGenerator.IslandBuildsForTests = (number, background) =>
         {
             if (!background) return;
             eastHeld.Set();
-            while (true)
-            {
-                CrossIslandReads.On(number, () => { RoadLifecycleManager.ThrowIfCancellationRequested(); return 0; });
-                System.Threading.Thread.Sleep(5);
-            }
+            HoldUntilStopped(number, ends);
         };
         int menus = 0;
         string[]? pointsAtLogout = null;
@@ -1260,13 +1758,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             // Refused before the starting area finishes (still generating).
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
 
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while ((!RoadLifecycleManager.WaitingToPlay || !eastHeld.IsSet) && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedIslands.Tick(Array.Empty<(float x, float z)>());
-                System.Threading.Thread.Yield();
-            }
+            Hang.Until(() => RoadLifecycleManager.WaitingToPlay && eastHeld.IsSet, "the host was not left waiting beside a building island", Frame);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             string[] startingBefore = Points(east: false);
             int versionBefore = RoadSpatialGrid.RoadNetworkVersion;
@@ -1282,9 +1774,9 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.Equal(0, menus);
 
             // Valid click stops background islands over frames via StagedLogout and keeps the published starting area.
-            var frame = System.Diagnostics.Stopwatch.StartNew();
             Assert.True(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
-            Assert.True(frame.ElapsedMilliseconds < 100, $"ReturnToMenuFromWaiting held the frame {frame.ElapsedMilliseconds} ms");
+            // It returned with the island told and not ended (held until ends).
+            Assert.Equal(1, StagedIslands.StillStopping);
             Assert.True(StagedLogout.Waiting);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
             Assert.True(RoadLifecycleManager.WaitingLeaving);
@@ -1297,12 +1789,10 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.False(RoadLifecycleManager.ReturnToMenuFromWaiting(runId));
             Assert.False(RoadLifecycleManager.PlayNow(runId));
 
-            while (StagedLogout.Waiting && clock.Elapsed < TimeSpan.FromMinutes(5))
-            {
-                RoadLifecycleManager.Tick();
-                StagedLogout.Tick();
-                System.Threading.Thread.Sleep(5);
-            }
+            for (int frame = 0; frame < 20; frame++) LeavingFrame();
+            Assert.Equal(0, menus);
+            ends.Set();
+            Hang.Until(() => !StagedLogout.Waiting, "the logout did not go on once the work had stopped", LeavingFrame);
             Assert.Equal(1, menus);
             Assert.Equal(0, StagedIslands.StillStopping);
             Assert.True(inMemoryAtLogout);
@@ -1319,6 +1809,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         }
         finally
         {
+            ends.Set();
             RoadNetworkGenerator.IslandBuildsForTests = null;
             RoadLifecycleManager.ReturnToMenuForTests = null;
             RoadLifecycleManager.MenuTransitionBlockedForTests = null;
@@ -1784,7 +2275,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             using var go = new System.Threading.ManualResetEventSlim();
             CheckpointStore.StepForTests = (step, kept) => { if (step == "replaced" && kept.Number == 1) { written.Set(); go.Wait(); } };
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
-            Assert.True(written.Wait(TimeSpan.FromSeconds(60)), "the island wrote no checkpoint");
+            Hang.For(written, "the island wrote no checkpoint");
             RoadLifecycleManager.OnPrepareSave();
             Guid? midIsland = RoadNetworkPersistence.LoadSaveId();
             Assert.NotNull(midIsland);

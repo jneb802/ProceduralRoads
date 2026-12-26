@@ -182,7 +182,7 @@ public sealed class RoadStatisticsTests : IDisposable
     }
     [Theory]
     [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)] [InlineData(4)]
-    [InlineData(5)] [InlineData(6)] [InlineData(7)] [InlineData(8)] [InlineData(9)] [InlineData(10)] [InlineData(11)] [InlineData(12)]
+    [InlineData(5)] [InlineData(6)] [InlineData(7)] [InlineData(8)] [InlineData(9)] [InlineData(10)] [InlineData(11)]
     public void InvalidEnvelopeCannotReplaceGeometryStatisticsOrIdentity(int defect)
     {
         Commit(); RoadSpatialGrid.FinalizeRoadNetwork(); byte[] before=Bytes(); int version=RoadSpatialGrid.RoadNetworkVersion;
@@ -194,19 +194,19 @@ public sealed class RoadStatisticsTests : IDisposable
     public async Task SnapshotAndSerializationWaitForCoherentCommitPublication()
     {
         using var entered=new ManualResetEventSlim(); using var release=new ManualResetEventSlim();
-        using var reading=new ManualResetEventSlim(); using var serializing=new ManualResetEventSlim();
-        RoadSpatialGrid.BeforeStatisticsPublication=()=> { entered.Set(); Assert.True(release.Wait(5000),"test did not release commit gate"); };
+        RoadSpatialGrid.BeforeStatisticsPublication=()=> { entered.Set(); Hang.For(release,"the test did not release the commit"); };
         Task writer=Task.Run(Commit);
         try
         {
-            Assert.True(entered.Wait(3000));
-            var snapshot=Task.Run(()=> { reading.Set(); return RoadSpatialGrid.Statistics; });
-            var bytes=Task.Run(()=> { serializing.Set(); return Bytes(); });
-            Assert.True(reading.Wait(3000)); Assert.True(serializing.Wait(3000));
-            Assert.False(ReferenceEquals(snapshot,await Task.WhenAny(snapshot,Task.Delay(100))),"snapshot escaped the active geometry/statistics publication lock");
-            Assert.False(ReferenceEquals(bytes,await Task.WhenAny(bytes,Task.Delay(100))),"serializer escaped the active geometry/statistics publication lock");
+            Hang.For(entered,"the commit did not begin");
+            RoadStatistics result=default; byte[] saved=Array.Empty<byte>();
+            var snapshot=new Beside(()=>result=RoadSpatialGrid.Statistics);
+            var bytes=new Beside(()=>saved=Bytes());
+            snapshot.WaitsOrEnds("the snapshot neither waited nor ended"); bytes.WaitsOrEnds("the serializer neither waited nor ended");
+            Assert.False(snapshot.Work.IsCompleted,"snapshot escaped the active geometry/statistics publication lock");
+            Assert.False(bytes.Work.IsCompleted,"serializer escaped the active geometry/statistics publication lock");
             release.Set(); await writer;
-            var result=await snapshot; byte[] saved=await bytes;
+            await Hang.Ends(snapshot.Work,"the snapshot did not end"); await Hang.Ends(bytes.Work,"the serializer did not end");
             Assert.True(result.StoredPointRecords>2); Assert.Equal(2f,result.CommittedPathLengthMeters);
             RoadSpatialGrid.BeforeStatisticsPublication=null;
             RoadSpatialGrid.Clear(); Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(saved));
@@ -220,11 +220,11 @@ public sealed class RoadStatisticsTests : IDisposable
         Commit(); RoadSpatialGrid.FinalizeRoadNetwork(); int version=RoadSpatialGrid.RoadNetworkVersion;
         int records=RoadSpatialGrid.StoredPointRecords;
         using var entered=new ManualResetEventSlim(); using var release=new ManualResetEventSlim();
-        RoadSpatialGrid.BeforeAppendTransaction=()=> { entered.Set(); Assert.True(release.Wait(5000)); };
+        RoadSpatialGrid.BeforeAppendTransaction=()=> { entered.Set(); Hang.For(release,"the test did not release the append"); };
         var append=Task.Run(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},version));
         try
         {
-            Assert.True(entered.Wait(3000));
+            Hang.For(entered,"the append did not begin");
             Commit(); // A real competing geometry/statistics transaction after append entered but before it acquired the lock.
             AssertStatistics(records*2,4);
             release.Set(); await append;
@@ -243,12 +243,12 @@ public sealed class RoadStatisticsTests : IDisposable
         int entries=0;
         RoadSpatialGrid.AfterAppendPublication=()=>
         {
-            if(Interlocked.Increment(ref entries)==1) { published.Set(); Assert.True(release.Wait(5000)); }
+            if(Interlocked.Increment(ref entries)==1) { published.Set(); Hang.For(release,"the test did not release the append"); }
         };
         var first=Task.Run(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},parent));
         try
         {
-            Assert.True(published.Wait(3000));
+            Hang.For(published,"the first append was not published");
             var stale=await Task.Run(()=>Record.Exception(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},parent)));
             Assert.IsType<InvalidOperationException>(stale);
             AssertStatistics(records*2,4); Assert.Equal(1,RoadSpatialGrid.AppendCount);
@@ -454,7 +454,7 @@ public sealed class RoadStatisticsTests : IDisposable
     /// <summary>What follows the cells in this build's format: an empty append block and an unknown length.</summary>
     private static void Tail(BinaryWriter w,bool released)
     { if(!released) { w.Write(0); w.Write((byte)0); w.Write(0f); } }
-    private static void Geometry(BinaryWriter writer,bool released,bool empty=false,bool duplicate=false,bool badAddition=false,bool duplicateParents=false)
+    private static void Geometry(BinaryWriter writer,bool released,bool empty=false,bool duplicate=false,bool badAddition=false)
     {
         writer.Write(empty?0:duplicate?2:1);
         if(!empty)
@@ -464,13 +464,13 @@ public sealed class RoadStatisticsTests : IDisposable
                 writer.Write(1f); writer.Write(2f); writer.Write(4f); writer.Write(40f);
                 if(!released) { writer.Write(true); writer.Write(false); writer.Write(false); writer.Write(false); writer.Write(false); writer.Write(badAddition?2:1); }
             }
-        if(!released) { writer.Write(duplicateParents?2:1); writer.Write(77); if(duplicateParents) writer.Write(77); }
+        if(!released) { writer.Write(1); writer.Write(77); }
     }
     private static byte[] Envelope(int defect)
     {
         using var stream=new MemoryStream(); using var writer=new BinaryWriter(stream);
         writer.Write(RoadSpatialGrid.SavedFormat); writer.Write(defect==0?1:RoadSpatialGrid.SavedEncoding);
-        Geometry(writer,false,empty:defect==10,duplicate:defect==7,badAddition:defect==11,duplicateParents:defect==12);
+        Geometry(writer,false,empty:defect==10,duplicate:defect==7,badAddition:defect==11);
         writer.Write((byte)(defect==1?2:defect==2 || defect==9?0:1));
         writer.Write(defect==2?5f:defect==3?-1f:defect==4?float.NaN:defect==5?float.PositiveInfinity:defect==9?BitConverter.ToSingle(new byte[]{0,0,0,128},0):5f);
         if(defect==8) writer.Write((byte)0);

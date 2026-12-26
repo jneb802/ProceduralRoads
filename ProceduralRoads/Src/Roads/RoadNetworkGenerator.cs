@@ -2267,6 +2267,15 @@ public static partial class RoadNetworkGenerator
             Log.LogDebug($"Spawned bridges into {bridgeZones} zone(s) loaded before generation");
     }
 
+    /// <summary>A staged island published while the game is played reaches the zones loaded now: each gets the terrain it does not
+    /// carry yet and no other (RoadTerrainModifier.ApplyAdditionsToLoadedZones), so what players dug or built up in the roads
+    /// already there stays; then the pieces it is owed.</summary>
+    private static void ApplyIslandToLoadedZones(RoadRules rules)
+    {
+        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+        StructurePlacement.SpawnInLoadedZones(rules);
+    }
+
     /// <summary>
     /// Get the start points of all generated roads for visualization.
     /// </summary>
@@ -2366,7 +2375,7 @@ public static partial class RoadNetworkGenerator
     /// everything the island workers read. The one way a network is prepared, for the whole world or (with
     /// <paramref name="islands"/>) for a set of islands, which either replace the network or are built again in it, the rest
     /// of it kept (<see cref="IslandSet.KeepTheRest"/>). <paramref name="staged"/>: a world's first network staged
-    /// (StagedIslands.Stages): the whole world is prepared and chosen as ever, and the chosen islands far from the spawn are
+    /// (StagedIslands.Stages): the whole world is prepared and chosen as ever, and the chosen islands off the starting area are
     /// left unbuilt (<see cref="GenerationWork.Later"/>).
     /// </summary>
     internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null,
@@ -2403,6 +2412,7 @@ public static partial class RoadNetworkGenerator
         if (!RoadLifecycleManager.HoldsTheNetwork) { preparation.Refuse(RoadLifecycleManager.NotTheServer); yield break; }
         if (world == null) { preparation.Refuse("WorldGenerator not available, cannot resume staged generation"); yield break; }
         RoadRules rules = record.Rules;
+        preparation.WhilePlaying = true;
         preparation.BeginStage("Finding the staged islands again"); yield return true;
         List<Island>? islands = null;
         foreach (var step in IslandDetector.DetectRoadIslandsSteps(world, rules, preparation, value => islands = value)) yield return step;
@@ -2452,7 +2462,8 @@ public static partial class RoadNetworkGenerator
         foreach (int place in work.Later.OrderBy(i => i)) { work.Slowness(place); yield return true; }
 
         UseRunSearches(world, rules);
-        KeepLoadedNetworkApart(rules);
+        KeepLoadedNetworkApart();
+        yield return true;
         if (LocationsFirst != null)
             foreach (var step in RoadPreparation.Own(LocationsFirst(work, preparation))) yield return step;
         IEnumerable<(string name, Vector3 position, float radius)> destinations =
@@ -2647,13 +2658,13 @@ public static partial class RoadNetworkGenerator
                 locations.Value.SpawnRadius, candidates));
             preparation.Checkpoint(); yield return true;
         }
-        // A staged first network (StagedIslands): the chosen islands far from the spawn wait, each keeping its place in the
+        // A staged first network (StagedIslands): the chosen islands off the starting area wait, each keeping its place in the
         // chosen order; everything above and below is prepared for every chosen island, as with every island built first.
         if (staged && only == null)
         {
             work.Later = StagedIslands.Later(work.Islands.Select(i => i.Island).ToList(), spawn, rules.StagedFirstLoadRadius);
             Log.LogInfo($"Staged generation: {work.Building} of the {work.Islands.Count} chosen island(s) are built before play (the starter " +
-                $"island and those within {rules.StagedFirstLoadRadius:F0} m of the spawn); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
+                $"island and those within {rules.StagedFirstLoadRadius:F0} m of its land, or of the spawn where it gets no roads); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
                 (work.Later.Count == 0 ? "none" : string.Join(", ", work.Later.OrderBy(i => i).Select(i => $"number {i + 1} (id {work.Islands[i].Island.Id})"))));
         }
         if (only != null)
@@ -2664,10 +2675,10 @@ public static partial class RoadNetworkGenerator
             ResetData();
             m_locationsReady = locationsWereReady;
             ResetGenerationState(world, rules);
-            if (keepTheRest && !KeepNetworkOff(rebuilt!, rules, out string? notKept))
+            if (keepTheRest)
             {
-                preparation.Refuse(notKept!);
-                yield break;
+                foreach (var step in KeepNetworkOff(rebuilt!, rules, preparation)) yield return step;
+                if (preparation.Refusal != null) yield break;
             }
         }
         // The locations whose landings wait for their placing are placed now, before their roads; then their ground is
@@ -2917,7 +2928,7 @@ public static partial class RoadNetworkGenerator
                     open._rivers = RiverWeightReads.Begin(world);
                     open._corners = BiomeBlendedHeight.CornerGrid.Begin(world);
                     open._heights = BiomeBlendedHeight.BeginHeights(world);
-                    // The last island's layouts laid ahead start through the same admission (TryEnterAhead): a run's, or the
+                    // The last island's layouts laid ahead start through the same admission (MayLayAhead): a run's, or the
                     // background's while no run's is open (a run's islands keep theirs while background islands start beside them).
                     if (!RoadParallel.OnBackgroundThread || GenerationMemory.IslandAdmission.Running == null)
                         GenerationMemory.IslandAdmission.Running = open.Admission;
@@ -3079,7 +3090,7 @@ public static partial class RoadNetworkGenerator
         /// Mistlands and steep land (<paramref name="weight"/>, <see cref="StartSteepness"/>): ordered by weighted steep cells
         /// descending (<c>mistlands + steep</c>), ties by steep cells then place (the chosen order). The one owner of "which
         /// island takes longest": the order an all-first run's workers start islands in (<see cref="StartOrder"/>) and the
-        /// order a staged queue builds the islands it left for later (StagedIslands.Next: the long tail starts early). A stable
+        /// order a staged queue builds islands as near as each other in (StagedIslands.Next). A stable
         /// order: islands of equal weight stay in the chosen order.</summary>
         internal static IEnumerable<int> SlowestFirst(IEnumerable<int> places, Func<int, (int mistlands, int steep)> weight) => places
             .OrderByDescending(i => weight(i).mistlands + weight(i).steep)
@@ -3479,6 +3490,9 @@ public static partial class RoadNetworkGenerator
             StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
             HashSet<Vector2s> reach = prep.Reach;
             folding = true;
+            List<(Vector2 position, string label)> stagedStarts;
+            lock (m_recordGate)
+                stagedStarts = m_stagedStarts.TryGetValue(tag, out var sl) ? new List<(Vector2, string)>(sl) : new List<(Vector2, string)>();
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
             StairStructures.FoldStaged(tag);
@@ -3498,9 +3512,10 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClearAreaManager.ClearCache();
             work.TakeRouted(tag - 1);
             if (appended) RoadNetworkSync.Publish();
             sent = true;
@@ -3508,7 +3523,7 @@ public static partial class RoadNetworkGenerator
             StagedPublishStepForTests?.Invoke("joined");
 #endif
             applying = true;
-            ApplyGeneratedNetworkToLoadedZones(rules);
+            ApplyIslandToLoadedZones(rules);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -3523,10 +3538,10 @@ public static partial class RoadNetworkGenerator
             // branch queues the island's zones (ServerTerrainBake, RoadSpatialGrid.ZonesChangedSince).
             Log.LogError($"Staged island {tag} was published and kept, but a later step failed (what it skipped is tried once more; the bake writes its terrain): {error}");
             // What the fault skipped is still owed and tried once more, each on its own: the peers' one send, and the loaded
-            // zones' terrain and bridges (ApplyGeneratedNetworkToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
+            // zones' terrain and bridges (ApplyIslandToLoadedZones: StructurePlacement.SpawnInLoadedZones, whose zones
             // never spawn again while they stay loaded and which the bake leaves to it). Both lay nothing twice.
             if (!sent) Owed(tag, "the peers' send", RoadNetworkSync.Publish);
-            if (!applying) Owed(tag, "the loaded zones", () => ApplyGeneratedNetworkToLoadedZones(rules));
+            if (!applying) Owed(tag, "the loaded zones", () => ApplyIslandToLoadedZones(rules));
         }
         Log.LogInfo($"Staged island {tag} (id {work.Islands[tag - 1].Island.Id}) published" +
             (appended ? $": road network {RoadSpatialGrid.RoadNetworkVersion}, append {RoadSpatialGrid.AppendCount}" : " with no roads"));
@@ -4881,8 +4896,10 @@ public static partial class RoadNetworkGenerator
             return true;
         }
 
-        // Stored from here on: on an island built with checkpoints, the commit permit first (CheckpointWriter).
+        // Stored from here on: on an island built with checkpoints, the commit permit first (CheckpointWriter); on a background
+        // island, where it runs, against the land explored meanwhile (StagedIslands.Stores).
         CheckpointWriter.BeforeStoring();
+        StagedIslands.Stores(() => ManualRoads.ZonesReached(written!.Footprint, written.Stored, rules));
 #if ROADS_TESTS
         BeforeRoadStorage?.Invoke();
         RoadChecked?.Invoke(written!);
@@ -8922,9 +8939,14 @@ public static partial class RoadNetworkGenerator
     /// <summary>Every staircase end of the network as generated, read on its finished ground (StairEnds.AuditAll): the counts,
     /// and a line for each end with no way off it or not verified. The one invariant every gate reads ("ends: N ok, M miss,
     /// K gap"; beside it "U not verified", a foot whose road is not known, StairEnds.OntoItsRoad); and
-    /// beside it the network's twin ways into locations ("twins: N").</summary>
+    /// beside it the network's twin ways into locations ("twins: N"). The tests and the offline tools read it; in the game nobody
+    /// does and it would hold the frame for seconds, so there it is surveyed only with <see cref="RoadsLog"/> (road_stairs_ends
+    /// reads the ends when asked).</summary>
     internal static void LogStairEnds(RoadRules rules)
     {
+#if !ROADS_TESTS
+        if (!RoadsLog) return;
+#endif
         var world = GenerationWorld;
         var (lines, ok, miss, gap, unverified, unfinished) = StairEnds.AuditAll(run => StairEnds.GroundOf(world, rules), rules);
         Log.LogDebug($"  Staircase ends (StairEnds, on the finished ground): ends: {ok} ok, {miss} miss, {gap} gap, {unverified} not verified, {unfinished} unfinished; approaches laid with a bare top, no layout with a way off it: {RoadStairRuns.BareTopsKept}; merges' free layout not laid, both held ones out of budget: {RoadStairRuns.MergesFreeSkipped}");
@@ -9655,7 +9677,22 @@ public static partial class RoadNetworkGenerator
     /// </summary>
     private static void KeepClearOfViaducts(IEnumerable<RoadCrossing> crossings, RoadRules rules)
     {
+        foreach (bool _ in KeepClearOfViaductsSteps(crossings, rules)) { }
+    }
+
+    /// <summary><see cref="KeepClearOfViaducts"/> as a preparation's steps, one structure a step: each deck's own solve is
+    /// read (BridgeStructures.UnderDeckOf), the slow part of it; with <paramref name="sideBySide"/>, all of them first, on several
+    /// threads (RoadParallel.SideWork), as its steps.</summary>
+    private static IEnumerable<bool> KeepClearOfViaductsSteps(IEnumerable<RoadCrossing> crossings, RoadRules rules, RoadPreparation? sideBySide = null)
+    {
         var unders = new Dictionary<RoadCrossing, BridgeStructures.UnderDeck?>();
+        if (sideBySide != null)
+        {
+            List<RoadCrossing> decks = crossings.Where(c => !c.Shared && (IsViaduct(c, rules) || MeetsTheRoad(c, rules))).ToList();
+            var read = new RoadParallel.SideWork<RoadCrossing, BridgeStructures.UnderDeck?>(decks, c => BridgeStructures.UnderDeckOf(c, GenerationWorld, rules));
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(read, sideBySide, "Setting up bridges", "bridges"))) yield return step;
+            for (int i = 0; i < decks.Count; i++) unders[decks[i]] = read.Results[i];
+        }
         foreach (var c in crossings)
         {
             if (c.Shared) continue;
@@ -9665,11 +9702,12 @@ public static partial class RoadNetworkGenerator
             else if (!MeetsTheRoad(c, rules)) continue;
             var (near, far) = BridgeStructures.Ends(c, GenerationWorld, rules);
             float half = BridgeStructures.DeckHalfWidth(c, GenerationWorld, rules);
-            BridgeStructures.UnderDeck? under = unders[c] = BridgeStructures.UnderDeckOf(c, GenerationWorld, rules);
+            if (!unders.TryGetValue(c, out BridgeStructures.UnderDeck? under)) under = unders[c] = BridgeStructures.UnderDeckOf(c, GenerationWorld, rules);
             lock (m_laidDecks) m_laidDecks.Add(new LaidDeck(near, far, BridgeStructures.DeckHeight(c, GenerationWorld, rules), half, c.Center,
                 c.Width * 0.5f + half + 4f, tag, viaduct, c.Kind, c, under));
             StairKeepOut.PartsChanged(tag);
             IslandNetworkChanged();
+            yield return true;
         }
         // The cells under every deck (the search asks the one rule there, BridgeStructures.PassUnder, of every kit).
         foreach (var c in crossings)
@@ -9678,6 +9716,26 @@ public static partial class RoadNetworkGenerator
             unders.TryGetValue(c, out BridgeStructures.UnderDeck? under);
             if (c.ValleyJump || under != null) DvergrViaduct.MarkStanding(c, under);
         }
+    }
+
+    /// <summary>What later roads keep clear of without <paramref name="gone"/>, and with <paramref name="changed"/> as they are
+    /// now; every other structure's as <see cref="KeepClearOfViaducts"/> read it, none solved again.</summary>
+    private static void KeepClearWithout(ICollection<RoadCrossing> gone, List<RoadCrossing> changed, RoadRules rules)
+    {
+        List<LaidDeck> kept;
+        lock (m_laidDecks)
+        {
+            m_laidDecks.RemoveAll(d => gone.Contains(d.Crossing) || changed.Contains(d.Crossing));
+            kept = new(m_laidDecks);
+        }
+        DvergrViaduct.ResetStanding();
+        foreach (LaidDeck d in kept)
+        {
+            if (d.Viaduct) DvergrViaduct.MarkLaid(d.Crossing);
+            if (d.Crossing.ValleyJump || d.Under != null) DvergrViaduct.MarkStanding(d.Crossing, d.Under);
+        }
+        StairKeepOut.PartsChanged(0);
+        if (changed.Count > 0) KeepClearOfViaducts(changed, rules);
     }
 
     /// <summary>A road's viaducts as it is laid: kept clear of (<see cref="KeepClearOfViaducts"/>), and its valley viaducts
@@ -9751,6 +9809,11 @@ public static partial class RoadNetworkGenerator
                 if (CrossIslandReads.Sees(me, d.Island)) laid.Add(d.Crossing);
         return laid;
     }
+
+#if ROADS_TESTS
+    /// <summary>Each laid deck as a walk under it reads it, in the order laid: measured again, it is another object.</summary>
+    internal static BridgeStructures.UnderDeck?[] LaidUndersForTests() { lock (m_laidDecks) return m_laidDecks.ConvertAll(d => d.Under).ToArray(); }
+#endif
 
     /// <summary>The decks in the network, every kind, for <see cref="UnderALaidDeck"/>.</summary>
     private static readonly List<LaidDeck> m_laidDecks = new();
@@ -10412,6 +10475,8 @@ public static partial class RoadNetworkGenerator
     private static void DropBuriedPieces(RoadRules rules, int? island = null)
     {
         WorldGenerator? world = WorldGenerator.instance;
+        // The roads were stored since the structures were read (RoadStairRuns.FlightUnderOf, the plans): every one is read again.
+        if (island == null) { RoadStairRuns.ForgetFlightBodies(); StructurePlans.ForgetKept(); }
         if (world == null || StairStructures.Runs.Count == 0) return;
         var byPrefab = RoadsLog ? new SortedDictionary<string, int>(StringComparer.Ordinal) : null;
         int dropped = StairStructures.SettleOnFinishedGround(StructureGround.Vertices(world, rules), byPrefab, island);
@@ -11008,7 +11073,7 @@ public static partial class RoadNetworkGenerator
         if (trimmed.Count < 2) return false;
         shift = atStart ? dropped - 1 : 0;
         var points = piece.Points.GetRange(from, count);
-        cutPiece = new RoadSpatialGrid.PlannedPath(points, piece.Heights.GetRange(from, count), piece.DebugInfos.GetRange(from, count),
+        cutPiece = new RoadSpatialGrid.PlannedPath(points, piece.Heights.GetRange(from, count), piece.DebugInfos.Count == piece.Points.Count ? piece.DebugInfos.GetRange(from, count) : new List<RoadPointDebugInfo>(piece.DebugInfos),
             piece.Width, rest, piece.FollowTerrain)
         {
             Widths = piece.Widths?.GetRange(from, count),
@@ -11714,7 +11779,7 @@ public static partial class RoadNetworkGenerator
 
     public static void Reset()
     {
-        bool cancelled = RoadLifecycleManager.IsGenerating;
+        bool cancelled = RoadLifecycleManager.IsGenerating || RoadLifecycleManager.LoadingNetwork;
         RoadLifecycleManager.CancelAndDrain();
         RoadLifecycleManager.AllowInitialRetry();
         if (!cancelled) ResetData();
@@ -11869,7 +11934,28 @@ public static partial class RoadNetworkGenerator
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();
         VegetationClearing.Reset();
+        RoadNetworkCommitLog.Reset();
         RoadSpatialGrid.Clear();
+    }
+
+    internal static void MarkNetworkDirty() => m_networkDirty = true;
+
+    /// <summary>Client: applies start-point additions and removals carried by a delta chain.</summary>
+    internal static void ApplyClientStartPointDeltas(IReadOnlyList<NetworkDeltaCommit> chain)
+    {
+        lock (m_recordGate)
+        {
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                foreach (var (pt, label) in commit.RemovedStartPoints)
+                {
+                    int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                    if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+                }
+                foreach (var (pt, label) in commit.AddedStartPoints)
+                    m_roadStartPoints.Add((pt, label));
+            }
+        }
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)
@@ -12028,24 +12114,59 @@ public static partial class RoadNetworkGenerator
     /// <returns>True if road data was found and loaded</returns>
     public static bool TryLoadGlobalRoadData()
     {
-        if (IsGenerating) return false;
+        if (IsGenerating || RoadLifecycleManager.LoadingNetwork) return false;
         var bridgeZones = new HashSet<Vector2s>();
-        bool loaded = RoadNetworkPersistence.TryLoadGlobalRoadData(m_roadStartPoints, m_roadCrossings, bridgeZones);
-        if (loaded) UseReadNetwork(bridgeZones, RoadRules.OfNetwork); // after the read: the record saved with it
-        return loaded;
+        bool loaded = RoadNetworkPersistence.TryLoadGlobalRoadData(m_roadStartPoints, m_roadCrossings, bridgeZones, supports: false);
+        if (!loaded) return false;
+        UseReadNetwork(bridgeZones, RoadRules.OfNetwork); // after the read: the record saved with it
+        using (StairStructures.DressedOnce()) // on the locations' ground, as they are planned on
+            StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
+        return true;
+    }
+
+    /// <summary><see cref="TryLoadGlobalRoadData()"/> as a preparation's steps, for a load with a screen to show it on
+    /// (RoadLifecycleManager.LoadingNetwork, which holds the world meanwhile): the same network, with its structure plans made too,
+    /// so nothing is left to make in the first frame that reads them. <paramref name="read"/> is told whether a network was read.</summary>
+    internal static IEnumerable<bool> LoadSteps(RoadPreparation preparation, Action<bool> read)
+    {
+        preparation.BeginStage("Reading the saved roads"); yield return true;
+        var bridgeZones = new HashSet<Vector2s>();
+        if (!RoadNetworkPersistence.TryLoadGlobalRoadData(m_roadStartPoints, m_roadCrossings, bridgeZones, supports: false)) { read(false); yield break; }
+        RoadRules rules = RoadRules.OfNetwork; // after the read: the record saved with it
+        WorldGenerator? world = WorldGenerator.instance;
+        // The world's location prefabs, read on this thread alone, one a step.
+        if (LocationLevelling.PrimeFootprints != null)
+            foreach (var step in RoadPreparation.Own(LocationLevelling.PrimeFootprints(preparation))) yield return step;
+        foreach (var step in RoadPreparation.Own(UseReadNetworkSteps(preparation, bridgeZones, rules))) yield return step;
+        // On the locations' ground, as they are planned on: each staircase is dressed once for its supports and its pieces.
+        using IDisposable once = StairStructures.DressedOnce();
+        foreach (var step in RoadPreparation.Own(StairStructures.RefreshSupportSteps(preparation, world, rules))) yield return step;
+        if (world != null)
+            foreach (var step in RoadPreparation.Own(StructurePlans.PlanSteps(preparation, world))) yield return step;
+        read(true);
+    }
+
+    /// <summary>Everything read of a saved network so far is forgotten, the world's locations as ready as they were: its load was
+    /// dropped or could not be ended (RoadLifecycleManager.LoadingNetwork). The save keeps it.</summary>
+    internal static void ForgetLoad()
+    {
+        bool locationsReady = m_locationsReady;
+        ResetData();
+        PlacedLocations.Reset();
+        m_locationsReady = locationsReady;
     }
 
     /// <summary>
-    /// A client: read the network the server sent (<paramref name="records"/>, RoadNetworkSync) through the one reader
+    /// A client: read the network the server sent (<paramref name="records"/>, RoadNetworkSync) in the format <paramref name="from"/> through the one reader
     /// (RoadNetworkPersistence.TryLoadReceived), in place of whatever this client held. True when it was read; refused, this
     /// client holds no network (never one it generates: a client generates none, RoadLifecycleManager.HoldsTheNetwork).
     /// </summary>
-    internal static bool LoadReceivedNetwork(IReadOnlyDictionary<int, byte[]> records)
+    internal static bool LoadReceivedNetwork(IReadOnlyDictionary<int, byte[]> records, PeerFormat from)
     {
         if (RoadLifecycleManager.HoldsTheNetwork || IsGenerating) return false;
         ForgetReceivedNetwork();
         var bridgeZones = new HashSet<Vector2s>();
-        if (!RoadNetworkPersistence.TryLoadReceived(records, m_roadStartPoints, m_roadCrossings, bridgeZones))
+        if (!RoadNetworkPersistence.TryLoadReceived(records, from, m_roadStartPoints, m_roadCrossings, bridgeZones))
         {
             ForgetReceivedNetwork();
             return false;
@@ -12055,13 +12176,17 @@ public static partial class RoadNetworkGenerator
         return true;
     }
 
-    /// <summary>The server: the records a client is sent (RoadNetworkPersistence.SentRecords), of the network in memory.</summary>
-    internal static List<(string name, byte[] bytes)> SentRecords()
+    /// <summary>The server: the records a client is sent (RoadNetworkPersistence.SentRecords), of the network in memory, with
+    /// <paramref name="starts"/> its start points and <paramref name="tornUp"/> the ground owed to roads torn up where they were
+    /// read before (on the main thread, for a writer off it).</summary>
+    internal static List<(string name, byte[] bytes)> SentRecords(IReadOnlyList<(Vector2 position, string label)>? starts = null,
+        List<(Vector2s Zone, List<RoadTerrainModifier.TornUp> Roads)>? tornUp = null)
     {
         var records = new List<(string name, byte[] bytes)>();
-        var starts = GetRoadStartPoints();
+        starts ??= GetRoadStartPoints();
+        tornUp ??= RoadTerrainModifier.ExportPendingTerrainReverts();
         foreach (var (name, key) in RoadNetworkPersistence.SentRecords)
-            if (RoadNetworkPersistence.CurrentRecord(key, starts) is byte[] bytes) records.Add((name, bytes));
+            if (RoadNetworkPersistence.CurrentRecord(key, starts, tornUp) is byte[] bytes) records.Add((name, bytes));
         return records;
     }
 
@@ -12075,57 +12200,70 @@ public static partial class RoadNetworkGenerator
         m_locationsReady = locationsReady;
     }
 
-    /// <summary>What a network read (saved, or received) needs in memory before anything reads it.</summary>
+    /// <summary>What a network read (saved, or received) needs in memory before anything reads it, in one go.</summary>
     private static void UseReadNetwork(HashSet<Vector2s> bridgeZones, RoadRules rules)
     {
+        using var preparation = new RoadPreparation(p => UseReadNetworkSteps(p, bridgeZones, rules));
+        preparation.Drain();
+    }
+
+    /// <summary><see cref="UseReadNetwork"/> as a preparation's steps.</summary>
+    private static IEnumerable<bool> UseReadNetworkSteps(RoadPreparation preparation, HashSet<Vector2s> bridgeZones, RoadRules rules)
+    {
+        // Every natural height read is kept while the network is made ready, as in a generation (BiomeBlendedHeight.BeginHeights).
+        WorldGenerator? world = WorldGenerator.instance;
+        BiomeBlendedHeight.HeightsWindow? heights = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
+        try
         {
             // The locations placed before the roads ready again, on the ground the generation made them ready on: a staircase
             // whose first zone is built this session is dressed as it would have been in the session that generated it.
-            if (WorldGenerator.instance != null) PlacedLocations.Prepare(LevellingGround(WorldGenerator.instance), rules);
+            if (world != null)
+                foreach (var step in RoadPreparation.Own(PlacedLocations.PrepareSteps(LevellingGround(world), preparation, GenerationWorld, rules, sideBySide: true))) yield return step;
             // A saved destination the world no longer has where the network expects it (moved by ClearNonPlacedLocations, or
             // removed) is only logged, each time a saved network is read: its road stays as saved.
             if (RoadLifecycleManager.HoldsTheNetwork && SeededLocationTurn.SayMissing(PlacedLocations.Records) is string missing)
                 Log.LogWarning(missing);
-            if (WorldGenerator.instance == null && PlacedLocations.Count > 0)
+            if (world == null && PlacedLocations.Count > 0)
                 Log.LogWarning($"[LOAD] {PlacedLocations.Count} location(s) placed before their roads not made ready: no world generator yet; their staircases are dressed on the natural ground");
             // Before anything may write: which zones this network must leave alone. Only on the peer that holds the network:
             // a client writes nothing, and reads only the package (the metadata ZDO it happens to see is not the server's).
             if (RoadLifecycleManager.HoldsTheNetwork)
-                NetworkCutoff.UseLoadedNetwork(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkPersistence.LoadZonesWithNetwork());
-            UseReadStructures(bridgeZones, rules);
+                NetworkCutoff.UseLoadedNetwork(RoadSpatialGrid.VersionOfPointsAlone(), RoadNetworkPersistence.LoadZonesWithNetwork());
+            foreach (var step in RoadPreparation.Own(UseReadStructures(bridgeZones, rules, preparation))) yield return step;
         }
+        finally { if (heights != null) BiomeBlendedHeight.EndHeights(heights); }
     }
 
     /// <summary>What a read network's structures need in memory: a load's (<see cref="UseReadNetwork"/>) and a kept network's
-    /// (<see cref="KeepNetworkOff"/>).</summary>
-    private static void UseReadStructures(HashSet<Vector2s> bridgeZones, RoadRules rules)
+    /// (<see cref="KeepNetworkOff"/>). With <paramref name="sideBySide"/> its decks are measured on several threads.</summary>
+    private static IEnumerable<bool> UseReadStructures(HashSet<Vector2s> bridgeZones, RoadRules rules, RoadPreparation? sideBySide = null)
     {
         // Zones whose pieces stand keep them, whatever layout made them.
         StructurePlans.MarkSpawned(bridgeZones);
-        KeepClearOfReadViaducts(rules);
-    }
-
-    /// <summary>What later roads (a manual one, an island built after) keep clear of the read network's viaducts, as the session
-    /// that laid them did: their ends and clearance, their decks and the cells under them, measured again under the reader's tag
-    /// (<see cref="UseReadStructures"/>; a resumed staged queue's kept network, <see cref="KeepLoadedNetworkApart"/>).</summary>
-    private static void KeepClearOfReadViaducts(RoadRules rules)
-    {
+        // What later roads (a manual one, an island built after) keep clear of the read network's viaducts, as the session that
+        // laid them did: their ends and clearance, their decks and the cells under them, measured under the reader's tag.
         ForgetViaducts();
-        KeepClearOfViaducts(m_roadCrossings, rules);
+        return KeepClearOfViaductsSteps(m_roadCrossings, rules, sideBySide);
     }
 
     /// <summary>
     /// A loaded network kept apart from the islands a resumed staged queue builds on it: every record of it tagged
-    /// <see cref="CrossIslandReads.Kept"/> by the one forgetting (<see cref="ForgetNetworkOn"/>, nothing taken) and its viaducts'
-    /// keep-clear measured again under that tag, as an island set built again keeps the rest (<see cref="KeepNetworkOff"/>). A
-    /// load leaves its records untagged, which every island worker reads; tagged, they are another island's work to the
-    /// resumed islands, as the published islands were to them in the session that began the queue. Main thread, no worker running.
+    /// <see cref="CrossIslandReads.Kept"/> by the one forgetting (<see cref="ForgetNetworkOn"/>, nothing taken), and what later
+    /// roads keep clear of its decks (<see cref="UseReadStructures"/>, measured as the network loaded and unchanged since: nothing
+    /// adds a road while the queue is prepared, <see cref="StagedIslands.Holds"/>) tagged so too. Neither the decks nor the
+    /// staircases nor the structure plans are made again: the game plays meanwhile, and solving them takes seconds. A load leaves
+    /// its records untagged, which every island worker reads; tagged, they are another island's work to the resumed islands, as the
+    /// published islands were to them in the session that began the queue. Main thread, no worker running.
     /// </summary>
-    private static void KeepLoadedNetworkApart(RoadRules rules)
+    private static void KeepLoadedNetworkApart()
     {
-        ForgetNetworkOn(_ => false, _ => false, _ => false, CrossIslandReads.Kept);
+        ForgetNetworkOn(_ => false, _ => false, _ => false, CrossIslandReads.Kept, nothingGoes: true);
         RoadSpatialGrid.ResumeLaying();
-        CrossIslandReads.On(CrossIslandReads.Kept, () => { KeepClearOfReadViaducts(rules); return true; });
+        lock (m_laidDecks) for (int i = 0; i < m_laidDecks.Count; i++) m_laidDecks[i] = m_laidDecks[i] with { Island = CrossIslandReads.Kept };
+        DvergrViaduct.RetagStanding(CrossIslandReads.Kept);
+        // Every reader's view of the structures changed: 0, the whole network's.
+        StairKeepOut.PartsChanged(0);
+        IslandNetworkChanged();
     }
 
     /// <summary>
@@ -12136,24 +12274,26 @@ public static partial class RoadNetworkGenerator
     /// placed Locations, bridge zones and pieces owed. The rest is another island's work to the islands built now
     /// (<see cref="CrossIslandReads.Kept"/>): they are built as a generation of them alone builds them, and the network they
     /// publish is the kept one with theirs. A built bridge or staircase is never on them: an island with a generated zone is
-    /// kept (IslandRegenPlan.Classify). After ResetData; false, and why, when the network could not be read back.
+    /// kept (IslandRegenPlan.Classify). After ResetData; steps of the run's <paramref name="preparation"/>, its kept decks measured
+    /// one a step (<see cref="KeepClearOfViaductsSteps"/>), refused when the network could not be read back.
     /// </summary>
-    private static bool KeepNetworkOff(IReadOnlyList<Island> rebuilt, RoadRules rules, out string? why)
+    private static IEnumerable<bool> KeepNetworkOff(IReadOnlyList<Island> rebuilt, RoadRules rules, RoadPreparation preparation)
     {
-        why = null;
+        preparation.BeginStage("Keeping the other islands' roads"); yield return true;
         var bridgeZones = new HashSet<Vector2s>();
         if (!RoadNetworkPersistence.TryLoadGlobalRoadData(m_roadStartPoints, m_roadCrossings, bridgeZones))
         {
-            why = "The road network to keep could not be read back";
-            return false;
+            preparation.Refuse("The road network to keep could not be read back");
+            yield break;
         }
         Func<Vector2, bool> on = OnAny(rebuilt);
         var (points, starts, crossings, stairs) = ForgetNetworkOn(_ => false, on, on, CrossIslandReads.Kept);
         PlacedLocations.ForgetOn(on);
         bridgeZones.RemoveWhere(zone => on(new Vector2(ZoneSystem.GetZonePos(zone).x, ZoneSystem.GetZonePos(zone).z)));
-        CrossIslandReads.On(CrossIslandReads.Kept, () => { UseReadStructures(bridgeZones, rules); return true; });
+        yield return true;
+        using (IEnumerator<bool> decks = CrossIslandReads.On(CrossIslandReads.Kept, () => UseReadStructures(bridgeZones, rules)).GetEnumerator())
+            while (CrossIslandReads.On(CrossIslandReads.Kept, decks.MoveNext)) yield return true;
         Log.LogInfo($"Kept the road network off the {rebuilt.Count} island(s) built again: dropped {points} stored record(s), {starts} road(s), {crossings} crossing(s), {stairs} staircase(s) on them; kept {m_roadStartPoints.Count} road(s), {m_roadCrossings.Count} crossing(s), {StairStructures.Runs.Count} staircase(s)");
-        return true;
     }
 
     /// <summary>Whether a point stands on any of <paramref name="islands"/>.</summary>
@@ -12171,15 +12311,20 @@ public static partial class RoadNetworkGenerator
     /// gone by its banks (a road wide along its span, bank to bank: a ford's points, a bridge's, a staircase or pitch off its
     /// deck); what is kept by location goes by <paramref name="locationsOn"/> (the islands' land): arrivals, walk-on corridors and
     /// pieces owed. What is left is tagged <paramref name="retag"/> when given (<see cref="KeepNetworkOff"/>: a kept network,
-    /// its stand-offs measured again), or keeps its tags (<see cref="LeaveOutFailedIslands"/>). The one forgetting of the network
-    /// on some islands; main thread, no island worker running. How many stored point records, roads, crossings and staircases
+    /// its stand-offs measured again), or keeps its tags (<see cref="LeaveOutFailedIslands"/>). With <paramref name="nothingGoes"/>
+    /// (<see cref="KeepLoadedNetworkApart"/>: every predicate false) the points, laid roads and staircases are only tagged, and
+    /// nothing of them or of the structure plans is made again; with <paramref name="neverShown"/> what goes was never shown
+    /// (StairStructures.ForgetOn): it goes by its tag alone, in place, so other islands may be being built meanwhile: every store
+    /// takes it out under the lock, or cell by cell in the way, its writers add by, and moves nothing of another island's that its
+    /// worker holds. The one forgetting of the network
+    /// on some islands; main thread, otherwise no island worker running. How many stored point records, roads, crossings and staircases
     /// went.
     /// </summary>
     private static (int points, int starts, int crossings, int stairs) ForgetNetworkOn(Func<int, bool> byTag, Func<Vector2, bool> byPlace,
-        Func<Vector2, bool> locationsOn, int? retag)
+        Func<Vector2, bool> locationsOn, int? retag, bool nothingGoes = false, bool neverShown = false)
     {
         int starts, crossings;
-        var going = new RoadSpatialGrid.Going(byTag, byPlace);
+        var going = nothingGoes ? RoadSpatialGrid.Going.Nothing : neverShown ? RoadSpatialGrid.Going.Hidden(byTag) : new RoadSpatialGrid.Going(byTag, byPlace);
         // A record standing at a point reaches half a road round it (a bank, a start, a pitch's middle, a staircase's end).
         const float reach = RoadConstants.RoadWidth * 0.5f;
         bool Takes(Vector2 p) => going.Takes(p, reach);
@@ -12220,7 +12365,10 @@ public static partial class RoadNetworkGenerator
         foreach (int hidden in s_stagedDoors.Keys) if (byTag(hidden)) s_stagedDoors.TryRemove(hidden, out _);
         RoadPitches.ForgetOn(byTag, Takes, retag);
         RoadJunctionFillet.ForgetOn(byTag, Takes, retag);
-        int stairs = StairStructures.ForgetOn(byTag, Takes, retag);
+        // Where nothing goes the staircases stand as they did, and the structure plans with them.
+        int stairs = 0;
+        if (nothingGoes && retag is int only) StairStructures.Retag(only);
+        else stairs = StairStructures.ForgetOn(byTag, Takes, retag, neverShown);
         WalkOn.ForgetOn(locationsOn);
         WalkOn.ForgetStaged(byTag);
         LocationWaysIn.ForgetStaged(byTag);
@@ -12235,22 +12383,32 @@ public static partial class RoadNetworkGenerator
     /// as it was. With <paramref name="folded"/>, its publish (<see cref="PublishStagedIsland"/>) had begun joining it to the
     /// published stores and failed before it joined the grid, shown or not: what the folds made untagged or merged goes as a
     /// failed island's does (<see cref="LeaveOutFailedIslands"/>: its landings and ways in, by its land), its counts are taken
-    /// back, and the held ground and the structure plans are made again from what is left. Main thread, its worker drained,
-    /// before CrossIslandReads.Discard.
+    /// back, and the held ground and the structure plans are made again from what is left: then no other island may be being built.
+    /// Main thread, its worker drained, before CrossIslandReads.Discard.
     /// </summary>
-    internal static void ForgetStagedIsland(int tag, Func<Vector2, bool> onLand, bool folded = false)
+    internal static void ForgetStagedIsland(int tag, Func<Vector2, bool> onLand, bool folded = false) =>
+        ForgetStagedIslands(new[] { (tag, onLand, folded) });
+
+    /// <summary><see cref="ForgetStagedIsland"/> of several islands at once, in one pass over every store.</summary>
+    internal static void ForgetStagedIslands(IReadOnlyList<(int tag, Func<Vector2, bool> onLand, bool folded)> islands)
     {
-        if (!folded && !CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not hidden: only an island built out of sight is forgotten so");
-        ForgetNetworkOn(t => t == tag, _ => false, onLand, null);
-        TakeBackCounts(tag);
+        foreach (var (tag, _, folded) in islands)
+            if (!folded && !CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not hidden: only an island built out of sight is forgotten so");
+        var tags = new HashSet<int>(islands.Select(i => i.tag));
+        ForgetNetworkOn(tags.Contains, _ => false, p => islands.Any(i => i.onLand(p)), null, neverShown: !islands.Any(i => i.folded));
         // What later roads keep clear of: its viaducts and decks alone go, the rest as they are (no whole rebuild, no public
         // revision: its parts were its own, StairKeepOut.PartsChanged).
-        DvergrViaduct.ForgetIsland(tag);
-        lock (m_laidDecks) m_laidDecks.RemoveAll(d => d.Island == tag);
-        StairKeepOut.PartsChanged(tag);
-        if (!folded) return;
-        LocationWaysIn.ForgetOn(onLand);
-        PlacedLocations.ForgetLandedOn(onLand);
+        foreach (int tag in tags)
+        {
+            TakeBackCounts(tag);
+            DvergrViaduct.ForgetIsland(tag);
+        }
+        lock (m_laidDecks) m_laidDecks.RemoveAll(d => tags.Contains(d.Island));
+        foreach (int tag in tags) StairKeepOut.PartsChanged(tag);
+        if (!islands.Any(i => i.folded)) return;
+        bool OnAFoldedOne(Vector2 p) => islands.Any(i => i.folded && i.onLand(p));
+        LocationWaysIn.ForgetOn(OnAFoldedOne);
+        PlacedLocations.ForgetLandedOn(OnAFoldedOne);
         StructureGround.Rebuild();
         StructurePlans.InvalidatePlans();
     }
@@ -12308,7 +12466,7 @@ public static partial class RoadNetworkGenerator
     public static void SaveNetworkCutoff()
     {
         if (IsGenerating || !RoadLifecycleManager.WritesTheNetwork || ZoneSystem.instance == null) return;
-        byte[]? record = NetworkCutoff.Record(RoadSpatialGrid.RoadNetworkVersion, ZoneSystem.instance.m_generatedZones);
+        byte[]? record = NetworkCutoff.Record(RoadSpatialGrid.VersionOfPointsAlone(), ZoneSystem.instance.m_generatedZones);
         if (record != null) RoadNetworkPersistence.SaveZonesWithNetwork(record);
     }
 
@@ -12324,7 +12482,7 @@ public static partial class RoadNetworkGenerator
         if (!RoadLifecycleManager.WritesTheNetwork || VegetationClearing.Version == 0 ||
             VegetationClearing.Version != RoadSpatialGrid.RoadNetworkVersion)
             return;
-        RoadNetworkPersistence.SaveClearedZones(VegetationClearing.Version, VegetationClearing.ClearedZones, VegetationClearing.ClearedThrough);
+        RoadNetworkPersistence.SaveClearedZones(RoadSpatialGrid.VersionOfPointsAlone(), VegetationClearing.ClearedZones, VegetationClearing.ClearedThrough);
     }
 
     #endregion

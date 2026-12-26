@@ -75,6 +75,121 @@ public sealed class RoadTopology
         public static implicit operator SourceLink((Vector2 a, Vector2 b) ends) => new(ends.a, ends.b);
     }
 
+    /// <summary>A road point whose height changed in place (for example raised to a bridge landing), carried by
+    /// <see cref="GeometryDelta"/> so live peers update the exact point instead of keeping duplicate heights.</summary>
+    public readonly struct RaisedPointDelta
+    {
+        public readonly Vector2 Position;
+        public readonly float OldHeight;
+        public readonly float NewHeight;
+        public readonly float Width;
+        public readonly bool Walked;
+        public RaisedPointDelta(Vector2 position, float oldHeight, float newHeight, float width, bool walked)
+        { Position = position; OldHeight = oldHeight; NewHeight = newHeight; Width = width; Walked = walked; }
+    }
+
+    /// <summary>A location's road end in a <see cref="GeometryDelta"/>, addressed by zone and canonical point position.</summary>
+    public readonly struct AccessPointDelta
+    {
+        public readonly int ZoneX, ZoneZ;
+        public readonly Vector2 Position;
+        public readonly float Height;
+        public readonly float Width;
+        public AccessPointDelta(int zoneX, int zoneZ, Vector2 position, float height, float width)
+        { ZoneX = zoneX; ZoneZ = zoneZ; Position = position; Height = height; Width = width; }
+    }
+
+    /// <summary>
+    /// Compact incremental geometry patch for <see cref="RoadTopology"/>: moves a live peer at <see cref="ParentHash"/> to
+    /// <see cref="ExpectedHash"/> without transferring the full point cloud. Any hash mismatch rejects the patch so the caller
+    /// falls back to a full snapshot.
+    /// </summary>
+    public sealed class GeometryDelta
+    {
+        public const int DeltaFormatVersion = 1;
+        public long ParentHash { get; init; }
+        public long ExpectedHash { get; init; }
+        public int NewNetworkVersion { get; init; }
+        public List<SourcePoint> AddedPoints { get; init; } = new();
+        public List<RaisedPointDelta> RaisedPoints { get; init; } = new();
+        public List<SourceLink> AddedLinks { get; init; } = new();
+        public bool ReplaceAccesses { get; init; }
+        public List<AccessPointDelta> Accesses { get; init; } = new();
+
+        public byte[] Serialize()
+        {
+            using MemoryStream raw = new();
+            using (BinaryWriter w = new(raw))
+            {
+                w.Write(DeltaFormatVersion);
+                w.Write(ParentHash);
+                w.Write(ExpectedHash);
+                w.Write(NewNetworkVersion);
+                WriteCount(w, AddedPoints.Count);
+                foreach (SourcePoint p in AddedPoints)
+                { w.Write(p.Position.x); w.Write(p.Position.y); w.Write(p.Height); w.Write(p.Width); w.Write(p.Walked); }
+                WriteCount(w, RaisedPoints.Count);
+                foreach (RaisedPointDelta r in RaisedPoints)
+                { w.Write(r.Position.x); w.Write(r.Position.y); w.Write(r.OldHeight); w.Write(r.NewHeight); w.Write(r.Width); w.Write(r.Walked); }
+                WriteCount(w, AddedLinks.Count);
+                foreach (SourceLink l in AddedLinks)
+                { w.Write(l.A.x); w.Write(l.A.y); w.Write(l.B.x); w.Write(l.B.y); w.Write(l.AHeight); w.Write(l.BHeight); }
+                w.Write(ReplaceAccesses);
+                WriteCount(w, Accesses.Count);
+                foreach (AccessPointDelta a in Accesses)
+                { WriteSigned(w, a.ZoneX); WriteSigned(w, a.ZoneZ); w.Write(a.Position.x); w.Write(a.Position.y); w.Write(a.Height); w.Write(a.Width); }
+            }
+            return Compress(raw.ToArray());
+        }
+
+        public static GeometryDelta? Deserialize(byte[] compressed)
+        {
+            try
+            {
+                byte[] raw = Decompress(compressed);
+                using MemoryStream stream = new(raw);
+                using BinaryReader r = new(stream);
+                if (r.ReadInt32() != DeltaFormatVersion) return null;
+                long parentHash = r.ReadInt64();
+                long expectedHash = r.ReadInt64();
+                int newVersion = r.ReadInt32();
+                int addedCount = Count(r);
+                var added = new List<SourcePoint>(addedCount);
+                for (int i = 0; i < addedCount; i++)
+                    added.Add(new SourcePoint(new Vector2(r.ReadSingle(), r.ReadSingle()), r.ReadSingle(), r.ReadSingle(), r.ReadBoolean()));
+                int raisedCount = Count(r);
+                var raised = new List<RaisedPointDelta>(raisedCount);
+                for (int i = 0; i < raisedCount; i++)
+                    raised.Add(new RaisedPointDelta(new Vector2(r.ReadSingle(), r.ReadSingle()), r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadBoolean()));
+                int addedLinkCount = Count(r);
+                var addedLinks = new List<SourceLink>(addedLinkCount);
+                for (int i = 0; i < addedLinkCount; i++)
+                    addedLinks.Add(new SourceLink(new Vector2(r.ReadSingle(), r.ReadSingle()), new Vector2(r.ReadSingle(), r.ReadSingle()), r.ReadSingle(), r.ReadSingle()));
+                bool replaceAccesses = r.ReadBoolean();
+                int accessCount = Count(r);
+                var accesses = new List<AccessPointDelta>(accessCount);
+                for (int i = 0; i < accessCount; i++)
+                    accesses.Add(new AccessPointDelta(ReadSigned(r), ReadSigned(r), new Vector2(r.ReadSingle(), r.ReadSingle()), r.ReadSingle(), r.ReadSingle()));
+                if (stream.Position != stream.Length) return null;
+                return new GeometryDelta
+                {
+                    ParentHash = parentHash,
+                    ExpectedHash = expectedHash,
+                    NewNetworkVersion = newVersion,
+                    AddedPoints = added,
+                    RaisedPoints = raised,
+                    AddedLinks = addedLinks,
+                    ReplaceAccesses = replaceAccesses,
+                    Accesses = accesses,
+                };
+            }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException || e is OverflowException)
+            {
+                return null;
+            }
+        }
+    }
+
     internal readonly struct Point : IComparable<Point>
     {
         internal readonly int X, Z, H, W;
@@ -103,9 +218,10 @@ public sealed class RoadTopology
     private readonly Point[] m_points;
     private readonly int[] m_component;
     private readonly Access[] m_access;
-    private readonly Dictionary<long, List<int>> m_cells = new();
+    private readonly Dictionary<long, List<int>> m_cells;
     private readonly Dictionary<long, int> m_accessByZone = new();
-    private readonly byte[] m_bytes;
+    private readonly object m_bytesGate = new();
+    private byte[]? m_bytes;
 
     /// <summary>The road network version (<see cref="RoadSpatialGrid.RoadNetworkVersion"/>) this was built from.</summary>
     public int NetworkVersion { get; }
@@ -124,20 +240,39 @@ public sealed class RoadTopology
     public IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> UnjoinedLinks { get; private set; } =
         Array.Empty<(Vector2, Vector2, bool, bool)>();
     /// <summary>The compressed bytes clients receive; <see cref="Deserialize"/> of them gives an equal copy.</summary>
-    public byte[] Bytes => m_bytes;
+    public byte[] Bytes
+    {
+        get
+        {
+            byte[]? cached = m_bytes;
+            if (cached != null) return cached;
+            lock (m_bytesGate)
+            {
+                if (m_bytes != null) return m_bytes;
+                byte[] raw = Encode(NetworkVersion, Reach, m_points, m_component, m_access);
+                return m_bytes = Compress(raw);
+            }
+        }
+    }
 
-    private RoadTopology(int networkVersion, float reach, Point[] points, int[] component, Access[] access, byte[] bytes, long hash)
+    private RoadTopology(int networkVersion, float reach, Point[] points, int[] component, Access[] access, byte[]? bytes, long hash,
+        Dictionary<long, List<int>>? cells = null)
     {
         NetworkVersion = networkVersion; Reach = reach; m_points = points; m_component = component; m_access = access;
         m_bytes = bytes; Hash = hash;
         int components = 0;
         foreach (int c in component) components = Math.Max(components, c + 1);
         Components = components;
-        for (int i = 0; i < points.Length; i++)
+        if (cells != null) m_cells = cells;
+        else
         {
-            long key = CellKey(points[i].Flat);
-            if (!m_cells.TryGetValue(key, out List<int>? list)) m_cells[key] = list = new List<int>();
-            list.Add(i);
+            m_cells = new Dictionary<long, List<int>>();
+            for (int i = 0; i < points.Length; i++)
+            {
+                long key = CellKey(points[i].Flat);
+                if (!m_cells.TryGetValue(key, out List<int>? list)) m_cells[key] = list = new List<int>();
+                list.Add(i);
+            }
         }
         for (int i = 0; i < access.Length; i++) m_accessByZone[ZoneKey(access[i].ZoneX, access[i].ZoneZ)] = i;
     }
@@ -386,9 +521,189 @@ public sealed class RoadTopology
                 access.Add(new Access(zx, zz, point));
 
         byte[] raw = Encode(networkVersion, reach, all, component, access);
-        RoadTopology built = new(networkVersion, reach, all, component, access.ToArray(), Compress(raw), HashOf(raw))
+        RoadTopology built = new(networkVersion, reach, all, component, access.ToArray(), Compress(raw), HashOf(raw), cells)
         { LinksGiven = map.LinksGiven, LinksJoined = map.LinksJoined, UnjoinedLinks = map.UnjoinedLinks };
         return built;
+    }
+
+    /// <summary>
+    /// Incrementally applies a <see cref="GeometryDelta"/> to this copy and verifies <see cref="Hash"/> equals
+    /// <see cref="GeometryDelta.ExpectedHash"/>. Returns null on any mismatch so the caller automatically falls back to
+    /// a full snapshot (zero permanent desync).
+    /// </summary>
+    public RoadTopology? TryApplyGeometryDelta(GeometryDelta delta)
+    {
+        if (delta == null || delta.ParentHash != Hash) return null;
+        // Start from current points + the components they are in.
+        var pointList = new List<(Point point, int oldComp)>(m_points.Length + delta.AddedPoints.Count);
+        Dictionary<long, List<(int oldH, int newH, int w, bool walked)>>? raisedByPos = null;
+        if (delta.RaisedPoints.Count > 0)
+        {
+            raisedByPos = new Dictionary<long, List<(int, int, int, bool)>>();
+            foreach (RaisedPointDelta r in delta.RaisedPoints)
+            {
+                long pk = Geometry2D.CellKey(Cm(r.Position.x), Cm(r.Position.y));
+                if (!raisedByPos.TryGetValue(pk, out var list)) raisedByPos[pk] = list = new List<(int, int, int, bool)>();
+                list.Add((Cm(r.OldHeight), Cm(r.NewHeight), Cm(r.Width), r.Walked));
+            }
+        }
+
+        for (int i = 0; i < m_points.Length; i++)
+        {
+            Point p = m_points[i];
+            if (raisedByPos != null && raisedByPos.TryGetValue(Geometry2D.CellKey(p.X, p.Z), out var rl))
+            {
+                for (int j = 0; j < rl.Count; j++)
+                    if (rl[j].oldH == p.H && rl[j].walked == p.Walked)
+                    {
+                        p = new Point(p.X, p.Z, rl[j].newH, p.W, p.Walked);
+                        break;
+                    }
+            }
+            pointList.Add((p, m_component[i]));
+        }
+
+        foreach (SourcePoint ap in delta.AddedPoints)
+            pointList.Add((new Point(Cm(ap.Position.x), Cm(ap.Position.y), Cm(ap.Height), Cm(ap.Width), ap.Walked), -1));
+
+        pointList.Sort((a, b) =>
+        {
+            int c = a.point.CompareTo(b.point);
+            if (c != 0) return c;
+            // Prefer existing point (oldComp >= 0) when deduplicating identical coordinates.
+            return (b.oldComp >= 0 ? 1 : 0).CompareTo(a.oldComp >= 0 ? 1 : 0);
+        });
+
+        var uniquePoints = new List<Point>(pointList.Count);
+        var uniqueOldComp = new List<int>(pointList.Count);
+        foreach (var (pt, oldComp) in pointList)
+        {
+            if (uniquePoints.Count == 0 || !uniquePoints[uniquePoints.Count - 1].SameAs(pt))
+            {
+                uniquePoints.Add(pt);
+                uniqueOldComp.Add(oldComp);
+            }
+        }
+
+        Point[] all = uniquePoints.ToArray();
+        Dictionary<long, List<int>> cells = new();
+        for (int i = 0; i < all.Length; i++)
+        {
+            long key = CellKey(all[i].Flat, Reach);
+            if (!cells.TryGetValue(key, out List<int>? list)) cells[key] = list = new List<int>();
+            list.Add(i);
+        }
+
+        // Joined over the existing components 0..Components-1 plus newly added points + newly added links.
+        int baseNodes = Components;
+        var newPointIndices = new List<int>();
+        var pointToNode = new int[all.Length];
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (uniqueOldComp[i] >= 0) pointToNode[i] = uniqueOldComp[i];
+            else
+            {
+                pointToNode[i] = baseNodes + newPointIndices.Count;
+                newPointIndices.Add(i);
+            }
+        }
+        int linkBase = baseNodes + newPointIndices.Count;
+        int totalNodes = linkBase + delta.AddedLinks.Count * 2;
+        int[] uf = new int[totalNodes];
+        for (int i = 0; i < totalNodes; i++) uf[i] = i;
+
+        float reachSquared = Reach * Reach;
+        foreach (int idx in newPointIndices)
+        {
+            Vector2 p = all[idx].Flat;
+            (int cx, int cz) = Cell(p, Reach);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (!cells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? near)) continue;
+                    foreach (int j in near)
+                        if (j != idx && (all[j].Flat - p).sqrMagnitude <= reachSquared && RoadBeside.AtItsHeight(all[j].Height, all[idx].Height))
+                            Union(uf, pointToNode[idx], pointToNode[j]);
+                }
+        }
+        for (int l = 0; l < delta.AddedLinks.Count; l++)
+        {
+            SourceLink link = delta.AddedLinks[l];
+            int nodeA = linkBase + 2 * l, nodeB = nodeA + 1;
+            Union(uf, nodeA, nodeB);
+            int roadA = Nearest(all, cells, Reach, link.A, Reach, walkedOnly: false);
+            if (roadA >= 0) Union(uf, nodeA, pointToNode[roadA]);
+            int roadB = Nearest(all, cells, Reach, link.B, Reach, walkedOnly: false);
+            if (roadB >= 0) Union(uf, nodeB, pointToNode[roadB]);
+        }
+
+        // Canonicalize component IDs in point order.
+        int[] component = new int[all.Length];
+        int[] rootToComp = new int[totalNodes];
+        for (int i = 0; i < totalNodes; i++) rootToComp[i] = -1;
+        int nextComp = 0;
+        for (int i = 0; i < all.Length; i++)
+        {
+            int root = Find(uf, pointToNode[i]);
+            int id = rootToComp[root];
+            if (id < 0) rootToComp[root] = id = nextComp++;
+            component[i] = id;
+        }
+
+        // Update accesses.
+        Access[] newAccess;
+        if (delta.ReplaceAccesses)
+        {
+            var list = new List<Access>(delta.Accesses.Count);
+            foreach (AccessPointDelta a in delta.Accesses)
+            {
+                int idx = FindExactPoint(all, new Point(Cm(a.Position.x), Cm(a.Position.y), Cm(a.Height), Cm(a.Width), walked: true));
+                if (idx < 0) return null;
+                list.Add(new Access(a.ZoneX, a.ZoneZ, idx));
+            }
+            newAccess = list.ToArray();
+        }
+        else
+        {
+            var list = new List<Access>(m_access.Length);
+            foreach (Access oldA in m_access)
+            {
+                Point oldPt = m_points[oldA.Point];
+                int idx = FindExactPoint(all, oldPt);
+                if (idx >= 0) list.Add(new Access(oldA.ZoneX, oldA.ZoneZ, idx));
+            }
+            newAccess = list.ToArray();
+        }
+
+        long hash = ComputeHash(delta.NewNetworkVersion, Reach, all, component, newAccess);
+        if (hash != delta.ExpectedHash) return null;
+        return new RoadTopology(delta.NewNetworkVersion, Reach, all, component, newAccess, bytes: null, hash: hash, cells: cells);
+    }
+
+    private static int FindExactPoint(Point[] sorted, Point target)
+    {
+        int lo = 0, hi = sorted.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            int c = sorted[mid].CompareTo(target);
+            if (c == 0) return mid;
+            if (c < 0) lo = mid + 1; else hi = mid - 1;
+        }
+        return -1;
+    }
+
+    /// <summary>Extracts this topology's current location accesses as <see cref="AccessPointDelta"/> entries for a
+    /// <see cref="GeometryDelta"/>.</summary>
+    internal List<AccessPointDelta> ExportAccessDeltas()
+    {
+        var list = new List<AccessPointDelta>(m_access.Length);
+        foreach (Access a in m_access)
+        {
+            Point p = m_points[a.Point];
+            list.Add(new AccessPointDelta(a.ZoneX, a.ZoneZ, p.Flat, p.Height, p.Width));
+        }
+        return list;
     }
 
     /// <summary>A copy from <see cref="Bytes"/>, or null where they are not a whole copy in this format.</summary>
@@ -635,32 +950,83 @@ public sealed class RoadTopology
         if (ra < rb) parent[rb] = ra; else parent[ra] = rb;
     }
 
-    private static byte[] Encode(int networkVersion, float reach, Point[] points, int[] component, List<Access> access)
+    private static byte[] Encode(int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
     {
         using MemoryStream stream = new();
         using (BinaryWriter writer = new(stream))
-        {
-            writer.Write(Magic);
-            writer.Write(FormatVersion);
-            writer.Write(networkVersion);
-            writer.Write(reach);
-            WriteCount(writer, points.Length);
-            int x = 0, z = 0, h = 0, w = 0;
-            for (int i = 0; i < points.Length; i++)
-            {
-                Point p = points[i];
-                WriteSigned(writer, p.X - x); WriteSigned(writer, p.Z - z); WriteSigned(writer, p.H - h); WriteSigned(writer, p.W - w);
-                x = p.X; z = p.Z; h = p.H; w = p.W;
-                writer.Write((byte)(p.Walked ? 1 : 0));
-                WriteCount(writer, component[i]);
-            }
-            WriteCount(writer, access.Count);
-            foreach (Access a in access)
-            {
-                WriteSigned(writer, a.ZoneX); WriteSigned(writer, a.ZoneZ); WriteCount(writer, a.Point);
-            }
-        }
+            WriteEncoded(writer, networkVersion, reach, points, component, access);
         return stream.ToArray();
+    }
+
+    private static long ComputeHash(int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
+    {
+        var h = new FnvHashWriter();
+        h.WriteInt32(Magic);
+        h.WriteInt32(FormatVersion);
+        h.WriteInt32(networkVersion);
+        h.WriteSingle(reach);
+        h.WriteCount(points.Length);
+        int x = 0, z = 0, ht = 0, w = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            Point p = points[i];
+            h.WriteSigned(p.X - x); h.WriteSigned(p.Z - z); h.WriteSigned(p.H - ht); h.WriteSigned(p.W - w);
+            x = p.X; z = p.Z; ht = p.H; w = p.W;
+            h.WriteByte((byte)(p.Walked ? 1 : 0));
+            h.WriteCount(component[i]);
+        }
+        h.WriteCount(access.Count);
+        for (int i = 0; i < access.Count; i++)
+        {
+            Access a = access[i];
+            h.WriteSigned(a.ZoneX); h.WriteSigned(a.ZoneZ); h.WriteCount(a.Point);
+        }
+        return h.Hash;
+    }
+
+    private static void WriteEncoded(BinaryWriter writer, int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
+    {
+        writer.Write(Magic);
+        writer.Write(FormatVersion);
+        writer.Write(networkVersion);
+        writer.Write(reach);
+        WriteCount(writer, points.Length);
+        int x = 0, z = 0, h = 0, w = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            Point p = points[i];
+            WriteSigned(writer, p.X - x); WriteSigned(writer, p.Z - z); WriteSigned(writer, p.H - h); WriteSigned(writer, p.W - w);
+            x = p.X; z = p.Z; h = p.H; w = p.W;
+            writer.Write((byte)(p.Walked ? 1 : 0));
+            WriteCount(writer, component[i]);
+        }
+        WriteCount(writer, access.Count);
+        foreach (Access a in access)
+        {
+            WriteSigned(writer, a.ZoneX); WriteSigned(writer, a.ZoneZ); WriteCount(writer, a.Point);
+        }
+    }
+
+    /// <summary>Zero-allocation direct FNV-1a hasher matching <see cref="HashOf"/> over <see cref="WriteEncoded"/> byte-for-byte.</summary>
+    private struct FnvHashWriter
+    {
+        private ulong m_hash;
+        public FnvHashWriter() { m_hash = 14695981039346656037UL; }
+        public long Hash => unchecked((long)m_hash);
+        public void WriteByte(byte value) { unchecked { m_hash ^= value; m_hash *= 1099511628211UL; } }
+        public void WriteInt32(int value)
+        {
+            uint u = (uint)value;
+            WriteByte((byte)u); WriteByte((byte)(u >> 8)); WriteByte((byte)(u >> 16)); WriteByte((byte)(u >> 24));
+        }
+        public unsafe void WriteSingle(float value) => WriteInt32(*(int*)&value);
+        public void WriteCount(int value) => WriteUnsigned((uint)value);
+        public void WriteSigned(int value) => WriteUnsigned((uint)((value << 1) ^ (value >> 31)));
+        private void WriteUnsigned(uint v)
+        {
+            while (v >= 0x80) { WriteByte((byte)(v | 0x80)); v >>= 7; }
+            WriteByte((byte)v);
+        }
     }
 
     private static void WriteCount(BinaryWriter writer, int value)

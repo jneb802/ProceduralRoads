@@ -100,6 +100,9 @@ public static partial class RoadSpatialGrid
         /// finished ground it leaves): road, unpainted road and a mound; not a ford's paint-only point (the riverbed kept),
         /// not a stair's cut (applied on its own).</summary>
         public bool Levelled => !paintOnly && !cutOnly;
+        /// <summary>A point the terrain writer paints (RoadTerrainModifier.ApplyRoadPaint): not a staircase's cut, which stone pieces cover,
+        /// nor the road a structure stands on past its stairs' foot, nor a mound, which are levelled only.</summary>
+        public bool Painted => !cutOnly && !unpainted && !mound;
         /// <summary>A point a player walks on: road, unpainted road and a waded ford's paint-only point; not a cut (a
         /// staircase's or crossing's earthwork) nor a mound, which change the ground and are not walked. The one test of
         /// walking space for vegetation (RoadClearAreaManager) and rock (RockClearances.Near), of the network a location or a mark is reached by
@@ -287,6 +290,7 @@ public static partial class RoadSpatialGrid
             m_roadPoints.Clear();
             s_appendParents.Clear();
             s_appendReach.Clear();
+            s_revertAdditions.Clear();
             m_initialized = false;
             m_storedPointRecords = 0;
             lock (m_recordGate) Junctions.Clear();
@@ -305,6 +309,7 @@ public static partial class RoadSpatialGrid
         {
             m_roadCacheLock.ExitWriteLock();
         }
+        ForgetSaved();
     }
 
     /// <summary>
@@ -1645,6 +1650,23 @@ public static partial class RoadSpatialGrid
         private readonly LaidLines m_gone, m_kept;
         private readonly List<(Vector2 from, Vector2 to)> m_spans = new();
 
+        /// <summary>Nothing goes: what stands is only tagged anew (RoadNetworkGenerator.KeepLoadedNetworkApart).</summary>
+        internal static readonly Going Nothing = new();
+        private Going()
+        {
+            m_byTag = _ => false;
+            m_onLand = _ => false;
+            m_gone = m_kept = new LaidLines(Array.Empty<LaidRoad>());
+        }
+
+        /// <summary>The records tagged by the islands <paramref name="byTag"/> takes, nothing else, whatever stands beside them:
+        /// islands hidden while they build (every record of theirs carries their tag), with others being built meanwhile.</summary>
+        internal static Going Hidden(Func<int, bool> byTag) => new(byTag);
+        private Going(Func<int, bool> byTag) : this() { m_byTag = byTag; HiddenAlone = true; }
+
+        /// <summary>Whether only hidden islands' records go (<see cref="Hidden"/>).</summary>
+        internal bool HiddenAlone { get; }
+
         internal Going(Func<int, bool> byTag, Func<Vector2, bool> onLand)
         {
             m_byTag = byTag;
@@ -1672,8 +1694,12 @@ public static partial class RoadSpatialGrid
         internal bool Takes(Vector2 p, float reach)
         {
             if (m_onLand(p)) return true;
-            if (m_kept.Within(p, reach)) return false;
-            if (m_gone.Within(p, reach)) return true;
+            // What goes near it is asked first: most records stand near nothing that goes, and near many roads that are kept.
+            return (m_gone.Within(p, reach) || OverAGoneSpan(p)) && !m_kept.Within(p, reach);
+        }
+
+        private bool OverAGoneSpan(Vector2 p)
+        {
             foreach (var (from, to) in m_spans)
                 if (Geometry2D.DistanceToSegment(p, from, to) <= RoadConstants.RoadWidth) return true;
             return false;
@@ -1702,7 +1728,7 @@ public static partial class RoadSpatialGrid
     /// width: on the islands' land, or with its gone road or over a gone crossing's water where no kept road is as near) leave the
     /// network, with every laid road it takes (<see cref="Going.Goes"/>: by tag or a point on the land only)
     /// (RoadNetworkGenerator.ForgetNetworkOn: the islands an island set's regeneration builds again, by place; a generation's
-    /// islands that failed, by tag). With <paramref name="tag"/> what is left is the head's
+    /// islands that failed, by tag; islands hidden while they build, by tag alone, while others are being built, <see cref="Going.Hidden"/>). With <paramref name="tag"/> what is left is the head's
     /// network to grow, whatever format it was read from, its points and laid roads tagged <paramref name="tag"/>
     /// (<see cref="RoadPoint.island"/>, CrossIslandReads); without, it keeps its tags. Either way each kept laid road keeps its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>), and the record its laying turn, so the laid order is unchanged. Where
     /// anything went, its committed length is the kept laid roads' (<see cref="KeptLength"/>); unknown where it was unknown (a
@@ -1712,25 +1738,34 @@ public static partial class RoadSpatialGrid
     {
         // What a hidden island (CrossIslandReads.Hide) loses is not the published network's: its length stays as it is.
         int publishedGone = 0;
-        int removed = RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
+        int removed = ReferenceEquals(going, Going.Nothing) ? 0 : RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
         {
             bool goes = going.ByTag(rp.island) || going.Takes(rp.p, rp.w * 0.5f);
             if (goes && !CrossIslandReads.IsHidden(rp.island)) publishedGone++;
             return goes;
         });
-        bool roadsWent;
-        float? keptLength;
-        lock (m_recordGate)
+        bool roadsWent = false;
+        float? keptLength = null;
+        if (ReferenceEquals(going, Going.Nothing))
         {
-            var kept = s_laid.FindAll(laid => !going.Goes(laid));
+            // The same roads in the same order, filed as they are.
+            if (tag is int whose) RetagLaid(whose);
+        }
+        else if (going.HiddenAlone) EmptyLaid(going);
+        else lock (m_recordGate)
+        {
+            var kept = s_laid.FindAll(laid => !laid.Emptied && !going.Goes(laid));
             roadsWent = s_laid.Exists(laid => going.Goes(laid) && !CrossIslandReads.IsHidden(laid.Island));
-            int phase = s_laidPhase;
-            bool phaseIslands = s_laidPhaseIslands;
-            bool covers = s_laidCoversLength;
-            ClearLaid();
-            foreach (LaidRoad laid in kept) AddLaid(new LaidRoad(laid.Pieces, tag ?? laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length));
-            s_laidPhase = phase; s_laidPhaseIslands = phaseIslands;
-            s_laidCoversLength = covers;
+            if (kept.Count != s_laid.Count || tag != null)
+            {
+                int phase = s_laidPhase;
+                bool phaseIslands = s_laidPhaseIslands;
+                bool covers = s_laidCoversLength;
+                ClearLaid();
+                foreach (LaidRoad laid in kept) AddLaid(new LaidRoad(laid.Pieces, tag ?? laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length));
+                s_laidPhase = phase; s_laidPhaseIslands = phaseIslands;
+                s_laidCoversLength = covers;
+            }
             keptLength = KeptLength();
         }
         RoadNetworkGenerator.IslandNetworkChanged();
@@ -1750,6 +1785,7 @@ public static partial class RoadSpatialGrid
                 if (going.ByTag(hidden)) s_stagedLength.Remove(hidden);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        if (tag != null) ForgetSaved();
         return removed;
     }
 
@@ -1837,7 +1873,14 @@ public static partial class RoadSpatialGrid
     private static int Raise(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition) =>
         RaiseBy(cells, new Raises(changes), addition);
 
-    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition)
+    /// <summary><see cref="Raise"/> that also captures each mutated point's pre-mutation height and addition ordinal for
+    /// live delta sync and commit undo.</summary>
+    private static int RaiseAndCapture(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition,
+        List<RaisedPointEntry> captured) =>
+        RaiseBy(cells, new Raises(changes), addition, captured);
+
+    private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition,
+        List<RaisedPointEntry>? captured = null)
     {
         int moved = 0;
         int me = CrossIslandReads.Me;
@@ -1850,9 +1893,13 @@ public static partial class RoadSpatialGrid
             {
                 if (!raises.To(points[k], me, out float to)) continue;
                 OwnPointOnly(me, hidden, points[k]);
+                float oldH = points[k].h;
+                int oldAddition = points[k].addition;
+                int newAddition = addition is int a ? a : oldAddition;
                 RoadPoint[] into = copy ??= (RoadPoint[])points.Clone();
                 into[k].h = to;
-                if (addition is int a) into[k].addition = a;
+                if (addition is int a2) into[k].addition = a2;
+                captured?.Add(new RaisedPointEntry(cell, points[k].p, oldH, oldAddition, to, newAddition, points[k].w, points[k].IsRoad));
                 moved++;
             }
             if (copy != null) cells[cell] = copy;
@@ -1960,7 +2007,7 @@ public static partial class RoadSpatialGrid
         Log.LogDebug($"Road network finalized: version={RoadNetworkVersion}, stored-records={StoredPointRecords}, cells={GridCellsWithRoads}");
     }
     // Caller owns the grid write lock; no locking getters or callbacks inside the hash publication.
-    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed)
+    private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed, List<int>? appendParents = null)
     {
 #if ROADS_TESTS
         BeforeVersionCalculation?.Invoke();
@@ -2008,8 +2055,81 @@ public static partial class RoadSpatialGrid
         int version = unchecked((int)hash);
         if (version == 0)
             version = 1; // 0 means "no network"
+        return appendParents == null ? version : Unrepeated(version, appendParents);
+    }
 
+    /// <summary>The version of a network whose points alone give <paramref name="ofPoints"/>, after <paramref name="parents"/>: another
+    /// one where it had that version before (an undo brought its points back), so none comes twice. From these alone, so a load and a
+    /// client work out the same.</summary>
+    private static int Unrepeated(int ofPoints, List<int> parents)
+    {
+        int version = ofPoints;
+        while (version == 0 || parents.Contains(version)) version = Again(version, parents.Count);
         return version;
+    }
+
+    private static int Again(int version, int parents)
+    {
+        uint hash = unchecked((uint)version);
+        Mix(ref hash, parents);
+        Mix(ref hash, 0x52455654); // "REVT"
+        return unchecked((int)hash);
+    }
+
+    /// <summary>The network's version from its points alone: the one it had before where an undo brought those points back
+    /// (<see cref="Unrepeated"/>). What a build that knows no undo works out (<see cref="PeerFormat.VersionsNeverRepeat"/>), so what
+    /// every saved record names the network by.</summary>
+    internal static int VersionOfPointsAlone()
+    {
+        m_roadCacheLock.EnterReadLock();
+        try { return VersionOfPointsAlone(RoadNetworkVersion, s_appendParents); }
+        finally { m_roadCacheLock.ExitReadLock(); }
+    }
+
+    private static int VersionOfPointsAlone(int version, List<int> parents)
+    {
+        foreach (int p in parents)
+            if (p != 0 && Unrepeated(p, parents) == version) return p;
+        return version;
+    }
+
+    /// <summary>The append block's versions as they are saved: where an undo brought an earlier version's points back, that version and the
+    /// network's own change places. A build that knows no undo then finds its version of the network nowhere in the block, so what it
+    /// appends never puts one there twice, and finds the network's own, which the zones carry, where it stands for those roads.
+    /// <see cref="ReadParents"/> puts them back.</summary>
+    private static List<int> SavedParents(List<int> parents, int version, int ofPoints) =>
+        version == ofPoints ? parents : parents.ConvertAll(p => p == ofPoints ? version : p);
+
+    /// <summary>The append block's versions as they stood, from those saved: <see cref="SavedParents"/> undone, for the network and for
+    /// every version in the block a build that knows no undo went on from. Where such a build brought a version's points back
+    /// (the same road added again), the version stays the later network's, which its zones were last written for, and the earlier
+    /// gets one no network has: so none stands there twice.</summary>
+    /// <param name="version">What the network's points alone give; then its version.</param>
+    /// <param name="neverRepeats">Whether the build it comes from gives a network whose points it had before another version
+    /// (<see cref="PeerFormat.VersionsNeverRepeat"/>).</param>
+    private static List<int> ReadParents(List<int> saved, ref int version, bool neverRepeats)
+    {
+        var parents = new List<int>(saved.Count + 1);
+        for (int k = 0; k <= saved.Count; k++)
+        {
+            bool own = k == saved.Count;
+            int at = own ? version : saved[k], again = Again(at, k), i = at != 0 && (!own || neverRepeats) ? parents.IndexOf(again) : -1;
+            if (i >= 0)
+            {
+                parents[i] = at;
+                if (Unrepeated(at, parents) == again) at = again;
+                else parents[i] = again;
+            }
+            if (parents.IndexOf(at) is >= 0 and var earlier)
+            {
+                int other = at;
+                do other = Again(other, -1); while (other == 0 || parents.Contains(other));
+                parents[earlier] = other;
+            }
+            if (own) version = at;
+            else parents.Add(at);
+        }
+        return parents;
     }
 
     /// <summary>The points of <paramref name="cell"/> <paramref name="view"/> sees, in their stored order, added to
@@ -2082,11 +2202,13 @@ public static partial class RoadSpatialGrid
     /// </summary>
     internal static List<float> SmoothHeights(List<float> heights, int windowSize, out List<RoadPointDebugInfo> debugInfos)
     {
-        debugInfos = new List<RoadPointDebugInfo>(heights.Count);
+        // Read only where the points' debug info is recorded (Commit): none otherwise, a planned road's largest list.
+        bool record = RecordPointDebugInfo;
+        debugInfos = new List<RoadPointDebugInfo>(record ? heights.Count : 0);
         
         if (heights.Count < 2)
         {
-            if (heights.Count == 1)
+            if (record && heights.Count == 1)
             {
                 debugInfos.Add(new RoadPointDebugInfo
                 {
@@ -2102,7 +2224,7 @@ public static partial class RoadSpatialGrid
         
         List<float> smoothed = new List<float>(heights.Count);
         int halfWindow = windowSize / 2;
-        bool keepWindows = RecordPointDebugInfo;
+
 
         for (int i = 0; i < heights.Count; i++)
         {
@@ -2133,7 +2255,7 @@ public static partial class RoadSpatialGrid
             }
             smoothed.Add(smoothedHeight);
             
-            debugInfos.Add(new RoadPointDebugInfo
+            if (record) debugInfos.Add(new RoadPointDebugInfo
             {
                 PointIndex = i,
                 TotalPoints = heights.Count,
@@ -2142,7 +2264,7 @@ public static partial class RoadSpatialGrid
                 WindowStart = windowStart,
                 WindowEnd = windowEnd,
                 ActualWindowSize = count,
-                WindowHeights = keepWindows ? heights.GetRange(windowStart, count).ToArray() : null!
+                WindowHeights = heights.GetRange(windowStart, count).ToArray()
             });
         }
         
@@ -2808,34 +2930,37 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
-    /// Every zone for which GetRoadPointsInZone is not empty: the zones a road
-    /// writes terrain into, found from the points instead of by asking each
-    /// zone in the world. Candidates come from each point's reach (the zone
-    /// square widened by the point's width, GetRoadPointsInZone's own bounds,
-    /// plus a zone of slack either way against rounding at the edges); each
-    /// candidate is then kept only if GetRoadPointsInZone finds points in it,
-    /// so the two agree zone for zone by construction.
+    /// Every zone for which GetRoadPointsInZone is not empty (of a point an append after the first <paramref name="after"/>
+    /// brought; -1: of any): the zones a road writes terrain into. Read from the points: a zone gathers from the cells round it
+    /// alone, so each cell's points are asked of its own zone and the eight round it, by that gather's own test
+    /// (<see cref="Gathers"/>), until each is known.
     /// </summary>
-    public static HashSet<Vector2s> GetZonesWithRoadPoints()
+    public static HashSet<Vector2s> GetZonesWithRoadPoints(int after = -1)
     {
-        var candidates = new HashSet<Vector2s>();
+        var zones = new HashSet<Vector2s>();
         if (!m_initialized)
-            return candidates;
+            return zones;
 
         CrossIslandReads.View view = CrossIslandReads.Capture();
+        var round = new List<(Vector2s zone, Vector3 at)>(9);
         m_roadCacheLock.EnterReadLock();
         try
         {
-            foreach (RoadPoint[] cell in m_roadPoints.Values)
+            foreach (KeyValuePair<Vector2i, RoadPoint[]> cell in m_roadPoints)
             {
-                foreach (RoadPoint rp in cell)
+                round.Clear();
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        var zone = new Vector2s(cell.Key.x + dx, cell.Key.y + dy);
+                        if (!zones.Contains(zone)) round.Add((zone, ZoneSystem.GetZonePos(zone)));
+                    }
+                foreach (RoadPoint rp in cell.Value)
                 {
-                    if (!view.Sees(rp.island)) continue;
-                    float reach = RoadConstants.HalfZoneSize + ZoneReach(rp.w);
-                    var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(rp.p, reach);
-                    for (int y = y0; y <= y1; y++)
-                        for (int x = x0; x <= x1; x++)
-                            candidates.Add(new Vector2s(x, y));
+                    if (round.Count == 0) break;
+                    if (rp.addition <= after || !view.Sees(rp.island)) continue;
+                    for (int i = round.Count - 1; i >= 0; i--)
+                        if (Gathers(round[i].at, rp)) { zones.Add(round[i].zone); round.RemoveAt(i); }
                 }
             }
         }
@@ -2843,11 +2968,6 @@ public static partial class RoadSpatialGrid
         {
             m_roadCacheLock.ExitReadLock();
         }
-
-        var zones = new HashSet<Vector2s>();
-        foreach (Vector2s zone in candidates)
-            if (GetRoadPointsInZone(zone).Count > 0)
-                zones.Add(zone);
         return zones;
     }
 
@@ -3056,8 +3176,7 @@ public static partial class RoadSpatialGrid
     /// (<see cref="RoadPoint.unpainted"/>: a staircase's start pad, the ground under a deck's end).</param>
     public static bool TryGetRoadWithin(Vector2 position, float reach, out Vector2 nearest, System.Func<Vector2, bool>? allowed = null,
         float minHeight = float.NegativeInfinity, float maxHeight = float.PositiveInfinity, bool painted = false) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.Walked && !(painted && point.unpainted) && point.h >= minHeight && point.h <= maxHeight, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(minHeight, maxHeight, painted), allowed);
 
     /// <summary>The ground a road meeting the network is judged on (at grade, arriving level, branching off a trunk): the
     /// levelled ground before roads (RoadNetworkGenerator.GroundBeforeRoads: the ground the game renders, as the Locations placed before roads leave it), which the roads' junctions are measured
@@ -3074,8 +3193,7 @@ public static partial class RoadSpatialGrid
     /// </summary>
     public static bool TryGetRoadAtGradeWithin(Vector2 position, float reach, float groundHere, float maxStep, out Vector2 nearest,
         System.Func<Vector2, bool>? allowed = null) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.IsRoad && FloatBits.Abs(point.h - groundHere) <= maxStep, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(groundHere, maxStep), allowed);
 
     /// <summary>
     /// If <paramref name="junction"/> lies within <paramref name="maxReach"/> along a stored road of a true non-location,
@@ -3150,8 +3268,20 @@ public static partial class RoadSpatialGrid
         return true;
     }
 
+    /// <summary>Which stored points <see cref="TryGetNearestPoint"/> looks for: walked ones between two heights (painted ones alone
+    /// where asked), or road at grade. A value, not a delegate: it is asked at every point the searches and layouts judge.</summary>
+    private readonly struct PointMatch
+    {
+        private readonly bool m_atGrade, m_painted;
+        private readonly float m_low, m_high, m_ground, m_step;
+        internal PointMatch(float low, float high, bool painted) { m_atGrade = false; m_painted = painted; m_low = low; m_high = high; m_ground = m_step = 0f; }
+        internal PointMatch(float ground, float step) { m_atGrade = true; m_painted = false; m_low = m_high = 0f; m_ground = ground; m_step = step; }
+        internal bool Takes(in RoadPoint point) => m_atGrade ? point.IsRoad && FloatBits.Abs(point.h - m_ground) <= m_step
+            : point.Walked && !(m_painted && point.unpainted) && point.h >= m_low && point.h <= m_high;
+    }
+
     private static bool TryGetNearestPoint(Vector2 position, float reach, out Vector2 nearest,
-        System.Func<RoadPoint, bool> match, System.Func<Vector2, bool>? allowed)
+        PointMatch match, System.Func<Vector2, bool>? allowed)
     {
         nearest = position;
         if (!m_initialized || reach < 0) return false;
@@ -3167,7 +3297,7 @@ public static partial class RoadSpatialGrid
                     foreach (var point in points)
                     {
                         float distance = (point.p - position).sqrMagnitude;
-                        if (distance <= best && match(point))
+                        if (distance <= best && match.Takes(point))
                         {
                             if (!CrossIslandReads.Sees(me, point.island)) { skipped = point.island; continue; }
                             if (allowed == null || allowed(point.p)) { best = distance; nearest = point.p; found = true; }
@@ -3554,6 +3684,35 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
+    /// Stored road points added after <paramref name="sinceAppend"/> (or all points when negative), copied under the read lock.
+    /// Avoids allocating and copying the entire world network when only a single append's points are needed.
+    /// </summary>
+    internal static List<RoadPoint> SnapshotRoadPointsSince(int sinceAppend)
+    {
+        if (sinceAppend < 0) return SnapshotAllRoadPoints();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            var matched = new List<RoadPoint>();
+            foreach (RoadPoint[] cell in m_roadPoints.Values)
+            {
+                for (int i = 0; i < cell.Length; i++)
+                {
+                    RoadPoint rp = cell[i];
+                    if (rp.addition > sinceAppend && view.Sees(rp.island))
+                        matched.Add(rp);
+                }
+            }
+            return matched;
+        }
+        finally
+        {
+            m_roadCacheLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
     /// Every stored non-cut road point visible to this thread (<see cref="CrossIslandReads.Me"/>), copied out under the
     /// read lock as <see cref="RoadTopology.SourcePoint"/>s for island-local component analysis: cell by cell in cell order,
     /// each cell's in the order stored, never in the grid dictionary's own order (which follows how every island's cells
@@ -3587,48 +3746,71 @@ public static partial class RoadSpatialGrid
     /// per point [px][py][w][h] floats, [paintOnly][cutOnly][intoLocation][unpainted][mound] bools, an into-location point's location (its
     /// centre, two floats), [addition] int; then the append block [count][parent ids] (count 0 when nothing was appended);
     /// then [known-length byte 0 or 1][committed planned-path length:float]. A released build (1.4.x) reads format 1 only
-    /// and refuses this one whole.
+    /// and refuses this one whole. Each cell's bytes are kept as last written (<see cref="SavedParts{T}"/>: a cell's array is
+    /// replaced, never edited), so a save writes only the cells changed since the last; written ahead off the main thread as the
+    /// network changes (RoadNetworkPersistence.SaveAhead). Any thread: the grid's lock is held only to copy which cells there are.
     /// </summary>
     public static byte[]? SerializeAllRoadPoints()
     {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        m_roadCacheLock.EnterReadLock();
-        try
+        lock (s_savedCells)
         {
-            // Zero cells is a saved network too. Writing its header replaces
-            // an older nonempty blob and distinguishes it from no saved data.
-            using var ms = new MemoryStream();
-            using var writer = new BinaryWriter(ms);
-            
-            writer.Write(SavedFormat);
-            writer.Write(SavedEncoding);
-            
+            CrossIslandReads.View view = CrossIslandReads.Capture();
+            List<KeyValuePair<Vector2i, RoadPoint[]>> ordered;
+            var tail = new MemoryStream();
+            List<int> parents;
+            int version;
+            float? length;
+            m_roadCacheLock.EnterReadLock();
+            try
+            {
+                ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
+                (parents, version, length) = (new List<int>(s_appendParents), RoadNetworkVersion, m_committedPathLength);
+            }
+            finally
+            {
+                m_roadCacheLock.ExitReadLock();
+            }
+            using (var end = new BinaryWriter(tail, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                parents = SavedParents(parents, version, VersionOfPointsAlone(version, parents));
+                end.Write(parents.Count);
+                foreach (int parent in parents) end.Write(parent);
+                end.Write((byte)(length.HasValue?1:0));
+                end.Write(length ?? 0f);
+            }
             // Cells in a fixed order, so the saved bytes depend on the network only:
             // the grid's own order is its hash table's, and islands fill it in parallel.
-            var ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
             ordered.Sort((a, b) => a.Key.x != b.Key.x ? a.Key.x.CompareTo(b.Key.x) : a.Key.y.CompareTo(b.Key.y));
             // The published network only: an island hidden while it builds is not saved or sent.
-            if (!view.SeesAll)
-            {
-                var seen = new List<KeyValuePair<Vector2i, RoadPoint[]>>(ordered.Count);
-                var points = new List<RoadPoint>();
-                foreach (var kvp in ordered)
-                {
-                    points.Clear();
-                    AddSeen(points, kvp.Value, view);
-                    if (points.Count > 0) seen.Add(new KeyValuePair<Vector2i, RoadPoint[]>(kvp.Key, points.ToArray()));
-                }
-                ordered = seen;
-            }
-            writer.Write(ordered.Count);
-
+            var cells = new Dictionary<RoadPoint[], Vector2i>(ordered.Count);
+            var islands = new Dictionary<RoadPoint[], int>(ordered.Count);
+            var parts = new List<RoadPoint[]>(ordered.Count);
             foreach (var kvp in ordered)
             {
-                writer.Write(kvp.Key.x);
-                writer.Write(kvp.Key.y);
-
-                writer.Write(kvp.Value.Length);
-                foreach (var rp in kvp.Value)
+                RoadPoint[]? seen = kvp.Value;
+                if (!s_cellIslands.TryGetValue(kvp.Value, out int island)) island = IslandOf(kvp.Value);
+                islands[kvp.Value] = island;
+                if (island >= 0) { if (!view.Sees(island)) seen = null; }
+                else if (!view.SeesAll)
+                {
+                    var points = new List<RoadPoint>();
+                    AddSeen(points, kvp.Value, view);
+                    seen = points.Count == 0 ? null : points.Count == kvp.Value.Length ? kvp.Value : points.ToArray();
+                }
+                if (seen == null) continue;
+                cells[seen] = kvp.Key;
+                parts.Add(seen);
+            }
+            s_cellIslands = islands;
+            // Zero cells is a saved network too. Writing its header replaces
+            // an older nonempty blob and distinguishes it from no saved data.
+            return s_savedCells.Bytes(parts, (writer, points) =>
+            {
+                Vector2i cell = cells[points];
+                writer.Write(cell.x);
+                writer.Write(cell.y);
+                writer.Write(points.Length);
+                foreach (var rp in points)
                 {
                     writer.Write(rp.p.x);
                     writer.Write(rp.p.y);
@@ -3642,20 +3824,35 @@ public static partial class RoadSpatialGrid
                     if (rp.intoLocation) { writer.Write(rp.savedLocation.x); writer.Write(rp.savedLocation.y); }
                     writer.Write(rp.addition);
                 }
-            }
-            
-            writer.Write(s_appendParents.Count);
-            foreach (int parent in s_appendParents) writer.Write(parent);
-            writer.Write((byte)(m_committedPathLength.HasValue?1:0));
-            writer.Write(m_committedPathLength ?? 0f);
-            return ms.ToArray();
+            }, _ =>
+            {
+                var head = new MemoryStream();
+                using (var writer = new BinaryWriter(head)) { writer.Write(SavedFormat); writer.Write(SavedEncoding); writer.Write(parts.Count); }
+                return head.ToArray();
+            }, tail.ToArray());
         }
-        finally
+
+        static int IslandOf(RoadPoint[] points)
         {
-            m_roadCacheLock.ExitReadLock();
+            for (int i = 1; i < points.Length; i++) if (points[i].island != points[0].island) return -1;
+            return points.Length == 0 ? 0 : points[0].island;
         }
     }
 
+    /// <summary>The cells as last saved, and the island every point of each is of (-1 where they differ): the serializer's alone,
+    /// under a lock on the first.</summary>
+    private static readonly SavedParts<RoadPoint[]> s_savedCells = new();
+    private static Dictionary<RoadPoint[], int> s_cellIslands = new();
+
+#if ROADS_TESTS
+    internal static IEnumerable<RoadPoint[]> CellsForTests => m_roadPoints.Values;
+#endif
+
+    /// <summary>What the last save kept, let go of: the grid is empty, or its points were given another island in place.</summary>
+    internal static void ForgetSaved()
+    {
+        lock (s_savedCells) { s_savedCells.Clear(); s_cellIslands = new Dictionary<RoadPoint[], int>(); }
+    }
     /// <summary>
     /// The format this build writes the network in (<see cref="SerializeAllRoadPoints"/>): a number distinct from the
     /// released build's 1, so that build refuses it whole instead of misreading it.
@@ -3675,17 +3872,22 @@ public static partial class RoadSpatialGrid
     /// </summary>
     public static string? LastReadRefusal { get; private set; }
 
+    /// <summary>A saved network read (<see cref="DeserializeAllRoadPoints(byte[], PeerFormat?)"/>).</summary>
+    public static bool DeserializeAllRoadPoints(byte[] data) => DeserializeAllRoadPoints(data, null);
+
     /// <summary>
     /// Deserialize the entire road network from a byte array: the released format 1 as a released build wrote it, or this
     /// build's own format (<see cref="SavedFormat"/>, encoding <see cref="SavedEncoding"/>); any other is refused.
     /// Clears existing data and replaces with loaded data.
-    /// False (and <see cref="LastReadRefusal"/> says why) when the data is refused. <paramref name="received"/>: a network
-    /// the server sent this client (RoadNetworkSync), read by the same checks; a client holds no location instances (the
+    /// False (and <see cref="LastReadRefusal"/> says why) when the data is refused. With <paramref name="from"/>, a network
+    /// the server sent this client in that format (RoadNetworkSync), read by the same checks; a client holds no location instances (the
     /// server's), so an into-location point keeps its saved location and is bound to none, unwarned: a client writes no
-    /// ground, and the network's version (the saved location) is the server's.
+    /// ground, and the network's version (the saved location) is the server's, worked out as a build of that format does
+    /// (<see cref="PeerFormat.VersionsNeverRepeat"/>).
     /// </summary>
-    public static bool DeserializeAllRoadPoints(byte[] data, bool received = false)
+    internal static bool DeserializeAllRoadPoints(byte[] data, PeerFormat? from)
     {
+        bool received = from != null;
         LastReadRefusal = null;
         int format = 0, encoding = 0;
         bool Refuse(string why)
@@ -3799,9 +4001,7 @@ public static partial class RoadSpatialGrid
                     return Refuse($"append block holds {count} parent(s) (0 to {ManualRoadDraft.MaxAppends} expected)");
                 for (int i = 0; i < count; i++)
                 {
-                    int parent = reader.ReadInt32();
-                    if (parents.Contains(parent)) return Refuse($"append parent {parent} appears twice");
-                    parents.Add(parent);
+                    parents.Add(reader.ReadInt32());
                 }
                 foreach (var cell in loadedPoints.Values)
                     foreach (var point in cell)
@@ -3826,8 +4026,10 @@ public static partial class RoadSpatialGrid
             try
             {
                 int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed);
+                parents = ReadParents(parents, ref networkVersion, from?.VersionsNeverRepeat ?? true);
                 s_appendParents=parents;
                 s_appendReach = new Dictionary<int, HashSet<Vector2s>>();
+                s_revertAdditions.Clear();
                 s_narrowestFiled = 0f;
                 float widest = 0f;
                 foreach (var cell in loadedPoints) foreach (var point in cell.Value) if (point.IsRoad && point.w > widest) widest = point.w;

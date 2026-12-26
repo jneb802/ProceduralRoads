@@ -467,27 +467,27 @@ public static class SupportGraph
     {
         int n = pieces.Count;
         if (n == 0) return Array.Empty<float>();
+        Workings on = t_workings ??= new Workings();
+        on.For(n);
         Piece[] arr;
         if (pieces is Piece[] existingArray) arr = existingArray;
         else
         {
-            arr = new Piece[n];
+            arr = on.Pieces;
             for (int i = 0; i < n; i++) arr[i] = pieces[i];
         }
-        var offers = new List<Offer>[n];
-        var pairs = new List<(int a, int b)>?[n];
-        var heldBy = new List<int>[n];   // the pieces each one offers support to
+        List<Offer>[] offers = on.Offers;
+        List<(int a, int b)>[] pairs = on.Pairs;
+        List<int>[] heldBy = on.HeldBy;   // the pieces each one offers support to
         // What touches what: sorted along x, each piece against those whose x range can still meet its grown one.
-        var order = new int[n];
-        var minX = new float[n];
+        int[] order = on.Order;
+        float[] minX = on.MinX;
         for (int i = 0; i < n; i++)
         {
-            offers[i] = new List<Offer>(4);
-            heldBy[i] = new List<int>(4);
             order[i] = i;
             minX[i] = arr[i].Min.x;
         }
-        Array.Sort(minX, order);
+        Array.Sort(minX, order, 0, n);
         float margin = 2f * Reach;
         for (int oi = 0; oi < n; oi++)
         {
@@ -512,7 +512,7 @@ public static class SupportGraph
             List<Offer> list = offers[i];
             int count = list.Count;
             if (count < 2) continue;
-            List<(int a, int b)>? pairList = null;
+            List<(int a, int b)> pairList = pairs[i];
             for (int a = 0; a < count; a++)
             {
                 Offer oa = list[a];
@@ -522,17 +522,16 @@ public static class SupportGraph
                     Offer ob = list[b];
                     if (float.IsNaN(ob.Point)) continue;
                     // Vector3.Angle is 0 for a zero vector: a point straight under the centre pairs with nothing.
-                    if (Angle(oa.Across, ob.Across) >= OppositeDegrees) (pairList ??= new List<(int a, int b)>(2)).Add((a, b));
+                    if (Angle(oa.Across, ob.Across) >= OppositeDegrees) pairList.Add((a, b));
                 }
             }
-            pairs[i] = pairList;
         }
 
         // Every offer is a fraction of a neighbour's support, so support only grows from the grounded pieces out to its one
         // fixed point: a piece is looked at again whenever one it rests on gains.
         var support = new float[n];
-        var queued = new bool[n];
-        var queue = new Queue<int>(n);
+        bool[] queued = on.Queued;
+        Queue<int> queue = on.Queue;
         for (int i = 0; i < n; i++)
         {
             if (!arr[i].Grounded) continue;
@@ -556,14 +555,12 @@ public static class SupportGraph
                 float v = support[o.From] * o.Best;
                 if (v > s) s = v;
             }
-            if (pairs[i] is List<(int a, int b)> pairList)
+            List<(int a, int b)> pairList = pairs[i];
+            for (int pi = 0; pi < pairList.Count; pi++)
             {
-                for (int pi = 0; pi < pairList.Count; pi++)
-                {
-                    var (a, b) = pairList[pi];
-                    float avg = (support[list[a].From] * list[a].Point + support[list[b].From] * list[b].Point) * 0.5f;
-                    if (avg > s) s = avg;
-                }
+                var (a, b) = pairList[pi];
+                float avg = (support[list[a].From] * list[a].Point + support[list[b].From] * list[b].Point) * 0.5f;
+                if (avg > s) s = avg;
             }
             float maxS = arr[i].Material.Max;
             if (s > maxS) s = maxS;
@@ -578,6 +575,37 @@ public static class SupportGraph
         }
         return support;
     }
+
+    /// <summary>What <see cref="Settle"/> works in, a thread's own, used again by its next call: it is asked of every staircase and
+    /// crossing the search lays out.</summary>
+    private sealed class Workings
+    {
+        internal Piece[] Pieces = Array.Empty<Piece>();
+        internal List<Offer>[] Offers = Array.Empty<List<Offer>>();
+        internal List<(int a, int b)>[] Pairs = Array.Empty<List<(int a, int b)>>();
+        internal List<int>[] HeldBy = Array.Empty<List<int>>();
+        internal int[] Order = Array.Empty<int>();
+        internal float[] MinX = Array.Empty<float>();
+        internal bool[] Queued = Array.Empty<bool>();
+        internal readonly Queue<int> Queue = new();
+
+        /// <summary>Room for <paramref name="n"/> pieces, empty.</summary>
+        internal void For(int n)
+        {
+            int had = Order.Length;
+            if (had < n)
+            {
+                int size = Math.Max(n, Math.Max(64, had * 2));
+                Pieces = new Piece[size]; Order = new int[size]; MinX = new float[size]; Queued = new bool[size];
+                Array.Resize(ref Offers, size); Array.Resize(ref Pairs, size); Array.Resize(ref HeldBy, size);
+                for (int i = had; i < size; i++) { Offers[i] = new(); Pairs[i] = new(); HeldBy[i] = new(); }
+            }
+            for (int i = 0; i < n; i++) { Offers[i].Clear(); Pairs[i].Clear(); HeldBy[i].Clear(); }
+            Array.Clear(Queued, 0, n);
+            Queue.Clear();
+        }
+    }
+    [ThreadStatic] private static Workings? t_workings;
 
     /// <summary>What piece <paramref name="from"/> offers piece <paramref name="to"/> where <paramref name="to"/>'s grown boxes
     /// touch it: once, or where either is made of pitched boxes (<see cref="Piece.Parts"/>), once for each of

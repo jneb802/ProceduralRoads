@@ -69,7 +69,16 @@ public static class RoadRide
     /// crossings and staircases near them), then asked point by point without a lock.</summary>
     public sealed class Lines
     {
-        private readonly List<RoadSpatialGrid.RoadPoint> m_points = new();
+        /// <summary>What is read of a stored road point here: its whole record is three times this, and a planned road reads every
+        /// point of the grid cells round it.</summary>
+        private readonly struct Point
+        {
+            internal readonly Vector2 p;
+            internal readonly float h;
+            internal readonly bool paintOnly, IsRoad;
+            internal Point(in RoadSpatialGrid.RoadPoint of) { p = of.p; h = of.h; paintOnly = of.paintOnly; IsRoad = of.IsRoad; }
+        }
+        private readonly List<Point> m_points = new();
         private readonly Dictionary<(int, int), List<int>> m_cells = new();
         private readonly List<Segment> m_segments = new();
         private Vector2[]? m_dirs;
@@ -98,7 +107,9 @@ public static class RoadRide
             // Another island's road is not this island's network (CrossIslandReads); the crossings and staircases below are
             // read through their owners, which pass over another island's already.
             int me = CrossIslandReads.Me;
-            int skipped = 0;
+            int skipped = 0, most = 0;
+            foreach (Vector2i c in gridCells) most += RoadSpatialGrid.CellPoints(c)?.Length ?? 0;
+            m_points.Capacity = most;
             foreach (Vector2i c in gridCells)
                 if (RoadSpatialGrid.CellPoints(c) is RoadSpatialGrid.RoadPoint[] pts)
                     foreach (var q in pts)
@@ -108,7 +119,7 @@ public static class RoadRide
                         var key = (Mathf.FloorToInt(q.p.x / Cell), Mathf.FloorToInt(q.p.y / Cell));
                         if (!m_cells.TryGetValue(key, out var list)) m_cells[key] = list = new List<int>();
                         list.Add(m_points.Count);
-                        m_points.Add(proposed != null ? proposed.AsRaised(q, me) : q);
+                        m_points.Add(new Point(proposed != null ? proposed.AsRaised(q, me) : q));
                     }
             if (skipped != 0) CrossIslandReads.Skipped(CrossIslandReads.Kind.Lines, skipped, around[0]);
             // A crossing's line, bank to bank, near the points (a grid cell along it read above), at the height of the road
@@ -177,7 +188,7 @@ public static class RoadRide
                 var key = (Mathf.FloorToInt(q.p.x / Cell), Mathf.FloorToInt(q.p.y / Cell));
                 if (!m_cells.TryGetValue(key, out var list)) m_cells[key] = list = new List<int>();
                 list.Add(m_points.Count);
-                m_points.Add(q);
+                m_points.Add(new Point(q));
             }
             m_dirs = null;
         }

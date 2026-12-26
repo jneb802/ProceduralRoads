@@ -206,16 +206,16 @@ public sealed class RoadParallelTests
             Assert.StartsWith("Background road work paused", RoadParallel.Frame(2f, background: true));
             Assert.True(RoadParallel.Paused);
             Assert.False(RoadParallel.AnotherIsland(0));
-            var waiting = System.Threading.Tasks.Task.Run(() => RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None));
+            var waiting = new Beside(() => RoadParallel.WaitWhilePaused(System.Threading.CancellationToken.None));
+            waiting.WaitsOrEnds("the worker neither waited nor went on");
             using (var stopped = new System.Threading.CancellationTokenSource())
             {
                 stopped.Cancel();
                 Assert.Throws<System.OperationCanceledException>(() => RoadParallel.WaitWhilePaused(stopped.Token));
             }
-            Assert.False(waiting.IsCompleted);
+            Assert.False(waiting.Work.IsCompleted);
             Assert.StartsWith("Background road work resumed", RoadParallel.Frame(1f, background: true));
-            Assert.Same(waiting, await System.Threading.Tasks.Task.WhenAny(waiting, System.Threading.Tasks.Task.Delay(System.TimeSpan.FromMinutes(1))));
-            await waiting;
+            await Hang.Ends(waiting.Work, "a worker stayed paused");
             RoadParallel.EndBackground();
             Assert.False(RoadParallel.Background);
         }
@@ -244,5 +244,72 @@ public sealed class RoadParallelTests
             Assert.Null(RoadParallel.Frame(2f, background: true));
         }
         finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); RoadParallel.Configured = configured; }
+    }
+
+    private static R[] InOrder<T, R>(System.Collections.Generic.IReadOnlyList<T> items, System.Func<T, R> work) => new RoadParallel.SideWork<T, R>(items, work).ToEnd();
+
+    /// <summary>A loaded network's work side by side: the results in the items' order whichever ends first, on several threads,
+    /// each seeing the network as the caller does; the first item in order that throws is thrown, the others done.</summary>
+    [Fact]
+    public void WorkSideBySideKeepsTheItemsOrder()
+    {
+        int was = RoadParallel.Configured;
+        try
+        {
+            RoadParallel.Configured = 4;
+            int[] items = System.Linq.Enumerable.Range(0, 60).ToArray();
+            var threads = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+            using var together = new System.Threading.Barrier(4);
+            int[] squares = CrossIslandReads.On(7, () => InOrder(items, i =>
+            {
+                if (threads.TryAdd(System.Environment.CurrentManagedThreadId, i)) Assert.True(together.SignalAndWait(Hang.Limit), "four threads never worked at once (the limit only guards against a hang)");
+                Assert.Equal(7, CrossIslandReads.Tag);
+                return i * i;
+            }));
+            Assert.Equal(items.Select(i => i * i), squares);
+            Assert.Equal(4, threads.Count);
+
+            int done = 0;
+            var thrown = Assert.Throws<System.InvalidOperationException>(() => InOrder(items, i =>
+            {
+                System.Threading.Interlocked.Increment(ref done);
+                return i is 20 or 41 ? throw new System.InvalidOperationException($"item {i}") : i;
+            }));
+            Assert.Equal(("item 20", items.Length), (thrown.Message, done));
+
+            RoadParallel.Configured = 1;
+            int here = System.Environment.CurrentManagedThreadId;
+            Assert.All(InOrder(items, _ => System.Environment.CurrentManagedThreadId), id => Assert.Equal(here, id));
+        }
+        finally { RoadParallel.Configured = was; }
+    }
+
+    /// <summary>A prefab is read on the calling thread alone: the locations' index is built before any thread starts, and an item
+    /// that asks for a prefab while others work is done again there, once, with no reference taken meanwhile.</summary>
+    [Fact]
+    public void OnlyTheCallingThreadReadsAPrefab()
+    {
+        int was = RoadParallel.Configured, here = System.Environment.CurrentManagedThreadId, indexedOn = 0;
+        var source = RoadLocationProtection.Source;
+        try
+        {
+            RoadParallel.Configured = 4;
+            RoadLocationProtection.Reset();
+            RoadLocationProtection.Source = () =>
+            {
+                indexedOn = System.Environment.CurrentManagedThreadId;
+                Assert.False(RoadParallel.SideBySide);
+                return System.Array.Empty<RoadLocationProtection.Footprint>();
+            };
+            var loads = new System.Collections.Concurrent.ConcurrentQueue<int>();
+            int[] read = InOrder(System.Linq.Enumerable.Range(0, 40).ToArray(), i => i % 7 != 3 ? i
+                : TemporaryAssetRead.Read(() => 0u, () => loads.Enqueue(System.Environment.CurrentManagedThreadId), () => { }, () => i));
+            Assert.Equal(System.Linq.Enumerable.Range(0, 40), read);
+            Assert.Equal(6, loads.Count);
+            Assert.All(loads, id => Assert.Equal(here, id));
+            Assert.Equal(here, indexedOn);
+            Assert.False(RoadParallel.SideBySide);
+        }
+        finally { RoadParallel.Configured = was; RoadLocationProtection.Source = source; RoadLocationProtection.Reset(); }
     }
 }

@@ -222,6 +222,30 @@ public static class PlayerChanges
     /// <summary>Whether a player made this object: vanilla stamps what a player builds with its creator.</summary>
     public static bool IsPlayers(ZDO zdo) => zdo.GetLong(ZDOVars.s_creator, 0L) != 0L;
 
+    /// <summary>Where players' objects stand in <paramref name="zone"/> and the eight round it, of all this peer holds, loaded or not.</summary>
+    /// <param name="fixedOnly">Without those that move about, a cart or a boat: whose prefab has a body.</param>
+    internal static List<UnityEngine.Vector3> PiecesNear(Vector2s zone, bool fixedOnly = false)
+    {
+        var at = new List<UnityEngine.Vector3>();
+        if (ZDOMan.instance == null) return at;
+        var objects = new List<ZDO>();
+        var moving = new Dictionary<int, bool>();
+        bool Moves(int prefab)
+        {
+            if (!moving.TryGetValue(prefab, out bool moves))
+                moving[prefab] = moves = ZNetScene.instance != null && ZNetScene.instance.GetPrefab(prefab) is { } made && made != null && made.GetComponent<UnityEngine.Rigidbody>() != null;
+            return moves;
+        }
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                objects.Clear();
+                ZDOMan.instance.FindObjects(new Vector2s(zone.x + dx, zone.y + dy), objects, new HashSet<ZoneSystem.SectorIndex>());
+                foreach (ZDO zdo in objects) if (IsPlayers(zdo) && !(fixedOnly && Moves(zdo.GetPrefab()))) at.Add(zdo.GetPosition());
+            }
+        return at;
+    }
+
     /// <summary>
     /// The zones players changed, among <paramref name="within"/> (null: anywhere). <paramref name="compilerIsPlayers"/>
     /// says where a terrain compiler can only be a player's.

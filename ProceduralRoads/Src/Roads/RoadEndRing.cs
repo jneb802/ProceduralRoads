@@ -164,8 +164,11 @@ public readonly struct RoadEndRing
     public bool Allows(Vector2 at, float heading, float width)
     {
         // The row's middle on the circle, or (a row wider than a lane) one of its outer lanes' back-edge centres (Starts).
-        foreach (float o in Asides(LaneAside(width)))
+        float aside = LaneAside(width);
+        for (int k = 0; k < (aside <= 0f ? 1 : 3); k++)
         {
+            // As Asides gives them, asked too often for an iterator each.
+            float o = k == 0 ? 0f : k == 1 ? aside : -aside;
             Vector2 on = at - StairLayout.Right(heading) * o;
             if (FloatBits.Abs(Vector2.Distance(on, Centre) - Radius) > 0.05f) continue;
             float arc = Turn(StairLayout.Bearing(Centre, on), Travel);

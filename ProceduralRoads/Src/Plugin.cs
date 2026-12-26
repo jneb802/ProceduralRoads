@@ -33,7 +33,11 @@ namespace ProceduralRoads
         {
             var front = new ManualLogSource(ModName);
             AnyThreadLog.SendTo(registered.Log);
-            front.LogEvent += (_, e) => AnyThreadLog.Send(e.Level, e.Data);
+            front.LogEvent += (_, e) =>
+            {
+                if (e.Level != LogLevel.Debug || RoadNetworkGenerator.RoadsLog)
+                    AnyThreadLog.Send(e.Level, e.Data);
+            };
             return front;
         }
 
@@ -81,8 +85,8 @@ namespace ProceduralRoads
 
             ReadDebugSwitches();
 
-            // The road network's points to validated same-version clients (RoadNetworkSync): registered before Game.Start.
-            RoadNetworkSync.Register(peer => RpcHandlers.ValidatedPeers.Contains(peer.m_rpc));
+            // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
+            RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -140,6 +144,8 @@ namespace ProceduralRoads
         private float m_nextTerrainSweep;
         private float m_nextWriteLine;
         private string? m_leavingShown;
+        private readonly LoadingScreenPace m_screen = new(() => (QualitySettings.vSyncCount, Application.targetFrameRate),
+            (vsync, rate) => { QualitySettings.vSyncCount = vsync; Application.targetFrameRate = rate; });
         private float m_nextLeavingLine;
 
         // Road terrain the zone-spawn path missed (see RoadTerrainModifier.SweepUnstamped).
@@ -151,11 +157,14 @@ namespace ProceduralRoads
             // (between Play now and its spawn nothing starts), except while the host waits to play on its starting area
             // (RoadLifecycleManager.WaitingToPlay): then the islands are built under the panel, nobody in the world yet.
             // Its frames flex the background island's workers (RoadParallel.Frame, BackgroundBudget), each change said:
-            // a pause or a resume at Info, a change of the worker count at Debug.
+            // a pause or a resume at Info, a change of the worker count at Debug. Not while the loading screen is held to its own
+            // pace (LoadingScreenPace): nobody plays, and its frames say nothing of the game's.
+            m_screen.Frame(RoadLifecycleManager.HostHasScreen && StagedIslands.Holds
+                && (StagedIslands.StartingAreaPending || RoadLifecycleManager.WaitingToPlay));
             if (StagedIslands.Holds)
             {
                 bool wasPaused = RoadParallel.Paused;
-                if (RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
+                if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
                 {
                     if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
                     else ProceduralRoadsLogger.LogDebug(budget);
@@ -178,8 +187,14 @@ namespace ProceduralRoads
             }
             else m_leavingShown = null;
             StagedLogout.Tick();
+            if (RoadLifecycleManager.HoldsTheNetwork && RoadLifecycleManager.HasNetwork && !RoadLifecycleManager.IsGenerating)
+            {
+                ManualRoads.FindIslandsAhead(RoadRules.OfNetwork);
+                RoadNetworkPersistence.SaveAhead(RoadNetworkGenerator.NetworkDirty);
+            }
             ManualRoads.Tick();
             RoadTopologyService.Tick();
+            RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)
             {
@@ -204,6 +219,8 @@ namespace ProceduralRoads
         private void OnDestroy()
         {
             RoadGenerationPanel.Clear();
+            ConnectPanel_Patch.Clear();
+            RoadGenerationStatusSync.Reset();
             ExistingWorldChoicePanel.Clear();
             RoadLifecycleManager.CancelAndDrain();
             AnyThreadLog.Drain();

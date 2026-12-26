@@ -138,6 +138,7 @@ public partial class RoadPathfinder
         x.Floor = DeferFloor(x, bounds);
         x.FoundAt = iteration;
         openSet.Push((x.Floor.Value, new Vector2i(DeferMark, m_deferred.Count)));
+        if (m_journal != null) NoteDeferred(x);
         m_deferred.Add(x);
     }
 
@@ -194,7 +195,7 @@ public partial class RoadPathfinder
                 continue;
             if (m_lastGated is GatedCrossing { PendingViaduct: not null } pending) { Defer(pending, openSet, deferBounds, iteration); continue; }
             if (m_lastGated is GatedCrossing { NearStair: true } sx) { if (!atStart) OfferFromStair(sx, currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound); continue; }
-            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, c => startAt.ContainsKey(c), onlyPinned: atStart);
+            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, startAt.ContainsKey, onlyPinned: atStart);
         }
     }
 
@@ -232,9 +233,18 @@ public partial class RoadPathfinder
         while (openSet.TrimClosed(closedSet))
         {
             if (openSet.Min.pos.x != DeferMark) return true;
-            RunDeferred(m_deferred[openSet.Pop().pos.y], offer, offerFromStair);
+            RunNextDeferred(openSet, offer, offerFromStair);
         }
         return false;
+    }
+
+    /// <summary>The deferred crossing at the top of the open set taken, worked out and offered (<see cref="RunDeferred"/>), noted
+    /// in the search's journal.</summary>
+    private void RunNextDeferred(OpenHeap openSet, Action<GatedCrossing, bool> offer, Action<GatedCrossing, Vector2i> offerFromStair)
+    {
+        int next = openSet.Pop().pos.y;
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.DeferredRun, At = new Vector2i(DeferMark, next) });
+        RunDeferred(m_deferred[next], offer, offerFromStair);
     }
 
     /// <summary>A deferred crossing reached: its gates worked out (BridgeGates or LineGates, WithPins), and it offered
@@ -419,6 +429,7 @@ public partial class RoadPathfinder
                     m_gateCounters.OffersWaiting++;
                     if (!m_gateOffers.TryGetValue(cell, out var waitingAt)) m_gateOffers[cell] = waitingAt = RentGateOfferList();
                     waitingAt.Add((x, near));
+                    m_journal?.Entries.Add(new Entry { Kind = Wrote.Waits, At = cell, Crossing = x, Near = near });
                 }
                 continue;
             }
@@ -438,6 +449,7 @@ public partial class RoadPathfinder
                 m_gateCounters.OffersWaiting++;
                 if (!m_gateOffers.TryGetValue(cell, out var waiting)) m_gateOffers[cell] = waiting = RentGateOfferList();
                 waiting.Add((x, near));
+                m_journal?.Entries.Add(new Entry { Kind = Wrote.Waits, At = cell, Crossing = x, Near = near });
             }
         }
     }
@@ -448,6 +460,7 @@ public partial class RoadPathfinder
     {
         if (m_gateOffers.Count == 0 || !m_gateOffers.TryGetValue(CellOf(at), out var waiting)) return;
         m_gateOffers.Remove(CellOf(at));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.WaitsTaken, At = CellOf(at) });
         for (int i = 0; i < waiting.Count; i++)
         {
             var (x, near) = waiting[i];
@@ -543,7 +556,9 @@ public partial class RoadPathfinder
         if (x.Floor is float floor && g + bound(landed) < floor)
             throw new InvalidOperationException(FormattableString.Invariant($"deferred bridge {x.FromBank}->{x.ToBank} landed {landed} at {g + bound(landed)}, under its floor {floor}"));
 #endif
-        openSet.Push((g + bound(landed), landed));
+        float priority = g + bound(landed);
+        openSet.Push((priority, landed));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.Landing, At = landed, From = from, Cost = g, Priority = priority, Stretch = stretch, Flag = x.Viaduct, Crossing = x, Near = near, Far = far });
         m_gateCounters.Landings++;
     }
 
@@ -621,7 +636,9 @@ public partial class RoadPathfinder
         if (x.Floor is float floor && g + bound(landed) < floor)
             throw new InvalidOperationException(FormattableString.Invariant($"deferred crossing {x.FromBank}->{x.ToBank} landed stair gate {landed} at {g + bound(landed)}, under its floor {floor}"));
 #endif
-        openSet.Push((g + bound(landed), landed));
+        float priority = g + bound(landed);
+        openSet.Push((priority, landed));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.Landing, At = landed, From = gate, Cost = g, Priority = priority, Stretch = ViaductApproachReach, Flag = x.Viaduct, Crossing = x, Near = near, Stair = 1 });
         m_gateCounters.StairLandings++;
         return true;
     }

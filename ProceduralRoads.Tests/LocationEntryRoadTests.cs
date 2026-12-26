@@ -841,7 +841,7 @@ public class LocationEntryRoadTests : IDisposable
 
 
     /// <summary>The staircase record is written as format 8, a number no earlier build wrote, with the layout that laid each
-    /// run and where the road meets each end; it is the only version read.</summary>
+    /// run and where the road meets each end. No other version is read.</summary>
     [Fact]
     public void StairRecordEightIsWrittenAndTheOnlyOneRead()
     {
@@ -852,7 +852,6 @@ public class LocationEntryRoadTests : IDisposable
         Assert.Equal(8, BitConverter.ToInt32(v8, 0));
         StairRun eight = Assert.Single(StairStructures.Parse(v8));
         Assert.Equal(v8, Reserialized(eight));
-        // No other version is read.
         foreach (int version in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
         {
             byte[] other = (byte[])v8.Clone();

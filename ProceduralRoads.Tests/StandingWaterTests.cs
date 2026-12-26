@@ -823,6 +823,132 @@ public sealed class StandingWaterTests : IDisposable
         Assert.Equal(FordStyle.Wade, pool.Style);
     }
 
+    /// <summary>A road refused before its staircase is laid names the crossing its refused stretch of road runs to, as it does
+    /// refused after it: the crossing the road is then searched again round.</summary>
+    [Fact]
+    public void ARoadRefusedBeforeItsStaircaseIsLaidStillNamesItsCrossing()
+    {
+        var world = new TwoPools { Exhaust = true }; _scope.WithWorld(world);
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(64f, 16f), new(80f, 16f) }, new List<float> { 100f, 100f }, 4f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        RoadNetworkGenerator.RoadPlan Plan()
+        {
+            var path = AcrossTwoPools();
+            path.InsertRange(0, new[] { new Vector2(-80f, 16f), new Vector2(-72f, 16f) });
+            var finder = new RoadPathfinder(world, RoadRules.Plain.Fords(1f, 0f, 0f)) { Fords = true, Bridges = true };
+            finder.LastStairSteps.Add((path[1], path[2]));
+            return RoadNetworkGenerator.PlanCandidate(finder, path, path[0], 0f, path.Last(), 0f, false, false, true, true, 4f, TestRecord.Current);
+        }
+        var early = Plan();
+        Assert.Equal(RoadNetworkGenerator.PlanStop.Planned, early.Stop);
+        Assert.Null(early.Plans);
+        Assert.Empty(early.Stairs);
+        Assert.NotNull(early.Unmet);
+        Assert.Equal(early.Crossings[1].ShallowSite, early.Unmet!.ShallowSite);
+    }
+
+    /// <summary>A bridge from <paramref name="from"/> to <paramref name="to"/> on a path along the x axis, its ends met at the banks.</summary>
+    private static RoadCrossing BridgeOn(List<Vector2> path, float from, float to)
+    {
+        var bridge = RoadCrossing.Between(new Vector2(from, 0f), new Vector2(to, 0f), 20f, new Vector2((from + to) * 0.5f, 0f), to - from, CrossingKind.Bridge);
+        bridge.FromIndex = path.IndexOf(bridge.FromBank); bridge.ToIndex = path.IndexOf(bridge.ToBank);
+        bridge.FromEnd = new StructureEnds.End(bridge.FromBank, bridge.Direction, 31f, 0);
+        bridge.ToEnd = new StructureEnds.End(bridge.ToBank, -bridge.Direction, 31f, 0);
+        return bridge;
+    }
+
+    private static void RoadAcrossAt(float x) =>
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(x, -2f), new(x, 2f) }, new List<float> { 100f, 100f }, 4f);
+
+    /// <summary>A stretch to climb with no staircase laid on it yet is an open gap: the road up to it is refused where it is whatever
+    /// the staircase stands at, naming the crossing it comes from; the road on from it is not judged, its first point not known.</summary>
+    [Fact]
+    public void ARoadUpToAStretchStillToClimbIsJudged()
+    {
+        _ = World(16f, 0.8f);
+        var path = Enumerable.Range(-6, 40).Select(i => new Vector2(i * 8f, 0f)).ToList();
+        var bridge = BridgeOn(path, 80f, 112f);
+        int At(float x) => path.IndexOf(new Vector2(x, 0f));
+        List<(int, int)> past = new() { (At(144f), At(160f)) };
+        bool Planned(RoadNetworkGenerator.OpenClimbs climbs, List<RoadCrossing>? failed = null) => RoadNetworkGenerator.PlanRoadPathWithCrossings(
+            new List<Vector2>(path), new List<RoadCrossing> { bridge }, 4f, RoadRules.Plain, null, null, failedCrossings: failed, climbs: climbs) != null;
+        var open = new RoadNetworkGenerator.OpenClimbs(past);
+        Assert.True(Planned(open));
+        Assert.Empty(open.Refused);
+        RoadAcrossAt(110f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        Assert.True(Planned(open));
+        Assert.Equal(0, Assert.Single(open.Refused));
+        var named = new List<RoadCrossing>();
+        Assert.False(Planned(new RoadNetworkGenerator.OpenClimbs(past, open.Refused), named));
+        Assert.Same(bridge, Assert.Single(named));
+
+    }
+
+    [Fact]
+    public void ARoadOnFromAStretchStillToClimbIsNotJudged()
+    {
+        _ = World(16f, 0.8f);
+        var path = Enumerable.Range(-6, 40).Select(i => new Vector2(i * 8f, 0f)).ToList();
+        var bridge = BridgeOn(path, 80f, 112f);
+        List<(int, int)> before = new() { (path.IndexOf(new Vector2(32f, 0f)), path.IndexOf(new Vector2(48f, 0f))) };
+        bool Planned(RoadNetworkGenerator.OpenClimbs climbs) => RoadNetworkGenerator.PlanRoadPathWithCrossings(
+            new List<Vector2>(path), new List<RoadCrossing> { bridge }, 4f, RoadRules.Plain, null, null, climbs: climbs) != null;
+        RoadAcrossAt(82f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var from = new RoadNetworkGenerator.OpenClimbs(before);
+        Assert.True(Planned(from));
+        Assert.Empty(from.Refused);
+    }
+
+    /// <summary>Two climbs, each laid on its stretch as the search put it or moved, on its own: a road whose stretch up to the first
+    /// is refused only as put, and its stretch up to the second only as moved, may still be built (the first moved, the second not).</summary>
+    [Fact]
+    public void TwoClimbsAreEachJudgedOnTheirOwnStretch()
+    {
+        _ = World(16f, 0.8f);
+        var path = Enumerable.Range(3, 36).Select(i => new Vector2(i * 8f, 0f)).ToList();
+        foreach (float x in new[] { 74f, 202f }) RoadAcrossAt(x);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var bridge = BridgeOn(path, 128f, 160f);
+        int At(float x) => path.IndexOf(new Vector2(x, 0f));
+        bool Planned(RoadNetworkGenerator.OpenClimbs climbs) => RoadNetworkGenerator.PlanRoadPathWithCrossings(
+            new List<Vector2>(path), new List<RoadCrossing> { bridge }, 4f, RoadRules.Plain, null, null, climbs: climbs) != null;
+        List<(int, int)> put = new() { (At(96f), At(112f)), (At(184f), At(240f)) }, moved = new() { (At(48f), At(112f)), (At(224f), At(240f)) };
+        var first = new RoadNetworkGenerator.OpenClimbs(put);
+        Assert.True(Planned(first));
+        Assert.Equal(0, Assert.Single(first.Refused));
+        var second = new RoadNetworkGenerator.OpenClimbs(moved);
+        Assert.True(Planned(second));
+        Assert.Equal(1, Assert.Single(second.Refused));
+        // The stretch refused as put is not as moved: nothing is certain.
+        Assert.True(Planned(new RoadNetworkGenerator.OpenClimbs(moved, first.Refused)));
+        Assert.False(Planned(new RoadNetworkGenerator.OpenClimbs(put, first.Refused)));
+    }
+
+    /// <summary>A climb laid off a viaduct's deck row (RoadCrossing.FromRowStairs, ToRowStairs) has no road between it and the deck:
+    /// none is planned there before it is laid either.</summary>
+    [Fact]
+    public void NoRoadIsPlannedBetweenADeckRowAndTheClimbOffIt()
+    {
+        _ = World(16f, 0.8f);
+        var path = Enumerable.Range(3, 36).Select(i => new Vector2(i * 8f, 0f)).ToList();
+        var bridge = BridgeOn(path, 128f, 160f);
+        int At(float x) => path.IndexOf(new Vector2(x, 0f));
+        // The far end's foot stands past the bank the climb starts at: road between them would lie on another road, 69 m under it.
+        bridge.ToEnd = new StructureEnds.End(new Vector2(162f, 0f), -bridge.Direction, 31f, 0);
+        List<RoadSpatialGrid.PlannedPath>? Plan(bool row)
+        {
+            bridge.ToRowStairs = row;
+            return RoadNetworkGenerator.PlanRoadPathWithCrossings(new List<Vector2>(path), new List<RoadCrossing> { bridge }, 4f, RoadRules.Plain, null, null,
+                climbs: new RoadNetworkGenerator.OpenClimbs(new List<(int, int)> { (At(160f), At(184f)) }, new[] { 0 }));
+        }
+        RoadAcrossAt(161f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        Assert.Null(Plan(row: false));
+        Assert.NotNull(Plan(row: true));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

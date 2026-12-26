@@ -11,6 +11,25 @@ namespace ProceduralRoads.Tests;
 public sealed class GenerationScratchTests
 {
     private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+
+    [Fact]
+    public async System.Threading.Tasks.Task BackgroundWorkerReleasesTerrainWhenItsSchedulerStops()
+    {
+        var scheduler = RoadParallel.BeginBackground();
+        RoadNetworkGenerator.GenerationScratch? scratch;
+        try
+        {
+            scratch = await System.Threading.Tasks.Task.Factory.StartNew(() =>
+            {
+                RoadStairRuns.GroundAtVertex(1, 1, new Flat());
+                return (RoadNetworkGenerator.GenerationScratch?)typeof(RoadStairRuns)
+                    .GetField("t_ground", PrivateStatic)!.GetValue(null);
+            }, CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.None, scheduler);
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); }
+        Assert.NotNull(scratch);
+        Assert.True(scratch!.Released);
+    }
     private sealed class Flat : WorldGenerator
     {
         public override float GetHeight(float x, float z) => 40f;
@@ -126,7 +145,7 @@ public sealed class GenerationScratchTests
                 try { references = Warm(); }
                 catch (Exception error) { failure = error; }
                 finally { ScrubStack(); warmed.Set(); }
-                if (!nextRun.WaitOne(10000)) break;
+                if (!nextRun.WaitOne(Hang.Limit)) break;
             }
         }) { IsBackground = true };
         worker.Start();
@@ -134,7 +153,7 @@ public sealed class GenerationScratchTests
         {
             for (int run = 0; run < 2; run++)
             {
-                Assert.True(warmed.Wait(5000), "worker did not warm its scratch");
+                Hang.For(warmed, "worker did not warm its scratch");
                 Assert.Null(failure);
                 Assert.NotNull(references);
                 Assert.All(references!, pair => Assert.True(pair.Value.IsAlive, pair.Key + " was not retained before release"));
@@ -152,7 +171,7 @@ public sealed class GenerationScratchTests
         {
             releaseWorker.Set();
             nextRun.Set();
-            Assert.True(worker.Join(5000));
+            Hang.Until(() => !worker.IsAlive, "the worker did not return");
             RoadParallel.Islands(0);
             RoadParallel.Configured = workers;
             RoadNetworkGenerator.ReleaseGenerationResources();

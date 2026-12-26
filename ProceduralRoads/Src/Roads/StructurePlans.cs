@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using BepInEx.Logging;
 using UnityEngine;
 
@@ -28,6 +29,7 @@ public static class StructurePlans
 
     private static readonly object s_planGate = new();
     private static HashSet<StairRun>? s_buildableStaircases;
+    private static StairWalkIndex? s_stairWalks;
     private static HashSet<Vector2s>? s_laidWalkZones;
     private static Dictionary<Vector2s, List<StructurePiece>>? s_plansByZone;
     /// <summary>The same pieces, by source and then zone: clear areas are each source's own business.</summary>
@@ -41,7 +43,17 @@ public static class StructurePlans
     public static void Reset()
     {
         InvalidatePlans();
+        ForgetKept();
         s_spawnedZones.Clear();
+    }
+
+    /// <summary>Nothing worked out for one plan is taken again by the next: the network was replaced, or its roads were stored
+    /// uncounted by a generation (StructureGround.ChangesNear). Any other change leaves what stands away from it
+    /// (StairStructures.DressedOnce, BridgeStructures.PlanWork).</summary>
+    internal static void ForgetKept()
+    {
+        StairStructures.ForgetDressings();
+        BridgeStructures.ForgetPlans();
     }
 
     /// <summary>Island <paramref name="tag"/> was shown (CrossIslandReads.Show, a staged island's publish): its structures, which
@@ -105,11 +117,7 @@ public static class StructurePlans
                 return true;
             }
         }
-        if (crossings.Count == 0 && runs.Count == 0)
-        {
-            ForgetBuildableStaircases();
-            return true;
-        }
+        if (crossings.Count == 0 && runs.Count == 0) return true;
         if (world == null) return false;
 
         int seed = world.GetSeed();
@@ -175,7 +183,8 @@ public static class StructurePlans
                 Log.LogInfo($"{stairSource.LogTag} appended {stairPieces.Count} pieces across {touchedZones.Count} zones (incremental)");
             }
 
-            ForgetBuildableStaircases();
+            s_laidWalkZones = null;
+            AddBuildable(stairPieces);
             return true;
         }
     }
@@ -215,7 +224,7 @@ public static class StructurePlans
     /// <summary>Protection changed while the plans stayed the same: rebuild their buildable inventory on its next read.</summary>
     internal static void ForgetBuildableStaircases()
     {
-        lock (s_planGate) { s_buildableStaircases = null; s_laidWalkZones = null; }
+        lock (s_planGate) { s_buildableStaircases = null; s_stairWalks = null; s_laidWalkZones = null; }
     }
 
     /// <summary>All emitted pieces are being destroyed for a full respawn.
@@ -338,6 +347,31 @@ public static class StructurePlans
                         if (piece.Staircase is StairRun run) runs.Add(run);
             return s_buildableStaircases = runs;
         }
+    }
+
+    /// <summary>The walking boxes of <see cref="BuildableStaircases"/> by zone, even where burial leaves no planned piece to supply one,
+    /// kept as long as those are: none is kept while nothing is planned yet.</summary>
+    internal static StairWalkIndex StairWalks()
+    {
+        lock (s_planGate)
+        {
+            HashSet<StairRun> laid = BuildableStaircases();
+            if (s_stairWalks != null) return s_stairWalks;
+            var walks = new StairWalkIndex();
+            foreach (StairRun run in StairStructures.Runs)
+                if (laid.Contains(run)) walks.Add(run);
+            if (s_buildableStaircases != null) s_stairWalks = walks;
+            return walks;
+        }
+    }
+
+    /// <summary>The staircases of <paramref name="pieces"/>, just planned beside the rest, that may be laid join
+    /// <see cref="BuildableStaircases"/> and <see cref="StairWalks"/> where those are kept: whether any other may be laid is as it was.</summary>
+    private static void AddBuildable(IReadOnlyList<StructurePiece>? pieces)
+    {
+        if (pieces == null || s_buildableStaircases == null || Buildable(new List<StructurePiece>(pieces)) is not { } laid) return;
+        foreach (StructurePiece piece in laid)
+            if (piece.Staircase is StairRun run && s_buildableStaircases.Add(run)) s_stairWalks?.Add(run);
     }
 
     /// <summary>
@@ -615,8 +649,7 @@ public static class StructurePlans
     internal static HashSet<Vector2s> ZonesWithWalks()
     {
         var walkZones = new HashSet<Vector2s>(PlannedZones);
-        foreach (StairClearance box in StairStructures.WalkBoxes())
-            walkZones.Add(ZoneSystem.GetZone(box.Centre));
+        walkZones.UnionWith(StairWalks().Zones);
         return WithWalks(walkZones);
     }
 
@@ -648,7 +681,28 @@ public static class StructurePlans
         var candidates = new HashSet<Vector2s>();
         foreach (Vector2s zone in walkZones)
             candidates.UnionWith(NearZones(zone));
-        candidates.RemoveWhere(zone => WalksNear(zone).Count == 0);
+        // A walk is read in the one zone it stands in (IStructureSource.AddWalksNear), so each zone is asked once for all those
+        // round it, and the staircases' boxes are read once for all the zones.
+        var walked = new HashSet<Vector2s>(StairWalks().Zones);
+        EnsurePlans();
+        var asked = new HashSet<Vector2s>();
+        var one = new List<Vector2s>(1);
+        var walks = new List<StairSupport.Walk>();
+        bool Walked(Vector2s zone)
+        {
+            if (walked.Contains(zone)) return true;
+            if (!asked.Add(zone) || s_plansBySource == null) return false;
+            one.Clear(); one.Add(zone); walks.Clear();
+            foreach (IStructureSource source in Sources)
+            {
+                if (source is StairStructures) continue;
+                s_plansBySource.TryGetValue(source, out var byZone);
+                source.AddWalksNear(one, z => byZone != null && byZone.TryGetValue(z, out List<StructurePiece>? planned) ? Buildable(planned) : null, walks);
+            }
+            if (walks.Count > 0) walked.Add(zone);
+            return walks.Count > 0;
+        }
+        candidates.RemoveWhere(zone => !NearZones(zone).Exists(Walked));
         return candidates;
     }
 
@@ -688,35 +742,62 @@ public static class StructurePlans
     /// zone (they were once made again at every location's ground published, tens of thousands of pieces each time).</summary>
     internal static int Builds;
 
+    /// <summary>The plans made as a preparation's steps, a part of the structures a frame, for a saved network loading
+    /// (RoadLifecycleManager.LoadingNetwork: nothing else makes them meanwhile): the plans <see cref="EnsurePlans"/> would make.
+    /// Main thread.</summary>
+    internal static IEnumerable<bool> PlanSteps(RoadPreparation preparation, WorldGenerator world)
+    {
+        BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+        try
+        {
+            using IDisposable once = StairStructures.DressedOnce();
+            var bridges = BridgeStructures.PlanWork(world, world.GetSeed());
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(bridges, preparation, "Planning bridges", "bridges"))) yield return step;
+            var staircases = StairStructures.PlanWork(world);
+            foreach (var step in RoadPreparation.Own(RoadParallel.Steps(staircases, preparation, "Planning staircases", "staircases"))) yield return step;
+            lock (s_planGate) Make(source => (source is BridgeStructures ? bridges.Results : staircases.Results).SelectMany(pieces => pieces));
+        }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
+    }
+
     private static void EnsurePlans()
     {
         lock (s_planGate)
         {
             if (RoadLifecycleManager.WorkersOwnWorld) throw new InvalidOperationException("Road generation is in progress.");
-            if (s_plansByZone != null || WorldGenerator.instance == null)
+            // A saved network loading makes them itself, once all they are planned on is read (PlanSteps).
+            if (s_plansByZone != null || WorldGenerator.instance == null || RoadLifecycleManager.LoadingNetwork)
                 return;
-            Builds++;
-
-            // Built whole, then published: a source that throws leaves no half-built plan behind for the next caller.
-            var plansByZone = new Dictionary<Vector2s, List<StructurePiece>>();
-            var plansBySource = new Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>();
-            int seed = WorldGenerator.instance.GetSeed();
-            foreach (IStructureSource source in Sources)
-            {
-                var byZone = new Dictionary<Vector2s, List<StructurePiece>>();
-                plansBySource[source] = byZone;
-                int total = 0;
-                foreach (StructurePiece piece in source.Plan(WorldGenerator.instance, seed))
-                {
-                    AddPieceToCache(piece, plansByZone, byZone);
-                    total++;
-                }
-                if (total > 0)
-                    Log.LogInfo($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
-            }
-            if (SearchStats.Enabled) Log.LogInfo($"[BRIDGES] site solves: {BridgeStructures.SolveTimes.Summary()}");
-            s_plansBySource = plansBySource;
-            s_plansByZone = plansByZone;
+            WorldGenerator world = WorldGenerator.instance;
+            BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+            using IDisposable once = StairStructures.DressedOnce();
+            try { Make(source => source.Plan(world, world.GetSeed())); }
+            finally { BiomeBlendedHeight.EndHeights(heights); }
         }
+    }
+
+    /// <summary>The plans made of every source's pieces (<paramref name="piecesOf"/>), under the gate: built whole, then published,
+    /// so a source that throws leaves no half-built plan behind for the next caller.</summary>
+    private static void Make(Func<IStructureSource, IEnumerable<StructurePiece>> piecesOf)
+    {
+        Builds++;
+        var plansByZone = new Dictionary<Vector2s, List<StructurePiece>>();
+        var plansBySource = new Dictionary<IStructureSource, Dictionary<Vector2s, List<StructurePiece>>>();
+        foreach (IStructureSource source in Sources)
+        {
+            var byZone = new Dictionary<Vector2s, List<StructurePiece>>();
+            plansBySource[source] = byZone;
+            int total = 0;
+            foreach (StructurePiece piece in piecesOf(source))
+            {
+                AddPieceToCache(piece, plansByZone, byZone);
+                total++;
+            }
+            if (total > 0)
+                Log.LogInfo($"{source.LogTag} planned {total} pieces across {byZone.Count} zones");
+        }
+        if (SearchStats.Enabled) Log.LogInfo($"[BRIDGES] site solves: {BridgeStructures.SolveTimes.Summary()}");
+        s_plansBySource = plansBySource;
+        s_plansByZone = plansByZone;
     }
 }

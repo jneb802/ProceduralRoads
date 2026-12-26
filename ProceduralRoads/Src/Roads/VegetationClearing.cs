@@ -1034,7 +1034,7 @@ public static class VegetationClearing
         bool ours = Version != 0 && Version == parent;
         // No record yet, or another network's: it starts afresh at this version (CarryOver).
         if (!ours) CarryOver(RoadSpatialGrid.RoadNetworkVersion);
-        HashSet<Vector2s>? reached = RoadSpatialGrid.ZonesChangedSince(parent);
+        RoadSpatialGrid.ZoneSet? reached = RoadSpatialGrid.ZonesChangedSince(parent);
         if (reached != null) OweAgain(reached, ours);
         if (!ours) return;
         Version = RoadSpatialGrid.RoadNetworkVersion;

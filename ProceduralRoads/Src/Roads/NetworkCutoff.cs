@@ -82,7 +82,7 @@ public static class NetworkCutoff
         internal Planning(HashSet<Vector2s> zones, float margin, bool endsExempt) { Zones = zones; Margin = margin; EndsExempt = endsExempt; }
     }
 
-    private static Planning s_planning = Planning.None;
+    private static volatile Planning s_planning = Planning.None;
 
     /// <summary>
     /// How far, in metres, a road fades in from the edge of a zone left as it is. At that edge the
@@ -461,10 +461,12 @@ public static class NetworkCutoff
         new(new HashSet<Vector2s>(zones), RoadSpatialGrid.ZoneReach(RoadConstants.RoadWidth), endsExempt: false);
 
     /// <summary>
-    /// Staged generation (StagedIslands, main thread, before an island left for later is started): the island plans round
+    /// Staged generation (StagedIslands, main thread, before an island left for later is started, and as a zone of one being
+    /// built is explored: what it plans from then on goes round it): the islands plan round
     /// the zones the published network leaves alone (<see cref="Excludes"/>: the set its first load captured and planned
     /// round) and <paramref name="explored"/>, the zones players generated while islands waited, as an automatic network
-    /// plans (<see cref="Automatic"/>). Replaced whole; the world, the excluded set and the record stay as they are (no new
+    /// plans (<see cref="Automatic"/>). Replaced whole, and only where the zones are others than before (what islands being built
+    /// remember of their searches holds for the zones they were made round, <see cref="PlanningStamp"/>); the world, the excluded set and the record stay as they are (no new
     /// network begins). Nothing else plans meanwhile: a staged queue refuses manual roads and operators' runs.
     /// </summary>
     internal static void PlanStaged(IEnumerable<Vector2s> explored)
@@ -472,7 +474,7 @@ public static class NetworkCutoff
         if (!Current) return;
         var zones = new HashSet<Vector2s>(s_excluded);
         zones.UnionWith(explored);
-        s_planning = Automatic(zones);
+        if (!zones.SetEquals(s_planning.Zones)) s_planning = Automatic(zones);
     }
 
     /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by

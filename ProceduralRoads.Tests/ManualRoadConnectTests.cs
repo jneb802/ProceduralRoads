@@ -44,11 +44,14 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadRules.AmbientForTests = Rules;
         RoadNetworkGenerator.ConfigureFinders(f => { f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
         ManualRoadCommands.Register();
+        // Every command runs at one time: a second run is within the first's window however long the test takes.
+        ManualRoadCommands.NowForTests = new DateTime(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
     }
 
     public void Dispose()
     {
         ManualRoadCommands.OffMainThread = null;
+        ManualRoadCommands.NowForTests = null;
         RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
         RoadRules.AmbientForTests = RoadRules.Plain;
         RoadNetworkGenerator.ConfigureFinders(null);
@@ -340,6 +343,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.True(ManualRoads.Busy);
         // The world holds still while the search runs (as for a generation), and lets go when its result is said.
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal(JoinHold.Hold.ManualRoad, JoinHold.Now);
         // What the search reads was prepared and sealed on this thread before it was handed off, as for a generation's workers.
         Assert.True(LocationLevelling.Sealed);
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);

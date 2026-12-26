@@ -17,18 +17,28 @@ public class PreparationParityTests
         internal int Kind;
         /// <summary>The reads each thread made, counted from every thread: the terrain is mapped on the island workers.</summary>
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<int,int> ReadThreads=new();
-        /// <summary>While set, a read east of x = 0 off <see cref="Preparer"/> waits until it is cleared (or 10 s pass).</summary>
+        /// <summary>While reset, a read east of x = 0 off <see cref="Preparer"/> waits until it is set.</summary>
         internal readonly ManualResetEventSlim Open=new(true);
         internal int Preparer=-1;
         /// <summary>Reads that waited on <see cref="Open"/>.</summary>
         internal int Held;
+        /// <summary>Set once the preparation is disposed of: a read begun after it is counted in <see cref="After"/>; those under
+        /// way are in <see cref="Reading"/>.</summary>
+        internal volatile bool Disposed;
+        internal int After, Reading;
         internal int Total => ReadThreads.Values.Sum();
         public override float GetHeight(float x,float z)
         {
             int me=Thread.CurrentThread.ManagedThreadId;
             ReadThreads.AddOrUpdate(me,1,(_,n)=>n+1);
-            if(x>0 && me!=Preparer && !Open.IsSet) { Interlocked.Increment(ref Held); Open.Wait(10000); }
-            return Kind==2 ? x<0?25:33 : Math.Abs(x)<24 ? Kind==1?29:20 : 40;
+            if(Disposed) Interlocked.Increment(ref After);
+            Interlocked.Increment(ref Reading);
+            try
+            {
+                if(x>0 && me!=Preparer && !Open.IsSet) { Interlocked.Increment(ref Held); Hang.For(Open,"the test did not let the eastern half go"); }
+                return Kind==2 ? x<0?25:33 : Math.Abs(x)<24 ? Kind==1?29:20 : 40;
+            }
+            finally { Interlocked.Decrement(ref Reading); }
         }
         public override Heightmap.Biome GetBiome(float x,float z,float oceanLevel=.02f,bool waterAlwaysOcean=false) => Kind==1?Heightmap.Biome.Swamp:Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float x,float z,out float weight,out float width) { weight=Kind==3 && Math.Abs(x)<24?1:0; width=48; }
@@ -64,23 +74,22 @@ public class PreparationParityTests
         using var preparation=new RoadPreparation(p=>RoadIslandDetector.DetectSteps(world,p,value=>result=value,minArea:1,worldRadius:256,rules:RoadRules.Default));
         int oldLimit=RoadPreparation.CheckpointsPerTickForTests;
         RoadPreparation.CheckpointsPerTickForTests=1;
-        var slices=new Dictionary<string,int>();
+        var slices=new Dictionary<string,int> {["Mapping island terrain"]=0};
         long mapped=0;
         try
         {
             while(preparation.Stage!="Mapping island terrain") Assert.False(preparation.Advance());
             world.Open.Reset(); world.ReadThreads.Clear();
-            var held=System.Diagnostics.Stopwatch.StartNew();
-            while(held.ElapsedMilliseconds<200 || mapped==0)
+            // Held, it ends slice after slice, however many are asked, once it has counted the western columns too.
+            Hang.Until(()=>mapped>0 && slices["Mapping island terrain"]>8,"the western columns were never counted",()=>
             {
-                Assert.True(held.ElapsedMilliseconds<5000,"the western columns were never counted");
                 Assert.False(preparation.Advance());
                 Assert.Null(result);
                 Assert.Equal("Mapping island terrain",preparation.Stage);
                 Assert.InRange(preparation.Completed,mapped,preparation.Total-1);
                 mapped=preparation.Completed;
                 slices.TryGetValue(preparation.Stage,out int count); slices[preparation.Stage]=count+1;
-            }
+            });
             Assert.False(world.ReadThreads.ContainsKey(me),"the terrain was read on the preparation's thread");
             Assert.NotEmpty(world.ReadThreads);
             world.Open.Set();
@@ -91,8 +100,6 @@ public class PreparationParityTests
             }
         }
         finally { world.Open.Set(); RoadPreparation.CheckpointsPerTickForTests=oldLimit; }
-        Assert.True(slices["Mapping island terrain"]>8,
-            "The preparation must wait for the mapping a frame at a time, not block until it is done.");
         Assert.Equal(Fingerprint(expected),Fingerprint(result!));
     }
     /// <summary>
@@ -101,7 +108,7 @@ public class PreparationParityTests
     /// and the river window the mapping opened is closed again.
     /// </summary>
     [Fact]
-    public void DisposingInTheMiddleOfTheMappingWaitsForItsRunsAndClosesTheRiverWindow()
+    public async System.Threading.Tasks.Task DisposingInTheMiddleOfTheMappingWaitsForItsRunsAndClosesTheRiverWindow()
     {
         var world=new Landscape {Kind=3}; using var scope=new ValheimWorldScope(); scope.WithWorld(world);
         world.Preparer=Thread.CurrentThread.ManagedThreadId;
@@ -113,15 +120,16 @@ public class PreparationParityTests
             while(preparation.Stage!="Mapping island terrain") Assert.False(preparation.Advance());
             world.Open.Reset();
             Assert.False(preparation.Advance());
-            Assert.True(SpinWait.SpinUntil(()=>world.Held>0,5000),"no run reached the held half");
-            Assert.True(SpinWait.SpinUntil(()=>RiverWeightReads.Indexed(world),5000),"the river window was not opened");
-            var disposing=new Thread(preparation.Dispose) {IsBackground=true}; disposing.Start();
-            Assert.False(disposing.Join(200),"the dispose did not wait for the held runs");
+            Hang.Until(()=>world.Held>0,"no run reached the held half");
+            Hang.Until(()=>RiverWeightReads.Indexed(world),"the river window was not opened");
+            int readingOnceDisposed=-1;
+            var disposing=new Beside(()=> { preparation.Dispose(); world.Disposed=true; readingOnceDisposed=world.Reading; });
+            disposing.WaitsOrEnds("the dispose neither waited nor ended");
+            Assert.False(disposing.Work.IsCompleted,"the dispose did not wait for the held runs");
             world.Open.Set();
-            Assert.True(disposing.Join(5000),"the dispose did not end once the runs were let go");
-            int reads=world.Total;
-            Thread.Sleep(100);
-            Assert.Equal(reads,world.Total);
+            await Hang.Ends(disposing.Work,"the dispose did not end once the runs were let go");
+            Assert.Equal(0,readingOnceDisposed);
+            Assert.Equal(0,world.After);
             Assert.False(RiverWeightReads.Indexed(world));
         }
         finally { world.Open.Set(); preparation.Dispose(); RoadPreparation.CheckpointsPerTickForTests=oldLimit; }

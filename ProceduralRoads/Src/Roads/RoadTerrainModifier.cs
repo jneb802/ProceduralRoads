@@ -412,8 +412,9 @@ public static class RoadTerrainModifier
         return RoadSpatialGrid.AppendsCarriedBy(applied) >= 0 && !RoadSpatialGrid.ZoneChangedSince(zone, applied);
     }
 
-    /// <summary>Write appended roads into the loaded zones at once (a manual road's command): stamped and pre-network
-    /// zones are left alone, and each zone gets only what it does not carry yet (OnTerrainCompilerReady).</summary>
+    /// <summary>Write appended roads into the loaded zones at once (a manual road's command, a staged island's publish): zones that
+    /// carry the network and those it leaves as they are (NetworkCutoff.Excludes) are left alone, and each other gets only what
+    /// it does not carry yet (OnTerrainCompilerReady).</summary>
     public static void ApplyAdditionsToLoadedZones()
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return;
@@ -520,15 +521,23 @@ public static class RoadTerrainModifier
         return WriteAnswer.Owed;
     }
 
+    private static int s_wroteLoaded = -1;
+    /// <summary>A loaded zone's terrain was written this frame (TerrainComp_Patch; not one the bake writes on terrain of its own).</summary>
+    internal static void NoteLoadedZoneWritten() => s_wroteLoaded = Time.frameCount;
+    /// <summary>Whether a zone loaded here was written this frame or the one before (<see cref="ApplyPendingTerrain"/>): the game
+    /// rebuilds its mesh and the grass round the player with it, and the work that can wait leaves those frames to it.</summary>
+    internal static bool WroteLoadedZone => s_wroteLoaded >= 0 && Time.frameCount - s_wroteLoaded is 0 or 1;
+
     /// <summary>
     /// Prefix of vanilla TerrainComp.ApplyToHeightmap. These heights already
     /// include location modifiers but not this compiler's deltas. Computing
     /// against WorldGenerator here would apply the location's shaping twice.
+    /// Whether it wrote.
     /// </summary>
-    public static void ApplyPendingTerrain(TerrainComp terrainComp, Heightmap heightmap, List<float> heights, RoadRules rules)
+    public static bool ApplyPendingTerrain(TerrainComp terrainComp, Heightmap heightmap, List<float> heights, RoadRules rules)
     {
         if (!s_pendingWrites.TryGetValue(terrainComp, out var request))
-            return;
+            return false;
         s_pendingWrites.Remove(terrainComp);
         // Ownership can change between queueing and rebuilding: the game
         // releases objects outside the player's active area, and a zone at the
@@ -547,7 +556,7 @@ public static class RoadTerrainModifier
             terrainComp.m_hmap != heightmap || terrainComp.m_nview == null ||
             !terrainComp.m_nview.IsValid() || !terrainComp.m_nview.IsOwner() ||
             (!request.Force && (NetworkCutoff.Excludes(request.Zone) || CarriesCurrentRoads(terrainComp))))
-            return;
+            return false;
 
         int gridSize = terrainComp.m_width + 1;
         int count = gridSize * gridSize;
@@ -556,14 +565,14 @@ public static class RoadTerrainModifier
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
                 $"Zone {request.Zone}: road terrain not written: height arrays do not match the compiler grid");
-            return;
+            return false;
         }
         for (int i = 0; i < count; i++)
             if (float.IsNaN(heights[i]) || float.IsInfinity(heights[i]))
             {
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning(
                     $"Zone {request.Zone}: road terrain not written: non-finite baseline height");
-                return;
+                return false;
             }
 
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -595,6 +604,7 @@ public static class RoadTerrainModifier
         WriteStats.Record(request.Zone, request.Version, System.Diagnostics.Stopwatch.GetTimestamp() - started, LastWriteOutcome);
         // Vanilla now applies our deltas to this very array and rebuilds its
         // collider. Do not Poke again from here: that would queue another rebuild.
+        return true;
     }
 
     /// <summary>
@@ -852,13 +862,15 @@ public static class RoadTerrainModifier
         // A road onto a location's landing (RoadLocationEntry): the only points that level
         // the ground inside a location's footprint, their own location's alone, and there only close to them.
         var entering = Entering(roadPoints);
-        float[]? onlyFill = only != null ? FillExtras(only, WorldGenerator.instance, rules) : null;
-        float[]? onlyShoulder = only != null ? ShoulderExtras(only, WorldGenerator.instance) : null;
+        FitPoints? onlyFit = only != null ? FitPoints.Of(only, FillExtras(only, WorldGenerator.instance, rules), ShoulderExtras(only, WorldGenerator.instance)) : null;
         var onlyCuts = only?.FindAll(rp => rp.cutOnly);
         var onlyEntering = only != null ? Entering(only) : null;
 
         for (int vz = 0; vz < context.GridSize; vz++)
         {
+            float rowZ = context.HeightmapPosition.z + (vz - context.TerrainComp.m_width / 2f) * context.VertexSpacing;
+            var near = new NearRow(fit, cuts, rowZ, rules.CullFarPoints);
+            NearRow? onlyNear = only != null ? new NearRow(onlyFit!, onlyCuts!, rowZ, cull: true) : null;
             for (int vx = 0; vx < context.GridSize; vx++)
             {
                 stats.VerticesChecked++;
@@ -866,7 +878,7 @@ public static class RoadTerrainModifier
                 Vector3 vertexWorldPos = new Vector3(
                     context.HeightmapPosition.x + (vx - context.TerrainComp.m_width / 2f) * context.VertexSpacing,
                     0f,
-                    context.HeightmapPosition.z + (vz - context.TerrainComp.m_width / 2f) * context.VertexSpacing);
+                    rowZ);
                 Vector2 vertexPos2D = new Vector2(vertexWorldPos.x, vertexWorldPos.z);
                 bool inside = RoadLocationProtection.Contains(vertexPos2D);
                 List<RoadSpatialGrid.RoadPoint> own = inside ? EnteringAt(vertexPos2D, entering) : NoPoints;
@@ -912,16 +924,15 @@ public static class RoadTerrainModifier
                 if (cutsIn && !(held.HasValue && seam <= 0f) && float.IsNaN(context.Placed[index])) continue;
                 if (only != null && !(inside
                         ? EnteringAt(vertexPos2D, onlyEntering!) is { Count: > 0 } onlyOwn && CalculateBlendedHeight(onlyOwn, vertexPos2D, baseHeight, bounded: true).InfluencingPoints > 0
-                          || (cutsIn && onlyCuts!.Count > 0 && !float.IsPositiveInfinity(LowestCut(onlyCuts, vertexPos2D)))
-                        : AnyReaches(only, vertexPos2D, onlyFill, onlyShoulder)
-                          || (onlyCuts!.Count > 0 && !float.IsPositiveInfinity(LowestCut(onlyCuts, vertexPos2D)))))
+                          || (cutsIn && !float.IsPositiveInfinity(LowestCut(onlyNear!.Cuts, vertexPos2D)))
+                        : onlyNear!.AnyReaches(vertexPos2D) || !float.IsPositiveInfinity(LowestCut(onlyNear.Cuts, vertexPos2D))))
                     continue;
                 // With no road point here the vertex keeps what the compiler already
                 // holds (an older road's cut, a player's digging): a staircase's cut
                 // added later must lower it from there, never lift it back up.
                 bool modified = context.TerrainComp.m_modifiedHeight[index];
                 float current = baseHeight + (modified ? context.TerrainComp.m_levelDelta[index] + context.TerrainComp.m_smoothDelta[index] : 0f);
-                float? written = WrittenDelta(vertexPos2D, baseHeight, current, inside, fit, cuts, own, out BlendResult blendResult);
+                float? written = WrittenDelta(vertexPos2D, baseHeight, current, inside, fit, cuts, own, out BlendResult blendResult, near: near);
                 if (held is float from)
                 {
                     // From the kept zone's ground to the road's (or the generator's ground, off the road): the kept zone's
@@ -1033,9 +1044,9 @@ public static class RoadTerrainModifier
     /// </summary>
     private static float? WrittenDelta(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
-        float? road = RoadWrite(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks);
+        float? road = RoadWrite(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks, near);
         if (StructureGround.Held(vertex) is not float held) return road;
         // The road's own delta where it leaves the held ground exactly: the ground a structure was laid on by this writer.
         if (road is float same && baseHeight + same == held) return same;
@@ -1057,11 +1068,11 @@ public static class RoadTerrainModifier
     /// else the road's earthwork and a staircase's cut (<see cref="RoadDelta"/>); null where they write none.</summary>
     private static float? RoadWrite(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
         blend = default;
         if (inside && entering.Count == 0 && !CutsInside(vertex, cuts)) return null;
-        return RoadDelta(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks);
+        return RoadDelta(vertex, baseHeight, current, inside, roadPoints, cuts, entering, out blend, walks, near);
     }
 
     /// <summary>
@@ -1115,7 +1126,7 @@ public static class RoadTerrainModifier
                 return 0f;
             }
             float Written(ZonePoints p, StairStructures.WalkFloor? walks) =>
-                RoadWrite(v, baseHeight, baseHeight, inside, p.Fit, p.Cuts, inside ? EnteringAt(v, p.Entering) : NoPoints, out _, walks) ?? 0f;
+                RoadWrite(v, baseHeight, baseHeight, inside, p.Fit, p.Cuts, inside ? EnteringAt(v, p.Entering) : NoPoints, out _, walks, p.Near(z)) ?? 0f;
             return Written(points.with, m_road.Walks) - Written(points.without, null);
         }
     }
@@ -1131,9 +1142,60 @@ public static class RoadTerrainModifier
         public readonly FitPoints Fit;
         public readonly List<RoadSpatialGrid.RoadPoint> Cuts;
         public readonly List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)> Entering;
+        private readonly bool m_cull;
+        private readonly Dictionary<int, NearRow> m_rows = new();
+        /// <summary>Those that can reach the whole-metre vertices at <paramref name="z"/>. One caller at a time.</summary>
+        public NearRow Near(int z)
+        {
+            if (!m_rows.TryGetValue(z, out NearRow? row)) m_rows[z] = row = new NearRow(Fit, Cuts, z, m_cull);
+            return row;
+        }
         public ZonePoints(List<RoadSpatialGrid.RoadPoint> all, WorldGenerator? world, RoadRules rules)
         {
+            m_cull = rules.CullFarPoints;
             All = all; Fill = FillExtras(all, world, rules); Shoulder = ShoulderExtras(all, world); Fit = FitPoints.Of(all, Fill, Shoulder); Cuts = all.FindAll(rp => rp.cutOnly); Entering = RoadTerrainModifier.Entering(all);
+        }
+    }
+
+    /// <summary>A zone's points that can reach a vertex on one row across it (the vertices at one z): what
+    /// <see cref="WrittenDelta"/> reads there in their stead, the same ground to the bit. A staircase puts hundreds of cuts
+    /// in a zone, and each reaches a few metres.</summary>
+    private sealed class NearRow
+    {
+        private readonly FitPoints m_points;
+        /// <summary>The cuts within their reach of the row, in the zone's order.</summary>
+        public readonly List<RoadSpatialGrid.RoadPoint> Cuts;
+        /// <summary>The points the fit reads (<see cref="BlendedHeight"/>), by index in the zone's order; null: all of them, where
+        /// the far ones are not passed over (RoadRules.CullFarPoints).</summary>
+        public readonly int[]? Fit;
+        public readonly int FitCount;
+
+        public NearRow(FitPoints points, List<RoadSpatialGrid.RoadPoint> cuts, float z, bool cull)
+        {
+            m_points = points;
+            // A little over each one's reach, for rounding: a point kept that reaches nothing changes nothing.
+            Cuts = cuts.Count == 0 ? cuts : cuts.FindAll(c => FloatBits.Abs(c.p.y - z) <= Mathf.Sqrt(c.w2) * 0.5f + CutBatterReach + 0.01f);
+            if (!cull) return;
+            var fit = new int[points.Count];
+            int n = 0;
+            for (int k = 0; k < points.Count; k++)
+                if ((points.Levelled[k] || points.PaintOnly[k]) && FloatBits.Abs(points.Y[k] - z) <= points.Far[k]) fit[n++] = k;
+            Fit = fit;
+            FitCount = n;
+        }
+
+        /// <summary>Whether any of the points may reach the vertex at <paramref name="vertex"/>, on this row: the vertices an
+        /// incremental write rewrites, every one whose fit those points enter (<see cref="BlendedHeight"/>, the road's last
+        /// stretch past an end).</summary>
+        public bool AnyReaches(Vector2 vertex)
+        {
+            for (int j = 0; j < FitCount; j++)
+            {
+                int k = Fit![j];
+                float dx = m_points.X[k] - vertex.x, dy = m_points.Y[k] - vertex.y;
+                if (dx * dx + dy * dy < m_points.FarSq[k]) return true;
+            }
+            return false;
         }
     }
 
@@ -1200,12 +1262,12 @@ public static class RoadTerrainModifier
     /// none.</summary>
     private static float? RoadDelta(Vector2 vertex, float baseHeight, float current, bool inside, FitPoints roadPoints,
         List<RoadSpatialGrid.RoadPoint> cuts, List<RoadSpatialGrid.RoadPoint> entering, out BlendResult blend,
-        StairStructures.WalkFloor? walks = null)
+        StairStructures.WalkFloor? walks = null, NearRow? near = null)
     {
         blend = inside
             ? CalculateBlendedHeight(entering, vertex, baseHeight, bounded: true)
-            : BlendedHeight(roadPoints, vertex, baseHeight);
-        float cut = (!inside || CutsInside(vertex, cuts)) && cuts.Count > 0 ? CutAt(cuts, vertex, walks) : float.PositiveInfinity;
+            : BlendedHeight(roadPoints, vertex, baseHeight, only: near?.Fit, onlyCount: near?.FitCount ?? 0);
+        float cut = (!inside || CutsInside(vertex, cuts)) && cuts.Count > 0 ? CutAt(near?.Cuts ?? cuts, vertex, walks) : float.PositiveInfinity;
         if (blend.InfluencingPoints == 0 && float.IsPositiveInfinity(cut)) return null;
         float finalHeight = blend.InfluencingPoints == 0 ? current : RoadTarget(blend, vertex, baseHeight);
         bool cutHere = cut < finalHeight;
@@ -1393,7 +1455,7 @@ public static class RoadTerrainModifier
                 float? written = roadSurface
                     ? RoadLevelDelta(inside ? CalculateBlendedHeight(entering, v, baseHeight, bounded: true)
                         : BlendedHeight(points.Fit, v, baseHeight), v, baseHeight)
-                    : WrittenDelta(v, baseHeight, baseHeight, inside, points.Fit, points.Cuts, entering, out _, zones.Walks);
+                    : WrittenDelta(v, baseHeight, baseHeight, inside, points.Fit, points.Cuts, entering, out _, zones.Walks, points.Near(z));
                 if (written is float delta) h = baseHeight + delta;
             }
             heights[key] = h;
@@ -1486,8 +1548,9 @@ public static class RoadTerrainModifier
     internal static float LowestCut(IReadOnlyList<Vector3> cuts, Vector2 vertex)
     {
         float lowest = float.PositiveInfinity;
-        foreach (Vector3 c in cuts)
+        for (int i = 0; i < cuts.Count; i++)
         {
+            Vector3 c = cuts[i];
             float h = CutHeightAt(new Vector2(c.x, c.z), c.y, StairLayout.CutRadius, vertex);
             if (h < lowest) lowest = h;
         }
@@ -2073,17 +2136,6 @@ public static class RoadTerrainModifier
 
     /// <summary>A thread's own reader of a road's height as it will stand (<see cref="RoadHeightNear"/>).</summary>
     [System.ThreadStatic] private static RoadSpatialGrid.SurfaceReader? t_storedSurface;
-
-    /// <summary>Whether any road point of <paramref name="points"/> may reach the vertex at <paramref name="vertex"/>
-    /// (<see cref="Reaches"/>): the vertices an incremental write rewrites, every one whose fit those points enter
-    /// (<see cref="CalculateBlendedHeight"/>, the road's last stretch past an end).</summary>
-    private static bool AnyReaches(List<RoadSpatialGrid.RoadPoint> points, Vector2 vertex, float[]? fill, float[]? shoulder = null)
-    {
-        float widest = WidestMargin();
-        for (int k = 0; k < points.Count; k++)
-            if ((points[k].Levelled || points[k].paintOnly) && Reaches(points[k], (points[k].p - vertex).sqrMagnitude, Mathf.Min(RoadEarthworkNoise.FillSpreadMax, (fill != null ? fill[k] : 0f) + (shoulder != null ? shoulder[k] : 0f)), widest)) return true;
-        return false;
-    }
 
     /// <summary>The widest margin any road point can have past its half width and fill spread: the noise at its widest and
     /// the widest batter (<see cref="Reaches"/>).</summary>

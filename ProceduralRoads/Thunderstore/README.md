@@ -42,8 +42,8 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`.
 | `RequiredLocations` | *(empty)* | | Comma-separated list of location names that are always destinations, past `WorldDestinationBudget`; an island holding one always gets roads (unless `IslandRoadPercentage` is 0). A listed name counts as a custom location too. |
 | `ExcludedDestinationBiomes` | AshLands, DeepNorth | biome names, comma-separated, or None | Biomes whose locations are never chosen as destinations. Roads may still pass through them. Ashlands and Deep North islands hold no other biome, so with the default list roads do not reach them at all. |
 | `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What the first load of a world explored before it had roads does. A dedicated server takes IncludeExplored when set to Ask. |
-| `StagedGeneration` | Off | On, Off | On: a new world's first load builds the starter island and the islands within `StagedFirstLoadRadius`, then lets players in while every other island's roads are built in the background (the same roads, only built later). Off: every island's roads are built before play. For dedicated servers; a world hosted from the game always works as On, with **Play now** on the loading screen (waiting there builds every island first). While islands are being built, `road_generate` and `road_regen_islands` are refused until it is done, and manual roads work only on islands already built. A world saved, quit or crashed with islands still waiting finishes them in the background when it loads again. |
-| `StagedFirstLoadRadius` | 2000 | 0-20000 | A hosted world's first load, and a dedicated server's with `StagedGeneration` On: how far from the spawn, in metres, an island may be for its roads to be built before play. The starter island always is; 0 builds it alone. |
+| `StagedGeneration` | Off | On, Off | On: a new world's first load builds the starter island and any island within `StagedFirstLoadRadius`, then lets players in while every other island's roads are built in the background (the same roads, only built later). Off: every island's roads are built before play. For dedicated servers; a world hosted from the game always works as On, with **Play now** on the loading screen (waiting there builds every island first). While islands are being built, `road_generate` and `road_regen_islands` are refused until it is done, and manual roads work only on islands already built. A world saved, quit or crashed with islands still waiting finishes them in the background when it loads again. |
+| `StagedFirstLoadRadius` | 300 | 0-20000 | A hosted world's first load, and a dedicated server's with `StagedGeneration` On: how far from the starter island, in metres, shore to shore, another island may be for its roads to be built before play. The starter island always is; 0 builds it alone. |
 | `Weathered` (section Structures) | true | true, false | Whether road structures (bridges, Dvergr viaducts, and staircases) are built as old ruins players can repair (some pieces missing, every piece worn); when false, they are built whole and at full health (a bridge's gap for boats stays open either way). Saved with the network when it is generated. |
 | `Enabled`, `InstanceID` (section Analytics) | On, random | | One anonymous ping when the game starts; set `Enabled` to Off to stop it. |
 
@@ -51,7 +51,7 @@ Settings apply when roads are next generated, never to roads already built (Weat
 
 ## Staged generation
 
-Islands left for the background are built the slowest first until a player is in the world, then nearest a player, using the processor cores the game leaves spare and pausing while the frame rate is low. `road_staged` says what is left. Islands in progress keep checkpoints in `<world>.roads-checkpoints/` inside the world's save folder: it is deleted once every island is built, is safe to delete, and need not be backed up. A game or mod update starts the islands that were in progress again.
+Islands left for the background are built nearest the world's centre first until a player is in the world, then nearest a player, using the processor cores the game leaves spare and pausing while the frame rate is low. `road_staged` says what is left. Islands in progress keep checkpoints in `<world>.roads-checkpoints/` inside the world's save folder: it is deleted once every island is built, is safe to delete, and need not be backed up. A game or mod update starts the islands that were in progress again.
 
 $1
 Even with IslandRoadPercentage set to 100, some islands may not receive roads. This setting controls which islands the mod *attempts* to place roads on, but road generation can still fail for several reasons:
@@ -65,7 +65,7 @@ To improve road coverage, try raising `WorldDestinationBudget` and adding locati
 
 ## Console Commands
 
-`road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone. The others need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
+`road_status`, `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone (including multiplayer clients). You can also open the **F2** menu anytime to view background road generation progress, worker count, and RAM usage. The other commands need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
 
 | Command | Description |
 |---------|-------------|
@@ -74,9 +74,10 @@ To improve road coverage, try raising `WorldDestinationBudget` and adding locati
 | `road_connect [x z] [budget <steps>] [force]` | Join the network on your island from where you stand (or x z). |
 | `road_path x,z x,z ... [budget <steps>] [force]` | Build a road through the given points in order. |
 | `road_mark add\|list\|undo\|build\|clear\|cancel` | Collect waypoints while exploring, then build a road through them; `cancel` stops a running search. |
-| `road_progress` | Generation phase and island count. |
+| `road_status` | Detailed generation progress, active island stages, workers, RAM usage, and terrain bake (works on server and multiplayer clients). |
+| `road_progress` | Generation phase, island count, and active staged summary. |
 | `road_topology [all]`, `road_topology_nearest [radius]` | The road network as other mods see it, and the road nearest you. |
-| `road_staged` | While islands are built in the background (a hosted world after Play now, or `StagedGeneration` On): islands left, the ones being built, and failures. |
+| `road_staged` | While islands are built in the background (a hosted world after Play now, or `StagedGeneration` On): islands left, active islands, worker/RAM state, and failures. |
 | `road_pins` | Place map pins at road start points. |
 | `road_islands` | Detect islands and place pins at their centers. |
 | `road_clearpins` | Remove all map pins added by ProceduralRoads. |

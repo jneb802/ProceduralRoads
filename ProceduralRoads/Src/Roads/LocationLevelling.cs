@@ -98,6 +98,9 @@ public static class LocationLevelling
     public static System.Action? Prime;
     internal static System.Func<RoadPreparation,System.Collections.Generic.IEnumerable<bool>>? PrimeIncremental;
     internal static System.Func<bool>? CanPrimeIncrementally;
+    /// <summary>The locations' footprint index alone, built as a preparation's steps, a location prefab a step
+    /// (LocationPrefabLevelling.PrimeFootprintSteps); null where the game's prefabs are not read.</summary>
+    internal static System.Func<RoadPreparation, System.Collections.Generic.IEnumerable<bool>>? PrimeFootprints;
 
     /// <summary>Set once Prime has run, on the main thread, before any island
     /// worker starts; cleared when they are all finished.

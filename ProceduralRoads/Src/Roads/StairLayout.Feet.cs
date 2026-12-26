@@ -327,8 +327,8 @@ public static partial class StairLayout
         int pieces = plan.Pieces.Count, clearances = plan.Clearances.Count;
         SunkStair(plan, kit, foot, heading, height, lanes, ground);
         int added = plan.Pieces.Count - pieces, addedClearances = plan.Clearances.Count - clearances;
-        FirstInWalkingOrder(plan.Pieces, new List<int> { pieces, plan.Pieces.Count });
-        FirstInWalkingOrder(plan.Clearances, new List<int> { clearances, plan.Clearances.Count });
+        if (pieces > 0) FirstInWalkingOrder(plan.Pieces, new List<int> { pieces, plan.Pieces.Count });
+        if (clearances > 0) FirstInWalkingOrder(plan.Clearances, new List<int> { clearances, plan.Clearances.Count });
         if (plan.LastRowPieces >= 0) { plan.LastRowPieces += added; plan.LastRowClearances += addedClearances; }
         plan.SunkPieces = added; plan.SunkClearances = addedClearances;
         plan.Foot = new Vector3(foot.x, height, foot.y);

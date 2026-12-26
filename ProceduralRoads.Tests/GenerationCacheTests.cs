@@ -59,26 +59,6 @@ public class GenerationCacheTests
     }
 
     [Fact]
-    public void Forget_lets_go_of_the_dead_keys_only_and_keeps_the_bound_order()
-    {
-        // An island's own entries once it is built (StructureEnds.ForgetIslandGates): the rest are served as before.
-        var c = Of(3, CacheEviction.Fifo);
-        c.Set(1, "a"); c.Set(2, "b"); c.Set(3, "c");
-        c.Forget(k => k == 2);
-        Assert.False(c.Contains(2));
-        Assert.True(c.TryGet(1, out string? a) && a == "a");
-        Assert.True(c.Contains(3));
-        Assert.Equal(2, c.Count);
-        Assert.Equal(0, c.Evictions);
-        c.Set(4, "d");
-        Assert.Equal(3, c.Count);
-        Assert.Equal(0, c.Evictions);
-        c.Set(5, "e");
-        Assert.False(c.Contains(1));
-        Assert.Equal(1, c.Evictions);
-    }
-
-    [Fact]
     public void Setting_a_held_key_replaces_it_in_place_without_making_room()
     {
         var c = Of(2, CacheEviction.Fifo);

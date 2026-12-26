@@ -57,6 +57,7 @@ public static partial class RoadNetworkGenerator
             // The destinations as the routing had them (its replacements appended), in the caller's list.
             locations.Clear(); locations.AddRange(route.Locations);
             t_restsRefusedEnds!.UnionWith(route.RestsRefused);
+            ShowBuiltOn(route, rules);
         }
         else
         {
@@ -99,12 +100,13 @@ public static partial class RoadNetworkGenerator
         // own, built exactly as the serial one is; the cost of a pair does not
         // depend on which finder asked.
         var activity=IslandActivity;
-        var sharedCrossings = new RoadPathfinder.IslandCrossingCache();
-        finder.ShareIslandCrossings(sharedCrossings);
-        using var pricers = new System.Threading.ThreadLocal<RoadPathfinder>(
-            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), finder.Rules); f.Activity = activity; f.ShareIslandCrossings(sharedCrossings); return f; }, trackAllValues: true);
-        try
-        {
+        IslandMemos memos = IslandMemos.For(world, finder.Rules);
+        finder.Share(memos);
+        // Only a round's pricing asks them (RoadConnectionPlanner.Begin): made as it begins and let go of as it ends, what they
+        // found of the terrain kept in the island's memos. The roads are then built one after another on this thread's own.
+        System.Threading.ThreadLocal<RoadPathfinder>? pricers = null;
+        System.Threading.ThreadLocal<RoadPathfinder> NewPricers() => new(
+            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), finder.Rules); f.Activity = activity; f.Share(memos); return f; }, trackAllValues: true);
         // Every pair's price, kept for a location's second attempt (ReachOffLevel): its cheapest road from a location already
         // reached, without searching the pairs again.
         var prices = route.Prices;
@@ -116,18 +118,24 @@ public static partial class RoadNetworkGenerator
         float? Price(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
         {
             if (asked.TryGetValue((a.Position, b.Position), out float? known) || asked.TryGetValue((b.Position, a.Position), out known)) return known;
-            float? cost = WithIslandNetworkVersion(pricingVersion, () => CrossIslandReads.On(island,()=>PriceAs(a,b)));
+            bool searched = false;
+            float? cost = WithIslandNetworkVersion(pricingVersion, () => CrossIslandReads.On(island,()=>PriceAs(a,b,out searched)));
             asked[(a.Position, b.Position)] = cost;
+            // Kept as it goes (RouteCheckpoint): pricing an island can take many minutes. Only on the island's own thread, which
+            // prices among the others; what they price meanwhile is kept with it, or with the next.
+            if (searched) RouteCheckpoint?.Invoke(route);
             return cost;
         }
-        float? PriceAs(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b)
+        float? PriceAs(RoadConnectionPlanner.Location a,RoadConnectionPlanner.Location b,out bool searched)
         {
+            searched = false;
             RoadLifecycleManager.ThrowIfCancellationRequested();
             // A background island's pause point (low frame rate): nothing is held here.
             StagedIslands.WaitWhilePaused();
             Vector2 from=Ground(a),to=Ground(b);
             if (OpenSeaOnLine(world,from,to)) return null;
-            var pricer = RoadParallel.PricingWorkers > 1 ? pricers.Value! : finder;
+            var pricer = RoadParallel.PricingWorkers > 1 ? pricers!.Value! : finder;
+            searched = true;
             var path=pricer.FindPath(from,to,pricer.PricingIterations,new RoadLocationProtection.Targets(Location(a),Location(b)));
             float? cost = path != null && path.Count>=2 ? pricer.LastPathCost : null;
             if (cost is float c && !float.IsNaN(c) && !float.IsInfinity(c)) prices[(a.Position, b.Position)] = c;
@@ -144,13 +152,16 @@ public static partial class RoadNetworkGenerator
         // written to the island's network since, it fails again the same way (FailedJoins), so it is not run again.
         var joins = new FailedJoins(Join, route.FailedJoins);
         route.Joins = joins;
-        // The routing's checkpoint (RouteCheckpoint): after a step that wrote a road, its bookkeeping done, or where forced (a
-        // round priced). Never inside a step: a join's refused tries and the road it then builds are one step.
+        // The routing's checkpoint (RouteCheckpoint): after a step that wrote a road or searched for one in vain (what failed is not
+        // tried again), its bookkeeping done, or where forced (a round priced). Never inside a step: a join's refused tries and the
+        // road it then builds are one step.
         int written = m_islandRoads;
+        long searches = finder.SearchesAsked;
         void Stepped(bool priced = false)
         {
-            if (!priced && m_islandRoads == written) return;
+            if (!priced && m_islandRoads == written && finder.SearchesAsked == searches) return;
             written = m_islandRoads;
+            searches = finder.SearchesAsked;
             RouteCheckpoint?.Invoke(route);
         }
         // One round of the planner over these locations (the start first), then the second attempt for each Location from
@@ -161,9 +172,17 @@ public static partial class RoadNetworkGenerator
             if (!round.Connected && round.Connection == null)
             {
                 pricingVersion = IslandNetworkVersion;
-                round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
-                    (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
-                    settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
+                using (pricers = NewPricers())
+                {
+                    try
+                    {
+                        round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
+                            (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                            settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
+                    }
+                    finally { foreach (var pricer in pricers.Values) pricer.LetGo(); }
+                }
+                pricers = null;
                 round.Connected = round.Connection == null;
                 if (!round.Connected) Stepped(priced: true);
             }
@@ -284,11 +303,6 @@ public static partial class RoadNetworkGenerator
             Log.LogDebug(FormattableString.Invariant(
                 $"Replacements, island {islandId}: target {target}, reached first {target - unreachedFirst}, replacements {tried[0]}/{reached[0]} then {tried[1]}/{reached[1]} (tried/reached), chosen reached {reachedNow} of target {target} ({locations.Count} chosen)"));
         }
-        // These are thrown away at the end of this island, so their memo
-        // counters have to be collected before they go.
-        foreach (var pricer in pricers.Values) pricer.FoldTerrainMemoCounters();
-        }
-        finally { finder.ShareIslandCrossings(null); }
     }
 
     /// <summary>
@@ -1038,9 +1052,11 @@ public static partial class RoadNetworkGenerator
             if (version != m_version) { m_failed.Clear(); m_version = version; }
             var key = (location.Name, location.Position, location.Radius, HeightNeeded(new Vector2(location.Position.x, location.Position.z)));
             if (m_failed.Contains(key)) return false;
+            object goingRound = NetworkCutoff.PlanningStamp;
             if (m_join(location)) return true;
-            // A join that wrote to the network before it failed leaves a different network: nothing to remember.
-            if (IslandNetworkVersion == version) m_failed.Add(key);
+            // A join that wrote to the network before it failed leaves a different network: nothing to remember. Nor of one that land
+            // explored while it searched may have failed; one failed before fails still, with more to go round.
+            if (IslandNetworkVersion == version && ReferenceEquals(goingRound, NetworkCutoff.PlanningStamp)) m_failed.Add(key);
             return false;
         }
     }

@@ -341,8 +341,12 @@ public sealed class PierWeaveTests : IDisposable
         var end = new StructureEnds.End(new Vector2(0f, 0f), new Vector2(0f, 1f), 10f, 0);
         var block = new StairKeepOut.Box(new Vector2(2f, 1f), new Vector2(0f, 1f), 1f, 1f, 8f, 10f, StructurePieceKind.ViaductDeck);
         var over = new StairKeepOut.Box(new Vector2(-1.5f, 0.5f), new Vector2(0f, 1f), 0.5f, 0.5f, 10f, 11f, StructurePieceKind.ViaductDeck);
-        StairKeepOut? left = StairKeepOut.Leaving(new StairKeepOut(new[] { block, over }), end);
+        var own = new StairKeepOut(new[] { block, over });
+        StairKeepOut? left = StairKeepOut.Leaving(own, end);
         Assert.NotNull(left);
+        // It holds the deck's own boxes, not a copy of them.
+        var boxes = typeof(StairKeepOut).GetField("m_boxes", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.Same(boxes.GetValue(own), boxes.GetValue(left!));
         Assert.DoesNotContain(StairKeepOut.JoinWalks(end), w => left!.Meets(w));
         StairKeepOut.Box kept = Assert.Single(left!.Boxes);
         Assert.Equal(block.Centre, kept.Centre);
@@ -423,13 +427,14 @@ public sealed class PierWeaveTests : IDisposable
             var elsewhere = RoadCrossing.Between(new Vector2(150f, 150f), new Vector2(160f, 150f), 0f, new Vector2(155f, 150f), 0f, CrossingKind.Ford);
             var away = new StructureEnds.End(new Vector2(160f, 150f), new Vector2(-1f, 0f), 0f, 0);
             var asks = new (RoadCrossing? own, StructureEnds.End? at)[] { (null, null), (bridge, near), (bridge, far), (elsewhere, away) };
-            var regions = new (float, float, float, float)?[] { null, (-30f, -10f, 30f, 10f), (140f, 120f, 165f, 160f), (500f, 500f, 510f, 510f) };
+            var regions = new (float, float, float, float)?[] { (500f, 500f, 510f, 510f), (140f, 120f, 165f, 160f), (-30f, -10f, 30f, 10f), null };
 
             static string Key(StairKeepOut.Box b) => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind} {b.From}");
             void Agree(string when)
             {
-                foreach (var (own, at) in asks)
-                    foreach (var region in regions)
+                // The regions first, far to near, before the walk that asks everywhere: a structure is solved as one comes near it, afresh all are.
+                foreach (var region in regions)
+                    foreach (var (own, at) in asks)
                     {
                         StairKeepOut.ForUncachedParts = true;
                         StairKeepOut? fresh = StairKeepOut.ForWalk(world, own, at, region, out string freshParts, TestRecord.Current);
@@ -451,6 +456,8 @@ public sealed class PierWeaveTests : IDisposable
             run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 145f) });
             Agree("its pieces changed");
             // An island's thread sees its own staircases and none's; the main thread sees every island's.
+            IslandMemos.Begin(2);
+            IslandMemos.Begin(3);
             CrossIslandReads.Current = 2;
             Agree("on island 2's thread");
             var other = new StairRun { From = new Vector2(-150f, 140f), To = new Vector2(-150f, 130f), Width = 2f };
@@ -467,6 +474,8 @@ public sealed class PierWeaveTests : IDisposable
         finally
         {
             CrossIslandReads.Current = 0;
+            IslandMemos.End(2);
+            IslandMemos.End(3);
             StairKeepOut.ForUncachedParts = false;
         }
     }
@@ -525,8 +534,123 @@ public sealed class PierWeaveTests : IDisposable
         static string Key(StairKeepOut.Box b) => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind}");
     }
 
-    /// <summary>A structure's bodies are kept by the island that asked (StairKeepOut.OfStructure, DeckModel, Leaving: CrossIslandReads.Me
-    /// in every key) and let go of when that island is built (StairKeepOut.ForgetIsland, from RoadNetworkGenerator.LetGoOfIsland): the
+    /// <summary>Every body of <paramref name="c"/>'s structure stands in the box read from its crossing alone (BridgeStructures.BoxOf).</summary>
+    internal static void StandsInItsBox(RoadCrossing c, WorldGenerator world)
+    {
+        var (low, high) = BridgeStructures.BoxOf(c);
+        foreach (StairKeepOut.Box b in StairKeepOut.Built(c, world, RoadRules.OfNetwork)!.Boxes)
+        {
+            float r = Mathf.Sqrt(b.HalfU * b.HalfU + b.HalfV * b.HalfV);
+            Assert.True(b.Centre.x - r >= low.x && b.Centre.x + r <= high.x && b.Centre.y - r >= low.y && b.Centre.y + r <= high.y,
+                $"{b.Kind} at {b.Centre} stands outside {low} - {high}");
+        }
+    }
+
+    /// <summary>A walk has the bodies solved only of the structures it comes near: three bridges laid, a walk by one solves that one, one
+    /// far from all of them none, and one asked everywhere all; its bodies are those it has where all are solved beforehand.</summary>
+    [Fact]
+    public void AWalkSolvesOnlyTheStructuresItComesNear()
+    {
+        var world = new RiverWorld { Sea = true };
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-280, -280), Max = new Vector2(280, 280) };
+        for (int x = -35; x <= 35; x++) for (int z = -35; z <= 35; z++) island.Cells.Add(new Vector2Int(x, z));
+        foreach (float z in new[] { -160f, 0f, 160f })
+            ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100f, z), new Vector2(100f, z) }, false, new[] { island }), RoadRules.OfNetwork);
+        Assert.Equal(3, RoadNetworkGenerator.LaidStructures().Count);
+        foreach (RoadCrossing bridge in RoadNetworkGenerator.LaidStructures()) StandsInItsBox(bridge, world);
+        ManualRoads.ForgetSearch();
+        int Solved((float, float, float, float)? region)
+        {
+            StairKeepOut.ForUncachedParts = true;
+            StairKeepOut? all = StairKeepOut.ForWalk(world, null, null, region, out string allParts, RoadRules.OfNetwork);
+            StairKeepOut.ForUncachedParts = false;
+            ManualRoads.ForgetSearch();
+            StairKeepOut? near = StairKeepOut.ForWalk(world, null, null, region, out _, RoadRules.OfNetwork);
+            Assert.Equal(all?.Boxes.Select(Key), near?.Boxes.Select(Key));
+            int solved = IslandMemos.Mine.Structures.Count;
+            ManualRoads.ForgetSearch();
+            return solved;
+        }
+        try
+        {
+            Assert.Equal(0, Solved((180f, -20f, 200f, 20f)));
+            Assert.Equal(1, Solved((-10f, -5f, 10f, 5f)));
+            Assert.Equal(3, Solved(null));
+        }
+        finally { StairKeepOut.ForUncachedParts = false; }
+
+        static string Key(StairKeepOut.Box b) => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind} {b.From}");
+    }
+
+    /// <summary>What a later manual road keeps out of is a bridge as it stands: its kit chosen, its ends met and cut, the ground its road
+    /// left. Not the bodies the road's own search solved before any of that, asked here as the search and its checks ask them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALaterManualRoadReadsABridgeAsItStands(bool budget)
+    {
+        var world = new RiverWorld();
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-280, -280), Max = new Vector2(280, 280) };
+        for (int x = -35; x <= 35; x++) for (int z = -35; z <= 35; z++) island.Cells.Add(new Vector2Int(x, z));
+        RoadRules rules = budget ? ManualRoads.SearchRules(RoadRules.Plain, 2 * RoadRules.Plain.ManualPathfindingMaxIterations) : RoadRules.Plain;
+        var across = ManualRoads.Prepare(rules, new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { island });
+        RoadCrossing bridge = Assert.Single(across.NewCrossings, c => c.Kind == CrossingKind.Bridge);
+        string searched = Key(StairKeepOut.OfStructure(bridge, world, whole: true, rules));
+        StairKeepOut.OfStructure(bridge, world, whole: false, rules);
+        ManualRoads.Commit(across, RoadRules.OfNetwork);
+
+        Assert.True(BridgeStructures.Chosen(bridge.Kit), "the bridge's kit is not chosen as it is built");
+        string stands = Key(StairKeepOut.Built(bridge, world, RoadRules.OfNetwork));
+        Assert.NotEqual(searched, stands);
+        // The walks' reading of the network, whole, and the deck later roads pass under.
+        Assert.Equal(stands, Key(StairKeepOut.OfStructure(bridge, world, whole: true, RoadRules.OfNetwork)));
+        Assert.Equal(stands, Key(StairKeepOut.ForWalk(world, null, null, out _, RoadRules.OfNetwork)));
+        Assert.Equal(Key(StairKeepOut.Built(bridge, world, RoadRules.OfNetwork, whole: false)), Key(Assert.Single(RoadNetworkGenerator.LaidUndersForTests())!.Bodies));
+
+        static string Key(StairKeepOut? k) => string.Join(Environment.NewLine, k!.Boxes.Select(b => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind}")).OrderBy(s => s, StringComparer.Ordinal));
+    }
+
+    private static StairRun Supported(int island)
+    {
+        var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = 2f, Island = island };
+        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 135f) });
+        return run;
+    }
+
+    /// <summary>An island built lets go of the parts its worker's walks read, held till then by the worker's buffers, which the run
+    /// keeps to its end, and of its own staircases' bodies, no other island's.</summary>
+    [Fact]
+    public void AnIslandsEndLetsGoOfItsWorkersWalks()
+    {
+        var world = new RiverWorld();
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        StairRun[] runs = { Supported(3), Supported(4) };
+        var bodies = Array.ConvertAll(runs, run => StairKeepOut.OfSupports(run));
+        var held = Walked(world);
+        StairKeepOut.ForgetIsland(3);
+        Assert.NotSame(bodies[0], StairKeepOut.OfSupports(runs[0]));
+        Assert.Same(bodies[1], StairKeepOut.OfSupports(runs[1]));
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(held.IsAlive);
+        RoadNetworkGenerator.ReleaseGenerationResources();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference Walked(WorldGenerator world)
+    {
+        StairKeepOut.ForWalk(world, null, null, out _, TestRecord.Current);
+        object scratch = typeof(StairKeepOut).GetField("t_network", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        return new WeakReference(scratch.GetType().GetField("Network")!.GetValue(scratch)!);
+    }
+
+    /// <summary>A structure's bodies are kept for the island that asked (StairKeepOut.OfStructure, DeckModel, Leaving: IslandMemos)
+    /// and let go of when that island is built (IslandMemos.End, from RoadNetworkGenerator.LetGoOfIsland): the
     /// same bridge asked on island 1 and island 2 gets each island its own sets, the same boxes; island 1 built forgets its own and
     /// none of island 2's; asked again, they are made as they were.</summary>
     [Fact]
@@ -542,6 +666,8 @@ public sealed class PierWeaveTests : IDisposable
             RoadCrossing bridge = Assert.Single(across.NewCrossings, c => c.Kind == CrossingKind.Bridge);
             var (end, _) = BridgeStructures.Ends(bridge, world, TestRecord.Current);
             StairKeepOut.Reset();
+            IslandMemos.Begin(1);
+            IslandMemos.Begin(2);
             (StairKeepOut? model, StairKeepOut? deck, StairKeepOut? leaving) Ask(int on) => CrossIslandReads.On(on, () =>
             {
                 StairKeepOut? m = StairKeepOut.DeckModel(bridge, world, TestRecord.Current);
@@ -553,24 +679,27 @@ public sealed class PierWeaveTests : IDisposable
             Assert.NotNull(one.model);
             Assert.NotNull(one.deck);
             Assert.Same(one.model, Ask(1).model);
-            int kept = StairKeepOut.KeptForIsland(1);
+            int kept = IslandMemos.Held(1);
             Assert.Equal(3, kept);
             var two = Ask(2);
             Assert.NotSame(one.model, two.model);
             Assert.NotSame(one.deck, two.deck);
             Assert.Equal(one.model!.Boxes.Select(Key), two.model!.Boxes.Select(Key));
             Assert.Equal(one.deck!.Boxes.Select(Key), two.deck!.Boxes.Select(Key));
-            Assert.Equal(kept, StairKeepOut.KeptForIsland(2));
+            Assert.Equal(kept, IslandMemos.Held(2));
 
-            StairKeepOut.ForgetIsland(1);
-            Assert.Equal(0, StairKeepOut.KeptForIsland(1));
-            Assert.Equal(kept, StairKeepOut.KeptForIsland(2));
+            IslandMemos.End(1);
+            Assert.Equal(0, IslandMemos.Held(1));
+            Assert.Equal(kept, IslandMemos.Held(2));
             Assert.Same(two.model, Ask(2).model);
+            IslandMemos.Begin(1);
             var again = Ask(1);
             Assert.NotSame(one.model, again.model);
             Assert.Equal(one.model.Boxes.Select(Key), again.model!.Boxes.Select(Key));
             Assert.Equal(one.deck.Boxes.Select(Key), again.deck!.Boxes.Select(Key));
             Assert.Equal(one.leaving?.Boxes.Select(Key), again.leaving?.Boxes.Select(Key));
+            IslandMemos.End(1);
+            IslandMemos.End(2);
         }
 
         static string Key(StairKeepOut.Box b) => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind}");
@@ -675,8 +804,10 @@ public sealed class PierWeaveTests : IDisposable
     /// <summary>A river 40 m wide between 33 m banks over Meadows (ManualRoadPipelineTests' river).</summary>
     private sealed class RiverWorld : WorldGenerator
     {
+        /// <summary>Deep sea between strips of land 120 m wide, one every 160 m of z: no road goes round over another's bridge.</summary>
+        public bool Sea;
         public override float GetHeight(float wx, float wy) =>
-            Mathf.Abs(wx) > 300f || Mathf.Abs(wy) > 300f ? 0f : Mathf.Abs(wx) < 20f ? 22f : 33f;
+            Mathf.Abs(wx) > 300f || Mathf.Abs(wy) > 300f || Sea && Mathf.Abs(wy - 160f * Mathf.Round(wy / 160f)) > 60f ? 0f : Mathf.Abs(wx) < 20f ? 22f : 33f;
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
         public override void GetRiverWeight(float wx, float wy, out float weight, out float width)
         {

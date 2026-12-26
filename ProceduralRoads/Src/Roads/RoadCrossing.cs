@@ -1821,9 +1821,38 @@ public static class RoadCrossingDetector
         return null;
     }
 
+    private sealed class CrossingScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly List<(Vector2 p, int index)> Samples = new(64);
+        public float[] Heights = new float[64];
+
+        public void EnsureHeights(int n)
+        {
+            if (Heights.Length < n) Heights = new float[System.Math.Max(n, Heights.Length * 2)];
+        }
+
+        internal override void Clear()
+        {
+            Samples.Clear();
+            Heights = System.Array.Empty<float>();
+        }
+    }
+
+    [System.ThreadStatic] private static CrossingScratch? t_crossingScratch;
+
+    private static CrossingScratch CrossingScratchMine()
+    {
+        CrossingScratch? s = t_crossingScratch;
+        if (s == null || s.Released) t_crossingScratch = s = new CrossingScratch();
+        return s;
+    }
+
     private static (Vector2 top, int index, float height) BankTop(List<Vector2> path, Vector2 bank, int bankIndex, int step, WorldGenerator world, float? floor = null)
     {
-        List<(Vector2 p, int index)> samples = new() { (bank, bankIndex) };
+        CrossingScratch scratch = CrossingScratchMine();
+        List<(Vector2 p, int index)> samples = scratch.Samples;
+        samples.Clear();
+        samples.Add((bank, bankIndex));
         Vector2 pos = bank;
         int next = bankIndex;
         float budget = RoadConstants.HighBankReach;
@@ -1846,23 +1875,32 @@ public static class RoadCrossingDetector
 
         if (floor.HasValue)
         {
-            foreach (var sample in samples)
+            for (int i = 0; i < samples.Count; i++)
             {
+                var sample = samples[i];
                 float h = Ground(sample.p.x, sample.p.y, world);
                 if (RoadWater.Wet(h)) break;
                 if (h >= floor.Value) return (sample.p, sample.index, h);
             }
             return (bank, bankIndex, Ground(bank.x, bank.y, world));
         }
+        int count = samples.Count;
+        scratch.EnsureHeights(count);
+        float[] heights = scratch.Heights;
         float best = float.MinValue;
-        foreach ((Vector2 p, int _) in samples)
-            best = Mathf.Max(best, Ground(p.x, p.y, world));
-        foreach ((Vector2 p, int index) in samples)
+        for (int i = 0; i < count; i++)
         {
+            Vector2 p = samples[i].p;
             float h = Ground(p.x, p.y, world);
-            if (h >= best - 0.05f)
-                return (p, index, h);
+            heights[i] = h;
+            best = Mathf.Max(best, h);
         }
-        return (bank, bankIndex, Ground(bank.x, bank.y, world));
+        for (int i = 0; i < count; i++)
+        {
+            float h = heights[i];
+            if (h >= best - 0.05f)
+                return (samples[i].p, samples[i].index, h);
+        }
+        return (bank, bankIndex, heights[0]);
     }
 }

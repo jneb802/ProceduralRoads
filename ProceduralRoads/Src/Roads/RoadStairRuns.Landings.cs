@@ -502,6 +502,7 @@ public static partial class RoadStairRuns
             }
         }
         if (landing.FootAtFrom) landing.Trimmed.FromRoad = meets; else landing.Trimmed.ToRoad = meets;
+        StairStructures.ChangedAsStored(landing.Trimmed);
     }
 
     /// <summary>A copy of the plan a standing run was laid from, where it was laid this generation as it stands (its turns

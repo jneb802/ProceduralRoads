@@ -46,6 +46,12 @@ public sealed class RoadIslandProgress
 /// <summary>Fixed storage belonging to one generation. No event queue or per-node synchronization.</summary>
 internal sealed class RoadIslandActivity
 {
+#if ROADS_TESTS
+    internal static Func<long>? ClockForTests;
+    private static long Now=>ClockForTests?.Invoke() ?? Stopwatch.GetTimestamp();
+#else
+    private static long Now=>Stopwatch.GetTimestamp();
+#endif
     internal sealed class Token
     {
         private readonly RoadIslandActivity owner;
@@ -73,7 +79,7 @@ internal sealed class RoadIslandActivity
         // Called only by this island's serial planner, outside the snapshot lock.
         internal bool ReachSampleDue()
         {
-            long now=Stopwatch.GetTimestamp();
+            long now=Now;
             if(now<nextReachSample) return false;
             nextReachSample=now+Stopwatch.Frequency/2;
             return true;
@@ -83,15 +89,25 @@ internal sealed class RoadIslandActivity
         /// (the slots <see cref="RoadIslandActivity.Claim"/> made) are counted, so reached never exceeds the total shown: replacement
         /// destinations, appended after them, are not in the panel's totals. Reached counts the chosen ones served; unreached the
         /// settled ones it does not serve, so a location a later road passes leaves "unreached".</summary>
-        internal void Measured(bool[] served) => owner.Update(this, s =>
+        internal void Measured(bool[] served) => owner.Update(this, s => Measure(s, served));
+        private static void Measure(Slot s, bool[] served)
         {
             int reached=0, unreached=0;
             for (int i=0;i<served.Length && i<s.Settled.Length;i++)
             {
                 if (served[i]) reached++;
-                else if (i<s.Settled.Length && s.Settled[i]) unreached++;
+                else if (s.Settled[i]) unreached++;
             }
             s.Reached=reached; s.Unreached=unreached;
+        }
+        /// <summary>The island is built on from a checkpoint (IslandRoute): the row holds what that checkpoint does, whatever a row of the
+        /// island said before, and counts on from there. <paramref name="settled"/> and <paramref name="served"/> by index, as
+        /// <see cref="Settled"/> and <see cref="Measured"/> take them.</summary>
+        internal void BuildsOn(bool[] settled, bool[] served, double metres, int bridges, int staircases) => owner.Update(this, s =>
+        {
+            Array.Copy(settled, s.Settled, Math.Min(settled.Length, s.Settled.Length));
+            Measure(s, served);
+            s.Metres=metres; s.Bridges=bridges; s.Staircases=staircases;
         });
         internal void Committed(float metres) => owner.Update(this, s => s.Metres+=metres);
         internal void BuiltStaircases(int count) { if (count>0) owner.Update(this, s => s.Staircases+=count); }
@@ -131,13 +147,14 @@ internal sealed class RoadIslandActivity
         lock(gate)
         {
             if(closed) throw new InvalidOperationException("Generation activity is closed.");
-            for(int i=0;i<slots.Length;i++) if(!slots[i].Active)
-            {
-                long epoch=slots[i].Epoch+1;
-                slots[i]=new Slot { Active=true, Island=island, Epoch=epoch, Settled=new bool[destinations], Stage="Preparing", Claimed=Stopwatch.GetTimestamp() };
-                return new Token(this,i,island,epoch);
-            }
-            throw new InvalidOperationException("No generation slot available.");
+            // The island's own slot when it is built again, else one never used, so a finished island keeps its row while there is room.
+            int free=Array.FindIndex(slots,s => !s.Active && s.Epoch>0 && s.Island==island);
+            if(free<0) free=Array.FindIndex(slots,s => s.Epoch==0);
+            if(free<0) free=Array.FindIndex(slots,s => !s.Active);
+            if(free<0) throw new InvalidOperationException("No generation slot available.");
+            long epoch=slots[free].Epoch+1;
+            slots[free]=new Slot { Active=true, Island=island, Epoch=epoch, Settled=new bool[destinations], Stage="Preparing", Claimed=Now };
+            return new Token(this,free,island,epoch);
         }
     }
     private void Update(Token token, Action<Slot> update)
@@ -154,7 +171,7 @@ internal sealed class RoadIslandActivity
         if(activeDelta!=0) System.Threading.Interlocked.Add(ref s.ActiveSearches,activeDelta);
     }
     private void Release(Token token)
-    { Update(token,s=> { s.Stage="Finished"; s.Ended=Stopwatch.GetTimestamp(); s.Active=false; }); }
+    { Update(token,s=> { s.Stage="Finished"; s.Ended=Now; s.Active=false; }); }
     internal void Close() { lock(gate) closed=true; }
     internal ReadOnlyCollection<RoadIslandProgress> Snapshot()
     {
@@ -166,7 +183,7 @@ internal sealed class RoadIslandActivity
                 var s=slots[i]; int processed=0; foreach(bool done in s.Settled) if(done) processed++;
                 result[i]=new RoadIslandProgress(slotBase+i,s.Island,s.Epoch,s.Active,s.Stage,processed,s.Settled.Length,s.Reached,
                     s.Metres,s.PricesCompleted,s.PricesTotal,System.Threading.Interlocked.Read(ref s.SearchSteps),System.Threading.Volatile.Read(ref s.ActiveSearches),
-                    s.Claimed==0?0:((s.Ended!=0?s.Ended:Stopwatch.GetTimestamp())-s.Claimed)/(double)Stopwatch.Frequency,
+                    s.Claimed==0?0:((s.Ended!=0?s.Ended:Now)-s.Claimed)/(double)Stopwatch.Frequency,
                     s.Unreached,s.Bridges,s.Staircases,s.Destination,s.DestinationMetres,background);
             }
             return Array.AsReadOnly(result);

@@ -56,6 +56,19 @@ public static partial class StairLayout
         foreach (Vector3 sample in WalkingSurface(piece.Kind == StairPieceKind.Stair, back, heading, height, across, depth)) yield return sample;
     }
 
+    /// <summary>Appends <see cref="WalkingSurface(StairPiece)"/>'s points directly to <paramref name="dst"/> without an
+    /// iterator allocation.</summary>
+    internal static void AppendWalkingSurface(StairPiece piece, List<Vector3> dst)
+    {
+        if (piece.Kind == StairPieceKind.Support) return;
+        var (back, heading, across, depth, height) = Footprint(piece);
+        bool stair = piece.Kind == StairPieceKind.Stair;
+        Vector2 dir = Forward(heading), right = Right(heading);
+        for (float along = 0f; along <= depth + 0.001f; along += SurfaceSpacing)
+            for (float side = -across / 2f; side <= across / 2f + 0.001f; side += SurfaceSpacing)
+                dst.Add(WalkPoint(stair, back, dir, right, height, along, side));
+    }
+
     /// <summary>A walked piece's footprint as its walking surface is read (<see cref="WalkingSurface(StairPiece)"/>): its back
     /// edge's centre, the heading it is walked on, its size across and along that heading (a filler's its kit's), and its
     /// walking height at its back edge (a stair's low edge, a floor's top). Every flat piece's size is its kit's
@@ -290,9 +303,12 @@ public static partial class StairLayout
     private sealed class CutRowScratch : RoadNetworkGenerator.GenerationScratch
     {
         public readonly List<(Vector2 p, float g)> Row = new(8);
-        internal override void Clear() => Row.Clear();
+        public readonly List<Vector3> CutsBuf = new();
+        internal override void Clear() { Row.Clear(); CutsBuf.Clear(); CutsBuf.TrimExcess(); }
         [ThreadStatic] private static CutRowScratch? t_mine;
-        internal static List<(Vector2 p, float g)> Mine() => (t_mine is { Released: false } m ? m : t_mine = new CutRowScratch()).Row;
+        private static CutRowScratch Scratch() => t_mine is { Released: false } m ? m : t_mine = new CutRowScratch();
+        internal static List<(Vector2 p, float g)> Mine() => Scratch().Row;
+        internal static List<Vector3> MineCuts() => Scratch().CutsBuf;
     }
 
     /// <summary>Populates <see cref="StairPlan.Cuts"/> and <see cref="StairPlan.MaxCut"/> on a straight flight laid with
@@ -303,28 +319,44 @@ public static partial class StairLayout
         int sunk = plan.SunkPieces;
         int totalPieces = plan.Pieces.Count;
         float totalWalked = plan.WalkedLength;
-        for (int i = sunk; i < totalPieces; i++)
+        List<Vector3> buf = CutRowScratch.MineCuts();
+        buf.Clear();
+        try
         {
-            StairPiece piece = plan.Pieces[i];
-            bool stair = piece.Kind == StairPieceKind.Stair;
-            if (!stair && piece.Kind != StairPieceKind.Landing) continue;
-            float heading = stair ? Wrap(piece.YawDegrees + 180f) : piece.YawDegrees;
-            float baseHeight = stair ? piece.Position.y : piece.Position.y + kit.FloorTop;
-            Vector2 dir = Forward(heading), right = Right(heading);
-            Vector2 back = new Vector2(piece.Position.x, piece.Position.z) - dir * (PieceRun / 2f);
-            AddCuts(plan.Cuts, ref plan.MaxCut, stair, back, dir, right, baseHeight, PieceRun, PieceRun, ground);
+            for (int i = sunk; i < totalPieces; i++)
+            {
+                StairPiece piece = plan.Pieces[i];
+                bool stair = piece.Kind == StairPieceKind.Stair;
+                if (!stair && piece.Kind != StairPieceKind.Landing) continue;
+                float heading = stair ? Wrap(piece.YawDegrees + 180f) : piece.YawDegrees;
+                float baseHeight = stair ? piece.Position.y : piece.Position.y + kit.FloorTop;
+                Vector2 dir = Forward(heading), right = Right(heading);
+                Vector2 back = new Vector2(piece.Position.x, piece.Position.z) - dir * (PieceRun / 2f);
+                AddCuts(buf, ref plan.MaxCut, stair, back, dir, right, baseHeight, PieceRun, PieceRun, ground);
+            }
+            if (EndGuardReach > 0f && lanes > 0)
+            {
+                for (int i = sunk; i < totalPieces; i++)
+                {
+                    StairPiece piece = plan.Pieces[i];
+                    bool stair = piece.Kind == StairPieceKind.Stair;
+                    if (!stair && piece.Kind != StairPieceKind.Landing) continue;
+                    int stepIdx = (i - sunk) / lanes;
+                    float along = stepIdx * PieceRun + PieceRun * 0.5f;
+                    float heading = stair ? Wrap(piece.YawDegrees + 180f) : piece.YawDegrees;
+                    float baseHeight = stair ? piece.Position.y : piece.Position.y + kit.FloorTop;
+                    GuardPiece(buf, ref plan.MaxCut, stair, new Vector2(piece.Position.x, piece.Position.z), heading, baseHeight, along, totalWalked - along, ground);
+                }
+            }
+            if (buf.Count > 0)
+            {
+                if (plan.Cuts.Capacity < plan.Cuts.Count + buf.Count) plan.Cuts.Capacity = plan.Cuts.Count + buf.Count;
+                plan.Cuts.AddRange(buf);
+            }
         }
-        if (!(EndGuardReach > 0f) || lanes <= 0) return;
-        for (int i = sunk; i < totalPieces; i++)
+        finally
         {
-            StairPiece piece = plan.Pieces[i];
-            bool stair = piece.Kind == StairPieceKind.Stair;
-            if (!stair && piece.Kind != StairPieceKind.Landing) continue;
-            int stepIdx = (i - sunk) / lanes;
-            float along = stepIdx * PieceRun + PieceRun * 0.5f;
-            float heading = stair ? Wrap(piece.YawDegrees + 180f) : piece.YawDegrees;
-            float baseHeight = stair ? piece.Position.y : piece.Position.y + kit.FloorTop;
-            GuardPiece(plan.Cuts, ref plan.MaxCut, stair, new Vector2(piece.Position.x, piece.Position.z), heading, baseHeight, along, totalWalked - along, ground);
+            buf.Clear();
         }
     }
 

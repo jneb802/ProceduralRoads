@@ -300,14 +300,12 @@ public static partial class StructureEnds
         /// steps is then laid as its flight (<see cref="ShortFlightOf"/>), in the search priced (<see cref="Priced"/>).</summary>
         public readonly bool Commit;
         private Dictionary<(Vector2 edge, Vector2 up, float height, int steps, int most), DeckFlight?>? m_flights;
-        private Dictionary<(RoadCrossing, Vector2 edge), StairKeepOut?>? m_bodies;
         private Dictionary<RoadCrossing, StairKit>? m_kits;
         /// <summary>The search's prices kept while the site stands (<see cref="Priced"/>), and each end's deck model.</summary>
         private Dictionary<(Vector2 edge, Vector2 up, float height, int steps, int most, int version), DeckFlight?>? m_priced;
         private Dictionary<(RoadCrossing, Vector2 edge), StairKeepOut?>? m_models;
 
         public Dictionary<(Vector2 edge, Vector2 up, float height, int steps, int most), DeckFlight?> Flights => m_flights ??= new();
-        public Dictionary<(RoadCrossing, Vector2 edge), StairKeepOut?> Bodies => m_bodies ??= new();
         public Dictionary<RoadCrossing, StairKit> Kits => m_kits ??= new();
         public Dictionary<(Vector2 edge, Vector2 up, float height, int steps, int most, int version), DeckFlight?> Priced => m_priced ??= new();
         public Dictionary<(RoadCrossing, Vector2 edge), StairKeepOut?> Models => m_models ??= new();
@@ -488,8 +486,9 @@ public static partial class StructureEnds
     /// <summary>A short end's flight for the way of <paramref name="steps"/> steps off <paramref name="natural"/> of
     /// <paramref name="crossing"/> (<see cref="ShortFlight"/>; under 0 up, as <see cref="End.Steps"/>), laid at commit (only the
     /// chosen crossing, solved whole) once while the site scope stands (<see cref="t_endSite"/>), with the bodies its walk keeps out
-    /// of (StairKeepOut.ForFlight): up, read once per end; down, only the parts reaching the walk it
-    /// lays (<see cref="WalkRegion"/>, StairKeepOut.ForWalk's region: verdict-neutral), none (StairKeepOut.None) where none does;
+    /// of (StairKeepOut.ForWalk): only the parts reaching the walk it lays (<see cref="WalkRegion"/>: its walk meets no other), up the
+    /// room beyond its top too (StairKeepOut.BeyondReach), none (StairKeepOut.None) where none does. Down, the room beyond its foot is
+    /// asked of those parts alone: a body past its walk is not seen there;
     /// its own structure as solved (StairKeepOut.OfStructure). Refused where it is not laid (reject, never protect). Where the search's
     /// price (<see cref="Priced"/>) said otherwise it is counted (<see cref="PricedRefusedAtCommit"/>, <see cref="RefusedPricedLaid"/>)
     /// and said (the [E1MODEL] line).</summary>
@@ -497,14 +496,11 @@ public static partial class StructureEnds
     {
         var key = (natural.Edge, natural.Up, natural.Height, steps, most);
         if (site.Flights.TryGetValue(key, out DeckFlight? had)) return had;
-        StairKeepOut? Whole()
+        StairKeepOut bodiesOf(StairPlan plan)
         {
-            if (!site.Bodies.TryGetValue((crossing, natural.Edge), out StairKeepOut? bodies))
-                site.Bodies[(crossing, natural.Edge)] = bodies = StairKeepOut.ForFlight(crossing, natural, site.World, rules);
-            return bodies;
+            var walk = WalkRegion(new[] { plan }, steps <= 0 ? StairKeepOut.BeyondReach : 0f);
+            return StairKeepOut.ForWalk(site.World, crossing, natural, walk, out _, rules, once: true) ?? StairKeepOut.None;
         }
-        Func<StairPlan, StairKeepOut?> bodiesOf = steps <= 0 ? _ => Whole()
-            : plan => StairKeepOut.ForWalk(site.World, crossing, natural, WalkRegion(plan), out _, rules) ?? StairKeepOut.None;
         var way = new End(natural.Edge, natural.Up, natural.Height, steps);
         DeckFlight? flight = ShortFlight(natural, way, kit, site.World, bodiesOf, ground, most, out string stage, rules);
         // Log only: what the search's price said of this way.
@@ -532,7 +528,7 @@ public static partial class StructureEnds
     /// no cut past the cap, within <paramref name="most"/>), its bodies the deck's model alone (StairKeepOut.DeckModel, through the
     /// end's joint: <see cref="StairKeepOut.Leaving"/>) where the commit's are the structure solved and
     /// the network's (<see cref="ShortFlightOf"/>). No structure is built, and the flight laid for it is not kept: the way holds its
-    /// foot (<see cref="DeckFlight.Priced"/>). Each end and way priced once for the network as it stands (<see cref="s_priced"/>, keyed
+    /// foot (<see cref="DeckFlight.Priced"/>). Each end and way priced once for the network as it stands (<see cref="IslandMemos.Priced"/>, keyed
     /// by every input it reads), and once per site (<paramref name="site"/>, the end site's own memo of it). Null where refused.
     /// </summary>
     internal static DeckFlight? Priced(End natural, int steps, RoadCrossing crossing, WorldGenerator world, StairKit kit, int most, RoadRules rules, SiteScope? site = null)
@@ -554,16 +550,9 @@ public static partial class StructureEnds
             site.SetPrimaryModel(crossing, natural.Edge, model);
         }
         var key = new PricedKey(natural, steps, most, kit, model, world, groundGen, NetworkCutoff.PlanningStamp,
-            rules.ShapedLimit, rules.GradeCap, StairLayout.EndGuardReach, StairLayout.CutFlight, CrossIslandReads.Me);
-        // Counted by its own tally (s_pricedCount), never ConcurrentDictionary.Count, which takes every one of the map's locks on
-        // the game's Mono: this is the search's hot path on every island worker.
-        if (System.Threading.Volatile.Read(ref s_pricedCount) >= PricedKept) { s_priced.Clear(); System.Threading.Interlocked.Exchange(ref s_pricedCount, 0); }
-        if (!s_priced.TryGetValue(key, out PricedWay way))
-        {
-            PricedWay priced = PriceOf(natural, steps, world, kit, model, most, rules);
-            if (s_priced.TryAdd(key, priced)) { System.Threading.Interlocked.Increment(ref s_pricedCount); way = priced; }
-            else way = s_priced.TryGetValue(key, out PricedWay had) ? had : priced;
-        }
+            rules.ShapedLimit, rules.GradeCap, StairLayout.EndGuardReach, StairLayout.CutFlight);
+        var kept = IslandMemos.For(world, rules).Priced;
+        if (!kept.TryGet(key, out PricedWay way)) way = kept.Add(key, PriceOf(natural, steps, world, kit, model, most, rules));
         DeckFlight? flight = way.Refusal != null ? null
             : new DeckFlight(way.Foot, way.FootUp, way.FootHeight, s_pricedPlan, kit, steps < 0, priced: true) { Short = way.Short, LowEdge = way.LowEdge };
         if (site != null)
@@ -578,7 +567,7 @@ public static partial class StructureEnds
     /// most), or null with where the road meets it.</summary>
     internal readonly record struct PricedWay(string? Refusal, Vector2 Foot, Vector2 FootUp, float FootHeight, bool LowEdge, int Short);
 
-    /// <summary><see cref="Priced"/>'s verdict worked out fresh from every input it reads (<see cref="s_priced"/>'s key): the flight
+    /// <summary><see cref="Priced"/>'s verdict worked out fresh from every input it reads (<see cref="IslandMemos.Priced"/>'s key): the flight
     /// <see cref="ShortFlight"/> lays, against <paramref name="model"/> alone: where there is none, against no bodies
     /// (StairKeepOut.None), never the keep-out a staircase's walk falls back to (RoadStairRuns.Blocked: StairKeepOut.ForRoadStairs,
     /// the decks of the road this thread is planning, StairKeepOut.RoadCrossings), which no key here holds: the same way was priced
@@ -593,11 +582,11 @@ public static partial class StructureEnds
             : new PricedWay(null, flight.Foot, flight.FootUp, flight.FootHeight, flight.LowEdge, flight.Short);
     }
 
-    /// <summary>Key for <see cref="s_priced"/>: every input <see cref="PriceOf"/> reads (none of which depends on stored roads).
+    /// <summary>Key for <see cref="IslandMemos.Priced"/>: every input <see cref="PriceOf"/> reads (none of which depends on stored roads).
     /// A custom value-type key avoids Mono <see cref="ValueTuple"/> comparison overhead.</summary>
-    private readonly struct PricedKey : IEquatable<PricedKey>
+    internal readonly struct PricedKey : IEquatable<PricedKey>
     {
-        public readonly int Ex, Ey, Ux, Uy, H, Steps, Most, GroundGen, ShapedLimit, GradeCap, GuardReach, Island;
+        public readonly int Ex, Ey, Ux, Uy, H, Steps, Most, GroundGen, ShapedLimit, GradeCap, GuardReach;
         public readonly bool CutFlight;
         public readonly StairKit Kit;
         public readonly StairKeepOut? Model;
@@ -606,7 +595,7 @@ public static partial class StructureEnds
         private readonly int m_hash;
 
         public PricedKey(End natural, int steps, int most, StairKit kit, StairKeepOut? model, WorldGenerator world,
-            int groundGen, object cutoff, float shapedLimit, float gradeCap, float guardReach, bool cutFlight, int island)
+            int groundGen, object cutoff, float shapedLimit, float gradeCap, float guardReach, bool cutFlight)
         {
             Ex = TerrainFingerprint.Bits(natural.Edge.x);
             Ey = TerrainFingerprint.Bits(natural.Edge.y);
@@ -620,7 +609,6 @@ public static partial class StructureEnds
             GradeCap = TerrainFingerprint.Bits(gradeCap);
             GuardReach = TerrainFingerprint.Bits(guardReach);
             CutFlight = cutFlight;
-            Island = island;
             Kit = kit;
             Model = model;
             World = world;
@@ -636,7 +624,6 @@ public static partial class StructureEnds
                 h = h * 397 ^ Most;
                 h = h * 397 ^ GroundGen;
                 h = h * 397 ^ GradeCap;
-                h = h * 397 ^ Island;
                 h = h * 397 ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(kit);
                 h = h * 397 ^ (model != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(model) : 0);
                 m_hash = h;
@@ -645,34 +632,13 @@ public static partial class StructureEnds
 
         public bool Equals(PricedKey o) =>
             m_hash == o.m_hash && Ex == o.Ex && Ey == o.Ey && Ux == o.Ux && Uy == o.Uy && H == o.H
-            && Steps == o.Steps && Most == o.Most && GroundGen == o.GroundGen && Island == o.Island
+            && Steps == o.Steps && Most == o.Most && GroundGen == o.GroundGen
             && ShapedLimit == o.ShapedLimit && GradeCap == o.GradeCap && GuardReach == o.GuardReach && CutFlight == o.CutFlight
             && ReferenceEquals(Kit, o.Kit) && ReferenceEquals(Model, o.Model) && ReferenceEquals(World, o.World)
             && ReferenceEquals(Cutoff, o.Cutoff);
 
         public override bool Equals(object? obj) => obj is PricedKey o && Equals(o);
         public override int GetHashCode() => m_hash;
-    }
-
-    /// <summary>The verdicts of <see cref="Priced"/>, by every input <see cref="PriceOf"/> reads: the end, the way's steps, the most,
-    /// the kit, its deck's model (the object, kept by the crossing's numbers), the world, the ground generation
-    /// (RoadStairRuns.GroundGeneration), the active planning cutoff and layout caps, and the island that asked (CrossIslandReads.Me):
-    /// independent of stored roads, so entries survive across an island's road stores and are let go of when the island is built
-    /// (<see cref="ForgetIslandPriced"/>). A cache: verdict-neutral, cleared at <see cref="PricedKept"/>.</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<PricedKey, PricedWay> s_priced = new();
-
-    /// <summary>How many verdicts <see cref="s_priced"/> keeps before they are forgotten: a cache's size, no rule.</summary>
-    private const int PricedKept = 1 << 18;
-    /// <summary>About how many verdicts <see cref="s_priced"/> holds: added on each verdict kept, taken off on each let go of, zeroed
-    /// as it is cleared. A cache bound only; a race leaves it a little off, never the verdicts.</summary>
-    private static int s_pricedCount;
-
-    /// <summary>Island <paramref name="island"/> is built (RoadNetworkGenerator.LetGoOfIsland): its priced verdicts are let go of
-    /// (<see cref="s_priced"/>, the island in every key, as its gates are: <see cref="ForgetIslandGates"/>).</summary>
-    internal static void ForgetIslandPriced(int island)
-    {
-        foreach (var key in s_priced.Keys)
-            if (key.Island == island && s_priced.TryRemove(key, out _)) System.Threading.Interlocked.Decrement(ref s_pricedCount);
     }
 
     /// <summary>The empty plan every priced way's flight holds (<see cref="DeckFlight.Priced"/>): never laid.</summary>
@@ -901,30 +867,75 @@ public static partial class StructureEnds
         return true;
     }
 
-    /// <summary>Where <paramref name="plan"/>'s walk stands (x0, z0, x1, z1): every walking box it was laid with (StairPlan.Clearances,
-    /// what a keep-out meets, StairKeepOut.FirstMet), each to the circle its corners turn in. A bound from the layout itself, not a
-    /// rule: a body outside it meets none of its walk.</summary>
-    private static (float, float, float, float) WalkRegion(StairPlan plan)
+    /// <summary>Where the walks of <paramref name="plans"/> stand (x0, z0, x1, z1): every walking box they were laid with
+    /// (StairPlan.Clearances, what a keep-out meets, StairKeepOut.FirstMet), each to the circle its corners turn in, and
+    /// <paramref name="beyond"/> round them all. A bound from the layouts themselves, not a rule: a body outside it meets none of the
+    /// walks. Round nothing where there is none.</summary>
+    internal static (float, float, float, float) WalkRegion(IEnumerable<StairPlan> plans, float beyond = 0f)
     {
         float x0 = float.PositiveInfinity, z0 = float.PositiveInfinity, x1 = float.NegativeInfinity, z1 = float.NegativeInfinity;
+        foreach (StairPlan plan in plans)
         foreach (StairClearance box in plan.Clearances)
         {
             float r = Mathf.Sqrt(box.Half.x * box.Half.x + box.Half.z * box.Half.z);
             x0 = Mathf.Min(x0, box.Centre.x - r); x1 = Mathf.Max(x1, box.Centre.x + r);
             z0 = Mathf.Min(z0, box.Centre.z - r); z1 = Mathf.Max(z1, box.Centre.z + r);
         }
-        return (x0, z0, x1, z1);
+        return (x0 - beyond, z0 - beyond, x1 + beyond, z1 + beyond);
+    }
+
+    private sealed class CutCellComparer : IEqualityComparer<(int, int)>
+    {
+        public static readonly CutCellComparer Instance = new();
+        public bool Equals((int, int) a, (int, int) b) => a.Item1 == b.Item1 && a.Item2 == b.Item2;
+        public int GetHashCode((int, int) k) => unchecked((k.Item1 * 397) ^ k.Item2);
+    }
+
+    private sealed class CutVolumeScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly Dictionary<(int, int), float> Deepest = new(CutCellComparer.Instance);
+        internal override void Clear() => Deepest.Clear();
+    }
+
+    [ThreadStatic] private static CutVolumeScratch? t_cutVolumeScratch;
+
+    private static Dictionary<(int, int), float> CutVolumeMap()
+    {
+        CutVolumeScratch? s = t_cutVolumeScratch;
+        if (s == null || s.Released) t_cutVolumeScratch = s = new CutVolumeScratch();
+        s.Deepest.Clear();
+        return s.Deepest;
     }
 
     /// <summary>The ground a plan's cuts take away: each cut point's depth under the ground before roads over the square its
     /// spacing gives it (StairLayout.CutSpacing), the deepest of the points within a spacing of one another counted once.</summary>
     internal static float CutVolumeOf(StairPlan plan, Func<Vector2, float> ground) => CutVolumeOf(plan.Cuts, ground);
 
+    internal static float CutVolumeOf(List<Vector3> cuts, Func<Vector2, float> ground)
+    {
+        if (cuts.Count == 0) return 0f;
+        Dictionary<(int, int), float> deepest = CutVolumeMap();
+        float cell = StairLayout.CutSpacing;
+        for (int i = 0; i < cuts.Count; i++)
+        {
+            Vector3 c = cuts[i];
+            float depth = ground(new Vector2(c.x, c.z)) - c.y;
+            if (depth <= 0f) continue;
+            var key = (Mathf.FloorToInt(c.x / cell), Mathf.FloorToInt(c.z / cell));
+            if (!deepest.TryGetValue(key, out float d) || depth > d) deepest[key] = depth;
+        }
+        float volume = 0f;
+        foreach (float d in deepest.Values) volume += d * cell * cell;
+        deepest.Clear();
+        return volume;
+    }
+
     /// <summary><see cref="CutVolumeOf(StairPlan, Func{Vector2, float})"/> of <paramref name="cuts"/> alone (a top's lip cuts,
     /// RoadStairRuns.LipCuts).</summary>
     internal static float CutVolumeOf(IEnumerable<Vector3> cuts, Func<Vector2, float> ground)
     {
-        var deepest = new Dictionary<(int, int), float>();
+        if (cuts is List<Vector3> list) return CutVolumeOf(list, ground);
+        Dictionary<(int, int), float> deepest = CutVolumeMap();
         float cell = StairLayout.CutSpacing;
         foreach (Vector3 c in cuts)
         {
@@ -935,6 +946,7 @@ public static partial class StructureEnds
         }
         float volume = 0f;
         foreach (float d in deepest.Values) volume += d * cell * cell;
+        deepest.Clear();
         return volume;
     }
 

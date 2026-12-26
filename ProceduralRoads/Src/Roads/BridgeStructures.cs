@@ -16,9 +16,84 @@ public sealed class BridgeStructures : IStructureSource
 
     public IEnumerable<StructurePiece> Plan(WorldGenerator world, int seed)
     {
-        foreach (RoadCrossing crossing in BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()))
-            foreach (StructurePiece piece in PlanCrossing(crossing, world, seed))
+        foreach (List<StructurePiece> site in PlanWork(world, seed).ToEnd())
+            foreach (StructurePiece piece in site)
                 yield return piece;
+    }
+
+    /// <summary><see cref="Plan"/>'s work, a crossing site an item (StructurePlans.PlanSteps).</summary>
+    internal static RoadParallel.SideWork<RoadCrossing, List<StructurePiece>> PlanWork(WorldGenerator world, int seed)
+    {
+        List<RoadCrossing> sites = BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()).ToList();
+        // A generation stores its roads uncounted: nothing is taken from before it, or kept from within it.
+        if (RoadNetworkGenerator.IsGenerating) return new(sites, c => PlanCrossing(c, world, seed));
+        RoadRules rules = RoadRules.OfNetwork;
+        var before = ReferenceEquals(s_keptIn.world, world) && rules.LaysTheSame(s_keptIn.rules) ? s_kept : null;
+        var kept = new System.Collections.Concurrent.ConcurrentDictionary<RoadCrossing, KeptPlan>();
+        s_keptIn = (world, rules);
+        s_kept = kept;
+        return new(sites, c =>
+        {
+            if (before == null || !before.TryGetValue(c, out KeptPlan? plan) || !plan.Stands(c))
+            {
+                plan = new KeptPlan(c);
+                plan.Pieces = PlanCrossing(c, world, seed);
+            }
+            kept[c] = plan;
+            return plan.Pieces;
+        });
+    }
+
+    /// <summary>A crossing's planned pieces, with what they were planned from: the crossing as it was, its site as saved, and what is
+    /// round it.</summary>
+    private sealed class KeptPlan
+    {
+        private readonly StructureEnds.CrossingFields m_crossing;
+        private readonly BuiltBridge? m_saved;
+        private readonly RoadStairRuns.Surroundings m_near;
+        internal List<StructurePiece> Pieces = null!;
+
+        internal KeptPlan(RoadCrossing crossing)
+        {
+            m_near = new(BoxOf(crossing));
+            m_crossing = StructureEnds.CrossingFields.Of(crossing);
+            m_saved = BuiltBridges.Of(crossing);
+        }
+
+        /// <summary>Whether they are what planning <paramref name="crossing"/> now would give: nothing of it or near it changed.</summary>
+        internal bool Stands(RoadCrossing crossing) =>
+            m_near.Stand && ReferenceEquals(m_saved, BuiltBridges.Of(crossing)) && m_crossing.SameButIsland(StructureEnds.CrossingFields.Of(crossing));
+    }
+
+    /// <summary>How far past its banks and ends a structure in any kit reaches at most: the bay its deck runs on over a bank
+    /// (DvergrViaduct.BayDeckReach), an end's most steps (StructureEnds.MostEndSteps, one past them where the ground asks more), and
+    /// its widest half deck with the pieces standing out from it.</summary>
+    private const float ReachRound = DvergrViaduct.BayDeckReach + (RoadConstants.EndStepsMost + 1) * StairLayout.PieceRun + DvergrViaduct.HalfWidth + 5f;
+
+    /// <summary>The box a crossing's structure stands in, from its crossing alone (nothing solved): its banks and ends, half its width
+    /// and <see cref="ReachRound"/> round them.</summary>
+    internal static (Vector2 low, Vector2 high) BoxOf(RoadCrossing c)
+    {
+        Vector2 low = c.FromBank, high = c.FromBank;
+        foreach (Vector2? at in new[] { c.ToBank, c.FromLand, c.ToLand, c.FromEnd?.Edge, c.ToEnd?.Edge })
+            if (at is Vector2 p)
+            {
+                low = new Vector2(Mathf.Min(low.x, p.x), Mathf.Min(low.y, p.y));
+                high = new Vector2(Mathf.Max(high.x, p.x), Mathf.Max(high.y, p.y));
+            }
+        var round = new Vector2(c.Width * 0.5f + ReachRound, c.Width * 0.5f + ReachRound);
+        return (low - round, high + round);
+    }
+
+    /// <summary>The bridges' plans of the last <see cref="PlanWork"/>, and the world and rules they were made in.</summary>
+    private static volatile System.Collections.Concurrent.ConcurrentDictionary<RoadCrossing, KeptPlan> s_kept = new();
+    private static (WorldGenerator? world, RoadRules? rules) s_keptIn;
+
+    /// <summary>No plan is taken again (StructurePlans.ForgetKept).</summary>
+    internal static void ForgetPlans()
+    {
+        s_kept = new();
+        s_keptIn = default;
     }
 
     /// <summary>Plans a single crossing site into its held-whole pieces with its <see cref="PlannedSite"/> attached.</summary>
@@ -813,6 +888,8 @@ public sealed class BridgeStructures : IStructureSource
         public readonly float Deck, Half, Floor;
         public readonly Vector2 Dir, Side;
         public readonly KeptOut[] Supports;
+        internal readonly float[]? ViaductPierAlongs;
+        internal readonly Vector2 ViaductFromBank;
         /// <summary>Whether the cells off its ends stay closed to every road in the search (a valley viaduct's: its end stairs
         /// and aprons stand on the ground there, DvergrViaduct.MarkStanding).</summary>
         public readonly bool ClosedOffEnds;
@@ -821,11 +898,13 @@ public sealed class BridgeStructures : IStructureSource
         private readonly StairKeepOut? m_solved;
         private StairKeepOut? m_model;
         public UnderDeck(Kit? kit, StructureEnds.End near, StructureEnds.End far, float deck, float half, Vector2 dir, IEnumerable<KeptOut> supports,
-            bool closedOffEnds, StairKeepOut? solved = null, bool isSolved = false)
+            bool closedOffEnds, StairKeepOut? solved = null, bool isSolved = false, float[]? viaductPierAlongs = null, Vector2 viaductFromBank = default)
         {
             Kit = kit; Near = near; Far = far; Deck = deck; Half = half; Dir = dir; Side = new Vector2(-dir.y, dir.x);
             Floor = kit is Kit k ? DeckDepth(k) : 0f;
-            Supports = supports.ToArray();
+            Supports = supports as KeptOut[] ?? supports.ToArray();
+            ViaductPierAlongs = viaductPierAlongs;
+            ViaductFromBank = viaductFromBank;
             ClosedOffEnds = closedOffEnds;
             m_solved = solved;
             Solved = isSolved;
@@ -858,14 +937,23 @@ public sealed class BridgeStructures : IStructureSource
     {
         var (near, far) = Ends(crossing, world, rules);
         if (!near.IsSet) return null;
-        IEnumerable<KeptOut> supports = kit switch
+        float[]? viaductPiers = null;
+        IEnumerable<KeptOut> supports;
+        if (kit == Kit.DvergrViaduct)
         {
-            Kit.DvergrViaduct => DvergrViaduct.PierKeepOut(crossing, world, rules),
-            Kit.Stone => BridgeLayout.StoneKeepOut(crossing, world),
-            _ => System.Array.Empty<KeptOut>(),
-        };
+            supports = System.Array.Empty<KeptOut>();
+            if (!solved) viaductPiers = DvergrViaduct.PierAlongsArray(crossing, world, rules);
+        }
+        else if (kit == Kit.Stone)
+        {
+            supports = solved ? System.Array.Empty<KeptOut>() : BridgeLayout.StoneKeepOut(crossing, world);
+        }
+        else
+        {
+            supports = System.Array.Empty<KeptOut>();
+        }
         return new UnderDeck(kit, near, far, DeckHeight(crossing, world, rules), DeckHalfWidth(crossing, world, rules), crossing.Direction, supports,
-            closedOffEnds: kit == Kit.DvergrViaduct && crossing.ValleyJump, bodies, solved);
+            closedOffEnds: kit == Kit.DvergrViaduct && crossing.ValleyJump, bodies, solved, viaductPiers, crossing.FromBank);
     }
 
     /// <summary>Flex shaved off the top of the player headroom box when passing

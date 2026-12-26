@@ -11,6 +11,101 @@ namespace ProceduralRoads.Tests;
 public sealed class GenerationScratchTests
 {
     private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+
+    [Fact]
+    public async System.Threading.Tasks.Task BackgroundWorkerReleasesTerrainWhenItsSchedulerStops()
+    {
+        var scheduler = RoadParallel.BeginBackground();
+        RoadNetworkGenerator.GenerationScratch? scratch;
+        try
+        {
+            scratch = await System.Threading.Tasks.Task.Factory.StartNew(() =>
+            {
+                RoadStairRuns.GroundAtVertex(1, 1, new Flat());
+                return (RoadNetworkGenerator.GenerationScratch?)typeof(RoadStairRuns)
+                    .GetField("t_ground", PrivateStatic)!.GetValue(null);
+            }, CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.None, scheduler);
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); }
+        Assert.NotNull(scratch);
+        Assert.True(scratch!.Released);
+    }
+
+    /// <summary>A background worker with nothing left to do (its island's pricing is done, the island still being built) holds no
+    /// buffers, and makes them again with its next work.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ABackgroundWorkerWithNothingToDoHoldsNoBuffers()
+    {
+        var scheduler = RoadParallel.BeginBackground();
+        try
+        {
+            System.Threading.Tasks.Task<RoadNetworkGenerator.GenerationScratch> Read() => System.Threading.Tasks.Task.Factory.StartNew(() =>
+            {
+                RoadStairRuns.GroundAtVertex(1, 1, new Flat());
+                var scratch = (RoadNetworkGenerator.GenerationScratch)typeof(RoadStairRuns).GetField("t_ground", PrivateStatic)!.GetValue(null)!;
+                Assert.False(scratch.Released);
+                return scratch;
+            }, CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.None, scheduler);
+            var first = await Read();
+            Hang.Until(() => first.Released, "the idle worker kept its buffers");
+            await Read();
+        }
+        finally { RoadParallel.EndBackground(); RoadParallel.EndBudget(); }
+    }
+
+    /// <summary>A spare worker that laid a staircase ahead keeps its buffers for the next road, and lets go of them once a whole
+    /// road of the island it laid for was built without it; other islands' roads do not count.</summary>
+    [Fact]
+    public void ASpareWorkerIdleForAWholeRoadHoldsNoBuffers()
+    {
+        int workers = RoadParallel.Configured;
+        RoadNetworkGenerator.Reset();
+        RoadParallel.Configured = 2;
+        RoadParallel.Islands(1);
+        RoadStairRuns.LayoutsAhead.Opening? opening = RoadStairRuns.LayoutsAhead.Start();
+        try
+        {
+            var world = new Flat();
+            int laid = Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid);
+            RoadStairRuns.LayoutsAhead.Offer(new Vector2(0f, 0f), new Vector2(0f, 20f), StairKit.Stone,
+                RoadStairRuns.LayoutGround.Lattice(world), null, 0, true, null, null, null,
+                new[] { ((float?)null, (float?)null, false, false, false) }, TestRecord.Current);
+            Hang.Until(() => Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid) > laid, "nothing was laid ahead");
+            int held = Volatile.Read(ref RoadNetworkGenerator.GenerationScratch.Held);
+            Assert.True(held > 0);
+            // Its next layout is laid with the same buffers, not by the other worker with new ones.
+            for (int n = 1; n <= 8; n++)
+            {
+                Hang.Until(() => RoadStairRuns.LayoutsAhead.IdleHolding == 1, "the worker that laid does not wait with its buffers");
+                laid = Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid);
+                RoadStairRuns.LayoutsAhead.Offer(new Vector2(0f, 0f), new Vector2(0f, 20f + 2f * n), StairKit.Stone,
+                    RoadStairRuns.LayoutGround.Lattice(world), null, 0, true, null, null, null,
+                    new[] { ((float?)null, (float?)null, false, false, false) }, TestRecord.Current);
+                Hang.Until(() => Volatile.Read(ref RoadStairRuns.LayoutsAhead.Laid) > laid, "nothing was laid ahead");
+                Assert.Equal(held, Volatile.Read(ref RoadNetworkGenerator.GenerationScratch.Held));
+            }
+            Hang.Until(() => RoadStairRuns.LayoutsAhead.IdleHolding == 1, "the worker that laid does not wait with its buffers");
+            // Each wakes the worker, which looks again whether its buffers go.
+            for (int n = 0; n < 200; n++)
+            {
+                CrossIslandReads.On(5, () => { RoadStairRuns.LayoutsAhead.RoadBegins(); return 0; });
+                Thread.Yield();
+                Assert.Equal(held, Volatile.Read(ref RoadNetworkGenerator.GenerationScratch.Held));
+            }
+            RoadStairRuns.LayoutsAhead.RoadBegins();
+            Assert.Equal(held, Volatile.Read(ref RoadNetworkGenerator.GenerationScratch.Held));
+            RoadStairRuns.LayoutsAhead.RoadBegins();
+            Hang.Until(() => Volatile.Read(ref RoadNetworkGenerator.GenerationScratch.Held) < held, "the idle spare worker kept its buffers");
+        }
+        finally
+        {
+            RoadStairRuns.LayoutsAhead.Stop(opening);
+            RoadParallel.Islands(0);
+            RoadParallel.Configured = workers;
+            RoadNetworkGenerator.ReleaseGenerationResources();
+        }
+    }
+
     private sealed class Flat : WorldGenerator
     {
         public override float GetHeight(float x, float z) => 40f;
@@ -126,7 +221,7 @@ public sealed class GenerationScratchTests
                 try { references = Warm(); }
                 catch (Exception error) { failure = error; }
                 finally { ScrubStack(); warmed.Set(); }
-                if (!nextRun.WaitOne(10000)) break;
+                if (!nextRun.WaitOne(Hang.Limit)) break;
             }
         }) { IsBackground = true };
         worker.Start();
@@ -134,7 +229,7 @@ public sealed class GenerationScratchTests
         {
             for (int run = 0; run < 2; run++)
             {
-                Assert.True(warmed.Wait(5000), "worker did not warm its scratch");
+                Hang.For(warmed, "worker did not warm its scratch");
                 Assert.Null(failure);
                 Assert.NotNull(references);
                 Assert.All(references!, pair => Assert.True(pair.Value.IsAlive, pair.Key + " was not retained before release"));
@@ -152,7 +247,7 @@ public sealed class GenerationScratchTests
         {
             releaseWorker.Set();
             nextRun.Set();
-            Assert.True(worker.Join(5000));
+            Hang.Until(() => !worker.IsAlive, "the worker did not return");
             RoadParallel.Islands(0);
             RoadParallel.Configured = workers;
             RoadNetworkGenerator.ReleaseGenerationResources();

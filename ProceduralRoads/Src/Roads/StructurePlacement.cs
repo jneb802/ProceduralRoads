@@ -244,6 +244,11 @@ public static class StructurePlacement
     }
 
     private static int s_appendCursor;
+    /// <summary>
+    /// Puts out some of the pieces appended to the network and still owed, one zone's a call.
+    /// What the queue still owes is written with the world's next save (RoadLifecycleManager.OnPrepareSave), the one the
+    /// pieces' own ZDOs are saved by too, never in a frame of play.
+    /// </summary>
     public static void ApplyPendingAppends()
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return;
@@ -262,40 +267,31 @@ public static class StructurePlacement
         if (pieces == null || NetworkCutoff.Excludes(zone)) return 0;
         HashSet<string> existing = AppendedKeys(zone);
         int count = 0;
-        bool changed = false;
-        try
+        while (pieces.Count > 0 && count < 64)
         {
-            while (pieces.Count > 0 && count < 64)
+            var piece = pieces[0];
+            string key = StructureAppendQueue.Key(piece);
+            if (!existing.Contains(key))
             {
-                var piece = pieces[0];
-                string key = StructureAppendQueue.Key(piece);
-                if (!existing.Contains(key))
+                if (ZNetScene.instance.GetPrefab(piece.Prefab) == null)
                 {
-                    if (ZNetScene.instance.GetPrefab(piece.Prefab) == null)
-                    {
-                        if (s_warnedPrefabs.Add(piece.Prefab))
-                            Log.LogWarning($"[BRIDGES] append pending in {zone}: missing prefab {piece.Prefab}");
-                        return count;
-                    }
-                    count += SpawnPieces(new List<StructurePiece> { piece }, ghost: true, appendKey: key);
-                    existing.Add(key);
+                    if (s_warnedPrefabs.Add(piece.Prefab))
+                        Log.LogWarning($"[BRIDGES] append pending in {zone}: missing prefab {piece.Prefab}");
+                    return count;
                 }
-                // Once emitted, a piece is no longer owed, even if physics or
-                // a player destroys it before the rest of the bridge is built.
-                StructureAppendQueue.Acknowledge(zone, key);
-                changed = true;
+                count += SpawnPieces(new List<StructurePiece> { piece }, ghost: true, appendKey: key);
+                existing.Add(key);
             }
-            if (pieces.Count == 0)
-            {
-                StructureAppendQueue.Complete(zone);
-                if (PlanOut(zone, existing)) StructurePlans.MarkSpawned(zone);
-                changed = true;
-            }
-            return count;
+            // Once emitted, a piece is no longer owed, even if physics or
+            // a player destroys it before the rest of the bridge is built.
+            StructureAppendQueue.Acknowledge(zone, key);
         }
-        // Saved when the queue moved: a piece owed for a prefab that is missing (a removed kit mod) rewrote the
-        // records on every retry.
-        finally { if (changed) RoadNetworkGenerator.SaveBridgeZones(); }
+        if (pieces.Count == 0)
+        {
+            StructureAppendQueue.Complete(zone);
+            if (PlanOut(zone, existing)) StructurePlans.MarkSpawned(zone);
+        }
+        return count;
     }
 
     /// <summary>A piece's turn as spawned: pitch, yaw and roll in Unity's own Euler order, as the vanilla locations'

@@ -99,8 +99,11 @@ public static partial class StructureEnds
             c.RiverbedHeight = m_riverbedHeight; c.FairwayCenter = m_fairwayCenter; c.FairwayWidth = m_fairwayWidth;
         }
 
-        internal bool Same(CrossingFields o) =>
-            m_kind == o.m_kind && m_style == o.m_style && m_island == o.m_island && m_fromIndex == o.m_fromIndex && m_toIndex == o.m_toIndex
+        internal bool Same(CrossingFields o) => m_island == o.m_island && SameButIsland(o);
+
+        /// <summary><see cref="Same(CrossingFields)"/>, whichever island's work it is tagged: what it is built as.</summary>
+        internal bool SameButIsland(CrossingFields o) =>
+            m_kind == o.m_kind && m_style == o.m_style && m_fromIndex == o.m_fromIndex && m_toIndex == o.m_toIndex
             && m_raiseAtMost == o.m_raiseAtMost
             && Exact(m_fromBank, o.m_fromBank) && Exact(m_toBank, o.m_toBank) && Exact(m_center, o.m_center)
             && Exact(m_direction, o.m_direction) && Exact(m_fairwayCenter, o.m_fairwayCenter)
@@ -456,11 +459,12 @@ public static partial class StructureEnds
     private static void ApplyMovedViaductFailure(List<Vector2> road, List<RoadCrossing> crossings, List<CrossingFields> given,
         List<RoadCrossing> order, int u, MovedViaductFailure failure, List<Vector2> path)
     {
+        // As they were given first: a pass since may have moved them, and the slice starts where the road came with them.
+        for (int i = 0; i < crossings.Count; i++) given[i].Put(crossings[i]);
         int sliceStart = Math.Max(0, order[u].FromIndex - 1);
         path.Clear();
         for (int i = 0; i < sliceStart; i++) path.Add(road[i]);
         path.AddRange(failure.OutPathSuffix);
-        for (int i = 0; i < crossings.Count; i++) given[i].Put(crossings[i]);
         for (int i = 0; i < failure.OutCrossingsSuffix.Length; i++)
             failure.OutCrossingsSuffix[i].Put(order[u + i], sliceStart);
     }

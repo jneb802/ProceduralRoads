@@ -164,31 +164,68 @@ public static partial class StairLayout
 
     internal static TerminalExit? Terminal(StairPlan plan)
     {
-        int last=plan.Pieces.FindLastIndex(p=>p.Kind!=StairPieceKind.Support);
-        if(last<0)return null;
-        StairPiece final=plan.Pieces[last];
-        Vector2 dir=Forward(plan.EndHeading),right=Right(plan.EndHeading);
-        float Along(Vector3 p)=>p.x*dir.x+p.z*dir.y;
-        float Across(Vector3 p)=>p.x*right.x+p.z*right.y;
-        var row=new List<StairPiece>();
+        List<StairPiece> pieces = plan.Pieces;
+        int last = -1;
+        for (int i = pieces.Count - 1; i >= 0; i--)
+            if (pieces[i].Kind != StairPieceKind.Support) { last = i; break; }
+        if (last < 0) return null;
+        StairPiece final = pieces[last];
+        Vector2 dir = Forward(plan.EndHeading), right = Right(plan.EndHeading);
+        float finalAlong = final.Position.x * dir.x + final.Position.z * dir.y;
+        var row = new List<StairPiece>(4);
         // AddRow emits lanes together, with support pieces interleaved. Stop before a different walked row or wedge.
-        for(int i=last;i>=plan.SunkPieces;i--)
+        for (int i = last; i >= plan.SunkPieces; i--)
         {
-            StairPiece piece=plan.Pieces[i];
-            if(piece.Kind==StairPieceKind.Support)continue;
-            if(piece.Kind!=final.Kind || piece.Prefab!=final.Prefab || FloatBits.Abs(piece.Position.y-final.Position.y)>0.01f
-                || FloatBits.Abs(Wrap(piece.YawDegrees-final.YawDegrees+180f)-180f)>0.01f
-                || FloatBits.Abs(Along(piece.Position)-Along(final.Position))>0.01f)break;
+            StairPiece piece = pieces[i];
+            if (piece.Kind == StairPieceKind.Support) continue;
+            float pieceAlong = piece.Position.x * dir.x + piece.Position.z * dir.y;
+            if (piece.Kind != final.Kind || piece.Prefab != final.Prefab || FloatBits.Abs(piece.Position.y - final.Position.y) > 0.01f
+                || FloatBits.Abs(Wrap(piece.YawDegrees - final.YawDegrees + 180f) - 180f) > 0.01f
+                || FloatBits.Abs(pieceAlong - finalAlong) > 0.01f) break;
             row.Add(piece);
         }
-        if(row.Count==0)return null;
-        var surface=row.SelectMany(WalkingSurface).ToList();
-        float forward=surface.Max(Along),back=surface.Min(Along);
-        var edge=surface.Where(p=>Along(p)>=forward-0.01f).ToList();
-        var rear=surface.Where(p=>Along(p)<=back+0.01f).ToList();
-        Vector3 centre=new Vector3(edge.Average(p=>p.x),edge.Average(p=>p.y),edge.Average(p=>p.z));
-        return new TerminalExit(row,surface,edge,centre,dir,surface.Max(Across)-surface.Min(Across),forward-back,surface.Max(p=>p.y),
-            final.Kind==StairPieceKind.Stair && centre.y<rear.Average(p=>p.y)-0.01f);
+        if (row.Count == 0) return null;
+        var surface = new List<Vector3>(row.Count * 25);
+        for (int r = 0; r < row.Count; r++)
+            AppendWalkingSurface(row[r], surface);
+        float forward = float.NegativeInfinity, back = float.PositiveInfinity;
+        float maxAcross = float.NegativeInfinity, minAcross = float.PositiveInfinity;
+        float maxY = float.NegativeInfinity;
+        for (int i = 0; i < surface.Count; i++)
+        {
+            Vector3 p = surface[i];
+            float al = p.x * dir.x + p.z * dir.y;
+            float ac = p.x * right.x + p.z * right.y;
+            if (al > forward) forward = al;
+            if (al < back) back = al;
+            if (ac > maxAcross) maxAcross = ac;
+            if (ac < minAcross) minAcross = ac;
+            if (p.y > maxY) maxY = p.y;
+        }
+        var edge = new List<Vector3>(row.Count * 5);
+        double edgeX = 0, edgeY = 0, edgeZ = 0, rearY = 0;
+        int rearCount = 0;
+        float fwdCut = forward - 0.01f, backCut = back + 0.01f;
+        for (int i = 0; i < surface.Count; i++)
+        {
+            Vector3 p = surface[i];
+            float al = p.x * dir.x + p.z * dir.y;
+            if (al >= fwdCut)
+            {
+                edge.Add(p);
+                edgeX += p.x; edgeY += p.y; edgeZ += p.z;
+            }
+            if (al <= backCut)
+            {
+                rearY += p.y;
+                rearCount++;
+            }
+        }
+        int ec = edge.Count;
+        Vector3 centre = new((float)(edgeX / ec), (float)(edgeY / ec), (float)(edgeZ / ec));
+        float rearAvgY = (float)(rearY / rearCount);
+        return new TerminalExit(row, surface, edge, centre, dir, maxAcross - minAcross, forward - back, maxY,
+            final.Kind == StairPieceKind.Stair && centre.y < rearAvgY - 0.01f);
     }
 
     /// <summary>How far either side of a stair's low end's middle the ground under it is read (<see cref="GroundUnderEdge"/>,

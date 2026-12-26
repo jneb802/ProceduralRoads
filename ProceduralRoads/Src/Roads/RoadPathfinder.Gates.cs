@@ -18,19 +18,17 @@ namespace ProceduralRoads;
 public partial class RoadPathfinder
 {
     /// <summary>A crossing the search found, with its gates: its banks, the jump's price as found, and whether it is a viaduct.</summary>
-    private sealed class GatedCrossing
+    private class GatedCrossing
     {
         public readonly Vector2 FromBank, ToBank;
-        /// <summary>Its gates; a river bridge's are worked out only when the search reaches its price (<see cref="Bridge"/>,
-        /// <see cref="RunDeferred"/>).</summary>
-        public StructureEnds.CrossingGates Gates { get; private set; }
+        public readonly StructureEnds.CrossingGates Gates;
         public readonly float Price;
         public readonly bool Viaduct;
         /// <summary>A valley viaduct's stair gates: an end with no plain gate on any heading is met by the road's own staircase
         /// off its bank cell. <see cref="NearStair"/>: offered from the near bank cell reached by a stair step;
         /// <see cref="FarStair"/>: lands on the far bank cell where the far end has no plain gate, from which only stair steps
         /// are taken.</summary>
-        public bool NearStair { get; private set; }
+        public readonly bool NearStair;
         public readonly bool FarStair;
         /// <summary>The cell the jump leaves from and the cell it lands on (a stair gate's bank cells).</summary>
         public readonly Vector2i FromCell, ToCell;
@@ -41,34 +39,69 @@ public partial class RoadPathfinder
             FromBank = fromBank; ToBank = toBank; Gates = gates; Price = price; Viaduct = viaduct;
             NearStair = nearStair; FarStair = farStair; FromCell = fromCell; ToCell = toCell; Heading = heading;
         }
-        /// <summary>A valley viaduct found from <paramref name="fromCell"/> on heading <paramref name="heading"/>, its gates not
-        /// yet worked out (<see cref="RunDeferred"/>).</summary>
-        public GatedCrossing(Vector2 fromBank, Vector2 toBank, float price, Vector2i fromCell, Vector2i toCell, int heading,
-            bool farStair, Vector2i stairAt, bool byStairHere, bool atStart)
-        {
-            FromBank = fromBank; ToBank = toBank; Gates = null!; Price = price; Viaduct = true;
-            NearStair = false; FarStair = farStair; FromCell = fromCell; ToCell = toCell; Heading = heading;
-            PendingViaduct = (stairAt, byStairHere, atStart);
-        }
-        /// <summary>A river bridge found from cell <paramref name="from"/> along <paramref name="direction"/> (left from
-        /// <paramref name="leaving"/> where that is the path's first cell), its gates not yet worked out (<see cref="RunDeferred"/>).</summary>
-        public GatedCrossing(CrossingFacts facts, float price, Vector2i from, Vector2? leaving, Vector2Int direction)
-        {
-            FromBank = facts.FromBank; ToBank = facts.ToBank; Gates = null!; Price = price; Viaduct = false;
-            Bridge = (facts, from, leaving, direction);
-        }
-        /// <summary>What a river bridge's gates are worked out from (RoadPathfinder.BridgeGates, WithPins); null once they are, and for
-        /// a viaduct, whose gates come from <see cref="LineGates"/>.</summary>
-        public (CrossingFacts facts, Vector2i from, Vector2? leaving, Vector2Int direction)? Bridge { get; private set; }
-        /// <summary>What a deferred valley viaduct needs when popped from the open set (<see cref="RunDeferred"/>); null once worked
-        /// out or for an eager viaduct / river bridge.</summary>
-        public (Vector2i stairAt, bool byStairHere, bool atStart)? PendingViaduct { get; private set; }
-        public void Worked(StructureEnds.CrossingGates gates, bool nearStair = false) { Gates = gates; Bridge = null; PendingViaduct = null; NearStair = nearStair; }
         /// <summary>The least a state it lands can cost, where it was deferred (<see cref="Defer"/>).</summary>
         public float? Floor;
         /// <summary>The iteration it was found in, where it was deferred (-1: offered as found); the states closed by then are
         /// those it would have been offered from at once (<see cref="PlainFirst"/>).</summary>
         public int FoundAt = -1;
+    }
+
+    /// <summary>A deferred bridge or uncached viaduct awaiting its admissible floor in the open set (<see cref="Defer"/>):
+    /// kept as a pointerless value type so crossings never popped allocate no <see cref="GatedCrossing"/>.</summary>
+    private struct DeferredEntry
+    {
+        public Vector2i FromCell, StairAt;
+        public Vector2 Leaving;
+        public float Price, Floor;
+        public int FoundAt;
+        public sbyte Heading, DirX, DirY;
+        public byte Flags;
+
+        private const byte FlagViaduct = 1;
+        private const byte FlagFarStair = 2;
+        private const byte FlagByStairHere = 4;
+        private const byte FlagAtStart = 8;
+        private const byte FlagHasLeaving = 16;
+
+        public bool Viaduct => (Flags & FlagViaduct) != 0;
+        public bool FarStair => (Flags & FlagFarStair) != 0;
+        public bool ByStairHere => (Flags & FlagByStairHere) != 0;
+        public bool AtStart => (Flags & FlagAtStart) != 0;
+        public bool HasLeaving => (Flags & FlagHasLeaving) != 0;
+
+        public static DeferredEntry ForBridge(Vector2i from, Vector2? leaving, Vector2Int direction, float price) =>
+            new DeferredEntry
+            {
+                FromCell = from,
+                Leaving = leaving ?? default,
+                Price = price,
+                DirX = (sbyte)direction.x,
+                DirY = (sbyte)direction.y,
+                Flags = leaving.HasValue ? FlagHasLeaving : (byte)0
+            };
+
+        public static DeferredEntry ForViaduct(Vector2i from, int heading, float price, bool farStair,
+            Vector2i stairAt, bool byStairHere, bool atStart) =>
+            new DeferredEntry
+            {
+                FromCell = from,
+                StairAt = stairAt,
+                Price = price,
+                Heading = (sbyte)heading,
+                Flags = (byte)(FlagViaduct
+                    | (farStair ? FlagFarStair : 0)
+                    | (byStairHere ? FlagByStairHere : 0)
+                    | (atStart ? FlagAtStart : 0))
+            };
+    }
+
+    /// <summary>Pending river-bridge wrapper returned via <see cref="m_lastGated"/> by the test entry point
+    /// <see cref="TryGetRiverCrossing"/>; production searches defer via <see cref="DeferredEntry"/>.</summary>
+    private sealed class DeferredBridge : GatedCrossing
+    {
+        public readonly DeferredEntry Entry;
+        public DeferredBridge(Vector2 fromBank, Vector2 toBank, in DeferredEntry entry)
+            : base(fromBank, toBank, null!, entry.Price, viaduct: false) => Entry = entry;
     }
 
     /// <summary>Inputs for computing an admissible lower bound on any state a deferred crossing can land (<see cref="Defer"/>).</summary>
@@ -84,41 +117,41 @@ public partial class RoadPathfinder
         }
     }
 
-    /// <summary>Admissible lower bound on <c>g + bound(landed)</c> for any state <paramref name="x"/> can land: by the triangle
+    /// <summary>Admissible lower bound on <c>g + bound(landed)</c> for any state a deferred crossing can land: by the triangle
     /// inequality on both gate roads, any path from a start to a near gate plus its gate road travels at least the distance from
-    /// that start to <c>FromBank</c>, and any far gate road plus the heuristic from its far gate is at least the heuristic from
-    /// <c>ToBank</c> (minus cell rounding and any viaduct approach discount).</summary>
-    private float DeferFloor(GatedCrossing x, in DeferBounds bounds)
+    /// that start to <paramref name="fromBank"/>, and any far gate road plus the heuristic from its far gate is at least the heuristic from
+    /// <paramref name="toBank"/> (minus cell rounding and any viaduct approach discount).</summary>
+    private float DeferFloor(bool viaduct, Vector2 fromBank, Vector2 toBank, float price, in DeferBounds bounds)
     {
         float nearG = bounds.CheapestStart;
         if (bounds.MinPathRate > 0f && BaseCost > 0f)
         {
-            float gateRate = x.Viaduct ? BaseCost : BaseCost * Mathf.Min(1f, ViaductApproachFactor);
+            float gateRate = viaduct ? BaseCost : BaseCost * Mathf.Min(1f, ViaductApproachFactor);
             float rate = Mathf.Min(bounds.MinPathRate, gateRate);
             float bestNear = float.PositiveInfinity;
             var starts = bounds.Starts;
             for (int s = 0; s < starts.Count; s++)
             {
-                float d = Mathf.Max(0f, Vector2.Distance(starts[s].at, x.FromBank) - 2f * CellSize);
+                float d = Mathf.Max(0f, Vector2.Distance(starts[s].at, fromBank) - 2f * CellSize);
                 bestNear = Mathf.Min(bestNear, starts[s].cost + rate * d);
             }
             if (bestNear > nearG) nearG = bestNear;
         }
         float nearPlusJump;
-        if (x.Viaduct && ViaductApproachReach > 0f && ViaductApproachFactor < 1f)
+        if (viaduct && ViaductApproachReach > 0f && ViaductApproachFactor < 1f)
         {
             float u = Mathf.Max(0f, nearG - bounds.CheapestStart);
-            nearPlusJump = bounds.CheapestStart + x.Price + ViaductApproachFactor * u;
+            nearPlusJump = bounds.CheapestStart + price + ViaductApproachFactor * u;
         }
         else
         {
-            nearPlusJump = nearG + x.Price;
+            nearPlusJump = nearG + price;
         }
         float farBound = bounds.LeastCost;
         if (BaseCost >= 1f)
         {
-            float toBound = bounds.Bound(WorldToGrid(x.ToBank));
-            float margin = 2f * CellSize + (x.Viaduct && ViaductApproachReach > 0f && ViaductApproachFactor < 1f ? (1f - ViaductApproachFactor) * BaseCost * ViaductApproachReach : 0f);
+            float toBound = bounds.Bound(WorldToGrid(toBank));
+            float margin = 2f * CellSize + (viaduct && ViaductApproachReach > 0f && ViaductApproachFactor < 1f ? (1f - ViaductApproachFactor) * BaseCost * ViaductApproachReach : 0f);
             farBound = Mathf.Max(bounds.LeastCost, toBound - margin);
         }
         return Mathf.Max(bounds.CheapestStart + bounds.LeastCost, nearPlusJump + farBound - 0.01f);
@@ -133,12 +166,13 @@ public partial class RoadPathfinder
     /// takes any state costing as much, and the open set takes states in one total order (OpenHeap.Compare), so the search takes
     /// the states, and returns the path, it would have with the crossing offered at once. Not counted as an iteration.
     /// </summary>
-    private void Defer(GatedCrossing x, OpenHeap openSet, in DeferBounds bounds, int iteration)
+    private void Defer(DeferredEntry entry, Vector2 fromBank, Vector2 toBank, OpenHeap openSet, in DeferBounds bounds, int iteration)
     {
-        x.Floor = DeferFloor(x, bounds);
-        x.FoundAt = iteration;
-        openSet.Push((x.Floor.Value, new Vector2i(DeferMark, m_deferred.Count)));
-        m_deferred.Add(x);
+        entry.Floor = DeferFloor(entry.Viaduct, fromBank, toBank, entry.Price, bounds);
+        entry.FoundAt = iteration;
+        openSet.Push((entry.Floor, new Vector2i(DeferMark, m_deferred.Count)));
+        if (m_journal != null) NoteDeferred(in entry);
+        m_deferred.Add(entry);
     }
 
     /// <summary>What a step into a river cell (a move priced at RiverPenalty or more) becomes (<see cref="TryRiverStep"/>).</summary>
@@ -162,10 +196,11 @@ public partial class RoadPathfinder
         moveCost = 0f;
         closed = false;
         // The start's cell, the path's first: left from the exact start (ReconstructPath).
-        if (!(Fords || Bridges) || !TryGetRiverCrossing(currentCell, leaving, Directions[i], out landing, out float crossingCost))
+        if (!(Fords || Bridges) || !TryGetRiverCrossingCore(currentCell, leaving, Directions[i], out landing, out float crossingCost,
+                out DeferredEntry deferred, out Vector2 fromBank, out Vector2 toBank, out bool isDeferred))
             return RiverStep.None;
         // A gated bridge: entered at its near gates, landed on its far gates (OfferGates), once the search reaches its floor (Defer).
-        if (m_lastGated is GatedCrossing gx) { Defer(gx, openSet, deferBounds, iteration); return RiverStep.Deferred; }
+        if (isDeferred) { Defer(deferred, fromBank, toBank, openSet, deferBounds, iteration); return RiverStep.Deferred; }
         closed = closedSet.Contains(landing);
         if (closed && !(closedGoal is Vector2i goal && landing == goal) && !(joinAt != null && JunctionStep > 0f && joinAt(landing) != null))
             return RiverStep.None;
@@ -190,11 +225,11 @@ public partial class RoadPathfinder
         bool atStart = startAt.ContainsKey(currentCell);
         for (int d = 0; d < RoadRules.ViaductHeadings; d++)
         {
-            if (!TryGetViaduct(currentCell, d, arriving != 0, out _, out _, currentPos, atStart))
+            if (!TryGetViaduct(currentCell, d, arriving != 0, out _, out _, out DeferredEntry deferred, out Vector2 fromBank, out Vector2 toBank, out bool isDeferred, currentPos, atStart))
                 continue;
-            if (m_lastGated is GatedCrossing { PendingViaduct: not null } pending) { Defer(pending, openSet, deferBounds, iteration); continue; }
+            if (isDeferred) { Defer(deferred, fromBank, toBank, openSet, deferBounds, iteration); continue; }
             if (m_lastGated is GatedCrossing { NearStair: true } sx) { if (!atStart) OfferFromStair(sx, currentPos, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound); continue; }
-            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, c => startAt.ContainsKey(c), onlyPinned: atStart);
+            if (m_lastGated is GatedCrossing vx) OfferGates(vx, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, startAt, onlyPinned: atStart);
         }
     }
 
@@ -202,13 +237,13 @@ public partial class RoadPathfinder
     /// (FinishMark) at the same cost, before any cell's.</summary>
     private const int DeferMark = int.MinValue + 1;
 
-    /// <summary>This search's deferred river bridges (<see cref="Defer"/>), by their open-set mark.</summary>
-    private readonly List<GatedCrossing> m_deferred = new();
+    /// <summary>This search's deferred river bridges and uncached viaducts (<see cref="Defer"/>), by their open-set mark.</summary>
+    private List<DeferredEntry> m_deferred = new();
 
     /// <summary>The cells this search closed a viaduct's discounted state of (ApproachKey): the iteration it closed in, and the
     /// iteration its plain state closed in (-1: before it; int.MaxValue: not yet). A near gate cell both of whose states are closed
     /// is offered from the one a bridge found earlier would have been offered from (<see cref="PlainFirst"/>).</summary>
-    private readonly Dictionary<Vector2i, (int approach, int plain)> m_closedOrder = new(RoadGridComparer.Instance);
+    private Dictionary<Vector2i, (int approach, int plain)> m_closedOrder = new(RoadGridComparer.Instance);
 
     /// <summary>State <paramref name="key"/> closed in iteration <paramref name="iteration"/>: kept where its cell has a discounted
     /// state (<see cref="m_closedOrder"/>).</summary>
@@ -232,50 +267,75 @@ public partial class RoadPathfinder
         while (openSet.TrimClosed(closedSet))
         {
             if (openSet.Min.pos.x != DeferMark) return true;
-            RunDeferred(m_deferred[openSet.Pop().pos.y], offer, offerFromStair);
+            RunNextDeferred(openSet, offer, offerFromStair);
         }
         return false;
     }
 
+    /// <summary>The deferred crossing at the top of the open set taken, worked out and offered (<see cref="RunDeferred"/>), noted
+    /// in the search's journal.</summary>
+    private void RunNextDeferred(OpenHeap openSet, Action<GatedCrossing, bool> offer, Action<GatedCrossing, Vector2i> offerFromStair)
+    {
+        int next = openSet.Pop().pos.y;
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.DeferredRun, At = new Vector2i(DeferMark, next) });
+        RunDeferred(m_deferred[next], offer, offerFromStair);
+    }
+
     /// <summary>A deferred crossing reached: its gates worked out (BridgeGates or LineGates, WithPins), and it offered
     /// (<paramref name="offer"/>: OfferGates, or <paramref name="offerFromStair"/> for a stair-entered viaduct) where its near end is met.</summary>
-    private void RunDeferred(GatedCrossing x, Action<GatedCrossing, bool> offer, Action<GatedCrossing, Vector2i> offerFromStair)
+    private void RunDeferred(in DeferredEntry entry, Action<GatedCrossing, bool> offer, Action<GatedCrossing, Vector2i> offerFromStair)
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
-        if (x.PendingViaduct is var (stairAt, byStairHere, atStart))
+        if (entry.Viaduct)
         {
-            StructureEnds.CrossingGates? gates = LineGates(x.FromBank, x.ToBank);
-            if (gates == null) return;
-            if (gates.NearMet || PinNear(x.FromBank, x.ToBank)) gates = WithPins(x.FromBank, x.ToBank, gates, null);
+            if (!ViaductsFrom(entry.FromCell).TryGet(entry.Heading, out ViaductRow.Jump jump)) return;
+            Vector2 a = jump.From, b = jump.To;
+            StructureEnds.CrossingGates gates = LineGates(a, b, jump.Viaduct);
+            if (gates.NearMet || PinNear(a, b)) gates = WithPins(a, b, gates, null);
             if (gates.NearMet)
             {
-                x.Worked(gates, nearStair: false);
-                offer(x, atStart);
+                var x = new GatedCrossing(a, b, gates, entry.Price, viaduct: true,
+                    nearStair: false, farStair: entry.FarStair, fromCell: entry.FromCell, toCell: jump.Landing, heading: entry.Heading)
+                    { Floor = entry.Floor, FoundAt = entry.FoundAt };
+                offer(x, entry.AtStart);
             }
-            else if (byStairHere && !atStart)
+            else if (entry.ByStairHere && !entry.AtStart)
             {
-                x.Worked(gates, nearStair: true);
-                offerFromStair(x, stairAt);
+                var x = new GatedCrossing(a, b, gates, entry.Price, viaduct: true,
+                    nearStair: true, farStair: entry.FarStair, fromCell: entry.FromCell, toCell: jump.Landing, heading: entry.Heading)
+                    { Floor = entry.Floor, FoundAt = entry.FoundAt };
+                offerFromStair(x, entry.StairAt);
             }
             return;
         }
-        if (WorkedOut(x).NearMet) offer(x, false);
+        Vector2? leaving = entry.HasLeaving ? entry.Leaving : (Vector2?)null;
+        var direction = new Vector2Int(entry.DirX, entry.DirY);
+        CrossingFacts facts = CrossingFactsFor(entry.FromCell, leaving, direction);
+        StructureEnds.CrossingGates bridgeGates = WithPins(facts.FromBank, facts.ToBank, BridgeGates(entry.FromCell, leaving, direction, facts), facts);
+        if (bridgeGates.NearMet)
+        {
+            var x = new GatedCrossing(facts.FromBank, facts.ToBank, bridgeGates, entry.Price, viaduct: false)
+                { Floor = entry.Floor, FoundAt = entry.FoundAt };
+            offer(x, false);
+        }
     }
 
-    /// <summary><paramref name="x"/>'s gates, a deferred river bridge's worked out first, as they were found (BridgeGates, WithPins).</summary>
+    /// <summary><paramref name="x"/>'s gates, a pending river bridge's worked out first, as they were found (BridgeGates, WithPins).</summary>
     private StructureEnds.CrossingGates WorkedOut(GatedCrossing x)
     {
-        if (x.Bridge is { } bridge)
+        if (x is DeferredBridge db)
         {
-            var (facts, from, leaving, direction) = bridge;
-            x.Worked(WithPins(facts.FromBank, facts.ToBank, BridgeGates(from, leaving, direction, facts), facts));
+            Vector2? leaving = db.Entry.HasLeaving ? db.Entry.Leaving : (Vector2?)null;
+            var direction = new Vector2Int(db.Entry.DirX, db.Entry.DirY);
+            CrossingFacts facts = CrossingFactsFor(db.Entry.FromCell, leaving, direction);
+            return WithPins(facts.FromBank, facts.ToBank, BridgeGates(db.Entry.FromCell, leaving, direction, facts), facts);
         }
         return x.Gates;
     }
 
     /// <summary>How a state was landed on by a gated crossing: the crossing and the near and far gates between (null: that end's
     /// stair gate, its bank cell).</summary>
-    private sealed class GateJump
+    private readonly struct GateJump
     {
         public readonly GatedCrossing Crossing;
         public readonly StructureEnds.EndGate? Near, Far;
@@ -285,7 +345,7 @@ public partial class RoadPathfinder
     }
 
     /// <summary>This search's states landed on a far stair gate: only stair steps are taken from them.</summary>
-    private readonly HashSet<Vector2i> m_stairGates = new(RoadGridComparer.Instance);
+    private HashSet<Vector2i> m_stairGates = new(RoadGridComparer.Instance);
 
     /// <summary>Counted (log only): crossings offered from a near stair gate, states landed on a far stair gate, and
     /// stair-gate ends on the paths the searches returned (near, far).</summary>
@@ -293,27 +353,26 @@ public partial class RoadPathfinder
 
     /// <summary>The gated crossing the last successful TryGetViaduct or TryGetRiverCrossing found (null: none, or not gated).</summary>
     private GatedCrossing? m_lastGated;
-    /// <summary>A valley viaduct's gates, by its deck line, with the viaduct they are of, kept with its jump (ViaductOverTerrain) for
-    /// this pathfinder's life, worked out the first time the search asks (TryGetViaduct, once the line's own test passed), and served while the roads they read are stored as they were (<see cref="LineGates"/>).</summary>
-    private readonly Dictionary<(Vector2 a, Vector2 b), (RoadCrossing viaduct, StructureEnds.CrossingGates? gates)> m_lineGates = new();
-
-    /// <summary>The gates of the valley viaduct on the deck line from <paramref name="a"/> to <paramref name="b"/> (null: no jump of
-    /// this pathfinder's on it): as kept, while every road they read is stored as it was (StructureEnds.CrossingGates.Unchanged),
-    /// else worked out again on the network as it stands, as the build plans it (StructureEnds.PlannedAt).</summary>
-    private StructureEnds.CrossingGates? LineGates(Vector2 a, Vector2 b)
+    /// <summary>The gates of the valley viaduct on (<paramref name="fromBank"/>, <paramref name="toBank"/>), worked out the first time a
+    /// search asks (TryGetViaduct, once the line's own test passed) and kept by its deck line while every road they read is stored as it was (StructureEnds.CrossingGates.Unchanged), else worked out again on the network as it stands, as
+    /// the build plans it (StructureEnds.PlannedAt).</summary>
+    private StructureEnds.CrossingGates LineGates(Vector2 fromBank, Vector2 toBank, RoadCrossing viaduct)
     {
-        if (!m_lineGates.TryGetValue((a, b), out var line)) return null;
-        if (line.gates is { Unchanged: true } kept) return kept;
-        StructureEnds.CrossingGates gates = StructureEnds.Gates(line.viaduct, m_worldGen, Rules.EarthworkLimit, Rules);
-        m_lineGates[(a, b)] = (line.viaduct, gates);
+        var line = (fromBank, toBank);
+        if (m_lineGates.TryGetValue(line, out StructureEnds.CrossingGates? known) && known.Unchanged) return known;
+        StructureEnds.CrossingGates gates = StructureEnds.Gates(viaduct, m_worldGen, Rules.EarthworkLimit, Rules);
+        m_lineGates[line] = gates;
         return gates;
     }
+
+    private Dictionary<(Vector2 a, Vector2 b), StructureEnds.CrossingGates> m_lineGates = new();
+
     /// <summary>This search's: the states landed by a gated crossing, the crossings waiting for a near gate to be expanded,
     /// a per-search memo of <see cref="GateRoadClear"/>, pooled waiting-list buckets, and per-search gate counter accumulators.</summary>
-    private readonly Dictionary<Vector2i, GateJump> m_gateJumps = new(RoadGridComparer.Instance);
-    private readonly Dictionary<Vector2i, List<(GatedCrossing crossing, StructureEnds.EndGate near)>> m_gateOffers = new(RoadGridComparer.Instance);
-    private readonly Stack<List<(GatedCrossing crossing, StructureEnds.EndGate near)>> m_gateOfferPool = new();
-    private readonly Dictionary<StructureEnds.EndGate, bool> m_gateRoadClear = new();
+    private Dictionary<Vector2i, GateJump> m_gateJumps = new(RoadGridComparer.Instance);
+    private Dictionary<Vector2i, List<(GatedCrossing crossing, StructureEnds.EndGate near)>> m_gateOffers = new(RoadGridComparer.Instance);
+    private Stack<List<(GatedCrossing crossing, StructureEnds.EndGate near)>> m_gateOfferPool = new();
+    private Dictionary<StructureEnds.EndGate, bool> m_gateRoadClear = new();
     private GateCounters m_gateCounters;
 
     private struct GateCounters
@@ -375,7 +434,7 @@ public partial class RoadPathfinder
     private bool GateRoadClear(StructureEnds.EndGate gate)
     {
         if (m_gateRoadClear.TryGetValue(gate, out bool clear)) return clear;
-        Vector2[] road = gate.Road;
+        var road = gate.Road;
         clear = true;
         for (int i = 1; i < road.Length; i++)
             if (NetworkGround.BlocksRoute(road[i - 1], road[i], LocationClearance, m_locations, m_searchStart, m_searchEnd)) { clear = false; break; }
@@ -398,7 +457,7 @@ public partial class RoadPathfinder
     /// its centre, so the gate road would not be the road), but for an exact gate at the start itself.
     /// </summary>
     private void OfferGates(GatedCrossing x, CellMap<float> gCosts, CellMap<Vector2i> cameFrom, CellSet closedSet, CellMap<int> byStair,
-        CellSet byViaduct, CellMap<float> stretchLeft, OpenHeap openSet, Func<Vector2i, float> bound, Func<Vector2i, bool> isStart, bool onlyPinned = false)
+        CellSet byViaduct, CellMap<float> stretchLeft, OpenHeap openSet, Func<Vector2i, float> bound, CellMap<int> startAt, bool onlyPinned = false)
     {
         foreach (StructureEnds.EndGate near in x.Gates.Near)
         {
@@ -407,7 +466,7 @@ public partial class RoadPathfinder
             // leaving the exact point it is (the path's first); never from a state reached there from elsewhere.
             if (near.Pinned)
             {
-                if (!isStart(cell)) continue;
+                if (!startAt.ContainsKey(cell)) continue;
                 if (closedSet.Contains(cell))
                 {
                     if (cameFrom.ContainsKey(cell)) continue;
@@ -419,12 +478,13 @@ public partial class RoadPathfinder
                     m_gateCounters.OffersWaiting++;
                     if (!m_gateOffers.TryGetValue(cell, out var waitingAt)) m_gateOffers[cell] = waitingAt = RentGateOfferList();
                     waitingAt.Add((x, near));
+                    m_journal?.Entries.Add(new Entry { Kind = Wrote.Waits, At = cell, Crossing = x, Near = near });
                 }
                 continue;
             }
             // Found at a start's own cell (a viaduct): only its exact gates there.
             if (onlyPinned) continue;
-            if (isStart(cell)) continue;
+            if (startAt.ContainsKey(cell)) continue;
             Vector2i? at = closedSet.Contains(cell)
                 ? closedSet.Contains(ApproachKey(cell)) && !PlainFirst(cell, x) ? ApproachKey(cell) : cell
                 : closedSet.Contains(ApproachKey(cell)) ? ApproachKey(cell) : null;
@@ -438,6 +498,7 @@ public partial class RoadPathfinder
                 m_gateCounters.OffersWaiting++;
                 if (!m_gateOffers.TryGetValue(cell, out var waiting)) m_gateOffers[cell] = waiting = RentGateOfferList();
                 waiting.Add((x, near));
+                m_journal?.Entries.Add(new Entry { Kind = Wrote.Waits, At = cell, Crossing = x, Near = near });
             }
         }
     }
@@ -448,6 +509,7 @@ public partial class RoadPathfinder
     {
         if (m_gateOffers.Count == 0 || !m_gateOffers.TryGetValue(CellOf(at), out var waiting)) return;
         m_gateOffers.Remove(CellOf(at));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.WaitsTaken, At = CellOf(at) });
         for (int i = 0; i < waiting.Count; i++)
         {
             var (x, near) = waiting[i];
@@ -543,7 +605,9 @@ public partial class RoadPathfinder
         if (x.Floor is float floor && g + bound(landed) < floor)
             throw new InvalidOperationException(FormattableString.Invariant($"deferred bridge {x.FromBank}->{x.ToBank} landed {landed} at {g + bound(landed)}, under its floor {floor}"));
 #endif
-        openSet.Push((g + bound(landed), landed));
+        float priority = g + bound(landed);
+        openSet.Push((priority, landed));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.Landing, At = landed, From = from, Cost = g, Priority = priority, Stretch = stretch, Flag = x.Viaduct, Crossing = x, Near = near, Far = far });
         m_gateCounters.Landings++;
     }
 
@@ -621,7 +685,9 @@ public partial class RoadPathfinder
         if (x.Floor is float floor && g + bound(landed) < floor)
             throw new InvalidOperationException(FormattableString.Invariant($"deferred crossing {x.FromBank}->{x.ToBank} landed stair gate {landed} at {g + bound(landed)}, under its floor {floor}"));
 #endif
-        openSet.Push((g + bound(landed), landed));
+        float priority = g + bound(landed);
+        openSet.Push((priority, landed));
+        m_journal?.Entries.Add(new Entry { Kind = Wrote.Landing, At = landed, From = gate, Cost = g, Priority = priority, Stretch = ViaductApproachReach, Flag = x.Viaduct, Crossing = x, Near = near, Stair = 1 });
         m_gateCounters.StairLandings++;
         return true;
     }
@@ -631,17 +697,36 @@ public partial class RoadPathfinder
     /// the near bank, the near gate road out to just before its gate (the next state's centre). A viaduct's jump recorded.</summary>
     private bool AddGateJump(Vector2i landed, List<Vector2> path)
     {
-        if (m_gateJumps.Count == 0 || !m_gateJumps.TryGetValue(landed, out GateJump? gj)) return false;
+        if (m_gateJumps.Count == 0 || !m_gateJumps.TryGetValue(landed, out GateJump gj)) return false;
         // A stair gate's road is its bank alone: the bank cell's centre is the state's, the bank added where it differs.
-        Vector2[] far = gj.Far?.Road ?? new[] { gj.Crossing.ToBank, CellCentre(gj.Crossing.ToCell) },
-            near = gj.Near?.Road ?? new[] { gj.Crossing.FromBank, CellCentre(gj.Crossing.FromCell) };
-        if (gj.Far == null) System.Threading.Interlocked.Increment(ref StairGateFarBought);
-        if (gj.Near == null) System.Threading.Interlocked.Increment(ref StairGateNearBought);
-        for (int k = far.Length - 2; k >= 0; k--) if (gj.Far != null || path[path.Count - 1] != far[k]) path.Add(far[k]);
-        for (int k = 0; k <= near.Length - 2; k++) if (gj.Near != null || near[k] != near[near.Length - 1]) path.Add(near[k]);
+        Vector2 farBank, nearBank;
+        if (gj.Far is StructureEnds.EndGate farGate)
+        {
+            var far = farGate.Road;
+            farBank = far[0];
+            for (int k = far.Length - 2; k >= 0; k--) path.Add(far[k]);
+        }
+        else
+        {
+            System.Threading.Interlocked.Increment(ref StairGateFarBought);
+            farBank = gj.Crossing.ToBank;
+            if (path[path.Count - 1] != farBank) path.Add(farBank);
+        }
+        if (gj.Near is StructureEnds.EndGate nearGate)
+        {
+            var near = nearGate.Road;
+            nearBank = near[0];
+            for (int k = 0; k <= near.Length - 2; k++) path.Add(near[k]);
+        }
+        else
+        {
+            System.Threading.Interlocked.Increment(ref StairGateNearBought);
+            nearBank = gj.Crossing.FromBank;
+            if (nearBank != CellCentre(gj.Crossing.FromCell)) path.Add(nearBank);
+        }
         if (gj.Crossing.Viaduct)
         {
-            LastViaductJumps.Add((near[0], far[0]));
+            LastViaductJumps.Add((nearBank, farBank));
             LastViaductGrounds.Add(Ground);
         }
         return true;
@@ -678,12 +763,12 @@ public partial class RoadPathfinder
         bool past = false;
         while (true)
         {
-            if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(s, out GateJump? gj))
+            if (m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(s, out GateJump gj))
             {
                 if (gj.Far is { Pinned: false } farGate)
                 {
                     startGate = last;
-                    Vector2[] far = farGate.Road;
+                    var far = farGate.Road;
                     for (int k = far.Length - 2; k >= 0; k--) line.Add(far[k]);
                 }
                 break;
@@ -783,7 +868,7 @@ public partial class RoadPathfinder
         if (m_offGateKnown && m_offGateAt.x == at.x && m_offGateAt.y == at.y) return;
         m_offGateKnown = true;
         m_offGateAt = at;
-        m_offGateLanding = m_gateJumps.TryGetValue(at, out GateJump? here) && here.Far is { Pinned: false };
+        m_offGateLanding = m_gateJumps.TryGetValue(at, out GateJump here) && here.Far is { Pinned: false };
         m_offGateRun = false;
         if (m_offGateLanding || byStair.ContainsKey(at) || byViaduct.Contains(at) || !cameFrom.TryGetValue(at, out Vector2i before)) return;
         Vector2i run = new Vector2i(CellOf(at).x - CellOf(before).x, CellOf(at).y - CellOf(before).y);
@@ -791,7 +876,7 @@ public partial class RoadPathfinder
         Vector2i s = before;
         while (true)
         {
-            if (m_gateJumps.TryGetValue(s, out GateJump? gj))
+            if (m_gateJumps.TryGetValue(s, out GateJump gj))
             {
                 if (gj.Far is { Pinned: false } farGate)
                 {

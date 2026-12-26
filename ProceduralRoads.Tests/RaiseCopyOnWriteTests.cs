@@ -24,9 +24,9 @@ public class RaiseCopyOnWriteTests
         var committed = new[] { at, new RoadSpatialGrid.RoadPoint(new Vector2(11f, 10f), 4f, 20f) };
         var cells = new ConcurrentDictionary<Vector2i, RoadSpatialGrid.RoadPoint[]>();
         cells[cell] = committed;
-        MethodInfo raise = typeof(RoadSpatialGrid).GetMethod("Raise", BindingFlags.NonPublic | BindingFlags.Static)!;
+        MethodInfo raise = typeof(RoadSpatialGrid).GetMethod("RaiseBy", BindingFlags.NonPublic | BindingFlags.Static)!;
 
-        object? moved = raise.Invoke(null, new object?[] { cells, new List<(RoadSpatialGrid.RoadPoint, float)> { (at, 25f) }, addition });
+        object? moved = raise.Invoke(null, new object?[] { cells, new RoadSpatialGrid.Raises(new List<(RoadSpatialGrid.RoadPoint, float)> { (at, 25f) }), addition });
 
         Assert.Equal(1, moved);
         Assert.Equal(20f, committed[0].h);

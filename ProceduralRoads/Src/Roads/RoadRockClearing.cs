@@ -30,13 +30,14 @@ public static class RoadRockClearing
     private static int s_worked;
     private static double TickMs() => RoadRockStats.Ms(RoadRockStats.Now - s_tickStart);
     /// <summary>
-    /// Loaded zones the pass has finished with, by heightmap instance id and the
-    /// road network they were checked against. Carved and removed rocks stay
+    /// Loaded zones the pass has finished with, by heightmap instance id: the
+    /// road network they were checked against, and how far round their centre
+    /// (infinite: their rocks were not read). Carved and removed rocks stay
     /// that way in the zone's saved objects, so a finished zone has nothing
     /// left until it is loaded again (a new heightmap, and local scenery
-    /// rebuilt) or the network changes.
+    /// rebuilt) or the network changes near it (RoadRockPolicy.StillFinished).
     /// </summary>
-    private static readonly Dictionary<int, int> s_done = new Dictionary<int, int>();
+    private static readonly Dictionary<int, (int version, Vector3 centre, float reach)> s_done = new();
     /// <summary>Zones left for later, by heightmap instance id: not looked at again before this time.</summary>
     private static readonly Dictionary<int, float> s_retryAt = new Dictionary<int, float>();
     private const float RetryDelay = 2f;
@@ -73,9 +74,14 @@ public static class RoadRockClearing
 
     public static void Reset() { s_next = 0f; s_done.Clear(); s_retryAt.Clear(); s_waiting.Clear(); s_carves.Clear(); s_carveNext = 0; s_pass = null; }
 
-    /// <summary>A structure was laid with no change to the network (VegetationClearing.Reached): every loaded zone is looked at
-    /// again, as after an append, its new clearances with the rest.</summary>
-    internal static void LookAgain() => s_done.Clear();
+    /// <summary>A structure was laid with no change to the network (VegetationClearing.Reached): the loaded zones whose
+    /// look reads any of <paramref name="zones"/> are looked at again, as after an append, its new clearances with the rest.</summary>
+    internal static void LookAgain(IEnumerable<Vector2s> zones)
+    {
+        var changed = new HashSet<Vector2s>(zones);
+        foreach (int id in new List<int>(s_done.Keys))
+            if (RoadRockPolicy.Reads(s_done[id].centre, s_done[id].reach, changed.Contains)) s_done.Remove(id);
+    }
 
     public static void Tick(RoadRules rules)
     {
@@ -101,7 +107,7 @@ public static class RoadRockClearing
         {
             var candidate = maps[i];
             if (candidate == null) continue;
-            if (s_done.TryGetValue(candidate.GetInstanceID(), out int doneFor) && doneFor == version) { RoadRockStats.Skipped++; continue; }
+            if (s_done.TryGetValue(candidate.GetInstanceID(), out var done) && done.version == version) { RoadRockStats.Skipped++; continue; }
             // A distant low-detail heightmap has no collider and no objects: nothing to probe.
             if (candidate.IsDistantLod) continue;
             Vector3 at = candidate.transform.position;
@@ -116,7 +122,7 @@ public static class RoadRockClearing
     }
 
     /// <summary>Whether a zone is to be probed now (the order of the checks is the pass's): the network may touch it (else it
-    /// is marked done), it is not waiting on its retry time, its terrain is written and its area is ready, and then it needs
+    /// is marked done), it is not waiting on its retry time, it was not finished with on a network that is the same near it, its terrain is written and its area is ready, and then it needs
     /// a look (else it is marked done): road, or a road point or structure within its own rocks' reach, which is its probe's
     /// radius (<see cref="s_reach"/>).</summary>
     private static bool IsReady(int index, int version)
@@ -125,7 +131,7 @@ public static class RoadRockClearing
         Vector3 centre = candidate.transform.position;
         Vector2s candidateZone = ZoneSystem.GetZone(centre);
         // A zone explored before the road network keeps its rocks (NetworkCutoff).
-        if (!RoadRockPolicy.MayTouch(centre, centre)) { MarkDone(candidate, version); return false; }
+        if (!RoadRockPolicy.MayTouch(centre, centre)) { MarkDone(candidate, version, float.PositiveInfinity); return false; }
         // Not yet: every saved object round the zone must have its instance
         // (the game creates them over several frames) and the terrain its
         // collider, and its road terrain must be written, or the road is
@@ -135,13 +141,24 @@ public static class RoadRockClearing
         // work the tick's budget counts, as a probe is, so a wave of zones loading does not hold one frame (at least one per tick).
         if (!RoadRockPolicy.CarvesMoreThisFrame(s_worked, TickMs(), ServerTerrainBake.FrameBudgetMs)) { RoadRockStats.NotReady++; return false; }
         s_worked++;
+        if (s_done.TryGetValue(candidate.GetInstanceID(), out var done))
+        {
+            if (RoadRockPolicy.StillFinished(done.centre, done.reach, done.version))
+            {
+                MarkDone(candidate, version, done.reach);
+                RoadRockStats.Skipped++;
+                return false;
+            }
+            // Asked once: it is looked at again, when it is ready.
+            s_done.Remove(candidate.GetInstanceID());
+        }
         if (!TerrainWritten(candidate, centre) ||
             !ZNetScene.instance.IsAreaReady(centre)) { RoadRockStats.NotReady++; return false; }
         // Its own rocks are all alive now: a zone with road, or with a road or structure within their reach (a rock of a
         // roadless zone reaching over the road next door), is looked at that far (RoadRockPolicy.OwnRockReach, the
         // server's ghost and saved-rock passes' rule).
         float reach = RoadRockPolicy.OwnRockReach(centre, OwnObjects(candidateZone), RoadRockCarve.FracturedFrom());
-        if (!RoadRockPolicy.ZoneNeedsLook(candidateZone, centre, reach)) { MarkDone(candidate, version); return false; }
+        if (!RoadRockPolicy.ZoneNeedsLook(candidateZone, centre, reach)) { MarkDone(candidate, version, reach); return false; }
         s_reach[index] = reach;
         return true;
     }
@@ -245,7 +262,7 @@ public static class RoadRockClearing
         var verdict = RoadRockPolicy.JudgeZone(pass.GroundMisses, notOwner, settling, unsimulated, pass.Unowned);
         if (verdict == RoadRockPolicy.ZoneVerdict.Done)
         {
-            MarkDone(map, version);
+            MarkDone(map, version, pass.Radius);
             s_retryAt.Remove(map.GetInstanceID());
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Road rocks: zone {zone} done: {pass.Line}");
         }
@@ -376,10 +393,10 @@ public static class RoadRockClearing
         lines.Add($"zone {zone}: roads available {RoadLifecycleManager.HasNetwork}, network {version}, road points in zone {RoadSpatialGrid.GetRoadPointsInZone(zone).Count}");
         if (map == null) { lines.Add("no heightmap here"); return lines; }
         bool listed = Heightmap.GetAllHeightmaps().Contains(map);
-        bool done = s_done.TryGetValue(map.GetInstanceID(), out int doneFor);
+        bool done = s_done.TryGetValue(map.GetInstanceID(), out var finished);
         lines.Add($"heightmap {map.GetInstanceID()} in the pass's list {listed}, distant LOD {map.IsDistantLod}, rebuild queued {map.HaveQueuedRebuild()}, " +
                   $"area ready {(ZNetScene.instance != null && ZNetScene.instance.IsAreaReady(map.transform.position))}, terrain settled {RoadTerrainModifier.TerrainSettled(map.transform.position)}, " +
-                  $"done {(done ? (doneFor == version ? "yes" : $"for network {doneFor}") : "no")}, still to settle {Settling(map.transform.position, out int outside)} (and {outside} outside the active area round the player, " +
+                  $"done {(done ? (finished.version == version ? "yes" : $"for network {finished.version}, {finished.reach:F0} m round it") : "no")}, still to settle {Settling(map.transform.position, out int outside)} (and {outside} outside the active area round the player, " +
                   $"waiting {s_waiting.Contains(map.GetInstanceID())}); {s_done.Count} zones marked; " +
                   $"{Heightmap.GetAllHeightmaps().Count} heightmaps listed");
         Settling(map.transform.position, lines, out float by, out _);
@@ -387,10 +404,10 @@ public static class RoadRockClearing
         return lines;
     }
 
-    private static void MarkDone(Heightmap map, int version)
+    private static void MarkDone(Heightmap map, int version, float reach)
     {
         // Ids of unloaded zones pile up; forgetting them all costs one more look per loaded zone.
         if (s_done.Count > 1024) s_done.Clear();
-        s_done[map.GetInstanceID()] = version;
+        s_done[map.GetInstanceID()] = (version, map.transform.position, reach);
     }
 }

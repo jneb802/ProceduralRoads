@@ -101,6 +101,7 @@ public class OwnerLiteralTests
         new("sea level 30", "Roads/RoadRockProbe.cs", "radius + 30f", Why.Unrelated, "how far past a rock's radius the probe looks for what it drops onto"),
         new("sea level 30", "Roads/RoadStairRuns.PlacedLocations.cs", "FloatBits.Abs(sweep) / 30f", Why.Unrelated, "an angle step in degrees"),
         new("sea level 30", "Roads/ServerTerrainBake.cs", "GhostLogEverySeconds = 30f", Why.Unrelated, "a log interval in seconds"),
+        new("sea level 30", "Roads/StagedIslands.cs", "SettlesAfter { get; set; } = 30f", Why.Unrelated, "a wait in seconds after land was explored"),
         new("rise 1 m", "Roads/DvergrViaduct.cs", "ArchRise = 1f", Why.Unrelated, "the viaduct arch's own rise, not a stair piece's"),
         new("rise 1 m", "Roads/DvergrViaduct.cs", "deck + ArchRise, ArchTurn(a), 1f", Why.Unrelated, "the last argument is a piece scale"),
         new("rise 1 m", "Roads/RoadConstants.cs", "FordSpanDeckRise = 1f", Why.Unrelated, "how far a ford's deck stands over the bed"),

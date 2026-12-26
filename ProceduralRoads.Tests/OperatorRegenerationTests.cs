@@ -448,8 +448,7 @@ public class OperatorRegenerationTests : IDisposable
     /// <summary>The run's frames until its network is being planned (the zones it goes round are set as its preparation begins).</summary>
     private static void WhilePlanning()
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (!NetworkCutoff.AvoidsAny && RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 60) RoadLifecycleManager.Tick();
+        Hang.Until(() => NetworkCutoff.AvoidsAny || !RoadLifecycleManager.IsGenerating, "the network was not planned", RoadLifecycleManager.Tick);
         Assert.True(NetworkCutoff.AvoidsAny, "the run plans round nothing");
     }
 

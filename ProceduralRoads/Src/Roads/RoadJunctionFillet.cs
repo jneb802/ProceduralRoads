@@ -68,7 +68,8 @@ public static class RoadJunctionFillet
         if (ends.Count == 0) return fills;
         float widest = 0f;
         foreach (var piece in own) widest = Mathf.Max(widest, piece.Width);
-        var lines = RoadRide.Around(ends, (MostReach + 1f) * widest + radius, proposed);
+        using RoadRide.Lease lease = RoadRide.RentAround(ends, (MostReach + 1f) * widest + radius, proposed);
+        RoadRide.Lines lines = lease.Lines;
         // Structures' ends near the road's ends: the network's crossings and staircases and the road's own crossings.
         float near = (MostReach + 2f) * widest;
         var held = new List<Vector2>();
@@ -88,8 +89,8 @@ public static class RoadJunctionFillet
         foreach (var piece in own)
         {
             if (piece.Points.Count < 2 || piece.FollowTerrain) continue;
-            foreach (bool last in new[] { false, true })
-                if (Fill(piece, last, lines, held, Clear, proposed, along, radius) is RoadSpatialGrid.PlannedPath fill) fills.Add(fill);
+            if (Fill(piece, false, lines, held, Clear, proposed, along, radius) is RoadSpatialGrid.PlannedPath fillStart) fills.Add(fillStart);
+            if (Fill(piece, true, lines, held, Clear, proposed, along, radius) is RoadSpatialGrid.PlannedPath fillEnd) fills.Add(fillEnd);
         }
         return fills;
     }

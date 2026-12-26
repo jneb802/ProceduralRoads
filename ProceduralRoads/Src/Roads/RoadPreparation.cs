@@ -75,8 +75,14 @@ internal sealed class RoadPreparation : IDisposable
         if(++batch<128) return false;
         batch=0; return true;
     }
+    /// <summary>The steps run to their end in one go: no frame passes between them, so nothing is worth waiting for.</summary>
+    internal bool Draining { get; private set; }
+    /// <summary>It runs while the game is played (a staged queue prepared again), not under a loading screen: a long frame is seen, and
+    /// a frame waited costs nobody anything.</summary>
+    internal bool WhilePlaying;
     internal bool Advance(bool drain=false)
     {
+        Draining=drain;
         if(disposed) throw new ObjectDisposedException(nameof(RoadPreparation));
         if(Finished) return true;
         double begin=clock(); segmentStart=begin; advancing=true;
@@ -118,7 +124,6 @@ internal sealed class RoadPreparation : IDisposable
     internal RoadNetworkGenerator.GenerationWork? TakeResult() { var result=Result; Result=null; return result; }
     internal void LogTimings()
     {
-        var log=ProceduralRoadsPlugin.ProceduralRoadsLogger;
         // Coasts report per-island text, but retain one bounded timing record per kind of work.
         var grouped=new Dictionary<string,StageMeasure>();
         foreach(var stage in measures)
@@ -127,8 +132,8 @@ internal sealed class RoadPreparation : IDisposable
             total.Active+=stage.Active; total.Wall+=stage.Wall; total.Units+=stage.Units;
         }
         foreach(var stage in grouped.Values)
-            log.LogDebug($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
-        log.LogDebug($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
+            SearchStats.Say($"Road preparation stage: {stage.Name} active={stage.Active:F1}ms wall={stage.Wall:F1}ms units={stage.Units}");
+        SearchStats.Say($"Road preparation: active={ActiveMilliseconds:F1}ms wall={WallMilliseconds:F1}ms max-slice={MaxSliceMilliseconds:F1}ms");
     }
     // A custom priming iterator can fail both in MoveNext and Dispose. Keep the primary failure.
     internal static IEnumerable<bool> Own(IEnumerable<bool> work)

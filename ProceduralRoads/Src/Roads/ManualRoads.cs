@@ -9,7 +9,6 @@ namespace ProceduralRoads;
 public static class ManualRoads
 {
     private static readonly Dictionary<string, ManualRoadDraft> drafts = new();
-    private static List<Island>? islands;
     private static int worldEpoch;
     public static bool Busy { get; private set; }
 
@@ -19,14 +18,14 @@ public static class ManualRoads
     /// its commit).
     /// The one owner of a manual road's admission: its search, its planning, its commit and an append another command makes
     /// (<see cref="AppendHeld"/>) all ask it.</summary>
-    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && StagedIslands.ManualRoadRefusal == null;
+    internal static bool Admits => !Busy && !RoadNetworkGenerator.IsGenerating && !RoadLifecycleManager.LoadingNetwork && StagedIslands.ManualRoadRefusal == null;
 
     /// <summary>Refuses a manual road's work that may not start now (<see cref="Admits"/>); while a staged queue builds or prepares
     /// an island, with its text (StagedIslands.ManualRoadRefusal).</summary>
     private static void Admit()
     {
         if (Admits) return;
-        throw new InvalidOperationException(Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
+        throw new InvalidOperationException(RoadLifecycleManager.LoadingNetwork ? RoadLifecycleManager.StillLoading : Busy || RoadNetworkGenerator.IsGenerating ? "Road generation is busy." : StagedIslands.ManualRoadRefusal!);
     }
 
     /// <summary>An append to the network (<paramref name="append"/>: RoadNetworkGenerator.AppendManualRoad) made with the guard held
@@ -45,7 +44,15 @@ public static class ManualRoads
     {
         Busy = true;
         try { return append(); }
-        finally { Busy = false; RoadNetworkSync.Publish(); }
+        finally { Busy = false; ForgetSearch(); RoadNetworkSync.Publish(); }
+    }
+    /// <summary>What a manual road's search remembered off the islands (IslandMemos) and this thread's walk of the network go: the
+    /// structures' bodies among them were solved before the road was stored, its bridges' kits and ground not final. As a search begins
+    /// and ends, whatever comes of its plan (one asked to be confirmed is searched again), and as its road is built.</summary>
+    internal static void ForgetSearch()
+    {
+        IslandMemos.End(0);
+        StairKeepOut.ForgetWalks();
     }
     public static ManualRoadDraft Draft(string actor)
     {
@@ -54,7 +61,7 @@ public static class ManualRoads
     }
     public static void Reset()
     {
-        drafts.Clear(); islands = null; worldEpoch++; s_confirm = null; s_locationConfirm = null;
+        drafts.Clear(); worldEpoch++; s_confirm = null; s_locationConfirm = null;
         s_waitingForStaged = null;
         // A search still out on a worker is stopped and waited for, as a generation's workers are when the world goes
         // (RoadLifecycleManager.CancelAndDrain): what it reads (sealed for it) is cleared after this, never under it. Its
@@ -97,6 +104,7 @@ public static class ManualRoads
     {
         Admit();
         Busy = true;
+        ForgetSearch();
         bool prepared = false;
         try
         {
@@ -122,7 +130,7 @@ public static class ManualRoads
     internal static Plan SearchFor(Request request)
     {
         BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(request.World);
-        try { return RoadNetworkGenerator.GenerationScratch.ForManualSearch(() => Search(request)); }
+        try { return RoadNetworkGenerator.GenerationScratch.ForWorker(() => Search(request)); }
         finally { BiomeBlendedHeight.EndHeights(heights); }
     }
 
@@ -132,6 +140,7 @@ public static class ManualRoads
     internal static bool EndSearch(bool tell = true)
     {
         bool cancelled = s_cancel?.IsCancellationRequested == true;
+        ForgetSearch();
         RoadNetworkGenerator.UnsealAfterSearch();
         Busy = false;
         s_cancel?.Dispose(); s_cancel = null;
@@ -408,18 +417,84 @@ public static class ManualRoads
     /// null: what road_regen_islands's confirm is keyed on.</summary>
     internal static Island? IslandAt(RoadRules rules, Vector3 p) => Islands(rules).FirstOrDefault(i => i.ContainsPoint(p));
 
-    /// <summary>The islands as the manual roads read them, detected once per world and scan (RoadRules.IslandScanToLand: a scan to
-    /// the land finds the same islands, but a list is kept only for the scan that made it).</summary>
-    internal static List<Island> Islands(RoadRules rules)
+    /// <summary>The islands as the manual roads read them: a world is scanned once (<see cref="s_islands"/>), by a command, beside the game
+    /// (<see cref="FindIslandsAhead"/>) or for the roads (<see cref="IslandsForRoads"/>), and what is found is the others' too. Main thread.</summary>
+    internal static List<Island> Islands(RoadRules rules) =>
+        Kept(WorldGenerator.instance, rules) ?? Keep(WorldGenerator.instance, rules, FoundAhead(WorldGenerator.instance, rules) ?? IslandDetector.DetectRoadIslands(rules));
+
+    /// <summary>The world's islands as found, with the world and the scan they were found with (RoadRules.IslandScanToLand: a scan to the
+    /// land finds the same islands, but a list is kept only for the scan that made it). Kept while the world stands, whatever becomes of
+    /// its network (<see cref="ForgetIslands"/>). What the commands work out of an island is on these (<see cref="Island.Apart"/>).</summary>
+    private static (WorldGenerator? world, bool toLand, List<Island> found)? s_islands;
+
+    private static List<Island>? Kept(WorldGenerator? world, RoadRules rules) =>
+        s_islands is { } kept && ReferenceEquals(kept.world, world) && kept.toLand == rules.IslandScanToLand ? kept.found : null;
+
+    /// <summary><paramref name="found"/> kept as the world's islands where <paramref name="world"/> is still the game's.</summary>
+    private static List<Island> Keep(WorldGenerator? world, RoadRules rules, List<Island> found)
     {
-        if (islands == null || islandsToLand != rules.IslandScanToLand)
-        {
-            islands = IslandDetector.DetectRoadIslands(rules);
-            islandsToLand = rules.IslandScanToLand;
-        }
-        return islands;
+        if (!ReferenceEquals(world, WorldGenerator.instance)) return found;
+        List<Island> apart = found.ConvertAll(i => i.Apart());
+        s_islands = (world, rules.IslandScanToLand, apart);
+        s_findingIslands = null;
+        return apart;
     }
-    private static bool islandsToLand;
+
+    /// <summary>The world goes: its islands with it. Main thread.</summary>
+    internal static void ForgetIslands() { s_islands = null; s_findingIslands = null; }
+
+    /// <summary>The islands being found beside the game (<see cref="FindIslandsAhead"/>), of which world and with which scan; null once
+    /// they are kept.</summary>
+    private static (System.Threading.Tasks.Task<List<Island>> task, WorldGenerator world, bool toLand)? s_findingIslands;
+
+    private static System.Threading.Tasks.Task<List<Island>>? Finding(WorldGenerator? world, RoadRules rules) =>
+        s_findingIslands is { } finding && ReferenceEquals(finding.world, world) && finding.toLand == rules.IslandScanToLand ? finding.task : null;
+
+    /// <summary>Find the world's islands beside the game, once per world, so that no command stops a frame for them. Asked each frame
+    /// a network stands (the plugin's Update). A scan still out when its world goes ends on its own, and is not read. Main thread.</summary>
+    internal static void FindIslandsAhead(RoadRules rules)
+    {
+        if (WorldGenerator.instance is not { } world || ReferenceEquals(s_islands?.world, world) || ReferenceEquals(s_findingIslands?.world, world)) return;
+        s_findingIslands = (System.Threading.Tasks.Task.Factory.StartNew(() =>
+        {
+            System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal;
+            return IslandDetector.DetectRoadIslands(world, rules);
+        }, System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default),
+            world, rules.IslandScanToLand);
+    }
+
+#if ROADS_TESTS
+    internal static bool FoundIslandsForTests => s_findingIslands is { } finding && finding.task.IsCompleted;
+#endif
+
+    /// <summary>The islands for the roads built on <paramref name="world"/> (a generation, a staged queue prepared again): those kept, or
+    /// being found beside the game, waited for a frame at a time; else found in steps here, and kept. The roads get islands of their own
+    /// (<see cref="Island.Apart"/>), so what they work out of them goes with them. Main thread.</summary>
+    internal static IEnumerable<bool> IslandsForRoads(WorldGenerator world, RoadRules rules, RoadPreparation preparation, Action<List<Island>> complete)
+    {
+        bool Out() => !preparation.Draining && Kept(world, rules) == null && Finding(world, rules) is { IsCompleted: false };
+        if (Out()) { preparation.BeginStage("Mapping island terrain"); yield return true; }
+        while (Out()) { preparation.EndSlice(); yield return true; }
+        List<Island>? found = Kept(world, rules) ?? (FoundAhead(world, rules) is List<Island> ahead ? Keep(world, rules, ahead) : null);
+        if (found == null)
+        {
+            foreach (bool step in IslandDetector.DetectRoadIslandsSteps(world, rules, preparation, value => found = value)) yield return step;
+            Keep(world, rules, found!);
+        }
+        complete(found!.ConvertAll(i => i.Apart()));
+    }
+
+    /// <summary>What <see cref="FindIslandsAhead"/> found with <paramref name="rules"/>' scan, waited for where it is still out; null
+    /// where it was not asked, or failed.</summary>
+    private static List<Island>? FoundAhead(WorldGenerator? world, RoadRules rules)
+    {
+        try { return Finding(world, rules)?.Result; }
+        catch (AggregateException error)
+        {
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"The islands could not be found beside the game, and are found now: {error.GetBaseException()}");
+            return null;
+        }
+    }
 
     private static (string key, DateTime until)? s_locationConfirm;
 
@@ -640,13 +715,14 @@ public static class ManualRoads
     {
         Admit();
         Busy = true;
+        ForgetSearch();
         // Planned in the same heights window and memo as a generation's workers (BiomeBlendedHeight.BeginHeights, the one owner
         // of the natural ground heights a thread read): a rendered-ground read takes its triangle's vertices, and a vertex
         // neighbouring reads share is read from the world once, not again each time (no generation runs meanwhile: Busy).
         WorldGenerator? world = WorldGenerator.instance;
         BiomeBlendedHeight.HeightsWindow? heights = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
         try { return PrepareCore(rules, points, connect, knownIslands, force, fromLocation); }
-        finally { BiomeBlendedHeight.EndHeights(heights); Busy = false; }
+        finally { ForgetSearch(); BiomeBlendedHeight.EndHeights(heights); Busy = false; }
     }
 
     /// <summary>
@@ -732,6 +808,7 @@ public static class ManualRoads
     /// Shares <see cref="ValidateInputs"/> with <see cref="Ask"/>.</summary>
     internal static void ValidateBeforeYield(RoadRules rules, IReadOnlyList<Vector2> points, bool connect, Location? fromLocation)
     {
+        if (RoadLifecycleManager.LoadingNetwork) throw new InvalidOperationException(RoadLifecycleManager.StillLoading);
         if (Busy || RoadNetworkGenerator.IsGenerating) throw new InvalidOperationException("Road generation is busy.");
         if (StagedIslands.ManualRoadNonPausableRefusal is string blocked) throw new InvalidOperationException(blocked);
         ValidateInputs(rules, points, connect, null, fromLocation);
@@ -1171,6 +1248,7 @@ public static partial class RoadNetworkGenerator
         {
             ManualUndo taken = ManualUndo.Take(runs, append.Arrivals.Select(a => a.location.Centre));
             undo = taken;
+            int walksOn = WalkOn.Count;
             var sites = new List<(RoadCrossing site, List<StructurePiece> pieces)>();
             var dressed = new List<List<StructurePiece>>();
             using (RoadTerrainModifier.AsStored(new List<RoadSpatialGrid.RoadPoint>(), new List<(RoadSpatialGrid.RoadPoint at, float to)>(), WrittenRuns(append)))
@@ -1229,10 +1307,17 @@ public static partial class RoadNetworkGenerator
                 lock (m_recordGate) m_roadCrossings.AddRange(crossings);
                 // Its bridges are built now, through the append queue: their kits are chosen with them.
                 ChooseKitsAsBuilt(bridgeAdditions.Values.SelectMany(pieces => pieces), rules);
-                // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier.
+                // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier. Each is
+                // solved as it now stands, not as the search had it.
+                ManualRoads.ForgetSearch();
                 LayViaducts(crossings, label, rules);
             }
             lock (m_recordGate) m_roadStartPoints.Add((start, label));
+            // What it reaches beyond its own footprint (ManualRoads.ZonesReached), known only now.
+            var further = StructurePlans.ZonesOf(released, debris: true);
+            ManualRoads.StairZones(released.Select(piece => piece.Staircase).OfType<StairRun>().Distinct(), further);
+            WalkOn.AddZones(further, since: walksOn);
+            RoadSpatialGrid.AppendReaches(further);
             StructurePlans.InvalidatePlans();
             RoadClearAreaManager.ClearCache();
             // Its structures in the plans: the zones their walks reach as generation reads them (StructurePlans.ZonesWithWalks,

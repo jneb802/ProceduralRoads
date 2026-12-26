@@ -85,6 +85,17 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         RoadNetworkGenerator.MarkLocationsReady();
     }
 
+    [Fact]
+    public void AViaductStandsInTheBoxReadFromItsCrossing()
+    {
+        RoadCrossing viaduct = LayTheManualViaduct();
+        PierWeaveTests.StandsInItsBox(viaduct, _world);
+        var (from, to) = (viaduct.FromEnd, viaduct.ToEnd);
+        (viaduct.FromEnd, viaduct.ToEnd) = (null, null);
+        PierWeaveTests.StandsInItsBox(viaduct, _world);
+        (viaduct.FromEnd, viaduct.ToEnd) = (from, to);
+    }
+
     /// <summary>A road along the valley 1 m inside the viaduct's west deck end, under the deck (as the generation's own
     /// under-deck test lays it).</summary>
     private RoadSpatialGrid.PlannedPath UnderTheWestEnd(RoadCrossing viaduct)

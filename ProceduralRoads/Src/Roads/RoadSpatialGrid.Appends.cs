@@ -17,6 +17,55 @@ public static partial class RoadSpatialGrid
     /// with roads or structures again (ServerTerrainBake), and the clearing each zone owes is saved with it
     /// (VegetationClearing.ClearedThrough).</summary>
     private static Dictionary<int, HashSet<Vector2s>> s_appendReach = new();
+    /// <summary>Addition ordinals emitted by <see cref="CommitRevert"/> so <see cref="ZoneRevertedSince"/> marks
+    /// affected zones stale for terrain restoration even when no new road points were added.</summary>
+    private static readonly HashSet<int> s_revertAdditions = new();
+
+    /// <summary>Whether any revert commit after <paramref name="older"/> touched <paramref name="zone"/>.</summary>
+    internal static bool ZoneRevertedSince(Vector2s zone, int older)
+    {
+        if (older == RoadNetworkVersion || s_revertAdditions.Count == 0) return false;
+        int after = older == 0 ? -1 : s_appendParents.IndexOf(older);
+        if (after < 0) return false;
+        foreach (int rev in s_revertAdditions)
+            if (rev > after && s_appendReach.TryGetValue(rev, out HashSet<Vector2s>? zones) && zones.Contains(zone))
+                return true;
+        return false;
+    }
+
+    /// <summary>Raw grid delta captured by <see cref="PublishAppend"/> once committed without rollback.</summary>
+    internal sealed class AppendDelta
+    {
+        public readonly int ParentVersion;
+        public readonly int PostVersion;
+        public readonly int AdditionIndex;
+        public readonly float AddedLength;
+        public readonly List<CellPointEntry> AddedCellPoints;
+        public readonly List<RaisedPointEntry> RaisedPoints;
+        public readonly HashSet<Vector2s> ReachedZones;
+        public AppendDelta(int parentVersion, int postVersion, int additionIndex, float addedLength,
+            List<CellPointEntry> addedCellPoints, List<RaisedPointEntry> raisedPoints, HashSet<Vector2s> reachedZones)
+        {
+            ParentVersion = parentVersion; PostVersion = postVersion; AdditionIndex = additionIndex;
+            AddedLength = addedLength; AddedCellPoints = addedCellPoints; RaisedPoints = raisedPoints; ReachedZones = reachedZones;
+        }
+    }
+
+    /// <summary>Outcome of <see cref="CommitRevert"/> for <see cref="RoadNetworkCommitLog.TryRevertCommit"/>.</summary>
+    internal sealed class RevertGridResult
+    {
+        public readonly int ParentVersion;
+        public readonly int PostVersion;
+        public readonly int AdditionIndex;
+        public readonly List<CellPointEntry> RemovedPoints;
+        public readonly List<RaisedPointEntry> RestoredRaises;
+        public RevertGridResult(int parentVersion, int postVersion, int additionIndex,
+            List<CellPointEntry> removedPoints, List<RaisedPointEntry> restoredRaises)
+        {
+            ParentVersion = parentVersion; PostVersion = postVersion; AdditionIndex = additionIndex;
+            RemovedPoints = removedPoints; RestoredRaises = restoredRaises;
+        }
+    }
 #if ROADS_TESTS
     internal static Action? BeforeAppendTransaction;
     internal static Action? AfterAppendPublication;
@@ -38,6 +87,9 @@ public static partial class RoadSpatialGrid
         if (version == RoadNetworkVersion) return s_appendParents.Count;
         return s_appendParents.IndexOf(version);
     }
+
+    /// <summary>The network's version before its addition <paramref name="addition"/> (from 1); 0 where it has none such.</summary>
+    internal static int VersionBefore(int addition) => addition > 0 && addition <= s_appendParents.Count ? s_appendParents[addition - 1] : 0;
 
     public static List<RoadPoint> PendingPoints(List<RoadPoint> points, int appliedVersion)
     {
@@ -66,6 +118,7 @@ public static partial class RoadSpatialGrid
             if (reach.Key > after) zones.UnionWith(reach.Value);
         return zones;
     }
+
 
     /// <summary>Whether the appends since <paramref name="older"/> owe the zone work (as <see cref="ZonesChangedSince"/> reads
     /// it): for a version that is not this network's, whether it holds any road point.</summary>
@@ -112,7 +165,15 @@ public static partial class RoadSpatialGrid
     public static float CommitAppend(IReadOnlyList<PlannedPath> plans, int expectedVersion, bool intoLocation = false,
         IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts = null,
         IReadOnlyList<(RoadPoint at, float to)>? raised = null, IReadOnlyList<PlannedPath>? intoLocationPlans = null,
-        IEnumerable<Vector2s>? reached = null, Action<float>? built = null)
+        IEnumerable<Vector2s>? reached = null, Action<float>? built = null) =>
+        CommitAppendTracked(plans, expectedVersion, intoLocation, cuts, raised, intoLocationPlans, reached, built,
+            onCommitted: null, recordCommit: true);
+
+    internal static float CommitAppendTracked(IReadOnlyList<PlannedPath> plans, int expectedVersion, bool intoLocation = false,
+        IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts = null,
+        IReadOnlyList<(RoadPoint at, float to)>? raised = null, IReadOnlyList<PlannedPath>? intoLocationPlans = null,
+        IEnumerable<Vector2s>? reached = null, Action<float>? built = null,
+        Action<AppendDelta>? onCommitted = null, bool recordCommit = true)
     {
         float committed = 0f;
         PublishAppend(expectedVersion, plans.Count == 0 ? "No road plans to commit." : null, (addition, newPoints) =>
@@ -136,7 +197,7 @@ public static partial class RoadSpatialGrid
                         AddRoadPoint(newPoints, new Vector2(c.x, c.z), width, c.y, paintOnly: false, addition, cutOnly: true);
             committed = length!.Value;
             return length;
-        }, raised, reached, built == null ? null : () => built(committed));
+        }, raised, reached, built == null ? null : () => built(committed), onCommitted, recordCommit);
         return committed;
     }
 
@@ -175,18 +236,21 @@ public static partial class RoadSpatialGrid
     /// branch. The clearing record moves with it (VegetationClearing.AppendPublished). An island that laid no point appends
     /// nothing and leaves the version as it is. Main thread, after the show. Returns whether it appended.
     /// </summary>
-    internal static bool AppendIsland(int tag, IEnumerable<Vector2s> reached)
+    internal static bool AppendIsland(int tag, IEnumerable<Vector2s> reached,
+        IReadOnlyList<(Vector2 Point, string Label)>? addedStartPoints = null, float addedLength = 0f)
     {
         if (tag <= 0 || CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not a shown island");
         int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
-        int parent;
-        var changed = new HashSet<Vector2s>(reached);
+        int parent, postVersion, addition;
+        var addedEntries = new List<CellPointEntry>();
+        var reachedZones = new HashSet<Vector2s>(reached);
+        var changed = new HashSet<Vector2s>(reachedZones);
         RoadNetworkGenerator.IslandNetworkChanged();
         m_roadCacheLock.EnterWriteLock();
         try
         {
             parent = RoadNetworkVersion;
-            int addition = s_appendParents.Count + 1;
+            addition = s_appendParents.Count + 1;
             var restamped = new List<KeyValuePair<Vector2i, RoadPoint[]>>();
             foreach (var cell in m_roadPoints)
             {
@@ -196,6 +260,7 @@ public static partial class RoadSpatialGrid
                     {
                         copy ??= (RoadPoint[])cell.Value.Clone();
                         copy[i].addition = addition;
+                        addedEntries.Add(new CellPointEntry(cell.Key, copy[i]));
                     }
                 if (copy != null) restamped.Add(new KeyValuePair<Vector2i, RoadPoint[]>(cell.Key, copy));
             }
@@ -206,15 +271,35 @@ public static partial class RoadSpatialGrid
                 throw new InvalidOperationException($"The network holds the most appends a saved network may ({ManualRoadDraft.MaxAppends}); island {tag} cannot join it.");
             // Cells are replaced, never edited: a reader holding a cell's array holds it as it was.
             foreach (var cell in restamped) { m_roadPoints[cell.Key] = cell.Value; changed.Add(ZoneOf(cell.Key)); }
-            s_appendParents = new List<int>(s_appendParents) { parent };
-            s_appendReach[addition] = new HashSet<Vector2s>(reached);
-            RoadNetworkVersion = ComputeRoadNetworkVersion(m_roadPoints, worldSeed);
+            var nextParents = new List<int>(s_appendParents) { parent };
+            s_appendParents = nextParents;
+            s_appendReach[addition] = reachedZones;
+            postVersion = ComputeRoadNetworkVersion(m_roadPoints, worldSeed, nextParents);
+            RoadNetworkVersion = postVersion;
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
         StructureGround.ChangedIn(changed);
+        RoadNetworkCommitLog.Record(new NetworkDeltaCommit
+        {
+            ParentVersion = parent,
+            PostVersion = postVersion,
+            AdditionIndex = addition,
+            Kind = CommitKind.StagedIsland,
+            Label = $"Staged island {tag}",
+            AddedLength = addedLength,
+            AddedCellPoints = addedEntries,
+            AddedStartPoints = addedStartPoints != null ? new List<(Vector2, string)>(addedStartPoints) : new List<(Vector2, string)>(),
+            ReachedZones = new HashSet<Vector2s>(reachedZones),
+        });
+        RoadClearAreaManager.ClearCache();
         VegetationClearing.AppendPublished(parent);
         return true;
     }
+
+    /// <summary>The committed length without <paramref name="gone"/> of it: none where no point is left, whatever a sum of lengths leaves of
+    /// their difference.</summary>
+    private static float? LengthLeft(float? length, float gone, int points) =>
+        points == 0 ? 0f : length is float known ? Math.Max(0f, known - gone) : (float?)null;
 
     /// <summary>The zone a cell of the grid stands in.</summary>
     private static Vector2s ZoneOf(Vector2i cell) => ZoneSystem.GetZone(new Vector3(cell.x * GridSize, 0f, cell.y * GridSize));
@@ -232,12 +317,14 @@ public static partial class RoadSpatialGrid
     /// else is told of it (<see cref="TakeBack"/>), and is thrown on.</summary>
     private static void PublishAppend(int expectedVersion, string? empty,
         Func<int, Dictionary<Vector2i, List<RoadPoint>>, float?> build, IReadOnlyList<(RoadPoint at, float to)>? raised = null,
-        IEnumerable<Vector2s>? reached = null, Action? built = null)
+        IEnumerable<Vector2s>? reached = null, Action? built = null,
+        Action<AppendDelta>? onCommitted = null, bool recordCommit = true)
     {
         Before? before = null;
         // Where it changes what structures are laid on (StructureGround.ChangedIn): the cells its points are filed in, those it raises
         // and the zones its structures reach.
         var changed = reached != null ? new HashSet<Vector2s>(reached) : new HashSet<Vector2s>();
+        AppendDelta? delta = null;
         int worldSeed=WorldGenerator.instance?.GetSeed() ?? 0;
         RoadNetworkGenerator.IslandNetworkChanged();
 #if ROADS_TESTS
@@ -256,28 +343,41 @@ public static partial class RoadSpatialGrid
             foreach (Vector2i cell in newPoints.Keys) changed.Add(ZoneOf(cell));
             if (raised != null) foreach (var (at, _) in raised) changed.Add(ZoneOf(GetRoadGrid(at.p.x, at.p.y)));
             var combined = NewCells(m_roadPoints);
+            var addedEntries = new List<CellPointEntry>();
             foreach (var cell in newPoints)
             {
                 var points = combined.TryGetValue(cell.Key, out var old) ? new List<RoadPoint>(old) : new List<RoadPoint>();
                 points.AddRange(cell.Value); combined[cell.Key] = points.ToArray();
+                foreach (RoadPoint rp in cell.Value) addedEntries.Add(new CellPointEntry(cell.Key, rp));
             }
-            if (raised != null && raised.Count > 0) Raise(combined, raised, addition);
+            var raisedEntries = new List<RaisedPointEntry>();
+            if (raised != null && raised.Count > 0)
+            {
+                RaiseAndCapture(combined, raised, addition, raisedEntries);
+                ReconcileSelfRaises(addedEntries, raisedEntries, addition);
+            }
             int added=0;
             foreach(var points in newPoints.Values) added=checked(added+points.Count);
             int total=checked(m_storedPointRecords+added);
             float? nextLength=AddCommittedLength(m_committedPathLength,length);
             var parents=new List<int>(s_appendParents) {expectedVersion};
             int nextVersion=ComputeRoadNetworkVersion(combined,worldSeed);
+            // A road added again after its undo is the same but for the last bit of its first point's height, so that the network with it
+            // is not the one before, neither here nor in a build that has a version from the points alone.
+            while (parents.Contains(nextVersion) && LiftFirst(combined, addedEntries, addition)) nextVersion = ComputeRoadNetworkVersion(combined, worldSeed);
+            nextVersion = Unrepeated(nextVersion, parents);
             // The arrays a cell held are never changed in place (Raise copies), so the map before is the network before.
             if (built != null)
                 before = new Before(addition, m_roadPoints, s_appendParents, m_storedPointRecords, m_committedPathLength,
                     s_cellsWithRoads, m_initialized, RoadNetworkVersion, narrowest, widest);
             s_appendParents=parents;
-            if (reached != null) s_appendReach[addition] = new HashSet<Vector2s>(reached);
+            var reachedSet = reached != null ? new HashSet<Vector2s>(reached) : DeriveReachedZones(addedEntries, raisedEntries);
+            if (reached != null) s_appendReach[addition] = new HashSet<Vector2s>(reachedSet);
             m_roadPoints = combined;
             m_storedPointRecords=total; m_committedPathLength=nextLength;
             s_cellsWithRoads = combined.Count; m_initialized = true;
             RoadNetworkVersion=nextVersion;
+            delta = new AppendDelta(expectedVersion, nextVersion, addition, length ?? 0f, addedEntries, raisedEntries, reachedSet);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
         StructureGround.ChangedIn(changed);
@@ -292,11 +392,357 @@ public static partial class RoadSpatialGrid
             }
             StructureGround.ChangedIn(changed); // its structures stand among those near them
         }
+        if (delta != null)
+        {
+            onCommitted?.Invoke(delta);
+            if (recordCommit)
+            {
+                RoadNetworkCommitLog.Record(new NetworkDeltaCommit
+                {
+                    ParentVersion = delta.ParentVersion,
+                    PostVersion = delta.PostVersion,
+                    AdditionIndex = delta.AdditionIndex,
+                    Kind = CommitKind.ManualRoad,
+                    Label = $"Manual road {delta.AdditionIndex}",
+                    AddedLength = delta.AddedLength,
+                    AddedCellPoints = delta.AddedCellPoints,
+                    RaisedPoints = delta.RaisedPoints,
+                    ReachedZones = delta.ReachedZones,
+                });
+            }
+        }
         // The clearing record moves with the network at once, before any bake or save reads it.
+        RoadClearAreaManager.ClearCache();
         VegetationClearing.AppendPublished(expectedVersion);
 #if ROADS_TESTS
         AfterAppendPublication?.Invoke();
 #endif
+    }
+
+    private static HashSet<Vector2s> DeriveReachedZones(List<CellPointEntry> added, List<RaisedPointEntry> raised)
+    {
+        var zones = new HashSet<Vector2s>();
+        foreach (CellPointEntry e in added) ManualRoads.ReachedBy(e.Point.p, e.Point.w, zones);
+        foreach (RaisedPointEntry r in raised) ManualRoads.ReachedBy(r.Position, RoadConstants.RoadWidth, zones);
+        return zones;
+    }
+
+    /// <summary>
+    /// Atomically reverts a prior manual road commit's points and height raises on the server grid, emitting a
+    /// monotonic forward <see cref="RoadNetworkVersion"/> (never recycling an earlier version hash) so terrain compilers
+    /// and live clients update cleanly.
+    /// </summary>
+    internal static bool CommitRevert(IReadOnlyList<CellPointEntry> addedToRemove, IReadOnlyList<RaisedPointEntry> raisesToUndo,
+        int targetAddition, float targetLength, IReadOnlyCollection<Vector2s> reachedZones,
+        out RevertGridResult result, out string error)
+    {
+        result = null!;
+        error = "";
+        int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
+        RoadNetworkGenerator.IslandNetworkChanged();
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            if (s_appendParents.Count >= ManualRoadDraft.MaxAppends)
+            {
+                error = $"Append history limit reached ({ManualRoadDraft.MaxAppends}); cannot record revert.";
+                return false;
+            }
+            int parentVersion = RoadNetworkVersion;
+            int revertAddition = s_appendParents.Count + 1;
+            var combined = NewCells(m_roadPoints);
+
+            // 1. Remove the target commit's added cell points (and drop cells that become empty so ComputeRoadNetworkVersion agrees).
+            var removedActual = new List<CellPointEntry>(addedToRemove.Count);
+            var byCell = new Dictionary<Vector2i, List<RoadPoint>>();
+            foreach (CellPointEntry e in addedToRemove)
+            {
+                if (!byCell.TryGetValue(e.Cell, out var list)) byCell[e.Cell] = list = new List<RoadPoint>();
+                list.Add(e.Point);
+            }
+            foreach (var kv in byCell)
+            {
+                if (!combined.TryGetValue(kv.Key, out RoadPoint[]? existing)) continue;
+                var kept = new List<RoadPoint>(existing);
+                foreach (RoadPoint target in kv.Value)
+                {
+                    int idx = FindMatchingPoint(kept, target, matchAddition: targetAddition);
+                    if (idx >= 0)
+                    {
+                        removedActual.Add(new CellPointEntry(kv.Key, kept[idx]));
+                        kept.RemoveAt(idx);
+                    }
+                }
+                if (kept.Count == 0) combined.TryRemove(kv.Key, out _);
+                else if (kept.Count != existing.Length) combined[kv.Key] = kept.ToArray();
+            }
+
+            // 2. Restore any pre-existing points raised by the target commit back to exact (OldHeight, OldAddition).
+            var restoredRaises = new List<RaisedPointEntry>(raisesToUndo.Count);
+            for (int i = raisesToUndo.Count - 1; i >= 0; i--)
+            {
+                RaisedPointEntry r = raisesToUndo[i];
+                if (r.OldAddition == targetAddition) continue;
+                if (!combined.TryGetValue(r.Cell, out RoadPoint[]? existing)) continue;
+                int idx = FindRaisedPoint(existing, r.Position, r.NewHeight, r.NewAddition);
+                if (idx < 0) continue;
+                RoadPoint[] copy = (RoadPoint[])existing.Clone();
+                float currentH = copy[idx].h;
+                int currentAdd = copy[idx].addition;
+                copy[idx].h = r.OldHeight;
+                copy[idx].addition = r.OldAddition;
+                combined[r.Cell] = copy;
+                restoredRaises.Add(new RaisedPointEntry(r.Cell, r.Position, currentH, currentAdd, r.OldHeight, r.OldAddition, copy[idx].w, copy[idx].IsRoad));
+            }
+
+            int total = Math.Max(0, m_storedPointRecords - removedActual.Count);
+            float? nextLength = LengthLeft(m_committedPathLength, targetLength, total);
+            var parents = new List<int>(s_appendParents) { parentVersion };
+            int nextVersion = ComputeRoadNetworkVersion(combined, worldSeed, parents);
+
+            s_appendParents = parents;
+            s_appendReach[revertAddition] = new HashSet<Vector2s>(reachedZones);
+            s_revertAdditions.Add(revertAddition);
+            m_roadPoints = combined;
+            m_storedPointRecords = total;
+            m_committedPathLength = nextLength;
+            s_cellsWithRoads = combined.Count;
+            RoadNetworkVersion = nextVersion;
+
+            result = new RevertGridResult(parentVersion, nextVersion, revertAddition, removedActual, restoredRaises);
+        }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+        var changed = new HashSet<Vector2s>(reachedZones);
+        AddZonesOf(changed, result.RemovedPoints, result.RestoredRaises);
+        StructureGround.ChangedIn(changed);
+        return true;
+    }
+
+    /// <summary>
+    /// Client-side atomic application of a commit delta chain received over <see cref="RoadNetworkSync"/>.
+    /// Applies every commit onto a copy-on-write cell map, verifies the resulting <see cref="RoadNetworkVersion"/>
+    /// equals <paramref name="expectedVersion"/>, and either publishes atomically or leaves the grid untouched.
+    /// </summary>
+    internal static bool TryApplyDeltaChain(IReadOnlyList<NetworkDeltaCommit> chain, int expectedVersion, out string? error)
+    {
+        error = null;
+        int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
+        var changed = new HashSet<Vector2s>();
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            if (chain[0].ParentVersion != RoadNetworkVersion)
+            {
+                error = $"delta expects parent version {chain[0].ParentVersion}, grid is at {RoadNetworkVersion}";
+                return false;
+            }
+            var combined = NewCells(m_roadPoints);
+            var parents = new List<int>(s_appendParents);
+            int total = m_storedPointRecords;
+            float? length = m_committedPathLength;
+            float widest = s_widestFit;
+            int expectedParent = RoadNetworkVersion;
+
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                if (commit.ParentVersion != expectedParent)
+                {
+                    error = $"broken delta chain: expected parent {expectedParent}, got {commit.ParentVersion}";
+                    return false;
+                }
+                if (parents.Count >= ManualRoadDraft.MaxAppends)
+                {
+                    error = $"append limit {ManualRoadDraft.MaxAppends} exceeded";
+                    return false;
+                }
+
+                // 1. Add points
+                if (commit.AddedCellPoints.Count > 0)
+                {
+                    var addByCell = new Dictionary<Vector2i, List<RoadPoint>>();
+                    foreach (CellPointEntry e in commit.AddedCellPoints)
+                    {
+                        if (!addByCell.TryGetValue(e.Cell, out var list)) addByCell[e.Cell] = list = new List<RoadPoint>();
+                        list.Add(e.Point);
+                        if (e.Point.IsRoad && e.Point.w > widest) widest = e.Point.w;
+                    }
+                    foreach (var kv in addByCell)
+                    {
+                        var list = combined.TryGetValue(kv.Key, out var old) ? new List<RoadPoint>(old) : new List<RoadPoint>();
+                        list.AddRange(kv.Value);
+                        combined[kv.Key] = list.ToArray();
+                        total = checked(total + kv.Value.Count);
+                    }
+                }
+
+                // 2. Remove points (for Revert commits)
+                if (commit.RemovedCellPoints.Count > 0)
+                {
+                    var remByCell = new Dictionary<Vector2i, List<RoadPoint>>();
+                    foreach (CellPointEntry e in commit.RemovedCellPoints)
+                    {
+                        if (!remByCell.TryGetValue(e.Cell, out var list)) remByCell[e.Cell] = list = new List<RoadPoint>();
+                        list.Add(e.Point);
+                    }
+                    foreach (var kv in remByCell)
+                    {
+                        if (!combined.TryGetValue(kv.Key, out var existing))
+                        {
+                            error = $"revert delta references missing cell ({kv.Key.x},{kv.Key.y})";
+                            return false;
+                        }
+                        var kept = new List<RoadPoint>(existing);
+                        foreach (RoadPoint target in kv.Value)
+                        {
+                            int idx = FindMatchingPoint(kept, target, matchAddition: target.addition);
+                            if (idx < 0)
+                            {
+                                error = $"revert delta could not locate point ({target.p.x:F2},{target.p.y:F2}) in cell ({kv.Key.x},{kv.Key.y})";
+                                return false;
+                            }
+                            kept.RemoveAt(idx);
+                            total--;
+                        }
+                        if (kept.Count == 0) combined.TryRemove(kv.Key, out _);
+                        else combined[kv.Key] = kept.ToArray();
+                    }
+                }
+
+                // 3. Apply explicit RaisedPoints (forward raise OR revert restore) in place on copied cell arrays.
+                foreach (RaisedPointEntry r in commit.RaisedPoints)
+                {
+                    if (!combined.TryGetValue(r.Cell, out var existing))
+                    {
+                        error = $"raised point delta references missing cell ({r.Cell.x},{r.Cell.y})";
+                        return false;
+                    }
+                    int idx = FindRaisedPoint(existing, r.Position, r.OldHeight, r.OldAddition);
+                    if (idx < 0)
+                    {
+                        error = $"raised point ({r.Position.x:F2},{r.Position.y:F2}) at h={r.OldHeight:F3} not found in cell ({r.Cell.x},{r.Cell.y})";
+                        return false;
+                    }
+                    RoadPoint[] copy = (RoadPoint[])existing.Clone();
+                    copy[idx].h = r.NewHeight;
+                    copy[idx].addition = r.NewAddition;
+                    combined[r.Cell] = copy;
+                }
+
+                changed.UnionWith(commit.ReachedZones);
+                AddZonesOf(changed, commit.AddedCellPoints, commit.RaisedPoints);
+                AddZonesOf(changed, commit.RemovedCellPoints, Array.Empty<RaisedPointEntry>());
+
+                parents.Add(commit.ParentVersion);
+                length = LengthLeft(length, -commit.AddedLength, total);
+                int stepVersion = ComputeRoadNetworkVersion(combined, worldSeed, parents);
+                if (stepVersion != commit.PostVersion)
+                {
+                    error = $"commit #{commit.CommitId} version mismatch: computed {stepVersion}, expected {commit.PostVersion}";
+                    return false;
+                }
+                expectedParent = stepVersion;
+            }
+
+            if (expectedParent != expectedVersion)
+            {
+                error = $"final delta version {expectedParent} does not match expected {expectedVersion}";
+                return false;
+            }
+
+            s_appendParents = parents;
+            m_roadPoints = combined;
+            m_storedPointRecords = total;
+            m_committedPathLength = length;
+            s_cellsWithRoads = combined.Count;
+            s_widestFit = widest;
+            m_initialized = true;
+            RoadNetworkVersion = expectedParent;
+        }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+        StructureGround.ChangedIn(changed);
+        return true;
+    }
+
+    /// <summary>The zones the cells of <paramref name="points"/> and <paramref name="raised"/> stand in, into <paramref name="zones"/>:
+    /// where structures are laid on what they changed (StructureGround.ChangedIn).</summary>
+    private static void AddZonesOf(HashSet<Vector2s> zones, IEnumerable<CellPointEntry> points, IEnumerable<RaisedPointEntry> raised)
+    {
+        foreach (CellPointEntry e in points) zones.Add(ZoneOf(e.Cell));
+        foreach (RaisedPointEntry r in raised) zones.Add(ZoneOf(r.Cell));
+    }
+
+    /// <summary>Updates newly added entries raised within the same commit to their final height and removes those
+    /// self-raises from <paramref name="raisedEntries"/> so <see cref="CommitRevert"/> matches exact post-raise heights.</summary>
+    private static void ReconcileSelfRaises(List<CellPointEntry> addedEntries, List<RaisedPointEntry> raisedEntries, int addition)
+    {
+        for (int i = raisedEntries.Count - 1; i >= 0; i--)
+        {
+            RaisedPointEntry r = raisedEntries[i];
+            if (r.OldAddition != addition) continue;
+            for (int j = 0; j < addedEntries.Count; j++)
+            {
+                CellPointEntry e = addedEntries[j];
+                if (e.Cell != r.Cell || !e.Point.IsRoad) continue;
+                if (e.Point.p.x == r.Position.x && e.Point.p.y == r.Position.y && FloatBits.Abs(e.Point.h - r.OldHeight) < 1e-4f)
+                {
+                    RoadPoint updated = e.Point;
+                    updated.h = r.NewHeight;
+                    addedEntries[j] = new CellPointEntry(e.Cell, updated);
+                    break;
+                }
+            }
+            raisedEntries.RemoveAt(i);
+        }
+    }
+
+    /// <summary>The first point of the append <paramref name="addition"/> put to the next height a float can hold, in every cell it is
+    /// filed in. False where it has none.</summary>
+    private static bool LiftFirst(ConcurrentDictionary<Vector2i, RoadPoint[]> cells, List<CellPointEntry> added, int addition)
+    {
+        if (added.Count == 0) return false;
+        RoadPoint first = added[0].Point;
+        for (int i = 0; i < added.Count; i++)
+        {
+            RoadPoint p = added[i].Point;
+            if (p.p.x != first.p.x || p.p.y != first.p.y || p.h != first.h) continue;
+            var points = new List<RoadPoint>(cells[added[i].Cell]);
+            int at = FindMatchingPoint(points, p, addition);
+            if (at < 0) return false;
+            p.h = BitConverter.ToSingle(BitConverter.GetBytes(FloatBits.ToInt(p.h) + 1), 0);
+            points[at] = p;
+            cells[added[i].Cell] = points.ToArray();
+            added[i] = new CellPointEntry(added[i].Cell, p);
+        }
+        return true;
+    }
+
+    private static int FindMatchingPoint(List<RoadPoint> list, in RoadPoint target, int matchAddition)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            RoadPoint rp = list[i];
+            if (matchAddition >= 0 && rp.addition != matchAddition) continue;
+            if (rp.p.x == target.p.x && rp.p.y == target.p.y && rp.w == target.w && rp.h == target.h && rp.Kind == target.Kind)
+            {
+                if (!rp.intoLocation || (rp.savedLocation.x.Equals(target.savedLocation.x) && rp.savedLocation.y.Equals(target.savedLocation.y)))
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int FindRaisedPoint(RoadPoint[] points, Vector2 pos, float expectedHeight, int expectedAddition)
+    {
+        // Prefer exact height + addition match; fall back to height within 1e-4 for float tolerance.
+        for (int i = 0; i < points.Length; i++)
+            if (points[i].IsRoad && points[i].p.x == pos.x && points[i].p.y == pos.y
+                && points[i].h == expectedHeight && points[i].addition == expectedAddition)
+                return i;
+        for (int i = 0; i < points.Length; i++)
+            if (points[i].IsRoad && points[i].p.x == pos.x && points[i].p.y == pos.y
+                && FloatBits.Abs(points[i].h - expectedHeight) < 1e-4f)
+                return i;
+        return -1;
     }
 
     /// <summary>The grid as it stood before an append (<see cref="PublishAppend"/>), to put back if what the append builds throws.</summary>
@@ -305,7 +751,8 @@ public static partial class RoadSpatialGrid
 
     /// <summary>The append numbered <see cref="Before.Addition"/> taken back whole: the grid, its chain, its reach, statistics and
     /// version as they stood before it, so the network is the one before, under its own version (a plan made on it still
-    /// commits). Only while it is the last append (main thread: nothing appends between). The one undoing of an append.</summary>
+    /// commits). Only for an append that fails as it is made (main thread: nothing appends between, and nothing was told of it); one
+    /// that stands is undone by an append of its own (<see cref="CommitRevert"/>).</summary>
     private static void TakeBack(Before before)
     {
         m_roadCacheLock.EnterWriteLock();

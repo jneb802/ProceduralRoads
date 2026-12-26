@@ -217,7 +217,7 @@ public sealed class StairStructures : IStructureSource
     /// <see cref="StairLayout.CutBelowSurface"/>, with the island that laid it. A cut lowers the ground only down to just under a
     /// walk (RoadTerrainModifier.CutAt): a flight's cut and its batter reaching under another flight beside it, or a row's
     /// reaching under the higher treads of its own, dug a hollow under the walk its supports stood in. Made again as a whole and swapped in (<see cref="RebuildWalkFloor"/>),
-    /// so a reader on another thread never sees it half built.
+    /// so a reader on another thread never sees it half built; staircases taken out change only their own vertices (<see cref="WalkFloorWithout"/>).
     /// </summary>
     private static volatile System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)> s_walkFloor = new();
 
@@ -336,6 +336,35 @@ public sealed class StairStructures : IStructureSource
             s_walkFloor = fresh;
             s_anyHidden = CrossIslandReads.KeepsStaged(!hidden.IsEmpty || !s_hiddenCells.IsEmpty);
         }
+    }
+
+    /// <summary><see cref="s_walkFloor"/> without the floors of <paramref name="gone"/>, runs out of the network already: only the
+    /// vertices they floored are read again, from the runs left near them, as <see cref="RebuildWalkFloor"/> reads every one.
+    /// Under the runs' lock.</summary>
+    private static void WalkFloorWithout(HashSet<StairRun> gone)
+    {
+        var apart = s_hiddenFloors;
+        foreach (StairRun run in gone)
+            if (apart.ContainsKey(run.Island)) { RebuildWalkFloor(); return; }
+        var were = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>();
+        foreach (StairRun run in gone) AddWalkFloor(run, were);
+        if (were.IsEmpty) return;
+        int x0 = int.MaxValue, x1 = int.MinValue, z0 = int.MaxValue, z1 = int.MinValue;
+        foreach (var at in were)
+        {
+            x0 = Math.Min(x0, at.Key.Item1); x1 = Math.Max(x1, at.Key.Item1);
+            z0 = Math.Min(z0, at.Key.Item2); z1 = Math.Max(z1, at.Key.Item2);
+        }
+        // More than a piece's floor reaches from where it stands (AddWalkFloor: a 4 m piece's, 7.5 m).
+        const float far = 12f;
+        var left = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), (float floor, int island)>();
+        foreach (StairRun run in s_runs)
+            if (!apart.ContainsKey(run.Island) && run.Pieces.Exists(p =>
+                    p.Position.x >= x0 - far && p.Position.x <= x1 + far && p.Position.z >= z0 - far && p.Position.z <= z1 + far))
+                AddWalkFloor(run, left);
+        foreach (var at in were.Keys)
+            if (left.TryGetValue(at, out var floor)) s_walkFloor[at] = floor;
+            else s_walkFloor.TryRemove(at, out _);
     }
 
     /// <summary>
@@ -1937,22 +1966,27 @@ public sealed class StairStructures : IStructureSource
     }
 
     /// <summary><paramref name="runs"/> gone, the rest standing as they were, nothing of theirs made again: a manual road refused
-    /// after its staircases were added (RoadNetworkGenerator.AppendManualRoad).</summary>
-    internal static void Forget(ICollection<StairRun> runs)
+    /// after its staircases were added (RoadNetworkGenerator.AppendManualRoad), or torn up. Without <paramref name="invalidatePlans"/>
+    /// the plans and the ground they held are the caller's to make again, once its built structures are gone too
+    /// (<see cref="StructureGround.Rebuild"/>).</summary>
+    internal static void Forget(ICollection<StairRun> runs, bool invalidatePlans = true)
     {
         if (runs.Count == 0) return;
         var gone = new HashSet<StairRun>(runs);
-        lock (s_runs) s_runs.RemoveAll(gone.Contains);
+        lock (s_runs)
+        {
+            s_runs.RemoveAll(gone.Contains);
+            WalkFloorWithout(gone);
+        }
         StairKeepOut.PartsChanged(0);
-        RebuildWalkFloor();
         StandNoMore(gone);
-        StructureGround.Rebuild();
+        if (invalidatePlans) StructureGround.Rebuild();
         foreach (StairRun run in gone)
         {
             var (low, high) = RoadStairRuns.BoxOf(run);
             StructureGround.ChangedIn(low, high);
         }
-        StructurePlans.InvalidatePlans();
+        if (invalidatePlans) StructurePlans.InvalidatePlans();
     }
 
     /// <summary>The cells <paramref name="gone"/> stood on (<see cref="MarkStanding(StairRun)"/>) without them, every other

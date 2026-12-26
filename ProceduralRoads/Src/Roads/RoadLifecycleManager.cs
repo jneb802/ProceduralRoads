@@ -201,11 +201,11 @@ public static partial class RoadLifecycleManager
     /// <summary>Whether the world is held (respawn, the server's zone streaming; in the world, the host's player): while a
     /// generation runs (at load, or in the world: the spawn fallback, road_generate, road_regen_islands), or while a saved network
     /// loads over frames (<see cref="LoadingNetwork"/>), or while the host
-    /// is asked about an explored world's first network, or while a manual road's search runs (ManualRoads.Busy: road_connect,
+    /// is asked about an explored world's first network, or while a manual road's search runs (ManualRoads.HoldsTheWorld: road_connect,
     /// road_path, road_mark build, searched beside the game), or while the host waits to play on a hosted staged first load's
     /// starting area (<see cref="WaitingToPlay"/>: Play now; the saves, the server bake and the queue go on meanwhile). The one
     /// owner of terrain settled, and whether the world is held (docs/OWNERS.md).</summary>
-    internal static bool HoldsTheWorld => IsGenerating || LoadingNetwork || WaitingToPlay || ChoicePending || ManualRoads.Busy;
+    internal static bool HoldsTheWorld => IsGenerating || LoadingNetwork || WaitingToPlay || ChoicePending || ManualRoads.HoldsTheWorld;
 
     /// <summary>What the players are told once a network over the explored land is built (ExistingWorldFirstLoad.KeptNote).</summary>
     private static string? m_includedNote;
@@ -340,10 +340,15 @@ public static partial class RoadLifecycleManager
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // A staged queue's island in flight published or drained first, and the queue's record saved.
         StagedIslands.BeforeSave();
+        // A road torn up is out of the world whole in the save that holds the network without it.
+        RoadNetworkCommitLog.FinishUndoRollout();
         double queue = clock.Elapsed.TotalMilliseconds;
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();
+            // The bridge pieces still owed too where that saved no network (a released build's).
+            if (StructureAppendQueue.Dirty)
+                RoadNetworkGenerator.SaveBridgeZones();
         }
         else
         {

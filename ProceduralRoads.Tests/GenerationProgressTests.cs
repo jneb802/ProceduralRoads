@@ -1284,14 +1284,14 @@ public sealed class GenerationProgressTests : IDisposable
             int before = rpc.Sent.Count;
             Assert.EndsWith("; the host has not entered the world yet", JoinHold.Reason);
             Assert.Equal(ZNet.ConnectionStatus.ErrorFull, Join(102));
-            RoadNetworkSync.Publish();
+            SyncPump.Publish();
             Assert.Equal(before, rpc.Sent.Count);
             Assert.True(RoadLifecycleManager.PlayNow(run));
             Assert.Null(JoinHold.Reason);
             Assert.Equal(before, rpc.Sent.Count);
             Assert.Equal(ZNet.ConnectionStatus.Connected, Join(103));
-            RoadNetworkSync.Publish();
-            RoadNetworkSync.Publish();
+            SyncPump.Publish();
+            SyncPump.Publish();
             Assert.Single(rpc.Sent.Skip(before));
             Assert.Single(log, l => l.Contains($"[SYNC] sent peer ") && l.Contains($" the road network {RoadSpatialGrid.RoadNetworkVersion} "));
         }

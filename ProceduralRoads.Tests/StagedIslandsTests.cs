@@ -713,6 +713,146 @@ public class StagedIslandsTests : IDisposable
         }
     }
 
+    /// <summary>A manual road on the finished island, and an island held in its build: <paramref name="test"/> is handed the console, the road and what lets
+    /// that island stop and the frames go on until no command waits.</summary>
+    private static void WhileAnIslandIsBuilt(Func<NetworkDeltaCommit, NetworkDeltaCommit> road, Action<Terminal, NetworkDeltaCommit, Action> test)
+    {
+        var (scope, config, console, _) = StartThreeIslandStagedWorld();
+        using var started = new ManualResetEventSlim();
+        using var letStopFinish = new ManualResetEventSlim();
+        var savedOffMainThread = ManualRoadCommands.OffMainThread;
+        int entered = 0;
+        try
+        {
+            RoadNetworkCommitLog.Reset();
+            RunConsole(console, "road_connect -1900 -100");
+            NetworkDeltaCommit built = road(RoadNetworkCommitLog.LatestRevertibleManualCommit()!);
+            StagedIslands.BeforeLaterBuildForTests = () =>
+            {
+                if (Interlocked.Increment(ref entered) != 1) return;
+                started.Set();
+                Hang.For(letStopFinish, "the test did not let the island stop");
+                StagedIslands.ThrowIfStopped();
+            };
+            ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
+            StagedIslands.Tick(Array.Empty<(float x, float z)>());
+            Hang.For(started, "no island was being built");
+            test(console, built, () =>
+            {
+                letStopFinish.Set();
+                Hang.Until(() => !ManualRoads.Busy, "the undo did not end", Frame);
+            });
+        }
+        finally
+        {
+            letStopFinish.Set();
+            StagedIslands.BeforeLaterBuildForTests = null;
+            ManualRoadCommands.OffMainThread = savedOffMainThread;
+            StagedIslands.End();
+            RoadNetworkSync.Register(_ => default);
+            RoadNetworkSync.Reset();
+            if (ZoneSystem.instance != null) RoadLifecycleManager.OnZoneSystemDestroy(ZoneSystem.instance);
+            RoadNetworkGenerator.Reset();
+            config.Dispose();
+            scope.Dispose();
+        }
+    }
+
+    private static void Frame() { StagedIslands.Tick(Array.Empty<(float x, float z)>()); ManualRoads.Tick(); }
+
+    /// <summary>An undo changes what an island built on a worker reads, so it waits as a manual road does: the island is paused, the road is torn up once it
+    /// has stopped, and it builds on after. One that is refused anyway pauses nothing. The world goes on for its players meanwhile, a second command is
+    /// told what waits, and road_mark cancel stops it. Where something of the road cannot be put back the undo stands all the same: clients are told, it is
+    /// not done twice, and the rest goes on.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AnUndoPausesBackgroundIslandsAsAManualRoadDoes(bool cancelled, bool fails) => WhileAnIslandIsBuilt(
+        built => !fails ? built : RoadNetworkCommitLog.Record(new NetworkDeltaCommit { Kind = CommitKind.ManualRoad, AdditionIndex = 900, Label = "broken", AddedWalkOns = null! }),
+        (console, road, finish) =>
+    {
+        int appendsBefore = RoadSpatialGrid.AppendCount, version = RoadSpatialGrid.RoadNetworkVersion;
+        var building = Assert.Single(StagedIslands.Building);
+        Assert.False(RoadNetworkCommitLog.TryRevertCommit(road.CommitId, RoadRules.Plain, out _, out string refused));
+        Assert.Equal(StagedIslands.ManualRoadRefusal, refused);
+        Assert.StartsWith("Undo refused: ", Assert.Single(RunConsole(console, "road_undo 9999")));
+        Assert.False(building.Stop.IsCancellationRequested);
+
+        Assert.Contains($"Pausing background island {building.Tag} at its checkpoint", Assert.Single(RunConsole(console, "road_undo last")));
+        Assert.True(ManualRoads.Busy);
+        Assert.True(building.KeepCheckpoints);
+        Assert.False(road.IsReverted);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        foreach (string second in new[] { "road_undo last", "road_connect -1900 -120" })
+            Assert.StartsWith("An undo is waiting", Assert.Single(RunConsole(console, second)));
+        if (cancelled) Assert.StartsWith("Stopping the undo", Assert.Single(RunConsole(console, "road_mark cancel")));
+        // A player comes in while it waits.
+        RoadNetworkSync.Register(_ => PeerFormat.Ours);
+        ZNet.instance.Peers[2] = new ZNetPeer();
+        SyncPump.Publish();
+        var sent = Jotunn.Managers.NetworkManager.Instance.Rpcs[RoadNetworkSync.RpcName].Sent;
+        int told = sent.Count;
+        Assert.NotEqual(0, told);
+        finish();
+        string said = Assert.Single(console.Output, l => l.StartsWith(cancelled ? "Undo cancelled" : $"Reverted commit #{road.CommitId} ", StringComparison.Ordinal));
+        Assert.Equal(fails, said.Contains("could not be put back"));
+        Assert.Equal(!cancelled, road.IsReverted);
+        Assert.Equal(cancelled, version == RoadSpatialGrid.RoadNetworkVersion);
+        SyncPump.Deliver();
+        Assert.Equal(cancelled, told == sent.Count);
+        if (!cancelled)
+        {
+            Assert.True(RoadNetworkGenerator.NetworkDirty);
+            Assert.Contains(RoadNetworkCommitLog.GetCommits(), c => c.RevertedCommitId == road.CommitId);
+            Assert.Contains("already been reverted", Assert.Single(RunConsole(console, $"road_undo {road.CommitId}")));
+        }
+        Hang.Until(() => !StagedIslands.Holds, "the queue did not end", Frame);
+        Assert.Equal(appendsBefore + (cancelled ? 2 : 3), RoadSpatialGrid.AppendCount); // the undo and both islands
+    });
+
+    /// <summary>What players do on a road's ground while its undo waits for the islands is theirs: a forced undo takes with it what stood when it was given, and
+    /// that stays; one not forced is refused for it, as at any time.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WorkDoneWhileAnUndoWaitsForTheIslandsStays(bool forced)
+    {
+        TerrainComp zone = null!;
+        int early = -1, late = -1;
+        void Dig(int vertex)
+        {
+            zone.m_modifiedHeight[vertex] = true;
+            zone.m_levelDelta[vertex] -= 1f;
+            zone.Save();
+        }
+        WhileAnIslandIsBuilt(built =>
+        {
+            Heightmap loaded = Heightmap.CreateForZone(new Vector2s(-30, -2), 64, true);
+            Heightmap.s_heightmaps.Add(loaded);
+            zone = loaded.m_terrainComp!;
+            RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+            var changed = WrittenGround.Read(zone.m_nview.GetZDO())!.At.Where(at => at.Value.Count == 1 && at.Value[0].ChangedBy(built.AdditionIndex)).Select(at => at.Key).OrderBy(v => v).ToList();
+            (early, late) = (changed.First(), changed.Last());
+            Assert.True(late - early > 200);
+            return built;
+        }, (console, road, finish) =>
+        {
+            float before = WrittenGround.Read(zone.m_nview.GetZDO())!.At[early][0].Before.Level;
+            if (forced) Dig(early);
+            Assert.Contains("Pausing background island", Assert.Single(RunConsole(console, forced ? "road_undo last force" : "road_undo last")));
+            Dig(late);
+            float dug = zone.m_levelDelta[late];
+            finish();
+            Assert.Contains(console.Output, l => l.StartsWith(forced ? "Reverted commit" : "Undo refused: " + RoadNetworkCommitLog.EarthworksText, StringComparison.Ordinal));
+            Assert.Equal(forced, road.IsReverted);
+            Assert.Equal(dug, zone.m_levelDelta[late]);
+            if (!forced) return;
+            Assert.Equal(before, zone.m_levelDelta[early]);
+            Assert.Contains(console.Output, l => l.Contains(" 1 spot(s) players had dug"));
+        });
+    }
+
     /// <summary>Requesting a manual road on a still-waiting island OR the currently-building island is still refused cleanly
     /// via ManualRoadRefusalOn without pausing or cancelling the background island.</summary>
     [Fact]

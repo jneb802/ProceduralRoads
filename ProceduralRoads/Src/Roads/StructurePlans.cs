@@ -212,6 +212,91 @@ public static class StructurePlans
         return zone;
     }
 
+    /// <summary>
+    /// Incrementally removes a reverted manual road's structure pieces from the warm zone/source plan caches without
+    /// triggering a full-world <see cref="InvalidatePlans"/> rebuild. Returns true when handled incrementally (including
+    /// when plans are cold or the commit added no structures), or false when the caller should fall back to
+    /// <see cref="InvalidatePlans"/>.
+    /// </summary>
+    internal static bool TryRemoveManualStructures(IReadOnlyList<(Vector2 FromBank, Vector2 ToBank)> removedCrossings,
+        IReadOnlyList<StairRun> removedRuns, IReadOnlyList<StructurePieceRef> builtPieces)
+    {
+        lock (s_planGate)
+        {
+            if (s_plansByZone == null || s_plansBySource == null)
+                return true;
+            bool hasStructures = (removedCrossings != null && removedCrossings.Count > 0)
+                || (removedRuns != null && removedRuns.Count > 0)
+                || (builtPieces != null && builtPieces.Count > 0);
+            if (!hasStructures)
+                return true;
+
+            bool hasPieces = builtPieces != null && builtPieces.Count > 0;
+            bool hasCrossings = removedCrossings != null && removedCrossings.Count > 0;
+            bool hasRuns = removedRuns != null && removedRuns.Count > 0;
+            if (hasCrossings && !hasPieces)
+                return false;
+
+            HashSet<StairRun>? removedRunSet = hasRuns ? new HashSet<StairRun>(removedRuns!) : null;
+            float tolSq = RoadNetworkCommitLog.UndoPositionTolerance * RoadNetworkCommitLog.UndoPositionTolerance;
+
+            // The pieces built, by the whole metre they stand in: every planned piece of the world is asked for.
+            var builtAt = new Dictionary<(int, int), List<StructurePieceRef>>();
+            if (hasPieces)
+                foreach (StructurePieceRef t in builtPieces!)
+                {
+                    var at = (Mathf.FloorToInt(t.Position.x), Mathf.FloorToInt(t.Position.z));
+                    if (!builtAt.TryGetValue(at, out List<StructurePieceRef>? there)) builtAt[at] = there = new List<StructurePieceRef>();
+                    there.Add(t);
+                }
+
+            bool MatchesRemoved(StructurePiece piece)
+            {
+                if (removedRunSet != null && piece.Staircase != null && removedRunSet.Contains(piece.Staircase))
+                    return true;
+                // Its append's key names its prefab and position too: the same piece stands where it was built.
+                const float reach = RoadNetworkCommitLog.UndoPositionTolerance;
+                for (int x = Mathf.FloorToInt(piece.Position.x - reach); x <= Mathf.FloorToInt(piece.Position.x + reach); x++)
+                    for (int z = Mathf.FloorToInt(piece.Position.z - reach); z <= Mathf.FloorToInt(piece.Position.z + reach); z++)
+                    {
+                        if (!builtAt.TryGetValue((x, z), out List<StructurePieceRef>? there)) continue;
+                        foreach (StructurePieceRef t in there)
+                        {
+                            if (!string.Equals(piece.Prefab, t.Prefab, StringComparison.Ordinal)) continue;
+                            Vector3 d = piece.Position - t.Position;
+                            if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq) return true;
+                        }
+                    }
+                return false;
+            }
+
+            bool removedAny = false;
+            var emptyZones = new List<Vector2s>();
+            foreach (KeyValuePair<Vector2s, List<StructurePiece>> kv in s_plansByZone)
+            {
+                int removed = kv.Value.RemoveAll(MatchesRemoved);
+                if (removed > 0) removedAny = true;
+                if (kv.Value.Count == 0) emptyZones.Add(kv.Key);
+            }
+            foreach (Vector2s zone in emptyZones) s_plansByZone.Remove(zone);
+
+            foreach (Dictionary<Vector2s, List<StructurePiece>> byZone in s_plansBySource.Values)
+            {
+                emptyZones.Clear();
+                foreach (KeyValuePair<Vector2s, List<StructurePiece>> kv in byZone)
+                {
+                    if (kv.Value.RemoveAll(MatchesRemoved) > 0) removedAny = true;
+                    if (kv.Value.Count == 0) emptyZones.Add(kv.Key);
+                }
+                foreach (Vector2s zone in emptyZones) byZone.Remove(zone);
+            }
+
+            if (removedAny || hasRuns || hasCrossings)
+                ForgetBuildableStaircases();
+            return true;
+        }
+    }
+
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
     public static void InvalidatePlans()
     {
@@ -312,6 +397,69 @@ public static class StructurePlans
     /// there is left without it. Asked at spawn time, so if those zones stop being excluded the whole structure can be built.
     /// </summary>
     public static List<StructurePiece>? BuildablePlanFor(Vector2s zone) => Buildable(PlanFor(zone));
+
+    /// <summary>
+    /// Whether <paramref name="zone"/> has any buildable planned structure pieces without forcing a full-world
+    /// <see cref="EnsurePlans"/> rebuild when the plan cache is cold. When warm, reads the cache in O(1); when cold,
+    /// checks only existing crossings and staircases whose bounding box can reach <paramref name="zone"/>.
+    /// </summary>
+    internal static bool HasBuildablePlanIn(Vector2s zone) => BuildablePlansIn(new[] { zone }).Count > 0;
+
+    /// <summary>Those of <paramref name="zones"/> with a buildable plan (<see cref="HasBuildablePlanIn"/>), each structure that can reach any of them planned once.</summary>
+    internal static HashSet<Vector2s> BuildablePlansIn(IReadOnlyCollection<Vector2s> zones)
+    {
+        var planned = new HashSet<Vector2s>();
+        if (zones.Count == 0) return planned;
+        lock (s_planGate)
+        {
+            if (s_plansByZone != null)
+            {
+                foreach (Vector2s zone in zones)
+                    if (s_plansByZone.TryGetValue(zone, out List<StructurePiece>? list) && Buildable(list) != null) planned.Add(zone);
+                return planned;
+            }
+        }
+        if (WorldGenerator.instance is not WorldGenerator world) return planned;
+
+        bool Reaches(Vector2 a, Vector2 b, float margin)
+        {
+            Vector2 low = new(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y)), high = new(Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+            float reach = RoadConstants.HalfZoneSize + margin;
+            foreach (Vector2s zone in zones)
+            {
+                Vector3 at = ZoneSystem.GetZonePos(zone);
+                if (high.x >= at.x - reach && low.x <= at.x + reach && high.y >= at.z - reach && low.y <= at.z + reach) return true;
+            }
+            return false;
+        }
+        const float bridgeMargin = 64f, stairMargin = 32f;
+        var crossings = new List<RoadCrossing>();
+        foreach (RoadCrossing c in RoadNetworkGenerator.CopyRoadCrossings())
+            if (BridgeStructures.HasDeck(c) && Reaches(c.FromBank, c.ToBank, bridgeMargin)) crossings.Add(c);
+        var runs = new List<StairRun>();
+        foreach (StairRun run in StairStructures.Runs)
+            if (Reaches(run.From, run.From, stairMargin) || Reaches(run.To, run.To, stairMargin)
+                || run.Pieces.Exists(p => { var at = new Vector2(p.Position.x, p.Position.z); return Reaches(at, at, stairMargin); }))
+                runs.Add(run);
+        if (crossings.Count == 0 && runs.Count == 0) return planned;
+
+        var asked = new HashSet<Vector2s>(zones);
+        void Add(List<StructurePiece> structure)
+        {
+            foreach (var inZone in structure.GroupBy(p => ZoneSystem.GetZone(p.Position)))
+                if (asked.Contains(inZone.Key) && !planned.Contains(inZone.Key) && Buildable(inZone.ToList()) != null) planned.Add(inZone.Key);
+        }
+        // As the plans of the whole world are made (EnsurePlans).
+        BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+        using IDisposable once = StairStructures.DressedOnce();
+        try
+        {
+            foreach (RoadCrossing c in BridgeLayout.DistinctSites(crossings)) Add(BridgeStructures.PlanCrossing(c, world, world.GetSeed()));
+            foreach (StairRun run in runs) Add(StairStructures.PlanRun(run, world));
+        }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
+        return planned;
+    }
 
     /// <summary>The pieces of a list that may be built now (see BuildablePlanFor), or null when none may. The one owner of
     /// whether a structure may be built in the zones the network leaves alone (docs/OWNERS.md).</summary>

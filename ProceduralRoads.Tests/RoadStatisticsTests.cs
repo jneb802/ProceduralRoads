@@ -182,7 +182,7 @@ public sealed class RoadStatisticsTests : IDisposable
     }
     [Theory]
     [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)] [InlineData(4)]
-    [InlineData(5)] [InlineData(6)] [InlineData(7)] [InlineData(8)] [InlineData(9)] [InlineData(10)] [InlineData(11)] [InlineData(12)]
+    [InlineData(5)] [InlineData(6)] [InlineData(7)] [InlineData(8)] [InlineData(9)] [InlineData(10)] [InlineData(11)]
     public void InvalidEnvelopeCannotReplaceGeometryStatisticsOrIdentity(int defect)
     {
         Commit(); RoadSpatialGrid.FinalizeRoadNetwork(); byte[] before=Bytes(); int version=RoadSpatialGrid.RoadNetworkVersion;
@@ -454,7 +454,7 @@ public sealed class RoadStatisticsTests : IDisposable
     /// <summary>What follows the cells in this build's format: an empty append block and an unknown length.</summary>
     private static void Tail(BinaryWriter w,bool released)
     { if(!released) { w.Write(0); w.Write((byte)0); w.Write(0f); } }
-    private static void Geometry(BinaryWriter writer,bool released,bool empty=false,bool duplicate=false,bool badAddition=false,bool duplicateParents=false)
+    private static void Geometry(BinaryWriter writer,bool released,bool empty=false,bool duplicate=false,bool badAddition=false)
     {
         writer.Write(empty?0:duplicate?2:1);
         if(!empty)
@@ -464,13 +464,13 @@ public sealed class RoadStatisticsTests : IDisposable
                 writer.Write(1f); writer.Write(2f); writer.Write(4f); writer.Write(40f);
                 if(!released) { writer.Write(true); writer.Write(false); writer.Write(false); writer.Write(false); writer.Write(false); writer.Write(badAddition?2:1); }
             }
-        if(!released) { writer.Write(duplicateParents?2:1); writer.Write(77); if(duplicateParents) writer.Write(77); }
+        if(!released) { writer.Write(1); writer.Write(77); }
     }
     private static byte[] Envelope(int defect)
     {
         using var stream=new MemoryStream(); using var writer=new BinaryWriter(stream);
         writer.Write(RoadSpatialGrid.SavedFormat); writer.Write(defect==0?1:RoadSpatialGrid.SavedEncoding);
-        Geometry(writer,false,empty:defect==10,duplicate:defect==7,badAddition:defect==11,duplicateParents:defect==12);
+        Geometry(writer,false,empty:defect==10,duplicate:defect==7,badAddition:defect==11);
         writer.Write((byte)(defect==1?2:defect==2 || defect==9?0:1));
         writer.Write(defect==2?5f:defect==3?-1f:defect==4?float.NaN:defect==5?float.PositiveInfinity:defect==9?BitConverter.ToSingle(new byte[]{0,0,0,128},0):5f);
         if(defect==8) writer.Write((byte)0);

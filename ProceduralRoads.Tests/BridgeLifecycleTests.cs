@@ -569,4 +569,117 @@ public sealed class BridgeLifecycleTests : IDisposable
         Assert.Equal(0, StructurePlacement.OnZoneSpawned(zone, ZoneSystem.SpawnMode.Full, TestRecord.Current));
         Assert.Equal(planned.Count, Live().Count(z => z.GetSector() == zone && z.GetInt(StructurePlans.MarkerHash) == 1));
     }
+
+    [Fact]
+    public void ShouldSkipDuplicateAppendPieceGuardsAppendedModPiecesOnlyAndChecksRotation()
+    {
+        var piece = new StructurePiece
+        {
+            Prefab = "wood_floor",
+            Position = new Vector3(12f, 40f, 18f),
+            YawDegrees = 0f,
+            HealthFraction = 1f,
+        };
+        string key = StructureAppendQueue.Key(piece);
+
+        // Player-built piece at exact same position with same prefab must never match.
+        ZDO playerZdo = ZDOMan.instance!.CreateNewZDO(piece.Position, "wood_floor".GetStableHashCode());
+        playerZdo.Set(ZDOVars.s_creator, 99999L);
+        Assert.False(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { playerZdo }));
+
+        // Generated-road mod piece without AppendKeyHash must not be treated as a duplicate append piece.
+        ZDO generatedModZdo = ZDOMan.instance.CreateNewZDO(piece.Position, "wood_floor".GetStableHashCode());
+        generatedModZdo.Set(StructurePlans.MarkerHash, 1);
+        Assert.False(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { generatedModZdo }));
+
+        // Appended mod piece at same spot with different rotation (> 15 deg) must not match.
+        ZDO rotatedAppendZdo = ZDOMan.instance.CreateNewZDO(piece.Position, "wood_floor".GetStableHashCode());
+        rotatedAppendZdo.Set(StructurePlans.MarkerHash, 1);
+        rotatedAppendZdo.Set(StructurePlans.AppendKeyHash, "other-append-key");
+        rotatedAppendZdo.SetRotation(Quaternion.Euler(0f, 90f, 0f));
+        Assert.False(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { rotatedAppendZdo }));
+
+        // Appended mod piece too far away (> 0.15 m) with another key must not match.
+        ZDO farModZdo = ZDOMan.instance.CreateNewZDO(piece.Position + new Vector3(0.30f, 0f, 0f), "wood_floor".GetStableHashCode());
+        farModZdo.Set(StructurePlans.MarkerHash, 1);
+        farModZdo.Set(StructurePlans.AppendKeyHash, "other-append-key");
+        Assert.False(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { farModZdo }));
+
+        // Appended mod piece within 0.15 m with same prefab and matching rotation MUST match.
+        ZDO nearAppendZdo = ZDOMan.instance.CreateNewZDO(piece.Position + new Vector3(0.08f, 0f, -0.05f), "wood_floor".GetStableHashCode());
+        nearAppendZdo.Set(StructurePlans.MarkerHash, 1);
+        nearAppendZdo.Set(StructurePlans.AppendKeyHash, "other-append-key");
+        Assert.True(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { nearAppendZdo }));
+
+        // Appended mod piece matching exact AppendKeyHash MUST match.
+        ZDO keyedModZdo = ZDOMan.instance.CreateNewZDO(piece.Position + new Vector3(1f, 0f, 0f), "wood_floor".GetStableHashCode());
+        keyedModZdo.Set(StructurePlans.MarkerHash, 1);
+        keyedModZdo.Set(StructurePlans.AppendKeyHash, key);
+        Assert.True(StructurePlacement.ShouldSkipDuplicateAppendPiece(piece, key, new[] { keyedModZdo }));
+    }
+
+    [Fact]
+    public void PacedStructureAppendQueueFlushesDirtyOnPrepareSaveAndRecoversCleanly()
+    {
+        StructureAppendQueue.Reset();
+        ZNetScene.instance!.AddPrefab("wood_floor");
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        RoadNetworkGenerator.SaveGlobalRoadData();
+
+        Vector2s zone = new(10, 10);
+        Vector3 basePos = ZoneSystem.GetZonePos(zone);
+        var pieces = new List<StructurePiece>();
+        for (int i = 0; i < 10; i++)
+        {
+            pieces.Add(new StructurePiece
+            {
+                Prefab = "wood_floor",
+                Position = new Vector3(basePos.x - 10f + i * 2f, 40f, basePos.z),
+                YawDegrees = 0f,
+                HealthFraction = 1f,
+            });
+        }
+
+        ZDO playerPiece = ZDOMan.instance!.CreateNewZDO(pieces[7].Position, "wood_floor".GetStableHashCode());
+        playerPiece.Set(ZDOVars.s_creator, 77777L);
+
+        StructureAppendQueue.Enqueue(new Dictionary<Vector2s, List<StructurePiece>> { [zone] = new List<StructurePiece>(pieces) });
+        Assert.True(StructureAppendQueue.Dirty);
+        Assert.Equal(10, StructureAppendQueue.TotalPendingPieces());
+
+        int firstSlice = StructurePlacement.ApplyPendingAppends(maxPieces: 4);
+        Assert.Equal(4, firstSlice);
+        Assert.Equal(6, StructureAppendQueue.TotalPendingPieces());
+        Assert.True(StructureAppendQueue.Dirty);
+
+        // OnPrepareSave flushes StructureAppendQueue even when NetworkDirty is false on a loaded network.
+        RoadLifecycleManager.OnPrepareSave();
+        Assert.False(StructureAppendQueue.Dirty);
+        byte[]? persistedAppendBytes = RoadNetworkPersistence.SavedRecord("ProceduralRoads_AppendBridges");
+        Assert.NotNull(persistedAppendBytes);
+
+        // Simulate a 5th appended piece ZDO surviving on disk without its Acknowledge persisted.
+        ZDO orphanModZdo = ZDOMan.instance.CreateNewZDO(pieces[4].Position + new Vector3(0.05f, 0f, 0f), "wood_floor".GetStableHashCode());
+        orphanModZdo.Set(StructurePlans.MarkerHash, 1);
+        orphanModZdo.Set(StructurePlans.AppendKeyHash, "orphan-key");
+
+        StructureAppendQueue.Reset();
+        StructureAppendQueue.Load(persistedAppendBytes);
+        Assert.False(StructureAppendQueue.Dirty);
+        Assert.Equal(6, StructureAppendQueue.TotalPendingPieces());
+
+        int resumedSpawned = 0;
+        int guard = 0;
+        while (StructureAppendQueue.TotalPendingPieces() > 0 && guard++ < 10)
+            resumedSpawned += StructurePlacement.ApplyPendingAppends(maxPieces: 16);
+
+        Assert.Equal(0, StructureAppendQueue.TotalPendingPieces());
+        Assert.Equal(5, resumedSpawned);
+
+        var allZoneZdos = new List<ZDO>();
+        ZDOMan.instance.FindObjects(zone, allZoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+        int modCount = allZoneZdos.Count(z => z.GetInt(StructurePlans.MarkerHash) == 1 && !PlayerChanges.IsPlayers(z));
+        Assert.Equal(10, modCount);
+        Assert.Contains(allZoneZdos, z => z.m_uid == playerPiece.m_uid && PlayerChanges.IsPlayers(z));
+    }
 }

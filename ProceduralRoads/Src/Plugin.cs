@@ -83,6 +83,7 @@ namespace ProceduralRoads
 
             // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
+            RoadNetworkCommitLog.PacedUndoEnabled = true;
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -189,6 +190,8 @@ namespace ProceduralRoads
                 RoadNetworkPersistence.SaveAhead(RoadNetworkGenerator.NetworkDirty);
             }
             ManualRoads.Tick();
+            RoadNetworkCommitLog.TickUndoRollout();
+            RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
             RoadGenerationPanel.Synchronize();
             if (Time.unscaledTime >= m_nextWriteLine)

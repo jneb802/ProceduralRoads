@@ -11,7 +11,8 @@ public static class ManualRoadCommands
 {
     private static BepInEx.Logging.ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
-    // Clients keep their first topology for the session. Check on the main thread both before
+    // The world is held while a road is searched (ManualRoads.HoldsTheWorld), for minutes on a long one: no zone streams in and
+    // no one respawns or joins, for every player in it, so nobody else may be. Check on the main thread both before
     // planning and on return from the worker, before consuming confirmations or changing the draft.
     // Admitted players only (JoinHold.ConnectedPlayers): a peer refused at PeerInfo while the search
     // held the world stays listed until its socket closes and must not throw the search away.
@@ -26,6 +27,129 @@ public static class ManualRoadCommands
         new Terminal.ConsoleCommand("road_connect", "Add a road to the existing network on this island: road_connect [x z] [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "connect"), isCheat: true);
         new Terminal.ConsoleCommand("road_path", "Add a terrain-aware road through X,Z pairs in order: road_path 120,-450 180,-470 240,-420 [budget <steps>] [force]. Goes round zones players changed unless forced." + BudgetHelp + " Host only.", a => Execute(a, "path"), isCheat: true);
         new Terminal.ConsoleCommand("road_mark", "Waypoint draft: add [x z | player <peer-id>], list, undo, build [budget <steps>] [force], clear, cancel (stops a manual road search). Clearing removes marks, never built roads." + BudgetHelp + " Host only.", a => Execute(a, "mark"), isCheat: true);
+        new Terminal.ConsoleCommand("road_undo", "Safe commit undo of manual road commits: road_undo list | last [force] | <commit-id> [force]. Refused where players changed the ground the road had changed, or built on it, unless forced. Reverts road points, procedural structure ZDOs (never player pieces), terrain, and captured vegetation/rocks, and syncs live clients. Host only.", ExecuteUndo, isCheat: true);
+    }
+
+    internal static void ExecuteUndo(Terminal.ConsoleEventArgs args)
+    {
+        try
+        {
+            if (!RoadLifecycleManager.HoldsTheNetwork) throw new InvalidOperationException("Run this command on the host or dedicated-server console.");
+            if (RoadLifecycleManager.LoadingNetwork) throw new InvalidOperationException(RoadLifecycleManager.StillLoading);
+            if (RoadLifecycleManager.IsGenerating) throw new InvalidOperationException("Road generation is busy.");
+            if (ManualRoads.Busy) { args.Context.AddString(ManualRoads.BusySaid); return; }
+            string[] words = args.Args.Skip(1).ToArray();
+            // force: with what players did since to the ground the road had changed.
+            bool force = ManualRoads.EndsInForce(words);
+            if (force) words = words.Take(words.Length - 1).ToArray();
+            if (force && (words.Length != 1 || words[0] == "list"))
+                throw new ArgumentException("force goes only with road_undo last or road_undo <commit-id>.");
+            if (words.Length == 0 || (words.Length == 1 && words[0] == "list"))
+            {
+                foreach (string line in RoadNetworkCommitLog.FormatCommitList()) args.Context.AddString(line);
+                return;
+            }
+            int targetId;
+            if (words.Length == 1 && words[0] == "last")
+            {
+                NetworkDeltaCommit? latest = RoadNetworkCommitLog.LatestRevertibleManualCommit();
+                if (latest == null) { args.Context.AddString("No revertible manual road commit found."); return; }
+                targetId = latest.CommitId;
+            }
+            else if (words.Length == 1 && int.TryParse(words[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
+            {
+                targetId = parsed;
+            }
+            else
+            {
+                throw new ArgumentException("Usage: road_undo list | road_undo last [force] | road_undo <commit-id> [force]");
+            }
+
+            void Refuse(RevertResult reverted, string error)
+            {
+                if (error == RoadNetworkCommitLog.EarthworksText)
+                    error += FormattableString.Invariant($" {reverted.Earthworks} spot(s), the first at {reverted.EarthworksAt.x:F0}, {reverted.EarthworksAt.y:F0}. road_undo {targetId} force tears it up anyway and puts those back as they were before the road.");
+                else if (error == RoadNetworkCommitLog.BuiltOnText)
+                    error += FormattableString.Invariant($" {reverted.Pieces} piece(s), the first at {reverted.PiecesAt.x:F0}, {reverted.PiecesAt.y:F0}. road_undo {targetId} force tears it up anyway: its bridges and staircases go from under them, and the ground goes back to what it was before the road.");
+                if (RoadNetworkCommitLog.LaterRoadOn(targetId) is { } later) error += $" It is {later.Label}: road_undo {later.CommitId}.";
+                args.Context.AddString($"Undo refused: {error}");
+                Log.LogInfo($"[UNDO] refused commit #{targetId}: {error}");
+            }
+            // What goes with a forced one: what stood when it was given, also where it waits for the islands.
+            Dictionary<Vector2s, RoadTerrainModifier.Goes>? given = null;
+            // Run at once or, once the islands have paused, from a frame (ManualRoads.Tick): it says what fails itself.
+            void Undo()
+            {
+                int before = RoadSpatialGrid.RoadNetworkVersion;
+                try
+                {
+                    bool done;
+                    RevertResult reverted;
+                    string error;
+                    // The clients are told of any change, whatever failed after it.
+                    try { done = RoadNetworkCommitLog.TryRevertCommit(targetId, RoadRules.OfNetwork, out reverted, out error, force, given); }
+                    finally { if (RoadSpatialGrid.RoadNetworkVersion != before) RoadNetworkSync.Publish(); }
+                    if (!done) { Refuse(reverted, error); return; }
+                    string summary = Summary(reverted);
+                    Log.LogInfo($"[UNDO] {summary}");
+                    args.Context.AddString(summary);
+                }
+                catch (Exception ex) { Failed(args, ex, done: RoadSpatialGrid.RoadNetworkVersion != before); }
+            }
+            // One that is refused anyway pauses no island.
+            if (StagedIslands.Building.Count > 0)
+            {
+                if (!RoadNetworkCommitLog.MayRevert(targetId, force, out _, out var goes, out RevertResult why, out string refused)) { Refuse(why, refused); return; }
+                if (force) given = goes;
+            }
+            OnceIslandsPause(args, Undo, ex => Failed(args, ex), undo: true);
+        }
+        catch (Exception ex) { Failed(args, ex); }
+    }
+
+    private static void Failed(Terminal.ConsoleEventArgs args, Exception ex, bool done = false)
+    {
+        bool cancelled = !done && ex is OperationCanceledException, refused = !done && ManualRoads.IsRefusal(ex);
+        string said = done ? $"The road is torn up; application needs attention: {ex.Message}. Do not repeat the undo."
+            : cancelled ? "Undo cancelled: the road stands." : $"Undo {(refused ? "refused" : "failed")}: {ex.Message}";
+        // As for a road (Fail): only a defect carries its stack.
+        if (cancelled || refused) Log.LogInfo($"[UNDO] {said}");
+        else Log.LogWarning($"[UNDO] {ex}");
+        args.Context.AddString(said);
+    }
+
+    /// <summary>What was undone, and in the game, where the world's side of it takes some frames, what is on its way.</summary>
+    private static string Summary(RevertResult reverted)
+    {
+        string summary = string.Format(CultureInfo.InvariantCulture,
+            reverted.Owed
+                ? "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored (network v{9} -> v{10}). Over the next moments {5} procedural structure piece(s) go and the ground of {8} zone(s) is put back (of one not loaded, when it next is), with up to {6} plant(s) and {7} rock(s), where nothing stands there now."
+                : "Reverted commit #{0} ({1}) via revert #{2}: {3} point record(s) removed, {4} raised point(s) restored, {5} procedural structure piece(s) removed, {6} plant(s) restored, {7} rock(s) restored, {8} loaded zone(s) updated (network v{9} -> v{10}).",
+            reverted.TargetCommitId, reverted.TargetLabel, reverted.RevertCommitId,
+            reverted.RemovedPoints, reverted.RestoredHeights, reverted.DestroyedZdos,
+            reverted.RestoredVegetation, reverted.RestoredRocks, reverted.ZonesUpdated,
+            reverted.ParentVersion, reverted.PostVersion);
+        if (reverted.Unfinished.Length > 0)
+            summary += $" The road is gone, but of it these could not be put back (see the log): {reverted.Unfinished}. Do not repeat the undo.";
+        if (reverted.Earthworks > 0)
+            summary += FormattableString.Invariant($" {reverted.Earthworks} spot(s) players had dug, raised or painted along it were put back as they were before the road, the first at {reverted.EarthworksAt.x:F0}, {reverted.EarthworksAt.y:F0}.");
+        if (reverted.Pieces > 0)
+            summary += FormattableString.Invariant($" {reverted.Pieces} piece(s) players built stood on it or on ground that goes back to what it was before the road, the first at {reverted.PiecesAt.x:F0}, {reverted.PiecesAt.y:F0}.");
+        return summary;
+    }
+
+    /// <summary>Runs <paramref name="work"/>, a manual road's search or an undo, once no background island is being built: at once, or, in the game, when the islands told to
+    /// pause have stopped (ManualRoads.WaitForStaged; <paramref name="abandoned"/> where road_mark cancel or the queue ends the wait).</summary>
+    private static void OnceIslandsPause(Terminal.ConsoleEventArgs args, Action work, Action<Exception> abandoned, bool undo = false)
+    {
+        if (OffMainThread == null) StagedIslands.PauseAndDrainForManualRoad();
+        else if (StagedIslands.PauseForManualRoad(undo ? "the undo" : "your road") is string pausing)
+        {
+            args.Context.AddString(pausing);
+            ManualRoads.WaitForStaged(work, abandoned, undo);
+            return;
+        }
+        work();
     }
 
     /// <summary>The word a manual road command's budget follows (<see cref="TakeBudget"/>).</summary>
@@ -159,7 +283,8 @@ public static class ManualRoadCommands
                         draft.Clear(); args.Context.AddString("Marks cleared. Built roads are unchanged."); return;
                     case "cancel":
                         if (words.Length != 1) throw new ArgumentException("Use road_mark cancel.");
-                        args.Context.AddString(ManualRoads.CancelSearch() ? ManualRoads.CancelAsked : "No manual road search is running."); return;
+                        string asked = ManualRoads.CancelSaid;
+                        args.Context.AddString(ManualRoads.CancelSearch() ? asked : "No manual road search is running."); return;
                     case "build":
                         if (words.Length != 1) throw new ArgumentException("Use road_mark build.");
                         rules = RoadRules.FromConfig().WithTheNetworksWear();
@@ -199,7 +324,7 @@ public static class ManualRoadCommands
                     throw new InvalidOperationException(waitingPath);
                 if (points.Count > 0) SayIfNoNetwork(args, rules, points[0]);
             }
-            if (ManualRoads.Busy) { args.Context.AddString(ManualRoads.SearchBusy); return; }
+            if (ManualRoads.Busy) { args.Context.AddString(ManualRoads.BusySaid); return; }
             bool connect = operation == "connect";
             void LaunchSearch()
             {
@@ -238,17 +363,7 @@ public static class ManualRoadCommands
                 }
             }
             ManualRoads.ValidateBeforeYield(rules, points, connect, location);
-            if (OffMainThread != null)
-            {
-                if (StagedIslands.PauseForManualRoad() is string pausing)
-                {
-                    args.Context.AddString(pausing);
-                    ManualRoads.WaitForStaged(LaunchSearch, ex => Fail(args, ex, new Outcome(), RoadSpatialGrid.RoadNetworkVersion));
-                    return;
-                }
-            }
-            else StagedIslands.PauseAndDrainForManualRoad();
-            LaunchSearch();
+            OnceIslandsPause(args, LaunchSearch, ex => Fail(args, ex, new Outcome(), RoadSpatialGrid.RoadNetworkVersion));
         }
         catch (Exception ex)
         {

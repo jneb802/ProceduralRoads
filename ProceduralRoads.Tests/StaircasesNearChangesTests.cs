@@ -140,6 +140,41 @@ public sealed class StaircasesNearChangesTests : IDisposable
         if (takenBack) Assert.Equal(before, Read());
     }
 
+    /// <summary>A road undone after it stood (RoadSpatialGrid.CommitRevert), or added and undone as a player's game is sent it
+    /// (RoadSpatialGrid.TryApplyDeltaChain), changes the ground beside it as its append did.</summary>
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void ARoadUndoneReadsOnlyTheStaircasesNearItAgain(float x, int near)
+    {
+        List<string> before = Read();
+        StairRun[] again = near < 0 ? Array.Empty<StairRun>() : new[] { _runs[near] };
+        RoadSpatialGrid.CommitAppend(new[] { Road(x, -8f) }, RoadSpatialGrid.RoadNetworkVersion);
+        OnlyReadAgain(again);
+        NetworkDeltaCommit added = RoadNetworkCommitLog.GetCommits().Last();
+        Assert.True(RoadSpatialGrid.CommitRevert(added.AddedCellPoints, added.RaisedPoints, added.AdditionIndex, added.AddedLength, new HashSet<Vector2s>(),
+            out _, out string error), error);
+        OnlyReadAgain(again);
+        Assert.Equal(before, Read());
+    }
+
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void ARoadSentToAPlayerReadsOnlyTheStaircasesNearItAgain(float x, int near)
+    {
+        Read();
+        StairRun[] again = near < 0 ? Array.Empty<StairRun>() : new[] { _runs[near] };
+        RoadSpatialGrid.CommitAppend(new[] { Road(x, -8f) }, RoadSpatialGrid.RoadNetworkVersion);
+        NetworkDeltaCommit added = RoadNetworkCommitLog.GetCommits().Last();
+        // The player's game: the network before it, then the road as sent.
+        RoadSpatialGrid.Clear();
+        Read();
+        _dressed.Clear();
+        Assert.True(RoadSpatialGrid.TryApplyDeltaChain(new[] { added }, added.PostVersion, out string? error), error);
+        OnlyReadAgain(again);
+    }
+
     /// <summary>A manual road's staircases taken back (StairStructures.Forget): those near them are read again, no other is, and the
     /// cells the rest stand over are the ones they would have had with every one read again.</summary>
     [Theory]

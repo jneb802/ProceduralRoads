@@ -614,16 +614,18 @@ public sealed class IslandSetRegenerationTests : IDisposable
             RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
+            SyncPump.Deliver();
             Assert.Equal(new long[] { 2 }, rpc.Sent.Select(s => s.Peer));
 
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
             Assert.NotNull(StagedIslands.Running);
             ZNet.instance.Peers[3] = new ZNetPeer();
-            RoadNetworkSync.Publish();
+            SyncPump.Publish();
             Assert.Equal(new long[] { 2, 3 }, rpc.Sent.Select(s => s.Peer));
             Assert.Equal(rpc.Sent[0].Package.GetArray(), rpc.Sent[1].Package.GetArray());
 
             while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
+            SyncPump.Deliver();
             Assert.Equal(new long[] { 2, 3 }, rpc.Sent.Skip(2).Select(s => s.Peer).OrderBy(p => p));
             Assert.Single(log, l => l.Contains(" published: road network "));
             Assert.DoesNotContain(log, l => l.Contains("the road network is gone"));
@@ -694,6 +696,23 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Single(log, l => l.Contains("Staged generation not resumed: the saved network's staircases could not be read"));
         RoadLifecycleManager.OnPrepareSave();
         Assert.Equal(saved, RoadNetworkPersistence.LoadStagedQueue());
+    }
+
+    /// <summary>A saved queue resumes on a network whose road history could not be read.</summary>
+    [Fact]
+    public void AStagedQueueResumesOnANetworkWhoseRoadHistoryCouldNotBeRead()
+    {
+        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
+        RoadLifecycleManager.RunToEndForTests();
+        RoadLifecycleManager.OnPrepareSave();
+        RoadNetworkPersistence.SetSavedRecord("ProceduralRoads_CommitLog", new byte[] { 1, 2, 3 });
+
+        RoadNetworkGenerator.Reset();
+        Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData());
+        RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        StagedIslands.Resume();
+        Assert.True(StagedIslands.Holds);
     }
 
     /// <summary>A saved queue that chose more islands than the world has is refused once the islands are found again, before

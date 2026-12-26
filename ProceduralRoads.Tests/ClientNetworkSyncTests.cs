@@ -85,7 +85,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(1, Sent);
         Assert.True(BecomeClientAndReceive(Rpc.Sent[0].Package.GetArray()));
         Assert.True(RoadLifecycleManager.HasNetwork);
@@ -99,13 +99,13 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2); Join(3); Join(4, modded: false);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(new long[] { 2, 3 }, Rpc.Sent.Select(s => s.Peer).OrderBy(p => p));
         // Ticks and repeated publications with no change: nothing more is sent.
         for (int i = 0; i < 100; i++)
         {
             RoadLifecycleManager.Tick();
-            RoadNetworkSync.Publish();
+            SyncPump.Publish();
         }
         Assert.Equal(2, Sent);
     }
@@ -115,13 +115,13 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2); Join(3); Join(4, modded: false);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         int before = RoadSpatialGrid.RoadNetworkVersion;
         // A change of the network (a regeneration publishes a new version).
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         Assert.NotEqual(before, RoadSpatialGrid.RoadNetworkVersion);
-        RoadNetworkSync.Publish(); RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
+        SyncPump.Publish(); SyncPump.Publish(); SyncPump.Publish();
         Assert.Equal(4, Sent);
         Assert.Equal(new long[] { 2, 3 }, Rpc.Sent.Skip(2).Select(s => s.Peer).OrderBy(p => p));
     }
@@ -131,15 +131,43 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Join(3);
-        RoadNetworkSync.Publish();
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
+        SyncPump.Publish();
         Assert.Equal(new long[] { 2, 3 }, Rpc.Sent.Select(s => s.Peer));
         // One who leaves and comes back is sent it again, once.
         RoadNetworkSync.PeerLeft(3);
-        RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
+        SyncPump.Publish(); SyncPump.Publish();
         Assert.Equal(new long[] { 2, 3, 3 }, Rpc.Sent.Select(s => s.Peer));
+    }
+
+    /// <summary>A player joining holds no frame of the server's: the network is written off the main thread and sent as soon as that is
+    /// done, once, as it is then where it changed meanwhile; one who left before it was sent nothing.</summary>
+    [Fact]
+    public void AJoiningPeerIsSentTheNetworkInAFrameAfterItsJoinAndOnce()
+    {
+        ServerNetwork();
+        Join(2); Join(3);
+        RoadNetworkSync.Publish();
+        Assert.Equal(0, Sent);
+        SyncPump.UntilWritten();
+        RoadNetworkSync.Tick();
+        Assert.Equal(new long[] { 2 }, Rpc.Sent.Select(s => s.Peer));
+        RoadNetworkSync.Publish();
+        SyncPump.Deliver();
+        Assert.Equal(new long[] { 2, 3 }, Rpc.Sent.Select(s => s.Peer));
+
+        Join(4); Join(5);
+        RoadNetworkSync.Publish();
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        ZNet.instance.Peers.Remove(5);
+        RoadNetworkSync.PeerLeft(5);
+        SyncPump.Publish();
+        Assert.Equal(new long[] { 2, 3, 4 }, Rpc.Sent.Skip(2).Select(s => s.Peer).OrderBy(p => p));
+        byte[] now = RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkGenerator.SentRecords(), PeerFormat.Ours);
+        Assert.All(Rpc.Sent.Skip(2), s => Assert.Equal(now, s.Package.GetArray()));
     }
 
     [Fact]
@@ -149,7 +177,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Join(2); Join(3);
         RoadNetworkSync.Gone();
         Assert.Equal(0, Sent);                 // never sent a network: nothing to take back
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         RoadNetworkSync.Gone(); RoadNetworkSync.Gone();
         Assert.Equal(4, Sent);
         // The client told: no network to read.
@@ -161,11 +189,11 @@ public sealed class ClientNetworkSyncTests : IDisposable
     public void AClientAndAServerAloneSendNothing()
     {
         ServerNetwork();
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(0, Sent);                 // a dedicated server or a host with no modded peer
         Join(2);
         ZNet.instance.Server = false;          // a client never sends
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(0, Sent);
     }
 
@@ -192,12 +220,12 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         ChangedNetwork(0f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         RoadNetworkSync.Gone();
         int last = ChangedNetwork(8f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         if (endsGone) { RoadNetworkSync.Gone(); last = 0; }
         byte[][] packages = Rpc.Sent.Select(s => s.Package.GetArray()).ToArray();
         Assert.Equal(endsGone ? 5 : 4, packages.Length);
@@ -235,34 +263,55 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Rpc.Slow.Add(2);
         int VersionOf(int sent) { var p = new ZPackage(Rpc.Sent[sent].Package.GetArray()); p.ReadInt(); p.ReadString(); p.ReadLong(); return p.ReadInt(); }
         long[] To() => Rpc.Sent.Select(s => s.Peer).ToArray();
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         ChangedNetwork(0f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         int third = ChangedNetwork(8f);
-        RoadNetworkSync.Publish();
-        ZNet.instance.RunRoutines();
+        SyncPump.Publish();
+        ZNet.instance.RunRoutines(); SyncPump.Deliver();
         Assert.Equal(new long[] { 2, 3, 3, 3 }, To());
         Rpc.Slow.Clear();
-        ZNet.instance.RunRoutines();
+        ZNet.instance.RunRoutines(); SyncPump.Deliver();
         Assert.Equal(new long[] { 2, 3, 3, 3, 2 }, To());
         Assert.Equal(third, VersionOf(4));
 
         // Gone while one is on its way, and a network again before that is out: the network alone.
         Rpc.Slow.Add(2);
         ChangedNetwork(-8f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         RoadNetworkSync.Gone();
         int next = ChangedNetwork(12f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Rpc.Slow.Clear();
-        ZNet.instance.RunRoutines();
+        ZNet.instance.RunRoutines(); SyncPump.Deliver();
         Assert.Equal(new long[] { 2, 3, 3, 3, 2, 2, 3, 3, 3, 2 }, To());
         Assert.Equal(next, VersionOf(9));
 
         // Nothing changed since: nothing more goes.
-        ZNet.instance.RunRoutines();
-        RoadNetworkSync.Publish();
+        ZNet.instance.RunRoutines(); SyncPump.Deliver();
+        SyncPump.Publish();
         Assert.Equal(10, Sent);
+    }
+
+    /// <summary>A network taken away while it is being written for a peer, and put back as it was, is written again: sent as first written, the
+    /// peer would leave it out as older than the "gone" it was told since.</summary>
+    [Fact]
+    public void ANetworkPutBackWhileItWasBeingWrittenReachesAPeerToldItWasGone()
+    {
+        ServerNetwork();
+        Join(2);
+        SyncPump.Publish();
+        int version = ChangedNetwork(0f);
+        RoadNetworkSync.Publish();
+        RoadNetworkSync.Gone();
+        SyncPump.Publish();
+        byte[][] packages = Rpc.Sent.Select(s => s.Package.GetArray()).ToArray();
+        Assert.Equal(3, packages.Length);
+        Assert.True(BecomeClientAndReceive(packages[0]));
+        Assert.False(RoadNetworkSync.Receive(new ZPackage(packages[1])));
+        Assert.False(RoadLifecycleManager.HasNetwork);
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(packages[2])));
+        Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
     }
 
     /// <summary>A send that broke off, and a peer that left and is back while its old one is still going, hold back nothing.</summary>
@@ -272,16 +321,16 @@ public sealed class ClientNetworkSyncTests : IDisposable
         ServerNetwork();
         Join(2);
         Rpc.Slow.Add(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         ZNet.instance.BreakOffRoutines();
         ChangedNetwork(0f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(2, Sent);
         RoadNetworkSync.PeerLeft(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(3, Sent);
         Rpc.Slow.Clear();
-        ZNet.instance.RunRoutines();
+        ZNet.instance.RunRoutines(); SyncPump.Deliver();
         Assert.Equal(3, Sent);
     }
 
@@ -315,10 +364,10 @@ public sealed class ClientNetworkSyncTests : IDisposable
         RoadNetworkSync.AddRecord("Test_Extra", () => { written++; return new byte[] { 1 }; }, _ => { });
         ServerNetwork();
         Join(2, says: new PeerFormat(1, "2.0.0")); Join(3); Join(4, says: new PeerFormat(PeerFormat.Newest, "2.7.1")); Join(5, says: new PeerFormat(1, "2.0.3"));
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(1, written);
         int first = RoadSpatialGrid.RoadNetworkVersion, second = ChangedNetwork(0f);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         RoadNetworkSync.Gone();
         var sent = Rpc.Sent.GroupBy(s => s.Peer).ToDictionary(g => g.Key, g => g.Select(s => s.Package.GetArray()).ToArray());
         (int format, string mod) Says(long peer) { var p = new ZPackage(sent[peer][0]); return (p.ReadInt(), p.ReadString()); }
@@ -349,9 +398,9 @@ public sealed class ClientNetworkSyncTests : IDisposable
         ServerNetwork();
         int first = RoadSpatialGrid.RoadNetworkVersion;
         // The load's publication is the change; publications with nothing changed, and a peer joining, raise nothing more.
-        RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
+        SyncPump.Publish(); SyncPump.Publish();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         for (int i = 0; i < 10; i++) RoadLifecycleManager.Tick();
         Assert.Equal(new[] { first }, _changes);
         Assert.Equal(1, Sent);
@@ -359,7 +408,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0f, -16f), new(0f, 16f) }, new List<float> { 41f, 41f }, RoadConstants.RoadWidth);
         RoadSpatialGrid.FinalizeRoadNetwork();
         int second = RoadSpatialGrid.RoadNetworkVersion;
-        RoadNetworkSync.Publish(); RoadNetworkSync.Publish();
+        SyncPump.Publish(); SyncPump.Publish();
         Assert.Equal(new[] { first, second }, _changes);
         Assert.Equal(2, Sent);
         // A generation starting: "gone", once.
@@ -379,7 +428,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkGenerator.SentRecords(), PeerFormat.Ours), Rpc.Sent[0].Package.GetArray());
     }
 
@@ -395,7 +444,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Throws<ArgumentException>(() => RoadNetworkSync.AddRecord(RoadNetworkPersistence.SentRecords[0].name, () => null, _ => { }));
         ServerNetwork();
         Join(2); Join(3); Join(4, modded: false);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         // One package per validated peer, the record in it: no second RPC, the road points once.
         Assert.Equal(new long[] { 2, 3 }, Rpc.Sent.Select(s => s.Peer).OrderBy(p => p));
         Assert.Equal(1, written);
@@ -404,7 +453,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         expected.Add(("Test_Extra", BitConverter.GetBytes(RoadSpatialGrid.RoadNetworkVersion)));
         Assert.Equal(RoadNetworkSync.Package(RoadSpatialGrid.RoadNetworkVersion, expected, PeerFormat.Ours), package);
         // No change: nothing more is sent or written.
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.Equal(2, Sent);
         Assert.Equal(1, written);
         int version = RoadSpatialGrid.RoadNetworkVersion;
@@ -428,7 +477,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         int near = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(0f, 0f, 0f), 6f).Count;
         Assert.False(float.IsNaN(height));
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         Assert.True(BecomeClientAndReceive(Rpc.Sent[0].Package.GetArray()));
         Assert.True(RoadNetworkGenerator.NetworkReceived);
         Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
@@ -450,7 +499,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
         RoadNetworkPersistence.SaveZonesWithNetwork(NetworkCutoff.Record(RoadSpatialGrid.RoadNetworkVersion, new HashSet<Vector2s> { Zone })!);
         Assert.NotNull(RoadNetworkPersistence.LoadZonesWithNetwork());
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         byte[] package = Rpc.Sent[0].Package.GetArray();
         // The client's own world: one zone generated before it joined. Read with the metadata's record, that zone was left alone.
         NetworkCutoff.Forget();
@@ -517,7 +566,7 @@ public sealed class ClientNetworkSyncTests : IDisposable
     {
         ServerNetwork();
         Join(2);
-        RoadNetworkSync.Publish();
+        SyncPump.Publish();
         byte[] package = Rpc.Sent[0].Package.GetArray();
         byte[] saved = RoadNetworkPersistence.SavedRecord("ProceduralRoads_GlobalData")!;
         // The client's world: the server's metadata is not in it (it sits far outside every player's area).

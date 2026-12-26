@@ -22,6 +22,7 @@ namespace ProceduralRoads;
 /// <item>one package on its way to a peer at a time: what changed meanwhile goes once it is out, as the newest alone
 /// (<see cref="Send"/>).</item>
 /// </list>
+/// The whole network is written off the main thread and sent a peer a frame (<see cref="SendWhole"/>), a change's delta at once.
 /// Each package says which of the server's networks it is by its place among them (<see cref="s_order"/>), and a client takes
 /// none older than one it was told of already (<see cref="Receive"/>), "gone" among them: whatever order they arrive in, it
 /// ends on the newest. A build that gives or reads no place (<see cref="PeerFormat.Ordered"/>) takes them in the order they arrive.
@@ -36,15 +37,27 @@ public static class RoadNetworkSync
     internal const string RpcName = "ProceduralRoads_RoadNetwork";
 
     /// <summary>The package's own layout: [format][mod version][order, where <see cref="PeerFormat.Ordered"/>][network version][kind], then
-    /// for <see cref="Full"/> [count] and per record [name][bytes]. A client refuses a format newer than its own. The mod version is only
-    /// said in the log, but the first format's readers refuse any other than their own, so they are sent theirs.</summary>
-    private const byte Full = 1, GoneKind = 2;
+    /// for <see cref="Full"/> [count] and per record [name][bytes], or for <see cref="DeltaKind"/> (<see cref="PeerFormat.Deltas"/>)
+    /// [parentVersion][commitCount][wire deltas...][extraCount][extra records...]. A client refuses a format newer than its own. The mod
+    /// version is only said in the log, but the first format's readers refuse any other than their own, so they are sent theirs.
+    /// A client's request holds no order.</summary>
+    private const byte Full = 1, GoneKind = 2, DeltaKind = 3, ResyncRequestKind = 4;
+
+    /// <summary>Send a delta packet only when it is strictly smaller than this share of the full snapshot size.</summary>
+    internal const float DeltaMaxSnapshotRatio = 0.5f;
+
+    /// <summary>Peers sent the whole network per frame (<see cref="Tick"/>).</summary>
+    internal const int MaxFullSnapshotPeersPerTick = 1;
+
+    /// <summary>Minimum interval (seconds) between honoured client resync requests from the same peer.</summary>
+    private const double ResyncCooldownSeconds = 2.0;
 
     private static CustomRPC? s_rpc;
 
     /// <summary>What a connected peer can be sent: given once, with the RPC (<see cref="Register"/>; the plugin's is
     /// <see cref="PeerFormat.Of"/>). Before that, nothing.</summary>
     private static Func<ZNetPeer, PeerFormat> s_formatOf = _ => default;
+    internal static PeerFormat FormatOf(ZNetPeer peer) => s_formatOf(peer);
 
     /// <summary>The network version each peer (by id) was last sent: 0 for "gone". A peer not here was sent nothing yet.</summary>
     private static readonly Dictionary<long, int> s_sent = new();
@@ -59,23 +72,49 @@ public static class RoadNetworkSync
     /// <summary>The peers (by id) a package is on its way to, each with that send's own mark.</summary>
     private static readonly Dictionary<long, object> s_onItsWay = new();
 
-    /// <summary>The current network whole, kept while any peer is being sent one.</summary>
-    private static Whole? s_whole;
-
-    /// <summary>One of the server's networks as it is sent whole: its records written once, and its package once for each format.</summary>
+    /// <summary>One of the server's networks as it is sent whole: its records written once, and its package once for each format. One caller at a time.</summary>
     private sealed class Whole
     {
-        internal readonly long Order;
-        private readonly int m_version;
+        internal readonly int Version;
+        private readonly long m_order;
         private readonly IReadOnlyList<(string name, byte[] bytes)> m_records;
         private readonly Dictionary<(int format, string? version), byte[]> m_packages = new();
-        internal Whole(int version, long order, IReadOnlyList<(string name, byte[] bytes)> records) { m_version = version; Order = order; m_records = records; }
+        internal Whole(int version, long order, IReadOnlyList<(string name, byte[] bytes)> records) { Version = version; m_order = order; m_records = records; }
         internal byte[] For(PeerFormat to)
         {
             var key = (to.Number, to.Ordered ? null : to.Version);
-            return m_packages.TryGetValue(key, out byte[]? bytes) ? bytes : m_packages[key] = Package(m_version, m_records, to, Order);
+            return m_packages.TryGetValue(key, out byte[]? bytes) ? bytes : m_packages[key] = Package(Version, m_records, to, m_order);
         }
     }
+
+    /// <summary>How long a whole network that could not be written waits before it is written again.</summary>
+    private const double PrepareRetrySeconds = 5.0;
+
+    /// <summary>The peers waiting for the whole network (<see cref="SendWhole"/>), and it, written off the main thread for them.</summary>
+    private static readonly Queue<long> s_pacedFullQueue = new();
+    private static readonly HashSet<long> s_pacedFullQueued = new();
+    private static System.Threading.Tasks.Task<Whole>? s_preparingFull;
+    private static int s_preparingVersion;
+    private static Whole? s_prepared;
+    private static double s_prepareAgainAt;
+
+    /// <summary>Per-peer timestamp (seconds) of last honoured client resync request.</summary>
+    private static readonly Dictionary<long, double> s_lastResyncAt = new();
+    /// <summary>Peers whose resync request arrived inside cooldown and must be sent a full snapshot once cooldown expires.</summary>
+    private static readonly Dictionary<long, double> s_deferredResyncDue = new();
+    private static readonly System.Diagnostics.Stopwatch s_clock = System.Diagnostics.Stopwatch.StartNew();
+    internal static Func<double> ClockSeconds = () => s_clock.Elapsed.TotalSeconds;
+
+#if ROADS_TESTS
+    internal static System.Threading.Tasks.Task? PendingBackgroundSnapshotForTests => s_preparingFull;
+    internal static bool HasPreparedFullBytesForTests => s_prepared != null;
+    internal static bool PeersWaitForTests => s_pacedFullQueue.Count > 0;
+#endif
+
+    /// <summary>Diagnostics/tests: count of automatic full-snapshot resync requests sent by this client.</summary>
+    internal static int ResyncRequestsSent { get; private set; }
+    /// <summary>Diagnostics/tests: count of delta packages sent by this server in the current session.</summary>
+    internal static int DeltasSent { get; private set; }
 
     /// <summary>
     /// Raised once per real change of the network this peer holds or reads, with its version (0: none). On the server when
@@ -124,14 +163,174 @@ public static class RoadNetworkSync
     }
 
     /// <summary>The world unloaded, or a peer left: what it was sent is forgotten.</summary>
-    internal static void Reset() { s_sent.Clear(); s_onItsWay.Clear(); s_whole = null; s_raised = 0; s_newestReceived = 0; }
+    internal static void Reset()
+    {
+        s_sent.Clear();
+        s_onItsWay.Clear();
+        s_raised = 0;
+        s_newestReceived = 0;
+        s_pacedFullQueue.Clear();
+        s_pacedFullQueued.Clear();
+        s_preparingFull = null;
+        s_preparingVersion = 0;
+        s_prepared = null;
+        s_prepareAgainAt = 0.0;
+        s_lastResyncAt.Clear();
+        s_deferredResyncDue.Clear();
+        ClockSeconds = () => s_clock.Elapsed.TotalSeconds;
+        ResyncRequestsSent = 0;
+        DeltasSent = 0;
+    }
 
-    internal static void PeerLeft(long uid) { s_sent.Remove(uid); s_onItsWay.Remove(uid); }
+    internal static void PeerLeft(long uid)
+    {
+        s_sent.Remove(uid);
+        s_onItsWay.Remove(uid);
+        s_lastResyncAt.Remove(uid);
+        s_deferredResyncDue.Remove(uid);
+    }
 
     /// <summary>The server, once anything may have changed what its peers should hold (a peer joined, a generation ended, a
-    /// manual road was added, a network was loaded): every peer that reads it and is not already at the current network is sent it
-    /// whole, or "gone" when there is none, one with a package on its way once that is out. A peer at the current version is sent nothing.</summary>
+    /// manual road was added, a network was loaded): every peer that reads it and is not already at the current network is sent a compact
+    /// delta at once when on a contiguous ancestor commit (and its build reads one, <see cref="PeerFormat.Deltas"/>), or the whole network over the next frames otherwise
+    /// (<see cref="SendWhole"/>), or "gone" when there is none; one with a package on its way, once that is out (<see cref="Send"/>).
+    /// A peer at the current version is sent nothing.</summary>
     internal static void Publish() => SendTo(RoadLifecycleManager.HasNetwork ? RoadSpatialGrid.RoadNetworkVersion : 0);
+
+    /// <summary>Server, each frame (ProceduralRoadsPlugin.Update): the whole network to at most <see cref="MaxFullSnapshotPeersPerTick"/>
+    /// of the peers waiting for it, once it is written (<see cref="StartBackgroundSnapshot"/>).</summary>
+    internal static void Tick()
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || s_rpc == null || ZNet.instance == null) return;
+        if (s_deferredResyncDue.Count > 0)
+            PromoteDeferredResyncs();
+        if (s_preparingFull != null)
+        {
+            if (!s_preparingFull.IsCompleted) return;
+            var done = s_preparingFull;
+            int builtVersion = s_preparingVersion;
+            s_preparingFull = null;
+            if (done.IsFaulted || done.IsCanceled)
+            {
+                Log.LogError($"[SYNC] the road network could not be written to send, tried again in {PrepareRetrySeconds:F0} s: {done.Exception?.GetBaseException().Message}");
+                s_prepareAgainAt = ClockSeconds() + PrepareRetrySeconds;
+                return;
+            }
+            if (RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == builtVersion && s_pacedFullQueue.Count > 0) s_prepared = done.Result;
+            else s_prepared = null;
+        }
+        if (s_pacedFullQueue.Count == 0 || !RoadLifecycleManager.HasNetwork)
+        {
+            s_prepared = null;
+            return;
+        }
+        int version = RoadSpatialGrid.RoadNetworkVersion;
+        if (version == 0)
+        {
+            s_pacedFullQueue.Clear();
+            s_pacedFullQueued.Clear();
+            s_prepared = null;
+            return;
+        }
+        if (s_prepared?.Version != version)
+        {
+            s_prepared = null;
+            StartBackgroundSnapshot(version);
+            return;
+        }
+        Whole whole = s_prepared!;
+        int sent = 0;
+        while (sent < MaxFullSnapshotPeersPerTick && s_pacedFullQueue.Count > 0)
+        {
+            long uid = s_pacedFullQueue.Dequeue();
+            s_pacedFullQueued.Remove(uid);
+            ZNetPeer? peer = ZNet.instance.GetPeer(uid);
+            if (peer == null || !peer.IsReady() || FormatOf(peer) is not { GetsTheNetwork: true } to) continue;
+            if (Waits(uid) || s_sent.TryGetValue(uid, out int at) && at == version) continue;
+            s_sent[uid] = version;
+            s_deferredResyncDue.Remove(uid);
+            sent++;
+            byte[] bytes = whole.For(to);
+            Log.LogInfo($"[SYNC] sent peer {uid} the road network {version} ({bytes.Length} bytes before compression)");
+            Send(uid, bytes);
+        }
+        if (s_pacedFullQueue.Count == 0)
+        {
+            s_prepared = null;
+            PruneStagedPayloadsForLivePeers();
+        }
+    }
+
+    private static void PromoteDeferredResyncs()
+    {
+        double now = ClockSeconds();
+        List<long>? duePeers = null;
+        foreach (var kv in s_deferredResyncDue)
+            if (now >= kv.Value) (duePeers ??= new List<long>()).Add(kv.Key);
+        if (duePeers == null) return;
+        int version = RoadLifecycleManager.HasNetwork ? RoadSpatialGrid.RoadNetworkVersion : 0;
+        foreach (long uid in duePeers)
+        {
+            s_deferredResyncDue.Remove(uid);
+            ZNetPeer? peer = ZNet.instance!.GetPeer(uid);
+            if (peer == null || !peer.IsReady() || FormatOf(peer) is not { GetsTheNetwork: true } to) continue;
+            s_lastResyncAt[uid] = now;
+            SendWhole(uid, to, version);
+        }
+    }
+
+    /// <summary>The one way a peer is sent the network whole: it waits its turn (<see cref="Tick"/>) while the network is written off the
+    /// main thread, so a player joining, or one whose delta did not fit, holds no frame. With no network it is told so at once.
+    /// One with a package on its way is given its turn once that is out (<see cref="Sending"/>).</summary>
+    private static void SendWhole(long uid, PeerFormat to, int version)
+    {
+        if (Waits(uid)) return;
+        if (version == 0)
+        {
+            s_sent[uid] = 0;
+            s_deferredResyncDue.Remove(uid);
+            Send(uid, Package(0, null, to));
+            Log.LogInfo($"[SYNC] told peer {uid} the road network is gone");
+            return;
+        }
+        if (s_pacedFullQueued.Add(uid)) s_pacedFullQueue.Enqueue(uid);
+        StartBackgroundSnapshot(version);
+    }
+
+    private static void PruneStagedPayloadsForLivePeers()
+    {
+        if (ZNet.instance == null) return;
+        var versions = new List<int>();
+        foreach (ZNetPeer peer in ZNet.instance.GetPeers())
+        {
+            if (peer == null || !peer.IsReady() || !FormatOf(peer).GetsTheNetwork) continue;
+            if (s_sent.TryGetValue(peer.m_uid, out int v)) versions.Add(v);
+        }
+        RoadNetworkCommitLog.PruneStagedIslandPayloads(versions);
+    }
+
+    private static void StartBackgroundSnapshot(int version)
+    {
+        if (s_preparingFull != null && s_preparingVersion == version || s_prepared?.Version == version) return;
+        if (ClockSeconds() < s_prepareAgainAt) return;
+        Changed(version); // its place is this network's own, and the records' writers read this network
+        long order = s_order;
+        var extra = ExtraRecords();
+        var starts = RoadNetworkGenerator.GetRoadStartPoints();
+        var tornUp = RoadTerrainModifier.ExportPendingTerrainReverts();
+        var formats = new List<PeerFormat>();
+        foreach (ZNetPeer peer in ZNet.instance!.GetPeers())
+            if (peer != null && FormatOf(peer) is { GetsTheNetwork: true } to) formats.Add(to);
+        s_preparingVersion = version;
+        s_preparingFull = System.Threading.Tasks.Task.Run(() =>
+        {
+            List<(string name, byte[] bytes)> records = RoadNetworkGenerator.SentRecords(starts, tornUp);
+            records.AddRange(extra);
+            var whole = new Whole(version, order, records);
+            foreach (PeerFormat to in formats) whole.For(to);
+            return whole;
+        });
+    }
 
     /// <summary>The server: a generation started; every peer sent a network is told it is gone.</summary>
     internal static void Gone() => SendTo(0);
@@ -141,32 +340,65 @@ public static class RoadNetworkSync
         if (!RoadLifecycleManager.HoldsTheNetwork) return;
         Changed(version);
         if (s_rpc == null || ZNet.instance == null) return;
-        // A small package may be out before the next peer's turn, which lets go of the kept one (Sending).
-        Whole? whole = s_whole?.Order == s_order ? s_whole : null;
+        if (version == 0 || s_prepared?.Version != version)
+        {
+            if (version == 0)
+            {
+                s_pacedFullQueue.Clear();
+                s_pacedFullQueued.Clear();
+                s_deferredResyncDue.Clear();
+                s_preparingFull = null; // its place is before this one, should the same network come back
+            }
+            s_prepared = null;
+        }
+        List<(string name, byte[] bytes)>? extraRecords = null;
+        int extraRecordsBytes = 0;
+        int estimatedSnapshotBytes = Math.Max(256, RoadSpatialGrid.StoredPointRecords * 36);
         foreach (ZNetPeer peer in ZNet.instance.GetPeers())
         {
-            if (peer == null || !peer.IsReady() || s_formatOf(peer) is not { GetsTheNetwork: true } to) continue;
-            if (s_onItsWay.ContainsKey(peer.m_uid) && s_rpc.IsSending) continue;
+            if (peer == null || !peer.IsReady() || FormatOf(peer) is not { GetsTheNetwork: true } to) continue;
+            if (Waits(peer.m_uid)) continue;
             bool known = s_sent.TryGetValue(peer.m_uid, out int at);
-            if (known ? at == version : version == 0) { s_sent[peer.m_uid] = version; continue; }
-            byte[] bytes = version == 0 ? Package(0, null, to) : (s_whole = whole ??= new Whole(version, s_order, Records())).For(to);
-            s_sent[peer.m_uid] = version;
-            Send(peer.m_uid, bytes);
-            Log.LogInfo(version == 0
-                ? $"[SYNC] told peer {peer.m_uid} the road network is gone"
-                : $"[SYNC] sent peer {peer.m_uid} the road network {version} ({bytes.Length} bytes before compression)");
+            // One that asked for the network again (HandleServerRequest) held one, and is told that it is gone.
+            if (known ? at == version : version == 0 && !s_lastResyncAt.ContainsKey(peer.m_uid)) { s_sent[peer.m_uid] = version; continue; }
+            if (to.Deltas && version != 0 && known && at != 0 && RoadNetworkCommitLog.TryGetDeltaChain(at, version, out List<NetworkDeltaCommit> chain))
+            {
+                if (extraRecords == null)
+                {
+                    extraRecords = ExtraRecords();
+                    extraRecordsBytes = MeasureExtraRecordsBytes(extraRecords);
+                }
+                byte[] deltaBytes = DeltaPackage(at, version, chain, extraRecords, to);
+                int deltaNetworkBytes = Math.Max(0, deltaBytes.Length - extraRecordsBytes);
+                int threshold = (int)(estimatedSnapshotBytes * DeltaMaxSnapshotRatio);
+                if (deltaNetworkBytes < threshold)
+                {
+                    s_sent[peer.m_uid] = version;
+                    s_deferredResyncDue.Remove(peer.m_uid);
+                    DeltasSent++;
+                    Send(peer.m_uid, deltaBytes);
+                    Log.LogInfo($"[SYNC] sent peer {peer.m_uid} road network delta {at} -> {version} ({chain.Count} commit(s), {deltaBytes.Length} bytes before compression)");
+                    continue;
+                }
+            }
+            SendWhole(peer.m_uid, to, version);
         }
-        if (s_onItsWay.Count == 0) s_whole = null;
+        if (version != 0 && s_pacedFullQueue.Count == 0)
+            PruneStagedPayloadsForLivePeers();
     }
 
-    /// <summary>The one way a package goes to a peer. Jotunn sends each in a routine of its own, a slice at a time as the peer's
-    /// queue takes them, so two begun together end in either order: a peer's next waits until this one is out, and is then of the
-    /// network last published (<see cref="Sending"/>). A send that broke off (the RPC sends nothing any more) holds back none.</summary>
+    /// <summary>Whether a package is on its way to a peer: nothing more goes to it until that is out (<see cref="Sending"/>). One that broke
+    /// off (the RPC sends nothing any more) holds back none.</summary>
+    private static bool Waits(long uid) => s_onItsWay.ContainsKey(uid) && s_rpc!.IsSending;
+
+    /// <summary>The one way a package goes to a peer, whole, delta or "gone". Jotunn sends each in a routine of its own, a slice at a time as
+    /// the peer's queue takes them, so two begun together end in either order: a peer's next waits until this one is out, and then
+    /// takes it to the network last published, from the one this leaves it at.</summary>
     private static void Send(long uid, byte[] bytes)
     {
         var mark = new object();
         s_onItsWay[uid] = mark;
-        ZNet.instance.StartCoroutine(Sending(uid, mark, s_rpc!.SendPackageRoutine(uid, new ZPackage(bytes))));
+        ZNet.instance!.StartCoroutine(Sending(uid, mark, s_rpc!.SendPackageRoutine(uid, new ZPackage(bytes))));
     }
 
     private static IEnumerator Sending(long uid, object mark, IEnumerator send)
@@ -174,23 +406,33 @@ public static class RoadNetworkSync
         yield return send;
         if (!s_onItsWay.TryGetValue(uid, out object? now) || !ReferenceEquals(now, mark)) yield break;
         s_onItsWay.Remove(uid);
+        // Nothing changed meanwhile, and the peer did not ask for the network again.
+        if (s_sent.TryGetValue(uid, out int at) && at == s_raised) yield break;
         // What was last published, "gone" too. A network changed since is published by whoever changed it.
         if (s_raised == 0 || RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == s_raised) SendTo(s_raised);
     }
 
-    /// <summary>The server: the records sent with the network, the road network's own (RoadNetworkGenerator.SentRecords), then
-    /// each added one its writer gave bytes for (<see cref="AddRecord"/>). A writer that throws leaves its record out.</summary>
-    private static List<(string name, byte[] bytes)> Records()
+    private static int MeasureExtraRecordsBytes(IReadOnlyList<(string name, byte[] bytes)> extraRecords)
     {
-        List<(string name, byte[] bytes)> records = RoadNetworkGenerator.SentRecords();
+        int total = 0;
+        for (int i = 0; i < extraRecords.Count; i++)
+            total += System.Text.Encoding.UTF8.GetByteCount(extraRecords[i].name) + extraRecords[i].bytes.Length + 8;
+        return total;
+    }
+
+    /// <summary>The server: the records sent after the road network's own (RoadNetworkGenerator.SentRecords), each added one its writer
+    /// gave bytes for (<see cref="AddRecord"/>). A writer that throws leaves its record out. Main thread.</summary>
+    private static List<(string name, byte[] bytes)> ExtraRecords()
+    {
+        var extra = new List<(string name, byte[] bytes)>(s_records.Count);
         foreach (var (name, write, _) in s_records)
         {
             byte[]? bytes = null;
             try { bytes = write(); }
             catch (Exception e) when (!(e is OutOfMemoryException)) { Log.LogError($"[SYNC] the {name} record could not be written, sent without it: {e}"); }
-            if (bytes != null) records.Add((name, bytes));
+            if (bytes != null) extra.Add((name, bytes));
         }
-        return records;
+        return extra;
     }
 
     /// <summary><see cref="NetworkChanged"/>, raised where <paramref name="version"/> is not the one last raised. A listener that
@@ -216,18 +458,107 @@ public static class RoadNetworkSync
         pkg.Write(to.Number);
         pkg.Write(to.Ordered ? ProceduralRoadsPlugin.ModVersion : to.Version!);
         if (to.Ordered) pkg.Write(order ?? s_order);
-        pkg.Write(version);
+        // The version the reader works out of the records, and compares.
+        pkg.Write(version == 0 || to.VersionsNeverRepeat ? version : RoadSpatialGrid.VersionOfPointsAlone());
         pkg.Write(version == 0 ? GoneKind : Full);
         if (version != 0)
         {
-            pkg.Write(records!.Count);
-            foreach (var (name, bytes) in records) { pkg.Write(name); pkg.Write(bytes); }
+            var its = new List<(string name, byte[] bytes)>(records!);
+            its.RemoveAll(r => !RoadNetworkPersistence.GoesTo(r.name, to));
+            pkg.Write(its.Count);
+            foreach (var (name, bytes) in its) { pkg.Write(name); pkg.Write(bytes); }
         }
         return pkg.GetArray();
     }
 
-    /// <summary>Nothing is taken from a client: the server holds the network.</summary>
-    private static IEnumerator OnServerReceive(long sender, ZPackage package) { yield break; }
+    /// <summary>Compact delta package moving a client from <paramref name="parentVersion"/> to <paramref name="version"/>.</summary>
+    internal static byte[] DeltaPackage(int parentVersion, int version, IReadOnlyList<NetworkDeltaCommit> chain,
+        IReadOnlyList<(string name, byte[] bytes)>? extraRecords, PeerFormat to)
+    {
+        var pkg = new ZPackage();
+        pkg.Write(to.Number);
+        pkg.Write(ProceduralRoadsPlugin.ModVersion);
+        pkg.Write(s_order);
+        pkg.Write(version);
+        pkg.Write(DeltaKind);
+        pkg.Write(parentVersion);
+        using (var ms = new System.IO.MemoryStream())
+        {
+            using (var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write(chain.Count);
+                for (int i = 0; i < chain.Count; i++) RoadNetworkCommitLog.WriteWireDelta(w, chain[i]);
+            }
+            pkg.Write(ms.ToArray());
+        }
+        int extraCount = extraRecords?.Count ?? 0;
+        pkg.Write(extraCount);
+        if (extraRecords != null)
+            foreach (var (name, bytes) in extraRecords) { pkg.Write(name); pkg.Write(bytes); }
+        return pkg.GetArray();
+    }
+
+    /// <summary>Client -> server full-snapshot resync request after a delta hash/version mismatch, in the format the delta came in: the
+    /// server speaks it.</summary>
+    internal static byte[] ResyncRequestPackage(int haveVersion, int format = PeerFormat.Newest)
+    {
+        var pkg = new ZPackage();
+        pkg.Write(format);
+        pkg.Write(ProceduralRoadsPlugin.ModVersion);
+        pkg.Write(haveVersion);
+        pkg.Write(ResyncRequestKind);
+        return pkg.GetArray();
+    }
+
+    private static void RequestFullSnapshotFromServer(int format)
+    {
+        ResyncRequestsSent++;
+        if (s_rpc == null || ZRoutedRpc.instance == null) return;
+        long server = ZRoutedRpc.instance.GetServerPeerID();
+        if (server == 0) return;
+        s_rpc.SendPackage(server, new ZPackage(ResyncRequestPackage(RoadSpatialGrid.RoadNetworkVersion, format)));
+    }
+
+    /// <summary>Server: handles full-snapshot resync requests from clients whose delta failed version verification.</summary>
+    private static IEnumerator OnServerReceive(long sender, ZPackage package)
+    {
+        HandleServerRequest(sender, package);
+        yield break;
+    }
+
+    internal static bool HandleServerRequest(long sender, ZPackage package)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || s_rpc == null || ZNet.instance == null) return false;
+        ZNetPeer? peer = ZNet.instance.GetPeer(sender);
+        if (peer == null || !peer.IsReady() || FormatOf(peer) is not { Deltas: true } to) return false;
+        try
+        {
+            if (package.ReadInt() is < PeerFormat.FirstWithDeltas or > PeerFormat.Newest) return false;
+            package.ReadString();
+            int clientVersion = package.ReadInt();
+            byte kind = package.ReadByte();
+            if (kind != ResyncRequestKind) return false;
+            double now = ClockSeconds();
+            if (s_lastResyncAt.TryGetValue(sender, out double last) && now - last < ResyncCooldownSeconds)
+            {
+                s_sent.Remove(sender);
+                s_deferredResyncDue[sender] = last + ResyncCooldownSeconds;
+                return false;
+            }
+            s_lastResyncAt[sender] = now;
+            s_deferredResyncDue.Remove(sender);
+            s_sent.Remove(sender);
+            int version = RoadLifecycleManager.HasNetwork ? RoadSpatialGrid.RoadNetworkVersion : 0;
+            Log.LogInfo($"[SYNC] peer {sender} asks for the road network {version} whole (it has {clientVersion})");
+            SendWhole(sender, to, version);
+            return true;
+        }
+        catch (Exception e) when (!(e is OutOfMemoryException))
+        {
+            Log.LogWarning($"[SYNC] ignored malformed road network request from peer {sender}: {e.Message}");
+            return false;
+        }
+    }
 
     private static IEnumerator OnClientReceive(long sender, ZPackage package)
     {
@@ -242,16 +573,18 @@ public static class RoadNetworkSync
 
     /// <summary>
     /// A client: the server's package read. A full network is read through the one reader (RoadNetworkGenerator.LoadReceivedNetwork)
-    /// and must come out at the server's version; one older than another it was sent already changes nothing; "gone", a format this build does not
-    /// speak, a record it does not know, or a read that fails leaves this client no network. Never generates one. True when a network was taken. The records
-    /// other owners added (<see cref="AddRecord"/>) go to their readers once the network was taken; then
-    /// <see cref="NetworkChanged"/>.
+    /// and must come out at the server's version; one older than another it was sent already (<see cref="s_order"/>) changes nothing; a delta package (<see cref="DeltaKind"/>) patches the client grid in place
+    /// and verifies <see cref="RoadSpatialGrid.RoadNetworkVersion"/> == server version, automatically requesting a full snapshot
+    /// on any mismatch; "gone", a format this build does not speak, a record it does not know, or a full-read failure leaves
+    /// this client no network. Never generates one. True when a network was taken. The records other owners added
+    /// (<see cref="AddRecord"/>) go to their readers once the network was taken; then <see cref="NetworkChanged"/>.
     /// </summary>
     internal static bool Receive(ZPackage package)
     {
         if (RoadLifecycleManager.HoldsTheNetwork) return false;
         string? refused = null;
         int version = 0;
+        PeerFormat from = default;
         var records = new Dictionary<int, byte[]>();
         var added = new Dictionary<string, byte[]>();
         try
@@ -262,7 +595,8 @@ public static class RoadNetworkSync
                 refused = $"package format {format} from {ProceduralRoadsPlugin.ModName} {mod} (this build reads {PeerFormat.Oldest} to {PeerFormat.Newest})";
             else
             {
-                long? order = new PeerFormat(format, mod).Ordered ? package.ReadLong() : null;
+                from = new PeerFormat(format, mod);
+                long? order = from.Ordered ? package.ReadLong() : null;
                 version = package.ReadInt();
                 if (order < s_newestReceived)
                 {
@@ -278,6 +612,7 @@ public static class RoadNetworkSync
                     Changed(0);
                     return false;
                 }
+                if (kind == DeltaKind && version != 0 && from.Deltas) return ReceiveDelta(package, version, format);
                 if (kind != Full || version == 0) refused = $"package kind {kind} for version {version}";
                 else
                 {
@@ -296,7 +631,7 @@ public static class RoadNetworkSync
             }
         }
         catch (Exception e) when (!(e is OutOfMemoryException)) { refused = $"{e.GetType().Name}: {e.Message}"; }
-        if (refused == null && !RoadNetworkGenerator.LoadReceivedNetwork(records)) refused = "its records could not be read (see above)";
+        if (refused == null && !RoadNetworkGenerator.LoadReceivedNetwork(records, from)) refused = "its records could not be read (see above)";
         if (refused == null && RoadSpatialGrid.RoadNetworkVersion != version)
             refused = $"it read as network {RoadSpatialGrid.RoadNetworkVersion}, the server's is {version} (another world seed?)";
         if (refused != null)
@@ -308,12 +643,84 @@ public static class RoadNetworkSync
         }
         Log.LogInfo($"[SYNC] received the road network {version}: {RoadSpatialGrid.StoredPointRecords} stored records, " +
                     $"{RoadSpatialGrid.GridCellsWithRoads} cells, {RoadNetworkGenerator.GetRoadStartPoints().Count} start points");
+        RoadClearAreaManager.ClearCache();
+        ReadAddedRecords(added);
+        Changed(version);
+        return true;
+    }
+
+    private static bool ReceiveDelta(ZPackage package, int version, int format)
+    {
+        int parentVersion;
+        List<NetworkDeltaCommit> chain;
+        var added = new Dictionary<string, byte[]>();
+        try
+        {
+            parentVersion = package.ReadInt();
+            byte[] payload = package.ReadByteArray();
+            using var ms = new System.IO.MemoryStream(payload);
+            using var reader = new System.IO.BinaryReader(ms, System.Text.Encoding.UTF8);
+            int commitCount = reader.ReadInt32();
+            if (commitCount <= 0 || commitCount > RoadNetworkCommitLog.MaxInMemoryCommits)
+                throw new System.IO.InvalidDataException($"delta commit count {commitCount} out of range");
+            chain = new List<NetworkDeltaCommit>(commitCount);
+            for (int i = 0; i < commitCount; i++) chain.Add(RoadNetworkCommitLog.ReadWireDelta(reader));
+            if (ms.Position != ms.Length) throw new System.IO.InvalidDataException("trailing bytes in delta payload");
+
+            int extraCount = package.ReadInt();
+            if (extraCount < 0 || extraCount > s_records.Count)
+                throw new System.IO.InvalidDataException($"delta extra record count {extraCount} out of range");
+            for (int i = 0; i < extraCount; i++)
+            {
+                string name = package.ReadString();
+                byte[] bytes = package.ReadByteArray();
+                if (!s_records.Exists(r => r.name == name) || added.ContainsKey(name))
+                    throw new System.IO.InvalidDataException($"unexpected delta extra record {name}");
+                added[name] = bytes;
+            }
+        }
+        catch (Exception e) when (!(e is OutOfMemoryException))
+        {
+            Log.LogWarning($"[SYNC] malformed road network delta for version {version} ({e.Message}); requesting full snapshot");
+            RequestFullSnapshotFromServer(format);
+            return false;
+        }
+
+        if (RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == version) return false; // sent it whole already
+        if (!RoadLifecycleManager.HasNetwork || RoadSpatialGrid.RoadNetworkVersion != parentVersion)
+        {
+            Log.LogWarning($"[SYNC] road network delta expects parent {parentVersion}, client holds {RoadSpatialGrid.RoadNetworkVersion}; requesting full snapshot");
+            RequestFullSnapshotFromServer(format);
+            return false;
+        }
+
+        if (!RoadNetworkCommitLog.TryApplyClientDeltaChain(chain, version, out string? error))
+        {
+            Log.LogWarning($"[SYNC] road network delta failed verification ({error}); requesting full snapshot");
+            RequestFullSnapshotFromServer(format);
+            return false;
+        }
+
+        for (int i = 0; i < chain.Count; i++)
+        {
+            NetworkDeltaCommit c = chain[i];
+            if (c.Kind == CommitKind.Revert && c.RemovedCellPoints.Count > 0)
+                RoadTerrainModifier.RecordRevertedZones(c.ReachedZones, c.RemovedCellPoints[0].Point.addition, c.With, c.RemovedCellPoints, c.RaisedPoints, c.InLocations);
+        }
+
+        Log.LogInfo($"[SYNC] applied road network delta {parentVersion} -> {version} ({chain.Count} commit(s)): " +
+                    $"{RoadSpatialGrid.StoredPointRecords} stored records, {RoadSpatialGrid.GridCellsWithRoads} cells");
+        ReadAddedRecords(added);
+        Changed(version);
+        return true;
+    }
+
+    private static void ReadAddedRecords(Dictionary<string, byte[]> added)
+    {
         foreach (var (name, _, read) in s_records)
         {
             try { read(added.TryGetValue(name, out byte[]? bytes) ? bytes : null); }
             catch (Exception e) when (!(e is OutOfMemoryException)) { Log.LogError($"[SYNC] the {name} record could not be read: {e}"); }
         }
-        Changed(version);
-        return true;
     }
 }

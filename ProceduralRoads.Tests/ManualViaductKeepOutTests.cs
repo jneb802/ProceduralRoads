@@ -155,6 +155,38 @@ public sealed class ManualViaductKeepOutTests : IDisposable
         Assert.True(Vector2.Distance(at, UnderTheWestEnd(viaduct).Points[1]) <= 20.5f, $"refused at {at}");
     }
 
+    /// <summary>A viaduct torn up (RoadNetworkCommitLog.TryRevertCommit) is kept clear of no more, by any path that asks, and
+    /// another viaduct in the network exactly as before it was laid.</summary>
+    [Fact]
+    public void AViaductTornUpIsNotKeptClearOfAndAnotherStillIs()
+    {
+        RoadCrossing stays = LayTheManualViaduct();
+        const float over = 150f;
+        List<object?> Read()
+        {
+            var read = new List<object?>();
+            foreach (float z in new[] { 0f, over })
+            {
+                Vector2 aside = new(0f, z + 8f - stays.Center.y);
+                read.Add(DvergrViaduct.TooClose(stays.FromBank + aside, stays.ToBank + aside));
+                for (int x = -14; x <= 14; x++)
+                    for (int dz = -2; dz <= 2; dz++)
+                        read.Add(DvergrViaduct.Standing(x, Mathf.RoundToInt(z / RoadPathfinder.CellSize) + dz));
+            }
+            read.Add(RoadNetworkGenerator.UnderALaidDeck(new List<RoadSpatialGrid.PlannedPath> { UnderTheWestEnd(stays) }, out _));
+            return read;
+        }
+        var before = Read();
+        var second = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100, over), new Vector2(100, over) }, false, new[] { Everywhere() });
+        RoadCrossing gone = Assert.Single(second.NewCrossings, c => c.ValleyJump);
+        ManualRoads.Commit(second, TestRecord.Current);
+        Assert.NotEqual(before, Read());
+        int commit = RoadNetworkCommitLog.GetCommits().Last(c => c.Kind == CommitKind.ManualRoad).CommitId;
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit, TestRecord.Current, out _, out string error), error);
+        Assert.Null(RoadNetworkGenerator.UnderALaidDeck(new List<RoadSpatialGrid.PlannedPath> { UnderTheWestEnd(gone) }, out _));
+        Assert.Equal(before, Read());
+    }
+
     /// <summary>A viaduct an island hidden while it builds lays (CrossIslandReads.Hide) is kept clear of on that island's
     /// worker but in no keep-clear read off a worker, through both clearance asks (TooClose, IsTooClose) and the cells under
     /// it (Standing, DecksOver), until it is shown; a list the caller names (others) carries no island and still clashes. The

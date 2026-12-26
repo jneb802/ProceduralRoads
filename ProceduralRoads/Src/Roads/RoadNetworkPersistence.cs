@@ -98,6 +98,17 @@ public static class RoadNetworkPersistence
     /// metadata ZDO stands far outside every peer's area).</summary>
     private static readonly int SaveIdHash = "ProceduralRoads_SaveId".GetStableHashCode();
 
+    /// <summary>Additive ZDO key for the persisted manual-road &amp; revert commit log (<see cref="RoadNetworkCommitLog"/>).
+    /// Server-only (not in <see cref="SentRecords"/>); a save without it loads empty, one that cannot be read begins a new one
+    /// (<see cref="RoadNetworkCommitLog.LoadOrBegin"/>).</summary>
+    private static readonly int CommitLogHash = "ProceduralRoads_CommitLog".GetStableHashCode();
+
+    /// <summary>The commit log a load could not read, as it was saved, for a build that reads it; empty for none.</summary>
+    private static readonly int CommitLogAsideHash = "ProceduralRoads_CommitLogAside".GetStableHashCode();
+
+    /// <summary>What is saved beside the commit log from the load on (<see cref="CommitLogAsideHash"/>); null for nothing.</summary>
+    private static byte[]? s_commitLogAside;
+
     /// <summary>
     /// Whether the last TryLoadGlobalRoadData found a saved network it could
     /// not read: the metadata ZDO holds road data, but its version is unknown,
@@ -118,6 +129,7 @@ public static class RoadNetworkPersistence
         NetworkRules = rules;
         LastLoadUnreadable = false;
         s_kept.Clear();
+        s_commitLogAside = null;
     }
 
     /// <summary>
@@ -134,6 +146,7 @@ public static class RoadNetworkPersistence
         NetworkRules = null;
         LastLoadUnreadable = false;
         s_kept.Clear();
+        s_commitLogAside = null;
         s_ahead = default;
     }
 
@@ -312,7 +325,17 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, WriterRulesHash, () => RoadRules.SerializeWriter(RoadRules.OfNetwork));
         WriteRecord(metadataZdo, PitchesHash, RoadPitches.Serialize);
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
+        WriteCommitLog(metadataZdo);
         WriteStructureRecords(metadataZdo, bridgeZones);
+    }
+
+    /// <summary>The commit log, with the one kept aside as the load left it.</summary>
+    private static void WriteCommitLog(ZDO metadataZdo)
+    {
+        metadataZdo.Set(CommitLogHash, RoadNetworkCommitLog.Serialize());
+        if (s_commitLogAside != null || metadataZdo.GetByteArray(CommitLogAsideHash, null) is { Length: > 0 })
+            metadataZdo.Set(CommitLogAsideHash, s_commitLogAside ?? Array.Empty<byte>());
+        RoadNetworkCommitLog.ClearDirty();
     }
 
     /// <summary>
@@ -350,6 +373,7 @@ public static class RoadNetworkPersistence
     {
         WriteRecord(metadataZdo, BridgeZonesHash, () => SerializeBridgeZones(bridgeZones));
         WriteRecord(metadataZdo, AppendBridgesHash, StructureAppendQueue.Serialize);
+        StructureAppendQueue.MarkSaved();
         WriteRecord(metadataZdo, StairRunsHash, StairStructures.Serialize);
         // The walk-on corridors (WalkOn), saved with the network.
         WriteRecord(metadataZdo, WalkOnHash, WalkOn.Serialize);
@@ -364,6 +388,7 @@ public static class RoadNetworkPersistence
     /// <summary>
     /// Save only the zones that have their bridge pieces, and the crossings when
     /// given, on a network that was loaded rather than generated this session.
+    /// The bridge pieces still owed and, where it changed, the commit log are saved with them, so none is ahead of the others after a crash.
     /// A released build's network keeps its crossings as saved (<see cref="AllowsNetworkChanges"/>).
     /// </summary>
     public static void SaveBridgeZones(IReadOnlyCollection<Vector2s> bridgeZones, IReadOnlyList<RoadCrossing>? roadCrossings = null)
@@ -377,6 +402,8 @@ public static class RoadNetworkPersistence
         // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
         if (roadCrossings != null && AllowsNetworkChanges)
             WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
+        if (AllowsNetworkChanges && RoadNetworkCommitLog.CommitLogDirty)
+            WriteCommitLog(metadataZdo);
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
 
@@ -434,7 +461,8 @@ public static class RoadNetworkPersistence
         for (int i = 0; i < owed; i++)
             through[new Vector2s((short)reader.ReadInt32(), (short)reader.ReadInt32())] = reader.ReadInt32();
         if (ms.Position != ms.Length) throw new InvalidDataException("cleared zone data runs past its zones");
-        VegetationClearing.Load(version, zones, RoadSpatialGrid.RoadNetworkVersion, through);
+        int current = RoadSpatialGrid.RoadNetworkVersion;
+        VegetationClearing.Load(version == RoadSpatialGrid.VersionOfPointsAlone() ? current : version, zones, current, through);
     }
 
     /// <summary>
@@ -477,7 +505,7 @@ public static class RoadNetworkPersistence
         }
 
         Log.LogDebug($"[LOAD] Got {data.Length} bytes of road data, deserializing...");
-        return ReadNetwork(key => metadataZdo.GetByteArray(key, null), received: false,
+        return ReadNetwork(key => metadataZdo.GetByteArray(key, null), from: null,
             roadStartPoints, roadCrossings, bridgeZones, supports);
     }
 
@@ -485,18 +513,29 @@ public static class RoadNetworkPersistence
     /// sent on a client (<see cref="TryLoadReceived"/>). Null for a record the source does not hold.</summary>
     internal delegate byte[]? RecordSource(int key);
 
-    /// <summary>The records a client is sent (RoadNetworkSync): the road points and their start points (labels), by key.</summary>
+    /// <summary>The ground still to be put back where roads were torn up (RoadNetworkCommitLog.SerializeTornUp), as a client is sent
+    /// it; a save holds it in the commit log.</summary>
+    private static readonly int TornUpHash = "ProceduralRoads_TornUp".GetStableHashCode();
+
+    /// <summary>The records a client is sent (RoadNetworkSync), by key: the road points, their start points (labels), and the ground
+    /// still to be put back where roads were torn up, which the client that owns it does (<see cref="GoesTo"/>).</summary>
     internal static readonly (string name, int key)[] SentRecords =
     {
         ("ProceduralRoads_GlobalData", GlobalRoadDataHash),
         ("ProceduralRoads_StartPoints", RoadStartPointsHash),
+        ("ProceduralRoads_TornUp", TornUpHash),
     };
 
+    /// <summary>Whether a peer's build knows a record sent with the network: it refuses a package with one it does not.</summary>
+    internal static bool GoesTo(string name, PeerFormat to) => name != "ProceduralRoads_TornUp" || to.PutsGroundBack;
+
     /// <summary>A record of the saved network as the server would send it (RoadNetworkSync), read from where this peer holds
-    /// it: the in-memory network serialized as a save writes it, never the possibly older ZDO.</summary>
-    internal static byte[]? CurrentRecord(int key, IReadOnlyList<(Vector2 position, string label)> roadStartPoints) =>
+    /// it: the in-memory network serialized as a save writes it, never the possibly older ZDO. Null for one with nothing in it.</summary>
+    internal static byte[]? CurrentRecord(int key, IReadOnlyList<(Vector2 position, string label)> roadStartPoints,
+        List<(Vector2s Zone, List<RoadTerrainModifier.TornUp> Roads)> tornUp) =>
         key == GlobalRoadDataHash ? RoadSpatialGrid.SerializeAllRoadPoints()
         : key == RoadStartPointsHash ? SerializeRoadStartPoints(roadStartPoints)
+        : key == TornUpHash && tornUp.Count > 0 ? RoadNetworkCommitLog.SerializeTornUp(tornUp)
         : null;
 
     /// <summary>
@@ -504,25 +543,26 @@ public static class RoadNetworkPersistence
     /// checks as a saved one (<see cref="ReadNetwork"/>): a record this build refuses leaves no network. Nothing read here
     /// is ever written back: a client saves nothing (RoadLifecycleManager.OnPrepareSave).
     /// </summary>
-    internal static bool TryLoadReceived(IReadOnlyDictionary<int, byte[]> records,
+    internal static bool TryLoadReceived(IReadOnlyDictionary<int, byte[]> records, PeerFormat from,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
         HashSet<Vector2s> bridgeZones)
     {
         LastLoadUnreadable = false;
         s_kept.Clear();
-        return ReadNetwork(key => records.TryGetValue(key, out byte[]? bytes) ? bytes : null, received: true,
+        return ReadNetwork(key => records.TryGetValue(key, out byte[]? bytes) ? bytes : null, from,
             roadStartPoints, roadCrossings, bridgeZones);
     }
 
     /// <summary>The one reader of a network's records, saved (the metadata ZDO) or received (a client's package): the road
     /// points first (format refusal: <see cref="RoadSpatialGrid.DeserializeAllRoadPoints"/>), then every other record
     /// through <see cref="ReadOrKeep"/>, the crossings by <see cref="CrossingRecordFault"/>. Half a network is no network.</summary>
-    private static bool ReadNetwork(RecordSource source, bool received,
+    private static bool ReadNetwork(RecordSource source, PeerFormat? from,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
         HashSet<Vector2s> bridgeZones, bool supports = true)
     {
+        bool received = from != null;
         byte[]? data = source(GlobalRoadDataHash);
         if (data == null || data.Length == 0)
         {
@@ -530,7 +570,7 @@ public static class RoadNetworkPersistence
             if (received) LastLoadUnreadable = true;
             return false;
         }
-        if (RoadSpatialGrid.DeserializeAllRoadPoints(data, received))
+        if (RoadSpatialGrid.DeserializeAllRoadPoints(data, from))
         {
             Log.LogDebug($"[LOAD] Successfully loaded: {RoadSpatialGrid.GridCellsWithRoads} cells, {RoadSpatialGrid.StoredPointRecords} stored records");
 
@@ -570,6 +610,10 @@ public static class RoadNetworkPersistence
                 ReadOrKeep(source, ZonesWithNetworkHash, "zones generated with the network", CheckZonesWithNetwork, () => { });
                 // Unread, which zones were cleared is not known, not none: none is cleared again on a guess.
                 ReadOrKeep(source, ClearedZonesHash, "zones cleared of vegetation", ReadClearedZones, VegetationClearing.HistoryUnread);
+                // No part of the network: the roads stand without it, so unread it is kept aside and holds nothing back.
+                s_commitLogAside = RoadNetworkCommitLog.LoadOrBegin(source(CommitLogHash), source(CommitLogAsideHash));
+                if (received && source(TornUpHash) is byte[] tornUp)
+                    RoadTerrainModifier.RestorePendingTerrainReverts(RoadNetworkCommitLog.ReadTornUp(tornUp));
             }
             catch (Exception ex)
             {
@@ -580,6 +624,7 @@ public static class RoadNetworkPersistence
                 roadStartPoints.Clear();
                 roadCrossings.Clear();
                 RoadPitches.ForgetStored();
+                RoadNetworkCommitLog.Reset();
                 bridgeZones.Clear();
                 StructureAppendQueue.Reset();
                 PlacedLocations.Reset();

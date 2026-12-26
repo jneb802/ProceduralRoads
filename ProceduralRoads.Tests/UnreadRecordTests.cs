@@ -130,6 +130,41 @@ public class UnreadRecordTests : System.IDisposable
         Assert.Equal(damaged, RoadNetworkPersistence.SavedRecord(key));
     }
 
+    /// <summary>The road history is no part of the network: one that cannot be read (damaged, another layout under the same number,
+    /// a newer build's) is said once, in plain words, and holds nothing back. A new one is saved, and the old kept aside as it was.</summary>
+    [Theory]
+    [InlineData(new byte[] { 99, 1, 2, 3, 4, 5, 6 })]
+    [InlineData(new byte[] { 3, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0 })]
+    [InlineData(new byte[] { 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 })]
+    [InlineData(new byte[] { 3 })]
+    public void AnUnreadableRoadHistoryIsBegunAgainAndHoldsNothingBack(byte[] unreadable)
+    {
+        const string key = "ProceduralRoads_CommitLog", aside = "ProceduralRoads_CommitLogAside";
+        var log = _world.CaptureLog();
+        _world.WithZdos();
+        RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); StructureAppendQueue.Reset(); RoadNetworkCommitLog.Reset();
+        RoadNetworkPersistence.EnsureMetadataInstance();
+        RoadSpatialGrid.CommitLevelled(new List<Vector2> { new(0, 0), new(8, 0), new(16, 0) }, new List<float> { 40, 40, 40 }, 4f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        Save();
+        RoadNetworkPersistence.SetSavedRecord(key, unreadable);
+
+        RoadSpatialGrid.Clear();
+        Assert.True(Load(), "the roads did not load");
+        Assert.Empty(RoadNetworkPersistence.KeptRecords);
+        Assert.Equal(0, RoadNetworkCommitLog.Count);
+        Assert.Single(log, l => l.Contains("can no longer be undone"));
+        RoadNetworkPersistence.SaveBridgeZones(new HashSet<Vector2s>());
+        Assert.Equal(RoadNetworkCommitLog.Serialize(), RoadNetworkPersistence.SavedRecord(key));
+        Assert.Equal(unreadable, RoadNetworkPersistence.SavedRecord(aside));
+
+        RoadSpatialGrid.Clear();
+        Assert.True(Load());
+        Save();
+        Assert.Single(log, l => l.Contains("can no longer be undone"));
+        Assert.Equal(unreadable, RoadNetworkPersistence.SavedRecord(aside));
+    }
+
     private const string LaidKey = "ProceduralRoads_LaidRoads";
 
     private static RoadSpatialGrid.PlannedPath Line(float x, float z)

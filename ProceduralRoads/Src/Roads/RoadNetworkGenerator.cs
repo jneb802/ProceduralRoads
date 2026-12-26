@@ -3490,6 +3490,9 @@ public static partial class RoadNetworkGenerator
             StagedPublishPrep prep = prepared ?? PrepareStagedPublish(rules, tag);
             HashSet<Vector2s> reach = prep.Reach;
             folding = true;
+            List<(Vector2 position, string label)> stagedStarts;
+            lock (m_recordGate)
+                stagedStarts = m_stagedStarts.TryGetValue(tag, out var sl) ? new List<(Vector2, string)>(sl) : new List<(Vector2, string)>();
             RoadSpatialGrid.FoldStaged(tag);
             FoldStagedStarts(tag);
             StairStructures.FoldStaged(tag);
@@ -3509,9 +3512,10 @@ public static partial class RoadNetworkGenerator
 #if ROADS_TESTS
             StagedPublishStepForTests?.Invoke("shown");
 #endif
-            appended = RoadSpatialGrid.AppendIsland(tag, reach);
+            appended = RoadSpatialGrid.AppendIsland(tag, reach, stagedStarts);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClearAreaManager.ClearCache();
             work.TakeRouted(tag - 1);
             if (appended) RoadNetworkSync.Publish();
             sent = true;
@@ -9714,6 +9718,26 @@ public static partial class RoadNetworkGenerator
         }
     }
 
+    /// <summary>What later roads keep clear of without <paramref name="gone"/>, and with <paramref name="changed"/> as they are
+    /// now; every other structure's as <see cref="KeepClearOfViaducts"/> read it, none solved again.</summary>
+    private static void KeepClearWithout(ICollection<RoadCrossing> gone, List<RoadCrossing> changed, RoadRules rules)
+    {
+        List<LaidDeck> kept;
+        lock (m_laidDecks)
+        {
+            m_laidDecks.RemoveAll(d => gone.Contains(d.Crossing) || changed.Contains(d.Crossing));
+            kept = new(m_laidDecks);
+        }
+        DvergrViaduct.ResetStanding();
+        foreach (LaidDeck d in kept)
+        {
+            if (d.Viaduct) DvergrViaduct.MarkLaid(d.Crossing);
+            if (d.Crossing.ValleyJump || d.Under != null) DvergrViaduct.MarkStanding(d.Crossing, d.Under);
+        }
+        StairKeepOut.PartsChanged(0);
+        if (changed.Count > 0) KeepClearOfViaducts(changed, rules);
+    }
+
     /// <summary>A road's viaducts as it is laid: kept clear of (<see cref="KeepClearOfViaducts"/>), and its valley viaducts
     /// counted and said.</summary>
     private static void LayViaducts(List<RoadCrossing> crossings, string? label, RoadRules rules)
@@ -11910,7 +11934,28 @@ public static partial class RoadNetworkGenerator
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();
         VegetationClearing.Reset();
+        RoadNetworkCommitLog.Reset();
         RoadSpatialGrid.Clear();
+    }
+
+    internal static void MarkNetworkDirty() => m_networkDirty = true;
+
+    /// <summary>Client: applies start-point additions and removals carried by a delta chain.</summary>
+    internal static void ApplyClientStartPointDeltas(IReadOnlyList<NetworkDeltaCommit> chain)
+    {
+        lock (m_recordGate)
+        {
+            foreach (NetworkDeltaCommit commit in chain)
+            {
+                foreach (var (pt, label) in commit.RemovedStartPoints)
+                {
+                    int idx = m_roadStartPoints.FindIndex(s => s.label == label && (s.position - pt).sqrMagnitude <= 1e-4f);
+                    if (idx >= 0) m_roadStartPoints.RemoveAt(idx);
+                }
+                foreach (var (pt, label) in commit.AddedStartPoints)
+                    m_roadStartPoints.Add((pt, label));
+            }
+        }
     }
 
     private static void LogGenerationStats(int roadsGenerated, TimeSpan elapsed)
@@ -12112,16 +12157,16 @@ public static partial class RoadNetworkGenerator
     }
 
     /// <summary>
-    /// A client: read the network the server sent (<paramref name="records"/>, RoadNetworkSync) through the one reader
+    /// A client: read the network the server sent (<paramref name="records"/>, RoadNetworkSync) in the format <paramref name="from"/> through the one reader
     /// (RoadNetworkPersistence.TryLoadReceived), in place of whatever this client held. True when it was read; refused, this
     /// client holds no network (never one it generates: a client generates none, RoadLifecycleManager.HoldsTheNetwork).
     /// </summary>
-    internal static bool LoadReceivedNetwork(IReadOnlyDictionary<int, byte[]> records)
+    internal static bool LoadReceivedNetwork(IReadOnlyDictionary<int, byte[]> records, PeerFormat from)
     {
         if (RoadLifecycleManager.HoldsTheNetwork || IsGenerating) return false;
         ForgetReceivedNetwork();
         var bridgeZones = new HashSet<Vector2s>();
-        if (!RoadNetworkPersistence.TryLoadReceived(records, m_roadStartPoints, m_roadCrossings, bridgeZones))
+        if (!RoadNetworkPersistence.TryLoadReceived(records, from, m_roadStartPoints, m_roadCrossings, bridgeZones))
         {
             ForgetReceivedNetwork();
             return false;
@@ -12131,13 +12176,17 @@ public static partial class RoadNetworkGenerator
         return true;
     }
 
-    /// <summary>The server: the records a client is sent (RoadNetworkPersistence.SentRecords), of the network in memory.</summary>
-    internal static List<(string name, byte[] bytes)> SentRecords()
+    /// <summary>The server: the records a client is sent (RoadNetworkPersistence.SentRecords), of the network in memory, with
+    /// <paramref name="starts"/> its start points and <paramref name="tornUp"/> the ground owed to roads torn up where they were
+    /// read before (on the main thread, for a writer off it).</summary>
+    internal static List<(string name, byte[] bytes)> SentRecords(IReadOnlyList<(Vector2 position, string label)>? starts = null,
+        List<(Vector2s Zone, List<RoadTerrainModifier.TornUp> Roads)>? tornUp = null)
     {
         var records = new List<(string name, byte[] bytes)>();
-        var starts = GetRoadStartPoints();
+        starts ??= GetRoadStartPoints();
+        tornUp ??= RoadTerrainModifier.ExportPendingTerrainReverts();
         foreach (var (name, key) in RoadNetworkPersistence.SentRecords)
-            if (RoadNetworkPersistence.CurrentRecord(key, starts) is byte[] bytes) records.Add((name, bytes));
+            if (RoadNetworkPersistence.CurrentRecord(key, starts, tornUp) is byte[] bytes) records.Add((name, bytes));
         return records;
     }
 
@@ -12179,7 +12228,7 @@ public static partial class RoadNetworkGenerator
             // Before anything may write: which zones this network must leave alone. Only on the peer that holds the network:
             // a client writes nothing, and reads only the package (the metadata ZDO it happens to see is not the server's).
             if (RoadLifecycleManager.HoldsTheNetwork)
-                NetworkCutoff.UseLoadedNetwork(RoadSpatialGrid.RoadNetworkVersion, RoadNetworkPersistence.LoadZonesWithNetwork());
+                NetworkCutoff.UseLoadedNetwork(RoadSpatialGrid.VersionOfPointsAlone(), RoadNetworkPersistence.LoadZonesWithNetwork());
             foreach (var step in RoadPreparation.Own(UseReadStructures(bridgeZones, rules, preparation))) yield return step;
         }
         finally { if (heights != null) BiomeBlendedHeight.EndHeights(heights); }
@@ -12417,7 +12466,7 @@ public static partial class RoadNetworkGenerator
     public static void SaveNetworkCutoff()
     {
         if (IsGenerating || !RoadLifecycleManager.WritesTheNetwork || ZoneSystem.instance == null) return;
-        byte[]? record = NetworkCutoff.Record(RoadSpatialGrid.RoadNetworkVersion, ZoneSystem.instance.m_generatedZones);
+        byte[]? record = NetworkCutoff.Record(RoadSpatialGrid.VersionOfPointsAlone(), ZoneSystem.instance.m_generatedZones);
         if (record != null) RoadNetworkPersistence.SaveZonesWithNetwork(record);
     }
 
@@ -12433,7 +12482,7 @@ public static partial class RoadNetworkGenerator
         if (!RoadLifecycleManager.WritesTheNetwork || VegetationClearing.Version == 0 ||
             VegetationClearing.Version != RoadSpatialGrid.RoadNetworkVersion)
             return;
-        RoadNetworkPersistence.SaveClearedZones(VegetationClearing.Version, VegetationClearing.ClearedZones, VegetationClearing.ClearedThrough);
+        RoadNetworkPersistence.SaveClearedZones(RoadSpatialGrid.VersionOfPointsAlone(), VegetationClearing.ClearedZones, VegetationClearing.ClearedThrough);
     }
 
     #endregion

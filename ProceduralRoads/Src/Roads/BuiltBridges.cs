@@ -88,11 +88,13 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
         Changed();
     }
 
-    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next.</summary>
-    public void Forget(ICollection<T> sites)
+    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next. Without
+    /// <paramref name="invalidatePlans"/> the plans and the held ground are the caller's to make again, once everything it
+    /// takes out is gone (RoadNetworkGenerator.ManualUndo).</summary>
+    public void Forget(ICollection<T> sites, bool invalidatePlans = true)
     {
         lock (_sites) _sites.RemoveAll(sites.Contains);
-        Changed();
+        if (invalidatePlans) Changed();
     }
 
     /// <summary>The saved sites a laying older than <paramref name="layout"/> built.</summary>

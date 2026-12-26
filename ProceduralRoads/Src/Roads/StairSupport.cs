@@ -1352,11 +1352,14 @@ public static class StairSupport
         if (!CanHangOverWalk(kit, w.Across)) return null;
         using Preview preview = Preview.Begin();
         Func<float, float, float> ground = finished ?? natural;
-        var laid = new List<StructurePiece>();
+        SupportPreviewScratch scratch = SupportPreviewScratch.Mine();
+        List<StructurePiece> laid = scratch.Pieces;
+        laid.Clear();
         if (kit.Cornices)
         {
             Choice c = Choose(kit, w, natural);
-            var alone = new[] { w };
+            Walk[] alone = scratch.Alone1;
+            alone[0] = w;
             if (c.Refused || c.Style != Style.Cornice || CornerEnd(w, c.Side, alone) != 0) return null;
             LayCornices(laid, w, c, alone, ground);
         }
@@ -1371,10 +1374,46 @@ public static class StairSupport
                 LayArches(laid, lane, c, ground);
             }
         }
-        List<StairKeepOut.Box> bodies = t_hanging ??= new List<StairKeepOut.Box>();
+        List<StairKeepOut.Box> bodies = scratch.Hanging;
         bodies.Clear();
-        foreach (StructurePiece p in laid) bodies.Add(StairKeepOut.BodyOf(p).As(StairKeepOut.Source.Support));
+        for (int i = 0; i < laid.Count; i++) bodies.Add(StairKeepOut.BodyOf(laid[i]).As(StairKeepOut.Source.Support));
         return bodies;
+    }
+
+    /// <summary>Zero-allocation walk-hit test passed into <see cref="SupportBoxesOf(StairKit, Walk, Func{float, float, float}, Func{float, float, float}?, in SupportWalkTest)"/>
+    /// to avoid per-row closure and single-element array allocations.</summary>
+    internal readonly struct SupportWalkTest
+    {
+        private readonly byte m_mode; // 0 none, 1 keepOut, 2 piece, 3 func
+        private readonly StairKeepOut? m_keepOut;
+        private readonly Func<StairKeepOut.Box, bool>? m_func;
+        private readonly bool m_stair;
+        private readonly Vector2 m_back;
+        private readonly float m_heading, m_baseHeight, m_across, m_depth;
+
+        internal bool HasTest => m_mode != 0;
+
+        internal static SupportWalkTest None => default;
+        internal static SupportWalkTest OfKeepOut(StairKeepOut keepOut) => new(1, keepOut, null, false, default, 0f, 0f, 0f, 0f);
+        internal static SupportWalkTest OfPiece(bool stair, Vector2 back, float heading, float baseHeight, float across, float depth) =>
+            new(2, null, null, stair, back, heading, baseHeight, across, depth);
+        internal static SupportWalkTest OfDelegate(Func<StairKeepOut.Box, bool>? hits) =>
+            hits == null ? default : new(3, null, hits, false, default, 0f, 0f, 0f, 0f);
+
+        private SupportWalkTest(byte mode, StairKeepOut? keepOut, Func<StairKeepOut.Box, bool>? func,
+            bool stair, Vector2 back, float heading, float baseHeight, float across, float depth)
+        {
+            m_mode = mode; m_keepOut = keepOut; m_func = func;
+            m_stair = stair; m_back = back; m_heading = heading; m_baseHeight = baseHeight; m_across = across; m_depth = depth;
+        }
+
+        internal bool Hits(in StairKeepOut.Box b) => m_mode switch
+        {
+            1 => !float.IsNaN(m_keepOut!.HighestWalkMetBy(in b)),
+            2 => StairLayout.SupportMeetsPiece(in b, m_stair, m_back, m_heading, m_baseHeight, m_across, m_depth),
+            3 => m_func!(b),
+            _ => false,
+        };
     }
 
     /// <summary>
@@ -1388,12 +1427,17 @@ public static class StairSupport
     /// thread's own, good until it asks again.
     /// </summary>
     internal static List<StairKeepOut.Box>? SupportBoxesOf(StairKit kit, Walk w, Func<float, float, float> natural,
-        Func<float, float, float>? finished = null, Func<StairKeepOut.Box, bool>? hitsWalk = null)
+        Func<float, float, float>? finished = null, Func<StairKeepOut.Box, bool>? hitsWalk = null) =>
+        SupportBoxesOf(kit, w, natural, finished, SupportWalkTest.OfDelegate(hitsWalk));
+
+    internal static List<StairKeepOut.Box>? SupportBoxesOf(StairKit kit, Walk w, Func<float, float, float> natural,
+        Func<float, float, float>? finished, in SupportWalkTest hitsWalk)
     {
         Func<float, float, float> ground = finished ?? natural;
         using Preview preview = Preview.Begin();
+        SupportPreviewScratch scratch = SupportPreviewScratch.Mine();
         // The thread's own lists: the bodies are read before its next ask (the summary).
-        List<StairKeepOut.Box> bodies = t_bodies ??= new List<StairKeepOut.Box>();
+        List<StairKeepOut.Box> bodies = scratch.Bodies;
         bodies.Clear();
         // No lambda here captures anything: the search asks this for every row it tries, and one would make all of it a heap object.
         StairKeepOut.Box? MakeWallBox(Walk lane, int downhill, float floor = float.NaN)
@@ -1426,9 +1470,7 @@ public static class StairSupport
         {
             int side = WallSide(w, natural);
             int outside = side > 0 ? 0 : lanes - 1;
-            var rowWalks = new Walk[lanes];
-            var rowIdx = new List<int>(lanes);
-            var choices = new Choice[lanes];
+            scratch.EnsureLanes(lanes, out Walk[] rowWalks, out List<int> rowIdx, out Choice[] choices);
             for (int k = 0; k < lanes; k++)
             {
                 rowWalks[k] = Lane(w, k, lanes);
@@ -1440,30 +1482,33 @@ public static class StairSupport
                 && (PastItsRow(rowWalks[outside], side, rowIdx, rowWalks, ground)
                     || (StandsFree(rowWalks[outside], side, rowWalks, ground) && InsideGap(w, side, ground) > WallHeight));
             List<StructurePiece>? cornicePreview = null;
-            if (wideStraight && hitsWalk != null)
+            List<StructurePiece> cols = scratch.Columns;
+            if (wideStraight && hitsWalk.HasTest)
             {
                 bool wallHits = false;
                 for (int k = 0; k < lanes && !wallHits; k++)
-                    if (choices[k].Style == Style.Cornice && MakeWallBox(rowWalks[k], k == outside ? -side : side) is StairKeepOut.Box wb && hitsWalk(wb))
+                    if (choices[k].Style == Style.Cornice && MakeWallBox(rowWalks[k], k == outside ? -side : side) is StairKeepOut.Box wb && hitsWalk.Hits(in wb))
                         wallHits = true;
                 if (wallHits)
                 {
-                    cornicePreview = new List<StructurePiece>();
+                    cornicePreview = scratch.CornicePreview;
+                    cornicePreview.Clear();
                     Choice oc = choices[outside];
                     LayCornices(cornicePreview, rowWalks[outside], oc.Side == side ? oc : new Choice(Style.Cornice, side, CorniceCourses, oc.Price), rowWalks, ground);
-                    List<StructurePiece> cols = cornicePreview.FindAll(p => p.Prefab == Cornice || p.Prefab == OutCorner);
-                    bool cornicesClear = !AnyHits(cornicePreview, hitsWalk);
+                    CollectColumns(cornicePreview, cols);
+                    bool cornicesClear = !AnyHits(cornicePreview, in hitsWalk);
                     for (int k = 0; k < lanes && cornicesClear; k++)
                     {
                         if (k == outside || choices[k].Style != Style.Cornice) continue;
                         Walk lane = rowWalks[k];
                         float colTop = InsideColumnFloor(cols, lane, side);
-                        if (MakeWallBox(lane, side, colTop) is StairKeepOut.Box ib && hitsWalk(ib)) cornicesClear = false;
+                        if (MakeWallBox(lane, side, colTop) is StairKeepOut.Box ib && hitsWalk.Hits(in ib)) cornicesClear = false;
                     }
                     if (cornicesClear) wideStraight = false;
                 }
             }
-            var laid = new List<StructurePiece>();
+            List<StructurePiece> laid = scratch.Pieces;
+            laid.Clear();
             if (!wideStraight && choices[outside].Style == Style.Cornice)
             {
                 if (cornicePreview != null) laid.AddRange(cornicePreview);
@@ -1473,7 +1518,8 @@ public static class StairSupport
                     LayCornices(laid, rowWalks[outside], oc.Side == side ? oc : new Choice(Style.Cornice, side, CorniceCourses, oc.Price), rowWalks, ground);
                 }
             }
-            List<StructurePiece>? columns = !wideStraight ? laid.FindAll(p => p.Prefab == Cornice || p.Prefab == OutCorner) : null;
+            List<StructurePiece>? columns = null;
+            if (!wideStraight) { CollectColumns(laid, cols); columns = cols; }
             for (int k = 0; k < lanes; k++)
             {
                 Walk lane = rowWalks[k];
@@ -1487,10 +1533,10 @@ public static class StairSupport
                     AddWallBox(lane, side, colTop);
                 }
             }
-            foreach (StructurePiece p in laid) bodies.Add(StairKeepOut.BodyOf(p).As(StairKeepOut.Source.Support));
+            for (int i = 0; i < laid.Count; i++) bodies.Add(StairKeepOut.BodyOf(laid[i]).As(StairKeepOut.Source.Support));
             return bodies;
         }
-        List<StructurePiece> pieces = t_pieces ??= new List<StructurePiece>();
+        List<StructurePiece> pieces = scratch.Pieces;
         pieces.Clear();
         for (int k = 0; k < lanes; k++)
         {
@@ -1505,14 +1551,16 @@ public static class StairSupport
                 case Style.Arch: LayArches(pieces, lane, c, ground); break;
                 case Style.Cornice:
                 {
-                    var alone = new[] { lane };
+                    Walk[] alone = scratch.Alone1;
+                    alone[0] = lane;
                     if (CornerEnd(lane, c.Side, alone) == 0 && StandsFree(lane, c.Side, alone, ground))
                     {
-                        if (hitsWalk != null && MakeWallBox(lane, -c.Side) is StairKeepOut.Box wb && hitsWalk(wb))
+                        if (hitsWalk.HasTest && MakeWallBox(lane, -c.Side) is StairKeepOut.Box wb && hitsWalk.Hits(in wb))
                         {
-                            var cand = new List<StructurePiece>();
+                            List<StructurePiece> cand = scratch.CornicePreview;
+                            cand.Clear();
                             LayCornices(cand, lane, c, alone, ground);
-                            if (!AnyHits(cand, hitsWalk))
+                            if (!AnyHits(cand, in hitsWalk))
                             { pieces.AddRange(cand); break; }
                         }
                         AddWallBox(lane, -c.Side);
@@ -1523,17 +1571,80 @@ public static class StairSupport
                 }
             }
         }
-        foreach (StructurePiece p in pieces) bodies.Add(StairKeepOut.BodyOf(p).As(StairKeepOut.Source.Support));
+        for (int i = 0; i < pieces.Count; i++) bodies.Add(StairKeepOut.BodyOf(pieces[i]).As(StairKeepOut.Source.Support));
         return bodies;
 
-        static bool AnyHits(List<StructurePiece> laid, Func<StairKeepOut.Box, bool> hits)
+        static void CollectColumns(List<StructurePiece> src, List<StructurePiece> dst)
         {
-            foreach (StructurePiece p in laid) if (hits(StairKeepOut.BodyOf(p).As(StairKeepOut.Source.Support))) return true;
+            dst.Clear();
+            for (int i = 0; i < src.Count; i++)
+            {
+                string prefab = src[i].Prefab;
+                if (prefab == Cornice || prefab == OutCorner) dst.Add(src[i]);
+            }
+        }
+
+        static bool AnyHits(List<StructurePiece> laid, in SupportWalkTest hits)
+        {
+            for (int i = 0; i < laid.Count; i++)
+            {
+                StairKeepOut.Box box = StairKeepOut.BodyOf(laid[i]).As(StairKeepOut.Source.Support);
+                if (hits.Hits(in box)) return true;
+            }
             return false;
         }
     }
-    [ThreadStatic] private static List<StairKeepOut.Box>? t_bodies, t_hanging;
-    [ThreadStatic] private static List<StructurePiece>? t_pieces;
+
+    private sealed class SupportPreviewScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly List<StairKeepOut.Box> Bodies = new(16);
+        public readonly List<StairKeepOut.Box> Hanging = new(16);
+        public readonly List<StructurePiece> Pieces = new(16);
+        public readonly List<StructurePiece> CornicePreview = new(16);
+        public readonly List<StructurePiece> Columns = new(16);
+        public readonly Walk[] Alone1 = new Walk[1];
+        private Walk[]? m_rowWalks;
+        private readonly List<int> m_rowIdx = new(4);
+        private Choice[]? m_choices;
+
+        public void EnsureLanes(int lanes, out Walk[] rowWalks, out List<int> rowIdx, out Choice[] choices)
+        {
+            if (m_rowWalks == null || m_rowWalks.Length != lanes)
+            {
+                m_rowWalks = new Walk[lanes];
+                m_choices = new Choice[lanes];
+            }
+            m_rowIdx.Clear();
+            rowWalks = m_rowWalks;
+            rowIdx = m_rowIdx;
+            choices = m_choices!;
+        }
+
+        internal override void Clear()
+        {
+            Bodies.Clear(); Bodies.TrimExcess();
+            Hanging.Clear(); Hanging.TrimExcess();
+            Pieces.Clear(); Pieces.TrimExcess();
+            CornicePreview.Clear(); CornicePreview.TrimExcess();
+            Columns.Clear(); Columns.TrimExcess();
+            Alone1[0] = default;
+            m_rowWalks = null;
+            m_rowIdx.Clear(); m_rowIdx.TrimExcess();
+            m_choices = null;
+        }
+
+        [ThreadStatic] private static SupportPreviewScratch? t_mine;
+
+        public static SupportPreviewScratch Mine()
+        {
+            if (t_mine == null || t_mine.Released) t_mine = new SupportPreviewScratch();
+            return t_mine;
+        }
+
+        public static void ForgetThread() => t_mine?.Clear();
+    }
+
+    internal static void ForgetThreadScratch() => SupportPreviewScratch.ForgetThread();
 
     /// <summary>The staircase's walking boxes (StairLayout.ClearanceOf), each paired with the index of the walk it stands over.</summary>
     private static List<(StairClearance box, int walk)> WalkBoxesOf(IReadOnlyList<Walk> walks)

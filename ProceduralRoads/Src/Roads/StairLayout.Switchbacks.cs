@@ -128,13 +128,13 @@ public static partial class StairLayout
     /// <summary>The half row of a spaced 180 (<see cref="Node.Spaced"/>) as <see cref="EmitStep"/> lays it: its pieces level with
     /// the squares' floors, real floors (railed and held as any floor, their footprint read by <see cref="StairKit.FlatOf"/>), as
     /// a small-piece join's column is.</summary>
-    private static void AddSpacer(StairPlan plan, StairKit kit, Node step, float height, int lanes, Func<float, float, float> ground, bool piecesOnly)
+    private static void AddSpacer(StairPlan plan, StairKit kit, Node step, float height, int lanes, Func<float, float, float> ground, bool mark, bool cut, bool clear)
     {
         if (kit.HalfFloor is not FillerKind small) return;
         foreach (FillerPiece piece in SpacerAround(small, step.SpacerHeading, lanes))
         {
             FillerPiece at = StairFiller.At(piece, step.Pivot);
-            AddPiece(plan, kit, StairPieceKind.Landing, at.Prefab, at.Back, at.Heading, height, at.Across, at.Depth, ground, mark: !piecesOnly, cut: !piecesOnly);
+            AddPiece(plan, kit, StairPieceKind.Landing, at.Prefab, at.Back, at.Heading, height, at.Across, at.Depth, ground, mark: mark, cut: cut, clear: clear);
         }
         plan.Landings += lanes;
         plan.WalkedLength += small.Depth;

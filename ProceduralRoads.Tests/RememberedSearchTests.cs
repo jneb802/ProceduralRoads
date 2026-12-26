@@ -249,18 +249,14 @@ public class RememberedSearchTests : IDisposable
         string[] memos =
         {
             // Terrain facts for the pathfinder's life (QuadVariance is asked through m_terrain's setting).
-            "m_terrain", "m_squeezed", "m_squeezeOwner", "m_viaducts", "m_viaductRow", "m_viaductCell", "m_crossings", "m_noCrossings", "m_cellRows", "m_cellRow", "m_cellRowCell",
-            // Terrain-only crossing facts shared across one island's finders (ViaductOverTerrain, CrossingTerrainOf, BridgeIsRoad).
-            "m_islandCrossings",
-            // The gates of a crossing's ends, a memo while the network they read is unchanged (StructureEnds.Gates reads
-            // the terrain, the crossing, the earthwork cap, through the crossing detector its switches Shallows and ToWater, which no
-            // generation code changes, and the stored roads where an end's landing would raise them, RoadStairRuns.RaiseOnTheGround;
-            // no pathfinder field, closing or price): a river bridge jump's per cell and heading, keyed as the crossing facts it is
-            // worked out from are (CrossingKey, with Shallows; BridgeGates); a valley viaduct's per deck line with the viaduct, kept
-            // with its jump in m_viaducts (ViaductOverTerrain, LineGates). Each is served only while every stored road it read is as
-            // it was (StructureEnds.CrossingGates.Unchanged), else worked out again: a fresh pathfinder works out the same gates for
-            // the same key on the same network (EndGateTests.ARoadLaidAcrossAnEndsLandingAfterItsGatesWereKeptTurnsThoseGatesOff...).
-            "m_bridgeGates", "m_lineGates",
+            "m_terrain", "m_squeezed", "m_squeezeOwner", "m_viaductRow", "m_viaductCell", "m_offered", "m_crossings", "m_noCrossings", "m_cellRows", "m_cellRow", "m_cellRowCell",
+            // What an island's searches remember together, or this one for itself (IslandMemos): the terrain's crossing and viaduct facts,
+            // and the gates of a crossing's ends, by its cell and heading (keyed as the crossing facts are, with Shallows) or its deck
+            // line. StructureEnds.Gates reads the terrain, the crossing, the earthwork cap and the stored roads where an end's landing
+            // would raise them, no pathfinder field, closing or price; a gate is served only while every stored road it read is as it
+            // was (StructureEnds.CrossingGates.Unchanged), else worked out again, the same as a fresh pathfinder works it out
+            // (EndGateTests.ARoadLaidAcrossAnEndsLandingAfterItsGatesWereKeptTurnsThoseGatesOff...).
+            "m_shared", "m_viaducts", "m_bridgeGates", "m_lineGates",
             // Whether the stored roads under a viaduct's line pass under it, by its line, on the network it was asked on.
             "m_roadUnder", "m_roadUnderNetwork",
             // What the searches before wrote, to go on from (RoadPathfinder.Resumed.cs): each read only as far as it was asked the same.
@@ -270,8 +266,8 @@ public class RememberedSearchTests : IDisposable
             "m_bridgeIsRoad",
             // The network its island saw no stored road on (AnyRoadToReuse).
             "m_noRoadAt",
-            // The bridge price a river viaduct is priced with, made once (BridgePrice, which reads the asked bridge settings when called).
-            "m_riverViaductBridgePrice",
+            // The bridge price a river viaduct is priced with, and the ground height delegate for InteriorWater, made once.
+            "m_riverViaductBridgePrice", "m_groundHeightAt",
             // A search's own, set at its start.
             "m_searchStart", "m_searchEnd", "m_crossingDestination", "m_locations", "m_insideDeparture", "m_spareState", "m_fromRoadCell", "m_fromRoadKnown",
             "m_fromOnRoad", "m_fromClearCell", "m_fromClearKnown", "m_fromClear",
@@ -304,6 +300,56 @@ public class RememberedSearchTests : IDisposable
         var fields = typeof(RoadPathfinder).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Select(f => f.Name).ToList();
         Assert.Empty(fields.Where(f => !known.Contains(f)));
         Assert.Empty(known.Where(f => !fields.Contains(f)));
+    }
+
+    /// <summary>What the terrain says of the viaducts from a cell is kept once for an island's searches, and a cell none leaves holds
+    /// nothing of its own.</summary>
+    [Fact]
+    public void AnIslandsSearchesKeepACellsViaductsOnce()
+    {
+        var world = new SyntheticWorld { HasRiver = true, HasMountain = true };
+        var alone = new RoadPathfinder(world, RoadRules.Plain) { Viaducts = true };
+        var expected = alone.FindPath(From, To);
+        var island = new IslandMemos(7);
+        int rows = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            var search = new RoadPathfinder(world, RoadRules.Plain) { Viaducts = true };
+            search.Share(island);
+            SameAs(alone, expected, search, search.FindPath(From, To));
+            if (i == 0) rows = island.Viaducts.Count;
+        }
+        Assert.True(rows > 0);
+        Assert.Equal(rows, island.Viaducts.Count);
+        Assert.All(island.Viaducts.Values, row => Assert.Same(RoadPathfinder.ViaductRow.None, row));
+    }
+
+    /// <summary>A search let go of (RoadPathfinder.LetGo) holds nothing it remembered, whoever still holds the search: every
+    /// collection and memo of it that grows as it searches is gone. A field added is caught here.</summary>
+    [Fact]
+    public void ASearchLetGoOfHoldsNothingItRemembered()
+    {
+        var search = new RoadPathfinder(new SyntheticWorld { HasRiver = true, HasMountain = true }, RoadRules.Plain) { RemembersSearches = true };
+        search.Share(new IslandMemos(7));
+        Assert.NotNull(search.FindPath(From, To));
+        FieldInfo turnFor = typeof(RoadPathfinder).GetField("m_turnFor", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.Null(turnFor.GetValue(search));
+        // As a search stopped in the middle of a turn's price would leave it.
+        turnFor.SetValue(search, new CellMap<Vector2i>());
+        // Its settings and closings, and what its last search left (the path's own steps).
+        var kept = new HashSet<string> { "m_noStairs", "m_stairOpen", "m_noJumps", "m_noViaducts", "m_gridOnly", "m_earthworkPenalty", "m_pinStarts", "m_pinEnds",
+            "m_squeezeHits", "m_shoreFills", "<LastStairSteps>k__BackingField", "<LastViaductJumps>k__BackingField", "<LastViaductGrounds>k__BackingField" };
+        List<string> Holding() => typeof(RoadPathfinder).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(f => !kept.Contains(f.Name) && (typeof(System.Collections.IEnumerable).IsAssignableFrom(f.FieldType) || f.Name is "m_terrain" or "m_shared" or "m_spareState" or "m_remembered"
+                || f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() == typeof(CellMap<>))
+                && f.GetValue(search) is object held
+                // Emptied is not enough: a dictionary keeps the room its answers took. The journals and the paths of each search are few.
+                && !(f.Name is "m_remembered" or "m_journals" or "m_spareJournals" && held.GetType().GetProperty("Count", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(held) is 0))
+            .Select(f => f.Name).ToList();
+        Assert.Contains("m_terrain", Holding());
+        Assert.Contains("m_cellRows", Holding());
+        search.LetGo();
+        Assert.Empty(Holding());
     }
 
     /// <summary>A point no footprint comes near (RoadLocationProtection.NoneWithin, at the clearance and the longest step): no

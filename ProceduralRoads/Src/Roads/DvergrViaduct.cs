@@ -373,22 +373,24 @@ public static partial class DvergrViaduct
     /// its ceiling (<see cref="PierCeiling"/>); end stairs past StructureEnds.MostEndRise are a flight's to meet (<see cref="Ends"/>). The
     /// one owner of that choice: the plan, the search's valley jumps and the dev command all ask it.
     /// </summary>
-    public static bool Applies(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => Refusal(crossing, world, rules) == null;
+    private const string RefusedSentinel = "";
+
+    public static bool Applies(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => Refusal(crossing, world, null, rules, explain: false) == null;
 
     /// <summary>Why <see cref="Applies"/> says no, or null. Asked of the deck at grade (<see cref="AtGrade"/>): the
     /// raise (<see cref="RaisedSteps"/>) is decided after it and keeps within it, so it never changes the answer.</summary>
-    public static string? Refusal(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => Refusal(crossing, world, null, rules);
+    public static string? Refusal(RoadCrossing crossing, WorldGenerator world, RoadRules rules) => Refusal(crossing, world, null, rules, explain: true);
 
     /// <summary><see cref="Refusal(RoadCrossing, WorldGenerator)"/> under its ceiling (<see cref="PierCeiling"/>), its deck at grade read
     /// once (<see cref="GradeDeck"/>): <paramref name="grade"/> where the caller has read it already (a valley probe,
     /// <see cref="ValleyCrossing(Vector2, Vector2, WorldGenerator, out string, out GradeDeck?)"/>), else read here.</summary>
-    private static string? Refusal(RoadCrossing crossing, WorldGenerator world, GradeDeck? grade, RoadRules rules)
+    private static string? Refusal(RoadCrossing crossing, WorldGenerator world, GradeDeck? grade, RoadRules rules, bool explain = true)
     {
-        if (crossing == null || world == null) return "no crossing";
-        if (crossing.Kind != CrossingKind.Bridge) return "a ford";
-        if (!BridgeStructures.InMistlands(crossing, world)) return "not in the Mistlands";
+        if (crossing == null || world == null) return explain ? "no crossing" : RefusedSentinel;
+        if (crossing.Kind != CrossingKind.Bridge) return explain ? "a ford" : RefusedSentinel;
+        if (!BridgeStructures.InMistlands(crossing, world)) return explain ? "not in the Mistlands" : RefusedSentinel;
         grade ??= new GradeDeck(crossing, world, rules);
-        return DeckRefusal(crossing, world, grade.Height, mounds: true, rules, grade);
+        return DeckRefusal(crossing, world, grade.Height, mounds: true, rules, grade, explain);
     }
 
     /// <summary>The tests of <see cref="Refusal"/> that hang on the deck's height, with the deck at <paramref name="deck"/>:
@@ -397,10 +399,10 @@ public static partial class DvergrViaduct
     /// at grade, never for a raise (<see cref="RaisedSteps"/>), so a look's step drops before a mound is made.
     /// <paramref name="grade"/>: the deck at grade <paramref name="deck"/> is (<see cref="GradeDeck.Height"/>), its piers,
     /// tallest pier read once there; null for any other deck, read here.</summary>
-    private static string? DeckRefusal(RoadCrossing crossing, WorldGenerator world, float deck, bool mounds, RoadRules rules, GradeDeck? grade = null)
+    private static string? DeckRefusal(RoadCrossing crossing, WorldGenerator world, float deck, bool mounds, RoadRules rules, GradeDeck? grade = null, bool explain = true)
     {
         float clearance = deck - Mathf.Max(crossing.RiverbedHeight, crossing.WaterLevel);
-        if (clearance < MinClearance) return FormattableString.Invariant($"deck {clearance:F1} m over the ground or water, under {MinClearance:F0} m");
+        if (clearance < MinClearance) return explain ? FormattableString.Invariant($"deck {clearance:F1} m over the ground or water, under {MinClearance:F0} m") : RefusedSentinel;
         float tallest = grade != null ? grade.Tallest : TallestPier(crossing, world, deck, rules);
         // How its piers stand (StandsOf, the one owner: each pier on its ground, a mound or a rock under its ceiling, and a
         // ship's way's bay carried on its bay piers' mounds and rocks or left open over what they do not carry). Asked where
@@ -409,13 +411,14 @@ public static partial class DvergrViaduct
         BridgeLayout.ShipWay? ship = grade != null ? grade.Way : ShipWayUnder(crossing, world);
         PierStands? footing = tallest > PierCeiling || ship != null ? StandsOf(crossing, world, deck, mounds, rules, grade) : null;
         if (tallest > PierCeiling && footing == null)
-            return FormattableString.Invariant($"a pier {tallest:F1} m tall, over the {PierCeiling:F0} m ceiling{(mounds ? " by more than a mound and a rock make up" : "")}");
-        if (tallest < MinViaductPier - 1e-3f) return FormattableString.Invariant($"tallest pier {tallest:F1} m, under the {MinViaductPier:F0} m floor");
+            return explain ? FormattableString.Invariant($"a pier {tallest:F1} m tall, over the {PierCeiling:F0} m ceiling{(mounds ? " by more than a mound and a rock make up" : "")}") : RefusedSentinel;
+        if (tallest < MinViaductPier - 1e-3f) return explain ? FormattableString.Invariant($"tallest pier {tallest:F1} m, under the {MinViaductPier:F0} m floor") : RefusedSentinel;
         // No iron walk to cross a navigation bay on. At grade a bay its piers do not carry is carried on their mounds and
         // rocks or left open (StandsOf); a raise makes neither (a look's step drops first), so there a bay whose course the
         // deck reach does not carry from its piers' own ground refuses the raise. The solve's own refusal (Solve) stays behind it.
         if (ship is BridgeLayout.ShipWay way && !mounds && (footing == null || footing.Open))
         {
+            if (!explain) return RefusedSentinel;
             var (nearBay, farBay) = BayPiers(way);
             return FormattableString.Invariant($"a navigation bay {farBay - nearBay:F0} m long, its course beyond the deck reach and no iron walk");
         }
@@ -502,15 +505,45 @@ public static partial class DvergrViaduct
         return Mathf.Max(deck, BridgeLayout.MinDeck(crossing.WaterLevel));
     }
 
+    private sealed class ViaductScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public WorldGenerator? World;
+        public Func<Vector2, float>? GroundRead;
+        public float[] Piers = new float[32];
+        public float[] Heights = new float[32];
+        public float[] BayHeights = new float[32];
+
+        internal override void Clear()
+        {
+            World = null;
+            GroundRead = null;
+            Piers = Array.Empty<float>();
+            Heights = Array.Empty<float>();
+            BayHeights = Array.Empty<float>();
+        }
+    }
+
+    [ThreadStatic] private static ViaductScratch? t_scratch;
+
+    private static ViaductScratch ScratchMine()
+    {
+        ViaductScratch? s = t_scratch;
+        if (s == null || s.Released) t_scratch = s = new ViaductScratch();
+        return s;
+    }
+
     /// <summary><see cref="Ground(Vector2, WorldGenerator)"/> of <paramref name="world"/>, the thread's kept: every valley probe asks it.</summary>
     private static Func<Vector2, float> GroundOf(WorldGenerator world)
     {
-        if (t_ground is { } kept && ReferenceEquals(kept.world, world)) return kept.read;
-        Func<Vector2, float> read = p => Ground(p, world);
-        t_ground = (world, read);
+        ViaductScratch s = ScratchMine();
+        if (ReferenceEquals(s.World, world) && s.GroundRead != null) return s.GroundRead;
+        Func<Vector2, float> read = MakeGroundRead(world);
+        s.World = world;
+        s.GroundRead = read;
         return read;
     }
-    [ThreadStatic] private static (WorldGenerator world, Func<Vector2, float> read)? t_ground;
+
+    private static Func<Vector2, float> MakeGroundRead(WorldGenerator world) => p => Ground(p, world);
 
     /// <summary>The middles of the deck's two end edges, near then far: where its walking surface stops. Those its ends
     /// were recorded at (<see cref="Recorded"/>), else its module grid's.</summary>
@@ -524,7 +557,7 @@ public static partial class DvergrViaduct
     /// <summary>The deck's end edges on the module grid hung on <paramref name="way"/> (null: the grid off a river).</summary>
     private static (Vector2 near, Vector2 far) GridEdges(RoadCrossing crossing, BridgeLayout.ShipWay? way)
     {
-        var (_, _, first, last) = DeckGrid(crossing.Width, way);
+        var (_, first, last) = DeckBounds(crossing.Width, way);
         return (crossing.FromBank + crossing.Direction * (first - Module * 0.5f), crossing.FromBank + crossing.Direction * (last + Module * 0.5f));
     }
 
@@ -553,36 +586,75 @@ public static partial class DvergrViaduct
     /// gap) a bay pier outside the gap is left out, as every other: a pier's corbels reach 6 m along the deck at the
     /// yard's height, so +- 8 m would put them in the hull's way; at +- 16 m they stand 10 m out, clear of it and of the yard.
     /// </summary>
-    public static List<float> PierAlongs(float width, BridgeLayout.ShipWay? way, float spacing = PierSpacing)
+    private static int FillPierAlongs(float width, BridgeLayout.ShipWay? way, float spacing, ref float[] dst)
     {
-        var piers = new List<float>(8);
+        int count = 0;
+        static void Add(ref float[] buf, ref int n, float val)
+        {
+            if (n == buf.Length) Array.Resize(ref buf, Math.Max(32, buf.Length * 2));
+            buf[n++] = val;
+        }
         bool Inside(float a) => a >= PierBankMargin - 1e-3f && a <= width - PierBankMargin + 1e-3f;
         if (way is BridgeLayout.ShipWay w)
         {
             var (nearBay, farBay) = BayPiers(w);
             bool gap = w.DeckWidth > 0f;
-            if (gap || Inside(nearBay)) piers.Add(nearBay);
-            if (gap || Inside(farBay)) piers.Add(farBay);
+            if (gap || Inside(nearBay)) Add(ref dst, ref count, nearBay);
+            if (gap || Inside(farBay)) Add(ref dst, ref count, farBay);
             for (float a = nearBay - spacing; a >= -1e-3f; a -= spacing)
-                if (Inside(a)) piers.Add(a);
+                if (Inside(a)) Add(ref dst, ref count, a);
             for (float a = farBay + spacing; a <= width + 1e-3f; a += spacing)
-                if (Inside(a)) piers.Add(a);
+                if (Inside(a)) Add(ref dst, ref count, a);
         }
         else
         {
             float mid = width * 0.5f;
-            piers.Add(mid);
-            for (float a = mid - spacing; Inside(a); a -= spacing) piers.Add(a);
-            for (float a = mid + spacing; Inside(a); a += spacing) piers.Add(a);
+            Add(ref dst, ref count, mid);
+            for (float a = mid - spacing; Inside(a); a -= spacing) Add(ref dst, ref count, a);
+            for (float a = mid + spacing; Inside(a); a += spacing) Add(ref dst, ref count, a);
         }
-        // Sorted in place: a list this short, asked by every valley probe.
-        for (int i = 1; i < piers.Count; i++)
+        for (int i = 1; i < count; i++)
         {
-            float a = piers[i];
+            float a = dst[i];
             int k = i - 1;
-            for (; k >= 0 && piers[k] > a; k--) piers[k + 1] = piers[k];
-            piers[k + 1] = a;
+            for (; k >= 0 && dst[k] > a; k--) dst[k + 1] = dst[k];
+            dst[k + 1] = a;
         }
+        return count;
+    }
+
+    /// <summary>The deck's module grid bounds (anchor, first, last) from the first pier (if any), shared by
+    /// <see cref="DeckBounds"/>, <see cref="DeckReaches"/> and <see cref="DeckGrid"/>.</summary>
+    private static (float anchor, float first, float last) DeckSpan(float width, BridgeLayout.ShipWay? way, float? firstPier)
+    {
+        // Every module, pier and arch hangs on one grid: the piers' (vanilla's modules are centred on its piers).
+        float anchor = firstPier ?? way?.Centre ?? width * 0.5f;
+        float first = anchor - Module * Mathf.CeilToInt((anchor - 1f) / Module - 1e-4f);
+        float last = anchor + Module * Mathf.CeilToInt((width - 1f - anchor) / Module - 1e-4f);
+        // A bay pier is one of the piers the grid hangs on: whole modules past it are on the grid.
+        if (way is BridgeLayout.ShipWay w && w.DeckWidth > 0f)
+        {
+            var (nearBay, farBay) = BayPiers(w);
+            first = Mathf.Min(first, nearBay - BayDeckReach);
+            last = Mathf.Max(last, farBay + BayDeckReach);
+        }
+        return (anchor, first, last);
+    }
+
+    /// <summary>The deck's module grid bounds (anchor, first, last) without allocating a pier list.</summary>
+    private static (float anchor, float first, float last) DeckBounds(float width, BridgeLayout.ShipWay? way, float spacing = PierSpacing)
+    {
+        ViaductScratch scratch = ScratchMine();
+        int count = FillPierAlongs(width, way, spacing, ref scratch.Piers);
+        return DeckSpan(width, way, count > 0 ? scratch.Piers[0] : null);
+    }
+
+    public static List<float> PierAlongs(float width, BridgeLayout.ShipWay? way, float spacing = PierSpacing)
+    {
+        ViaductScratch scratch = ScratchMine();
+        int count = FillPierAlongs(width, way, spacing, ref scratch.Piers);
+        var piers = new List<float>(count);
+        for (int i = 0; i < count; i++) piers.Add(scratch.Piers[i]);
         return piers;
     }
 
@@ -712,25 +784,29 @@ public static partial class DvergrViaduct
     /// each standing as it stands under its ceiling (<see cref="Stand"/>: on its ground, mound or rock).</summary>
     private static bool DeckReaches(RoadCrossing crossing, WorldGenerator world, float deck, BridgeLayout.ShipWay? way, float spacing, RoadRules rules)
     {
-        var (piers, _, first, last) = DeckGrid(crossing.Width, way, spacing);
-        var heights = new float[piers.Count];
-        for (int k = 0; k < piers.Count; k++)
+        ViaductScratch scratch = ScratchMine();
+        int count = FillPierAlongs(crossing.Width, way, spacing, ref scratch.Piers);
+        float[] piers = scratch.Piers;
+        if (scratch.Heights.Length < count) scratch.Heights = new float[count];
+        float[] heights = scratch.Heights;
+        for (int k = 0; k < count; k++)
             heights[k] = deck - (Stand(crossing, world, deck, piers[k], PierCeiling, earth: true, rules)?.Foot ?? PierGround(crossing, piers[k], world));
-        return Carries(crossing, world, deck, way, piers, heights, first, last, bayOnly: false, gap: 0f);
+        var (_, first, last) = DeckSpan(crossing.Width, way, count > 0 ? piers[0] : null);
+        return Carries(crossing, world, deck, way, piers, count, heights, first, last, bayOnly: false, gap: 0f);
     }
 
     /// <summary>The deck reach's verdict (<see cref="FloorFromPier"/>, <see cref="FloorFromGround"/> at <see cref="FloorNeed"/>)
     /// on the modules from <paramref name="first"/> to <paramref name="last"/>, the piers at <paramref name="piers"/> standing
     /// <paramref name="heights"/> tall: off the navigation bay, or (<paramref name="bayOnly"/>) the bay's alone but those in the
     /// deck's gap (<paramref name="gap"/> metres centred on the way, which has none).</summary>
-    private static bool Carries(RoadCrossing crossing, WorldGenerator world, float deck, BridgeLayout.ShipWay? way, List<float> piers, float[] heights,
+    private static bool Carries(RoadCrossing crossing, WorldGenerator world, float deck, BridgeLayout.ShipWay? way, float[] piers, int pierCount, float[] heights,
         float first, float last, bool bayOnly, float gap)
     {
         Vector2 dir = crossing.Direction;
         // A module's floors on the ground: the ground meets their bounds grown as the game grows them, anywhere along it (an
         // estimate at three samples on its line, by the one contact verdict, SupportGraph.Against).
         float reach = Module * 0.5f + SupportGraph.Reach, underside = deck - FloorDrop - Extents(Floor).y;
-        bool OnGround(float along)
+        static bool OnGround(RoadCrossing crossing, Vector2 dir, WorldGenerator world, float reach, float underside, float along)
         {
             float highest = Mathf.Max(Ground(crossing.FromBank + dir * (along - reach), world), Mathf.Max(Ground(crossing.FromBank + dir * along, world),
                 Ground(crossing.FromBank + dir * (along + reach), world)));
@@ -738,9 +814,9 @@ public static partial class DvergrViaduct
         }
         // The modules on the ground, from each end in (a valley's deck has none past its banks' edges).
         float nearGround = float.NaN, farGround = float.NaN;
-        for (float c = first; c <= last + 1e-3f && OnGround(c); c += Module) nearGround = c;
-        for (float c = last; c >= first - 1e-3f && OnGround(c); c -= Module) farGround = c;
-        (float near, float far)? bay = way is BridgeLayout.ShipWay w && piers.Count > 0 ? BayPiers(w) : null;
+        for (float c = first; c <= last + 1e-3f && OnGround(crossing, dir, world, reach, underside, c); c += Module) nearGround = c;
+        for (float c = last; c >= first - 1e-3f && OnGround(crossing, dir, world, reach, underside, c); c -= Module) farGround = c;
+        (float near, float far)? bay = way is BridgeLayout.ShipWay w && pierCount > 0 ? BayPiers(w) : null;
         // bayOnly (no iron walked on): the navigation bay's modules alone, but the deck's gap, which has none.
         float gapHalf = gap > 0f ? gap * 0.5f - Module * 0.5f : -1f;
         for (float c = first; c <= last + 1e-3f; c += Module)
@@ -749,13 +825,23 @@ public static partial class DvergrViaduct
             if (inBay != bayOnly) continue;
             if (bayOnly && way is BridgeLayout.ShipWay s && FloatBits.Abs(c - s.Centre) <= gapHalf + 1e-3f) continue;
             float best = 0f;
-            for (int k = 0; k < piers.Count; k++)
+            for (int k = 0; k < pierCount; k++)
                 if (heights[k] >= MinPier) best = Mathf.Max(best, FloorFromPier(heights[k], c - piers[k]));
             if (!float.IsNaN(nearGround)) best = Mathf.Max(best, FloorFromGround(c - nearGround));
             if (!float.IsNaN(farGround)) best = Mathf.Max(best, FloorFromGround(c - farGround));
             if (best < FloorNeed) return false;
         }
         return true;
+    }
+
+    private static bool Carries(RoadCrossing crossing, WorldGenerator world, float deck, BridgeLayout.ShipWay? way, List<float> piers, float[] heights,
+        float first, float last, bool bayOnly, float gap)
+    {
+        ViaductScratch scratch = ScratchMine();
+        int n = piers.Count;
+        if (scratch.Piers.Length < n) scratch.Piers = new float[n];
+        for (int i = 0; i < n; i++) scratch.Piers[i] = piers[i];
+        return Carries(crossing, world, deck, way, scratch.Piers, n, heights, first, last, bayOnly, gap);
     }
 
     /// <summary>The lowest ground under a pier's four shafts.</summary>
@@ -811,8 +897,17 @@ public static partial class DvergrViaduct
     }
 
     /// <summary><see cref="TallestPier(RoadCrossing, WorldGenerator)"/> under a deck at <paramref name="deck"/>.</summary>
-    private static float TallestPier(RoadCrossing crossing, WorldGenerator world, float deck, RoadRules rules) =>
-        TallestPier(crossing, world, deck, PierAlongs(crossing, world, rules));
+    private static float TallestPier(RoadCrossing crossing, WorldGenerator world, float deck, RoadRules rules)
+    {
+        BridgeLayout.ShipWay? way = ShipWayUnder(crossing, world);
+        float spacing = Spacing(crossing, world, ReachDeck(crossing, world, rules), way, rules);
+        ViaductScratch scratch = ScratchMine();
+        int count = FillPierAlongs(crossing.Width, way, spacing, ref scratch.Piers);
+        float tallest = 0f;
+        for (int i = 0; i < count; i++)
+            tallest = Mathf.Max(tallest, deck - PierGround(crossing, scratch.Piers[i], world));
+        return tallest;
+    }
 
     /// <summary><see cref="TallestPier(RoadCrossing, WorldGenerator, float)"/> of the piers at <paramref name="piers"/>.</summary>
     private static float TallestPier(RoadCrossing crossing, WorldGenerator world, float deck, List<float> piers)
@@ -883,72 +978,106 @@ public static partial class DvergrViaduct
     /// rim's bank difference, or the line refused. Each caller gives its own points
     /// (<paramref name="at"/>) and heights (<paramref name="height"/>).
     /// </summary>
-    internal static (int steps, Vector2 from, Vector2 to, RoadCrossing viaduct, GradeDeck deck)? ValleyJump(Func<int, Vector2> at,
-        Func<int, float> height, int maxSteps, WorldGenerator world, RoadRules rules)
+    private interface IValleyScan
     {
-        float rim = height(0);
-        if (height(1) > rim - RoadPathfinder.ViaductRimDrop) return null;
+        float Height(int step);
+        Vector2 Point(int step);
+    }
+
+    private readonly struct DelegateValleyScan : IValleyScan
+    {
+        private readonly Func<int, Vector2> m_at;
+        private readonly Func<int, float> m_height;
+        public DelegateValleyScan(Func<int, Vector2> at, Func<int, float> height) { m_at = at; m_height = height; }
+        public float Height(int step) => m_height(step);
+        public Vector2 Point(int step) => m_at(step);
+    }
+
+    private readonly struct CellValleyScan : IValleyScan
+    {
+        private readonly Vector2i m_from;
+        private readonly Vector2Int m_step;
+        private readonly RoadTerrainSamples m_terrain;
+        public CellValleyScan(Vector2i from, Vector2Int step, RoadTerrainSamples terrain) { m_from = from; m_step = step; m_terrain = terrain; }
+        public float Height(int step) => m_terrain.Height(new Vector2i(m_from.x + m_step.x * step, m_from.y + m_step.y * step));
+        public Vector2 Point(int step) => RoadPathfinder.CellCentre(new Vector2i(m_from.x + m_step.x * step, m_from.y + m_step.y * step));
+    }
+
+    private readonly struct GateRoadValleyScan : IValleyScan
+    {
+        private readonly List<Vector2> m_road;
+        private readonly Vector2 m_step;
+        private readonly int m_rim;
+        private readonly float[] m_memoHeights;
+        private readonly WorldGenerator m_world;
+        public GateRoadValleyScan(List<Vector2> road, Vector2 step, int rim, float[] memoHeights, WorldGenerator world)
+        { m_road = road; m_step = step; m_rim = rim; m_memoHeights = memoHeights; m_world = world; }
+        public Vector2 Point(int step)
+        {
+            int idx = m_rim + step;
+            int count = m_road.Count;
+            return idx < count ? m_road[idx] : m_road[count - 1] + m_step * (idx - count + 1);
+        }
+        public float Height(int step)
+        {
+            int k = m_rim + step;
+            float h = m_memoHeights[k];
+            if (!float.IsNaN(h)) return h;
+            h = Ground(Point(step), m_world);
+            m_memoHeights[k] = h;
+            return h;
+        }
+    }
+
+    private static (int steps, Vector2 from, Vector2 to, RoadCrossing viaduct, GradeDeck deck)? ValleyJumpCore<TScan>(
+        TScan scan, int maxSteps, WorldGenerator world, RoadRules rules, bool explain) where TScan : struct, IValleyScan
+    {
+        float rim = scan.Height(0);
+        if (scan.Height(1) > rim - RoadPathfinder.ViaductRimDrop) return null;
         for (int s = 2; s <= maxSteps; s++)
         {
-            float h = height(s);
+            float h = scan.Height(s);
             if (h < RoadWater.LandingFloor) continue;
             if (h < rim - RoadConstants.MaxBridgeBankDelta) continue;
             if (h > rim + RoadConstants.MaxBridgeBankDelta) return null;
-            var (a, b) = BridgeLayout.TurnedOntoPlaceableHeading(at(0), at(s));
+            var (a, b) = BridgeLayout.TurnedOntoPlaceableHeading(scan.Point(0), scan.Point(s));
             // One probe reads its deck once (GradeDeck): the refusal's reads are the price's.
-            if (ValleyCrossing(a, b, world, out _, out GradeDeck? deck, rules) is not RoadCrossing viaduct || deck == null) return null;
+            if (ValleyCrossing(a, b, world, out _, out GradeDeck? deck, rules, explain) is not RoadCrossing viaduct || deck == null) return null;
             return (s, a, b, viaduct, deck);
         }
         return null;
     }
 
+    internal static (int steps, Vector2 from, Vector2 to, RoadCrossing viaduct, GradeDeck deck)? ValleyJump(Func<int, Vector2> at,
+        Func<int, float> height, int maxSteps, WorldGenerator world, RoadRules rules) =>
+        ValleyJumpCore(new DelegateValleyScan(at, height), maxSteps, world, rules, explain: true);
+
+    /// <summary>Zero-allocation cell-grid counterpart of <see cref="ValleyJump"/> for <see cref="RoadPathfinder"/>: identical
+    /// rim/span/bank checks directly against <paramref name="terrain"/> without per-call step closures.</summary>
+    internal static (int steps, Vector2 from, Vector2 to, RoadCrossing viaduct, GradeDeck deck)? ValleyJumpOnCells(
+        Vector2i from, Vector2Int step, RoadTerrainSamples terrain, int maxSteps, WorldGenerator world, RoadRules rules) =>
+        ValleyJumpCore(new CellValleyScan(from, step, terrain), maxSteps, world, rules, explain: false);
+
     /// <summary>Zero-allocation valley jump existence check along a gate road from rim index <paramref name="rim"/>,
     /// reusing lazily memoized ground heights across successive rims (<see cref="StructureEnds.ValleyOnGateRoad"/>).</summary>
-    internal static bool HasValleyJumpOnGateRoad(List<Vector2> road, Vector2 step, int rim, int maxSteps, float[] memoHeights, WorldGenerator world, RoadRules rules)
-    {
-        int count = road.Count;
-        Vector2 lastPt = road[count - 1];
-        float ReadHeight(int k)
-        {
-            float h = memoHeights[k];
-            if (!float.IsNaN(h)) return h;
-            Vector2 p = k < count ? road[k] : lastPt + step * (k - count + 1);
-            h = Ground(p, world);
-            memoHeights[k] = h;
-            return h;
-        }
-        float rimH = ReadHeight(rim);
-        if (ReadHeight(rim + 1) > rimH - RoadPathfinder.ViaductRimDrop) return false;
-        Vector2 p0 = rim < count ? road[rim] : lastPt + step * (rim - count + 1);
-        for (int s = 2; s <= maxSteps; s++)
-        {
-            float h = ReadHeight(rim + s);
-            if (h < RoadWater.LandingFloor) continue;
-            if (h < rimH - RoadConstants.MaxBridgeBankDelta) continue;
-            if (h > rimH + RoadConstants.MaxBridgeBankDelta) return false;
-            int idx = rim + s;
-            Vector2 ps = idx < count ? road[idx] : lastPt + step * (idx - count + 1);
-            var (a, b) = BridgeLayout.TurnedOntoPlaceableHeading(p0, ps);
-            return ValleyCrossing(a, b, world, out _, out GradeDeck? deck, rules) != null && deck != null;
-        }
-        return false;
-    }
+    internal static bool HasValleyJumpOnGateRoad(List<Vector2> road, Vector2 step, int rim, int maxSteps, float[] memoHeights, WorldGenerator world, RoadRules rules) =>
+        ValleyJumpCore(new GateRoadValleyScan(road, step, rim, memoHeights, world), maxSteps, world, rules, explain: false).HasValue;
 
     /// <summary><see cref="ValleyCrossing(Vector2, Vector2, WorldGenerator, out string)"/>, with the deck at grade it read
     /// (<see cref="GradeDeck"/>) in <paramref name="grade"/> where it lays one, for the search's price
     /// (<see cref="Price(GradeDeck, float, float, float, System.Func{float, float, float})"/>): one probe reads its deck once.</summary>
-    internal static RoadCrossing? ValleyCrossing(Vector2 from, Vector2 to, WorldGenerator world, out string reason, out GradeDeck? grade, RoadRules rules)
+    internal static RoadCrossing? ValleyCrossing(Vector2 from, Vector2 to, WorldGenerator world, out string reason, out GradeDeck? grade, RoadRules rules, bool explain = true)
     {
         grade = null;
         float length = Vector2.Distance(from, to);
-        if (length < MinValleySpan - 1e-3f || length > MaxValleySpan + 1e-3f) { reason = "span"; return null; }
+        if (length < MinValleySpan - 1e-3f || length > MaxValleySpan + 1e-3f) { reason = explain ? "span" : RefusedSentinel; return null; }
         Vector2 dir = (to - from) * (1f / length);
-        if (!BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(dir), 0.5f)) { reason = "heading"; return null; }
+        if (!BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(dir), 0.5f)) { reason = explain ? "heading" : RefusedSentinel; return null; }
         // The share rule first (BridgeStructures.InMistlands, which Refusal asks of the same banks): it reads the banks
         // alone, so a valley outside the Mistlands is refused before its deck and every ground sample under it are read.
-        if (!BridgeStructures.InMistlands(from, to, world)) { reason = "not in the Mistlands"; return null; }
+        if (!BridgeStructures.InMistlands(from, to, world)) { reason = explain ? "not in the Mistlands" : RefusedSentinel; return null; }
         float hFrom = Ground(from, world), hTo = Ground(to, world);
-        if (FloatBits.Abs(hFrom - hTo) > RoadConstants.MaxBridgeBankDelta) { reason = "banks apart"; return null; }
+        if (FloatBits.Abs(hFrom - hTo) > RoadConstants.MaxBridgeBankDelta) { reason = explain ? "banks apart" : RefusedSentinel; return null; }
         float lowest = float.MaxValue;
         // The crossing, its riverbed set once the line is sampled: its deck at grade reads no riverbed.
         var crossing = RoadCrossing.Between(from, to, Mathf.Min(hFrom, hTo), (from + to) * 0.5f, 0f, CrossingKind.Bridge);
@@ -961,7 +1090,7 @@ public static partial class DvergrViaduct
             Vector2 p = Vector2.Lerp(from, to, i / (float)samples);
             float g = Ground(p, world);
             lowest = Mathf.Min(lowest, g);
-            if (g > deck + RoadCrossingDetector.DeckClip) { reason = "ground over the deck"; return null; }
+            if (g > deck + RoadCrossingDetector.DeckClip) { reason = explain ? "ground over the deck" : RefusedSentinel; return null; }
         }
         // Water under the line is the river crossing detector's to say, read once the ground under
         // the deck is read, so the search and the build's detector read one fact: where it reads it
@@ -974,7 +1103,7 @@ public static partial class DvergrViaduct
         }
         crossing.RiverbedHeight = lowest;
         crossing.ValleyJump = true;
-        string? refused = Refusal(crossing, world, atGrade, rules);
+        string? refused = Refusal(crossing, world, atGrade, rules, explain);
         if (refused != null) { reason = refused; return null; }
         reason = "";
         grade = atGrade;
@@ -1037,14 +1166,17 @@ public static partial class DvergrViaduct
         {
             Vector2 a = path[i - 1], b = path[i];
             bool onJump = false;
-            foreach (var (from, to) in jumps)
+            for (int j = 0; j < jumps.Count; j++)
+            {
+                var (from, to) = jumps[j];
                 if (SameJump(a, b, from, to)) { onJump = true; break; }
+            }
             if (!onJump) continue;
             bool taken = false;
-            foreach (RoadCrossing c in crossings)
-                if (c.FromIndex < i && c.ToIndex > i - 1) { taken = true; break; }
+            for (int c = 0; c < crossings.Count; c++)
+                if (crossings[c].FromIndex < i && crossings[c].ToIndex > i - 1) { taken = true; break; }
             if (taken) continue;
-            RoadCrossing? viaduct = ValleyCrossing(a, b, world, out _, rules);
+            RoadCrossing? viaduct = ValleyCrossing(a, b, world, out _, out _, rules, explain: false);
             if (viaduct == null) continue;
             viaduct.FromIndex = i - 1;
             viaduct.ToIndex = i;
@@ -1063,9 +1195,12 @@ public static partial class DvergrViaduct
     internal static bool IsRiverJump(Vector2 a, Vector2 b, IReadOnlyList<(Vector2 from, Vector2 to)> jumps, WorldGenerator world, RoadRules rules)
     {
         bool onJump = false;
-        foreach (var (from, to) in jumps)
+        for (int j = 0; j < jumps.Count; j++)
+        {
+            var (from, to) = jumps[j];
             if (SameJump(a, b, from, to)) { onJump = true; break; }
-        return onJump && ValleyCrossing(a, b, world, out _, out GradeDeck? grade, rules) != null && grade!.OverRiver;
+        }
+        return onJump && ValleyCrossing(a, b, world, out _, out GradeDeck? grade, rules, explain: false) != null && grade!.OverRiver;
     }
 
     /// <summary>Whether a jump from <paramref name="a"/> to <paramref name="b"/> is the jump from <paramref name="from"/> to
@@ -1086,6 +1221,55 @@ public static partial class DvergrViaduct
     /// <summary>Cells within this of a viaduct's line stand under it.</summary>
     public const float StandingReach = 6f;
 
+    /// <summary>One keep-out box template of a viaduct pier relative to the pier centre on the deck line.</summary>
+    internal readonly struct PierPart
+    {
+        public readonly float Du, V, HalfU, HalfV, Underside;
+        public PierPart(float du, float v, float halfU, float halfV, float underside) =>
+            (Du, V, HalfU, HalfV, Underside) = (du, v, halfU, halfV, underside);
+    }
+
+    internal static readonly PierPart[] PierKeepOutTemplate = BuildPierKeepOutTemplate(out PierKeepOutMaxAlong, out PierKeepOutMaxAcross);
+    internal static readonly float PierKeepOutMaxAlong;
+    internal static readonly float PierKeepOutMaxAcross;
+
+    private static PierPart[] BuildPierKeepOutTemplate(out float maxAlong, out float maxAcross)
+    {
+        var parts = new PierPart[Shafts.Length + CorbelBand.Length];
+        int n = 0;
+        var (bu, bv, _) = Extents(Block);
+        foreach (var (du, v, _) in Shafts)
+            parts[n++] = new PierPart(du, v, bu, bv, float.NegativeInfinity);
+        foreach (Part part in CorbelBand)
+        {
+            var (u, w, y) = Extents(part.Prefab);
+            parts[n++] = new PierPart(part.Du, part.V, u, w, part.Dy - y);
+        }
+        float ma = 0f, mc = 0f;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            float a = FloatBits.Abs(parts[i].Du) + parts[i].HalfU;
+            float c = FloatBits.Abs(parts[i].V) + parts[i].HalfV;
+            if (a > ma) ma = a;
+            if (c > mc) mc = c;
+        }
+        maxAlong = ma;
+        maxAcross = mc;
+        return parts;
+    }
+
+    internal static float[] PierAlongsArray(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
+    {
+        BridgeLayout.ShipWay? way = ShipWayUnder(crossing, world);
+        float spacing = Spacing(crossing, world, ReachDeck(crossing, world, rules), way, rules);
+        ViaductScratch scratch = ScratchMine();
+        int count = FillPierAlongs(crossing.Width, way, spacing, ref scratch.Piers);
+        if (count == 0) return Array.Empty<float>();
+        var arr = new float[count];
+        Array.Copy(scratch.Piers, arr, count);
+        return arr;
+    }
+
     /// <summary>
     /// The pieces of <paramref name="crossing"/>'s piers a road under its deck keeps out of (BridgeStructures.PassUnder), each
     /// (its centre on the ground; half its length along the deck and its width across; its underside under the deck surface):
@@ -1094,17 +1278,17 @@ public static partial class DvergrViaduct
     /// </summary>
     internal static List<BridgeStructures.KeptOut> PierKeepOut(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
-        var kept = new List<BridgeStructures.KeptOut>();
+        List<float> piers = PierAlongs(crossing, world, rules);
+        PierPart[] template = PierKeepOutTemplate;
+        var kept = new List<BridgeStructures.KeptOut>(piers.Count * template.Length);
         Vector2 dir = crossing.Direction, side = new(-dir.y, dir.x);
-        var (bu, bv, _) = Extents(Block);
-        foreach (float a in PierAlongs(crossing, world, rules))
+        for (int p = 0; p < piers.Count; p++)
         {
-            Vector2 at = crossing.FromBank + dir * a;
-            foreach (var (du, v, _) in Shafts) kept.Add(new BridgeStructures.KeptOut(at + dir * du + side * v, bu, bv, float.NegativeInfinity));
-            foreach (Part part in CorbelBand)
+            Vector2 at = crossing.FromBank + dir * piers[p];
+            for (int k = 0; k < template.Length; k++)
             {
-                var (u, w, y) = Extents(part.Prefab);
-                kept.Add(new BridgeStructures.KeptOut(at + dir * part.Du + side * part.V, u, w, part.Dy - y));
+                PierPart part = template[k];
+                kept.Add(new BridgeStructures.KeptOut(at + dir * part.Du + side * part.V, part.HalfU, part.HalfV, part.Underside));
             }
         }
         return kept;
@@ -1437,7 +1621,7 @@ public static partial class DvergrViaduct
         for (int steps = drawn; steps > 0; steps--)
         {
             float deck = atGrade + steps * StairLayout.PieceRise;
-            if (DeckRefusal(crossing, world, deck, mounds: false, rules) != null) continue;
+            if (DeckRefusal(crossing, world, deck, mounds: false, rules, explain: false) != null) continue;
             // A look never takes an end past the cap: a raise whose end, as the bank takes it, would need stairs past the most
             // (EndStairsPastMost) is taken a step lower, down to at grade (an end past the cap at grade is a flight's to meet).
             var (near, far) = NaturalEnds(crossing, world, deck);
@@ -1467,19 +1651,8 @@ public static partial class DvergrViaduct
     private static (List<float> piers, float anchor, float first, float last) DeckGrid(float width, BridgeLayout.ShipWay? way,
         float spacing = PierSpacing)
     {
-        float? fairway = way?.Centre;
         List<float> piers = PierAlongs(width, way, spacing);
-        // Every module, pier and arch hangs on one grid: the piers' (vanilla's modules are centred on its piers).
-        float anchor = piers.Count > 0 ? piers[0] : fairway ?? width * 0.5f;
-        float first = anchor - Module * Mathf.CeilToInt((anchor - 1f) / Module - 1e-4f);
-        float last = anchor + Module * Mathf.CeilToInt((width - 1f - anchor) / Module - 1e-4f);
-        // A bay pier is one of the piers the grid hangs on: whole modules past it are on the grid.
-        if (way is BridgeLayout.ShipWay w && w.DeckWidth > 0f)
-        {
-            var (nearBay, farBay) = BayPiers(w);
-            first = Mathf.Min(first, nearBay - BayDeckReach);
-            last = Mathf.Max(last, farBay + BayDeckReach);
-        }
+        var (anchor, first, last) = DeckSpan(width, way, piers.Count > 0 ? piers[0] : null);
         return (piers, anchor, first, last);
     }
 
@@ -1500,8 +1673,8 @@ public static partial class DvergrViaduct
         if (crossing == null || world == null || crossing.Width < Module) return default;
         Vector2 dir = crossing.Direction;
         var (nearEdge, farEdge) = edges ?? EdgesOf(crossing, world);
-        float G(Vector2 p) => Ground(p, world);
-        return (StructureEnds.Decide(nearEdge, dir, deck, G), StructureEnds.Decide(farEdge, -dir, deck, G));
+        Func<Vector2, float> g = GroundOf(world);
+        return (StructureEnds.Decide(nearEdge, dir, deck, g), StructureEnds.Decide(farEdge, -dir, deck, g));
     }
 
     /// <summary>Each end as it meets the road (StructureEnds.Of): what <see cref="Solve"/> lays.</summary>
@@ -1637,55 +1810,66 @@ public static partial class DvergrViaduct
         // reach and what grounds its pieces, at its vertices exactly (the one reader of ground not known, as the bridge's
         // solve reads it: BridgeStructures.Solve).
         Func<int, int, float> vertices = StructureGround.Vertices(world, rules);
-        var grounding = new ViaductSupport.Grounding(vertices);
-        // A rock under each pier at fault, where one makes the whole hold (RocksFor); the ground the piers stand on and the
-        // rule grounds them on is then the rocks' too.
-        PierRocks rocks = RocksFor(crossing, world, worldSeed, vertices, rules);
-        if (rocks.Count > 0) grounding = new ViaductSupport.Grounding(rocks.Over(vertices));
-        foreach (PierRock r in rocks.All) report.Rocks.Add(r);
-        // No module walked on iron. The whole viaduct is read first: a piece carrying the deck
-        // or the walk under the margin there (a course the piers do not hold, as over a navigation bay too long for it)
-        // refuses it, whole or ruined, never a ruin's pit in its place.
-        bool wholeRefused = false;
-        Layout layout = Lay(crossing, world, worldSeed, ruin: false, grounding, rocks, rules);
-        if (ruin)
+        Func<Vector2, float> finished = p => BuriedPieces.MeshHeight(p.x, p.y, vertices);
+        ViaductSupport.Grounding grounding = ViaductSupport.RentGrounding(vertices);
+        try
         {
-            var whole = new HoldReport();
-            Hold(grounding, layout.Pieces, ruin: false, whole);
-            if (whole.Unheld.Count > 0) { report = whole; wholeRefused = true; }
-            else layout = Lay(crossing, world, worldSeed, ruin: true, grounding, rocks, rules);
-        }
-        report.Buried.AddRange(layout.Buried);
-        if (!wholeRefused)
-        {
-            Hold(grounding, layout.Pieces, ruin, report);
-            // A bank parapet left out takes support from what it held: the rest read again.
-            if (HoldBankParapets(layout, report)) Hold(grounding, layout.Pieces, ruin, report);
-        }
-        // A piece carrying the deck or the walk that the rule holds under the margin with every remedy taken (iron, ornaments
-        // left out): no viaduct is laid (none saved), never one laid to fall or laid under the margin (reject, never protect).
-        bool refused = report.Unheld.Count > 0;
-        // Ground not known under a piece (StructureGround.FirstOnUnknownGround, over the vertices the bridge's solve reads)
-        // is no verdict: neither refused nor recorded, the pieces as they stand, for the caller to lay none of them and say
-        // so (BridgeStructures.Solve, which finds the same vertex), as a staircase does.
-        if (StructureGround.FirstOnUnknownGround(layout.Pieces, grounding.Vertex) != null) return layout.Pieces;
-        // The calibration record (BridgeStructures.SupportLine): the pier ceiling's margin, a limit read in game, against the
-        // rule's reading of what stands; once per viaduct, whole or ruined as it is first solved. A pier over the ceiling on
-        // its mound (Mounds) is within the estimate: the margin is the natural ground's, the mound makes it up.
-        if (say && ruin == StructureWear.Enabled(rules) && !BridgeStructures.SupportSaid(crossing))
-            BridgeStructures.SaySupport(crossing, BridgeStructures.Read(BridgeStructures.Kit.DvergrViaduct,
-                TallestPier(crossing, world, rules) <= PierCeiling || Mounds(crossing, world, rules).Count > 0,
-                PierCeiling - TallestPier(crossing, world, rules), "m under the pier ceiling", ViaductSupport.Of(grounding, layout.Pieces)),
-                refused ? "refused" : report.IronAlongs.Count > 0 || report.Dropped.Count > 0 ? "built, iron or ornaments taken" : "built");
-        if (refused)
-        {
+            // A rock under each pier at fault, where one makes the whole hold (RocksFor); the ground the piers stand on and the
+            // rule grounds them on is then the rocks' too.
+            PierRocks rocks = RocksFor(crossing, world, worldSeed, vertices, finished, grounding, rules, out Layout? layout);
+            foreach (PierRock r in rocks.All) report.Rocks.Add(r);
+            // No module walked on iron. The whole viaduct is read first: a piece carrying the deck
+            // or the walk under the margin there (a course the piers do not hold, as over a navigation bay too long for it)
+            // refuses it, whole or ruined, never a ruin's pit in its place.
+            bool wholeRefused = false;
+            if (layout == null)
+            {
+                grounding.Reset(rocks.Over(vertices));
+                layout = Lay(crossing, world, worldSeed, ruin: false, grounding, rocks, rules, finished);
+            }
+            if (ruin)
+            {
+                var whole = new HoldReport();
+                Hold(grounding, layout.Pieces, ruin: false, whole);
+                if (whole.Unheld.Count > 0) { report = whole; wholeRefused = true; }
+                else layout = Lay(crossing, world, worldSeed, ruin: true, grounding, rocks, rules, finished);
+            }
+            report.Buried.AddRange(layout.Buried);
+            if (!wholeRefused)
+            {
+                Hold(grounding, layout.Pieces, ruin, report);
+                // A bank parapet left out takes support from what it held: the rest read again.
+                if (HoldBankParapets(layout, report)) Hold(grounding, layout.Pieces, ruin, report);
+            }
+            // A piece carrying the deck or the walk that the rule holds under the margin with every remedy taken (iron, ornaments
+            // left out): no viaduct is laid (none saved), never one laid to fall or laid under the margin (reject, never protect).
+            bool refused = report.Unheld.Count > 0;
+            // Ground not known under a piece (StructureGround.FirstOnUnknownGround, over the vertices the bridge's solve reads)
+            // is no verdict: neither refused nor recorded, the pieces as they stand, for the caller to lay none of them and say
+            // so (BridgeStructures.Solve, which finds the same vertex), as a staircase does.
+            if (StructureGround.FirstOnUnknownGround(layout.Pieces, grounding.VertexDelegate) != null) return layout.Pieces;
+            // The calibration record (BridgeStructures.SupportLine): the pier ceiling's margin, a limit read in game, against the
+            // rule's reading of what stands; once per viaduct, whole or ruined as it is first solved. A pier over the ceiling on
+            // its mound (Mounds) is within the estimate: the margin is the natural ground's, the mound makes it up.
+            if (say && ruin == StructureWear.Enabled(rules) && !BridgeStructures.SupportSaid(crossing))
+                BridgeStructures.SaySupport(crossing, BridgeStructures.Read(BridgeStructures.Kit.DvergrViaduct,
+                    TallestPier(crossing, world, rules) <= PierCeiling || Mounds(crossing, world, rules).Count > 0,
+                    PierCeiling - TallestPier(crossing, world, rules), "m under the pier ceiling", ViaductSupport.Of(grounding, layout.Pieces)),
+                    refused ? "refused" : report.IronAlongs.Count > 0 || report.Dropped.Count > 0 ? "built, iron or ornaments taken" : "built");
+            if (refused)
+            {
+                if (say) Say(crossing, ruin, report);
+                return new List<StructurePiece>();
+            }
+            layout.HangVines(crossing);
+            if (ruin) layout.Ruin.ApplyLocationDamage(layout.Pieces); // vanilla's Location.m_applyRandomDamage (BridgeLayout.LocationDamageMin)
             if (say) Say(crossing, ruin, report);
-            return new List<StructurePiece>();
+            return layout.Pieces;
         }
-        layout.HangVines(crossing);
-        if (ruin) layout.Ruin.ApplyLocationDamage(layout.Pieces); // vanilla's Location.m_applyRandomDamage (BridgeLayout.LocationDamageMin)
-        if (say) Say(crossing, ruin, report);
-        return layout.Pieces;
+        finally
+        {
+            ViaductSupport.ReturnGrounding(grounding);
+        }
     }
 
     /// <summary>What <see cref="Solve"/> changed for the game's support rule.</summary>
@@ -1868,7 +2052,7 @@ public static partial class DvergrViaduct
     /// <summary>The viaduct laid, whole or ruined, no vines yet; its
     /// pieces wholly in the finished ground left out where the rest stands without them (<see cref="LeaveOutBuried"/>).</summary>
     private static Layout Lay(RoadCrossing crossing, WorldGenerator world, int worldSeed, bool ruin,
-        ViaductSupport.Grounding grounding, PierRocks rocks, RoadRules rules)
+        ViaductSupport.Grounding grounding, PierRocks rocks, RoadRules rules, Func<Vector2, float> finished)
     {
         var layout = new Layout();
         List<StructurePiece> pieces = layout.Pieces;
@@ -1902,7 +2086,6 @@ public static partial class DvergrViaduct
         // meeting height where it runs on under the end module (StructureEnds.JoinOverlap). The piers' shafts and screens
         // reach it; what is wholly under it is left out once the whole viaduct is laid (LeaveOutBuried).
         var (nearEnd, farEnd) = Ends(crossing, world, rules);
-        Func<Vector2, float> finished = StructureGround.At(world, rules);
         // With its piers' rocks on it (PierRocks), where the piers stand, as the rule grounds them.
         Func<Vector2, float> onRock = layout.Ground = rocks.Over(finished);
         float G(Vector2 p) => onRock(p);
@@ -2155,7 +2338,7 @@ public static partial class DvergrViaduct
     /// (<see cref="BuriedPieces.Omit"/>, the one owner): piers, deck, ornaments, end steps and both parapets alike.</summary>
     private static void LeaveOutBuried(Layout layout, ViaductSupport.Grounding grounding)
     {
-        List<StructurePiece> left = BuriedPieces.Omit(layout.Pieces, grounding.Vertex, pieces => ViaductSupport.Of(grounding, pieces));
+        List<StructurePiece> left = BuriedPieces.Omit(layout.Pieces, grounding.VertexDelegate, pieces => ViaductSupport.Of(grounding, pieces));
         if (left.Count == 0) return;
         layout.Buried.AddRange(left);
         var gone = new HashSet<StructurePiece>(left);

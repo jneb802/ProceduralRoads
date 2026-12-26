@@ -193,15 +193,23 @@ public static partial class StructureEnds
     /// </summary>
     public static List<bool>? Unpainted(IReadOnlyList<Vector2> points, IReadOnlyList<End> ends, float halfWidth)
     {
+        int endCount = ends.Count;
+        if (endCount == 0) return null;
         List<bool>? unpainted = null;
         for (int i = 0; i < points.Count; i++)
-            foreach (End end in ends)
-                if (end.IsSet && end.UnderTheStairs(points[i], halfWidth))
+        {
+            Vector2 pt = points[i];
+            for (int e = 0; e < endCount; e++)
+            {
+                End end = ends[e];
+                if (end.IsSet && end.UnderTheStairs(pt, halfWidth))
                 {
                     unpainted ??= new List<bool>(new bool[points.Count]);
                     unpainted[i] = true;
                     break;
                 }
+            }
+        }
         return unpainted;
     }
 
@@ -811,9 +819,9 @@ public static partial class StructureEnds
                 if (isStep(path[i - step], path[i])) return true;
             return false;
         }
-        float RunToBound(List<Vector2> way, int k)
+        float RunToBound(in ApproachWay way, int k)
         {
-            float d = Length(way);
+            float d = way.Length();
             for (int i = k + step; i >= 0 && i < path.Count && (step > 0 ? i <= bound : i >= bound); i += step)
                 d += Vector2.Distance(path[i - step], path[i]);
             return d;
@@ -838,13 +846,14 @@ public static partial class StructureEnds
             // landed cheapest first, so a way whose least already costs more than one landed is never landed.
             // This thread's list (ReachedScratch), given back as the choice is made.
             List<Reached> reached = ReachedScratch.Rent();
+            try
+            {
             t_waysOffered += ways.Count;
             for (int w = 0; w < ways.Count; w++)
             {
                 var (end, pad) = ways[w];
                 if (!OverTheFloor(end)) { t_waysUnderFloor++; continue; }
-                var approach = Approach(path, end, at, step, bound, roadAtBound, pad, isStep);
-                if (approach is not var (way, k, stair, clear))
+                if (!TryApproach(path, end, at, step, bound, roadAtBound, pad, isStep, out ApproachWay way, out int k, out bool stair, out bool clear))
                 {
                     if (RoadNetworkGenerator.RoadsLog)
                     {
@@ -855,30 +864,36 @@ public static partial class StructureEnds
                     continue;
                 }
                 float climb = FloatBits.Abs(end.MeetHeight - arrival);
-                float detour = Vector2.Distance(end.Edge, end.Meet) + Length(way) - walked[k] - before;
+                float detour = Vector2.Distance(end.Edge, end.Meet) + way.Length() - walked[k] - before;
                 reached.Add(new Reached(w, end, pad, way, k, stair, clear, climb, detour, Price(Math.Abs(end.WaySteps), 0f, climb, pad || !clear, detour, LowFor(end))));
                 t_waysReached++;
             }
             // The cheapest of each kind (Options.KindOf), flush, steps down and steps up: a way whose least already costs more than
             // the one landed of its kind is never landed, and none is once every kind with ways left has one landed cheaper.
-            var best = new Met?[Options.Kinds];
-            var bestOrder = new[] { int.MaxValue, int.MaxValue, int.MaxValue };
+            Met? best0 = null, best1 = null, best2 = null;
+            int bestOrder0 = int.MaxValue, bestOrder1 = int.MaxValue, bestOrder2 = int.MaxValue;
             // Least first, then as offered: each way's order is its own, so the order is the one a stable sort gives.
             reached.Sort(ReachedScratch.LeastFirst);
             List<Reached> sorted = reached;
-            var left = new int[Options.Kinds];
-            foreach (var r in sorted) left[Options.KindOf(r.end)]++;
+            int left0 = 0, left1 = 0, left2 = 0;
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                int knd = Options.KindOf(sorted[i].end);
+                if (knd == 0) left0++; else if (knd == 1) left1++; else left2++;
+            }
             SiteScope? activeSite = natural.IsStructure ? t_endSite : null;
             int groundGen = RoadStairRuns.GroundGeneration;
-            foreach (var r in sorted)
+            for (int i = 0; i < sorted.Count; i++)
             {
+                Reached r = sorted[i];
                 int kind = Options.KindOf(r.end);
-                left[kind]--;
-                if (best[kind] is Met b && r.least > b.Price)
+                if (kind == 0) left0--; else if (kind == 1) left1--; else left2--;
+                Met? curBest = kind == 0 ? best0 : kind == 1 ? best1 : best2;
+                if (curBest is Met b && r.least > b.Price)
                 {
-                    bool done = true;
-                    for (int other = 0; other < Options.Kinds; other++)
-                        if (other != kind && left[other] > 0 && !(best[other] is Met o && r.least > o.Price)) done = false;
+                    bool done = (kind == 0 || left0 == 0 || (best0 is Met b0 && r.least > b0.Price))
+                        && (kind == 1 || left1 == 0 || (best1 is Met b1 && r.least > b1.Price))
+                        && (kind == 2 || left2 == 0 || (best2 is Met b2 && r.least > b2.Price));
                     if (done) break;
                     continue;
                 }
@@ -896,23 +911,24 @@ public static partial class StructureEnds
                 // (Takes, the choice below) is chosen by nothing whether the rest of its landing's checks pass or not: they are
                 // not asked (Lands' outpriced). Not where the first landed is taken
                 // (any).
-                Met? held = any || LandsEveryWay ? null : best[kind];
-                int heldOrder = bestOrder[kind];
+                Met? held = any || LandsEveryWay ? null : curBest;
+                int heldOrder = kind == 0 ? bestOrder0 : kind == 1 ? bestOrder1 : bestOrder2;
                 OutpricedCheck outpriced = held is Met h
                     ? new OutpricedCheck(Math.Abs(candidateEnd.WaySteps), r.climb, r.pad || !r.clear, r.detour, LowFor(candidateEnd), r.order, h.Price, heldOrder)
                     : default;
+                ApproachWay rWay = r.way;
                 float? sharedHeld = heldEndHeight is float heldAtBound && !r.stair && !StepBetween(r.k)
-                    ? SharedHeldLanding(candidateEnd.MeetHeight, heldAtBound, RunToBound(r.way, r.k), rules)
+                    ? SharedHeldLanding(candidateEnd.MeetHeight, heldAtBound, RunToBound(in rWay, r.k), rules)
                     : null;
                 float landingHeight = sharedHeld ?? candidateEnd.MeetHeight;
-                var raised = Lands(path, r.way, r.stair ? -1 : r.k, step, candidateEnd, natural, ground, cap, false, width, earthGround, out float earth, outpriced, out bool priced, rules, landingHeight, allowWaterRetry: !LandsOverWaterAlways, out overWater);
+                var raised = Lands(path, in rWay, r.stair ? -1 : r.k, step, candidateEnd, natural, ground, cap, false, width, earthGround, out float earth, outpriced, out bool priced, rules, landingHeight, allowWaterRetry: !LandsOverWaterAlways, out overWater);
                 if (raised == null)
                 {
                     if (priced) continue;
                     if (LandsOverWaterAlways)
                     {
                         overWater = true;
-                        raised = Lands(path, r.way, r.stair ? -1 : r.k, step, candidateEnd, natural, ground, cap, true, width, earthGround, out earth, outpriced, out priced, rules, landingHeight, allowWaterRetry: false, out _);
+                        raised = Lands(path, in rWay, r.stair ? -1 : r.k, step, candidateEnd, natural, ground, cap, true, width, earthGround, out earth, outpriced, out priced, rules, landingHeight, allowWaterRetry: false, out _);
                         if (priced) continue;
                     }
                     if (raised == null)
@@ -925,7 +941,7 @@ public static partial class StructureEnds
                 // A way within its landing reach of the point the road is pinned to is judged to it
                 // (ToFixed), unless a stair step the search bought lies between (the planner plans the road either side of it apart).
                 if (fixedPoint != null && !r.stair && FixedInReach(candidateEnd, natural, fixedPoint, cap) && !StepBetween(r.k)
-                    && !ToFixed(path, r.k, step, bound, r.way, candidateEnd, fixedPoint, cap, width, rules, landingHeight, sharedHeld.HasValue))
+                    && !ToFixed(path, r.k, step, bound, in rWay, candidateEnd, fixedPoint, cap, width, rules, landingHeight, sharedHeld.HasValue))
                 {
                     System.Threading.Interlocked.Increment(ref t_inSiteFixed ? ref FixedRefusedSite : ref FixedRefusedBuild);
                     t_fixedRefused++;
@@ -934,7 +950,7 @@ public static partial class StructureEnds
                 }
                 float price = Price(Math.Abs(candidateEnd.WaySteps), earth, r.climb, r.pad || !r.clear, r.detour, LowFor(candidateEnd));
                 // Ties go to the earlier way.
-                if (best[kind] is not Met better || Takes(price, r.order, better.Price, bestOrder[kind]))
+                if (curBest is not Met better || Takes(price, r.order, better.Price, heldOrder))
                 {
                     if (unverified)
                     {
@@ -942,8 +958,10 @@ public static partial class StructureEnds
                             continue;
                         candidateEnd = verifiedEnd;
                     }
-                    best[kind] = new Met(candidateEnd, r.way, r.k, raised, overWater, r.pad, !r.clear && !r.stair, price) { Landing = landingHeight };
-                    bestOrder[kind] = r.order;
+                    var won = new Met(candidateEnd, r.way.ToList(), r.k, raised, overWater, r.pad, !r.clear && !r.stair, price) { Landing = landingHeight };
+                    if (kind == 0) { best0 = won; bestOrder0 = r.order; }
+                    else if (kind == 1) { best1 = won; bestOrder1 = r.order; }
+                    else { best2 = won; bestOrder2 = r.order; }
                     // Only whether a way meets the end (any): the first landed is a Best.
                     if (any) break;
                 }
@@ -953,29 +971,31 @@ public static partial class StructureEnds
             // landed, none fitting: a way of a kind with none landed is never passed over), flush is priced as if it were not low,
             // and the end is no low end of a pair (Pair). Every flush way's price carries LowFlushPrice over that, so the cheapest
             // stays the cheapest. One rule, the end's low way its kind.
-            bool lowLands = LowLands(low, lowUp, up => best[up ? Options.UpKind : 1] is not null);
+            bool lowLands = LowLands(low, lowUp, best1.HasValue, best2.HasValue);
             t_lowRepriced = null;
-            if ((low || lowUp) && !lowLands && !any && best[0] is Met flush)
+            if ((low || lowUp) && !lowLands && !any && best0 is Met flush)
             {
                 // Log only (the [ENDPRICE] line): the way the end was met by with the low price, and which way it was low.
-                t_lowRepriced = (new Options(best[0], bestOrder[0], best[1], bestOrder[1], best[2], bestOrder[2], true).Best!.Value.End.WaySteps, lowUp);
-                best[0] = flush with { Price = flush.Price - StairPrice(0, true) + StairPrice(0, false) };
+                t_lowRepriced = (new Options(best0, bestOrder0, best1, bestOrder1, best2, bestOrder2, true).Best!.Value.End.WaySteps, lowUp);
+                best0 = flush with { Price = flush.Price - StairPrice(0, true) + StairPrice(0, false) };
             }
-            ReachedScratch.Return(reached);
-            return new Options(best[0], bestOrder[0], best[1], bestOrder[1], best[2], bestOrder[2], lowLands);
+            return new Options(best0, bestOrder0, best1, bestOrder1, best2, bestOrder2, lowLands);
+            }
+            finally { ReachedScratch.Return(reached); }
         }
         // An adopted end (a shared crossing's, kept as given) is met by its ways as they are, its steps by the one deck flight
         // route as every end's (AsFlights: one owner for an end's steps, ends never met alone included).
         if (adopt) return Cheapest(AsFlights(new List<(End, bool)> { (natural, false), (natural, true) }, natural, ground, most, rules));
         // An end's ways are held to the one cap (MostSteps): an end past it is met by a flight off its deck or not at all.
         // Every way of steps, up or down, met by the one deck flight route (AsFlights), then held to the planned way: a way of steps is laid only where the plan is a way of steps the same way.
-        List<(End end, bool pad)> FillOffered(IEnumerable<(End end, bool pad)> ways, bool capStepCount)
+        List<(End end, bool pad)> FillOffered(List<(End end, bool pad)> raw, bool capStepCount)
         {
             List<(End end, bool pad)> list = OfferedScratch.Rent();
             SiteScope? site = natural.IsStructure ? t_endSite : null;
             EndChoice? only = road.Only;
-            foreach (var w in ways)
+            for (int i = 0; i < raw.Count; i++)
             {
+                var w = raw[i];
                 if (capStepCount && w.end.StepCount > most) continue;
                 if (only is EndChoice o && !(w.end.Steps != 0 ? Math.Sign(o.Steps) == Math.Sign(w.end.Steps) : Planned(w, o))) continue;
                 var cur = w;
@@ -989,13 +1009,27 @@ public static partial class StructureEnds
             }
             return list;
         }
-        List<(End end, bool pad)> offered = FillOffered(Ways(natural, ground, low, look, lowUp, lookUp), capStepCount: true);
+        List<(End end, bool pad)> rawWays = OfferedScratch.Rent();
+        List<(End end, bool pad)> offered;
+        try
+        {
+            FillWays(rawWays, natural, ground, low, look, lowUp, lookUp);
+            offered = FillOffered(rawWays, capStepCount: true);
+        }
+        finally { OfferedScratch.Return(rawWays); }
         Options met;
         try { met = Cheapest(offered); }
         finally { OfferedScratch.Return(offered); }
         if (met.Best is not null) return met;
         // None of the look's ways fits: more steps, the road cut down to their foot, within the structure's most (Flex).
-        List<(End end, bool pad)> flex = FillOffered(Flex(natural, ground, low, look, most, lowUp, lookUp), capStepCount: false);
+        List<(End end, bool pad)> rawFlex = OfferedScratch.Rent();
+        List<(End end, bool pad)> flex;
+        try
+        {
+            FillFlex(rawFlex, natural, ground, low, look, most, lowUp, lookUp);
+            flex = FillOffered(rawFlex, capStepCount: false);
+        }
+        finally { OfferedScratch.Return(rawFlex); }
         Options flexed;
         try { flexed = flex.Count > 0 ? Cheapest(flex) : met; }
         finally { OfferedScratch.Return(flex); }
@@ -1098,6 +1132,96 @@ public static partial class StructureEnds
         };
     }
 
+    /// <summary>The fields of a kept <see cref="Met"/> that <see cref="EndGate"/> and <see cref="Choose"/> actually read:
+    /// no road list, raised-road list or deck flight retained on cached gates.</summary>
+    internal readonly struct GateWay
+    {
+        internal readonly Vector2 Meet;
+        internal readonly float Price;
+        internal readonly short Steps;
+        internal readonly bool Pad;
+
+        internal GateWay(Vector2 meet, float price, int steps, bool pad)
+        {
+            Meet = meet;
+            Price = price;
+            Steps = (short)steps;
+            Pad = pad;
+        }
+    }
+
+    /// <summary>Compact value-type summary of <see cref="Options"/> kept on each <see cref="EndGate"/> (48 bytes, 0 GC refs):
+    /// holds only what <see cref="Pair(in GateOptions, in GateOptions, int, out int)"/> and <see cref="Choose"/> read, with
+    /// absent slots deterministically zeroed.</summary>
+    internal readonly struct GateOptions
+    {
+        private const byte HasFlush = 1, HasDown = 2, HasUp = 4, PadFlush = 8, PadDown = 16, PadUp = 32, FlagLow = 64;
+        private readonly Vector2 m_flushMeet, m_downMeet, m_upMeet;
+        private readonly float m_flushPrice, m_downPrice, m_upPrice;
+        private readonly ushort m_flushOrder, m_downOrder, m_upOrder;
+        private readonly short m_downSteps, m_upSteps;
+        private readonly byte m_flags;
+
+        internal static GateOptions From(in Options o) => new(in o);
+
+        private GateOptions(in Options o)
+        {
+            byte flags = o.Low ? FlagLow : (byte)0;
+            if (o.Flush is Met f)
+            {
+                flags |= HasFlush;
+                if (f.Pad) flags |= PadFlush;
+                m_flushMeet = f.End.Meet;
+                m_flushPrice = f.Price;
+                m_flushOrder = (ushort)Math.Min((uint)o.FlushOrder, ushort.MaxValue);
+            }
+            else { m_flushMeet = default; m_flushPrice = 0f; m_flushOrder = 0; }
+            if (o.Down is Met d)
+            {
+                flags |= HasDown;
+                if (d.Pad) flags |= PadDown;
+                m_downMeet = d.End.Meet;
+                m_downPrice = d.Price;
+                m_downOrder = (ushort)Math.Min((uint)o.DownOrder, ushort.MaxValue);
+                m_downSteps = (short)d.End.WaySteps;
+            }
+            else { m_downMeet = default; m_downPrice = 0f; m_downOrder = 0; m_downSteps = 0; }
+            if (o.Up is Met u)
+            {
+                flags |= HasUp;
+                if (u.Pad) flags |= PadUp;
+                m_upMeet = u.End.Meet;
+                m_upPrice = u.Price;
+                m_upOrder = (ushort)Math.Min((uint)o.UpOrder, ushort.MaxValue);
+                m_upSteps = (short)u.End.WaySteps;
+            }
+            else { m_upMeet = default; m_upPrice = 0f; m_upOrder = 0; m_upSteps = 0; }
+            m_flags = flags;
+        }
+
+        internal bool Low => (m_flags & FlagLow) != 0;
+        internal GateWay? Flush => (m_flags & HasFlush) != 0 ? new GateWay(m_flushMeet, m_flushPrice, 0, (m_flags & PadFlush) != 0) : null;
+        internal GateWay? Down => (m_flags & HasDown) != 0 ? new GateWay(m_downMeet, m_downPrice, m_downSteps, (m_flags & PadDown) != 0) : null;
+        internal GateWay? Up => (m_flags & HasUp) != 0 ? new GateWay(m_upMeet, m_upPrice, m_upSteps, (m_flags & PadUp) != 0) : null;
+
+        private (GateWay? way, int order) SteppedWithOrder => Cheaper(Down, m_downOrder, Up, m_upOrder);
+        internal GateWay? Stepped => SteppedWithOrder.way;
+
+        private static (GateWay? way, int order) Cheaper(GateWay? a, int aOrder, GateWay? b, int bOrder) =>
+            a is not GateWay x ? (b, bOrder) : b is not GateWay y ? (x, aOrder)
+                : y.Price < x.Price - 1e-4f || (y.Price < x.Price + 1e-4f && bOrder < aOrder) ? (y, bOrder) : (x, aOrder);
+
+        internal GateWay? Best
+        {
+            get
+            {
+                var (s, sOrder) = SteppedWithOrder;
+                return Flush is not GateWay f ? s : s is not GateWay st ? f
+                    : st.Price < f.Price - 1e-4f || (st.Price < f.Price + 1e-4f && sOrder < m_flushOrder) ? st : f;
+            }
+        }
+    }
+
     /// <summary>What a low structure met by steps at one end and flush at the other, or by steps down at one and steps up at the
     /// other, costs on top of its two ends' prices (<see cref="Pair"/>): a structure looks best a bit symmetrical, both ends
     /// stepped the same way (their counts may differ) or both flush. Twice <see cref="LowFlushPrice"/>, so that where the other end cannot take steps the low end is met flush too,
@@ -1124,26 +1248,55 @@ public static partial class StructureEnds
     /// </summary>
     private static (Met near, Met far) Pair(Options near, Options far, int rank, out int combinations)
     {
-        Met n = near.Best!.Value, f = far.Best!.Value;
-        bool low = near.Low || far.Low;
-        if (!low)
+        if (!near.Low && !far.Low)
         {
             combinations = 1;
-            return (n, f);
+            return (near.Best!.Value, far.Best!.Value);
         }
-        float Cost(Met a, Met b) => a.Price + b.Price + PairOver(a.End, near.Low, b.End, far.Low);
-        static Met? KindAt(in Options o, int idx) => idx == 0 ? o.Flush : idx == 1 ? o.Down : o.Up;
-        var best = (n, f);
+        var (ia, ib) = PairKinds(GateOptions.From(in near), GateOptions.From(in far), rank, out combinations);
+        if (ia < 0) return (near.Best!.Value, far.Best!.Value);
+        static Met KindAt(in Options o, int idx) => (idx == 0 ? o.Flush : idx == 1 ? o.Down : o.Up)!.Value;
+        return (KindAt(in near, ia), KindAt(in far, ib));
+    }
+
+    /// <summary>What a structure's two ends <paramref name="a"/> and <paramref name="b"/> (each low or not) cost as a pair on top of
+    /// their own prices (<see cref="Pair(Options, Options, int, out int)"/>'s price): at a low structure <see cref="PairCost"/>, and a pair met
+    /// alike flush pays the low flush price once, not at each end (a low structure's ends alike is a strong preference; charged
+    /// at both its low ends it would equal the one-sided price itself, so both ends flush would tie with one end down and the
+    /// other up and lose on earthwork). The price still keeps a lone low end's steps beside an end that is not low.
+    /// Also what a shared landing's far end costs its own structure with that structure's near end (<see cref="WithNear"/>).</summary>
+    private static (GateWay near, GateWay far) Pair(in GateOptions near, in GateOptions far, int rank, out int combinations)
+    {
+        if (!near.Low && !far.Low)
+        {
+            combinations = 1;
+            return (near.Best!.Value, far.Best!.Value);
+        }
+        var (ia, ib) = PairKinds(in near, in far, rank, out combinations);
+        if (ia < 0) return (near.Best!.Value, far.Best!.Value);
+        return (GateKindAt(in near, ia)!.Value, GateKindAt(in far, ib)!.Value);
+    }
+
+    private static GateWay? GateKindAt(in GateOptions o, int idx) => idx == 0 ? o.Flush : idx == 1 ? o.Down : o.Up;
+
+    /// <summary>The one pairing and ranking owner for both <see cref="Options"/> and <see cref="GateOptions"/>: returns the chosen
+    /// (nearKind, farKind) slot indices in 0..2, or (-1, -1) when each end keeps its own <c>Best</c>.</summary>
+    private static (int nearKind, int farKind) PairKinds(in GateOptions near, in GateOptions far, int rank, out int combinations)
+    {
+        GateWay n = near.Best!.Value, f = far.Best!.Value;
+        bool nearLow = near.Low, farLow = far.Low;
+        float Cost(GateWay a, GateWay b) => a.Price + b.Price + PairOver(a.Steps, nearLow, b.Steps, farLow);
+        int bestA = -1, bestB = -1;
         float bestCost = Cost(n, f);
         int chosen = -1, total = 0;
         for (int ia = 0; ia < 3; ia++)
         {
-            if (KindAt(in near, ia) is not Met x) continue;
+            if (GateKindAt(in near, ia) is not GateWay x) continue;
             for (int ib = 0; ib < 3; ib++)
             {
-                if (KindAt(in far, ib) is not Met y) continue;
+                if (GateKindAt(in far, ib) is not GateWay y) continue;
                 float cost = Cost(x, y);
-                if (cost < bestCost - 1e-4f) { best = (x, y); bestCost = cost; chosen = total; }
+                if (cost < bestCost - 1e-4f) { bestA = ia; bestB = ib; bestCost = cost; chosen = total; }
                 total++;
             }
         }
@@ -1151,16 +1304,16 @@ public static partial class StructureEnds
         // structure); elsewhere each end's own cheapest stands, and nothing else is offered.
         bool paired = chosen >= 0;
         combinations = paired ? total : 1;
-        if (rank <= 0 || !paired || total <= 1) return best;
-        var rest = new List<(Met a, Met b, float cost, int order)>(total - 1);
+        if (rank <= 0 || !paired || total <= 1) return (bestA, bestB);
+        var rest = new List<(int a, int b, float cost, int order)>(total - 1);
         int order = 0;
         for (int ia = 0; ia < 3; ia++)
         {
-            if (KindAt(in near, ia) is not Met x) continue;
+            if (GateKindAt(in near, ia) is not GateWay x) continue;
             for (int ib = 0; ib < 3; ib++)
             {
-                if (KindAt(in far, ib) is not Met y) continue;
-                if (order != chosen) rest.Add((x, y, Cost(x, y), order));
+                if (GateKindAt(in far, ib) is not GateWay y) continue;
+                if (order != chosen) rest.Add((ia, ib, Cost(x, y), order));
                 order++;
             }
         }
@@ -1173,17 +1326,13 @@ public static partial class StructureEnds
         return (ra, rb);
     }
 
-    /// <summary>What a structure's two ends <paramref name="a"/> and <paramref name="b"/> (each low or not) cost as a pair on top of
-    /// their own prices (<see cref="Pair(Options, Options, int, out int)"/>'s price): at a low structure <see cref="PairCost"/>, and a pair met
-    /// alike flush pays the low flush price once, not at each end (a low structure's ends alike is a strong preference; charged
-    /// at both its low ends it would equal the one-sided price itself, so both ends flush would tie with one end down and the
-    /// other up and lose on earthwork). The price still keeps a lone low end's steps beside an end that is not low.
-    /// Also what a shared landing's far end costs its own structure with that structure's near end (<see cref="WithNear"/>).</summary>
-    private static float PairOver(End a, bool aLow, End b, bool bLow)
+    private static float PairOver(End a, bool aLow, End b, bool bLow) => PairOver(a.WaySteps, aLow, b.WaySteps, bLow);
+
+    private static float PairOver(int aSteps, bool aLow, int bSteps, bool bLow)
     {
         if (!aLow && !bLow) return 0f;
         static float FlushOver(bool low) => low ? StairPrice(0, true) - StairPrice(0, false) : 0f;
-        return PairCost(a, b) - (a.WaySteps == 0 && b.WaySteps == 0 ? Mathf.Min(FlushOver(aLow), FlushOver(bLow)) : 0f);
+        return PairCost(aSteps, bSteps) - (aSteps == 0 && bSteps == 0 ? Mathf.Min(FlushOver(aLow), FlushOver(bLow)) : 0f);
     }
 
     /// <summary>The least a structure whose near end may be met by <paramref name="near"/>'s ways costs with its far end fixed at
@@ -1208,9 +1357,11 @@ public static partial class StructureEnds
     /// and <see cref="StepDifferencePrice"/> for each step one end lays more than the other (the same count at both ends is
     /// preferred). The one pair price, of a structure's two ends met alone (<see cref="Pair(Options, Options)"/>)
     /// and of one whose end shares a landing with the next structure's (<see cref="Share"/>, through the same pair).</summary>
-    internal static float PairCost(End a, End b) =>
-        (Math.Sign(a.WaySteps) != Math.Sign(b.WaySteps) ? OneSidedPrice : 0f)
-        + StepDifferencePrice * Math.Abs(Math.Abs(a.WaySteps) - Math.Abs(b.WaySteps));
+    internal static float PairCost(End a, End b) => PairCost(a.WaySteps, b.WaySteps);
+
+    private static float PairCost(int aSteps, int bSteps) =>
+        (Math.Sign(aSteps) != Math.Sign(bSteps) ? OneSidedPrice : 0f)
+        + StepDifferencePrice * Math.Abs(Math.Abs(aSteps) - Math.Abs(bSteps));
 
     /// <summary>A crossing's key across a road's plans (its crossings are found afresh for each plan): its two banks as met.</summary>
     internal static (Vector2 from, Vector2 to) PairKey(RoadCrossing c) => (c.FromBank, c.ToBank);
@@ -1378,6 +1529,10 @@ public static partial class StructureEnds
     /// of two ends on a shared landing (<see cref="Share"/>: a pair with that end stepped that way fits), down as up.
     /// </summary>
     internal static bool LowLands(bool low, bool lowUp, Func<bool, bool> lands) => (low || lowUp) && lands(lowUp);
+
+    /// <summary>Zero-allocation overload of <see cref="LowLands(bool, bool, Func{bool, bool})"/> when both directions' landed
+    /// verdicts are already known.</summary>
+    internal static bool LowLands(bool low, bool lowUp, bool downLands, bool upLands) => (low || lowUp) && (lowUp ? upLands : downLands);
 
     /// <summary>
     /// The price of meeting an end one way, the one rule every way is chosen by (<see cref="AtSite(End, bool, Road, Func{Vector2, float}, float, int, bool)"/>,
@@ -1652,25 +1807,33 @@ public static partial class StructureEnds
     internal static IEnumerable<(End end, bool pad)> Ways(End natural, Func<Vector2, float> ground, bool low = false, bool look = false,
         bool lowUp = false, bool lookUp = false)
     {
-        yield return (natural, false);
-        yield return (natural, true);
+        var list = new List<(End end, bool pad)>();
+        FillWays(list, natural, ground, low, look, lowUp, lookUp);
+        return list;
+    }
+
+    private static void FillWays(List<(End end, bool pad)> dst, End natural, Func<Vector2, float> ground, bool low, bool look,
+        bool lowUp, bool lookUp)
+    {
+        dst.Add((natural, false));
+        dst.Add((natural, true));
         for (int row = natural.Steps - 1; row >= 1; row--)
         {
             var landed = new End(natural.Edge, natural.Up, natural.Height, row);
-            yield return (landed, false);
-            yield return (landed, true);
+            dst.Add((landed, false));
+            dst.Add((landed, true));
         }
-        foreach (var way in RowsPast(natural, ground, climb: false, low, look)) yield return way;
+        RowsPast(dst, natural, ground, climb: false, low, look);
         if (natural.Steps != 0)
         {
             var edge = new End(natural.Edge, natural.Up, natural.Height, 0);
-            yield return (edge, false);
-            yield return (edge, true);
+            dst.Add((edge, false));
+            dst.Add((edge, true));
         }
         // Steps up (the mirror): at a deck sunk under the road (lowUp, Low with
         // climb) the rows up off its edge to LowSteps, and at an end the bank takes at grade in reach of the road over it (lookUp)
         // one step up off it for looks.
-        foreach (var way in RowsPast(natural, ground, climb: true, lowUp, lookUp)) yield return way;
+        RowsPast(dst, natural, ground, climb: true, lowUp, lookUp);
     }
 
     /// <summary>
@@ -1680,17 +1843,17 @@ public static partial class StructureEnds
     /// <see cref="LowSteps"/>, and at an end the bank takes at grade one for looks (<paramref name="look"/>). With a
     /// <paramref name="most"/> (<see cref="Flex"/>), those past the look's own up to it. The one loop of both, down and up.
     /// </summary>
-    private static IEnumerable<(End end, bool pad)> RowsPast(End natural, Func<Vector2, float> ground, bool climb, bool low, bool look, int? most = null)
+    private static void RowsPast(List<(End end, bool pad)> dst, End natural, Func<Vector2, float> ground, bool climb, bool low, bool look, int? most = null)
     {
         int run = climb ? 0 : natural.Steps;
         int looks = Mathf.Max(run, low ? LowSteps : look && natural.Steps == 0 ? 1 : 0);
         int first = most == null ? run + 1 : looks + 1, last = most ?? looks;
-        if (first > last || !RowsOffered(natural, ground, climb)) yield break;
+        if (first > last || !RowsOffered(natural, ground, climb)) return;
         for (int row = first; row <= last; row++)
         {
             var end = new End(natural.Edge, natural.Up, natural.Height, climb ? -row : row);
-            yield return (end, false);
-            yield return (end, true);
+            dst.Add((end, false));
+            dst.Add((end, true));
         }
     }
 
@@ -1729,8 +1892,19 @@ public static partial class StructureEnds
     /// (<see cref="RowsOffered"/>), the road at each row's top, along the line, then from its pad.
     /// </summary>
     internal static IEnumerable<(End end, bool pad)> Flex(End natural, Func<Vector2, float> ground, bool low, bool look, int most,
-        bool lowUp = false, bool lookUp = false) =>
-        RowsPast(natural, ground, climb: false, low, look, most).Concat(RowsPast(natural, ground, climb: true, lowUp, lookUp, most));
+        bool lowUp = false, bool lookUp = false)
+    {
+        var list = new List<(End end, bool pad)>();
+        FillFlex(list, natural, ground, low, look, most, lowUp, lookUp);
+        return list;
+    }
+
+    private static void FillFlex(List<(End end, bool pad)> dst, End natural, Func<Vector2, float> ground, bool low, bool look, int most,
+        bool lowUp, bool lookUp)
+    {
+        RowsPast(dst, natural, ground, climb: false, low, look, most);
+        RowsPast(dst, natural, ground, climb: true, lowUp, lookUp, most);
+    }
 
     /// <summary>The most steps an end of <paramref name="crossing"/> may be met by: the one cap of every kit (<see cref="MostEndSteps"/>).</summary>
     internal static int MostSteps(RoadCrossing crossing, WorldGenerator world) => MostEndSteps;
@@ -1775,13 +1949,55 @@ public static partial class StructureEnds
     /// RoadNetworkGenerator.PlanPieces). Null where the road cannot be brought to the foot so: it ends, or the next
     /// structure stands, too near, a ford or a staircase starts under the flight, or a staircase off the line.
     /// </summary>
+    /// <summary>An inline 2..5 point approach polyline returned by <see cref="TryApproach"/> without heap allocation.</summary>
+    internal readonly struct ApproachWay
+    {
+        public readonly Vector2 P0, P1, P2, P3, P4;
+        public readonly int Count;
+
+        public ApproachWay(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, Vector2 p4, int count)
+        {
+            P0 = p0; P1 = p1; P2 = p2; P3 = p3; P4 = p4; Count = count;
+        }
+
+        public Vector2 this[int i] => i switch
+        {
+            0 => P0,
+            1 => P1,
+            2 => P2,
+            3 => P3,
+            4 => P4,
+            _ => throw new ArgumentOutOfRangeException(nameof(i)),
+        };
+
+        public float Length()
+        {
+            float d = 0f;
+            for (int i = 1; i < Count; i++) d += Vector2.Distance(this[i - 1], this[i]);
+            return d;
+        }
+
+        public List<Vector2> ToList()
+        {
+            var list = new List<Vector2>(Count);
+            for (int i = 0; i < Count; i++) list.Add(this[i]);
+            return list;
+        }
+    }
+
     internal static (List<Vector2> way, int k, bool stair, bool clear)? Approach(List<Vector2> path, End end, int at, int step, int bound, bool roadAtBound,
-        bool pad, Func<Vector2, Vector2, bool>? isStep)
+        bool pad, Func<Vector2, Vector2, bool>? isStep) =>
+        TryApproach(path, end, at, step, bound, roadAtBound, pad, isStep, out ApproachWay way, out int k, out bool stair, out bool clear)
+            ? (way.ToList(), k, stair, clear)
+            : null;
+
+    private static bool TryApproach(List<Vector2> path, End end, int at, int step, int bound, bool roadAtBound,
+        bool pad, Func<Vector2, Vector2, bool>? isStep, out ApproachWay way, out int k, out bool stair, out bool clear)
     {
         Vector2 outward = -end.RoadUp, across = new(-outward.y, outward.x);
         float Out(Vector2 p) => Vector2.Dot(p - end.Meet, outward);
         float Across(Vector2 p) => FloatBits.Abs(Vector2.Dot(p - end.Meet, across));
-        Vector2 padEdge = end.Meet + outward * PadLength, padTurn = end.Meet + outward * PadTurn;
+        Vector2 padTurn = end.Meet + outward * PadTurn;
         float further = ApronLength * 1.5f;
         // Off the pad: a road's length from its turn, in front of the foot or else well to its side (a road along a bank
         // slanting past the end), the road from the turn to it nowhere nearer the foot than PadLeave.
@@ -1792,8 +2008,9 @@ public static partial class StructureEnds
             return (Out(p) >= -1f || Across(p) >= 1.5f * PadLength) && d.magnitude >= PadLength && Vector2.Distance(padTurn + d * t, end.Meet) >= PadLeave - 1e-3f;
         }
         bool Clear(Vector2 p) => pad ? OffThePad(p) : Out(p) >= further + 1f;
-        int k = at;
-        bool clear = false, stair = false;
+        k = at;
+        clear = false;
+        stair = false;
         for (int i = at; i >= 0 && i < path.Count && (step > 0 ? i <= bound : i >= bound); i += step)
         {
             if (i != at && (isStep?.Invoke(path[i - step], path[i]) ?? false)) { stair = true; break; }
@@ -1804,23 +2021,37 @@ public static partial class StructureEnds
         if ((reach <= 0.25f && !(pad && clear)) || (pad && !clear && reach < PadTurn - 1e-3f) || (stair ? !pad && Across(path[k]) > reach : !clear && !(roadAtBound && k == bound) && reach < room))
         {
             // Log only (the [ENDS] line): which clause, and what stopped the walk out (a bought stair step, the bound).
-            t_approachWhy = (reach <= 0.25f && !(pad && clear) ? "behind the foot" : pad && !clear && reach < PadTurn - 1e-3f ? "short of the pad turn" : stair ? "stair off the line" : "short of the apron")
-                + (stair ? " at a stair step" : clear ? "" : " at the bound");
-            return null;
+            if (RoadNetworkGenerator.RoadsLog)
+                t_approachWhy = (reach <= 0.25f && !(pad && clear) ? "behind the foot" : pad && !clear && reach < PadTurn - 1e-3f ? "short of the pad turn" : stair ? "stair off the line" : "short of the apron")
+                    + (stair ? " at a stair step" : clear ? "" : " at the bound");
+            way = default;
+            return false;
         }
-        var way = new List<Vector2> { end.Meet };
+        Vector2 p0 = end.Meet, p1 = default, p2 = default, p3 = default, p4 = default;
+        int count = 1;
+        void Push(Vector2 pt)
+        {
+            switch (count++)
+            {
+                case 1: p1 = pt; break;
+                case 2: p2 = pt; break;
+                case 3: p3 = pt; break;
+                default: p4 = pt; break;
+            }
+        }
         if (pad)
         {
-            if (Vector2.Distance(path[k], padTurn) > 0.5f) way.Add(padTurn);
+            if (Vector2.Distance(path[k], padTurn) > 0.5f) Push(padTurn);
         }
         else
         {
             for (float d = ApronLength * 0.5f; d <= ApronLength + 1e-3f; d += ApronLength * 0.5f)
-                if (d < reach - 0.25f) way.Add(end.Meet + outward * d);
-            if (clear && Across(path[k]) > 1f) way.Add(end.Meet + outward * further);
+                if (d < reach - 0.25f) Push(end.Meet + outward * d);
+            if (clear && Across(path[k]) > 1f) Push(end.Meet + outward * further);
         }
-        way.Add(path[k]);
-        return (way, k, stair, clear);
+        Push(path[k]);
+        way = new ApproachWay(p0, p1, p2, p3, p4, count);
+        return true;
     }
 
     /// <summary>
@@ -1861,7 +2092,7 @@ public static partial class StructureEnds
             !Takes(Price(m_steps, earthwork, m_climb, m_offLine, m_detour, m_low), m_order, m_heldPrice, m_heldOrder);
     }
 
-    private static List<(RoadSpatialGrid.RoadPoint at, float to)>? Lands(List<Vector2> path, List<Vector2> way, int k, int step, End end, End natural,
+    private static List<(RoadSpatialGrid.RoadPoint at, float to)>? Lands(List<Vector2> path, in ApproachWay way, int k, int step, End end, End natural,
         Func<Vector2, float> ground, float cap, bool overWater, float width, Func<Vector2, float> earth, out float earthwork,
         in OutpricedCheck outpriced, out bool priced, RoadRules rules, float? landingHeight, bool allowWaterRetry, out bool usedOverWater)
     {
@@ -1959,7 +2190,7 @@ public static partial class StructureEnds
     /// past its return (the heights a landing raises and the roads it raises are fresh), and neither is entered again from inside.</summary>
     /// <summary>A way the end rule's road is brought to (<see cref="AtSite(End, bool, Road, Func{Vector2, float}, float, int, bool)"/>'s
     /// Cheapest), with the least it can cost.</summary>
-    private readonly record struct Reached(int order, End end, bool pad, List<Vector2> way, int k, bool stair, bool clear, float climb, float detour, float least);
+    private readonly record struct Reached(int order, End end, bool pad, ApproachWay way, int k, bool stair, bool clear, float climb, float detour, float least);
 
     /// <summary>Each thread's lists of <see cref="Reached"/> ways, one per end rule running on it (the rule may be asked again
     /// from inside its own landing): the rule priced every way of every end a road's search met with a fresh list and a sorted

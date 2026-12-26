@@ -866,11 +866,14 @@ public static class RoadTerrainModifier
         var onlyCuts = only?.FindAll(rp => rp.cutOnly);
         var onlyEntering = only != null ? Entering(only) : null;
 
+        NearRow near = NearRow.Reusable(fit, cuts, rules.CullFarPoints);
+        NearRow? onlyNear = only != null ? NearRow.Reusable(onlyFit!, onlyCuts!, cull: true) : null;
+
         for (int vz = 0; vz < context.GridSize; vz++)
         {
             float rowZ = context.HeightmapPosition.z + (vz - context.TerrainComp.m_width / 2f) * context.VertexSpacing;
-            var near = new NearRow(fit, cuts, rowZ, rules.CullFarPoints);
-            NearRow? onlyNear = only != null ? new NearRow(onlyFit!, onlyCuts!, rowZ, cull: true) : null;
+            near.Fill(rowZ);
+            onlyNear?.Fill(rowZ);
             for (int vx = 0; vx < context.GridSize; vx++)
             {
                 stats.VerticesChecked++;
@@ -980,20 +983,33 @@ public static class RoadTerrainModifier
     /// each is into (<see cref="RoadSpatialGrid.RoadPoint.location"/>, exact), and its mounds (<see cref="RoadSpatialGrid.RoadPoint.mound"/>)
     /// as one group into no location (<see cref="MoundsGroup"/>): what <see cref="EnteringAt"/> picks from. A road point whose
     /// location is not known is into none.</summary>
+    private static readonly List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)> EmptyEntering = new();
+
     private static List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)> Entering(List<RoadSpatialGrid.RoadPoint> roadPoints)
     {
-        var into = new List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)>();
+        List<(Vector2 location, List<RoadSpatialGrid.RoadPoint> points)>? into = null;
         List<RoadSpatialGrid.RoadPoint>? mounds = null;
-        foreach (RoadSpatialGrid.RoadPoint rp in roadPoints)
+        for (int i = 0; i < roadPoints.Count; i++)
         {
+            RoadSpatialGrid.RoadPoint rp = roadPoints[i];
             if (rp.mound) { (mounds ??= new List<RoadSpatialGrid.RoadPoint>()).Add(rp); continue; }
             if (!rp.intoLocation || !rp.Levelled || float.IsNaN(rp.location.x) || float.IsNaN(rp.location.y)) continue;
-            int k = into.FindIndex(g => g.location.x == rp.location.x && g.location.y == rp.location.y);
+            into ??= new List<(Vector2, List<RoadSpatialGrid.RoadPoint>)>();
+            int k = -1;
+            for (int j = 0; j < into.Count; j++)
+            {
+                Vector2 loc = into[j].location;
+                if (loc.x == rp.location.x && loc.y == rp.location.y) { k = j; break; }
+            }
             if (k < 0) into.Add((rp.location, new List<RoadSpatialGrid.RoadPoint> { rp }));
             else into[k].points.Add(rp);
         }
-        if (mounds != null) into.Add((MoundsGroup, mounds));
-        return into;
+        if (mounds != null)
+        {
+            into ??= new List<(Vector2, List<RoadSpatialGrid.RoadPoint>)>(1);
+            into.Add((MoundsGroup, mounds));
+        }
+        return into ?? EmptyEntering;
     }
 
     private static readonly List<RoadSpatialGrid.RoadPoint> NoPoints = new();
@@ -1157,31 +1173,110 @@ public static class RoadTerrainModifier
         }
     }
 
+    private sealed class NearRowScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly List<RoadSpatialGrid.RoadPoint> CutsBuf = new();
+        public int[] FitBuf = System.Array.Empty<int>();
+
+        public int[] EnsureFit(int n)
+        {
+            if (FitBuf.Length < n) FitBuf = new int[System.Math.Max(n, FitBuf.Length * 2)];
+            return FitBuf;
+        }
+
+        internal override void Clear()
+        {
+            CutsBuf.Clear(); CutsBuf.TrimExcess();
+            FitBuf = System.Array.Empty<int>();
+        }
+    }
+
+    [System.ThreadStatic] private static NearRowScratch? t_nearRowScratch;
+
+    private static NearRowScratch NearRowScratchMine()
+    {
+        NearRowScratch? s = t_nearRowScratch;
+        if (s == null || s.Released) t_nearRowScratch = s = new NearRowScratch();
+        return s;
+    }
+
     /// <summary>A zone's points that can reach a vertex on one row across it (the vertices at one z): what
     /// <see cref="WrittenDelta"/> reads there in their stead, the same ground to the bit. A staircase puts hundreds of cuts
     /// in a zone, and each reaches a few metres.</summary>
     private sealed class NearRow
     {
         private readonly FitPoints m_points;
+        private readonly List<RoadSpatialGrid.RoadPoint>? m_allCuts;
+        private readonly bool m_cull;
         /// <summary>The cuts within their reach of the row, in the zone's order.</summary>
-        public readonly List<RoadSpatialGrid.RoadPoint> Cuts;
+        public List<RoadSpatialGrid.RoadPoint> Cuts;
         /// <summary>The points the fit reads (<see cref="BlendedHeight"/>), by index in the zone's order; null: all of them, where
         /// the far ones are not passed over (RoadRules.CullFarPoints).</summary>
-        public readonly int[]? Fit;
-        public readonly int FitCount;
+        public int[]? Fit;
+        public int FitCount;
 
         public NearRow(FitPoints points, List<RoadSpatialGrid.RoadPoint> cuts, float z, bool cull)
         {
             m_points = points;
-            // A little over each one's reach, for rounding: a point kept that reaches nothing changes nothing.
-            Cuts = cuts.Count == 0 ? cuts : cuts.FindAll(c => FloatBits.Abs(c.p.y - z) <= Mathf.Sqrt(c.w2) * 0.5f + CutBatterReach + 0.01f);
+            m_cull = cull;
+            NearRowScratch scratch = NearRowScratchMine();
+            if (cuts.Count == 0)
+            {
+                Cuts = cuts;
+            }
+            else
+            {
+                List<RoadSpatialGrid.RoadPoint> buf = scratch.CutsBuf;
+                FilterCuts(cuts, z, buf);
+                if (buf.Count == 0) Cuts = NoPoints;
+                else if (buf.Count == cuts.Count) Cuts = cuts;
+                else { Cuts = new List<RoadSpatialGrid.RoadPoint>(buf.Count); Cuts.AddRange(buf); }
+                buf.Clear();
+            }
             if (!cull) return;
-            var fit = new int[points.Count];
+            int[] tmp = scratch.EnsureFit(points.Count);
+            int n = FilterFit(points, z, tmp);
+            if (n == 0) Fit = System.Array.Empty<int>();
+            else { Fit = new int[n]; System.Array.Copy(tmp, Fit, n); }
+            FitCount = n;
+        }
+
+        private NearRow(FitPoints points, List<RoadSpatialGrid.RoadPoint> allCuts, bool cull)
+        {
+            m_points = points;
+            m_allCuts = allCuts;
+            m_cull = cull;
+            Cuts = allCuts.Count == 0 ? allCuts : new List<RoadSpatialGrid.RoadPoint>();
+            Fit = cull ? new int[points.Count] : null;
+        }
+
+        public static NearRow Reusable(FitPoints points, List<RoadSpatialGrid.RoadPoint> allCuts, bool cull) =>
+            new NearRow(points, allCuts, cull);
+
+        public void Fill(float z)
+        {
+            List<RoadSpatialGrid.RoadPoint> allCuts = m_allCuts!;
+            if (allCuts.Count > 0) FilterCuts(allCuts, z, Cuts);
+            if (!m_cull) return;
+            FitCount = FilterFit(m_points, z, Fit!);
+        }
+
+        private static void FilterCuts(List<RoadSpatialGrid.RoadPoint> src, float z, List<RoadSpatialGrid.RoadPoint> dst)
+        {
+            dst.Clear();
+            for (int i = 0; i < src.Count; i++)
+            {
+                RoadSpatialGrid.RoadPoint c = src[i];
+                if (FloatBits.Abs(c.p.y - z) <= CutReach(Mathf.Sqrt(c.w2)) + 0.01f) dst.Add(c);
+            }
+        }
+
+        private static int FilterFit(FitPoints points, float z, int[] dst)
+        {
             int n = 0;
             for (int k = 0; k < points.Count; k++)
-                if ((points.Levelled[k] || points.PaintOnly[k]) && FloatBits.Abs(points.Y[k] - z) <= points.Far[k]) fit[n++] = k;
-            Fit = fit;
-            FitCount = n;
+                if ((points.Levelled[k] || points.PaintOnly[k]) && FloatBits.Abs(points.Y[k] - z) <= points.Far[k]) dst[n++] = k;
+            return n;
         }
 
         /// <summary>Whether any of the points may reach the vertex at <paramref name="vertex"/>, on this row: the vertices an
@@ -1349,12 +1444,20 @@ public static class RoadTerrainModifier
     {
         List<RoadSpatialGrid.RoadPoint> stored = RoadSpatialGrid.GetRoadPointsInZone(zone);
         if (storing == null) return stored;
-        var with = new List<RoadSpatialGrid.RoadPoint>(stored.Count + storing.Added.Count);
-        int me = CrossIslandReads.Me;
-        foreach (RoadSpatialGrid.RoadPoint rp in stored) if (storing.AsItWillStand(rp, me) is RoadSpatialGrid.RoadPoint now) with.Add(now);
         Vector3 centre = ZoneSystem.GetZonePos(zone);
-        foreach (RoadSpatialGrid.RoadPoint rp in storing.Added)
-            if (RoadSpatialGrid.Gathers(centre, rp)) with.Add(rp);
+        List<RoadSpatialGrid.RoadPoint> addedList = storing.Added;
+        int addedCount = 0;
+        for (int i = 0; i < addedList.Count; i++)
+            if (RoadSpatialGrid.Gathers(centre, addedList[i])) addedCount++;
+        var with = new List<RoadSpatialGrid.RoadPoint>(stored.Count + addedCount);
+        int me = CrossIslandReads.Me;
+        for (int i = 0; i < stored.Count; i++)
+            if (storing.AsItWillStand(stored[i], me) is RoadSpatialGrid.RoadPoint now) with.Add(now);
+        if (addedCount > 0)
+        {
+            for (int i = 0; i < addedList.Count; i++)
+                if (RoadSpatialGrid.Gathers(centre, addedList[i])) with.Add(addedList[i]);
+        }
         return with;
     }
 

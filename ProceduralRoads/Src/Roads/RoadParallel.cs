@@ -488,7 +488,16 @@ public static class RoadParallel
         {
             t_mine = this;
             t_background = true;
-            foreach (System.Threading.Tasks.Task task in _queue.GetConsumingEnumerable()) TryExecuteTask(task);
+            while (true)
+            {
+                if (!_queue.TryTake(out System.Threading.Tasks.Task? task))
+                {
+                    // Nothing waits (its pricing is done, or its island): the buffers go until there is work again.
+                    RoadNetworkGenerator.GenerationScratch.ReleaseMine();
+                    if (!_queue.TryTake(out task, System.Threading.Timeout.Infinite)) break;
+                }
+                TryExecuteTask(task);
+            }
             return true;
         });
 

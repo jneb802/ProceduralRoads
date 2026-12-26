@@ -358,10 +358,50 @@ public static partial class RoadStairRuns
             return true;
         }
 
+        /// <summary>The roads each island being built has begun: what an idle spare worker's buffers are kept by (<see cref="RoadBegins"/>).</summary>
+        private static readonly Dictionary<int, int> s_roads = new();
+        /// <summary>The spare workers waiting for work with buffers in hand: a layout goes to one of them before a worker without any
+        /// makes its own.</summary>
+        private static int s_idleHolding;
+#if ROADS_TESTS
+        internal static int IdleHolding { get { lock (s_gate) return s_idleHolding; } }
+#endif
+
+        /// <summary>A road of this thread's island begins (RoadNetworkGenerator.GenerateRoad): a spare worker that last laid for the
+        /// island, and nothing for the whole road before this one, lets go of its buffers, and makes them again when it next lays.</summary>
+        internal static void RoadBegins()
+        {
+            if (Volatile.Read(ref s_open) == null) return;
+            lock (s_gate)
+            {
+                int island = CrossIslandReads.Me;
+                s_roads.TryGetValue(island, out int begun);
+                s_roads[island] = begun + 1;
+                Monitor.PulseAll(s_gate);
+            }
+        }
+
+        /// <summary>Island <paramref name="island"/> is built: a spare worker that last laid for it lets go of its buffers.</summary>
+        internal static void IslandBuilt(int island)
+        {
+            lock (s_gate)
+                if (s_roads.Remove(island)) Monitor.PulseAll(s_gate);
+        }
+
         private static void Work(Opening opening)
         {
             t_opening = opening;
             if (opening.Background) RoadParallel.MarkBackgroundThread();
+            // The island a layout was last laid for here, and its road; none while this thread holds no buffers.
+            (int island, int road)? laidOn = null;
+            void Wait()
+            {
+                if (laidOn is var (island, road) && (!s_roads.TryGetValue(island, out int begun) || begun - road > 1)) { RoadNetworkGenerator.GenerationScratch.ReleaseMine(); laidOn = null; }
+                if (laidOn == null) { Monitor.Wait(s_gate); return; }
+                s_idleHolding++;
+                try { Monitor.Wait(s_gate); }
+                finally { s_idleHolding--; }
+            }
             while (true)
             {
                 Job? job = null;
@@ -371,20 +411,22 @@ public static partial class RoadStairRuns
                     {
                         if (!ReferenceEquals(s_open, opening)) return;
                         while (s_queue.Count > 0 && s_queue.Peek().State != 0) s_queue.Dequeue();
-                        if (s_queue.Count > 0 && RoadParallel.TakeSpare())
+                        if (s_queue.Count > (laidOn == null ? s_idleHolding : 0) && RoadParallel.TakeSpare())
                         {
                             // Only while the generation's memory allows (GenerationMemory.IslandAdmission).
                             if (GenerationMemory.IslandAdmission.Running is { } admission && !admission.MayLayAhead())
                             {
                                 RoadParallel.ReturnSpare();
-                                Monitor.Wait(s_gate);
+                                Wait();
                                 continue;
                             }
                             job = s_queue.Dequeue();
                             job.State = 1;
+                            if (!s_roads.TryGetValue(job.Island, out int begun)) s_roads[job.Island] = begun;
+                            laidOn = (job.Island, begun);
                             break;
                         }
-                        Monitor.Wait(s_gate);
+                        Wait();
                     }
                 }
                 try { Run(job); }

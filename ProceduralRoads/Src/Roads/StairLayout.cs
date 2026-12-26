@@ -132,7 +132,7 @@ public sealed class StairPlan
     /// <summary>Points where the ground covers a walking surface, each with the
     /// height (y) to lower the ground to: a small earthwork that exposes a
     /// buried stretch, applied as a level of radius <see cref="StairLayout.CutRadius"/>.</summary>
-    public List<Vector3> Cuts { get; private set; } = new();
+    public List<Vector3> Cuts { get; internal set; } = new();
     /// <summary>The deepest cut, metres.</summary>
     public float MaxCut;
     /// <summary>Rows laid in a terrace with a battered face beside them (StairLayout.Shape.cs).</summary>
@@ -726,6 +726,11 @@ public static partial class StairLayout
                     n.Parent = null;
                     n.LevelFeet = null;
                     n.LevelJoins = null;
+                    n.WedgeOfIt = null;
+                    n.WedgeReadKinds = null;
+                    n.WedgePlaced = null;
+                    n.WedgeCentres = null;
+                    n.WedgePlacedFrom = null;
                 }
                 pool.m_used = mark.Nodes;
                 if (mark.Readings >= s_ridgeRowSlots && mark.Readings <= pool.m_readingUsed)
@@ -1214,12 +1219,12 @@ public static partial class StairLayout
         if (t_search == null || t_search.Released) t_search = new SearchScratch();
         NodeHeap open = nested ? new NodeHeap() : t_search.Open ??= new NodeHeap();
         StateSet seen = nested ? new StateSet() : t_search.Seen ??= new StateSet();
+        List<Node> children = nested ? new List<Node>(32) : t_search.Children ??= new List<Node>(32);
         t_searching = true;
         try
         {
         // The finish test handed to every expansion: made once a search, not once a piece expanded.
         Func<Node, bool>? finishes = final ? Done : null;
-        var children = new List<Node>();
         int expansions, improved;
         Node? best;
         float startLeft = Remaining(root, route);
@@ -1344,7 +1349,7 @@ public static partial class StairLayout
                 t_unheld = unheldBefore;
                 System.Threading.Interlocked.Add(ref s_supportRefusals, unheldDelta);
             }
-            if (!nested) { t_searching = false; open.Clear(); }
+            if (!nested) { t_searching = false; open.Clear(); children.Clear(); }
         }
     }
 
@@ -1365,10 +1370,12 @@ public static partial class StairLayout
     {
         public NodeHeap? Open;
         public StateSet? Seen;
+        public List<Node>? Children;
         internal override void Clear()
         {
             Open = null;
             Seen = null;
+            Children = null;
         }
     }
 
@@ -1381,8 +1388,12 @@ public static partial class StairLayout
     {
         NodePool.DropThread();
         t_search?.Clear();
+        t_rest?.Clear();
+        t_cutOverWalk?.Clear();
         t_walk = null;
         RoadRidges.ForgetThreadScratch();
+        StairSupport.ForgetThreadScratch();
+        StairEnds.ForgetThreadScratch();
     }
 
     /// <summary>The search's open queue: a binary heap ordered by <see cref="NodeHeap.Less"/> (Score, then Id), whose least comes
@@ -1661,6 +1672,35 @@ public static partial class StairLayout
     /// it lays. The rows of a laid run it carries on (<see cref="CarryLaidRun"/>) are counted beside any dip, not read. The search
     /// asks it only once a stair is laid (<see cref="Node.Stepped"/>): a stair-free start is no staircase yet, and left so, the
     /// road runs on over it; a stair laid after it judges it ended.</summary>
+    private sealed class RestScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly StairPlan Plan = new();
+        public readonly List<Node> Nodes = new(16);
+        public readonly List<StairEnds.Foot> Pieces = new(32);
+        public readonly List<(int i, int j)> Joins = new(64);
+        public readonly List<StairEnds.Foot> Feet = new(8);
+
+        internal override void Clear()
+        {
+            Plan.Pieces.Clear();
+            Plan.Clearances.Clear();
+            Plan.Cuts.Clear();
+            Nodes.Clear();
+            Pieces.Clear();
+            Joins.Clear();
+            Feet.Clear();
+        }
+    }
+
+    [ThreadStatic] private static RestScratch? t_rest;
+
+    private static RestScratch RestScratchMine()
+    {
+        RestScratch? s = t_rest;
+        if (s == null || s.Released) t_rest = s = new RestScratch();
+        return s;
+    }
+
     private static bool PastARestIn(Node node, Node? ender, bool ended, float width, Route route, Func<float, float, float> ground)
     {
         if (!ended) return PastARest(node.Floors, node.BesideMost, node.RunLow, node.RunGround, node.RunGround, route.RestFloors);
@@ -1670,21 +1710,34 @@ public static partial class StairLayout
         if (ender != null && StepFeet(ender, width, route.Kit, ground) is { Length: > 0 } own) enderLevel = own;
         // Judged once per node where the ender adds nothing level (the run as laid up to the node is the whole run).
         if (enderLevel == null && node.RestEnded != 0) return node.RestEnded == 2;
-        var (pieces, joins, carried) = RunTo(node, width, route.Kit, ground);
-        if (enderLevel == null) return RestEndedAt(node, pieces, joins, carried, width, ground, route.RestFloors);
-        // A turn's wedge joins the run it turns off: judged with it, for this ender alone.
-        int from = pieces.Count;
-        pieces.AddRange(enderLevel);
-        joins.AddRange(StairEnds.Joins(pieces, from, pieces.Count));
-        return Judged(pieces, joins, carried, width, ground, route.RestFloors);
+        RestScratch scratch = RestScratchMine();
+        try
+        {
+            int carried = RunTo(node, width, route.Kit, ground, scratch);
+            List<StairEnds.Foot> pieces = scratch.Pieces;
+            List<(int i, int j)> joins = scratch.Joins;
+            if (enderLevel == null) return RestEndedAt(node, pieces, joins, carried, width, ground, route.RestFloors);
+            // A turn's wedge joins the run it turns off: judged with it, for this ender alone.
+            int from = pieces.Count;
+            pieces.AddRange(enderLevel);
+            StairEnds.AppendJoins(pieces, from, pieces.Count, joins);
+            return Judged(pieces, joins, carried, width, ground, route.RestFloors);
+        }
+        finally
+        {
+            scratch.Nodes.Clear();
+            scratch.Pieces.Clear();
+            scratch.Joins.Clear();
+        }
     }
 
     /// <summary>The level run as laid up to <paramref name="node"/> (back to the staircase's start or the laid run it carries on,
     /// <see cref="CarryLaidRun"/>): its steps' level pieces in walk order, their joins (each step's kept once,
     /// <see cref="Node.LevelJoins"/>) and the rows carried.</summary>
-    private static (List<StairEnds.Foot> pieces, List<(int i, int j)> joins, int carried) RunTo(Node node, float width, StairKit kit, Func<float, float, float> ground)
+    private static int RunTo(Node node, float width, StairKit kit, Func<float, float, float> ground, RestScratch scratch)
     {
-        var nodes = new List<Node>();
+        List<Node> nodes = scratch.Nodes;
+        nodes.Clear();
         int carried = 0;
         for (Node? p = node; p != null && p.Floors > 0; p = p.Parent)
         {
@@ -1692,15 +1745,18 @@ public static partial class StairLayout
             nodes.Add(p);
         }
         // Each step's joins onto the run before it, kept once per node (its run before it is the same whoever asks).
-        var pieces = new List<StairEnds.Foot>();
-        var joins = new List<(int i, int j)>();
+        List<StairEnds.Foot> pieces = scratch.Pieces;
+        List<(int i, int j)> joins = scratch.Joins;
+        pieces.Clear();
+        joins.Clear();
         for (int k = nodes.Count - 1; k >= 0; k--)
         {
             int from = pieces.Count;
             pieces.AddRange(StepFeet(nodes[k], width, kit, ground));
             joins.AddRange(nodes[k].LevelJoins ??= StairEnds.Joins(pieces, from, pieces.Count));
         }
-        return (pieces, joins, carried);
+        nodes.Clear();
+        return carried;
     }
 
     /// <summary>The rest judge's verdict on the level run <paramref name="node"/> ends as laid (<see cref="RunTo"/>), kept once
@@ -1711,14 +1767,10 @@ public static partial class StairLayout
         return node.RestEnded == 2;
     }
 
-    /// <summary>Whether any level run on <paramref name="pieces"/> walks past a rest: StairEnds.LevelRuns, all of them the
+    /// <summary>Whether any level run on <paramref name="pieces"/> walks past a rest: StairEnds.AnyPastARest, all of them the
     /// staircase's own.</summary>
-    private static bool Judged(IReadOnlyList<StairEnds.Foot> pieces, IReadOnlyList<(int i, int j)> joins, int carried, float width, Func<float, float, float> ground, int restFloors)
-    {
-        foreach (StairEnds.LevelRun run in StairEnds.LevelRuns(pieces, pieces.Count, width, ground, carried, joins))
-            if (run.IsPastARest(restFloors)) return true;
-        return false;
-    }
+    private static bool Judged(IReadOnlyList<StairEnds.Foot> pieces, IReadOnlyList<(int i, int j)> joins, int carried, float width, Func<float, float, float> ground, int restFloors) =>
+        StairEnds.AnyPastARest(pieces, pieces.Count, width, ground, carried, joins, restFloors);
 
     /// <summary>The footprints of a search node's own level pieces (floors, a turn's fillers) as <see cref="Emit"/> lays them
     /// (<see cref="EmitStep"/>, pieces only: no cuts, no shapes), made once per node: the rest judge reads a level run on them
@@ -1726,11 +1778,26 @@ public static partial class StairLayout
     private static StairEnds.Foot[] StepFeet(Node step, float width, StairKit kit, Func<float, float, float> ground)
     {
         if (step.LevelFeet != null) return step.LevelFeet;
-        var plan = new StairPlan();
-        EmitStep(plan, step, Lanes(width), width, kit, ground, piecesOnly: true);
-        var feet = new List<StairEnds.Foot>();
-        foreach (StairPiece p in plan.Pieces) if (StairEnds.IsLevel(p)) feet.Add(new StairEnds.Foot(p));
-        return step.LevelFeet = feet.ToArray();
+        if (step.Kind == StairPieceKind.Stair && step.Switchback == 0 && step.TurnSteps == 0 && !step.Spaced)
+            return step.LevelFeet = Array.Empty<StairEnds.Foot>();
+        RestScratch scratch = RestScratchMine();
+        StairPlan plan = scratch.Plan;
+        List<StairEnds.Foot> feet = scratch.Feet;
+        plan.Pieces.Clear();
+        feet.Clear();
+        try
+        {
+            EmitStep(plan, step, Lanes(width), width, kit, ground, piecesOnly: true);
+            List<StairPiece> emitted = plan.Pieces;
+            for (int i = 0; i < emitted.Count; i++)
+                if (StairEnds.IsLevel(emitted[i])) feet.Add(new StairEnds.Foot(emitted[i]));
+            return step.LevelFeet = feet.Count == 0 ? Array.Empty<StairEnds.Foot>() : feet.ToArray();
+        }
+        finally
+        {
+            plan.Pieces.Clear();
+            feet.Clear();
+        }
     }
 
     /// <summary>What <paramref name="added"/> floors laid on a run of <paramref name="before"/> floors with no stair between cost
@@ -3500,27 +3567,36 @@ public static partial class StairLayout
         if (fLow >= rTop && rHigh <= fBottom)
         {
             StairSupport.Walk held = PieceWalk(kit, filler.Prefab, filler.Back, filler.Heading, fillerHeight, filler.Across, filler.Depth);
-            Func<float, float, float> cutGround = CutOverWalk(ground, row.Back, Forward(row.LaidHeading), width, PieceRun, row.Low, row.High);
-            if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
-                    b => SupportMeetsPiece(new[] { b }, row.Stair, row.Back, row.LaidHeading, row.Low, width, PieceRun)) is { } supports
-                && (supports.Count == 0 || !SupportMeetsPiece(supports, row.Stair, row.Back, row.LaidHeading, row.Low, width, PieceRun)))
-                return true;
-            (Vector2, float, float, float)? extraLower = !fillerIsCandidate
-                ? (row.Start + Forward(row.Heading) * (PieceRun * 0.5f), row.Heading, width, PieceRun) : null;
-            return bridged = CanArchBridgeOwnWalk(node, held, rTop, width, kit, ground, cutGround, checkCrossAxis: true, extraLower: extraLower);
+            CutOverWalkScratch cutScratch = BindCutOverWalk(ground, row.Back, Forward(row.LaidHeading), width, PieceRun, row.Low, row.High);
+            try
+            {
+                Func<float, float, float> cutGround = cutScratch.Eval;
+                if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
+                        StairSupport.SupportWalkTest.OfPiece(row.Stair, row.Back, row.LaidHeading, row.Low, width, PieceRun)) is { } supports
+                    && (supports.Count == 0 || !SupportMeetsPiece(supports, row.Stair, row.Back, row.LaidHeading, row.Low, width, PieceRun)))
+                    return true;
+                (Vector2, float, float, float)? extraLower = !fillerIsCandidate
+                    ? (row.Start + Forward(row.Heading) * (PieceRun * 0.5f), row.Heading, width, PieceRun) : null;
+                return bridged = CanArchBridgeOwnWalk(node, held, rTop, width, kit, ground, cutGround, checkCrossAxis: true, extraLower: extraLower);
+            }
+            finally { cutScratch.Unbind(); }
         }
         if (rLow >= fTop && fHigh <= rBottom)
         {
             StairSupport.Walk held = SupportWalk(row.Start, row.Heading, row.From, row.Rise, width, row.Kind, kit);
-            Func<float, float, float> cutGround = CutOverWalk(ground, filler.Back, Forward(filler.Heading), filler.Across, filler.Depth, fillerHeight, fillerHeight);
-            FillerPiece lf = filler;
-            if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
-                    b => SupportMeetsPiece(new[] { b }, false, lf.Back, lf.Heading, fillerHeight, lf.Across, lf.Depth)) is { } supports
-                && (supports.Count == 0 || !SupportMeetsPiece(supports, false, filler.Back, filler.Heading, fillerHeight, filler.Across, filler.Depth)))
-                return true;
-            (Vector2, float, float, float)? extraLower = fillerIsCandidate
-                ? (filler.Back + Forward(filler.Heading) * (filler.Depth * 0.5f), filler.Heading, filler.Across, filler.Depth) : null;
-            return bridged = CanArchBridgeOwnWalk(node, held, fTop, width, kit, ground, cutGround, checkCrossAxis: false, extraLower: extraLower);
+            CutOverWalkScratch cutScratch = BindCutOverWalk(ground, filler.Back, Forward(filler.Heading), filler.Across, filler.Depth, fillerHeight, fillerHeight);
+            try
+            {
+                Func<float, float, float> cutGround = cutScratch.Eval;
+                if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
+                        StairSupport.SupportWalkTest.OfPiece(false, filler.Back, filler.Heading, fillerHeight, filler.Across, filler.Depth)) is { } supports
+                    && (supports.Count == 0 || !SupportMeetsPiece(supports, false, filler.Back, filler.Heading, fillerHeight, filler.Across, filler.Depth)))
+                    return true;
+                (Vector2, float, float, float)? extraLower = fillerIsCandidate
+                    ? (filler.Back + Forward(filler.Heading) * (filler.Depth * 0.5f), filler.Heading, filler.Across, filler.Depth) : null;
+                return bridged = CanArchBridgeOwnWalk(node, held, fTop, width, kit, ground, cutGround, checkCrossAxis: false, extraLower: extraLower);
+            }
+            finally { cutScratch.Unbind(); }
         }
         return true;
     }
@@ -3544,44 +3620,91 @@ public static partial class StairLayout
         else if (bLow >= aTop && aHigh <= bBottom) { upper = b; upperH = heightB; lower = a; lowerH = heightA; lowerTop = aTop; lowerIsCandidate = true; }
         else return true;
         StairSupport.Walk held = PieceWalk(kit, upper.Prefab, upper.Back, upper.Heading, upperH, upper.Across, upper.Depth);
-        Func<float, float, float> cutGround = CutOverWalk(ground, lower.Back, Forward(lower.Heading), lower.Across, lower.Depth, lowerH, lowerH);
-        if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
-                b => SupportMeetsPiece(new[] { b }, false, lower.Back, lower.Heading, lowerH, lower.Across, lower.Depth)) is { } supports
-            && (supports.Count == 0 || !SupportMeetsPiece(supports, false, lower.Back, lower.Heading, lowerH, lower.Across, lower.Depth)))
-            return true;
-        (Vector2, float, float, float)? extraLower = lowerIsCandidate
-            ? (lower.Back + Forward(lower.Heading) * (lower.Depth * 0.5f), lower.Heading, lower.Across, lower.Depth) : null;
-        return bridged = CanArchBridgeOwnWalk(node, held, lowerTop, width, kit, ground, cutGround, checkCrossAxis: true, extraLower: extraLower);
+        CutOverWalkScratch cutScratch = BindCutOverWalk(ground, lower.Back, Forward(lower.Heading), lower.Across, lower.Depth, lowerH, lowerH);
+        try
+        {
+            Func<float, float, float> cutGround = cutScratch.Eval;
+            if (StairSupport.SupportBoxesOf(kit, held, ground, cutGround,
+                    StairSupport.SupportWalkTest.OfPiece(false, lower.Back, lower.Heading, lowerH, lower.Across, lower.Depth)) is { } supports
+                && (supports.Count == 0 || !SupportMeetsPiece(supports, false, lower.Back, lower.Heading, lowerH, lower.Across, lower.Depth)))
+                return true;
+            (Vector2, float, float, float)? extraLower = lowerIsCandidate
+                ? (lower.Back + Forward(lower.Heading) * (lower.Depth * 0.5f), lower.Heading, lower.Across, lower.Depth) : null;
+            return bridged = CanArchBridgeOwnWalk(node, held, lowerTop, width, kit, ground, cutGround, checkCrossAxis: true, extraLower: extraLower);
+        }
+        finally { cutScratch.Unbind(); }
     }
+
+    private sealed class CutOverWalkScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public readonly Func<float, float, float> Eval;
+        private Func<float, float, float>? m_ground;
+        private Vector2 m_lowerBack, m_lowerDir, m_right;
+        private float m_halfAcross, m_lowerDepth, m_lowerLow, m_rise;
+
+        public CutOverWalkScratch() => Eval = Evaluate;
+
+        public void Bind(Func<float, float, float> ground, Vector2 lowerBack, Vector2 lowerDir,
+            float lowerAcross, float lowerDepth, float lowerLow, float lowerHigh)
+        {
+            m_ground = ground;
+            m_lowerBack = lowerBack;
+            m_lowerDir = lowerDir;
+            m_right = new Vector2(lowerDir.y, -lowerDir.x);
+            m_halfAcross = lowerAcross * 0.5f;
+            m_lowerDepth = lowerDepth;
+            m_lowerLow = lowerLow;
+            m_rise = lowerHigh - lowerLow;
+        }
+
+        public void Unbind() => m_ground = null;
+
+        internal override void Clear() => m_ground = null;
+
+        private float Evaluate(float x, float z)
+        {
+            Func<float, float, float> ground = m_ground!;
+            float g = ground(x, z);
+            Vector2 d = new Vector2(x, z) - m_lowerBack;
+            float along = Vector2.Dot(d, m_lowerDir), across = Vector2.Dot(d, m_right);
+            float clampedAlong = Mathf.Clamp(along, 0f, m_lowerDepth);
+            float clampedAcross = Mathf.Clamp(across, -m_halfAcross, m_halfAcross);
+            float da = along - clampedAlong;
+            float dr = across - clampedAcross;
+            float dist = Mathf.Sqrt(da * da + dr * dr);
+            if (dist > RoadTerrainModifier.CutBatterReach) return g;
+            float target = m_lowerLow + (m_lowerDepth > 1e-4f ? m_rise * (clampedAlong / m_lowerDepth) : 0f) - CutBelowSurface;
+            // Only cuts where lower itself is buried (AddCuts), clamped to Valheim's terrain edit limit (RoadConstants.TerrainDeltaMin).
+            Vector2 q = m_lowerBack + m_lowerDir * clampedAlong + m_right * clampedAcross;
+            if (ground(q.x, q.y) <= target) return g;
+            float cut = Mathf.Max(target + dist * RoadTerrainModifier.CutBatterSlope, g + RoadConstants.TerrainDeltaMin);
+            return g < cut ? g : cut;
+        }
+    }
+
+    [ThreadStatic] private static CutOverWalkScratch? t_cutOverWalk;
 
     /// <summary>On a 2D heightfield, finished terrain over a lower walked piece cannot stand above that piece's cut height
     /// (AddCuts + CutBatterSlope): when a shaped row (CutFlight) excavates the lower walk into a hillside, an upper row or filler
     /// passing over it is not on natural ground and its support choice must see the lowered terrain (the search judges it as
     /// the build does).</summary>
-    private static Func<float, float, float> CutOverWalk(Func<float, float, float> ground, Vector2 lowerBack, Vector2 lowerDir,
+    private static CutOverWalkScratch BindCutOverWalk(Func<float, float, float> ground, Vector2 lowerBack, Vector2 lowerDir,
         float lowerAcross, float lowerDepth, float lowerLow, float lowerHigh)
     {
-        Vector2 right = new(lowerDir.y, -lowerDir.x);
-        float halfAcross = lowerAcross * 0.5f;
-        float rise = lowerHigh - lowerLow;
-        return (x, z) =>
-        {
-            float g = ground(x, z);
-            Vector2 d = new Vector2(x, z) - lowerBack;
-            float along = Vector2.Dot(d, lowerDir), across = Vector2.Dot(d, right);
-            float clampedAlong = Mathf.Clamp(along, 0f, lowerDepth);
-            float clampedAcross = Mathf.Clamp(across, -halfAcross, halfAcross);
-            float da = along - clampedAlong;
-            float dr = across - clampedAcross;
-            float dist = Mathf.Sqrt(da * da + dr * dr);
-            if (dist > RoadTerrainModifier.CutBatterReach) return g;
-            float target = lowerLow + (lowerDepth > 1e-4f ? rise * (clampedAlong / lowerDepth) : 0f) - CutBelowSurface;
-            // Only cuts where lower itself is buried (AddCuts), clamped to Valheim's terrain edit limit (RoadConstants.TerrainDeltaMin).
-            Vector2 q = lowerBack + lowerDir * clampedAlong + right * clampedAcross;
-            if (ground(q.x, q.y) <= target) return g;
-            float cut = Mathf.Max(target + dist * RoadTerrainModifier.CutBatterSlope, g + RoadConstants.TerrainDeltaMin);
-            return g < cut ? g : cut;
-        };
+        CutOverWalkScratch? s = t_cutOverWalk;
+        if (s == null || s.Released) t_cutOverWalk = s = new CutOverWalkScratch();
+        s.Bind(ground, lowerBack, lowerDir, lowerAcross, lowerDepth, lowerLow, lowerHigh);
+        return s;
+    }
+
+    /// <summary>Zero-allocation single-body counterpart of <see cref="SupportMeetsPiece(IReadOnlyList{StairKeepOut.Box}, bool, Vector2, float, float, float, float)"/>.</summary>
+    internal static bool SupportMeetsPiece(in StairKeepOut.Box box, bool stair, Vector2 back, float heading, float baseHeight, float across, float depth)
+    {
+        Vector2 dir = Forward(heading);
+        int stretches = stair ? ClearanceStretches : 1;
+        for (int i = 0; i < stretches; i++)
+            if (StairKeepOut.BodyMeetsWalk(in box, ClearanceOf(stair, back, dir, heading, baseHeight, across, depth, i))) return true;
+        return false;
     }
 
     /// <summary>Whether any support body in <paramref name="boxes"/> blocks any walking box of a piece, with flush-face
@@ -3595,10 +3718,6 @@ public static partial class StairLayout
         return false;
     }
 
-    /// <summary>Whether a body meets a walk of <paramref name="keepOut"/>. Its own method, so a row that asks for no supports makes no
-    /// closure (<see cref="SupportsClearOfWalks"/> is asked of every row tried).</summary>
-    private static Func<StairKeepOut.Box, bool> MeetsAWalk(StairKeepOut keepOut) => b => !float.IsNaN(keepOut.HighestWalkMetBy(new[] { b }));
-
     /// <summary>Whether the supports of candidate <paramref name="row"/> (and its turn wedge
     /// <paramref name="wedge"/>) stay clear of every other laid staircase's walking box in <paramref name="keepOut"/>
     /// (<see cref="StairKeepOut.Source.Walk"/>), or can span it with a valid arch overpass (<see cref="CanArchBridgeKeepOut"/>).
@@ -3608,11 +3727,11 @@ public static partial class StairLayout
         FillerPiece[]? wedge, Vector2 wedgePivot, float wedgeHeight, Func<float, float, float> ground)
     {
         Vector2 rowMid = row.Start + Forward(row.Heading) * (PieceRun * 0.5f);
+        StairSupport.SupportWalkTest walkTest = StairSupport.SupportWalkTest.OfKeepOut(keepOut);
         if (keepOut.HasWalkUnder(rowMid, row.Heading, width, PieceRun, row.Low))
         {
             StairSupport.Walk held = SupportWalk(row.Start, row.Heading, row.From, row.Rise, width, row.Kind, kit);
-            List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null,
-                MeetsAWalk(keepOut));
+            List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null, in walkTest);
             float hitTop;
             if (supports != null)
             {
@@ -3623,7 +3742,7 @@ public static partial class StairLayout
             {
                 var col = new StairKeepOut.Box(rowMid, Right(row.Heading), width * 0.5f, PieceRun * 0.5f,
                     held.Underside - StairSupport.MostCourses, held.Underside, StructurePieceKind.StairSupport, StairKeepOut.Source.Support);
-                hitTop = keepOut.HighestWalkMetBy(new[] { col });
+                hitTop = keepOut.HighestWalkMetBy(in col);
                 if (float.IsNaN(hitTop)) return false;
             }
             if (!CanArchBridgeKeepOut(keepOut, held, hitTop, kit, ground))
@@ -3634,8 +3753,7 @@ public static partial class StairLayout
             && keepOut.HasWalksNear(rowMid, width + (kit.Cornices ? StairSupport.CorniceCourses : 2f * StairSupport.ArchCourses)))
         {
             StairSupport.Walk held = SupportWalk(row.Start, row.Heading, row.From, row.Rise, width, row.Kind, kit);
-            if (StairSupport.SupportBoxesOf(kit, held, ground, null,
-                    MeetsAWalk(keepOut)) is { Count: > 0 } supports && keepOut.SupportMeetsWalk(supports))
+            if (StairSupport.SupportBoxesOf(kit, held, ground, null, in walkTest) is { Count: > 0 } supports && keepOut.SupportMeetsWalk(supports))
                 return false;
         }
     CheckWedge:
@@ -3647,8 +3765,7 @@ public static partial class StairLayout
                 Vector2 fc = f.Back + Forward(f.Heading) * (f.Depth * 0.5f);
                 if (!keepOut.HasWalkUnder(fc, f.Heading, f.Across, f.Depth, wedgeHeight)) continue;
                 StairSupport.Walk held = PieceWalk(kit, f.Prefab, f.Back, f.Heading, wedgeHeight, f.Across, f.Depth);
-                List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null,
-                MeetsAWalk(keepOut));
+                List<StairKeepOut.Box>? supports = StairSupport.SupportBoxesOf(kit, held, ground, null, in walkTest);
                 float hitTop;
                 if (supports != null)
                 {
@@ -3659,7 +3776,7 @@ public static partial class StairLayout
                 {
                     var col = new StairKeepOut.Box(fc, Right(f.Heading), f.Across * 0.5f, f.Depth * 0.5f,
                         held.Underside - StairSupport.MostCourses, held.Underside, StructurePieceKind.StairSupport, StairKeepOut.Source.Support);
-                    hitTop = keepOut.HighestWalkMetBy(new[] { col });
+                    hitTop = keepOut.HighestWalkMetBy(in col);
                     if (float.IsNaN(hitTop)) return false;
                 }
                 if (!CanArchBridgeKeepOut(keepOut, held, hitTop, kit, ground))
@@ -3679,7 +3796,7 @@ public static partial class StairLayout
         {
             var col = new StairKeepOut.Box(mid, held.Right, width * 0.5f, PieceRun * 0.5f,
                 held.Underside - StairSupport.MostCourses, held.Underside, StructurePieceKind.StairSupport, StairKeepOut.Source.Support);
-            float hitTop = keepOut.HighestWalkMetBy(new[] { col });
+            float hitTop = keepOut.HighestWalkMetBy(in col);
             if (!float.IsNaN(hitTop) && CanArchBridgeKeepOut(keepOut, held, hitTop, route.Kit, ground)) return true;
         }
         float highestLower = float.NegativeInfinity;
@@ -3696,8 +3813,12 @@ public static partial class StairLayout
         }
         if (hitLower == null) return false;
         var lowerRow = new Row(hitLower.Start, hitLower.Heading, hitLower.Kind, hitLower.Parent!.Height, hitLower.Height - hitLower.Parent.Height);
-        Func<float, float, float> cutGround = CutOverWalk(ground, lowerRow.Back, Forward(lowerRow.LaidHeading), width, PieceRun, lowerRow.Low, lowerRow.High);
-        return CanArchBridgeOwnWalk(node, held, highestLower, width, route.Kit, ground, cutGround, checkCrossAxis: false);
+        CutOverWalkScratch cutScratch = BindCutOverWalk(ground, lowerRow.Back, Forward(lowerRow.LaidHeading), width, PieceRun, lowerRow.Low, lowerRow.High);
+        try
+        {
+            return CanArchBridgeOwnWalk(node, held, highestLower, width, route.Kit, ground, cutScratch.Eval, checkCrossAxis: false);
+        }
+        finally { cutScratch.Unbind(); }
     }
 
     /// <summary>Whether (the search judging as the build does) <paramref name="held"/> can bridge over another laid
@@ -3833,13 +3954,18 @@ public static partial class StairLayout
         else if (bLow >= aTop && aHigh <= bBottom) { upper = b; lower = a; lowerTop = aTop; lowerIsCandidate = true; }
         else return false;
         StairSupport.Walk held = SupportWalk(upper.Start, upper.Heading, upper.From, upper.Rise, width, upper.Kind, kit);
-        Func<float, float, float> cutGround = CutOverWalk(ground, lower.Back, Forward(lower.LaidHeading), width, PieceRun, lower.Low, lower.High);
-        if (StairSupport.HangingBodies(kit, held, ground, cutGround) is { } hanging
-            && (hanging.Count == 0 || !PieceMeets(hanging, lower.Stair, lower.Back, lower.LaidHeading, lower.Low, width, PieceRun)))
-            return true;
-        (Vector2, float, float, float)? extraLower = lowerIsCandidate
-            ? (lower.Start + Forward(lower.Heading) * (PieceRun * 0.5f), lower.Heading, width, PieceRun) : null;
-        return bridged = CanArchBridgeOwnWalk(node, held, lowerTop, width, kit, ground, cutGround, checkCrossAxis: false, extraLower: extraLower);
+        CutOverWalkScratch cutScratch = BindCutOverWalk(ground, lower.Back, Forward(lower.LaidHeading), width, PieceRun, lower.Low, lower.High);
+        try
+        {
+            Func<float, float, float> cutGround = cutScratch.Eval;
+            if (StairSupport.HangingBodies(kit, held, ground, cutGround) is { } hanging
+                && (hanging.Count == 0 || !PieceMeets(hanging, lower.Stair, lower.Back, lower.LaidHeading, lower.Low, width, PieceRun)))
+                return true;
+            (Vector2, float, float, float)? extraLower = lowerIsCandidate
+                ? (lower.Start + Forward(lower.Heading) * (PieceRun * 0.5f), lower.Heading, width, PieceRun) : null;
+            return bridged = CanArchBridgeOwnWalk(node, held, lowerTop, width, kit, ground, cutGround, checkCrossAxis: false, extraLower: extraLower);
+        }
+        finally { cutScratch.Unbind(); }
     }
 
     /// <summary>How far a kit's walked pieces' bodies (StairKeepOut.BodyOf: the prefab's measured box) reach under their walk
@@ -4042,47 +4168,91 @@ public static partial class StairLayout
     private static void Emit(StairPlan plan, Node last, Func<float, float, float> ground, float width, StairKit kit, bool sunkFoot = false,
         bool skipMark = false, bool skipCuts = false)
     {
-        var steps = new List<Node>();
+        var steps = new List<Node>(last.Depth > 0 ? last.Depth : 16);
         for (Node? n = last; n != null && n.Parent != null && !n.Placed; n = n.Parent) steps.Add(n);
         steps.Reverse();
 
         int lanes = Lanes(width);
         plan.Width = width;
-        int sunkPieces = 0;
-        // One more stair below the first, a whole step down into the ground, so the
-        // flight comes up out of the road rather than starting on top of it with a
-        // lip (one extra stair clipped down into the earth makes it connect better). Buried on purpose: no earthwork uncovers it.
-        if (sunkFoot && steps.Count > 0 && steps[0].Kind == StairPieceKind.Stair)
+        int estPieces = sunkFoot && steps.Count > 0 && steps[0].Kind == StairPieceKind.Stair ? lanes : 0;
+        int estClearances = estPieces * ClearanceStretches;
+        for (int i = 0; i < steps.Count; i++)
         {
-            Node lowest = steps[0];
-            SinkStep(plan, kit, lowest.Start, lowest.Heading, lowest.Parent!.Height, lanes, ground);
-            sunkPieces = plan.SunkPieces;
+            Node s = steps[i];
+            if (s.Switchback != 0)
+            {
+                estPieces += 2 * lanes;
+                estClearances += 2 * lanes;
+            }
+            else
+            {
+                estPieces += lanes;
+                estClearances += lanes * (s.Kind == StairPieceKind.Stair ? ClearanceStretches : 1);
+                if (s.Spaced) { estPieces += lanes; estClearances += lanes; }
+            }
         }
-        int flight = 0;
-        // Where each step's pieces start and how far the walk has come there (the end guard's reach is measured along it).
-        List<(int piece, float walked)>? walk = skipCuts ? null : new List<(int piece, float walked)>(steps.Count + 1);
-        foreach (Node step in steps)
-        {
-            walk?.Add((plan.Pieces.Count, plan.WalkedLength));
-            Node parent = step.Parent!;
-            plan.MaxBuried = Mathf.Max(plan.MaxBuried, step.Buried);
-            flight = step.Kind == StairPieceKind.Stair && step.Switchback == 0 ? flight + 1 : 0;
-            plan.LongestFlight = Math.Max(plan.LongestFlight, flight);
-            EmitStep(plan, step, lanes, width, kit, ground, piecesOnly: skipMark && skipCuts, skipMark: skipMark, skipCuts: skipCuts);
-        }
+        if (plan.Pieces.Capacity < plan.Pieces.Count + estPieces) plan.Pieces.Capacity = plan.Pieces.Count + estPieces;
+        if (plan.Clearances.Capacity < plan.Clearances.Count + estClearances) plan.Clearances.Capacity = plan.Clearances.Count + estClearances;
 
-        Node first = steps.Count > 0 ? steps[0].Parent! : last;
-        plan.StartsOnFloor = steps.Count > 0 && steps[0].Kind == StairPieceKind.Landing && steps[0].Switchback == 0;
-        plan.SetOffBack = 0;
-        foreach (Node n in steps) plan.SetOffBack = Math.Max(plan.SetOffBack, n.BackRun);
-        plan.StartHeading = steps.Count > 0 ? steps[0].Heading : last.Heading;
-        plan.EndHeading = last.Heading;
-        plan.Rise = last.Height - first.Height;
-        plan.End = new Vector3(last.Edge.x, last.Height, last.Edge.y);
+        int sunkPieces = 0;
+        List<Vector3> origCuts = plan.Cuts;
+        List<Vector3>? scratchCuts = null;
         if (!skipCuts)
         {
-            walk!.Add((plan.Pieces.Count, plan.WalkedLength));
-            GuardEnds(plan, kit, walk, ground, sunkPieces);
+            scratchCuts = CutRowScratch.MineCuts();
+            scratchCuts.Clear();
+            plan.Cuts = scratchCuts;
+        }
+        try
+        {
+            // One more stair below the first, a whole step down into the ground, so the
+            // flight comes up out of the road rather than starting on top of it with a
+            // lip (one extra stair clipped down into the earth makes it connect better). Buried on purpose: no earthwork uncovers it.
+            if (sunkFoot && steps.Count > 0 && steps[0].Kind == StairPieceKind.Stair)
+            {
+                Node lowest = steps[0];
+                SinkStep(plan, kit, lowest.Start, lowest.Heading, lowest.Parent!.Height, lanes, ground);
+                sunkPieces = plan.SunkPieces;
+            }
+            int flight = 0;
+            // Where each step's pieces start and how far the walk has come there (the end guard's reach is measured along it).
+            List<(int piece, float walked)>? walk = skipCuts ? null : new List<(int piece, float walked)>(steps.Count + 1);
+            for (int i = 0; i < steps.Count; i++)
+            {
+                Node step = steps[i];
+                walk?.Add((plan.Pieces.Count, plan.WalkedLength));
+                plan.MaxBuried = Mathf.Max(plan.MaxBuried, step.Buried);
+                flight = step.Kind == StairPieceKind.Stair && step.Switchback == 0 ? flight + 1 : 0;
+                plan.LongestFlight = Math.Max(plan.LongestFlight, flight);
+                EmitStep(plan, step, lanes, width, kit, ground, piecesOnly: false, skipMark: skipMark, skipCuts: skipCuts);
+            }
+
+            Node first = steps.Count > 0 ? steps[0].Parent! : last;
+            plan.StartsOnFloor = steps.Count > 0 && steps[0].Kind == StairPieceKind.Landing && steps[0].Switchback == 0;
+            plan.SetOffBack = 0;
+            for (int i = 0; i < steps.Count; i++) plan.SetOffBack = Math.Max(plan.SetOffBack, steps[i].BackRun);
+            plan.StartHeading = steps.Count > 0 ? steps[0].Heading : last.Heading;
+            plan.EndHeading = last.Heading;
+            plan.Rise = last.Height - first.Height;
+            plan.End = new Vector3(last.Edge.x, last.Height, last.Edge.y);
+            if (!skipCuts)
+            {
+                walk!.Add((plan.Pieces.Count, plan.WalkedLength));
+                GuardEnds(plan, kit, walk, ground, sunkPieces);
+                if (scratchCuts!.Count > 0)
+                {
+                    if (origCuts.Capacity < origCuts.Count + scratchCuts.Count) origCuts.Capacity = origCuts.Count + scratchCuts.Count;
+                    origCuts.AddRange(scratchCuts);
+                }
+            }
+        }
+        finally
+        {
+            if (scratchCuts != null)
+            {
+                plan.Cuts = origCuts;
+                scratchCuts.Clear();
+            }
         }
     }
 
@@ -4094,6 +4264,7 @@ public static partial class StairLayout
     {
         bool mark = !piecesOnly && !skipMark;
         bool cut = !piecesOnly && !skipCuts;
+        bool clear = !piecesOnly;
         Node parent = step.Parent!;
         if (step.Switchback != 0)
         {
@@ -4101,16 +4272,16 @@ public static partial class StairLayout
             // wedge as the search found it.
             if (step.TurnSteps != 0)
             {
-                AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, ground, cut: !piecesOnly);
-                if (step.WedgeShaped && !piecesOnly) AddWedgeShape(plan, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, kit, ground);
+                AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, ground, cut: cut, clear: clear);
+                if (step.WedgeShaped && cut) AddWedgeShape(plan, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, kit, ground);
             }
             // Its rows along the pad's own heading (PadHeading), square to the flight it was searched for.
             float padHeading = step.PadHeading;
             int pad = plan.Pieces.Count;
-            AddRow(plan, kit, StairPieceKind.Landing, kit.Floor, step.Start, padHeading, parent.Height, lanes, ground, mark: !piecesOnly, cut: !piecesOnly);
+            AddRow(plan, kit, StairPieceKind.Landing, kit.Floor, step.Start, padHeading, parent.Height, lanes, ground, mark: mark, cut: cut, clear: clear);
             plan.Pieces[pad].Turn = (0, false);
-            AddRow(plan, kit, StairPieceKind.Landing, kit.Floor, step.Edge, padHeading, parent.Height, lanes, ground, mark: !piecesOnly, cut: !piecesOnly);
-            if (step.Shaped && !piecesOnly)
+            AddRow(plan, kit, StairPieceKind.Landing, kit.Floor, step.Edge, padHeading, parent.Height, lanes, ground, mark: mark, cut: cut, clear: clear);
+            if (step.Shaped && cut)
             {
                 AddShape(plan, step.Start, padHeading, parent.Height, 0f, width, ground);
                 AddShape(plan, step.Edge, padHeading, parent.Height, 0f, width, ground);
@@ -4124,7 +4295,7 @@ public static partial class StairLayout
         if (step.OffSide != 0)
         {
             // A parapet kit's spaced 180: the half row between its squares, at the join this row starts on.
-            if (step.Spaced) AddSpacer(plan, kit, step, parent.Height, lanes, ground, piecesOnly);
+            if (step.Spaced) AddSpacer(plan, kit, step, parent.Height, lanes, ground, mark, cut, clear);
             // Composed turns: the 90 off the square's side, and the small turn's wedge level with the square directly at
             // the side.
             plan.Turns++;
@@ -4135,7 +4306,7 @@ public static partial class StairLayout
             {
                 // Its whole corner filled (StairFiller): turned off
                 // the square's side (WedgeFrom), level with the square.
-                AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, !step.WedgeUp || step.WedgeOffFloor, ground, wholeCorner: true, cut: !piecesOnly);
+                AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, !step.WedgeUp || step.WedgeOffFloor, ground, wholeCorner: true, cut: cut, clear: clear);
             }
         }
         else if (step.TurnSteps != 0 && step.Overlaps)
@@ -4147,13 +4318,13 @@ public static partial class StairLayout
         else if (step.TurnSteps != 0)
         {
             // The wedge, filled with flat pieces level with the top of the piece before, as its row's maker found it.
-            AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, ground, cut: !piecesOnly);
-            if (step.WedgeShaped && !piecesOnly) AddWedgeShape(plan, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, kit, ground);
+            AddWedge(plan, kit, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, ground, cut: cut, clear: clear);
+            if (step.WedgeShaped && cut) AddWedgeShape(plan, step.Pivot, step.WedgeFrom, parent.Height, step.WedgeSteps, width, step.WedgeOffFloor, kit, ground);
         }
         plan.LastRowPieces = plan.Pieces.Count; plan.LastRowClearances = plan.Clearances.Count;
         plan.LastRowKind = step.Kind; plan.LastRowStart = step.Start; plan.LastRowHeading = step.Heading; plan.LastRowHeight = parent.Height;
         int row = plan.Pieces.Count;
-        AddRow(plan, kit, step.Kind, step.Kind == StairPieceKind.Stair ? kit.Stair : kit.Floor, step.Start, step.Heading, parent.Height, lanes, ground, mark: mark, cut: cut);
+        AddRow(plan, kit, step.Kind, step.Kind == StairPieceKind.Stair ? kit.Stair : kit.Floor, step.Start, step.Heading, parent.Height, lanes, ground, mark: mark, cut: cut, clear: clear);
         if (step.Shaped && cut) AddShape(plan, step.Start, step.Heading, parent.Height, step.Kind == StairPieceKind.Stair ? step.Height - parent.Height : 0f, width, ground);
         if (step.TurnSteps != 0 && step.Overlaps) plan.Pieces[row].Turn = (System.Math.Abs(step.TurnSteps), true);
         plan.LastRowPieceCount = plan.Pieces.Count - plan.LastRowPieces; plan.LastRowClearanceCount = plan.Clearances.Count - plan.LastRowClearances;
@@ -4165,11 +4336,11 @@ public static partial class StairLayout
     /// its outside, pivoting on <paramref name="pivot"/>: filled with flat pieces level with the piece before
     /// (<see cref="StairFiller"/>).</summary>
     private static void AddWedge(StairPlan plan, StairKit kit, Vector2 pivot, float from, float height, int turn, float width, bool offFloor,
-        Func<float, float, float> ground, bool wholeCorner = false, bool cut = true)
+        Func<float, float, float> ground, bool wholeCorner = false, bool cut = true, bool clear = true)
     {
         int wedge = plan.Pieces.Count;
         foreach (FillerPiece filler in StairFiller.Choose(pivot, from, turn, width, offFloor, kit.Fillers, wholeCorner))
-            AddPiece(plan, kit, StairPieceKind.Filler, filler.Prefab, filler.Back, filler.Heading, height, filler.Across, filler.Depth, ground, mark: false, cut);
+            AddPiece(plan, kit, StairPieceKind.Filler, filler.Prefab, filler.Back, filler.Heading, height, filler.Across, filler.Depth, ground, mark: false, cut: cut, clear: clear);
         if (plan.Pieces.Count > wedge) plan.Pieces[wedge].Turn = (System.Math.Abs(turn), false);
         plan.Turns++;
         plan.TurnSteps += System.Math.Abs(turn);
@@ -4264,16 +4435,16 @@ public static partial class StairLayout
 
     /// <summary>One row of pieces across the stair.</summary>
     private static void AddRow(StairPlan plan, StairKit kit, StairPieceKind kind, string prefab, Vector2 start, float heading,
-        float baseHeight, int lanes, Func<float, float, float> ground, bool mark, bool cut = true)
+        float baseHeight, int lanes, Func<float, float, float> ground, bool mark, bool cut = true, bool clear = true)
     {
         Vector2 right = Right(heading);
         for (int lane = 0; lane < lanes; lane++)
-            AddPiece(plan, kit, kind, prefab, start + right * ((lane - (lanes - 1) / 2f) * PieceRun), heading, baseHeight, PieceRun, PieceRun, ground, mark, cut);
+            AddPiece(plan, kit, kind, prefab, start + right * ((lane - (lanes - 1) / 2f) * PieceRun), heading, baseHeight, PieceRun, PieceRun, ground, mark, cut, clear);
     }
 
     /// <summary>One piece whose back edge is centred on <paramref name="back"/>, its clearance and cuts.</summary>
     private static void AddPiece(StairPlan plan, StairKit kit, StairPieceKind kind, string prefab, Vector2 back, float heading,
-        float baseHeight, float across, float depth, Func<float, float, float> ground, bool mark, bool cut = true)
+        float baseHeight, float across, float depth, Func<float, float, float> ground, bool mark, bool cut = true, bool clear = true)
     {
         Vector2 dir = Forward(heading);
         Vector2 right = Right(heading);
@@ -4295,7 +4466,7 @@ public static partial class StairLayout
             underside = baseHeight - kit.FloorThickness;
         }
         plan.Pieces.Add(piece);
-        AddClearance(plan, stair, back, dir, heading, baseHeight, across, depth);
+        if (clear) AddClearance(plan, stair, back, dir, heading, baseHeight, across, depth);
         if (cut) AddCuts(plan.Cuts, ref plan.MaxCut, stair, back, dir, right, baseHeight, across, depth, ground);
 
         // How far it stands over the ground, held out from a slope aside: what holds it up is the kit's, laid at first build

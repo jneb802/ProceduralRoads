@@ -82,6 +82,11 @@ public partial class RoadPathfinder
             Array.Copy(from.All, All, count);
             Count = count;
         }
+        public void ClearRefs()
+        {
+            if (Count > 0) Array.Clear(All, 0, Count);
+            Count = 0;
+        }
     }
 
     /// <summary>A search's entries, each kind in rows of its own with no more than that kind takes: a search writes about ten
@@ -146,7 +151,13 @@ public partial class RoadPathfinder
         public long Bytes => 28L * States.All.Length + 32L * Lands.All.Length + 8L * Closed.All.Length + 24L * Waits.All.Length
             + 40L * Founds.All.Length + 4L * Runs.All.Length + 72L * Rest.All.Length + 24L * Began.All.Length;
 
-        public void Clear() => States.Count = Lands.Count = Closed.Count = Waits.Count = Founds.Count = Runs.Count = Rest.Count = Began.Count = 0;
+        public void Clear()
+        {
+            States.Count = Closed.Count = Founds.Count = Runs.Count = Began.Count = 0;
+            Lands.ClearRefs();
+            Waits.ClearRefs();
+            Rest.ClearRefs();
+        }
     }
 
     /// <summary>What a search was asked, as far as another may differ from it and still share its beginning.</summary>
@@ -189,6 +200,7 @@ public partial class RoadPathfinder
         /// <summary>Emptied for another search, its room kept: a search writes a few entries a step, and fresh rows for each were garbage.</summary>
         public void Clear()
         {
+            Asked = null!;
             Entries.Clear();
             Targets.Clear(); m_targetsNoted.Clear(); FarBanks.Clear(); m_order.Clear();
             m_ordered = false;
@@ -221,13 +233,19 @@ public partial class RoadPathfinder
 
     /// <summary>Begins the journal of a search asked so, from the beginning it shares with one before it (<paramref name="resumed"/>);
     /// null where the search is not kept.</summary>
+    private void ReturnSpare(SearchJournal journal)
+    {
+        journal.Clear();
+        if (m_spareJournals.Count < KeptSearches) m_spareJournals.Push(journal);
+    }
+
     private SearchJournal? BeginJournal(JournalAsked asked, Func<Vector2, bool>? targetAllowed, SearchState state, Action<Entry>? reached, out Resumed resumed)
     {
         resumed = default;
         int network = RoadNetworkGenerator.IslandNetworkVersion;
         if (m_journalNetwork != network)
         {
-            foreach (SearchJournal old in m_journals) m_spareJournals.Push(old);
+            foreach (SearchJournal old in m_journals) ReturnSpare(old);
             m_journals.Clear();
             m_journalNetwork = network;
         }
@@ -263,8 +281,8 @@ public partial class RoadPathfinder
         SearchJournal? done = m_journal;
         m_journal = null;
         if (done == null) return;
-        if (done.Iterations <= LeastResumed) { m_spareJournals.Push(done); return; }
-        if (m_journals.Count >= KeptSearches) { m_spareJournals.Push(m_journals[0]); m_journals.RemoveAt(0); }
+        if (done.Iterations <= LeastResumed) { ReturnSpare(done); return; }
+        if (m_journals.Count >= KeptSearches) { ReturnSpare(m_journals[0]); m_journals.RemoveAt(0); }
         m_journals.Add(done);
         if (!SearchStats.Enabled) return;
         long bytes = 0;
@@ -395,7 +413,7 @@ public partial class RoadPathfinder
         for (int i = 0; i < entries.Founds.Count; i++)
         {
             bool waits = !run.Contains(i);
-            m_deferred.Add(waits ? FoundAgain(entries.Founds.All[i]) : null!);
+            m_deferred.Add(waits ? DeferredFromFound(entries.Founds.All[i]) : default);
             if (waits) state.Open.Push((entries.Founds.All[i].Priority, new Vector2i(DeferMark, i)));
         }
         for (int i = 0; i < entries.Rest.Count; i++)
@@ -434,37 +452,38 @@ public partial class RoadPathfinder
     }
 
     /// <summary>A deferred crossing (<see cref="Defer"/>) into the journal: what it was found from, and its price.</summary>
-    private void NoteDeferred(GatedCrossing x)
+    private void NoteDeferred(in DeferredEntry x)
     {
-        var e = new Entry { Kind = Wrote.Deferred, Priority = x.Floor!.Value, Cost = x.Price, Closed = x.FoundAt };
-        if (x.Bridge is var (_, from, leaving, direction))
+        var e = new Entry { Kind = Wrote.Deferred, Priority = x.Floor, Cost = x.Price, Closed = x.FoundAt };
+        if (!x.Viaduct)
         {
-            (e.At, e.From) = (from, new Vector2i(direction.x, direction.y));
-            if (leaving is Vector2 left) (e.Flag, e.X, e.Y) = (true, left.x, left.y);
+            (e.At, e.From) = (x.FromCell, new Vector2i(x.DirX, x.DirY));
+            if (x.HasLeaving) (e.Flag, e.X, e.Y) = (true, x.Leaving.x, x.Leaving.y);
         }
-        else if (x.PendingViaduct is var (stairAt, byStairHere, atStart))
-            (e.At, e.From, e.Stair, e.Flag, e.X) = (x.FromCell, stairAt, (sbyte)(x.Heading + 1), x.FarStair, (byStairHere ? 1 : 0) + (atStart ? 2 : 0));
+        else
+        {
+            (e.At, e.From, e.Stair, e.Flag, e.X) = (x.FromCell, x.StairAt, (sbyte)(x.Heading + 1), x.FarStair, (x.ByStairHere ? 1 : 0) + (x.AtStart ? 2 : 0));
+        }
         m_journal!.Entries.Add(e);
     }
 
-    /// <summary>The crossing <see cref="NoteDeferred"/> noted, as it was found: its terrain from the pathfinder's memos.</summary>
-    private GatedCrossing FoundAgain(in Written.Found e)
+    /// <summary>The deferred crossing <see cref="NoteDeferred"/> noted, restored as a value type without heap allocation.</summary>
+    private static DeferredEntry DeferredFromFound(in Written.Found e)
     {
-        GatedCrossing x;
+        DeferredEntry entry;
         if (e.Stair > 0)
         {
             int d = e.Stair - 1, how = (int)e.X;
-            var (landing, _, a, b) = m_viaducts[e.At].Found[d]!.Value;
-            x = new GatedCrossing(a, b, e.Cost, e.At, landing, d, e.Flag, e.From, (how & 1) != 0, (how & 2) != 0);
+            entry = DeferredEntry.ForViaduct(e.At, d, e.Cost, e.Flag, e.From, (how & 1) != 0, (how & 2) != 0);
         }
         else
         {
             Vector2? leaving = e.Flag ? new Vector2(e.X, e.Y) : null;
-            var direction = new Vector2Int(e.From.x, e.From.y);
-            x = new GatedCrossing(CrossingFactsFor(e.At, leaving, direction), e.Cost, e.At, leaving, direction);
+            entry = DeferredEntry.ForBridge(e.At, leaving, new Vector2Int(e.From.x, e.From.y), e.Cost);
         }
-        (x.Floor, x.FoundAt) = (e.Priority, e.Iteration);
-        return x;
+        entry.Floor = e.Priority;
+        entry.FoundAt = e.Iteration;
+        return entry;
     }
 
     private void NoteStep(Vector2i at, Vector2i from, float cost, float priority, int stair, float stretch) =>

@@ -107,7 +107,7 @@ public static partial class StairLayout
             prev = p;
         }
         if (!any) return null;
-        Walk w = t_walk ??= new Walk();
+        Walk w = t_walk is { Released: false } cur ? cur : t_walk = new Walk();
         w.Count = 0;
         int rows = 0;
         float back = 0f;
@@ -133,26 +133,8 @@ public static partial class StairLayout
 #endif
         RoadRidges.Kind? found = may ? RoadRidges.OnAWalk(w.Points, w.Along, w.Count, slab, w.ReadingIndices, ground, RoadRules.OfNetwork, BiomeAt, ridges, first, start) : null;
 #if ROADS_TESTS
-        if (RidgeMemoCheckForTests)
-        {
-            var walk = new List<Vector2>(w.Count);
-            var heights = new List<float>(w.Count);
-            for (int i = 0; i < w.Count; i++) { walk.Add(w.Points[i]); heights.Add(w.Heights[i]); }
-            var own = new HashSet<Vector2>();
-            for (int i = first; i < walk.Count; i++) if ((walk[i] - start).sqrMagnitude >= 1e-6f) own.Add(walk[i]);
-            RoadRidges.Stretch? fresh = RoadRidges.OnAWalk(walk, heights, p => ground(p.x, p.y), RoadRules.OfNetwork, BiomeAt, ridges, own.Contains);
-            System.Threading.Interlocked.Increment(ref RidgeMemoChecked);
-            if (!may)
-            {
-                if (fresh != null) System.Threading.Interlocked.Increment(ref RidgeMemoDiffered);
-                System.Threading.Interlocked.Increment(ref RidgeShortChecked);
-                return null;
-            }
-            if (fresh?.Kind != found
-                || (fresh != null && (fresh.From != RoadRidges.LastWalkFrom || fresh.To != RoadRidges.LastWalkTo
-                    || fresh.Worst != RoadRidges.LastWalkWorst || fresh.Points.Count != RoadRidges.LastWalkPoints)))
-                System.Threading.Interlocked.Increment(ref RidgeMemoDiffered);
-        }
+        if (RidgeMemoCheckForTests && CheckRidgeMemo(w, first, start, ground, ridges, may, found))
+            return null;
 #endif
         if (found == null) return null;
         if (found == RoadRidges.Kind.Ridge) t_ridgeRows++;
@@ -160,11 +142,36 @@ public static partial class StairLayout
         return found;
     }
 
+#if ROADS_TESTS
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool CheckRidgeMemo(Walk w, int first, Vector2 start, Func<float, float, float> ground, bool ridges, bool may, RoadRidges.Kind? found)
+    {
+        var walk = new List<Vector2>(w.Count);
+        var heights = new List<float>(w.Count);
+        for (int i = 0; i < w.Count; i++) { walk.Add(w.Points[i]); heights.Add(w.Heights[i]); }
+        var own = new HashSet<Vector2>();
+        for (int i = first; i < walk.Count; i++) if ((walk[i] - start).sqrMagnitude >= 1e-6f) own.Add(walk[i]);
+        RoadRidges.Stretch? fresh = RoadRidges.OnAWalk(walk, heights, p => ground(p.x, p.y), RoadRules.OfNetwork, BiomeAt, ridges, own.Contains);
+        System.Threading.Interlocked.Increment(ref RidgeMemoChecked);
+        if (!may)
+        {
+            if (fresh != null) System.Threading.Interlocked.Increment(ref RidgeMemoDiffered);
+            System.Threading.Interlocked.Increment(ref RidgeShortChecked);
+            return true;
+        }
+        if (fresh?.Kind != found
+            || (fresh != null && (fresh.From != RoadRidges.LastWalkFrom || fresh.To != RoadRidges.LastWalkTo
+                || fresh.Worst != RoadRidges.LastWalkWorst || fresh.Points.Count != RoadRidges.LastWalkPoints)))
+            System.Threading.Interlocked.Increment(ref RidgeMemoDiffered);
+        return false;
+    }
+#endif
+
     [ThreadStatic] private static Walk? t_walk;
 
     /// <summary>A row's walk, as <see cref="RoadRidges.OnAWalk"/> reads it (its points, heights and slab reading indices, a point
     /// the row before ends on read once), kept per thread.</summary>
-    private sealed class Walk
+    private sealed class Walk : RoadNetworkGenerator.GenerationScratch
     {
         public Node[] Below = new Node[16];
         public Vector2[] Points = new Vector2[64];
@@ -172,6 +179,12 @@ public static partial class StairLayout
         public float[] Along = new float[64];
         public int[] ReadingIndices = new int[64];
         public int Count;
+
+        internal override void Clear()
+        {
+            Array.Clear(Below, 0, Below.Length);
+            Count = 0;
+        }
 
         public void Row(Vector2 from, Vector2 to, float h0, float h1, RoadRidges.Reading[] slab, int slot, int readings, int groundId)
         {

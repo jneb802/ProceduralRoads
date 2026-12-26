@@ -67,14 +67,14 @@ public static partial class StructureEnds
     /// (<paramref name="step"/>) to its point <paramref name="bound"/> (the fixed point), is planned by the road's own planner and
     /// within <paramref name="cap"/> as the finished road's earthwork is measured.
     /// </summary>
-    private static bool ToFixed(List<Vector2> path, int k, int step, int bound, List<Vector2> way, End end, FixedPoint fixedPoint, float cap, float width, RoadRules rules,
+    private static bool ToFixed(List<Vector2> path, int k, int step, int bound, in ApproachWay way, End end, FixedPoint fixedPoint, float cap, float width, RoadRules rules,
         float? landingHeight = null, bool sharedHeld = false)
     {
         // The land as the planner lays it from the end out (PlanPieces: the joint, the foot, the way, the road on), each point
         // more than half a metre from the last.
         var land = new List<Vector2> { end.Joint };
         void Add(Vector2 p) { if (Vector2.Distance(land[land.Count - 1], p) > 0.5f) land.Add(p); }
-        foreach (Vector2 p in way) Add(p);
+        for (int i = 0; i < way.Count; i++) Add(way[i]);
         for (int i = k + step; i >= 0 && i < path.Count && (step > 0 ? i <= bound : i >= bound); i += step) Add(path[i]);
         if (land.Count < 2) return true;
         // A near end's land runs from the fixed point (the road's start) to the end; a far end's from the end to it.
@@ -137,20 +137,14 @@ public static partial class StructureEnds
     /// (the fixed-point rule, <see cref="ToFixed"/>); null where no way of the end meets it. The gate road is [bank, pinned point]: the gate is
     /// the point itself, not a search cell's centre.
     /// </summary>
-    /// <summary>Cached exact pinned gates keyed by island, network version, terrain/cutoff stamp, planning flags, crossing, end,
+    /// <summary>An exact pinned gate, kept (<see cref="IslandMemos.PinnedGates"/>) by network version, terrain/cutoff stamp, planning flags, crossing, end,
     /// pinned point, and arrival targets so repeated searches and build-time <see cref="PlannedAt"/> checks reuse the exact verdict
     /// without re-running <see cref="AtSite"/> and <see cref="ToFixed"/>.</summary>
-    private static readonly GenerationCache<PinnedGateKey, CachedPinnedGate> s_pinnedGates =
-        new("pinnedGates", 8192, CacheEviction.ClearAll, 1000);
-
-    private sealed class CachedPinnedGate
+    internal sealed class CachedPinnedGate
     {
         internal readonly EndGate? Gate;
         internal CachedPinnedGate(EndGate? gate) => Gate = gate;
     }
-
-    internal static void ForgetPinnedGates() => s_pinnedGates.Clear();
-    internal static void ForgetIslandPinnedGates(int island) => s_pinnedGates.Forget(k => k.Island == island);
 
     private static int PinnedStateFlags() =>
         (RoadSpatialGrid.SuppressWiggle ? 1 : 0)
@@ -162,9 +156,9 @@ public static partial class StructureEnds
         | (RoadGrade.InTrial ? 64 : 0)
         | (RoadSpatialGrid.ShapedBeforeCrossings ? 128 : 0);
 
-    private readonly struct PinnedGateKey : IEquatable<PinnedGateKey>
+    internal readonly struct PinnedGateKey : IEquatable<PinnedGateKey>
     {
-        internal readonly int Island, Network, GroundGen, StateFlags;
+        internal readonly int Network, GroundGen, StateFlags;
         internal readonly object CutoffStamp;
         internal readonly int NaturalSteps, Most, RaiseAtMost, Kind, Style, Kit, BoolFlags;
         internal readonly int FromX, FromY, ToX, ToY, BankX, BankY, PinX, PinY;
@@ -172,10 +166,10 @@ public static partial class StructureEnds
         internal readonly int FairwayX, FairwayY, StartX, StartY, EndX, EndY, IntoX, IntoY;
         internal readonly byte HasFlags;
 
-        internal PinnedGateKey(int island, int network, int groundGen, object cutoffStamp, int stateFlags,
+        internal PinnedGateKey(int network, int groundGen, object cutoffStamp, int stateFlags,
             RoadCrossing c, End natural, Vector2 bank, Vector2 pinned, bool near, RoadLocationProtection.Targets locations, float cap, int most)
         {
-            Island = island; Network = network; GroundGen = groundGen; CutoffStamp = cutoffStamp; StateFlags = stateFlags;
+            Network = network; GroundGen = groundGen; CutoffStamp = cutoffStamp; StateFlags = stateFlags;
             NaturalSteps = natural.Steps; Most = most; RaiseAtMost = c.RaiseAtMost;
             Kind = (int)c.Kind; Style = (int)c.Style; Kit = c.Kit.HasValue ? (int)c.Kit.Value : -1;
             BoolFlags = (near ? 1 : 0) | (c.ValleyJump ? 2 : 0) | (c.OnTops ? 4 : 0) | (c.EndsToWater ? 8 : 0)
@@ -202,7 +196,7 @@ public static partial class StructureEnds
         }
 
         public bool Equals(PinnedGateKey o) =>
-            Island == o.Island && Network == o.Network && GroundGen == o.GroundGen && ReferenceEquals(CutoffStamp, o.CutoffStamp)
+            Network == o.Network && GroundGen == o.GroundGen && ReferenceEquals(CutoffStamp, o.CutoffStamp)
             && StateFlags == o.StateFlags && BoolFlags == o.BoolFlags && HasFlags == o.HasFlags
             && PinX == o.PinX && PinY == o.PinY && BankX == o.BankX && BankY == o.BankY
             && FromX == o.FromX && FromY == o.FromY && ToX == o.ToX && ToY == o.ToY
@@ -219,8 +213,7 @@ public static partial class StructureEnds
         {
             unchecked
             {
-                int h = Island;
-                h = h * 397 ^ Network;
+                int h = Network;
                 h = h * 397 ^ GroundGen;
                 h = h * 397 ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(CutoffStamp);
                 h = h * 397 ^ StateFlags;
@@ -250,10 +243,9 @@ public static partial class StructureEnds
             network = RoadNetworkGenerator.IslandNetworkVersion;
             groundGen = RoadStairRuns.GroundGeneration;
             cutoffStamp = NetworkCutoff.PlanningStamp;
-            s_pinnedGates.Enter(0, world, rules);
-            key = new PinnedGateKey(CrossIslandReads.Me, network, groundGen, cutoffStamp, PinnedStateFlags(),
+            key = new PinnedGateKey(network, groundGen, cutoffStamp, PinnedStateFlags(),
                 crossing, natural, bank, pinned, near, locations, cap, most);
-            if (s_pinnedGates.TryGet(key, out CachedPinnedGate? known))
+            if (IslandMemos.For(world, rules).PinnedGates.TryGet(key, out CachedPinnedGate? known))
             {
                 t_fixedRefused = 0;
                 return known.Gate;
@@ -277,7 +269,7 @@ public static partial class StructureEnds
             && RoadStairRuns.GroundGeneration == groundGen
             && ReferenceEquals(NetworkCutoff.PlanningStamp, cutoffStamp))
         {
-            s_pinnedGates.Set(key, new CachedPinnedGate(gate));
+            IslandMemos.For(world, rules).PinnedGates.Set(key, new CachedPinnedGate(gate));
         }
         return gate;
     }

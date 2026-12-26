@@ -172,10 +172,14 @@ public static partial class RoadStairRuns
     /// one island take 401 s in game; shared through a concurrent
     /// dictionary, the lookups themselves were the cost (slower still).
     /// </summary>
-    private const int TileSize = 32;
+    private const int TileShift = 4, TileSize = 1 << TileShift, TileArea = TileSize * TileSize;
+    private const int TileSlotBits = 11, TileSlots = 1 << TileSlotBits;
     internal sealed class GroundScratch : RoadNetworkGenerator.GenerationScratch
     {
-        public Dictionary<Vector2i, float[]>? Tiles;
+        /// <summary>Direct-mapped cache of <see cref="TileSlots"/> 16x16 m lattice tiles (capped at ~2 MB per worker thread).
+        /// Field name kept as <c>Tiles</c> for GenerationScratchTests reflection.</summary>
+        public float[]?[]? Tiles;
+        public ulong[]? TileKeys;
         public int Generation;
         public WorldGenerator? World;
         public int LastI, LastK;
@@ -187,6 +191,7 @@ public static partial class RoadStairRuns
         internal override void Clear()
         {
             Tiles = null;
+            TileKeys = null;
             World = null;
             Last = null;
             MemoKeys = null;
@@ -268,7 +273,8 @@ public static partial class RoadStairRuns
         if (scratch == null || scratch.Generation != s_generation || !ReferenceEquals(scratch.World, world))
         {
             if (scratch == null || scratch.Released) t_ground = scratch = new GroundScratch();
-            scratch.Tiles = new Dictionary<Vector2i, float[]>(RoadGridComparer.Instance);
+            scratch.Tiles = new float[TileSlots][];
+            scratch.TileKeys = new ulong[TileSlots];
             scratch.Generation = s_generation;
             scratch.World = world;
             scratch.Last = null;
@@ -313,9 +319,9 @@ public static partial class RoadStairRuns
     [ThreadStatic] private static long t_vertexKnown;
     internal static long VertexReadsKnown => t_vertexKnown;
 
-    /// <summary>The tile a lattice index falls in (rounded down; TileSize == 32 == 1 &lt;&lt; 5).</summary>
+    /// <summary>The tile a lattice index falls in (rounded down; TileSize == 16 == 1 &lt;&lt; 4).</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static int TileOf(int i) => i >> 5;
+    private static int TileOf(int i) => i >> TileShift;
 
     private static float Lattice(int i, int k, WorldGenerator world)
     {
@@ -323,19 +329,26 @@ public static partial class RoadStairRuns
         return Read(Tile(ti, tk), (k - tk * TileSize) * TileSize + (i - ti * TileSize), i, k, world);
     }
 
-    /// <summary>This thread's tile (<paramref name="ti"/>, <paramref name="tk"/>), made where it has none.</summary>
+    /// <summary>This thread's tile (<paramref name="ti"/>, <paramref name="tk"/>), made or reused in its direct-mapped slot.</summary>
     private static float[] Tile(int ti, int tk)
     {
         GroundScratch scratch = t_ground!;
         float[]? tile = scratch.Last != null && scratch.LastI == ti && scratch.LastK == tk ? scratch.Last : null;
         if (tile == null)
         {
-            var key = new Vector2i(ti, tk);
-            if (!scratch.Tiles!.TryGetValue(key, out tile))
+            ulong key = (ulong)Geometry2D.CellKey(ti, tk);
+            int slot = (int)((key * 0x9E3779B97F4A7C15UL) >> (64 - TileSlotBits));
+            float[]?[] tiles = scratch.Tiles!;
+            ulong[] tileKeys = scratch.TileKeys!;
+            if (tiles[slot] is float[] hit && tileKeys[slot] == key)
             {
-                tile = new float[TileSize * TileSize];
-                for (int n = 0; n < tile.Length; n++) tile[n] = float.NaN;
-                scratch.Tiles![key] = tile;
+                tile = hit;
+            }
+            else
+            {
+                tile = tiles[slot] ?? (tiles[slot] = new float[TileArea]);
+                for (int n = 0; n < TileArea; n++) tile[n] = float.NaN;
+                tileKeys[slot] = key;
             }
             scratch.Last = tile;
             scratch.LastI = ti;
@@ -4286,8 +4299,9 @@ public static partial class RoadStairRuns
         Func<float, float, float>? ground = null, bool keptGroundFirst = false, StairKeepOut? keepOut = null, bool beyond = true,
         bool verdictOnly = false, bool straight = false)
     {
-        // Every staircase's walk, not a deck flight's alone, out of the bodies laid before it (StairKeepOut.ForWalk).
-        keepOut ??= StairKeepOut.ForRoadStairs(world, out _, rules);
+        // Every staircase's walk, not a deck flight's alone, out of the bodies laid before it (StairKeepOut.ForWalk): those where it, or
+        // the room beyond its ends, stands.
+        keepOut ??= StairKeepOut.ForLaid(plan, world, rules);
         if (verdictOnly)
         {
             if (OnTheGround(plan, world, out why, location, ground, groundRead: false) is string onGround) return onGround;

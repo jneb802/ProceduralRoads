@@ -44,7 +44,15 @@ public static class ManualRoads
     {
         Busy = true;
         try { return append(); }
-        finally { Busy = false; RoadNetworkSync.Publish(); }
+        finally { Busy = false; ForgetSearch(); RoadNetworkSync.Publish(); }
+    }
+    /// <summary>What a manual road's search remembered off the islands (IslandMemos) and this thread's walk of the network go: the
+    /// structures' bodies among them were solved before the road was stored, its bridges' kits and ground not final. As a search begins
+    /// and ends, whatever comes of its plan (one asked to be confirmed is searched again), and as its road is built.</summary>
+    internal static void ForgetSearch()
+    {
+        IslandMemos.End(0);
+        StairKeepOut.ForgetWalks();
     }
     public static ManualRoadDraft Draft(string actor)
     {
@@ -96,6 +104,7 @@ public static class ManualRoads
     {
         Admit();
         Busy = true;
+        ForgetSearch();
         bool prepared = false;
         try
         {
@@ -131,6 +140,7 @@ public static class ManualRoads
     internal static bool EndSearch(bool tell = true)
     {
         bool cancelled = s_cancel?.IsCancellationRequested == true;
+        ForgetSearch();
         RoadNetworkGenerator.UnsealAfterSearch();
         Busy = false;
         s_cancel?.Dispose(); s_cancel = null;
@@ -705,13 +715,14 @@ public static class ManualRoads
     {
         Admit();
         Busy = true;
+        ForgetSearch();
         // Planned in the same heights window and memo as a generation's workers (BiomeBlendedHeight.BeginHeights, the one owner
         // of the natural ground heights a thread read): a rendered-ground read takes its triangle's vertices, and a vertex
         // neighbouring reads share is read from the world once, not again each time (no generation runs meanwhile: Busy).
         WorldGenerator? world = WorldGenerator.instance;
         BiomeBlendedHeight.HeightsWindow? heights = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
         try { return PrepareCore(rules, points, connect, knownIslands, force, fromLocation); }
-        finally { BiomeBlendedHeight.EndHeights(heights); Busy = false; }
+        finally { ForgetSearch(); BiomeBlendedHeight.EndHeights(heights); Busy = false; }
     }
 
     /// <summary>
@@ -1296,7 +1307,9 @@ public static partial class RoadNetworkGenerator
                 lock (m_recordGate) m_roadCrossings.AddRange(crossings);
                 // Its bridges are built now, through the append queue: their kits are chosen with them.
                 ChooseKitsAsBuilt(bridgeAdditions.Values.SelectMany(pieces => pieces), rules);
-                // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier.
+                // Later roads keep clear of its viaducts as they do of a generated road's: none under a deck or through a pier. Each is
+                // solved as it now stands, not as the search had it.
+                ManualRoads.ForgetSearch();
                 LayViaducts(crossings, label, rules);
             }
             lock (m_recordGate) m_roadStartPoints.Add((start, label));

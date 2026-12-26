@@ -106,7 +106,8 @@ internal interface IBudgeted
 /// per-thread cache never contends). Cleared by <see cref="Clear"/> or, stamped, by <see cref="Enter"/> when the settings, the
 /// network version or the world it was made under change. Counted: hits, misses, evictions (entries pushed out by a budget),
 /// clears, size and the peak size; <see cref="GenerationCaches.Report"/> logs one "[cache] name ..." line per name at the end of a
-/// generation (every thread's cache of that name together; peak is the largest one).
+/// generation (every thread's cache of that name together; peak is the largest one). What an island's searches remember together is
+/// an <see cref="IslandCache{TKey, TVal}"/> (<see cref="IslandMemos"/>), reported here with the rest.
 /// </summary>
 internal sealed class GenerationCache<TKey, TVal> : IGenerationCacheStats, IBudgeted where TKey : notnull
 {
@@ -221,28 +222,6 @@ internal sealed class GenerationCache<TKey, TVal> : IGenerationCacheStats, IBudg
     /// <summary>Forgets every entry (the cache keeps its stamp and its counters).</summary>
     internal void Clear() { lock (m_lock) ClearLocked(); }
 
-    /// <summary>Forgets every entry whose key <paramref name="dead"/> holds of (no asker can ask it again: an island's own entries once
-    /// the island is built). Not counted as an eviction or a clear.</summary>
-    internal void Forget(Func<TKey, bool> dead)
-    {
-        lock (m_lock)
-        {
-            int forgotten = 0;
-            for (LinkedListNode<Entry>? node = m_order.First; node != null;)
-            {
-                LinkedListNode<Entry>? next = node.Next;
-                if (dead(node.Value.Key))
-                {
-                    m_map.Remove(node.Value.Key);
-                    m_order.Remove(node);
-                    forgotten++;
-                }
-                node = next;
-            }
-            if (forgotten > 0) Charge(-forgotten);
-        }
-    }
-
     private void ClearLocked()
     {
         if (m_map.Count == 0) return;
@@ -332,6 +311,25 @@ internal static class GenerationCaches
         lock (s_lock) s_all.Add(new WeakReference<IGenerationCacheStats>(cache));
     }
 
+    /// <summary>What the caches let go of since the last report counted, by name (<see cref="Retire"/>).</summary>
+    private static readonly Dictionary<string, (long hit, long miss, long evict, long clears, long size, int peak, int n, string policy, int bytes)> s_retired = new(StringComparer.Ordinal);
+
+    /// <summary><paramref name="cache"/> is let go of for good (an island's end): what it counted stays for the next report.</summary>
+    internal static void Retire(IGenerationCacheStats cache)
+    {
+        lock (s_lock)
+        {
+            if (s_all.RemoveAll(w => !w.TryGetTarget(out IGenerationCacheStats? c) || ReferenceEquals(c, cache)) > 0) Count(s_retired, cache);
+        }
+    }
+
+    private static void Count(IDictionary<string, (long hit, long miss, long evict, long clears, long size, int peak, int n, string policy, int bytes)> by, IGenerationCacheStats c)
+    {
+        c.Take(out long hit, out long miss, out long evict, out long clears, out int size, out int peak);
+        by.TryGetValue(c.Name, out var t);
+        by[c.Name] = (t.hit + hit, t.miss + miss, t.evict + evict, t.clears + clears, t.size + size, Math.Max(t.peak, peak), t.n + 1, c.Policy, c.BytesPerEntry);
+    }
+
     /// <summary>Every cache forgets everything it holds (the settings changed: <see cref="CacheRules.Changed"/>).</summary>
     internal static void ForgetAll()
     {
@@ -355,12 +353,12 @@ internal static class GenerationCaches
         var by = new SortedDictionary<string, (long hit, long miss, long evict, long clears, long size, int peak, int n, string policy, int bytes)>(StringComparer.Ordinal);
         lock (s_lock)
         {
+            foreach (var kv in s_retired) by[kv.Key] = kv.Value;
+            s_retired.Clear();
             for (int i = s_all.Count - 1; i >= 0; i--)
             {
                 if (!s_all[i].TryGetTarget(out IGenerationCacheStats? c)) { s_all.RemoveAt(i); continue; }
-                c.Take(out long hit, out long miss, out long evict, out long clears, out int size, out int peak);
-                by.TryGetValue(c.Name, out var t);
-                by[c.Name] = (t.hit + hit, t.miss + miss, t.evict + evict, t.clears + clears, t.size + size, Math.Max(t.peak, peak), t.n + 1, c.Policy, c.BytesPerEntry);
+                Count(by, c);
             }
         }
         var lines = new List<string>();

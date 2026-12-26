@@ -688,6 +688,34 @@ public class BridgeTests
         finally { TearDownGeneration(); }
     }
 
+    /// <summary>A road that rides another's bridge may write at its banks (RoadNetworkGenerator.UnderAPlannedStructure leaves out its
+    /// own crossings): the bridge is solved before the road is stored, so a walk that first comes near it later reads the bodies one
+    /// that came before would have.</summary>
+    [Fact]
+    public void ABridgeIsSolvedBeforeALaterRoadSharingItIsStored()
+    {
+        var world = new WideRiverWorld();
+        using var scope = new ValheimWorldScope().WithWorld(world);
+        RoadNetworkGenerator.Reset();
+        try
+        {
+            SetPathfinder(Pathfinder(world, true));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 0f), 0f, new Vector2(160f, 0f), 0f, 4f, TestRecord.Current, "first"));
+            RoadCrossing bridge = Assert.Single(RoadNetworkGenerator.LaidStructures());
+            IslandMemos.End(0);
+            int solved = -1;
+            RoadNetworkGenerator.WhileStoringRoad = _ => solved = IslandMemos.Mine.Structures.Count;
+            string before = Key(StairKeepOut.Built(bridge, world, TestRecord.Current));
+            Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 40f), 0f, new Vector2(160f, 40f), 0f, 4f, TestRecord.Current, "second"));
+            Assert.Single(RoadNetworkGenerator.LaidStructures());
+            Assert.Equal(1, solved);
+            Assert.Equal(before, Key(StairKeepOut.OfStructure(bridge, world, whole: true, TestRecord.Current)));
+        }
+        finally { RoadNetworkGenerator.WhileStoringRoad = null; TearDownGeneration(); }
+
+        static string Key(StairKeepOut? k) => string.Join("|", k!.Boxes.Select(b => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind}")));
+    }
+
     // ---- channels and spits ----
 
     /// <summary>Two 4 m deep channels with a low spit between them.</summary>

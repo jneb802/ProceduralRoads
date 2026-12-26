@@ -46,6 +46,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.cs" Link="ModSrc/StructureEnds.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Remembered.cs" Link="ModSrc/StructureEnds.Remembered.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationCache.cs" Link="ModSrc/GenerationCache.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/IslandMemos.cs" Link="ModSrc/IslandMemos.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Flights.cs" Link="ModSrc/StructureEnds.Flights.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Fixed.cs" Link="ModSrc/StructureEnds.Fixed.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Gates.cs" Link="ModSrc/StructureEnds.Gates.cs"/>

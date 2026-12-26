@@ -100,12 +100,13 @@ public static partial class RoadNetworkGenerator
         // own, built exactly as the serial one is; the cost of a pair does not
         // depend on which finder asked.
         var activity=IslandActivity;
-        var sharedCrossings = new RoadPathfinder.IslandCrossingCache();
-        finder.ShareIslandCrossings(sharedCrossings);
-        using var pricers = new System.Threading.ThreadLocal<RoadPathfinder>(
-            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), finder.Rules); f.Activity = activity; f.ShareIslandCrossings(sharedCrossings); return f; }, trackAllValues: true);
-        try
-        {
+        IslandMemos memos = IslandMemos.For(world, finder.Rules);
+        finder.Share(memos);
+        // Only a round's pricing asks them (RoadConnectionPlanner.Begin): made as it begins and let go of as it ends, what they
+        // found of the terrain kept in the island's memos. The roads are then built one after another on this thread's own.
+        System.Threading.ThreadLocal<RoadPathfinder>? pricers = null;
+        System.Threading.ThreadLocal<RoadPathfinder> NewPricers() => new(
+            () => { var f = NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), finder.Rules); f.Activity = activity; f.Share(memos); return f; }, trackAllValues: true);
         // Every pair's price, kept for a location's second attempt (ReachOffLevel): its cheapest road from a location already
         // reached, without searching the pairs again.
         var prices = route.Prices;
@@ -133,7 +134,7 @@ public static partial class RoadNetworkGenerator
             StagedIslands.WaitWhilePaused();
             Vector2 from=Ground(a),to=Ground(b);
             if (OpenSeaOnLine(world,from,to)) return null;
-            var pricer = RoadParallel.PricingWorkers > 1 ? pricers.Value! : finder;
+            var pricer = RoadParallel.PricingWorkers > 1 ? pricers!.Value! : finder;
             searched = true;
             var path=pricer.FindPath(from,to,pricer.PricingIterations,new RoadLocationProtection.Targets(Location(a),Location(b)));
             float? cost = path != null && path.Count>=2 ? pricer.LastPathCost : null;
@@ -171,9 +172,17 @@ public static partial class RoadNetworkGenerator
             if (!round.Connected && round.Connection == null)
             {
                 pricingVersion = IslandNetworkVersion;
-                round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
-                    (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
-                    settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
+                using (pricers = NewPricers())
+                {
+                    try
+                    {
+                        round.Connection = RoadConnectionPlanner.Begin(list,Price,name => GetLocationPriority(name, rules),
+                            (location,result)=>Log.LogDebug($"Road destination {location.Name} at {location.Position}: {result}"),
+                            settled, total => activity?.Pricing(total), () => activity?.Priced(), () => activity?.Stage("Connecting"), rooted);
+                    }
+                    finally { foreach (var pricer in pricers.Values) pricer.LetGo(); }
+                }
+                pricers = null;
                 round.Connected = round.Connection == null;
                 if (!round.Connected) Stepped(priced: true);
             }
@@ -294,11 +303,6 @@ public static partial class RoadNetworkGenerator
             Log.LogDebug(FormattableString.Invariant(
                 $"Replacements, island {islandId}: target {target}, reached first {target - unreachedFirst}, replacements {tried[0]}/{reached[0]} then {tried[1]}/{reached[1]} (tried/reached), chosen reached {reachedNow} of target {target} ({locations.Count} chosen)"));
         }
-        // These are thrown away at the end of this island, so their memo
-        // counters have to be collected before they go.
-        foreach (var pricer in pricers.Values) pricer.FoldTerrainMemoCounters();
-        }
-        finally { finder.ShareIslandCrossings(null); }
     }
 
     /// <summary>

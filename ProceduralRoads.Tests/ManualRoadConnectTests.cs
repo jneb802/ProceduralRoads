@@ -44,11 +44,14 @@ public sealed class ManualRoadConnectTests : IDisposable
         RoadRules.AmbientForTests = Rules;
         RoadNetworkGenerator.ConfigureFinders(f => { f.TerrainVarianceThreshold = 1000f; f.Meander = 0f; });
         ManualRoadCommands.Register();
+        // Every command runs at one time: a second run is within the first's window however long the test takes.
+        ManualRoadCommands.NowForTests = new DateTime(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
     }
 
     public void Dispose()
     {
         ManualRoadCommands.OffMainThread = null;
+        ManualRoadCommands.NowForTests = null;
         RoadRules.AmbientForTests = RoadRules.Ambient with { JoinRetries = _joinRetries };
         RoadRules.AmbientForTests = RoadRules.Plain;
         RoadNetworkGenerator.ConfigureFinders(null);
@@ -85,7 +88,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         var points = new List<Vector2>();
         int n = Mathf.CeilToInt(Vector2.Distance(a, b));
         for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
     }
 
     /// <summary>A trunk along z = 0 at the ground's height, and straight south of the point to connect, a short road on a
@@ -340,6 +343,7 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.True(ManualRoads.Busy);
         // The world holds still while the search runs (as for a generation), and lets go when its result is said.
         Assert.True(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal(JoinHold.Hold.ManualRoad, JoinHold.Now);
         // What the search reads was prepared and sealed on this thread before it was handed off, as for a generation's workers.
         Assert.True(LocationLevelling.Sealed);
         Assert.Equal(appends, RoadSpatialGrid.AppendCount);

@@ -17,6 +17,18 @@ public class StairStructuresTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
+    /// <summary>An earlier format's record with no staircases reads as none; one that holds any is not read.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public void AnEarlierFormatIsReadOnlyAsAnEmptyList(int version)
+    {
+        byte[] Record(int runs) => BitConverter.GetBytes(version).Concat(BitConverter.GetBytes(runs)).ToArray();
+        Assert.Empty(StairStructures.Parse(Record(0)));
+        Assert.Throws<InvalidDataException>(() => StairStructures.Parse(Record(1)));
+    }
+
     /// <summary>The flight's own ground (<see cref="Ground"/>), so its kit lays its supports over the dip on it.</summary>
     private sealed class FlightWorld : SyntheticWorld
     {
@@ -204,6 +216,75 @@ public class StairStructuresTests : IDisposable
         Assert.NotNull(over);
         Assert.Contains(second, over!);
         Assert.DoesNotContain(first, over!);
+    }
+
+    /// <summary>Whatever staircase is swapped, taken away or settled, the cut floor is the one made afresh of the runs that stand, at every
+    /// vertex, on a hidden island as off one, and read before the swap (WalkFloor) as after it; and only the pieces near the change are gone
+    /// over for it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void TheCutFloorChangesOnlyUnderTheStaircaseThatChanged(int island)
+    {
+        // A flight cut back to its first pieces, beside, over and far from others.
+        static StairRun At(float x, float z, int pieces = int.MaxValue)
+        {
+            StairPlan plan = StairLayout.Build(new Vector2(x, z), new Vector2(x, z + 40f), (px, pz) => Ground(px, pz - z));
+            Assert.True(plan.Reached, plan.Reason);
+            StairRun run = StairRun.FromPlan(new Vector2(x, z), new Vector2(x, z + 40f), 2f, plan);
+            if (pieces < run.Pieces.Count) run.Pieces.RemoveRange(pieces, run.Pieces.Count - pieces);
+            return run;
+        }
+        if (island != 0) CrossIslandReads.Hide(island);
+        try
+        {
+            CrossIslandReads.On(island, () =>
+            {
+                Dictionary<(int, int), float> Read(StairStructures.WalkFloor? trial = null)
+                {
+                    var floors = new Dictionary<(int, int), float>();
+                    for (int x = -8; x <= 400; x++)
+                        for (int z = -8; z <= 60; z++)
+                            if (StairStructures.CutFloor(new Vector2(x, z), trial) is float floor && !float.IsNegativeInfinity(floor)) floors[(x, z)] = floor;
+                    return floors;
+                }
+                void AsMadeAfresh(string when)
+                {
+                    var afresh = new StairStructures.WalkFloor(StairStructures.Runs).Floors.ToDictionary(f => f.Key, f => f.Value.floor);
+                    Assert.True(afresh.Count > 0 && afresh.OrderBy(f => f.Key).SequenceEqual(Read().OrderBy(f => f.Key)), when);
+                }
+                StairRun first = At(0f, 0f);
+                var far = Enumerable.Range(2, 8).Select(i => At(40f * i, 0f)).ToList();
+                foreach (StairRun run in new[] { first, At(1f, 3f), At(3f, -4f) }.Concat(far)) StairStructures.Add(run);
+                AsMadeAfresh("added");
+                int all = StairStructures.Runs.Sum(r => r.Pieces.Count);
+
+                StairRun trimmed = At(0f, 0f, 12);
+                StairStructures.WalkPiecesForTests = 0;
+                var trial = Read(new StairStructures.WalkFloor(Array.Empty<StairRun>(), first, trimmed));
+                long trialPieces = StairStructures.WalkPiecesForTests;
+                StairStructures.WalkPiecesForTests = 0;
+                Assert.True(StairStructures.Swap(first, trimmed, RoadRules.Default));
+                Assert.Equal(trialPieces, StairStructures.WalkPiecesForTests);
+                Assert.True(trialPieces < all * 6 / 10, $"{trialPieces} pieces gone over of {all} standing");
+                AsMadeAfresh("swapped");
+                Assert.True(trial.OrderBy(f => f.Key).SequenceEqual(Read().OrderBy(f => f.Key)));
+
+                StairStructures.WalkPiecesForTests = 0;
+                StairStructures.Forget(new[] { far[3] });
+                Assert.InRange(StairStructures.WalkPiecesForTests, 1, far[3].Pieces.Count);
+                AsMadeAfresh("one gone");
+                StairStructures.SettleOnFinishedGround((x, z) => Ground(x, z) + 1.5f, island: island);
+                AsMadeAfresh("settled");
+                return 0;
+            });
+            if (island != 0)
+            {
+                StairStructures.ForgetOn(t => t == island, _ => false, null, neverShown: true);
+                Assert.Equal(float.NegativeInfinity, CrossIslandReads.On(island, () => StairStructures.CutFloor(new Vector2(80f, 2f))));
+            }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }
 
     /// <summary>A staircase an island hidden while it builds adds is in no read of the runs off a worker (the runs, the save,

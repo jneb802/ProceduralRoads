@@ -45,7 +45,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - 8f;
         var points = new List<Vector2> { new(-20f, 26f), new(0f, 26f), new(20f, 26f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         try
         {
             Assert.True(Vector2.Distance(landing, new Vector2(0f, 26f)) > RoadNetworkGenerator.LandingReach, "the road is on the landing");
@@ -79,7 +79,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, below) / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         try
         {
             Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
@@ -112,7 +112,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + below / RoadGrade.Configured : ring + 2f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         var saved = RoadNetworkGenerator.ReachedLocations();
         long revision = RoadNetworkGenerator.ReachedLocationsRevision;
         int offLevel = RoadNetworkGenerator.ReachedOffLevelCount;
@@ -249,7 +249,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         Vector2 door = crypt.Shape.Landing;
         float under = crypt.Ground(door.x, door.y) - 8f;
         var points = new List<Vector2> { door + new Vector2(4f, -20f), door + new Vector2(4f, 0f), door + new Vector2(4f, 20f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         try
         {
             Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
@@ -281,7 +281,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
         float z = atStandOff ? ring + Mathf.Max(0f, above) / RoadGrade.Configured : 12.5f;
         var points = new List<Vector2> { new(-20f, z), new(0f, z), new(20f, z) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), 4f, 40f, false));
         try
         {
             Assert.True(12.5f <= ring + RoadNetworkGenerator.ReachPastEdge, "12.5 m out is past the ring's reach");
@@ -391,7 +391,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
             {
                 // A short stretch across the bearing, so none of it strays past 30 m.
                 var points = new List<Vector2> { new(-1f, -z), new(0f, -z), new(1f, -z) };
-                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), 4f, 40f, false));
                 Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, TestRecord.Current, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
                 RoadSpatialGrid.Clear();
             }
@@ -426,7 +426,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
             foreach (var (z, reached) in new[] { (ring + RoadNetworkGenerator.StandOffPastRing, false), (ring + 21f / RoadGrade.Configured, true) })
             {
                 var points = new List<Vector2> { new(-1f, -z), new(0f, -z), new(1f, -z) };
-                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), 4f, 40f, false));
                 Assert.True(reached == RoadNetworkGenerator.Reached(Vector3.zero, 8f, TestRecord.Current, "MwlFixtureFort"), $"network {z - ring:F1} m past the ring");
                 RoadSpatialGrid.Clear();
             }
@@ -480,7 +480,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - 8f;
         var points = new List<Vector2> { landing + new Vector2(-2f, 0f), landing, landing + new Vector2(2f, 0f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         try
         {
             Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
@@ -521,7 +521,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
                 Assert.InRange(z, ring + 8f / RoadGrade.Configured, ring + 8f / RoadGrade.Configured + RoadNetworkGenerator.ReachPastEdge);
                 var points = new List<Vector2> { start, new(0f, (start.y + z) / 2f), new(0f, z) };
                 var plan = new RoadSpatialGrid.PlannedPath(points, new List<float> { ground, ground, ground + held },
-                    points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false);
+                    4f, 40f, false);
                 refused = RoadNetworkGenerator.EndNotLevel(points, new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadStairSpan>(),
                     start, 0f, centre, 10f, false, true, TestRecord.Current);
                 if (refused != null) return false;

@@ -63,7 +63,7 @@ public sealed class WayInStoredIntoItsLocationTests : IDisposable
     public void AWayInAtEitherEndIsBuiltAtItsStoredHeightInItsLocation(bool atStart)
     {
         var points = Enumerable.Range(0, 36).Select(k => new Vector2(0f, 5f + k)).ToList();
-        var plan = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Road), points.ConvertAll(_ => default(RoadPointDebugInfo)), Width, 35f, false)
+        var plan = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Road), Width, 35f, false)
             { Locations = WayInTargets(atStart) };
 
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan }, intoLocation: true, ownChecked: true);

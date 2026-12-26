@@ -7,7 +7,7 @@ namespace ProceduralRoads;
 /// <summary>
 /// road_viaducts: the network's Dvergr viaducts (DvergrViaduct) with where to stand
 /// to see them. Read-only. Registered only with PROCEDURALROADS_DEV_COMMANDS on
-/// (<see cref="ConsoleCommands.DevCommands"/>, the switch the staircase and location commands read too); off by default.
+/// (<see cref="DevBuild.Commands"/>, the switch the staircase and location commands read too); off by default.
 /// </summary>
 public static class ViaductCommands
 {

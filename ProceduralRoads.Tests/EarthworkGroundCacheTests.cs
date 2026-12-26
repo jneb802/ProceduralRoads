@@ -51,7 +51,7 @@ public sealed class EarthworkGroundCacheTests : IDisposable
             points.Add(p);
             heights.Add(world.GetHeight(p.x, p.y) + lift + 4f * Mathf.Sin(t * 2.3f));
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 60f, false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth, 60f, false);
     }
 
     /// <summary>The same measurement with the ground read straight from its owner every time

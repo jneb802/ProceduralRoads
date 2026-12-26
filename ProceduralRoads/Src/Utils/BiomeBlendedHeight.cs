@@ -375,10 +375,10 @@ public static class BiomeBlendedHeight
             int slot = cz * m_columns + cx;
             if (m_has[slot] && m_x[slot] == ix && m_z[slot] == iz)
             {
-                Hits++;
+                DevBuild.Add(ref Hits);
                 return m_biome[slot];
             }
-            Reads++;
+            DevBuild.Add(ref Reads);
             Heightmap.Biome biome = world.GetBiome(x, z);
             m_x[slot] = ix;
             m_z[slot] = iz;

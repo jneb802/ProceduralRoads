@@ -440,7 +440,7 @@ public class TowerPlacedFirstTests : IDisposable
         // to no grade here: only its end matters).
         var path = Enumerable.Range(0, 7).Select(k => At(RoadPathfinder.CellSize * (6 - k))).ToList();
         var points = Enumerable.Range(0, 49).Select(k => At(48 - k)).ToList();
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(q => Ground(q.x, q.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(q => Ground(q.x, q.y)),
             RoadConstants.RoadWidth, 48f, true);
         var plans = new List<RoadSpatialGrid.PlannedPath> { piece };
         bool entered = RoadNetworkGenerator.PlanEntry(placedLocation, false, path, plans, new List<RoadStairSpan>(), new List<RoadCrossing>(), 4f,

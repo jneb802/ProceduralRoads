@@ -243,7 +243,6 @@ public sealed class SpiralArchOverpassTests : IDisposable
         var ownRoad = new RoadSpatialGrid.PlannedPath(
             new List<Vector2> { new(0f, -20f), new(0f, 0f), new(0f, 20f) },
             new List<float> { 20f, 20f, 20f },
-            new List<RoadPointDebugInfo>(),
             RoadConstants.RoadWidth,
             40f,
             false);

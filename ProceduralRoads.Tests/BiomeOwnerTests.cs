@@ -34,7 +34,7 @@ public class BiomeOwnerTests
     {
         ["Utils/BiomeBlendedHeight.cs"] = "the corner biomes the game blends a point's ground from (the blended height, and the weights a rule asks for only through RoadBiome.GroundAt)",
         ["Utils/ConsoleCommands.cs"] = "a console command printing the biome, not a rule",
-        ["Utils/StairCommands.cs"] = "a console command counting a staircase's biomes, not a rule",
+        ["Debug/StairCommands.cs"] = "a console command counting a staircase's biomes, not a rule",
     };
 
     /// <summary>The most entries <see cref="Known"/> may have: lower it as entries go, never raise it.</summary>

@@ -33,7 +33,7 @@ public class JoinLandingRoomTests : System.IDisposable
     {
         var road = new List<Vector2>(); var heights = new List<float>();
         for (int z = -150; z <= 150; z++) { road.Add(new Vector2(0f, z)); heights.Add(60f + 0.2f * z); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 300f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, 4f, 300f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 

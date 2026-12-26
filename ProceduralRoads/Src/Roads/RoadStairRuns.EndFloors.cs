@@ -145,13 +145,13 @@ public static partial class RoadStairRuns
         // The top's path point and the one beyond it, away from the staircase: on toward the road's end it climbs to.
         int at = reversed ? start : to, past = at + (reversed ? -1 : 1);
         if (past < 0 || past >= path.Count) return "no road beyond it";
-        System.Threading.Interlocked.Increment(ref TopsMetAsked);
+        DevBuild.Count(ref TopsMetAsked);
         Vector3 laid = plan.End;
         Vector2 end = new(laid.x, laid.z);
         string? Said(string? why, string met = "met by its road")
         {
-            if (why == null) System.Threading.Interlocked.Increment(ref TopsMet);
-            if (RoadNetworkGenerator.RoadsLog)
+            if (why == null) DevBuild.Count(ref TopsMet);
+            if (DevBuild.RoadsLog)
                 ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
                     $"[STAIRS] top met row at ({end.x:F1}, {laid.y:F2}, {end.y:F1}): {(why == null ? met : "not met: " + why)}"));
             return why;
@@ -266,7 +266,7 @@ public static partial class RoadStairRuns
         // Every floor row but the landing row the road meets: a single landing row has nothing to carry, and floors that
         // cannot be trimmed so (one off the end's level in the rows taken) stay as laid.
         if (StairLayout.TrimEndFloors(plan, atTop, TopLandings, Width) is not StairPlan trimmed) return plan;
-        System.Threading.Interlocked.Increment(ref EndsTried);
+        DevBuild.Count(ref EndsTried);
         road.Add(plan);
         // The road's own viaducts its carry's ridges are judged from (RoadOnto, RoadNetworkGenerator.Ridges): a road with
         // other viaducts is not the same carry.
@@ -276,12 +276,12 @@ public static partial class RoadStairRuns
             RoadSpatialGrid.PlanningState.Now());
         if (s_plans.TryGetCarry(key, out CarryDecision known))
         {
-            System.Threading.Interlocked.Increment(ref CarriesReused);
+            DevBuild.Count(ref CarriesReused);
             Decided(known.Why, which, known.At, known.Floors);
             if (known.Why != null) return plan;
             newEnd(trimmed);
             if (!atTop) trimmed.Ring = known.Ring;
-            System.Threading.Interlocked.Increment(ref EndsCarried);
+            DevBuild.Count(ref EndsCarried);
             return trimmed;
         }
         var (end, height, onwardAt) = newEnd(trimmed);
@@ -292,7 +292,7 @@ public static partial class RoadStairRuns
         s_plans.Carried(key, new CarryDecision(trimmed.Ring, why, end, floors));
         Decided(why, which, end, floors);
         if (why != null) return plan;
-        System.Threading.Interlocked.Increment(ref EndsCarried);
+        DevBuild.Count(ref EndsCarried);
         return trimmed;
     }
 
@@ -480,8 +480,8 @@ public static partial class RoadStairRuns
     /// <summary>Whether the floors at one end go (<paramref name="why"/> null), tallied and logged either way.</summary>
     private static bool Decided(string? why, string end, Vector2 at, int floors)
     {
-        if (why != null) EndFloorsKept.AddOrUpdate(end + ": " + why.Split(':', '(')[0].TrimEnd(), 1, (_, n) => n + 1);
-        if (RoadNetworkGenerator.RoadsLog)
+        if (why != null) DevBuild.Tally(EndFloorsKept, end + ": " + why.Split(':', '(')[0].TrimEnd());
+        if (DevBuild.RoadsLog)
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
                 $"[STAIRS] end floors {end} at ({at.x:F1}, {at.y:F1}): {floors} floor(s) {(why == null ? "carried over by the road to its landing row" : "kept: " + why)}"));
         return why == null;
@@ -516,10 +516,10 @@ public static partial class RoadStairRuns
     {
         Vector2 away = Back(line, 0, 1, TravelReach);
         if (line.Count < 2 || (away - end).sqrMagnitude < 0.01f) return "no road beyond it";
-        System.Threading.Interlocked.Increment(ref RoadOntoCalls);
+        DevBuild.Count(ref RoadOntoCalls);
         if (RefusedUnplanned(end, height, line, world, rules) is string early)
         {
-            System.Threading.Interlocked.Increment(ref RoadOntoUnplanned);
+            DevBuild.Count(ref RoadOntoUnplanned);
             return early;
         }
         // The road: a piece from the end, held to its height there, its far end on its ground (or held where given).

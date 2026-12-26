@@ -18,7 +18,7 @@ public class ReachEntryStartTests
         int n = Mathf.RoundToInt(Mathf.Abs(to - from)) + 1;
         float step = (to - from) / (n - 1);
         var points = Enumerable.Range(0, n).Select(i => new Vector2(from + step * i, 0f)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 0f), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 0f),
             RoadConstants.RoadWidth, 0f, false);
     }
 

@@ -116,9 +116,9 @@ public static partial class RoadStairRuns
         LastApproachSteps += spent;
         if (span != null)
         {
-            System.Threading.Interlocked.Increment(ref BareTopsKept);
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Count(ref BareTopsKept);
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] approach to {request.Centre}: laid with an end no finish fits (a bare top, or a foot on its Location the end reader reads unfinished), no layout with a way off it ({refused})"));
         }
         return span;
@@ -332,11 +332,14 @@ public static partial class RoadStairRuns
             // (toLanding: ApproachBounds.OnLanding), and over a raised landing kept off its surface (ApproachBounds.RaisedSurface).
             StairPlan Laid(Vector2 a, Vector2 b, float? arriving, float? leaving, IReadOnlyList<Vector2>? line, int tops, bool sunkFoot,
                 float? arriveWithin = null, bool toLanding = true, StairContinuation? off = null, float? facing = null,
-                RoadEndRing? atRing = null, Vector2? facingInto = null, StairKeepOut? extraKeepOut = null) =>
+                RoadEndRing? atRing = null, Vector2? facingInto = null, StairKeepOut? extraKeepOut = null)
+            {
                 // Search counters (log only): the facing pass (A2) or the pass laid not facing in.
-                (StairLayout.SearchTier = facingPass ? "A-facing" : "A-notfacing") == null ? null! : Spent(FromLocation(new LocationLay(a, b, bounds, kit, Width, Leg(), arriving, leaving, line, Total(), request.Stall, tops, sunkFoot,
+                DevBuild.Note(ref StairLayout.SearchTier, facingPass ? "A-facing" : "A-notfacing");
+                return Spent(FromLocation(new LocationLay(a, b, bounds, kit, Width, Leg(), arriving, leaving, line, Total(), request.Stall, tops, sunkFoot,
                     StairCover.ApproachSearch, arriveWithin, toLanding, raisedArrival, off, facing, atRing, facingInto,
                     GroundGeneration, StairLayout.UnpricedLedge, rules.EndGuardReach, KeepOutFor(a, b, line, extraKeepOut), facingInto.HasValue ? IntoTheEntrance(shape) : null, StairLayout.RestFloorsOf(rules)), answers));
+            }
             // Led round the rock from behind (PlacedLocationShape.Behind, its straight line to this aim judged for a staircase): on its
             // lead-round ring, which only leads: what a piece may not stand on is the bounds' to refuse.
             List<Vector2>? around = shape.Behind(roadEnd, target, PlacedLocationShape.Walker.Stairs(FillerReach))
@@ -359,7 +362,7 @@ public static partial class RoadStairRuns
             bool straight = false;
             if (turn.HasValue && turn.Value.crest)
             {
-                StairLayout.SearchCause = "A4-crest";
+                DevBuild.Note(ref StairLayout.SearchCause, "A4-crest");
                 StairPlan up = Laid(roadEnd, turn.Value.at, request.Arriving, null, null, 0, sunk, toLanding: false, off: from, atRing: ring);
                 plan = up;
                 if (up.Reached)
@@ -399,8 +402,8 @@ public static partial class RoadStairRuns
                                 instead = "refused: " + BesideItselfTheSameWay;
                             }
                             else instead = "laid as it falls, its legs not carrying on the same way off the ridge";
-                            if (RoadNetworkGenerator.RoadsLog)
-                                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                            if (DevBuild.RoadsLog)
+                                DevBuild.Say(FormattableString.Invariant(
                                     $"[STAIRS] crest at ({top.x:F1}, {up.End.y:F2}, {top.y:F1}) to {request.Centre}: the second leg not met head-on; {instead}"));
                         }
                     }
@@ -413,7 +416,7 @@ public static partial class RoadStairRuns
                 // a valley (UpOffASharedFloor, the one owner of a valley meet): set off
                 // the floor's far edge or either side of it, facing in where it can, else as it climbs.
                 Vector2 floor = turn.Value.at;
-                StairLayout.SearchCause = "A5-valley";
+                DevBuild.Note(ref StairLayout.SearchCause, "A5-valley");
                 StairPlan down = Laid(roadEnd, floor, request.Arriving, null, null, TopLandings, false, toLanding: false, off: from, atRing: ring);
                 plan = down;
                 if (down.Reached)
@@ -480,7 +483,7 @@ public static partial class RoadStairRuns
                 // Set off facing the way the road arrives (StairLayout.FacingSteps); freely only where that does not reach.
                 float? endHeld = faceInto || flats ? null : inward;
                 Vector2? intoHeld = faceInto ? into : null;
-                StairLayout.SearchCause = "A-straight";
+                DevBuild.Note(ref StairLayout.SearchCause, "A-straight");
                 StairPlan laid = Laid(roadEnd, end, around == null ? null : request.Arriving, endHeld, corridor,
                     apron < request.RoadHeight && !flats ? TopLandings : 0, sunk, arriveWithin: area || flats ? LedgeReach : null, off: from,
                     facing: from.HasValue || ground(end.x, end.y) < ground(roadEnd.x, roadEnd.y) ? null : request.Arriving,
@@ -489,11 +492,11 @@ public static partial class RoadStairRuns
                 {
                     Count(ApproachCount.FeetFacedFreely);
                     string faced = laid.Reason ?? "";
-                    StairLayout.SearchCause = "A6-free";
+                    DevBuild.Note(ref StairLayout.SearchCause, "A6-free");
                     laid = Laid(roadEnd, end, null, endHeld, corridor, apron < request.RoadHeight && !flats ? TopLandings : 0, sunk,
                         arriveWithin: area || flats ? LedgeReach : null, off: from, atRing: ring, facingInto: intoHeld);
-                    if (RoadNetworkGenerator.RoadsLog)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                    if (DevBuild.RoadsLog)
+                        DevBuild.Say(FormattableString.Invariant(
                             $"[STAIRS] approach to {request.Centre} from ({roadEnd.x:F1}, {roadEnd.y:F1}), road arriving {request.Arriving:F0}: no layout facing it ({faced}); laid any way: {(laid.Reached ? "reached" : "not reached")}, setting off {laid.StartHeading:F1}"));
                 }
                 return laid;
@@ -589,7 +592,7 @@ public static partial class RoadStairRuns
                 (StairLayout.TopFinish finish, bool bare) TopAtTheLip(List<Vector3>? lipCuts)
                 {
                     misfits.Clear();
-                    if (RoadNetworkGenerator.RoadsLog) LipTrace = new List<string>();
+                    if (DevBuild.RoadsLog) LipTrace = new List<string>();
                     var lipFills = lipCuts != null ? new List<Vector3>() : null;
                     bool cutAtLip = StopAtTheLip(plan, landing, Width, kit, lipCuts, new TopArrival(ground, rules, p => Refused(p, finished: true) == ""), lipFills);
                     // Its top landing on its lip cuts, those cuts are the plan's and every reading after is on
@@ -608,14 +611,14 @@ public static partial class RoadStairRuns
                     if (LipTrace is { } lipLines)
                     {
                         LipTrace = null;
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                        DevBuild.Say(FormattableString.Invariant(
                             $"[STAIRS] lip at approach to {request.Centre}: {(cutAtLip ? lipRefused == "" ? lipCuts is { Count: > 0 } ? $"cut at the lip, on its lip cuts ({lipCuts.Count} points)" : LastStopTrimmedFloors ? "ended on the first floor that arrives" : "cut at the lip" : "cut refused (" + lipRefused + "), restored" : "not cut")}; rows {string.Join(" | ", lipLines)}"));
                     }
                     // Logged at the top they were read at: the finish may move the top (a stair climbed on and kept), and printed
                     // at the moved top, a short top read 0.37 m under the ground past it read as if the ground were a metre higher (Hildir's
                     // shelf at -2880,-5440).
                     Vector3 readAt = plan.End;
-                    var (lipLeft, lipRight) = RoadNetworkGenerator.RoadsLog
+                    var (lipLeft, lipRight) = DevBuild.RoadsLog
                         ? StairEnds.Drops(new Vector2(readAt.x, readAt.z), StairLayout.Forward(plan.EndHeading), readAt.y, Width, ground) : (0f, 0f);
 #if ROADS_TESTS
                     BeforeTopFinish?.Invoke(plan.Copy(deepPieces: true), Fits, ground);
@@ -624,8 +627,8 @@ public static partial class RoadStairRuns
                     var finished = FinishApproachTop(plan, ground, Fits, refuseBare, rules, plan.LipCuts != null ? natural : null);
                     climbedOn = plan.Stairs > stairsBefore;
                     stairsLaid = Mathf.Max(0, plan.Stairs - stairsBefore);
-                    if (RoadNetworkGenerator.RoadsLog)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                    if (DevBuild.RoadsLog)
+                        DevBuild.Say(FormattableString.Invariant(
                             $"[STAIRS] approach to {request.Centre}: top at ({readAt.x:F1}, {readAt.y:F2}, {readAt.z:F1}), drop {lipLeft:+0.00;-0.00}/{lipRight:+0.00;-0.00}, finished {finished.finish}{(plan.End.x != readAt.x || plan.End.y != readAt.y || plan.End.z != readAt.z ? $" (top now at ({plan.End.x:F1}, {plan.End.y:F2}, {plan.End.z:F1}))" : "")}{(misfits.Count > 0 ? "; refused: " + string.Join(", ", misfits) : "")}{(finished.finish == StairLayout.TopFinish.None && StairLayout.LastStepBack is string stepBack ? "; step back: " + stepBack : "")}{(finished.bare ? "; " + NoWayOffItsTop + ", the next tried" : "")}"));
                     return finished;
                 }
@@ -657,8 +660,8 @@ public static partial class RoadStairRuns
                     float cutPrice = StructureEnds.Price(0, volume / Width, 0f, false, 0f), rowsPrice = StructureEnds.Price(rowsLaid, 0f, 0f, false, 0f);
                     bool lower = served && high && HighestWalk(plan) < HighestWalk(uncut) - 1e-3f;
                     bool cut = served && (uncutBare || uncutFinish == StairLayout.TopFinish.None || lower || cutPrice < rowsPrice);
-                    if (RoadNetworkGenerator.RoadsLog && served)
-                        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                    if (DevBuild.RoadsLog && served)
+                        DevBuild.Say(FormattableString.Invariant(
                             $"[STAIRS] lip price at approach to {request.Centre}: cuts {volume:F1} m3 ({cutPrice:F2}) against {rowsLaid} row(s) laid with no cut, finished {uncutFinish}{(uncutBare ? ", no way off" : "")}{(high ? FormattableString.Invariant($", ending high (walk {HighestWalk(uncut):F2} over arrival {arrival:F2})") : "")} ({rowsPrice:F2}): {(cut ? "cut" : "not cut")}, top {plan.End.y:F2}"));
                     if (!cut)
                     {
@@ -694,10 +697,10 @@ public static partial class RoadStairRuns
             }
             LastApproachSteps = spent;
             if (besideAnAim && laidIn == null) Count(ApproachCount.LaidBesideTheirAim);
-            if (RoadNetworkGenerator.RoadsLog && topAtLocation)
+            if (DevBuild.RoadsLog && topAtLocation)
             {
                 var (rowDepth, deepest) = LipGap(plan, landing, Width);
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STAIRS] lipgap approach to {request.Centre} from ({roadEnd.x:F1}, {roadEnd.y:F1}): width {Width:F0}, kit {kit.Name}, top ({plan.End.x:F1}, {plan.End.y:F2}, {plan.End.z:F1}), last stair row's exit {rowDepth:F2} m in, deepest walked edge {deepest:F2} m in"));
             }
             return Span(plan, roadEnd, request.RoadHeight, target, apron, kit, request.RoadTail.Count - 1);
@@ -737,7 +740,7 @@ public static partial class RoadStairRuns
         if (laidIn == null && why.Contains(AcrossItsRoad))
         {
             Count(ApproachCount.ApproachStartsAcross);
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] across its road: approach start at ({roadEnd.x:F1}, {roadEnd.y:F1}) to {request.Centre}, arriving {request.Arriving:F0}"));
         }
         return null;
@@ -853,7 +856,7 @@ public static partial class RoadStairRuns
             boxes.Add(new StairKeepOut.Box(back + f * (depth * 0.5f), f, halfAlong, halfAcross,
                 float.NegativeInfinity, float.PositiveInfinity, StructurePieceKind.StairStep, StairKeepOut.Source.Structure));
         }
-        return boxes.Count == 0 ? null : new StairKeepOut(boxes);
+        return boxes.Count == 0 ? null : s_plans.Bodies(boxes);
     }
 
     /// <summary>One leg of a way onto a placed location's landing, laid through the layouts made this generation
@@ -937,6 +940,10 @@ public static partial class RoadStairRuns
             }
             finally { StairLayout.KeptOut = keptOut; }
         }
+
+        /// <summary>This call with its end not held.</summary>
+        internal LocationLay EndNotHeld() => new(From, To, Bounds, Kit, Width, Legs, Arriving, null, Corridor, Total, Stall, TopLandings, SunkFoot, MaxBuried, ArriveWithin,
+            OnLanding, RaisedArrival, After, Facing, Ring, IntoLocation, Generation, UnpricedLedge, EndGuardReach, KeepOut, IntoHeading, RestFloors);
 
         private static int Bits(float v) => TerrainFingerprint.Bits(v);
         private static bool Same(float a, float b) => Bits(a) == Bits(b);
@@ -1214,7 +1221,7 @@ public static partial class RoadStairRuns
     internal static bool StopAtTheLip(StairPlan plan, PlacedLocationShape.LandingRegion landing, float width, StairKit kit,
         List<Vector3>? lipCuts = null, TopArrival? arrival = null, List<Vector3>? lipFills = null)
     {
-        LastStopTrimmedFloors = false;
+        DevBuild.Note(ref LastStopTrimmedFloors, false);
         if (!plan.Reached || plan.Reversed) return false;
         int last = plan.Pieces.FindLastIndex(p => p.Kind is StairPieceKind.Stair or StairPieceKind.Landing);
         // The top row too, which lands only on its cuts (on its natural ground nothing is cut).
@@ -1305,7 +1312,7 @@ public static partial class RoadStairRuns
                     $"floors past, #{rowLast} ({edge.x:F1}, {surface:F2}, {edge.y:F1}) as the top: {(end == null ? "no end read" : StairEnds.Line(end))}; {(!finished ? "not finished" : arrives ? "arrives" : "refused as a finished top")} -> {(arrives ? $"{trimmed} piece(s) past it taken away" : "kept")}"));
             if (!arrives) continue;
             plan.Restore(trial);
-            LastStopTrimmedFloors = true;
+            DevBuild.Note(ref LastStopTrimmedFloors, true);
             return true;
         }
         return false;
@@ -1662,25 +1669,6 @@ public static partial class RoadStairRuns
     /// <summary>Roads log only: each row <see cref="StopAtTheLip"/> reads within the lip, set by its caller while the log is on.</summary>
     [ThreadStatic] internal static List<string>? LipTrace;
 
-    /// <summary>Roads log only (decides nothing): how far onto its landing an approach's top comes, read by the landing's own
-    /// depth (<see cref="PlacedLocationShape.LandingRegion.Depth"/>, 0 off it): its last ascending stair row's exit edge
-    /// (<see cref="StairLayout.RowExit"/>), and the deepest exit edge of any walked piece (a crest's or a floor's past it).</summary>
-    internal static (float rowExit, float deepest) LipGap(StairPlan plan, PlacedLocationShape.LandingRegion landing, float width)
-    {
-        float rowExit = 0f, deepest = 0f;
-        int lastUp = -1;
-        for (int i = plan.SunkPieces; i < plan.Pieces.Count; i++)
-        {
-            StairPiece p = plan.Pieces[i];
-            if (p.Sunk || p.Kind is not (StairPieceKind.Stair or StairPieceKind.Landing or StairPieceKind.Filler)) continue;
-            deepest = Mathf.Max(deepest, landing.Depth(StairLayout.ExitOf(p).edge));
-            // The highest row's first stair (a crest's reversed stair stands at the same height after it).
-            if (p.Kind == StairPieceKind.Stair && (lastUp < 0 || p.Position.y > plan.Pieces[lastUp].Position.y + 0.01f)) lastUp = i;
-        }
-        if (lastUp >= 0) rowExit = landing.Depth(StairLayout.RowExit(plan, lastUp, width, out _).edge);
-        return (rowExit, deepest);
-    }
-
     /// <summary>
     /// An approach's top finished over its ledge (<see cref="FinishOverLedge"/>) on either pass of
     /// <see cref="PlanPlacedLocationApproach"/>, and whether the layout is refused for its bare top: every top has a way off it
@@ -1727,7 +1715,7 @@ public static partial class RoadStairRuns
         Func<float, float, float>? unworked = null)
     {
         // A terminal down row already used the single reverse finish; it cannot acquire another one.
-        bool traced = RoadNetworkGenerator.RoadsLog;
+        bool traced = DevBuild.RoadsLog;
         Vector3 readAt = plan.End;
         if (traced) StairLayout.Trace = new List<string>();
         try

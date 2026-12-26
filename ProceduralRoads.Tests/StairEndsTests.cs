@@ -44,7 +44,7 @@ public class StairEndsTests : IDisposable
         {
             var points = Roads.ConvertAll(r => r.at);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, Roads.ConvertAll(r => height(r.at, r.height)),
-                Roads.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 0f, false) { Widths = Roads.ConvertAll(r => r.width) });
+                RoadConstants.RoadWidth, 0f, false) { Widths = Roads.ConvertAll(r => r.width) });
         }
 
         /// <summary>The ground read in game, else the location's (<see cref="Placed"/>); NaN off both.</summary>
@@ -255,7 +255,7 @@ public class StairEndsTests : IDisposable
         float road = Dry + StairLayout.PieceRise;
         var points = Enumerable.Range(0, 16).Select(k => new Vector2(0f, 3f - k)).ToList();
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+            RoadConstants.RoadWidth, 15f, false));
         StairEnds.End buried = StairEnds.Read(Flight(0, 6), (x, z) => road, TestRecord.Current).Single(e => !e.Top);
         Assert.True(buried.OntoRoad, StairEnds.Line(buried));
         Assert.Equal(road, buried.Edge!.Value.y, 2);
@@ -281,7 +281,7 @@ public class StairEndsTests : IDisposable
         float road = sunk + StairLayout.PieceRise, falling = sunk - 1.72f;
         var points = Enumerable.Range(0, 16).Select(k => new Vector2(0f, 3f - k)).ToList();
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+            RoadConstants.RoadWidth, 15f, false));
         StairRun flight = Flight(0, 6, sunk);
         var plan = new StairPlan { Kit = flight.KitName, Reached = true, StartHeading = 0f, SunkPieces = 1,
             Foot = new Vector3(0f, road, StairLayout.PieceRun) };
@@ -389,7 +389,7 @@ public class StairEndsTests : IDisposable
         Assert.True(top.WalkOff < -StairRailing.LedgeDrop, StairEnds.Line(top));
         // Its road on from its top as stored: its first point the ring's centre, 2.1 m off the top floor.
         var road = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(-2.11f, 0.10f), new(-2.25f, -0.48f), new(-2.44f, -1.25f), new(-2.67f, -2.17f) },
-            new List<float> { 132.08f, 132.17f, 132.53f, 132.87f }, new List<RoadPointDebugInfo> { default, default, default, default },
+            new List<float> { 132.08f, 132.17f, 132.53f, 132.87f },
             RoadConstants.RoadWidth, 0f, false);
         string? Verdict(Func<float, float, float> ground, out Vector2 at)
         {
@@ -475,7 +475,7 @@ public class StairEndsTests : IDisposable
         var span = new RoadStairSpan { Plan = plan };
         // The road arriving at its end there.
         var roads = new List<RoadSpatialGrid.PlannedPath> { new(new List<Vector2> { end + new Vector2(10f, 0f), end }, new List<float> { road, road },
-            new List<RoadPointDebugInfo> { default, default }, RoadConstants.RoadWidth, 0f, false) };
+            RoadConstants.RoadWidth, 0f, false) };
         Assert.Equal(RoadStairRuns.FootOverItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out Vector2 at, TestRecord.Current));
         Assert.Equal(ringAt, at);
         // The road at its foot's level: no refusal.
@@ -553,7 +553,7 @@ public class StairEndsTests : IDisposable
         Assert.True(road - low.y > StairLayout.PieceRise);
         var span = new RoadStairSpan { Plan = FootPlan(c, end, road, low) };
         var roads = new List<RoadSpatialGrid.PlannedPath> { new(new List<Vector2> { end + new Vector2(0f, 10f), end }, new List<float> { road, road },
-            new List<RoadPointDebugInfo> { default, default }, RoadConstants.RoadWidth, 0f, false) };
+            RoadConstants.RoadWidth, 0f, false) };
         Assert.Equal(RoadStairRuns.FootUnderItsRoad, RoadStairRuns.ConnectionRefusal(new[] { span }, roads, out _, TestRecord.Current));
         // The road at its foot's low edge: no refusal; within a rise over it (its slope meets the road): none either.
         roads[0].Heights[0] = roads[0].Heights[1] = low.y;
@@ -630,7 +630,7 @@ public class StairEndsTests : IDisposable
         {
             var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, fromFoot ? -k : k - 12)).ToList();
             return new RoadSpatialGrid.PlannedPath(points, points.Select(q => Dry + (q.y == 0f ? 0f : rise)).ToList(),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+                RoadConstants.RoadWidth, 12f, false);
         }
         RoadSpatialGrid.Commit(Road(fromFoot: true));
         foreach (bool fromFoot in new[] { true, false })
@@ -671,7 +671,7 @@ public class StairEndsTests : IDisposable
         RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => Dry).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+            RoadConstants.RoadWidth, 12f, false);
         RoadSpatialGrid.Commit(road);
         StairRun run = Flight(0, 6);
         run.FromRoad = StairRoad.Of(road, atStart: true);
@@ -712,7 +712,7 @@ public class StairEndsTests : IDisposable
         RoadRules.AmbientForTests = RoadRules.Ambient with { GradeCap = RoadConstants.DefaultMaxRoadGrade };
         var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => Dry).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+            RoadConstants.RoadWidth, 12f, false);
         StairRun run = Flight(0, 6);
         run.FromRoad = StairRoad.Of(road, atStart: true);
         Func<float, float, float> ground = StairEnds.WithRoads((x, z) => Dry - 2f);
@@ -783,7 +783,7 @@ public class StairEndsTests : IDisposable
         {
             var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, -k)).ToList();
             var path = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => road).ToList(),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+                RoadConstants.RoadWidth, 12f, false);
             run.FromRoad = StairRoad.Of(path, atStart: true);
             using (RoadTerrainModifier.AsStored(RoadSpatialGrid.PointsOf(path, intoLocation: false), new List<(RoadSpatialGrid.RoadPoint at, float to)>()))
                 return Ends(run, Landing(road, landing));
@@ -919,7 +919,7 @@ public class StairEndsTests : IDisposable
         float level = atTop ? topWalk : Dry;
         var points = Enumerable.Range(0, 13).Select(k => new Vector2(0f, atTop ? topZ + k : -k)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => level).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, false);
+            RoadConstants.RoadWidth, 12f, false);
         if (atTop) run.ToRoad = StairRoad.Of(road, atStart: true); else run.FromRoad = StairRoad.Of(road, atStart: true);
         RoadSpatialGrid.Commit(road);
         // The flight on its slope; past the end, the road's fill (level) or ground left 2.17 m under it.

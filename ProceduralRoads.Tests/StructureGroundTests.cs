@@ -33,7 +33,7 @@ public sealed class StructureGroundTests : IDisposable
                 points.Add(new Vector2(x, z));
                 heights.Add(height);
             }
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), 4f, x1 - x0, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f, x1 - x0, false));
         }
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
@@ -304,7 +304,7 @@ public sealed class StructureGroundTests : IDisposable
         {
             var points = Enumerable.Range(-12, 25).Select(x => new Vector2(x, 0f)).ToList();
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => roadAt).ToList(),
-                points.Select(_ => default(RoadPointDebugInfo)).ToList(), RoadConstants.RoadWidth, 24f, false));
+                RoadConstants.RoadWidth, 24f, false));
             RoadSpatialGrid.FinalizeRoadNetwork();
         }
         Func<int, int, float> finished = StructureGround.Vertices(world, TestRecord.Current);

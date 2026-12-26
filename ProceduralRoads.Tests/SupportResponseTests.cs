@@ -188,14 +188,14 @@ public sealed class SupportResponseTests : IDisposable
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.MarkLocationsReady();
         var far = new List<Vector2> { new(100f, 100f), new(140f, 100f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.ConvertAll(_ => 10f), far.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.ConvertAll(_ => 10f), 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         int version = RoadSpatialGrid.RoadNetworkVersion;
         var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 4f), Width = RoadStairRuns.Width, Kit = StairKit.Stone };
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 8f, 1f), YawDegrees = 180f });
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 10.5f, 3f), YawDegrees = 180f });
         var road = new List<Vector2> { new(0f, -12f), new(0f, -8f), new(0f, -4f) };
-        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 10f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 8f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 10f), 4f, 8f, false);
         var append = new RoadNetworkGenerator.ManualAppend();
         append.WithFills.Add(piece);
         append.Runs.Add((run, new StairPlan(), StairKit.Stone));
@@ -292,7 +292,7 @@ public sealed class SupportResponseTests : IDisposable
 
     /// <summary>A road's piece arriving at <paramref name="location"/>: the road's targets a staircase on it may enter.</summary>
     private static RoadSpatialGrid.PlannedPath RoadInto(Vector2 location) =>
-        new(new List<Vector2> { new(0f, -20f), location }, new List<float> { 10f, 10f }, new List<RoadPointDebugInfo>(),
+        new(new List<Vector2> { new(0f, -20f), location }, new List<float> { 10f, 10f },
             RoadConstants.RoadWidth, 0f, false) { Locations = new RoadLocationProtection.Targets(null, location) };
 
     /// <summary>
@@ -366,7 +366,7 @@ public sealed class SupportResponseTests : IDisposable
         var plan = new RoadSpatialGrid.PlannedPath(
             new List<Vector2> { new(-40f, 0f), new(40f, 0f) },
             new List<float> { world.GetHeight(-40f, 0f), world.GetHeight(40f, 0f) },
-            new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 0f, false)
+            RoadConstants.RoadWidth, 0f, false)
         {
             Locations = new RoadLocationProtection.Targets(loc, null),
         };
@@ -632,6 +632,27 @@ public sealed class SupportResponseTests : IDisposable
             Assert.Equal(expected, BridgeStructures.KitFor(c, w, TestRecord.Current));
             string record = Assert.Single(lines, l => l.Contains("[SUPPORT] Stone"));
             Assert.Contains(expected is BridgeStructures.Kit k ? $"response refused, built in {k}" : "response refused, no kit", record);
+            // A server's owner is told that it is not built once it is planned in the published network, once; a search that only
+            // asks its kit tells nothing.
+            int Told() => lines.FindAll(l => l.Contains("[BRIDGES] bridge (") && l.Contains("not built: ")).Count;
+            BridgeStructures.ForgetTold();
+            // Told though pieces of the same bridge were told missing before.
+            ((HashSet<(Vector2, Vector2, bool)>)typeof(BridgeStructures).GetField("s_told", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .GetValue(null)!).Add((c.FromBank, c.ToBank, false));
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(0, Told());
+            BridgeStructures.PlannedPieces(c, w, w.Seed, TestRecord.Current);
+            Assert.Equal(0, Told());
+            // Nor while roads join the network that may yet be taken back.
+            BridgeStructures.HoldTelling = true;
+            try { BridgeStructures.TellLacks(new[] { c }); }
+            finally { BridgeStructures.HoldTelling = false; }
+            Assert.Equal(0, Told());
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(expected == null ? 1 : 0, Told());
+            BridgeStructures.PlannedPieces(c, w, w.Seed, TestRecord.Current);
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(expected == null ? 1 : 0, Told());
             List<StructurePiece> pieces = BridgeStructures.Solve(c, w, w.Seed, TestRecord.Current);
             if (expected == null) Assert.Empty(pieces);
             else Assert.All(pieces, p => Assert.Equal(expected, p.Kit));
@@ -776,7 +797,7 @@ public sealed class SupportResponseTests : IDisposable
             // Same preloaded location listed as the road's own target: accepted, nothing clipped.
             var targetPath = new RoadSpatialGrid.PlannedPath(
                 new List<Vector2> { new(0f, 0f), new(0f, 2f) }, new List<float> { 10f, 11f },
-                new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 0f, false)
+                RoadConstants.RoadWidth, 0f, false)
             {
                 Locations = new RoadLocationProtection.Targets(null, locCentre),
             };

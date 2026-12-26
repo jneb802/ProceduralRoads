@@ -51,7 +51,7 @@ public sealed class LaidDumpTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (int i = 0; i < count; i++) { points.Add(from + dir * (5f * i)); heights.Add(h0 + i); }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 5f * (count - 1), false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth, 5f * (count - 1), false);
     }
 
     private static int Lay(string label, params RoadSpatialGrid.PlannedPath[] pieces)

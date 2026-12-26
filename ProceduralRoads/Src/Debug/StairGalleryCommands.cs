@@ -10,7 +10,7 @@ namespace ProceduralRoads;
 /// <summary>
 /// road_stairgallery: lays the 4 m staircase gallery (<see cref="StairGallery"/>) in game for correcting by hand, and reads
 /// back what a hand changed in each example. Registered only with PROCEDURALROADS_DEV_COMMANDS on
-/// (<see cref="ConsoleCommands.DevCommands"/>); host only. Its tables
+/// (<see cref="DevBuild.Commands"/>); host only. Its tables
 /// and its diff (<see cref="RailingCatalogue.Row"/>, <see cref="RailingCatalogue.Diff"/>).
 /// <list type="bullet">
 /// <item>lay [x z] [walls] [dir=PATH] [again]: the examples in rows running east from (x, z) (default: 10 m north of the

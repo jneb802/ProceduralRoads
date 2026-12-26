@@ -210,6 +210,26 @@ public class ServerBakeBuilderRequestsTests
         Assert.Equal(8, next);
     }
 
+    /// <summary>A zone that got its terrain and has work left (its request let go of) comes before every other zone of the queue, in the
+    /// order asked where several do.</summary>
+    [Fact]
+    public void AZoneWithWorkLeftComesFirstInTheNextSlice()
+    {
+        var requests = Requests();
+        Vector2s first = new(0, 0), second = new(1, 0), other = new(2, 0), last = new(3, 0);
+        var queue = new List<Vector2s> { first, second, other, last };
+        int next = 0, zones = 2;
+        requests.RunSlice(queue, ref next, zone => requests.Ask(zone, () => false) != ServerBakeBuilderRequests.Answer.Ready, () => zones-- > 0);
+        Assert.Equal(new[] { first, second }, requests.Waiting);
+        // Both take their terrain and fill the frame.
+        zones = 2;
+        requests.RunSlice(queue, ref next, zone => { requests.Release(zone); return true; }, () => zones-- > 0);
+        var worked = new List<Vector2s>();
+        requests.RunSlice(queue, ref next, zone => { worked.Add(zone); return false; }, () => true);
+        Assert.Equal(new[] { first, second, other, last }, worked);
+        Assert.Equal(queue.Count, next);
+    }
+
     /// <summary>A new append's zones join the bake's queue (ServerBakeBuilderRequests.Admit, as ServerTerrainBake.EnqueueAppend
     /// asks it): a zone the queue worked already is owed again, a completed zone still owing a new append; one still to be
     /// worked, holding a request or held for a deferral is not queued twice, and takes the new work when it is worked.</summary>

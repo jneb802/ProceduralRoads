@@ -27,6 +27,92 @@ public sealed class GridPublicationTests : IDisposable
         RoadNetworkGenerator.Reset(); RoadLocationProtection.Reset(); _scope.Dispose();
     }
 
+    /// <summary>Whether there is any road is answered as the count of the cells with roads answers it, for the game and for every
+    /// island's worker, with islands hidden or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhetherThereIsAnyRoadIsWhatTheCellCountSays(bool published)
+    {
+        void Same(params bool[] expected)
+        {
+            for (int me = 0; me < expected.Length; me++)
+            {
+                (bool any, int cells) = CrossIslandReads.On(me, () => (RoadSpatialGrid.AnyRoad, RoadSpatialGrid.GridCellsWithRoads));
+                Assert.Equal((expected[me], expected[me]), (any, cells > 0));
+            }
+        }
+        void Road(float z) => Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, z), new(400, z) }, 4, WorldGenerator.instance, RoadRules.Plain));
+        Same(false, false, false);
+        if (published) Road(0f);
+        Same(published, published, published);
+        CrossIslandReads.Hide(1);
+        CrossIslandReads.Hide(2);
+        try
+        {
+            CrossIslandReads.On(1, () => { Road(600f); return 0; });
+            Same(published, true, published);
+            RoadSpatialGrid.PointsCountedForTests = 0;
+            Assert.True(CrossIslandReads.On(1, () => RoadSpatialGrid.AnyRoad));
+            Assert.InRange(RoadSpatialGrid.PointsCountedForTests, 1, published ? RoadSpatialGrid.StoredPointRecords : 1);
+        }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>The committed length is <see cref="RoadSpatialGrid.Statistics"/>' and takes no look at any point, an island hidden or not.</summary>
+    [Fact]
+    public void TheCommittedLengthCountsNoPoint()
+    {
+        void Road(float z) => Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, z), new(400, z) }, 4, WorldGenerator.instance, RoadRules.Plain));
+        Road(0f);
+        CrossIslandReads.Hide(1);
+        try
+        {
+            CrossIslandReads.On(1, () => { Road(600f); return 0; });
+            RoadStatistics counted = RoadSpatialGrid.Statistics;
+            RoadSpatialGrid.PointsCountedForTests = 0;
+            Assert.Equal(counted.CommittedPathLengthMeters, RoadSpatialGrid.CommittedPathLengthMeters);
+            Assert.Equal(counted.CommittedKilometres, RoadSpatialGrid.SnapshotTotalKilometres());
+            Assert.Equal(0, RoadSpatialGrid.PointsCountedForTests);
+        }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>An island with no road of its own beside one with many: its searches look over the points once, not each, until a road of
+    /// its own is stored, and find the paths they would each looking again.</summary>
+    [Fact]
+    public void AnIslandWithoutARoadLooksForOneOncePerNetwork()
+    {
+        CrossIslandReads.Hide(1);
+        CrossIslandReads.Hide(2);
+        try
+        {
+            CrossIslandReads.On(1, () => { RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0, 600), new(400, 600) }, 4, WorldGenerator.instance, RoadRules.Plain); return 0; });
+            long Counted(Action work) { RoadSpatialGrid.PointsCountedForTests = 0; work(); return RoadSpatialGrid.PointsCountedForTests; }
+            var from = new Vector2(-400f, 100f);
+            var world = new SyntheticWorld { HasRiver = true, HasMountain = true };
+            CrossIslandReads.On(2, () =>
+            {
+                long all = Counted(() => Assert.False(RoadSpatialGrid.AnyRoad));
+                Assert.True(all > 100);
+                var finder = new RoadPathfinder(world, RoadRules.Plain);
+                for (int i = 1; i <= 5; i++)
+                {
+                    var to = new Vector2(-100f, -340f + 40f * i);
+                    List<Vector2>? path = null;
+                    Assert.Equal(i == 1 ? all : 0, Counted(() => path = finder.FindPath(from, to)));
+                    Assert.NotNull(path);
+                    Assert.Equal(new RoadPathfinder(world, RoadRules.Plain).FindPath(from, to), path);
+                }
+                RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-200, -300), new(100, -300) }, 4, WorldGenerator.instance, RoadRules.Plain);
+                Assert.True(Counted(() => finder.FindPath(from, new Vector2(-100f, -340f))) > 0);
+                Assert.Equal(new RoadPathfinder(world, RoadRules.Plain).FindPath(from, new Vector2(-100f, -340f)), finder.FindPath(from, new Vector2(-100f, -340f)));
+                return 0;
+            });
+        }
+        finally { CrossIslandReads.EndStaging(); }
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -87,7 +173,7 @@ public sealed class GridPublicationTests : IDisposable
     public void ExplicitRoadCommitRetainsItsEmptyInitializationContract()
     {
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(new List<Vector2>(), new List<float>(),
-            new List<RoadPointDebugInfo>(), 4, 0, false));
+            4, 0, false));
         Assert.True(RoadSpatialGrid.IsInitialized);
         Assert.Equal(0, RoadSpatialGrid.StoredPointRecords);
     }
@@ -135,7 +221,7 @@ public sealed class GridPublicationTests : IDisposable
                     RoadSpatialGrid.CommitLevelled(new[] { shared }, new[] { 31f }, 4f);
                     sawOwnMidway = RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
                     committedShared.Set();
-                    goOn.Wait(TimeSpan.FromSeconds(30));   // parked outside the writer: the main thread reads meanwhile
+                    Hang.For(goOn, "the test did not let the worker go on");   // parked outside the writer: the main thread reads meanwhile
                     RoadSpatialGrid.CommitLevelled(new[] { own }, new[] { 32f }, 4f);
                     sawOwnAtEnd = RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _) && RoadSpatialGrid.TryGetRoadWithin(shared, 1f, out _);
                 }
@@ -144,10 +230,10 @@ public sealed class GridPublicationTests : IDisposable
             worker.Start();
             try
             {
-                Assert.True(committedShared.Wait(TimeSpan.FromSeconds(30)), "the worker did not commit");
+                Hang.For(committedShared, "the worker did not commit");
                 ReadsAsA("midway");
             }
-            finally { goOn.Set(); Assert.True(worker.Join(TimeSpan.FromSeconds(30)), "the worker did not return"); }
+            finally { goOn.Set(); Hang.Until(() => !worker.IsAlive, "the worker did not return"); }
             Assert.True(sawOwnMidway && sawOwnAtEnd, "its own worker sees what it committed");
             ReadsAsA("built, still hidden");
             Assert.True(CrossIslandReads.On(hidden, () => RoadSpatialGrid.TryGetRoadWithin(own, 1f, out _)));

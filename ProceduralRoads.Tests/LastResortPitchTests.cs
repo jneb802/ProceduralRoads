@@ -159,7 +159,7 @@ public class LastResortPitchTests : IDisposable
             heights.Add(y);
             grades.Add(pitch ? RoadPitches.PitchGrade : 0.35f);
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), 4f, 10f, false) { Grades = grades };
+        return new RoadSpatialGrid.PlannedPath(points, heights, 4f, 10f, false) { Grades = grades };
     }
 
     /// <summary>A pitch is measured where its schedule allowed it past the cap and the road is stored past it (4 m here); a
@@ -186,7 +186,7 @@ public class LastResortPitchTests : IDisposable
         Assert.Equal(RoadPitches.PitchBudgetRefusal, RoadPitches.PitchRefusal(new List<RoadSpatialGrid.PlannedPath> { Pitched(900f) }, 0.35f, out _));
 
         var plain = Pitched(1200f);
-        var level = new RoadSpatialGrid.PlannedPath(plain.Points, plain.Heights, new List<RoadPointDebugInfo>(), 4f, 10f, false)
+        var level = new RoadSpatialGrid.PlannedPath(plain.Points, plain.Heights, 4f, 10f, false)
         { Grades = plain.Grades!.Select(_ => 0.35f).ToList() };
         Assert.Empty(RoadPitches.PitchesOf(new[] { level }, 0.35f));
         Assert.Null(RoadPitches.PitchRefusal(new[] { level }, 0.35f, out _));

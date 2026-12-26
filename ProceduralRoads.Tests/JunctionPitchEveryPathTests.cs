@@ -79,7 +79,7 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
         var road = new List<Vector2>();
         var heights = new List<float>();
         for (int x = -60; x <= 60; x++) { road.Add(new Vector2(x, 0f)); heights.Add(PitchedRoadGround.Profile(x)); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, 4f, 120f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         return world;
@@ -110,7 +110,7 @@ public sealed class JunctionPitchEveryPathTests : IDisposable
     }
 
     private static RoadSpatialGrid.PlannedPath Planned(List<Vector2> line) =>
-        new(line, line.Select(p => PitchedRoadGround.Profile(p.x)).ToList(), line.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f,
+        new(line, line.Select(p => PitchedRoadGround.Profile(p.x)).ToList(), 4f,
             line.Zip(line.Skip(1), Vector2.Distance).Sum(), false);
 
     private static RoadPathfinder Finder(WorldGenerator world) =>

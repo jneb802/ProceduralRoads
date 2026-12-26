@@ -34,10 +34,6 @@ internal static partial class NaturalGround
     /// is written over, a placed Location's levelling laid over it by the writer itself, and the writer's fill spread.</summary>
     internal static float UnderTheWriter(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);
 
-    /// <summary>Diagnostics: a log line, a console command or a debug marker printing the natural ground. It decides nothing.</summary>
+    /// <summary>Diagnostics: a log line or a console command printing the natural ground. It decides nothing.</summary>
     internal static float ForDiagnostics(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);
-
-    /// <summary>Diagnostics only: the point biome's own height formula (WorldGenerator.GetHeight), which the game does not render
-    /// where a zone's corners are another biome. Printed beside the blended ground so a gap between them shows.</summary>
-    internal static float PointBiomeFormula(float x, float z, WorldGenerator world) => world.GetHeight(x, z);
 }

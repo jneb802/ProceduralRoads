@@ -318,7 +318,7 @@ public class ComponentStitchTests
         var points = road.ConvertAll(p => p.Position);
         float length = 0f;
         for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-        var plan = new RoadSpatialGrid.PlannedPath(points, road.ConvertAll(p => p.Height), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var plan = new RoadSpatialGrid.PlannedPath(points, road.ConvertAll(p => p.Height),
             RoadConstants.RoadWidth, length, false);
         var pieces = new List<RoadSpatialGrid.PlannedPath> { plan };
         float committed = RoadSpatialGrid.CommitRoad(pieces, ownChecked: true, committed: piece =>
@@ -490,7 +490,7 @@ public class ComponentStitchTests
             var jPoints = j.ConvertAll(p => p.Position);
             float jLength = 0f;
             for (int i = 1; i < jPoints.Count; i++) jLength += Vector2.Distance(jPoints[i - 1], jPoints[i]);
-            var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, j.ConvertAll(p => p.Height), jPoints.ConvertAll(_ => default(RoadPointDebugInfo)),
+            var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, j.ConvertAll(p => p.Height),
                 RoadConstants.RoadWidth, jLength, false);
             List<RoadSpatialGrid.PlannedPath> fills = RoadJunctionFillet.For(new[] { jPlan }, world, rules);
             Lay(j, "stitch");
@@ -577,7 +577,7 @@ public class ComponentStitchTests
         Assert.NotEqual(a, l);
         List<RoadTopology.SourcePoint> j = Line(new Vector2(30f, 0f), new Vector2(30f, 30f), 40f);
         var jPoints = j.ConvertAll(p => p.Position);
-        var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, j.ConvertAll(p => p.Height), jPoints.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, j.ConvertAll(p => p.Height),
             RoadConstants.RoadWidth, 30f, false);
         List<RoadSpatialGrid.PlannedPath> fills = RoadJunctionFillet.For(new[] { jPlan }, world, rules);
         Lay(j, "J");
@@ -685,7 +685,7 @@ public class ComponentStitchTests
         {
             var (j, _, count, _, said) = TrimTheSquareSite(world, rules, thirdAt: 23f);
             Assert.Equal(1, count);
-            Assert.Contains("left as they are", Assert.Single(said));
+            Assert.Equal(DevBuild.Built ? 1 : 0, said.Count(line => line.Contains("left as they are"))); // a developer's line
             Vector2[] lineA = LaidLine("A"), lineJ = LaidLine("J"), lineX = LaidLine("X");
             Assert.Equal(new Vector2(30f, 0f), lineA[lineA.Length - 1]);
             Assert.Equal(j[0], lineJ[0]);
@@ -745,7 +745,7 @@ public class ComponentStitchTests
             Vector2 join = new(30f, 0f), outward = new(Mathf.Cos(40f * Mathf.Deg2Rad), Mathf.Sin(40f * Mathf.Deg2Rad));
             var jPoints = new List<Vector2>();
             for (int i = 30; i >= 0; i--) jPoints.Add(join + outward * i);
-            var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, jPoints.ConvertAll(_ => 40f), jPoints.ConvertAll(_ => default(RoadPointDebugInfo)),
+            var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, jPoints.ConvertAll(_ => 40f),
                 RoadConstants.RoadWidth, 30f, false);
             List<RoadSpatialGrid.PlannedPath> fills = RoadJunctionFillet.For(new[] { jPlan }, world, rules);
             Lay(jPoints.ConvertAll(p => new RoadTopology.SourcePoint(p, 40f, RoadConstants.RoadWidth, walked: true)), "J");
@@ -790,7 +790,7 @@ public class ComponentStitchTests
                 Vector2 join = new(30f, 0f), outward = new(Mathf.Cos(40f * Mathf.Deg2Rad), Mathf.Sin(40f * Mathf.Deg2Rad));
                 var jPoints = new List<Vector2>();
                 for (int i = 30; i >= 0; i--) jPoints.Add(join + outward * i);
-                var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, jPoints.ConvertAll(_ => 40f), jPoints.ConvertAll(_ => default(RoadPointDebugInfo)),
+                var jPlan = new RoadSpatialGrid.PlannedPath(jPoints, jPoints.ConvertAll(_ => 40f),
                     RoadConstants.RoadWidth, 30f, false);
                 List<RoadSpatialGrid.PlannedPath> fills = RoadJunctionFillet.For(new[] { jPlan }, world, rules);
                 RoadJunctionFillet.Commit(fills, "J");

@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><ToolkitPackageVersion Condition="'$(ToolkitPackageVersion)' == ''">0.6.0</ToolkitPackageVersion><DoublesPackageVersion Condition="'$(DoublesPackageVersion)' == ''">0.6.0</DoublesPackageVersion></PropertyGroup>
+  <PropertyGroup><ToolkitPackageVersion Condition="'$(ToolkitPackageVersion)' == ''">0.6.0</ToolkitPackageVersion><DoublesPackageVersion Condition="'$(DoublesPackageVersion)' == ''">0.6.2</DoublesPackageVersion></PropertyGroup>
 
     <PropertyGroup>
         <!--
@@ -9,9 +9,14 @@
         -->
         <TargetFrameworks>net48;net10.0</TargetFrameworks>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <LangVersion>10</LangVersion>
+        <LangVersion>11</LangVersion>
         <Nullable>enable</Nullable>
         <DefineConstants>$(DefineConstants);ROADS_TESTS</DefineConstants>
+        <!-- What only developers read is in (Src/Utils/DevBuild.cs). With -p:RoadsDiagnostics=false the suite runs the mod as it is
+             released, every such call dropped, without the tests that read a developer's line or tally. -->
+        <DefineConstants Condition="'$(RoadsDiagnostics)' != 'false'">$(DefineConstants);ROADS_DIAGNOSTICS</DefineConstants>
+        <RunSettingsFilePath Condition="'$(RoadsDiagnostics)' == 'false'">$(MSBuildThisFileDirectory)released-build.runsettings</RunSettingsFilePath>
+        <NoWarn Condition="'$(RoadsDiagnostics)' == 'false'">$(NoWarn);CS0162;CS0649;CS0414;CS0169</NoWarn>
         <IsPackable>false</IsPackable>
         <RootNamespace>ProceduralRoads.Tests</RootNamespace>
         <!-- CS8602/8604 fire only because shim types are null-annotated where the game's aren't -->
@@ -25,11 +30,17 @@
     -->
     <ItemGroup>
         <Compile Include="../ProceduralRoads/Src/Plugin.Configuration.cs" Link="ModSrc/Plugin.Configuration.cs"/>
+        <!-- What only developers, the tests and the offline tools read (DevBuild): all of Src/Debug but what needs the game. -->
+        <Compile Include="../ProceduralRoads/Src/Utils/DevBuild.cs" Link="ModSrc/DevBuild.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Debug/*.cs" LinkBase="ModSrc/Debug"
+                 Exclude="../ProceduralRoads/Src/Debug/*Commands*.cs;../ProceduralRoads/Src/Debug/ServerTerrainBake.Debug.cs;../ProceduralRoads/Src/Debug/ZoneReport.cs;../ProceduralRoads/Src/Debug/LocationPrefabLevelling.Debug.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Debug/ManualRoadCommands.Debug.cs" Link="ModSrc/Debug/ManualRoadCommands.Debug.cs"/>
         <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest"/>
     </ItemGroup>
 
     <ItemGroup>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPreparation.cs" Link="ModSrc/RoadPreparation.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadGenerationStatus.cs" Link="ModSrc/RoadGenerationStatus.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/ManualRoadApplication.cs" Link="ModSrc/ManualRoadApplication.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/ManualRoadCommands.cs" Link="ModSrc/ManualRoadCommands.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureAppendQueue.cs" Link="ModSrc/StructureAppendQueue.cs"/>
@@ -45,6 +56,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.cs" Link="ModSrc/StructureEnds.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Remembered.cs" Link="ModSrc/StructureEnds.Remembered.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationCache.cs" Link="ModSrc/GenerationCache.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/IslandMemos.cs" Link="ModSrc/IslandMemos.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Flights.cs" Link="ModSrc/StructureEnds.Flights.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Fixed.cs" Link="ModSrc/StructureEnds.Fixed.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureEnds.Gates.cs" Link="ModSrc/StructureEnds.Gates.cs"/>
@@ -52,13 +64,8 @@
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationTables.cs" Link="ModSrc/GenerationTables.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/AnyThreadLog.cs" Link="ModSrc/AnyThreadLog.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairRailing.cs" Link="ModSrc/StairRailing.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/RailingCatalogue.cs" Link="ModSrc/RailingCatalogue.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/StairGallery.cs" Link="ModSrc/StairGallery.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/LaidDump.cs" Link="ModSrc/LaidDump.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairWidth.cs" Link="ModSrc/StairWidth.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairLanes.cs" Link="ModSrc/StairLanes.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/StairTurns.cs" Link="ModSrc/StairTurns.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/StairLayout.Gallery.cs" Link="ModSrc/StairLayout.Gallery.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairWear.cs" Link="ModSrc/StairWear.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/Vines.cs" Link="ModSrc/Vines.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureWear.cs" Link="ModSrc/StructureWear.cs"/>
@@ -93,7 +100,6 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadBiome.cs" Link="ModSrc/RoadBiome.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadRules.cs" Link="ModSrc/RoadRules.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadJunctionFillet.cs" Link="ModSrc/RoadJunctionFillet.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Debug/RoadOwners.cs" Link="ModSrc/RoadOwners.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ManualRoadDraft.cs" Link="ModSrc/ManualRoadDraft.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ManualRoads.cs" Link="ModSrc/ManualRoads.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Appends.cs" Link="ModSrc/RoadSpatialGrid.Appends.cs"/>
@@ -122,6 +128,7 @@
 
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConnectionPlanner.cs" Link="ModSrc/RoadConnectionPlanner.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadParallel.cs" Link="ModSrc/RoadParallel.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/LoadingScreenPace.cs" Link="ModSrc/LoadingScreenPace.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.cs" Link="ModSrc/GenerationMemory.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Admission.cs" Link="ModSrc/GenerationMemory.Admission.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/GenerationMemory.Machine.cs" Link="ModSrc/GenerationMemory.Machine.cs"/>
@@ -145,20 +152,24 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadConstants.cs" Link="ModSrc/RoadConstants.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.cs" Link="ModSrc/RoadPathfinder.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Remembered.cs" Link="ModSrc/RoadPathfinder.Remembered.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Resumed.cs" Link="ModSrc/RoadPathfinder.Resumed.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadPathfinder.Gates.cs" Link="ModSrc/RoadPathfinder.Gates.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.cs" Link="ModSrc/RoadNetworkGenerator.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadIslandActivity.cs" Link="ModSrc/RoadIslandActivity.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGenerationProgress.cs" Link="ModSrc/RoadGenerationProgress.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/JoinHold.cs" Link="ModSrc/JoinHold.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/PeerFormat.cs" Link="ModSrc/PeerFormat.cs"/>
         <Compile Include="../ProceduralRoads/Src/Patches/ZoneSystem.SpawnZone.cs" Link="ModSrc/ZoneSystem.SpawnZone.cs"/>
         <Compile Include="../ProceduralRoads/Src/Patches/RoadGenerationPanel.Layout.cs" Link="ModSrc/RoadGenerationPanel.Layout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.cs" Link="ModSrc/RoadLifecycleManager.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/RoadLifecycleManager.Loading.cs" Link="ModSrc/RoadLifecycleManager.Loading.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.cs" Link="ModSrc/RoadSpatialGrid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Remembered.cs" Link="ModSrc/RoadSpatialGrid.Remembered.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkGenerator.Seams.cs" Link="ModSrc/RoadNetworkGenerator.Seams.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadSpatialGrid.Laid.cs" Link="ModSrc/RoadSpatialGrid.Laid.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadTerrainModifier.cs" Link="ModSrc/RoadTerrainModifier.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkPersistence.cs" Link="ModSrc/RoadNetworkPersistence.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/SavedParts.cs" Link="ModSrc/SavedParts.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSync.cs" Link="ModSrc/RoadNetworkSync.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/BiomeBlendedHeight.cs" Link="ModSrc/BiomeBlendedHeight.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NaturalGround.cs" Link="ModSrc/NaturalGround.cs"/>
@@ -185,6 +196,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/SupportGraph.cs" Link="ModSrc/SupportGraph.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ViaductSupport.cs" Link="ModSrc/ViaductSupport.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructurePlans.cs" Link="ModSrc/StructurePlans.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairWalkIndex.cs" Link="ModSrc/StairWalkIndex.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructurePlacement.cs" Link="ModSrc/StructurePlacement.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/RoadIslandDetector.cs" Link="ModSrc/RoadIslandDetector.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/IslandDetector.cs" Link="ModSrc/IslandDetector.cs"/>
@@ -211,10 +223,6 @@
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkGround.cs" Link="ModSrc/NetworkGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ExistingWorldFirstLoad.cs" Link="ModSrc/ExistingWorldFirstLoad.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/TerrainFingerprint.cs" Link="ModSrc/TerrainFingerprint.cs"/>
-        <Compile Include="../ProceduralRoads/Src/Roads/RoadEndReport.cs" Link="ModSrc/RoadEndReport.cs"
-                 Condition="Exists('../ProceduralRoads/Src/Roads/RoadEndReport.cs')"/>
-        <Compile Remove="RoadEndReportTests.cs"
-                 Condition="!Exists('../ProceduralRoads/Src/Roads/RoadEndReport.cs')"/>
         <Compile Include="../ProceduralRoads/Src/Roads/LocationLevelling.cs" Link="ModSrc/LocationLevelling.cs"
                  Condition="Exists('../ProceduralRoads/Src/Roads/LocationLevelling.cs')"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGrade.cs" Link="ModSrc/RoadGrade.cs"

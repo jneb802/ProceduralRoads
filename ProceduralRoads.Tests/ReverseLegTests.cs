@@ -52,7 +52,7 @@ public sealed class ReverseLegTests : IDisposable
         int n = Mathf.CeilToInt(Vector2.Distance(a, b) / 2f);
         for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, RoadConstants.RoadWidth, false));
+            RoadConstants.RoadWidth, RoadConstants.RoadWidth, false));
     }
 
     private PlacedLocation SetupPlaced(WorldGenerator world, string prefab, float footprint, float level,
@@ -243,7 +243,7 @@ public sealed class ReverseLegTests : IDisposable
         // Path[0] stands on the door, but Plans[0].Points[0] was clipped 15 m away (past LandingReach = 10 m).
         var clippedPts = new List<Vector2> { door + new Vector2(0f, 15f), door + new Vector2(0f, 30f) };
         var clippedPlan = new RoadSpatialGrid.PlannedPath(clippedPts, new List<float> { 40f, 40f },
-            clippedPts.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false);
+            RoadConstants.RoadWidth, 15f, false);
         var clippedRoad = new RoadNetworkGenerator.PlannedRoad
         {
             StartCenter = house.Centre,
@@ -260,7 +260,7 @@ public sealed class ReverseLegTests : IDisposable
         // Built start right on the door passes ReverseLandingRefusal.
         var onDoorPts = new List<Vector2> { door, door + new Vector2(0f, 15f) };
         var onDoorPlan = new RoadSpatialGrid.PlannedPath(onDoorPts, new List<float> { 40f, 40f },
-            onDoorPts.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false);
+            RoadConstants.RoadWidth, 15f, false);
         var onDoorRoad = new RoadNetworkGenerator.PlannedRoad
         {
             StartCenter = house.Centre,

@@ -130,7 +130,9 @@ public static class RoadGrade
     {
         if (!Capped(maxGrade)) return true;
         int n = Mathf.Min(points.Count, heights.Count);
-        var was = new float[n];
+        LimitScratch scratch = LimitScratchMine();
+        scratch.Ensure(n);
+        float[] was = scratch.Below;
         for (int i = 0; i < n; i++) was[i] = heights[i];
         for (int i = 1; i < n; i++)
             heights[i] = Mathf.Min(heights[i], heights[i - 1] + maxGrade * Vector2.Distance(points[i - 1], points[i]));
@@ -156,35 +158,84 @@ public static class RoadGrade
     /// there the two cones meet.
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
-    public static bool Limit(IReadOnlyList<Vector2> points, IList<float> heights, float maxGrade, IReadOnlyList<float>? edgeGrades = null)
+    private sealed class LimitScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public float[] S = new float[64], Below = new float[64], Above = new float[64];
+
+        public void Ensure(int n)
+        {
+            if (S.Length >= n) return;
+            int cap = System.Math.Max(n, S.Length * 2);
+            S = new float[cap];
+            Below = new float[cap];
+            Above = new float[cap];
+        }
+
+        internal override void Clear()
+        {
+            S = System.Array.Empty<float>();
+            Below = System.Array.Empty<float>();
+            Above = System.Array.Empty<float>();
+        }
+    }
+
+    [System.ThreadStatic] private static LimitScratch? t_limitScratch;
+
+    private static LimitScratch LimitScratchMine()
+    {
+        LimitScratch? s = t_limitScratch;
+        if (s == null || s.Released) t_limitScratch = s = new LimitScratch();
+        return s;
+    }
+
+    public static bool Limit(IReadOnlyList<Vector2> points, IList<float> heights, float maxGrade, IReadOnlyList<float>? edgeGrades = null) =>
+        Limit(points, heights, 0, Mathf.Min(points.Count, heights.Count), maxGrade, edgeGrades, maxGrade);
+
+    /// <summary><see cref="Limit(IReadOnlyList{Vector2}, IList{float}, float, IReadOnlyList{float}?)"/> on the sub-range
+    /// <c>[start, start + count)</c> in place, without copying sub-lists.</summary>
+    internal static bool Limit(IReadOnlyList<Vector2> points, IList<float> heights, int start, int count, float maxGrade,
+        IReadOnlyList<float>? edgeGrades, float edgeCapFallback)
     {
         if (!Capped(maxGrade)) return true;
-        int n = Mathf.Min(points.Count, heights.Count);
+        int n = count;
         // Two points are all ends and no middle: nothing to reshape, but they
         // can still be further apart than the cap allows, and that is a road
         // refused just the same.
         if (n < 2) return true;
 
+        LimitScratch scratch = LimitScratchMine();
+        scratch.Ensure(n);
         // Optional per-edge caps shorten the available climb through turn landings.
         // Arc length along the profile, so the cap is metres of rise per metre
         // of road travelled rather than per point.
-        float[] s = new float[n];
+        float[] s = scratch.S;
+        s[0] = 0f;
         for (int i = 1; i < n; i++)
-            s[i] = s[i - 1] + Vector2.Distance(points[i - 1], points[i]) * (EdgeLimit(edgeGrades, i, maxGrade) / maxGrade);
+        {
+            int idx = start + i;
+            float edgeLim;
+            if (edgeGrades == null) edgeLim = maxGrade;
+            else
+            {
+                float raw = idx < edgeGrades.Count ? edgeGrades[idx] : edgeCapFallback;
+                edgeLim = Mathf.Min(maxGrade, Mathf.Max(0f, raw));
+            }
+            s[i] = s[i - 1] + Vector2.Distance(points[idx - 1], points[idx]) * (edgeLim / maxGrade);
+        }
         float length = s[n - 1];
         if (length <= 0f) return true;
 
-        float first = heights[0];
-        float last = heights[n - 1];
+        float first = heights[start];
+        float last = heights[start + n - 1];
         if (FloatBits.Abs(last - first) > maxGrade * length + 0.001f)
             return false;
 
         // Greatest capped profile at or below the input, and least capped
         // profile at or above it: each is one forward and one backward pass of
         // a cone. Their midpoint is the capped profile nearest the input.
-        float[] below = new float[n];
-        float[] above = new float[n];
-        for (int i = 0; i < n; i++) { below[i] = heights[i]; above[i] = heights[i]; }
+        float[] below = scratch.Below;
+        float[] above = scratch.Above;
+        for (int i = 0; i < n; i++) { float h = heights[start + i]; below[i] = h; above[i] = h; }
 
         for (int i = 1; i < n; i++)
         {
@@ -204,13 +255,13 @@ public static class RoadGrade
             float nearest = (below[i] + above[i]) * 0.5f;
             float floor = Mathf.Max(first - maxGrade * s[i], last - maxGrade * (length - s[i]));
             float ceiling = Mathf.Min(first + maxGrade * s[i], last + maxGrade * (length - s[i]));
-            heights[i] = Mathf.Min(Mathf.Max(nearest, floor), ceiling);
+            heights[start + i] = Mathf.Min(Mathf.Max(nearest, floor), ceiling);
         }
 
         // The ends are held exactly: at i = 0 and i = n-1 the two cones meet,
         // so the clamp has no room to move them. Say so rather than trust it.
-        heights[0] = first;
-        heights[n - 1] = last;
+        heights[start] = first;
+        heights[start + n - 1] = last;
         return true;
     }
 }

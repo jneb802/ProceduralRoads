@@ -453,7 +453,7 @@ public static partial class RoadNetworkGenerator
         int seam = atStart ? on + 1 : keep + 1;
         if (!FordSeamMeets(plans[seam - 1], plans[seam], out float rise))
         {
-            if (RoadsLog) Log.LogDebug(FormattableString.Invariant(
+            if (DevBuild.RoadsLog) DevBuild.Say(FormattableString.Invariant(
                 $"[WAYIN] a road kept to its last structure meets its stretch planned again {rise:F2} m apart at ({plans[seam].Points[0].x:F1}, {plans[seam].Points[0].y:F1}): planned again whole"));
             return Whole();
         }

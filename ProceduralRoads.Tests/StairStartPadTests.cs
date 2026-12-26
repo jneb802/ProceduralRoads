@@ -388,7 +388,7 @@ public class StairStartPadTests : IDisposable
         plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(floorAt.x, 42.277f, floorAt.y), YawDegrees = 135f });
         Assert.False(RoadEndRing.MetAtTop(plan));
         var span = new RoadStairSpan { FromPoint = foot - up * 1.5f, FromHeight = 36.8f, ToPoint = end, ToHeight = 42.8f, Kit = StairKit.Stone, Plan = plan };
-        var road = new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 11f, false);
+        var road = new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth, 11f, false);
         List<RoadSpatialGrid.PlannedPath> pads = RoadStairRuns.StartPads(new[] { road }, new[] { span }, world, TestRecord.Current);
 
         // The road alone: its grade carried on past its end, the floor's edge over a step-up above it where the walker comes off the road.

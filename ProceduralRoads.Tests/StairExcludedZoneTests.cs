@@ -64,7 +64,7 @@ public class StairExcludedZoneTests : IDisposable
                 .Invoke(null, new object?[] { plan, path, 0, 1, world, new List<RoadStairSpan>(), null, TestRecord.Current, judged, null, null, null })!;
             Assert.False(usable);
             Assert.Equal(RoadStairRuns.Refusal.ExcludedZone, judged.Why);
-            if (RoadNetworkGenerator.RoadsLog)
+            if (DevBuild.RoadsLog)
             {
                 Assert.Equal(1, RoadStairRuns.Rejections[RoadStairRuns.ExcludedZone]);
                 Assert.False(RoadStairRuns.Rejections.ContainsKey(RoadStairRuns.Said(RoadStairRuns.Refusal.WaterOrLocation)));

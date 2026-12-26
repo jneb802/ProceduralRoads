@@ -34,13 +34,13 @@ public static partial class StairLayout
             maxExpansions, totalExpansions, (_, most, total) =>
             {
                 var pooled = NodePool.Mark();
-                long began = System.Diagnostics.Stopwatch.GetTimestamp();
+                long began = DevBuild.Began;
                 int againBefore = t_searchedAgain;
                 try
                 {
                     StairPlan plan = BuildDownBody(top, foot, ground, width, kit, most, total, stallExpansions, maxBuried, sunkFoot, corridor, sunkAllowed, footFacing, holdSwing, restFloors);
                     // Search counters (log only), as a climb's (BuildOnce).
-                    if (RoadNetworkGenerator.RoadsLog) RecordSearch(plan, began, t_searchedAgain - againBefore, false, kit ?? StairKit.Stone);
+                    if (DevBuild.RoadsLog) RecordSearch(plan, began, t_searchedAgain - againBefore, false, kit ?? StairKit.Stone);
                     return plan;
                 }
                 finally { NodePool.Release(pooled); }

@@ -114,7 +114,7 @@ public sealed class KeepOutAllTests : IDisposable
         Assert.True(first.Reached, first.Reason);
         StairRun laid = StairRun.FromPlan(Foot, Top, width, first);
         StairStructures.Add(laid);
-        StairKeepOut? bodies = StairKeepOut.ForRoadStairs(world, out string parts, TestRecord.Current);
+        StairKeepOut? bodies = StairKeepOut.ForWalk(world, null, null, out string parts, TestRecord.Current);
         Assert.NotNull(bodies);
         Assert.NotEqual("", parts);
         Assert.Contains(bodies!.Boxes, b => b.From == StairKeepOut.Source.Walk);
@@ -226,9 +226,9 @@ public sealed class KeepOutAllTests : IDisposable
         // Nothing is left out at its ends: what a flight's joint would leave out there stays a body.
         var (near, _) = BridgeStructures.Ends(bridge, world, TestRecord.Current);
         Assert.True(StairKeepOut.Leaving(own, near) is not StairKeepOut left || left.Boxes.Count < own.Boxes.Count);
-        Assert.Null(StairKeepOut.ForRoadStairs(world, out _, TestRecord.Current));
+        Assert.Null(StairKeepOut.ForWalk(world, null, null, out _, TestRecord.Current));
         StairKeepOut.RoadCrossings = new[] { bridge };
-        StairKeepOut? read = StairKeepOut.ForRoadStairs(world, out _, TestRecord.Current);
+        StairKeepOut? read = StairKeepOut.ForWalk(world, null, null, out _, TestRecord.Current);
         Assert.NotNull(read);
         Assert.Equal(own.Boxes.Count, read!.Boxes.Count);
     }
@@ -257,7 +257,7 @@ public sealed class KeepOutAllTests : IDisposable
         far.Clearances.Add(StairLayout.ClearanceOf(false, new Vector2(400f, 405f), new Vector2(0f, 1f), 0f, 50f, width, 2f, 0));
         StairStructures.Add(near);
         StairStructures.Add(far);
-        StairKeepOut? every = StairKeepOut.ForRoadStairs(world, out string all, TestRecord.Current);
+        StairKeepOut? every = StairKeepOut.ForWalk(world, null, null, out string all, TestRecord.Current);
         StairKeepOut? held = StairKeepOut.ForRoadStairs(world, out string mine, corridor, width, Foot, Top, TestRecord.Current);
         Assert.NotNull(every);
         Assert.NotNull(held);

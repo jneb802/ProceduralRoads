@@ -199,7 +199,7 @@ public static partial class PlacedLocationReader
             found.Add(WithTop(box, () => CopyOfPart(part, asset.transform, at, turn)));
         }
         var log = ProceduralRoadsPlugin.ProceduralRoadsLogger;
-        log.LogDebug($"[STAIRS] {asset.name}'s own static rocks at ({at.x:F0}, {at.z:F0}): {found.Count} read of {colliders.Length} colliders ({named} named a rock, {networked} of them under a ZNetView)");
+        DevBuild.Say($"[STAIRS] {asset.name}'s own static rocks at ({at.x:F0}, {at.z:F0}): {found.Count} read of {colliders.Length} colliders ({named} named a rock, {networked} of them under a ZNetView)");
         // A networked root puts every collider under a ZNetView: the read then finds no rock and raises nothing.
         if (found.Count == 0 && named > 0 && asset.GetComponent<ZNetView>() != null)
             log.LogWarning($"[STAIRS] {asset.name} at ({at.x:F0}, {at.z:F0}) has {named} rock-named colliders but its own static rocks read zero: its root has a ZNetView, so all {networked} counted as saved objects");
@@ -314,7 +314,7 @@ public static partial class PlacedLocationReader
         }
         catch (Exception e)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"[STAIRS] {box.Name}'s top not read: {e.Message}; its box stands for it");
+            LocationLevelling.WarnUnread(box.Name, "roads and stairs keep clear of its whole box, not its shape", e);
             return box;
         }
         finally

@@ -1654,7 +1654,7 @@ public class StairRailingTests
         {
             if (points.Count >= 2)
                 RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => height).ToList(),
-                    points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+                    RoadConstants.RoadWidth, 15f, false));
         }
         for (float z = minZ; z <= maxZ + 0.001f; z += 0.5f)
         {

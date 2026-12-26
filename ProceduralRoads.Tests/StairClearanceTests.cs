@@ -136,7 +136,7 @@ public class StairClearanceTests : IDisposable
 
         List<RockClearance> boxes = RockClearances.Near(new Vector3(0f, 0f, 20f), 40f, NoGround, out _);
         // A 4 m row's lanes are read as one row box (StairStructures.RowsOf): one walker's corridor through its middle.
-        List<StairClearance> rows = StairStructures.RowsOf(run, new Vector2(0f, 20f), 1000f).ToList();
+        List<StairClearance> rows = StairStructures.RowsOf(run.Clearances, run.Width, new Vector2(0f, 20f), 1000f).ToList();
         Assert.True(rows.Count < run.Clearances.Count, $"{rows.Count} rows of {run.Clearances.Count} lane boxes");
         int rising = rows.Count(Rises);
         // Every row of this 4 m flight rises (its layout lays no level stretch here); a level one is read as stored (below).
@@ -284,7 +284,7 @@ public class StairClearanceTests : IDisposable
             var right = new Vector3(r2.x, 0f, r2.y);
             Vector2 c2 = back + StairLayout.Forward(heading) * (depth / 2f);
             // Its row's middle, across from its lane's (a 4 m row's lanes are one row box, StairStructures.RowsOf).
-            StairClearance row = StairStructures.RowsOf(run, c2, StairLayout.PieceRun).First(b => Covers(b, c2));
+            StairClearance row = StairStructures.RowsOf(run.Clearances, run.Width, c2, StairLayout.PieceRun).First(b => Covers(b, c2));
             float mid = Vector2.Dot(new Vector2(row.Centre.x, row.Centre.z) - c2, r2);
             // The stair's own boxes: those standing over its row.
             float baseHeight = StairLayout.Footprint(StairRun.PieceOf(walked)).height;

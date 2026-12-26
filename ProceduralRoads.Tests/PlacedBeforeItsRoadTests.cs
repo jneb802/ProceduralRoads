@@ -242,13 +242,7 @@ public class PlacedBeforeItsRoadTests : IDisposable
     /// <summary>Drives the owned generation as the game's frames do, to its end.</summary>
     private static void Finish()
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (RoadLifecycleManager.IsGenerating && clock.Elapsed.TotalSeconds < 120)
-        {
-            RoadLifecycleManager.Tick();
-            System.Threading.Thread.Sleep(1);
-        }
-        Assert.False(RoadLifecycleManager.IsGenerating, "the generation did not finish in 120 s");
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
     }
 
     /// <summary>Every destination in the Mountains waits for its placing (the Mountains are too varied to

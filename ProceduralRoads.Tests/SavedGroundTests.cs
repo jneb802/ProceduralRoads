@@ -43,7 +43,7 @@ public sealed class SavedGroundTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float x = -20f; x <= 20f; x += 1f) { points.Add(new Vector2(x, 0f)); heights.Add(27f); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var run = new StairRun { From = new Vector2(-6f, 3f), To = new Vector2(6f, 10f), Width = 2f };
         for (int i = 0; i < 8; i++)
@@ -90,7 +90,7 @@ public sealed class SavedGroundTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float x = -20f; x <= 20f; x += 1f) { points.Add(new Vector2(x, 0f)); heights.Add(27f); }
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), 4f, 40f, false);
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, 4f, 40f, false);
         WorldGenerator world = WorldGenerator.instance!;
         var predicted = new Dictionary<(int x, int z), float>();
         using (RoadTerrainModifier.AsStored(RoadSpatialGrid.PointsOf(plan, intoLocation: false), new List<(RoadSpatialGrid.RoadPoint, float)>()))

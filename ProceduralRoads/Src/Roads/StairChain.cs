@@ -133,8 +133,8 @@ public static class StairChain
     /// a crest or a pit, and whether it was joined where its flights pass, laid as one staircase, or refused.</summary>
     public static void LogBackTrack(Vector2 at, StairKit kit, bool pit, string outcome)
     {
-        if (!RoadNetworkGenerator.RoadsLog || !FirstAt("backtrack " + outcome, at, true)) return;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (!DevBuild.RoadsLog || !FirstAt("backtrack " + outcome, at, true)) return;
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] {(pit ? "pit" : "crest")} doubling back at ({at.x:F1}, {at.y:F1}) {kit.Name}: {outcome}"));
     }
 
@@ -157,8 +157,8 @@ public static class StairChain
     /// location's road is laid again and again); none for a walkway with no floors.</summary>
     public static void LogWalkway(Vector2 at, StairKit kit, float most, float length, bool laid)
     {
-        if (!RoadNetworkGenerator.RoadsLog || (laid && length < StairLayout.PieceRun - 0.01f) || !FirstAt("walkway", at, laid)) return;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (!DevBuild.RoadsLog || (laid && length < StairLayout.PieceRun - 0.01f) || !FirstAt("walkway", at, laid)) return;
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] walkway at ({at.x:F1}, {at.y:F1}) {kit.Name}: {(laid ? "laid" : "refused")}, {most:F2} m over the ground at most (cap {StairKit.WalkwayCap:F0}), {length:F1} m long"));
     }
 
@@ -167,8 +167,8 @@ public static class StairChain
     /// how high over the ground they stand at most.</summary>
     public static void LogTopJoin(Vector2 at, StairKit kit, TopJoin join)
     {
-        if (!RoadNetworkGenerator.RoadsLog || !FirstAt("tops", at, join.Laid)) return;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (!DevBuild.RoadsLog || !FirstAt("tops", at, join.Laid)) return;
+        DevBuild.Say(FormattableString.Invariant(
             $"[STAIRS] top-to-top at ({at.x:F1}, {at.y:F1}) {kit.Name}: {(join.Laid ? join.Sunk ? "laid, on a stair sunk into the top floor under it" : "laid" : "refused, " + join.Why)}, {join.Length:F1} m carried, {(float.IsNaN(join.Highest) ? "-" : join.Highest.ToString("F2", System.Globalization.CultureInfo.InvariantCulture))} m over the ground at most (cap {StairKit.WalkwayCap:F0})"));
     }
 
@@ -176,10 +176,10 @@ public static class StairChain
     private const float LogCell = 4f;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, int, int, bool), byte> s_logged = new();
 
+    /// <summary>A new generation: every location may log again.</summary>
+    public static void ResetLog() => s_logged.Clear();
+
     /// <summary>Whether this is the first line of its kind and outcome logged at this location this generation.</summary>
     private static bool FirstAt(string what, Vector2 at, bool laid) =>
         s_logged.TryAdd((what, Mathf.RoundToInt(at.x / LogCell), Mathf.RoundToInt(at.y / LogCell), laid), 0);
-
-    /// <summary>A new generation: every location may log again.</summary>
-    public static void ResetLog() => s_logged.Clear();
 }

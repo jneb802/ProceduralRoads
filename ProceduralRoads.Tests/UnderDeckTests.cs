@@ -76,7 +76,7 @@ public sealed class UnderDeckTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float z = from; z <= to; z += 2f) { points.Add(new Vector2(x, z)); heights.Add(h); }
-        return new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, to - from, false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth, to - from, false);
     }
 
     /// <summary>A road along the valley's floor under a high viaduct (its floor 12 m over the road) passes under it, between
@@ -212,7 +212,7 @@ public sealed class UnderDeckTests : IDisposable
                     bool search = (bool)UnderDecksStep.Invoke(later, args)!;
                     var line = new RoadSpatialGrid.PlannedPath(
                         new List<Vector2> { new(cx * RoadPathfinder.CellSize, z0 * RoadPathfinder.CellSize), new(cx * RoadPathfinder.CellSize, z1 * RoadPathfinder.CellSize) },
-                        new List<float> { h, h }, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, RoadPathfinder.CellSize, false);
+                        new List<float> { h, h }, RoadConstants.RoadWidth, RoadPathfinder.CellSize, false);
                     bool build = RoadNetworkGenerator.UnderALaidDeck(new List<RoadSpatialGrid.PlannedPath> { line }, out _) == null;
                     Assert.True(search == build, $"column {cx}, {z0}->{z1}, road at {h:F1}: search {search}, build {build}");
                     if (search) passed++; else refused++;
@@ -252,7 +252,7 @@ public sealed class UnderDeckTests : IDisposable
         Assert.Contains("support", why);
         // The build reads the same rule of its own deck over the road.
         var road = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(opening.Value, -10f), new(opening.Value, 10f) }, new List<float> { h, h },
-            new List<RoadPointDebugInfo>(), 4f, 20f, false);
+            4f, 20f, false);
         Assert.Null(RoadNetworkGenerator.BuiltRefusal(new List<RoadSpatialGrid.PlannedPath> { road }, new List<RoadCrossing> { c }, out _, out _, TestRecord.Current));
     }
 
@@ -281,7 +281,7 @@ public sealed class UnderDeckTests : IDisposable
         Assert.Equal(BridgeStructures.Under.Refused, BridgeStructures.PassUnder(columns[0].Centre, world.GetHeight(columns[0].Centre.x, columns[0].Centre.y), 4f, wood, out why));
         Assert.Contains("support", why);
         var road = new RoadSpatialGrid.PlannedPath(new List<Vector2> { new(0f, -10f), new(0f, 10f) }, new List<float> { bed, bed },
-            new List<RoadPointDebugInfo>(), 4f, 20f, false);
+            4f, 20f, false);
         Assert.Null(RoadNetworkGenerator.BuiltRefusal(new List<RoadSpatialGrid.PlannedPath> { road }, new List<RoadCrossing> { c }, out _, out _, TestRecord.Current));
     }
 

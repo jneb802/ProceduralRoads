@@ -150,7 +150,7 @@ public sealed class BridgeUnknownGroundTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float z = -12f; z <= -4f; z += 1f) { points.Add(new Vector2(3f, z)); heights.Add(29f); }
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, new List<RoadPointDebugInfo>(), 2f, 8f, false) };
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, 2f, 8f, false) };
         string? beside = RoadNetworkGenerator.BuiltRoadRefusal(plans, new List<RoadCrossing>(), out Vector2 first, TestRecord.Current);
         Assert.True(beside == null || !beside.StartsWith(RoadNetworkGenerator.GroundUnderAStructure), $"{beside} at {first}");
 

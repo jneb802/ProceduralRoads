@@ -13,11 +13,10 @@ namespace ProceduralRoads.Tests;
 public sealed class RoadStatisticsTests : IDisposable
 {
     private readonly ValheimWorldScope scope=new ValheimWorldScope().WithWorld(new SyntheticWorld());
-    private readonly bool debug=RoadSpatialGrid.RecordPointDebugInfo;
-    public RoadStatisticsTests() { scope.WithZdos().WithZoneSystem().WithNetwork(server:true); RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); RoadSpatialGrid.RecordPointDebugInfo=false; }
-    public void Dispose() { RoadSpatialGrid.BeforeStatisticsPublication=null; RoadSpatialGrid.BeforeVersionCalculation=null; RoadSpatialGrid.BeforeAppendTransaction=null; RoadSpatialGrid.AfterAppendPublication=null; RoadNetworkGenerator.Reset(); RoadNetworkPersistence.Reset(); RoadSpatialGrid.RecordPointDebugInfo=debug; scope.Dispose(); }
+    public RoadStatisticsTests() { scope.WithZdos().WithZoneSystem().WithNetwork(server:true); RoadNetworkPersistence.Reset(); RoadSpatialGrid.Clear(); }
+    public void Dispose() { RoadSpatialGrid.BeforeStatisticsPublication=null; RoadSpatialGrid.BeforeVersionCalculation=null; RoadSpatialGrid.BeforeAppendTransaction=null; RoadSpatialGrid.AfterAppendPublication=null; RoadNetworkGenerator.Reset(); RoadNetworkPersistence.Reset(); scope.Dispose(); }
     private static RoadSpatialGrid.PlannedPath Plan(float length=2)=>new(
-        new List<Vector2> {new(31,0),new(33,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,length,false);
+        new List<Vector2> {new(31,0),new(33,0)},new List<float> {40,40},4,length,false);
     private static void Commit()=>RoadSpatialGrid.Commit(Plan());
     private static byte[] Bytes()=>RoadSpatialGrid.SerializeAllRoadPoints()!;
     private static void AssertStatistics(int records,float? length)
@@ -73,7 +72,7 @@ public sealed class RoadStatisticsTests : IDisposable
     /// lays one (RoadSpatialGrid.CommitRoad, RecordLaid with what it committed).</summary>
     private static void Lay(float x,float length)
     {
-        var plan=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(x,0),new(x+2,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,length,false);
+        var plan=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(x,0),new(x+2,0)},new List<float> {40,40},4,length,false);
         float committed=RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true);
         Assert.Equal(length,committed);
         RoadSpatialGrid.RecordLaid(new[]{plan},committed:committed);
@@ -86,7 +85,7 @@ public sealed class RoadStatisticsTests : IDisposable
     {
         Lay(-500,123.25f); Lay(500,456.5f);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var manual=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(-300,0),new(-298,0)},new List<float> {40,40},new List<RoadPointDebugInfo>(),4,77f,false);
+        var manual=new RoadSpatialGrid.PlannedPath(new List<Vector2> {new(-300,0),new(-298,0)},new List<float> {40,40},4,77f,false);
         float appended=RoadSpatialGrid.CommitAppend(new[]{manual},RoadSpatialGrid.RoadNetworkVersion);
         Assert.Equal(77f,appended);
         RoadSpatialGrid.RecordLaid(new[]{manual},"Manual road 1",manual:true,committed:appended);
@@ -109,7 +108,7 @@ public sealed class RoadStatisticsTests : IDisposable
     private static void LayLine(IEnumerable<Vector2> points,float length)
     {
         var line=points.ToList();
-        var plan=new RoadSpatialGrid.PlannedPath(line,line.Select(_=>40f).ToList(),new List<RoadPointDebugInfo>(),4,length,false);
+        var plan=new RoadSpatialGrid.PlannedPath(line,line.Select(_=>40f).ToList(),4,length,false);
         RoadSpatialGrid.RecordLaid(new[]{plan},committed:RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> {plan},ownChecked:true));
     }
     private static IEnumerable<Vector2> Steps(Vector2 from,Vector2 to)
@@ -194,19 +193,19 @@ public sealed class RoadStatisticsTests : IDisposable
     public async Task SnapshotAndSerializationWaitForCoherentCommitPublication()
     {
         using var entered=new ManualResetEventSlim(); using var release=new ManualResetEventSlim();
-        using var reading=new ManualResetEventSlim(); using var serializing=new ManualResetEventSlim();
-        RoadSpatialGrid.BeforeStatisticsPublication=()=> { entered.Set(); Assert.True(release.Wait(5000),"test did not release commit gate"); };
+        RoadSpatialGrid.BeforeStatisticsPublication=()=> { entered.Set(); Hang.For(release,"the test did not release the commit"); };
         Task writer=Task.Run(Commit);
         try
         {
-            Assert.True(entered.Wait(3000));
-            var snapshot=Task.Run(()=> { reading.Set(); return RoadSpatialGrid.Statistics; });
-            var bytes=Task.Run(()=> { serializing.Set(); return Bytes(); });
-            Assert.True(reading.Wait(3000)); Assert.True(serializing.Wait(3000));
-            Assert.False(ReferenceEquals(snapshot,await Task.WhenAny(snapshot,Task.Delay(100))),"snapshot escaped the active geometry/statistics publication lock");
-            Assert.False(ReferenceEquals(bytes,await Task.WhenAny(bytes,Task.Delay(100))),"serializer escaped the active geometry/statistics publication lock");
+            Hang.For(entered,"the commit did not begin");
+            RoadStatistics result=default; byte[] saved=Array.Empty<byte>();
+            var snapshot=new Beside(()=>result=RoadSpatialGrid.Statistics);
+            var bytes=new Beside(()=>saved=Bytes());
+            snapshot.WaitsOrEnds("the snapshot neither waited nor ended"); bytes.WaitsOrEnds("the serializer neither waited nor ended");
+            Assert.False(snapshot.Work.IsCompleted,"snapshot escaped the active geometry/statistics publication lock");
+            Assert.False(bytes.Work.IsCompleted,"serializer escaped the active geometry/statistics publication lock");
             release.Set(); await writer;
-            var result=await snapshot; byte[] saved=await bytes;
+            await Hang.Ends(snapshot.Work,"the snapshot did not end"); await Hang.Ends(bytes.Work,"the serializer did not end");
             Assert.True(result.StoredPointRecords>2); Assert.Equal(2f,result.CommittedPathLengthMeters);
             RoadSpatialGrid.BeforeStatisticsPublication=null;
             RoadSpatialGrid.Clear(); Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(saved));
@@ -220,11 +219,11 @@ public sealed class RoadStatisticsTests : IDisposable
         Commit(); RoadSpatialGrid.FinalizeRoadNetwork(); int version=RoadSpatialGrid.RoadNetworkVersion;
         int records=RoadSpatialGrid.StoredPointRecords;
         using var entered=new ManualResetEventSlim(); using var release=new ManualResetEventSlim();
-        RoadSpatialGrid.BeforeAppendTransaction=()=> { entered.Set(); Assert.True(release.Wait(5000)); };
+        RoadSpatialGrid.BeforeAppendTransaction=()=> { entered.Set(); Hang.For(release,"the test did not release the append"); };
         var append=Task.Run(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},version));
         try
         {
-            Assert.True(entered.Wait(3000));
+            Hang.For(entered,"the append did not begin");
             Commit(); // A real competing geometry/statistics transaction after append entered but before it acquired the lock.
             AssertStatistics(records*2,4);
             release.Set(); await append;
@@ -243,12 +242,12 @@ public sealed class RoadStatisticsTests : IDisposable
         int entries=0;
         RoadSpatialGrid.AfterAppendPublication=()=>
         {
-            if(Interlocked.Increment(ref entries)==1) { published.Set(); Assert.True(release.Wait(5000)); }
+            if(Interlocked.Increment(ref entries)==1) { published.Set(); Hang.For(release,"the test did not release the append"); }
         };
         var first=Task.Run(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},parent));
         try
         {
-            Assert.True(published.Wait(3000));
+            Hang.For(published,"the first append was not published");
             var stale=await Task.Run(()=>Record.Exception(()=>RoadSpatialGrid.CommitAppend(new[]{Plan()},parent)));
             Assert.IsType<InvalidOperationException>(stale);
             AssertStatistics(records*2,4); Assert.Equal(1,RoadSpatialGrid.AppendCount);

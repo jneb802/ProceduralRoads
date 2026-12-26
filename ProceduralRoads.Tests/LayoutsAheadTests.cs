@@ -18,7 +18,7 @@ public sealed class LayoutsAheadTests : IDisposable
     private static object Queue => Ahead.GetField("s_queue", StaticPrivate)!.GetValue(null)!;
     private static int State(object job) => (int)job.GetType().GetField("State")!.GetValue(job)!;
     private readonly ValheimWorldScope scope = new();
-    private readonly int workers = RoadParallel.Configured;
+    private readonly int workers = DevBuild.IslandWorkers;
     private readonly RoadStairRuns.LayoutsAhead.Opening? opening;
 
     private sealed class Slope : WorldGenerator
@@ -31,7 +31,7 @@ public sealed class LayoutsAheadTests : IDisposable
     {
         scope.WithWorld(new Slope()).WithZoneSystem();
         RoadNetworkGenerator.Reset();
-        RoadParallel.Configured = 2;
+        DevBuild.IslandWorkers = 2;
         RoadParallel.Islands(1);
         opening = RoadStairRuns.LayoutsAhead.Start();
     }
@@ -42,7 +42,7 @@ public sealed class LayoutsAheadTests : IDisposable
         RoadStairRuns.LayoutsAhead.Drop();
         RoadStairRuns.LayoutsAhead.Stop(opening);
         RoadParallel.Islands(0);
-        RoadParallel.Configured = workers;
+        DevBuild.IslandWorkers = workers;
         RoadNetworkGenerator.Reset();
         scope.Dispose();
     }
@@ -90,34 +90,23 @@ public sealed class LayoutsAheadTests : IDisposable
     {
         using var entered = new ManualResetEventSlim();
         using var proceed = new ManualResetEventSlim();
-        using var escape = new ManualResetEventSlim();
         int checks = 0;
         StairLayout.BeforeSearchStopForTests = () =>
         {
             if (Interlocked.Increment(ref checks) == 1)
             {
                 entered.Set();
-                if (!proceed.Wait(5000)) throw new TimeoutException("search was not released");
+                Hang.For(proceed, "the search was not released");
             }
-            else
-            {
-                escape.Wait(5000);
-                throw new InvalidOperationException("search continued after stop");
-            }
+            else throw new InvalidOperationException("search continued after stop");
         };
         Enqueue(() => StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 20000f), (x, z) => z * 0.5f,
             maxExpansions: int.MaxValue));
-        Assert.True(entered.Wait(5000), "layout did not start searching");
+        Hang.For(entered, "the layout did not start searching");
         Task stopped = Task.Run(() => RoadStairRuns.LayoutsAhead.Stop(opening));
-        bool prompt;
-        try
-        {
-            Assert.True(SpinWait.SpinUntil(() => opening!.Stopping, 5000));
-            proceed.Set();
-            prompt = await Task.WhenAny(stopped, Task.Delay(1000)) == stopped;
-        }
-        finally { proceed.Set(); escape.Set(); await stopped; }
-        Assert.True(prompt, "Stop waited for an abandoned layout past its next search stop");
+        try { Hang.Until(() => opening!.Stopping, "the stop was not asked"); }
+        finally { proceed.Set(); }
+        await Hang.Ends(stopped, "Stop did not return");
         Assert.Equal(1, checks);
     }
 
@@ -129,10 +118,10 @@ public sealed class LayoutsAheadTests : IDisposable
         StairLayout.BeforeSearchStopForTests = () =>
         {
             entered.Set();
-            if (!release.Wait(5000)) throw new TimeoutException("search was not released");
+            Hang.For(release, "the search was not released");
         };
         object job = Enqueue(() => StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 24f), (x, z) => z * 0.5f));
-        Assert.True(entered.Wait(5000));
+        Hang.For(entered, "the layout did not start searching");
         Type generationType = typeof(RoadLifecycleManager).GetNestedType("Generation", BindingFlags.NonPublic)!;
         object generation = Activator.CreateInstance(generationType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             new object[] { WorldGenerator.instance!, ZoneSystem.instance!, new RoadLifecycleManager.GenerationRequest(RoadRules.Plain, NetworkCutoff.Next.Nothing) }, null)!;
@@ -148,14 +137,14 @@ public sealed class LayoutsAheadTests : IDisposable
             catch (Exception error) { return error; }
             finally { RoadStairRuns.LayoutsAhead.Drop(); }
         });
-        bool prompt;
         try
         {
             FieldInfo waiting = typeof(RoadParallel).GetField("s_waiting", StaticPrivate)!;
-            Assert.True(SpinWait.SpinUntil(() => (int)waiting.GetValue(null)! == 1, 5000));
+            Hang.Until(() => (int)waiting.GetValue(null)! == 1, "the worker did not wait for the layout");
             cancellation.Cancel();
-            prompt = await Task.WhenAny(taking, Task.Delay(1000)) == taking;
-            if (prompt) Assert.Equal(0, (int)waiting.GetValue(null)!);
+            // The layout it waits for is held until release: only the cancel can wake it.
+            await Hang.Ends(taking, "Take stayed asleep after the generation's cancellation");
+            Assert.Equal(0, (int)waiting.GetValue(null)!);
         }
         finally
         {
@@ -165,7 +154,6 @@ public sealed class LayoutsAheadTests : IDisposable
             current.SetValue(null, null);
             cancellation.Dispose();
         }
-        Assert.True(prompt, "Take stayed asleep after generation cancellation");
         Assert.IsAssignableFrom<OperationCanceledException>(await taking);
     }
 

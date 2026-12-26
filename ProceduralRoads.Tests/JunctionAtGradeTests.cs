@@ -61,7 +61,7 @@ public class JunctionAtGradeTests : System.IDisposable
             RoadSpatialGrid.Clear();
             var road = new List<Vector2>();
             for (int x = -20; x <= 20; x += 2) road.Add(new Vector2(x, 6f));
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 40f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 40f), 4f, 40f, false));
             RoadSpatialGrid.FinalizeRoadNetwork();
             Assert.Equal(44f, world.GetHeight(0f, 0f));
             Assert.Equal(40f, RoadSpatialGrid.JunctionGround(new Vector2(0f, 0f), world), 3);

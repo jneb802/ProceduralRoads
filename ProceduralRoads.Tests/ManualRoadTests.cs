@@ -420,7 +420,7 @@ public class ManualRoadTests : IDisposable
         // A location on the preload list (RoadLocationProtection.Enterable): only such a location is stored into.
         PlacedLocations.Preload(new Vector2(100,40));
         var points=new List<Vector2>{new(88,40),new(94,40),new(100,40),new(106,40),new(112,40)};
-        var plan=new RoadSpatialGrid.PlannedPath(points,new List<float>{40,40,40,40,40},new List<RoadPointDebugInfo>(),4,24,false)
+        var plan=new RoadSpatialGrid.PlannedPath(points,new List<float>{40,40,40,40,40},4,24,false)
             {Widths=new List<float>{4,4,7,4,4},Locations=new RoadLocationProtection.Targets(null,new Vector2(100,40))};
         RoadSpatialGrid.CommitAppend(new[]{plan},RoadSpatialGrid.RoadNetworkVersion);
         var stored=RoadSpatialGrid.SnapshotAllRoadPoints().Where(p=>p.addition==1).ToList();

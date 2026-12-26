@@ -84,7 +84,7 @@ public static class RoadIslandDetector
         float worldOffset = worldRadius;
         int n = gridSize * gridSize;
 
-        Log.LogDebug($"IslandDetector: walkable+crossable, scanning {gridSize}x{gridSize} " +
+        DevBuild.Say($"IslandDetector: walkable+crossable, scanning {gridSize}x{gridSize} " +
                      $"grid (cellSize={cellSize}m)");
 
         bool[] walkable = new bool[n];
@@ -205,7 +205,7 @@ public static class RoadIslandDetector
         if (beyondFound != 0)
         {
             // Land the probes did not read, near the bound's edge: the whole disc, as without the bound.
-            Log.LogDebug($"IslandDetector: land at ({beyondX:F0},{beyondY:F0}), near the {worldRadius:F0} m bound: the whole disc is scanned");
+            DevBuild.Say($"IslandDetector: land at ({beyondX:F0},{beyondY:F0}), near the {worldRadius:F0} m bound: the whole disc is scanned");
             foreach (var step in DetectSteps(wg, preparation, complete, minArea, wholeRadius, rules)) yield return step;
             yield break;
         }
@@ -329,7 +329,7 @@ public static class RoadIslandDetector
         preparation.BeginStage("Ordering islands"); yield return true;
         islands.Sort(BySizeThenPosition);
         for (int i = 0; i < islands.Count; i++) islands[i].Id = i;
-        Log.LogDebug($"IslandDetector: {landCells} walkable cells, {pieces.Count} pieces, " +
+        DevBuild.Say($"IslandDetector: {landCells} walkable cells, {pieces.Count} pieces, " +
                      $"{joinedFord} ford join(s), {joinedBridge} bridge join(s), " +
                      $"{islands.Count} islands at or above {minArea / 1_000_000f:F2} km²");
         complete(islands);

@@ -116,7 +116,7 @@ public static class StructureGround
         {
             var heights = new List<float>(Points.Count);
             for (int i = 0; i < Points.Count; i++) heights.Add(Top);
-            return new RoadSpatialGrid.PlannedPath(new List<Vector2>(Points), heights, new List<RoadPointDebugInfo>(), Width, 0f, false) { Mound = true };
+            return new RoadSpatialGrid.PlannedPath(new List<Vector2>(Points), heights, Width, 0f, false) { Mound = true };
         }
     }
 
@@ -140,8 +140,47 @@ public static class StructureGround
     /// mirroring <see cref="Hold"/> before <see cref="StairStructures.FoldStaged"/> publishes the island's settled ground.</summary>
     [ThreadStatic] private static Dictionary<(int, int), float>? t_stagedHeld;
     private static int s_version;
+    /// <summary>How often what a structure is laid on changed in each zone (<see cref="ChangesNear"/>).</summary>
+    private static readonly ConcurrentDictionary<(int, int), int> s_changes = new();
+    private const float ChangeSquare = 64f;
+    /// <summary>The zone (ZoneSystem.GetZone) a coordinate stands in.</summary>
+    private static int Square(float at) => Mathf.FloorToInt((at + ChangeSquare * 0.5f) / ChangeSquare);
 
-    /// <summary>Monotonic version incremented whenever held ground changes (<see cref="Hold"/>, <see cref="Rebuild"/>).</summary>
+    /// <summary>How often what a structure is laid on has changed in the zones the box from <paramref name="low"/> to
+    /// <paramref name="high"/> reaches: the held ground (<see cref="Hold"/>, <see cref="Rebuild"/>), and once a network stands its
+    /// roads and staircases (<see cref="ChangedIn"/>). The same number: nothing there changed. Any thread.</summary>
+    internal static int ChangesNear(Vector2 low, Vector2 high)
+    {
+        int changes = 0;
+        for (int x = Square(low.x); x <= Square(high.x); x++)
+            for (int z = Square(low.y); z <= Square(high.y); z++)
+                if (s_changes.TryGetValue((x, z), out int n)) changes += n;
+        return changes;
+    }
+
+    /// <summary>What structures are laid on changed in <paramref name="zones"/>: a road or an island joined the network or was taken
+    /// back (RoadSpatialGrid.CommitAppend, RoadSpatialGrid.AppendIsland), a staircase went (<see cref="StairStructures.Forget"/>).
+    /// Called after the change is made. Any thread.</summary>
+    internal static void ChangedIn(IEnumerable<Vector2s> zones) => Changed(new HashSet<(int, int)>(System.Linq.Enumerable.Select(zones, z => ((int)z.x, (int)z.y))));
+
+    /// <inheritdoc cref="ChangedIn(IEnumerable{Vector2s})"/>
+    internal static void ChangedIn(Vector2 low, Vector2 high)
+    {
+        var squares = new HashSet<(int, int)>();
+        for (int x = Square(low.x); x <= Square(high.x); x++)
+            for (int z = Square(low.y); z <= Square(high.y); z++) squares.Add((x, z));
+        Changed(squares);
+    }
+
+    private static void Changed(HashSet<(int, int)> squares)
+    {
+        if (squares.Count == 0) return;
+        // The zones first: a reader that sees the version moved reads their change.
+        foreach (var square in squares) s_changes.AddOrUpdate(square, 1, (_, n) => n + 1);
+        System.Threading.Interlocked.Increment(ref s_version);
+    }
+
+    /// <summary>Moves with every change <see cref="ChangesNear"/> counts, wherever it is: the same version, nothing changed anywhere.</summary>
     internal static int Version => System.Threading.Volatile.Read(ref s_version);
 
     /// <summary>The ground a saved structure was laid on at a whole-metre vertex, null where none stands. Any thread.</summary>
@@ -241,22 +280,38 @@ public static class StructureGround
     /// <summary>A structure's saved ground held from now on; a vertex held already keeps the height it has.</summary>
     public static void Hold(IEnumerable<GroundPin> pins)
     {
-        bool added = false;
+        var changed = new HashSet<(int, int)>();
         foreach (GroundPin pin in pins)
-            if (s_held.TryAdd((pin.X, pin.Z), pin.Height)) added = true;
-        if (added) System.Threading.Interlocked.Increment(ref s_version);
+            if (s_held.TryAdd((pin.X, pin.Z), pin.Height)) changed.Add((Square(pin.X), Square(pin.Z)));
+        Changed(changed);
     }
 
     /// <summary>The held ground made again from the saved structures: the staircases' layouts, then the built bridges', then
-    /// the built staircases' (their layout's ground and what their kit added).</summary>
+    /// the built staircases' (their layout's ground and what their kit added). Only what differs is written: ground that stays as
+    /// it was is held throughout, and only the zones where some changed count as changed (<see cref="ChangesNear"/>).</summary>
     public static void Rebuild()
     {
-        s_held.Clear();
-        foreach (StairRun run in StairStructures.Runs) Hold(run.Ground);
-        foreach (BuiltBridge site in BuiltBridges.Sites) Hold(site.Ground);
-        foreach (BuiltStair site in BuiltStairs.Sites) Hold(site.Ground);
-        System.Threading.Interlocked.Increment(ref s_version);
-        RoadStairRuns.ForgetFlightBodies();
+        // Read before the structures are: ground held meanwhile is a structure's these may miss, and stays.
+        var before = new List<(int, int)>(s_held.Keys);
+        var held = new Dictionary<(int, int), float>();
+        void Take(IEnumerable<GroundPin> pins)
+        {
+            foreach (GroundPin pin in pins)
+                if (!held.ContainsKey((pin.X, pin.Z))) held[(pin.X, pin.Z)] = pin.Height;
+        }
+        foreach (StairRun run in StairStructures.Runs) Take(run.Ground);
+        foreach (BuiltBridge site in BuiltBridges.Sites) Take(site.Ground);
+        foreach (BuiltStair site in BuiltStairs.Sites) Take(site.Ground);
+        var changed = new HashSet<(int, int)>();
+        foreach ((int x, int z) in before)
+            if (!held.ContainsKey((x, z)) && s_held.TryRemove((x, z), out _)) changed.Add((Square(x), Square(z)));
+        foreach (var pin in held)
+        {
+            if (s_held.TryGetValue(pin.Key, out float was) && was == pin.Value) continue;
+            s_held[pin.Key] = pin.Value;
+            changed.Add((Square(pin.Key.Item1), Square(pin.Key.Item2)));
+        }
+        Changed(changed);
     }
 }
 

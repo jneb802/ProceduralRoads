@@ -137,8 +137,8 @@ public static class RoadLocationEntry
         round[round.Count - 1] = target;
         RoadSpatialGrid.PlannedPath? found = PlanAlong(request, shape, width, round, landing, planner, walker, out string one, roadsNear, rules);
         if (found == null) { why = straightWhy + "; " + SearchedRefusal + one; return null; }
-        if (RoadNetworkGenerator.RoadsLog)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (DevBuild.RoadsLog)
+            DevBuild.Say(FormattableString.Invariant(
                 $"[WAYIN] searched round the crest from ({roadEnd.x:F1}, {roadEnd.y:F1}) onto ({target.x:F1}, {landing:F1}, {target.y:F1}), {round.Count} points; the straight line: {straightWhy}"));
         return found;
     }

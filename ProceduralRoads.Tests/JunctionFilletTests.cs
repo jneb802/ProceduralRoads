@@ -35,7 +35,7 @@ public class JunctionFilletTests
     }
 
     private static RoadSpatialGrid.PlannedPath Piece(List<Vector2> p) =>
-        new(p, p.ConvertAll(_ => Height), p.ConvertAll(_ => default(RoadPointDebugInfo)), Width, Vector2.Distance(p[0], p[p.Count - 1]), false);
+        new(p, p.ConvertAll(_ => Height), Width, Vector2.Distance(p[0], p[p.Count - 1]), false);
 
     /// <summary>The trunk along x through the origin, stored; a branch arriving at <paramref name="degrees"/> to it from
     /// above, ending <paramref name="shortOf"/> metres along its own line short of the trunk's centreline; the fill
@@ -284,9 +284,9 @@ public class JunctionFilletTests
             var rules = RoadRules.Plain with { BendRadius = RoadRules.Default.BendRadius };
             using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(trunk, trunk.ConvertAll(p => Height + 0.3f * p.x),
-                trunk.ConvertAll(_ => default(RoadPointDebugInfo)), Width, 80f, false));
+                Width, 80f, false));
             var piece = new RoadSpatialGrid.PlannedPath(branch, branch.ConvertAll(_ => Height + 0.3f),
-                branch.ConvertAll(_ => default(RoadPointDebugInfo)), Width, Vector2.Distance(branch[0], branch[branch.Count - 1]), false);
+                Width, Vector2.Distance(branch[0], branch[branch.Count - 1]), false);
             var fills = RoadJunctionFillet.For(new List<RoadSpatialGrid.PlannedPath> { piece }, world, rules);
             int onTrunk = 0;
             foreach (var f in fills)

@@ -46,7 +46,7 @@ public class EntryDoublesBackTests : IDisposable
         for (float z = 1694.5f; z <= to + 0.01f; z += 1f) points.Add(new Vector2(X, z));
         return new List<RoadSpatialGrid.PlannedPath>
         {
-            new(points, points.ConvertAll(p => H(p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
+            new(points, points.ConvertAll(p => H(p.y)), RoadConstants.RoadWidth,
                 to - 1694.5f, true),
         };
     }
@@ -87,7 +87,7 @@ public class EntryDoublesBackTests : IDisposable
         var onto = new List<Vector2>();
         for (float x = X; x <= X + 12.01f; x += 1f) onto.Add(new Vector2(x, from.y));
         var road = new RoadSpatialGrid.PlannedPath(onto, onto.ConvertAll(p => Mathf.Lerp(104.40f, 104.49f, (p.x - X) / 12f)),
-            onto.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, true);
+            RoadConstants.RoadWidth, 12f, true);
         Assert.Null(RoadNetworkGenerator.EntryMeetingRefusal(false, cut, from, road, null, network: true, TestRecord.Current));
         Assert.Null(RoadNetworkGenerator.EntryMeetingRefusal(false, cut, from, null, Stairs(from, 104.40f, from + new Vector2(8f, 0f), 106.40f), network: true, TestRecord.Current));
     }

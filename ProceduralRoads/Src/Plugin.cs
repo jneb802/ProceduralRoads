@@ -79,10 +79,10 @@ namespace ProceduralRoads
             ExistingWorldFirstLoad.SaveNow = WorldBackup.SaveNow;
             ExistingWorldFirstLoad.Tell = text => MessageHud.instance?.ShowMessage(MessageHud.MessageType.TopLeft, text);
 
-            ReadDebugSwitches();
+            DevBuild.ReadSwitches();
 
-            // The road network's points to validated same-version clients (RoadNetworkSync): registered before Game.Start.
-            RoadNetworkSync.Register(peer => RpcHandlers.ValidatedPeers.Contains(peer.m_rpc));
+            // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
+            RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -126,7 +126,7 @@ namespace ProceduralRoads
             PrefabManager.Instance.AddPrefab(customPrefab);
             prefab.SetActive(true);
 
-            ProceduralRoadsLogger.LogDebug($"Registered metadata prefab: {RoadNetworkGenerator.MetadataPrefabName}");
+            DevBuild.Say($"Registered metadata prefab: {RoadNetworkGenerator.MetadataPrefabName}");
         }
 
         /// <summary>
@@ -140,6 +140,8 @@ namespace ProceduralRoads
         private float m_nextTerrainSweep;
         private float m_nextWriteLine;
         private string? m_leavingShown;
+        private readonly LoadingScreenPace m_screen = new(() => (QualitySettings.vSyncCount, Application.targetFrameRate),
+            (vsync, rate) => { QualitySettings.vSyncCount = vsync; Application.targetFrameRate = rate; });
         private float m_nextLeavingLine;
 
         // Road terrain the zone-spawn path missed (see RoadTerrainModifier.SweepUnstamped).
@@ -151,14 +153,17 @@ namespace ProceduralRoads
             // (between Play now and its spawn nothing starts), except while the host waits to play on its starting area
             // (RoadLifecycleManager.WaitingToPlay): then the islands are built under the panel, nobody in the world yet.
             // Its frames flex the background island's workers (RoadParallel.Frame, BackgroundBudget), each change said:
-            // a pause or a resume at Info, a change of the worker count at Debug.
+            // a pause or a resume at Info, a change of the worker count at Debug. Not while the loading screen is held to its own
+            // pace (LoadingScreenPace): nobody plays, and its frames say nothing of the game's.
+            m_screen.Frame(RoadLifecycleManager.HostHasScreen && StagedIslands.Holds
+                && (StagedIslands.StartingAreaPending || RoadLifecycleManager.WaitingToPlay));
             if (StagedIslands.Holds)
             {
                 bool wasPaused = RoadParallel.Paused;
-                if (RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
+                if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
                 {
                     if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
-                    else ProceduralRoadsLogger.LogDebug(budget);
+                    else DevBuild.Say(budget);
                 }
                 // While the run's starting area is still built (StagedIslands.StartingAreaPending) nobody is in the world: the islands
                 // left for later start beside it as before any player is in.
@@ -178,16 +183,22 @@ namespace ProceduralRoads
             }
             else m_leavingShown = null;
             StagedLogout.Tick();
+            if (RoadLifecycleManager.HoldsTheNetwork && RoadLifecycleManager.HasNetwork && !RoadLifecycleManager.IsGenerating)
+            {
+                ManualRoads.FindIslandsAhead(RoadRules.OfNetwork);
+                RoadNetworkPersistence.SaveAhead(RoadNetworkGenerator.NetworkDirty);
+            }
             ManualRoads.Tick();
             RoadTopologyService.Tick();
+            RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
-            if (Time.unscaledTime >= m_nextWriteLine)
+            if (DevBuild.Built && Time.unscaledTime >= m_nextWriteLine)
             {
                 // The terrain writer's minute line (RoadTerrainModifier.WriteStats), when it wrote any zone: debug
                 // information, as the rock pass's timing line is.
                 bool first = m_nextWriteLine == 0f;
                 m_nextWriteLine = Time.unscaledTime + RoadTerrainModifier.WriteStats.Period;
-                if (!first && RoadTerrainModifier.WriteStats.TakeLine() is string line) ProceduralRoadsLogger.LogDebug(line);
+                if (!first && RoadTerrainModifier.WriteStats.TakeLine() is string line) DevBuild.Say(line);
             }
             if (Time.time < m_nextTerrainSweep) return;
             m_nextTerrainSweep = Time.time + 3f;
@@ -204,6 +215,8 @@ namespace ProceduralRoads
         private void OnDestroy()
         {
             RoadGenerationPanel.Clear();
+            ConnectPanel_Patch.Clear();
+            RoadGenerationStatusSync.Reset();
             ExistingWorldChoicePanel.Clear();
             RoadLifecycleManager.CancelAndDrain();
             AnyThreadLog.Drain();

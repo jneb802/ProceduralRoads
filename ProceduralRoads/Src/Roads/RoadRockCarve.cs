@@ -514,44 +514,4 @@ public static partial class RoadRockCarve
             }
         return count;
     }
-
-    /// <summary>What each clearable rock is made of: whether it can be carved,
-    /// and into how many chunks (road_rock_kinds).</summary>
-    public static List<string> Kinds()
-    {
-        var lines = new List<string>();
-        if (ZNetScene.instance == null) { lines.Add("Error: no ZNetScene"); return lines; }
-        foreach (string name in RoadRockPolicy.KnownRocks)
-        {
-            var prefab = ZNetScene.instance.GetPrefab(name);
-            if (prefab == null) { lines.Add($"  {name}: no such prefab"); continue; }
-            var s = new StringBuilder($"  {name}:");
-            if (prefab.GetComponent<ZNetView>() == null) s.Append(" NOT networked;");
-            var direct = prefab.GetComponent<MineRock5>();
-            var destructible = prefab.GetComponent<Destructible>();
-            if (direct != null) s.Append(" MineRock5 ").Append(Describe(direct));
-            else if (destructible != null)
-            {
-                s.Append(" Destructible");
-                if (prefab.GetComponent<DropOnDestroyed>() != null) s.Append(" (drops on destroy)");
-                var fractured = destructible.m_spawnWhenDestroyed;
-                if (fractured == null) s.Append(", no fractured version -> whole only");
-                else
-                {
-                    s.Append(" -> ").Append(fractured.name);
-                    var mr5 = fractured.GetComponent<MineRock5>();
-                    s.Append(mr5 != null ? " MineRock5 " + Describe(mr5) : " (not a MineRock5 -> whole only)");
-                }
-            }
-            else if (prefab.GetComponent<MineRock>() != null)
-                s.Append($" MineRock (older chunked type, {prefab.GetComponent<MineRock>().m_areaRoot?.GetComponentsInChildren<Collider>(true).Length ?? prefab.GetComponentsInChildren<Collider>(true).Length} areas) -> not carved yet");
-            else s.Append(" no Destructible/MineRock -> whole only");
-            lines.Add(s.ToString());
-        }
-        lines.Insert(0, $"road_rock_kinds: {RoadRockPolicy.KnownRocks.Length} clearable rock prefabs");
-        return lines;
-    }
-
-    private static string Describe(MineRock5 rock) =>
-        $"{rock.GetComponentsInChildren<Collider>(true).Length} chunks, health {rock.m_health:F0}, tool tier {rock.m_minToolTier}, support check {(rock.m_supportCheck ? "on" : "off")}";
 }

@@ -21,7 +21,7 @@ public class FordSeamTests
         int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(from, to)));
         var points = Enumerable.Range(0, n + 1).Select(k => Vector2.Lerp(from, to, (float)k / n)).ToList();
         var heights = Enumerable.Range(0, n + 1).Select(k => Mathf.Lerp(fromHeight, toHeight, (float)k / n)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, n, false)
+        return new RoadSpatialGrid.PlannedPath(points, heights, 4f, n, false)
         {
             CrossingAtStart = ford, CrossingAtEnd = ford,
         };

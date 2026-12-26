@@ -20,8 +20,8 @@ public sealed class IslandActivityTests
             if((++reads & 127)==0 && Steps!=null)
             {
                 long steps=Steps();
-                if(stage==0 && steps>=256) { stage=1; First.Set(); if(!ContinueFirst.Wait(5000)) throw new TimeoutException("first search gate"); }
-                else if(stage==1 && steps>=512) { stage=2; Second.Set(); if(!ContinueSecond.Wait(5000)) throw new TimeoutException("second search gate"); }
+                if(stage==0 && steps>=256) { stage=1; First.Set(); Hang.For(ContinueFirst,"first search gate"); }
+                else if(stage==1 && steps>=512) { stage=2; Second.Set(); Hang.For(ContinueSecond,"second search gate"); }
             }
             return 45;
         }
@@ -41,9 +41,9 @@ public sealed class IslandActivityTests
         var search=Task.Run(()=>toNetwork ? finder.FindPathToNetwork(new Vector2(0,0), RoadPathfinder.CellSize,()=>RoadNetworkGenerator.Reached(new Vector2(0,0),null, TestRecord.Current)) : finder.FindPath(new Vector2(0,0),new Vector2(20000,20000),1024));
         try
         {
-            Assert.True(world.First.Wait(3000)); var first=owner.Snapshot()[0];
+            Hang.For(world.First,"the search counted no first batch"); var first=owner.Snapshot()[0];
             Assert.False(search.IsCompleted); Assert.True(first.SearchSteps>=256); Assert.Equal(1,first.ActiveSearches);
-            world.ContinueFirst.Set(); Assert.True(world.Second.Wait(3000)); var second=owner.Snapshot()[0];
+            world.ContinueFirst.Set(); Hang.For(world.Second,"the search counted no second batch"); var second=owner.Snapshot()[0];
             Assert.False(search.IsCompleted); Assert.True(second.SearchSteps>first.SearchSteps);
             Assert.Equal(0,second.Processed); Assert.Equal(0,second.Reached);
         }
@@ -57,6 +57,43 @@ public sealed class IslandActivityTests
         Assert.Equal(0,owner.Snapshot()[0].ActiveSearches);
         Assert.Equal(1024,owner.Snapshot()[0].SearchSteps);
     }
+    /// <summary>A row filled from a checkpoint holds what it says, whatever the island's row said before; what is settled, laid and
+    /// built after it counts on, and a destination it says is done counts once.</summary>
+    [Fact]
+    public void ARowBuiltOnFromACheckpointHoldsWhatItSaysAndCountsOn()
+    {
+        var owner=new RoadIslandActivity(1,1);
+        var before=owner.Claim(4,4);
+        for (int i=0;i<4;i++) before.Settled(i);
+        before.Committed(9000); before.BuiltBridges(5); before.BuiltStaircases(6); before.Finish();
+        var token=owner.Claim(4,4);
+        // A replacement appended after the chosen four is in no total.
+        token.BuildsOn(new[] { true,true,false,false,true }, new[] { true,false,false,false,true }, 2500, 1, 2);
+        var row=owner.Snapshot()[0];
+        Assert.Equal((2,4,1,1),(row.Processed,row.Destinations,row.Reached,row.Unreached));
+        Assert.Equal((2.5,1,2),(row.Kilometres,row.Bridges,row.Staircases));
+        token.Settled(0,served:false); token.Settled(2,served:false); token.Committed(500); token.BuiltBridges(1); token.BuiltStaircases(1);
+        row=owner.Snapshot()[0];
+        Assert.Equal((3,4,1,2),(row.Processed,row.Destinations,row.Reached,row.Unreached));
+        Assert.Equal((3.0,2,3),(row.Kilometres,row.Bridges,row.Staircases));
+        before.Committed(100);
+        Assert.Equal(3.0,owner.Snapshot()[0].Kilometres);
+    }
+    [Fact]
+    public void AFinishedIslandKeepsItsRowWhileThereIsRoom()
+    {
+        var owner=new RoadIslandActivity(3,3);
+        owner.Claim(9,2).Finish();
+        owner.Claim(2,1).Finish();
+        Assert.Equal(new[] { 9, 2 }, owner.Snapshot().Where(r => r.Assignment>0).Select(r => r.Island));
+        // Built again, it takes its own row; with every row used, the next island takes a finished one's.
+        owner.Claim(9,2);
+        owner.Claim(5,1);
+        Assert.Equal(new[] { 9, 2, 5 }, owner.Snapshot().Select(r => r.Island));
+        owner.Claim(7,1);
+        Assert.Equal(new[] { 9, 7, 5 }, owner.Snapshot().Select(r => r.Island));
+    }
+
     [Fact]
     public void RealCommitAccountingMatchesSharedPathsAndExcludesLevelledPieces()
     {
@@ -84,11 +121,11 @@ public sealed class IslandActivityTests
         var first=owner.Claim(9,2); var second=owner.Claim(2,1); first.Finish();
         var progress=new RoadGenerationProgress(1,"Generating",1,4,2,islands:owner.Snapshot());
         Assert.Equal(new[]{2},progress.ActiveIslands.Select(row=>row.Island));
-        var reused=owner.Claim(7,1);
+        var third=owner.Claim(7,1);
         var next=new RoadGenerationProgress(1,"Generating",1,4,3,islands:owner.Snapshot());
-        Assert.Equal(new[]{7,2},next.ActiveIslands.Select(row=>row.Island));
+        Assert.Equal(new[]{2,7},next.ActiveIslands.Select(row=>row.Island));
         Assert.Equal(new[]{2},progress.ActiveIslands.Select(row=>row.Island));
-        reused.Finish(); second.Finish();
+        third.Finish(); second.Finish();
         Assert.Empty(new RoadGenerationProgress(1,"Generating",4,4,4,islands:owner.Snapshot()).ActiveIslands);
     }
     [Fact]
@@ -210,13 +247,18 @@ public sealed class IslandActivityTests
     [Fact]
     public void IslandSecondsSpanStageChangesAndStopAtFinish()
     {
-        var owner=new RoadIslandActivity(1,1); var token=owner.Claim(1,2);
-        Thread.Sleep(30); token.Stage("Connecting");
-        double atStage=owner.Snapshot()[0].IslandSeconds;
-        Assert.True(atStage>=.02,"the clock must not restart at a stage change");
-        token.Finish();
-        double done=owner.Snapshot()[0].IslandSeconds; Thread.Sleep(30);
-        Assert.Equal(done,owner.Snapshot()[0].IslandSeconds);
+        long seconds=100;
+        RoadIslandActivity.ClockForTests=()=>seconds*System.Diagnostics.Stopwatch.Frequency;
+        try
+        {
+            var owner=new RoadIslandActivity(1,1); var token=owner.Claim(1,2);
+            seconds+=3; token.Stage("Connecting");
+            Assert.Equal(3d,owner.Snapshot()[0].IslandSeconds);
+            seconds+=4; Assert.Equal(7d,owner.Snapshot()[0].IslandSeconds);
+            token.Finish();
+            seconds+=50; Assert.Equal(7d,owner.Snapshot()[0].IslandSeconds);
+        }
+        finally { RoadIslandActivity.ClockForTests=null; }
     }
 
     [Fact]

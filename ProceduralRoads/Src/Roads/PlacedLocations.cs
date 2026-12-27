@@ -493,6 +493,10 @@ public static class PlacedLocations
         return s_ready.TryGetValue(RoadNetworkGenerator.LocationKey(centre), out location!);
     }
 
+    /// <summary>Every location <see cref="TryGetReady"/> knows, by RoadNetworkGenerator.LocationKey: the live store, read from any
+    /// thread (RoadLocationProtection.MayPaint); a reader that must not see it change copies it.</summary>
+    internal static System.Collections.Concurrent.ConcurrentDictionary<(float, float), PlacedLocation> ReadyNow => s_ready;
+
     public static int ReadyCount => s_ready.Count;
 
     /// <summary>The ground a placed location leaves at <paramref name="p"/> in its footprint, as it is published

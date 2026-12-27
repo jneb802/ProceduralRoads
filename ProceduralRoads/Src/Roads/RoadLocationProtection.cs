@@ -139,24 +139,99 @@ public static class RoadLocationProtection
     /// change the ground at <paramref name="p"/>, a vertex or paint texel inside a footprint: <paramref name="p"/> lies in that
     /// location's own footprint (rim included, as <see cref="Contains(Vector2)"/>) and in no other location's. Where another
     /// location's footprint holds it too (over the target, nested in it, round its entrance) no road changes it: each location
-    /// keeps its ground from every road but its own. The terrain writer's levelling and paint and the finished-ground
-    /// predictor ask this alone (RoadTerrainModifier.EnteringAt). An unknown location (NaN) is no location's. The one owner of
+    /// keeps its ground from every road but its own. The terrain writer's levelling and the finished-ground
+    /// predictor ask this (RoadTerrainModifier.EnteringAt); its paint asks <see cref="MayPaint(Vector2, bool, Vector2)"/>, which adds
+    /// the location's own body. An unknown location (NaN) is no location's. The one owner of
     /// location protection (docs/OWNERS.md).
     /// </summary>
     internal static bool Admits(Vector2 p, Vector2 location)
     {
         Ensure();
-        if (InstalledButUnprepared) return false;
-        if (!cells.TryGetValue(new Vector2i(Bin(p.x), Bin(p.y)), out var list)) return false;
-        bool own = false;
-        foreach (var f in list)
-        {
-            if (!Contains(p - f.Centre, f.Radius)) continue;
-            if (!f.Is(location)) return false;
-            own = true;
-        }
+        return !InstalledButUnprepared && HeldBy(cells, p, location) == true;
+    }
+
+    /// <summary>Whose footprints hold <paramref name="p"/>: null for none, true for that of the location at
+    /// <paramref name="location"/> alone, false where another's does.</summary>
+    private static bool? HeldBy(CellMap<Footprint[]> cells, Vector2 p, Vector2 location)
+    {
+        bool? own = null;
+        if (cells.TryGetValue(new Vector2i(Bin(p.x), Bin(p.y)), out Footprint[]? list))
+            foreach (Footprint f in list)
+            {
+                if (!Contains(p - f.Centre, f.Radius)) continue;
+                if (!f.Is(location)) return false;
+                own = true;
+            }
         return own;
     }
+
+    /// <summary>
+    /// Whether a road point may paint the ground at <paramref name="p"/>: anywhere outside every footprint; inside one only where
+    /// the point goes into a location (<paramref name="intoLocation"/>, <paramref name="location"/>) whose footprint alone holds
+    /// it (<see cref="Admits"/>), and never under that placed location's own built pieces or the rocks it keeps
+    /// (RoadNetworkGenerator.UnderLocationBody). Nowhere while the index is not built. The one owner of the rule
+    /// (docs/OWNERS.md): the terrain writer's road paint and thresholds ask it live, the distant view asks the same rule of a
+    /// captured <see cref="PaintGround"/>.
+    /// </summary>
+    internal static bool MayPaint(Vector2 p, bool intoLocation, Vector2 location)
+    {
+        Ensure();
+        return !InstalledButUnprepared && MayPaint(cells, PlacedLocations.ReadyNow, p, intoLocation, location);
+    }
+
+    private static bool MayPaint(CellMap<Footprint[]> cells, IReadOnlyDictionary<(float, float), PlacedLocation> placed,
+        Vector2 p, bool intoLocation, Vector2 location)
+    {
+        if (HeldBy(cells, p, location) is not bool own) return true;
+        return own && intoLocation && !(placed.TryGetValue(RoadNetworkGenerator.LocationKey(location), out PlacedLocation? body)
+            && RoadNetworkGenerator.UnderLocationBody(body, p));
+    }
+
+    /// <summary>What <see cref="MayPaint(Vector2, bool, Vector2)"/> is asked of, held as it was when captured
+    /// (<see cref="CapturePaintGround"/>): read from any thread, whatever the world does meanwhile.</summary>
+    internal sealed class PaintGround
+    {
+        private readonly CellMap<Footprint[]>? m_cells;
+        private readonly IReadOnlyDictionary<(float, float), PlacedLocation> m_placed;
+
+        internal PaintGround(CellMap<Footprint[]>? cells, IReadOnlyDictionary<(float, float), PlacedLocation> placed) { m_cells = cells; m_placed = placed; }
+
+        /// <summary>Whether this peer knows the world's locations. A player who joined another's world does not: the game keeps
+        /// their places on the server, and the road network sent to it does not carry them.</summary>
+        internal bool Known => m_cells != null;
+
+        /// <summary>The one rule; everywhere where the locations are not known (<see cref="Known"/>), there being nothing to
+        /// leave out by.</summary>
+        internal bool Allows(Vector2 p, bool intoLocation, Vector2 location) =>
+            m_cells == null || MayPaint(m_cells, m_placed, p, intoLocation, location);
+
+        /// <summary>Whether <paramref name="other"/> holds the very same footprints.</summary>
+        internal bool SameFootprints(PaintGround other) => ReferenceEquals(m_cells, other.m_cells);
+
+        /// <summary>Whether the location at <paramref name="location"/> was ready when captured. Its body is measured here, where it was
+        /// not yet (RoadNetworkGenerator.UnderLocationBody measures it once, reading the ground round it), so that a later
+        /// <see cref="Allows"/> of a point into it only looks it up.</summary>
+        internal bool MeasureBody(Vector2 location)
+        {
+            if (!m_placed.TryGetValue(RoadNetworkGenerator.LocationKey(location), out PlacedLocation? body)) return false;
+            RoadNetworkGenerator.UnderLocationBody(body, location);
+            return true;
+        }
+
+        /// <summary>The footprints within <paramref name="reach"/> of <paramref name="p"/>, each once; none where they are not
+        /// known.</summary>
+        internal List<Footprint> Near(Vector2 p, float reach) => m_cells == null ? new List<Footprint>() : FootprintsNear(m_cells, p, reach);
+    }
+
+    /// <summary>The footprints and the ready locations as they are now, the index built first where it can be; null while it
+    /// cannot be read yet (islands are being built and it was not prepared): ask again later. Main thread.</summary>
+    internal static PaintGround? CapturePaintGround()
+    {
+        if (InstalledButUnprepared && LocationLevelling.Sealed) return null;
+        Ensure();
+        return new PaintGround(InstalledButUnprepared ? null : cells, new Dictionary<(float, float), PlacedLocation>(PlacedLocations.ReadyNow));
+    }
+
     /// <summary>
     /// The first of a structure's <paramref name="pieces"/> that stands in a location it does not go to, with that location's
     /// footprint (<paramref name="hit"/>); null where none does. A piece stands in a footprint (rim included, as
@@ -253,7 +328,8 @@ public static class RoadLocationProtection
                 "the location index was asked to clear while roads were being generated; refused");
             return;
         }
-        cells.Clear(); ready = false;
+        // A new map, never the old one emptied: a captured reader (CapturePaintGround) may still be reading it.
+        cells = new CellMap<Footprint[]>(); ready = false;
         RoadStairRuns.ForgetGround();
     }
     public static void Set(IEnumerable<Footprint> footprints)
@@ -576,9 +652,13 @@ public static class RoadLocationProtection
     /// included), each once.</summary>
     internal static List<Footprint> FootprintsNear(Vector2 p, float reach)
     {
-        var near = new List<Footprint>();
         Ensure();
-        if (InstalledButUnprepared) return near;
+        return InstalledButUnprepared ? new List<Footprint>() : FootprintsNear(cells, p, reach);
+    }
+
+    private static List<Footprint> FootprintsNear(CellMap<Footprint[]> cells, Vector2 p, float reach)
+    {
+        var near = new List<Footprint>();
         for (int z = Bin(p.y - reach); z <= Bin(p.y + reach); z++)
             for (int x = Bin(p.x - reach); x <= Bin(p.x + reach); x++)
             {

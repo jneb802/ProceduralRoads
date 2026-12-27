@@ -46,9 +46,14 @@ public static partial class RoadLifecycleManager
         RoadClearAreaManager.ClearCache();
         RoadTerrainModifier.ResetForWorld();
         RoadNetworkSync.Reset();
+        WorldUnloaded?.Invoke();
 
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Road data cleared on world unload");
     }
+
+    /// <summary>Raised on the main thread once a world's road data is gone (<see cref="OnZoneSystemDestroy"/>), for an owner
+    /// outside the road network that holds something of that world (FarLandsBridge). A listener does not throw.</summary>
+    internal static event System.Action? WorldUnloaded;
 
     /// <summary>
     /// Whether the world's own data has finished loading, so a road network

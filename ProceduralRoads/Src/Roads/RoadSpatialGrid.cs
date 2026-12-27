@@ -105,6 +105,10 @@ public static partial class RoadSpatialGrid
         /// walking space for vegetation (RoadClearAreaManager) and rock (RockClearances.Near), of the network a location or a mark is reached by
         /// (RoadNetworkGenerator.Reached) and of where a road is (<see cref="TryGetRoadWithin"/>, <see cref="AnyRoadAt"/>).</summary>
         public bool Walked => !cutOnly && !mound;
+        /// <summary>A point the road's paint is laid for: road and a waded ford's paint-only point; not a staircase's cut (stone
+        /// pieces cover it), nor the unpainted road a structure stands on, nor a mound. The one test of it for the terrain writer's
+        /// paint (RoadTerrainModifier.ApplyRoadPaint) and the distant view's (FarLandsSurface).</summary>
+        public bool Painted => !cutOnly && !unpainted && !mound;
         /// <summary>What the point is, as the network's identity counts it: road 0, paint-only 1, cut-only 2, into a location 3,
         /// unpainted 4, a mound 5.</summary>
         public int Kind => paintOnly ? 1 : cutOnly ? 2 : intoLocation ? 3 : unpainted ? 4 : mound ? 5 : 0;
@@ -2746,6 +2750,16 @@ public static partial class RoadSpatialGrid
     /// <summary>The points stored in one 64 m grid cell (<see cref="GetRoadGrid"/>), or null: RoadRide reads its lines from
     /// these. Lock-free like every point lookup.</summary>
     internal static RoadPoint[]? CellPoints(Vector2i cell) => m_roadPoints.TryGetValue(cell, out var points) ? points : null;
+
+    /// <summary>Every cell's stored points now, for a reader that keeps them (FarLandsSurface). A cell's array is replaced whole
+    /// when its points change; only its points' <see cref="RoadPoint.island"/> is written in place (<see cref="ForgetOn"/>), from
+    /// one tag every reader off a worker sees to another.</summary>
+    internal static KeyValuePair<Vector2i, RoadPoint[]>[] CellsNow()
+    {
+        m_roadCacheLock.EnterReadLock();
+        try { return m_roadPoints.ToArray(); }
+        finally { m_roadCacheLock.ExitReadLock(); }
+    }
 
     public static Vector2i GetRoadGrid(float wx, float wy)
     {

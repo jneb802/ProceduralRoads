@@ -167,6 +167,8 @@
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkPersistence.cs" Link="ModSrc/RoadNetworkPersistence.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/SavedParts.cs" Link="ModSrc/SavedParts.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadNetworkSync.cs" Link="ModSrc/RoadNetworkSync.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/FarLandsSurface.cs" Link="ModSrc/FarLandsSurface.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Compatibility/FarLandsBridge.cs" Link="ModSrc/FarLandsBridge.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/BiomeBlendedHeight.cs" Link="ModSrc/BiomeBlendedHeight.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/NaturalGround.cs" Link="ModSrc/NaturalGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Utils/FloatBits.cs" Link="ModSrc/FloatBits.cs"/>

@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using Valheim.Testing;
+using Valheim.Testing.Doubles;
+using Xunit;
+
+namespace ProceduralRoads.Tests;
+
+public class FarLandsSurfaceTests
+{
+    /// <summary>A peer that knows its world's locations: none.</summary>
+    private static readonly RoadLocationProtection.PaintGround NoLocations = new(new CellMap<RoadLocationProtection.Footprint[]>(), new Dictionary<(float, float), PlacedLocation>());
+
+    private static Dictionary<Vector2i, RoadSpatialGrid.RoadPoint[]> CellsOf(IReadOnlyList<RoadSpatialGrid.RoadPoint> points)
+    {
+        var cells = new Dictionary<Vector2i, RoadSpatialGrid.RoadPoint[]>(RoadGridComparer.Instance);
+        foreach (var home in points.GroupBy(p => RoadSpatialGrid.GetRoadGrid(p.p.x, p.p.y), RoadGridComparer.Instance)) cells[home.Key] = home.ToArray();
+        return cells;
+    }
+
+    private static readonly CrossIslandReads.View NothingHidden = new(0, Array.Empty<int>());
+
+    private static FarLandsSurface.Snapshot SnapshotOf(IReadOnlyList<RoadSpatialGrid.RoadPoint> points, HashSet<Vector2s>? excluded = null,
+        RoadLocationProtection.PaintGround? ground = null, CrossIslandReads.View? view = null) =>
+        FarLandsSurface.Build(CellsOf(points), view ?? NothingHidden, excluded, ground ?? NoLocations, previous: null);
+
+    [Fact]
+    public void PrintIsDeterministicAndOrderIndependent()
+    {
+        var a = new RoadSpatialGrid.RoadPoint(new Vector2(10f, 12f), 4f, 40f);
+        var b = new RoadSpatialGrid.RoadPoint(new Vector2(14f, 12f), 4f, 41f);
+        var c = new RoadSpatialGrid.RoadPoint(new Vector2(80f, 12f), 4f, 42f);
+
+        var snap1 = SnapshotOf(new[] { a, b, c });
+        var snap2 = SnapshotOf(new[] { c, a, b });
+
+        uint p1 = FarLandsSurface.Print(snap1, -64f, -64f, 128f, 64f, 4f);
+        uint p2 = FarLandsSurface.Print(snap2, -64f, -64f, 128f, 64f, 4f);
+
+        Assert.NotEqual(0u, p1);
+        Assert.Equal(p1, p2);
+
+        // Moving one point inside the queried rectangle changes its print; unrelated rectangles stay unchanged.
+        var bMoved = new RoadSpatialGrid.RoadPoint(new Vector2(14f, 13f), 4f, 41f);
+        var snap3 = SnapshotOf(new[] { a, bMoved, c });
+        Assert.NotEqual(p1, FarLandsSurface.Print(snap3, -32f, -32f, 32f, 32f, 4f));
+        Assert.Equal(
+            FarLandsSurface.Print(snap1, 64f, -32f, 128f, 32f, 4f),
+            FarLandsSurface.Print(snap3, 64f, -32f, 128f, 32f, 4f));
+    }
+
+    [Fact]
+    public void PrintAndPaintHandleBoundaryNonFiniteAndInvertedInputsSafely()
+    {
+        var snap = SnapshotOf(new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) });
+        uint mask = 0x55112233u;
+
+        // Forest queries ask spacing == 0; with cleared == null, print must be 0 and paint leaves mask unchanged.
+        Assert.Equal(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, 0f));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, 0f, 0f, mask, null));
+        // Coarser than MaxPaintSpacing returns 0 / unchanged.
+        Assert.Equal(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, 32f));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, 0f, 32f, mask, null));
+        // Non-finite inputs never throw.
+        Assert.Equal(0u, FarLandsSurface.Print(snap, float.NaN, 0f, 10f, 10f, 4f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 0f, 0f, float.PositiveInfinity, 10f, 4f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 0f, 0f, 10f, 10f, float.NaN));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, float.NaN, 0f, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, float.NegativeInfinity, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, 0f, float.NaN, mask, null));
+        // Extreme world coordinates beyond short zone limits never throw or wrap.
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 1e9f, -1e9f, 2f, mask, null));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 1e9f, 1e9f, 1.1e9f, 1.1e9f, 4f));
+        // Inverted rectangle bounds match normal bounds.
+        Assert.Equal(
+            FarLandsSurface.Print(snap, -16f, -16f, 16f, 16f, 4f),
+            FarLandsSurface.Print(snap, 16f, 16f, -16f, -16f, 4f));
+        // Large world-spanning rectangle agrees with small zone rectangle.
+        uint small = FarLandsSurface.Print(snap, -16f, -16f, 16f, 16f, 4f);
+        uint huge = FarLandsSurface.Print(snap, -10000f, -10000f, 10000f, 10000f, 4f);
+        Assert.NotEqual(0u, small);
+        Assert.Equal(small, huge);
+        // Null snapshot and distant roadless rectangle return 0.
+        Assert.Equal(0u, FarLandsSurface.Print(null, -64f, -64f, 64f, 64f, 4f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 500f, 500f, 800f, 800f, 4f));
+    }
+
+    [Fact]
+    public void PaintBlendsPavedPreservesAlphaLodFadesAndRespectsPlayerEdited()
+    {
+        var snap = SnapshotOf(new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) });
+        uint baseMask = 0xAA102030u; // r=0x30, g=0x20, b=0x10, a=0xAA
+
+        // Centerline at spacing 2 m -> full paved (r=0, g=0, b=255), alpha preserved.
+        uint painted = FarLandsSurface.Paint(snap, 0f, 0f, 2f, baseMask, (_, _) => false);
+        Assert.Equal(0xAAFF0000u, painted);
+
+        // BlendPaved with 0.5 blend interpolates r/g toward 0, b toward 255, and keeps alpha exact.
+        uint half = FarLandsSurface.BlendPaved(0xAA0064C8u, 0.5f); // r=200, g=100, b=0, a=0xAA
+        Assert.Equal(0xAAu, (half >> 24) & 0xFFu);
+        Assert.Equal(100u, half & 0xFFu);
+        Assert.Equal(50u, (half >> 8) & 0xFFu);
+        Assert.InRange((half >> 16) & 0xFFu, 127u, 128u);
+
+        // LodFade curve: 1.0 up to 4 m, linear ramp to 0.25 at 16 m.
+        Assert.Equal(1f, FarLandsSurface.LodFade(2f), 4);
+        Assert.Equal(1f, FarLandsSurface.LodFade(4f), 4);
+        Assert.Equal(0.75f, FarLandsSurface.LodFade(8f), 4);
+        Assert.Equal(0.25f, FarLandsSurface.LodFade(16f), 4);
+
+        // Spacing 16 m -> subtle partial blend (PaintMinLodFactor = 0.25), alpha preserved.
+        uint coarse = FarLandsSurface.Paint(snap, 0f, 0f, 16f, 0xCC000000u, (_, _) => false);
+        Assert.Equal(0xCCu, (coarse >> 24) & 0xFFu);
+        Assert.InRange((coarse >> 16) & 0xFFu, 60u, 68u);
+
+        // PlayerEdited must be asked on every call (never cached) and leave mask unchanged when true.
+        bool edited = false;
+        int calls = 0;
+        Func<int, int, bool> check = (_, _) => { calls++; return edited; };
+        Assert.Equal(0xAAFF0000u, FarLandsSurface.Paint(snap, 0f, 0f, 2f, baseMask, check));
+        edited = true;
+        Assert.Equal(baseMask, FarLandsSurface.Paint(snap, 0f, 0f, 2f, baseMask, check));
+        Assert.Equal(2, calls);
+
+        // Asked only where a road is near: not in a zone without one, nor in the road's own zone away from it.
+        Assert.Equal(baseMask, FarLandsSurface.Paint(snap, 500f, 500f, 2f, baseMask, check));
+        Assert.Equal(baseMask, FarLandsSurface.Paint(snap, 20f, 20f, 2f, baseMask, check));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void CrossBorderCaptureAtMaxSpacingHasNonZeroPrintWheneverPaintApplies()
+    {
+        // Point 3 m inside zone (0, 0) near border x=32 reaches into zone (1, 0) at spacing 16 m (capture 8 m + PaintEdge 1.7 m).
+        var snap = SnapshotOf(new[] { new RoadSpatialGrid.RoadPoint(new Vector2(29f, 0f), 4f, 40f) });
+        uint baseMask = 0x10000000u;
+        uint crossPainted = FarLandsSurface.Paint(snap, 36f, 0f, 16f, baseMask, null);
+        Assert.NotEqual(baseMask, crossPainted);
+        Assert.NotEqual(0u, FarLandsSurface.Print(snap, 34f, -10f, 90f, 10f, 16f));
+    }
+
+    [Fact]
+    public void SkipsCutOnlyUnpaintedMoundHiddenIslandAndExcludedZonesAndFadesSeam()
+    {
+        var hiddenRoad = new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) { island = 7 };
+        var cut = new RoadSpatialGrid.RoadPoint(new Vector2(10f, 0f), 4f, 40f, cutOnly: true);
+        var unpainted = new RoadSpatialGrid.RoadPoint(new Vector2(20f, 0f), 4f, 40f, unpainted: true);
+        var mound = new RoadSpatialGrid.RoadPoint(new Vector2(30f, 0f), 4f, 40f, mound: true);
+        var excludedPoint = new RoadSpatialGrid.RoadPoint(new Vector2(128f, 0f), 4f, 40f);
+        // Zone (1, 0) covers x=32..96; border with excluded zone (2, 0) is at x=96.
+        var nearSeam = new RoadSpatialGrid.RoadPoint(new Vector2(88f, 0f), 4f, 40f); // 8 m from excluded border -> seam weight 0.5
+        var ford = new RoadSpatialGrid.RoadPoint(new Vector2(256f, 0f), 4f, 30f, paintOnly: true);
+
+        var excluded = new HashSet<Vector2s> { new Vector2s(2, 0) };
+        var view = new CrossIslandReads.View(0, new[] { 7 });
+        var snap = SnapshotOf(new[] { hiddenRoad, cut, unpainted, mound, excludedPoint, nearSeam, ford }, excluded: excluded, view: view);
+        var snapAdmitted = SnapshotOf(new[] { hiddenRoad, cut, unpainted, mound, excludedPoint, nearSeam, ford }, excluded: null, view: view);
+
+        uint mask = 0x11000000u;
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, 0f, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 10f, 0f, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 20f, 0f, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 30f, 0f, 2f, mask, null));
+        Assert.Equal(mask, FarLandsSurface.Paint(snap, 128f, 0f, 2f, mask, null));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 100f, -20f, 150f, 20f, 4f));
+
+        // Adjacent to excluded zone: paint fades smoothly (at 8 m from border -> 0.5 strength) and print differs when admitted.
+        uint faded = FarLandsSurface.Paint(snap, 88f, 0f, 2f, mask, null);
+        Assert.InRange((faded >> 16) & 0xFFu, 120u, 135u);
+        Assert.Equal(0x11FF0000u, FarLandsSurface.Paint(snapAdmitted, 88f, 0f, 2f, mask, null));
+        Assert.NotEqual(
+            FarLandsSurface.Print(snap, 40f, -10f, 90f, 10f, 4f),
+            FarLandsSurface.Print(snapAdmitted, 40f, -10f, 90f, 10f, 4f));
+        Assert.Contains(new Vector2s(1, 0), FarLandsSurface.DiffZones(snap, snapAdmitted, 0f, 0f));
+
+        // Paint-only waded ford IS painted.
+        Assert.Equal(0x11FF0000u, FarLandsSurface.Paint(snap, 256f, 0f, 2f, mask, null));
+    }
+
+    /// <summary>One rule for the terrain writer and the distant view: what the writer may paint now, a captured ground allows, and
+    /// still allows once the world has gone. A road into a location paints in that location's footprint alone, where no other's
+    /// lies, and not under the location's own pieces.</summary>
+    [Fact]
+    public void TheCapturedPaintRuleIsTheWritersOwn()
+    {
+        Vector2 a = new(0f, 0f), b = new(12f, 0f), piece = new(-8f, 0f), none = RoadSpatialGrid.RoadPoint.NoLocation;
+        RoadLocationProtection.Reset();
+        PlacedLocations.Reset();
+        try
+        {
+            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(a, 15f), new RoadLocationProtection.Footprint(b, 15f) });
+            PlacedLocations.Ready(LocationWithAPiece(a, piece, (_, _) => 40f));
+            var cases = new (Vector2 at, bool into, Vector2 location, bool may)[]
+            {
+                (new(-40f, 0f), false, default, true), (new(-5f, 0f), false, default, false), (new(-5f, 0f), true, a, true),
+                (new(-5f, 0f), true, b, false), (new(-5f, 0f), true, none, false), (new(6f, 0f), true, a, false), (piece, true, a, false),
+            };
+            RoadLocationProtection.PaintGround captured = RoadLocationProtection.CapturePaintGround()!;
+            Assert.True(captured.Known);
+            foreach (var (at, into, location, may) in cases)
+            {
+                Assert.Equal(may, RoadLocationProtection.MayPaint(at, into, location));
+                Assert.Equal(may, captured.Allows(at, into, location));
+            }
+            FarLandsSurface.Snapshot road = SnapshotOf(new[]
+            {
+                new RoadSpatialGrid.RoadPoint(new Vector2(-5f, 0f), 4f, 40f, intoLocation: true, location: a),
+                new RoadSpatialGrid.RoadPoint(piece, 4f, 40f, intoLocation: true, location: a),
+            }, ground: captured);
+            Assert.Equal(0x00FF0000u, FarLandsSurface.Paint(road, -5f, 0f, 2f, 0u, null));
+            Assert.Equal(0u, FarLandsSurface.Paint(road, piece.x, piece.y, 2f, 0u, null));
+
+            RoadLocationProtection.Reset();
+            PlacedLocations.Reset();
+            foreach (var (at, into, location, may) in cases) Assert.Equal(may, captured.Allows(at, into, location));
+        }
+        finally { RoadLocationProtection.Reset(); PlacedLocations.Reset(); }
+    }
+
+    /// <summary>A peer that cannot know the locations (a joined player) draws the road everywhere, under a print of its own; the
+    /// terrain writer paints nothing there.</summary>
+    [Fact]
+    public void WithoutTheLocationsTheRoadIsDrawnEverywhereUnderAnotherPrint()
+    {
+        var source = RoadLocationProtection.Source;
+        RoadLocationProtection.Reset();
+        RoadLocationProtection.Source = () => null;
+        try
+        {
+            RoadLocationProtection.PaintGround unknown = RoadLocationProtection.CapturePaintGround()!;
+            Assert.False(unknown.Known);
+            Assert.False(RoadLocationProtection.MayPaint(default, false, default));
+            var points = new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) };
+            FarLandsSurface.Snapshot joined = SnapshotOf(points, ground: unknown), host = SnapshotOf(points);
+            Assert.Equal(0x00FF0000u, FarLandsSurface.Paint(joined, 0f, 0f, 2f, 0u, null));
+            Assert.NotEqual(FarLandsSurface.Print(host, -8f, -8f, 8f, 8f, 2f), FarLandsSurface.Print(joined, -8f, -8f, 8f, 8f, 2f));
+        }
+        finally { RoadLocationProtection.Source = source; RoadLocationProtection.Reset(); }
+    }
+
+    /// <summary>A new snapshot reads again only the cells whose points changed; one that held an island still hidden is read again
+    /// though its points are the same.</summary>
+    [Fact]
+    public void OnlyChangedCellsAreReadAgain()
+    {
+        var cells = CellsOf(new[]
+        {
+            new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f), new RoadSpatialGrid.RoadPoint(new Vector2(640f, 0f), 4f, 40f),
+            new RoadSpatialGrid.RoadPoint(new Vector2(1280f, 0f), 4f, 40f) { island = 7 },
+        });
+        FarLandsSurface.Snapshot first = FarLandsSurface.Build(cells, new CrossIslandReads.View(0, new[] { 7 }), null, NoLocations, null);
+        cells[new Vector2i(10, 0)] = new[] { new RoadSpatialGrid.RoadPoint(new Vector2(641f, 0f), 4f, 40f) };
+        FarLandsSurface.Snapshot next = FarLandsSurface.Build(cells, NothingHidden, null, NoLocations, first);
+
+        Assert.Same(first.Cells[new Vector2i(0, 0)], next.Cells[new Vector2i(0, 0)]);
+        Assert.NotSame(first.Cells[new Vector2i(10, 0)], next.Cells[new Vector2i(10, 0)]);
+        Assert.NotSame(first.Cells[new Vector2i(20, 0)], next.Cells[new Vector2i(20, 0)]);
+        Assert.Equal(new[] { new Vector2s(10, 0), new Vector2s(20, 0) }, FarLandsSurface.DiffZones(first, next, 0f, 0f));
+        // The same as one made with nothing to take from.
+        FarLandsSurface.Snapshot whole = FarLandsSurface.Build(cells, NothingHidden, null, NoLocations, null);
+        Assert.Empty(FarLandsSurface.DiffZones(whole, next, 0f, 0f));
+        Assert.Equal(0x00FF0000u, FarLandsSurface.Paint(next, 1280f, 0f, 2f, 0u, null));
+    }
+
+    /// <summary>A zone's print holds the footprints its paint can meet: another radius or place gives another print, though the points
+    /// are the same and a snapshot was there before; one out of the paint's reach changes nothing.</summary>
+    [Fact]
+    public void AFootprintOverThePaintIsInThePrint()
+    {
+        RoadLocationProtection.PaintGround With(params (float x, float radius)[] footprints)
+        {
+            RoadLocationProtection.Reset();
+            RoadLocationProtection.Set(footprints.Select(f => new RoadLocationProtection.Footprint(new Vector2(f.x, 0f), f.radius)));
+            return RoadLocationProtection.CapturePaintGround()!;
+        }
+        try
+        {
+            var cells = CellsOf(new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) });
+            FarLandsSurface.Snapshot first = FarLandsSurface.Build(cells, NothingHidden, null, With((30f, 25f)), null);
+            uint Print(RoadLocationProtection.PaintGround ground) =>
+                FarLandsSurface.Print(FarLandsSurface.Build(cells, NothingHidden, null, ground, first), -8f, -8f, 8f, 8f, 2f);
+            uint print = FarLandsSurface.Print(first, -8f, -8f, 8f, 8f, 2f);
+            Assert.Equal(print, Print(With((30f, 25f))));
+            Assert.Equal(print, Print(With((200f, 50f), (30f, 25f))));
+            Assert.NotEqual(print, Print(With((30f, 26f))));
+            Assert.NotEqual(print, Print(With((31f, 25f))));
+            Assert.NotEqual(print, Print(With((30f, 25f), (-20f, 15f))));
+            Assert.NotEqual(print, Print(With((200f, 50f))));
+        }
+        finally { RoadLocationProtection.Reset(); }
+    }
+
+    /// <summary>A Location's body is measured as the snapshot is made: no paint reads the ground round it.</summary>
+    [Fact]
+    public void NoPaintReadsTheGround()
+    {
+        Vector2 a = new(0f, 0f), piece = new(-8f, 0f);
+        RoadLocationProtection.Reset();
+        PlacedLocations.Reset();
+        try
+        {
+            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(a, 15f) });
+            int reads = 0;
+            Func<float, float, float> ground = (_, _) => { reads++; return 40f; };
+            PlacedLocations.Ready(LocationWithAPiece(a, piece, ground));
+            FarLandsSurface.Snapshot road = SnapshotOf(new[] { new RoadSpatialGrid.RoadPoint(piece, 4f, 40f, intoLocation: true, location: a) },
+                ground: RoadLocationProtection.CapturePaintGround());
+            Assert.True(reads > 0);
+            reads = 0;
+            Assert.Equal(0u, FarLandsSurface.Paint(road, piece.x, piece.y, 2f, 0u, null));
+            Assert.Equal(0, reads);
+
+            // The Location made ready again, another object: measured as the next snapshot is made, though its cell is kept.
+            PlacedLocations.Ready(LocationWithAPiece(a, piece, ground));
+            reads = 0;
+            var cells = road.Cells.ToDictionary(c => c.Key, c => c.Value.Points);
+            FarLandsSurface.Snapshot next = FarLandsSurface.Build(cells, NothingHidden, null, RoadLocationProtection.CapturePaintGround()!, road);
+            Vector2i home = RoadSpatialGrid.GetRoadGrid(piece.x, piece.y);
+            Assert.Same(road.Cells[home], next.Cells[home]);
+            Assert.True(reads > 0);
+            reads = 0;
+            Assert.Equal(0u, FarLandsSurface.Paint(next, piece.x, piece.y, 2f, 0u, null));
+            Assert.Equal(0, reads);
+        }
+        finally { RoadLocationProtection.Reset(); PlacedLocations.Reset(); }
+    }
+
+    internal static PlacedLocation LocationWithAPiece(Vector2 centre, Vector2 piece, Func<float, float, float> ground) => new()
+    {
+        Record = new PlacedLocationRecord { Centre = centre, Prefab = "Mistlands_GuardTower1_ruined_new" }, Ground = ground,
+        Shape = PlacedLocationShape.Of(centre, 0f, PlacedLocationShape.DoorFlat, 0f,
+            new[] { new LocationRock(piece, 0.25f, 0.25f, 0f, 40f, 42f, "dvergrprops_wood_wall", built: true) }, ground, false, 40f,
+            "Mistlands_GuardTower1_ruined_new", bodyKnown: true),
+    };
+
+    /// <summary>What a tile being built reads stays as it was: a hidden island laid in the same cell, the network's points tagged as
+    /// a kept network's in place (the grid's arrays themselves, no copy), and the grid cleared.</summary>
+    [Fact]
+    public void ASnapshotReadsTheSameWhateverTheGridDoesNext()
+    {
+        RoadSpatialGrid.Clear();
+        CrossIslandReads.EndStaging();
+        try
+        {
+            var world = new FlatWorld();
+            Assert.True(RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, 0f), new(8f, 0f) }, 4f, world, RoadRules.Plain));
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            FarLandsSurface.Snapshot snap = FarLandsSurface.Capture()!.Build(null);
+            uint print = FarLandsSurface.Print(snap, -32f, -32f, 32f, 32f, 4f);
+            RoadSpatialGrid.RoadPoint[] stored = RoadSpatialGrid.CellPoints(new Vector2i(0, 0))!;
+            Assert.Same(stored, snap.Cells[new Vector2i(0, 0)].Points);
+
+            RoadSpatialGrid.ForgetOn(RoadSpatialGrid.Going.Nothing, tag: CrossIslandReads.Kept);
+            Assert.Same(stored, RoadSpatialGrid.CellPoints(new Vector2i(0, 0)));
+            Assert.All(stored, p => Assert.Equal(CrossIslandReads.Kept, p.island));
+            CrossIslandReads.Hide(42);
+            CrossIslandReads.On(42, () =>
+            {
+                RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(0f, 20f), new(8f, 20f) }, 4f, world, RoadRules.Plain);
+                return 0;
+            });
+            FarLandsSurface.Snapshot staged = FarLandsSurface.Capture()!.Build(snap);
+            RoadSpatialGrid.Clear();
+            foreach (FarLandsSurface.Snapshot held in new[] { snap, staged })
+            {
+                Assert.Equal(0x22FF0000u, FarLandsSurface.Paint(held, 4f, 0f, 2f, 0x22000000u, null));
+                Assert.Equal(0x22000000u, FarLandsSurface.Paint(held, 4f, 20f, 2f, 0x22000000u, null));
+                Assert.Equal(print, FarLandsSurface.Print(held, -32f, -32f, 32f, 32f, 4f));
+            }
+        }
+        finally
+        {
+            CrossIslandReads.EndStaging();
+            RoadSpatialGrid.Clear();
+        }
+    }
+
+    [Fact]
+    public void DiffZonesMergeAndDrainPreserveUnsentTailAndOrderNearestFirst()
+    {
+        var oldSnap = SnapshotOf(new[]
+        {
+            new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f),     // zone (0, 0) - unchanged
+            new RoadSpatialGrid.RoadPoint(new Vector2(640f, 0f), 4f, 40f),   // zone (10, 0) - removed
+        });
+        var newSnap = SnapshotOf(new[]
+        {
+            new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f),     // zone (0, 0) - unchanged
+            new RoadSpatialGrid.RoadPoint(new Vector2(128f, 0f), 4f, 40f),   // zone (2, 0) - added (nearer)
+            new RoadSpatialGrid.RoadPoint(new Vector2(-320f, 0f), 4f, 40f),  // zone (-5, 0) - added (middle)
+        });
+
+        List<Vector2s> diff = FarLandsSurface.DiffZones(oldSnap, newSnap, 100f, 0f);
+        Assert.Equal(new[] { new Vector2s(2, 0), new Vector2s(-5, 0), new Vector2s(10, 0) }, diff);
+
+        // Drain first 1, then merge a second batch overlapping (-5, 0) and adding (1, 0): unsent (10, 0) must not be dropped.
+        var sent = new List<(int x, int z)>();
+        int cursor = 0;
+        Assert.Equal(1, FarLandsSurface.DrainZoneChanges(diff, ref cursor, (x, z) => sent.Add((x, z)), limit: 1));
+        Assert.Equal(new[] { (2, 0) }, sent);
+
+        var incoming = new List<Vector2s> { new(-5, 0), new(1, 0) };
+        List<Vector2s> merged = FarLandsSurface.MergeZoneChanges(diff, cursor, incoming, 100f, 0f);
+        Assert.Equal(new[] { new Vector2s(1, 0), new Vector2s(-5, 0), new Vector2s(10, 0) }, merged);
+
+        cursor = 0;
+        Assert.Equal(3, FarLandsSurface.DrainZoneChanges(merged, ref cursor, (x, z) => sent.Add((x, z)), limit: 256));
+        Assert.Empty(merged);
+        Assert.Equal(0, cursor);
+        Assert.Equal(new[] { (2, 0), (1, 0), (-5, 0), (10, 0) }, sent);
+    }
+
+    [Fact]
+    public void NetworkCutoffExcludeStagedRaisesExcludedChangedOnlyWhenAddingZones()
+    {
+        using var scope = new ValheimWorldScope().WithZoneSystem();
+        NetworkCutoff.Forget();
+        NetworkCutoff.SnapshotWorld(Array.Empty<Vector2s>());
+        int notifications = 0;
+        Action handler = () => notifications++;
+        NetworkCutoff.ExcludedChanged += handler;
+        try
+        {
+            NetworkCutoff.ExcludeStaged(new[] { new Vector2s(3, 4) });
+            Assert.Equal(1, notifications);
+            // Excluding the same zone again is a no-op.
+            NetworkCutoff.ExcludeStaged(new[] { new Vector2s(3, 4) });
+            Assert.Equal(1, notifications);
+            // The copy holds the added zone.
+            HashSet<Vector2s>? snap = NetworkCutoff.ExcludedNow();
+            Assert.NotNull(snap);
+            Assert.Contains(new Vector2s(3, 4), snap!);
+        }
+        finally
+        {
+            NetworkCutoff.ExcludedChanged -= handler;
+            NetworkCutoff.Forget();
+        }
+    }
+
+    private sealed class FlatWorld : WorldGenerator
+    {
+        public override float GetHeight(float x, float z) => 40f;
+    }
+}

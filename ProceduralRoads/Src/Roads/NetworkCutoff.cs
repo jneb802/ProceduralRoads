@@ -95,6 +95,11 @@ public static class NetworkCutoff
     /// <summary>Whether automatic writers must leave this zone exactly as it is. The one owner of which zones the mod may write (docs/OWNERS.md).</summary>
     public static bool Excludes(Vector2s zone) => Current && s_excluded.Contains(zone);
 
+    /// <summary>A copy of the excluded zones as they are now (null where there are none), for a reader on another thread
+    /// (FarLandsSurface): the set itself is edited in place by <see cref="Admit"/>. Main thread.</summary>
+    internal static HashSet<Vector2s>? ExcludedNow() =>
+        Current && s_excluded.Count > 0 ? new HashSet<Vector2s>(s_excluded, RoadGridComparer.Instance) : null;
+
     /// <summary>How many zones are excluded (logs and tests).</summary>
     public static int ExcludedCount => Current ? s_excluded.Count : 0;
 
@@ -477,6 +482,10 @@ public static class NetworkCutoff
         if (!zones.SetEquals(s_planning.Zones)) s_planning = Automatic(zones);
     }
 
+    /// <summary>Raised on the main thread when <see cref="ExcludeStaged"/> excludes more zones: what is drawn of the roads changes
+    /// though the network's version may not.</summary>
+    internal static event Action? ExcludedChanged;
+
     /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by
     /// every writer and saved as explored (<see cref="Record"/>), the excluded set replaced whole (workers read it). Main thread.</summary>
     internal static void ExcludeStaged(IEnumerable<Vector2s> zones)
@@ -488,6 +497,7 @@ public static class NetworkCutoff
         if (excluded.Count == before) return;
         s_excluded = excluded;
         StructurePlans.ForgetBuildableStaircases();
+        ExcludedChanged?.Invoke();
     }
 
     /// <summary>Staged generation: the queue is done (empty, or its network ended): nothing planned goes round any zone.</summary>
@@ -566,19 +576,21 @@ public static class NetworkCutoff
     /// neighbours or is the zone itself. The fade is shorter than a zone, so nothing further away counts. Writers ask
     /// once per zone and skip <see cref="SeamWeight(Vector2)"/> where this is false.
     /// </summary>
-    public static bool SeamNear(Vector2s zone)
+    public static bool SeamNear(Vector2s zone) => Current && s_excluded.Count > 0 && SeamZones(zone, s_excluded) != 0u;
+
+    /// <summary>Which of a zone and its eight neighbours are in a given excluded set, a bit each: every zone the fade in it can come
+    /// from. 0 where nothing in it is faded (<see cref="SeamNear"/>).</summary>
+    internal static uint SeamZones(Vector2s zone, ICollection<Vector2s> excluded)
     {
-        if (!Current || s_excluded.Count == 0) return false;
+        uint near = 0u;
+        int bit = 0;
         for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                var near = new Vector2s((short)(zone.x + dx), (short)(zone.y + dy));
-                if (s_excluded.Contains(near)) return true;
-            }
-        return false;
+            for (int dx = -1; dx <= 1; dx++, bit++)
+                if (excluded.Contains(new Vector2s((short)(zone.x + dx), (short)(zone.y + dy)))) near |= 1u << bit;
+        return near;
     }
 
-    /// <summary><see cref="SeamWeight(Vector2)"/> against a given excluded set (tests).</summary>
+    /// <summary><see cref="SeamWeight(Vector2)"/> against a given excluded set (the distant view's copy, tests).</summary>
     internal static float SeamWeight(Vector2 point, ICollection<Vector2s> excluded) => SeamWeight(point, excluded, out _);
 
     private static float SeamWeight(Vector2 point, ICollection<Vector2s> excluded, out Vector2s kept)

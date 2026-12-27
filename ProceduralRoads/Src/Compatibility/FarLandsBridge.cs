@@ -9,20 +9,43 @@ namespace ProceduralRoads;
 
 /// <summary>
 /// The mod's one link to the optional FarLands mod, over its published reflection API (<c>FarLands.FarLandsLand</c>, version
-/// <see cref="FarLandsSurface.SupportedApiVersion"/>): no reference to its DLL, and nothing of this runs where it is not installed
-/// (<see cref="Connect(Calls)"/> is never called, so no event is heard).
+/// <see cref="FarLandsSurface.SupportedApiVersion"/>, and optional <c>FarLands.FarLandsPieces</c>, version
+/// <see cref="FarLandsSurface.SupportedPiecesApiVersion"/>): no reference to its DLL, and nothing of this runs where it is not
+/// installed (<see cref="Connect(Calls)"/> is never called, so no event is heard).
 /// It is told of changes (RoadNetworkSync.NetworkChanged, NetworkCutoff.ExcludedChanged, RoadLifecycleManager.WorldUnloaded) and
-/// only notes them; <see cref="Tick"/>, once a frame, takes the network's arrays as they are, has a worker make the snapshot of them
-/// (one at a time; what changes meanwhile is read after it), and shows it and reports the changed zones once it is made. A network is
-/// registered with FarLands when it is there and removed when it goes, by the world unloading or being built again. What FarLands
-/// reads belongs to the registration: a tile being built as it is removed still sees every road, so no tile with half its road
-/// is kept under that road's print.
-/// The first fault of any kind, out of memory, the worker's and that of a paint or print FarLands calls included, is logged once and ends it for the session (<see cref="SwitchOff"/>): no retry, no listening.
-/// Main thread, but for the paint and print FarLands calls.
+/// only notes them; <see cref="Tick"/>, once a frame, takes the network's arrays and planned structures as they are, has a worker
+/// make the snapshot of them (one at a time; what changes meanwhile is read after it), and shows it, pushes planned structure zones,
+/// and reports the changed zones once it is made. A network is registered with FarLands when it is there and removed when it goes,
+/// by the world unloading or being built again. What FarLands reads belongs to the registration: a tile being built as it is removed
+/// still sees every road, so no tile with half its road is kept under that road's print.
+/// The first fault of any kind, out of memory, the worker's and that of any callback FarLands calls included, is logged once and
+/// ends it for the session (<see cref="SwitchOff"/>): no retry, no listening.
+/// Main thread, but for the delta, paint, print, and cleared callbacks FarLands calls.
 /// </summary>
 internal static partial class FarLandsBridge
 {
     private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
+
+    /// <summary>Optional <c>FarLands.FarLandsPieces</c> calls (null on FarLands builds without <c>FarLandsPieces</c>).</summary>
+    internal sealed class PiecesCalls
+    {
+        internal readonly Func<string, object> Add;
+        internal readonly Action<object, int, int, int[]?, Vector3[]?, Quaternion[]?, float[]?> SetZone;
+        internal readonly Action<object> Clear;
+        internal readonly Action<object> Remove;
+
+        internal PiecesCalls(
+            Func<string, object> add,
+            Action<object, int, int, int[]?, Vector3[]?, Quaternion[]?, float[]?> setZone,
+            Action<object> clear,
+            Action<object> remove)
+        {
+            Add = add;
+            SetZone = setZone;
+            Clear = clear;
+            Remove = remove;
+        }
+    }
 
     /// <summary>FarLands as this mod calls it.</summary>
     internal sealed class Calls
@@ -33,16 +56,19 @@ internal static partial class FarLandsBridge
         internal readonly Func<int, int, bool> PlayerEdited;
         /// <summary>Where the distant land is centred now; null where FarLands draws none.</summary>
         internal readonly Func<Vector2?> Centre;
+        /// <summary>Optional <c>FarLands.FarLandsPieces</c> calls; null on older FarLands versions.</summary>
+        internal readonly PiecesCalls? Pieces;
 
         internal Calls(
             Func<string, Func<float, float, float, float>?, Func<float, float, float, uint, uint>?, Func<float, float, float, float, float, uint>, Func<float, float, bool>?, object> add,
-            Action<object> remove, Action<int, int> zoneChanged, Func<int, int, bool> playerEdited, Func<Vector2?> centre)
+            Action<object> remove, Action<int, int> zoneChanged, Func<int, int, bool> playerEdited, Func<Vector2?> centre,
+            PiecesCalls? pieces = null)
         {
-            Add = add; Remove = remove; ZoneChanged = zoneChanged; PlayerEdited = playerEdited; Centre = centre;
+            Add = add; Remove = remove; ZoneChanged = zoneChanged; PlayerEdited = playerEdited; Centre = centre; Pieces = pieces;
         }
     }
 
-    /// <summary>One network's registration: what its paint and print read, on any thread.</summary>
+    /// <summary>One network's registration: what its delta, paint, print, and cleared callbacks read, on any thread.</summary>
     private sealed class Registration
     {
         internal volatile FarLandsSurface.Snapshot? Shown;
@@ -53,6 +79,12 @@ internal static partial class FarLandsBridge
 
         // A fault goes on to FarLands, which then drops the tile it was building and takes the roads out: answered as no change, the
         // tile would be kept with its road cut off under a valid print.
+        internal float Delta(float x, float z, float spacing)
+        {
+            try { return FarLandsSurface.Delta(Shown, x, z, spacing, m_playerEdited); }
+            catch (Exception e) { s_fault = e; throw; }
+        }
+
         internal uint Paint(float x, float z, float spacing, uint mask)
         {
             try { return FarLandsSurface.Paint(Shown, x, z, spacing, mask, m_playerEdited); }
@@ -64,11 +96,19 @@ internal static partial class FarLandsBridge
             try { return FarLandsSurface.Print(Shown, minX, minZ, maxX, maxZ, spacing); }
             catch (Exception e) { s_fault = e; throw; }
         }
+
+        internal bool Cleared(float x, float z)
+        {
+            try { return FarLandsSurface.Cleared(Shown, x, z); }
+            catch (Exception e) { s_fault = e; throw; }
+        }
     }
 
     private static Calls? s_calls;
     private static Registration? s_registration;
-    /// <summary>A fault of a paint or a print, on FarLands' threads: <see cref="Tick"/> switches off for it.</summary>
+    private static object? s_piecesHandle;
+    private static readonly Dictionary<Vector2s, uint> s_pushedPieces = new(RoadGridComparer.Instance);
+    /// <summary>A fault of a delta, paint, print, or cleared callback on FarLands' threads: <see cref="Tick"/> switches off for it.</summary>
     private static volatile Exception? s_fault;
     /// <summary>The snapshot being made, with the zones it changes; null for none.</summary>
     private static Task<(FarLandsSurface.Snapshot now, List<Vector2s> changed)>? s_reading;
@@ -98,7 +138,13 @@ internal static partial class FarLandsBridge
     /// <summary>Speak to FarLands no more: what is registered is removed.</summary>
     internal static void Disconnect()
     {
+        Calls? calls = s_calls;
         OnWorldUnloaded();
+        if (calls != null)
+        {
+            try { RemovePieces(calls); }
+            catch (Exception e) { Log.LogDebug($"[FARLANDS] Planned pieces could not be removed cleanly: {e.Message}"); }
+        }
         Forget();
     }
 
@@ -112,6 +158,8 @@ internal static partial class FarLandsBridge
         s_changed = false;
         s_reading = null;
         s_fault = null;
+        s_piecesHandle = null;
+        s_pushedPieces.Clear();
     }
 
     private static void OnNetworkChanged(int version) { s_version = version; s_changed = true; }
@@ -127,8 +175,9 @@ internal static partial class FarLandsBridge
         catch (Exception e) { SwitchOff(calls, e); }
     }
 
-    /// <summary>Once a frame, after what changes the network: the changes told since the last read are read together, and up to
-    /// <see cref="FarLandsSurface.MaxZoneUpdatesPerFrame"/> changed zones are reported, the nearest first.</summary>
+    /// <summary>Once a frame, after what changes the network: the changes told since the last read are read together, planned
+    /// structure zones are synced to <c>FarLandsPieces</c>, and up to <see cref="FarLandsSurface.MaxZoneUpdatesPerFrame"/>
+    /// changed zones are reported, the nearest first.</summary>
     internal static void Tick()
     {
         if (s_calls is not Calls calls) return;
@@ -172,26 +221,73 @@ internal static partial class FarLandsBridge
     {
         if (s_registration == null)
         {
-            if (now.Zones.Count == 0) return;
-            // Adding makes FarLands look at every tile again: no zone is reported.
-            var registration = new Registration(now, calls.PlayerEdited);
-            s_registration = registration;
-            registration.Handle = calls.Add(ProceduralRoadsPlugin.ModName, null, registration.Paint, registration.Print, null)
-                ?? throw new InvalidOperationException("FarLandsLand.Add gave no handle");
+            if (now.Zones.Count > 0)
+            {
+                // Adding makes FarLands look at every tile again: no zone is reported.
+                var registration = new Registration(now, calls.PlayerEdited);
+                s_registration = registration;
+                registration.Handle = calls.Add(ProceduralRoadsPlugin.ModName, registration.Delta, registration.Paint, registration.Print, registration.Cleared)
+                    ?? throw new InvalidOperationException("FarLandsLand.Add gave no handle");
+            }
+            SyncPieces(calls, now.Pieces);
             return;
         }
         s_registration.Shown = now;
         Vector2 centre = calls.Centre() ?? default;
         s_pending = FarLandsSurface.MergeZoneChanges(s_pending, s_reported, changed, centre.x, centre.y);
         s_reported = 0;
+        SyncPieces(calls, now.Pieces);
     }
 
-    /// <summary>Take the registration out of FarLands. Its snapshot stays whole for the tiles still being built with it; only where it
-    /// could not be taken out is the snapshot dropped, so that nothing of it is drawn.</summary>
+    private static void SyncPieces(Calls calls, Dictionary<Vector2s, FarLandsSurface.ZonePieces> current)
+    {
+        if (calls.Pieces is not PiecesCalls pieces) return;
+        if (current.Count == 0 && s_pushedPieces.Count == 0) return;
+
+        if (s_piecesHandle == null)
+            s_piecesHandle = pieces.Add(ProceduralRoadsPlugin.ModName)
+                ?? throw new InvalidOperationException("FarLandsPieces.Add gave no handle");
+
+        // Clear zones that no longer carry planned pieces.
+        List<Vector2s>? removed = null;
+        foreach (Vector2s hadZone in s_pushedPieces.Keys)
+        {
+            if (!current.ContainsKey(hadZone))
+                (removed ??= new List<Vector2s>()).Add(hadZone);
+        }
+        if (removed != null)
+        {
+            for (int i = 0; i < removed.Count; i++)
+            {
+                Vector2s z = removed[i];
+                pieces.SetZone(s_piecesHandle, z.x, z.y, null, null, null, null);
+                s_pushedPieces.Remove(z);
+            }
+        }
+
+        // Push newly added or changed zones.
+        foreach (var kv in current)
+        {
+            Vector2s z = kv.Key;
+            FarLandsSurface.ZonePieces zp = kv.Value;
+            if (s_pushedPieces.TryGetValue(z, out uint hadPrint) && hadPrint == zp.Print) continue;
+            pieces.SetZone(s_piecesHandle, z.x, z.y, zp.Prefabs, zp.Positions, zp.Rotations, zp.Scales);
+            s_pushedPieces[z] = zp.Print;
+        }
+    }
+
+    /// <summary>Take the registration out of FarLands and clear planned pieces (keeping the pieces handle valid for the next
+    /// world or network). Its snapshot stays whole for the tiles still being built with it; only where it could not be taken out
+    /// is the snapshot dropped, so that nothing of it is drawn.</summary>
     private static void Unregister(Calls calls)
     {
         s_pending = new List<Vector2s>();
         s_reported = 0;
+        if (calls.Pieces is PiecesCalls pieces && s_piecesHandle != null)
+        {
+            s_pushedPieces.Clear();
+            pieces.Clear(s_piecesHandle);
+        }
         if (s_registration is not Registration registration) return;
         s_registration = null;
         bool removed = false;
@@ -202,12 +298,28 @@ internal static partial class FarLandsBridge
         finally { if (!removed) registration.Shown = null; }
     }
 
+    private static void RemovePieces(Calls calls)
+    {
+        s_pushedPieces.Clear();
+        if (calls.Pieces is PiecesCalls pieces && s_piecesHandle != null)
+        {
+            object handle = s_piecesHandle;
+            s_piecesHandle = null;
+            pieces.Remove(handle);
+        }
+    }
+
     private static void SwitchOff(Calls calls, Exception fault)
     {
         // Off first, told last: a warning that fails too, out of memory, leaves it off.
+        object? piecesHandle = s_piecesHandle;
         Forget();
         Exception? left = null;
-        try { Unregister(calls); }
+        try
+        {
+            Unregister(calls);
+            if (calls.Pieces is PiecesCalls pieces && piecesHandle != null) pieces.Remove(piecesHandle);
+        }
         catch (Exception e) { left = e; }
         Log.LogWarning($"[FARLANDS] Roads are not drawn on FarLands' distant land for the rest of this session: {fault}");
         if (left != null) Log.LogDebug($"[FARLANDS] The roads could not be taken out either: {left.Message}");
@@ -227,11 +339,11 @@ internal static partial class FarLandsBridge
             refused = $"its API version is {version ?? "unknown"}, not {FarLandsSurface.SupportedApiVersion}";
             return null;
         }
-        T? Method<T>(string name) where T : Delegate => (T?)Delegate.CreateDelegate(typeof(T), land, name, ignoreCase: false, throwOnBindFailure: false);
-        var add = Method<Func<string, Func<float, float, float, float>?, Func<float, float, float, uint, uint>?, Func<float, float, float, float, float, uint>, Func<float, float, bool>?, object>>("Add");
-        var remove = Method<Action<object>>("Remove");
-        var zoneChanged = Method<Action<int, int>>("ZoneChanged");
-        var playerEdited = Method<Func<int, int, bool>>("PlayerEdited");
+        T? Method<T>(Type target, string name) where T : Delegate => (T?)Delegate.CreateDelegate(typeof(T), target, name, ignoreCase: false, throwOnBindFailure: false);
+        var add = Method<Func<string, Func<float, float, float, float>?, Func<float, float, float, uint, uint>?, Func<float, float, float, float, float, uint>, Func<float, float, bool>?, object>>(land, "Add");
+        var remove = Method<Action<object>>(land, "Remove");
+        var zoneChanged = Method<Action<int, int>>(land, "ZoneChanged");
+        var playerEdited = Method<Func<int, int, bool>>(land, "PlayerEdited");
         if (add == null || remove == null || zoneChanged == null || playerEdited == null)
         {
             refused = "FarLands.FarLandsLand lacks a call of its API";
@@ -249,7 +361,21 @@ internal static partial class FarLandsBridge
         }
         Func<bool>? active = Reach<bool>("Active");
         Func<float>? x = Reach<float>("CenterX"), z = Reach<float>("CenterZ");
+
+        PiecesCalls? piecesCalls = null;
+        Type? pieces = farLands.GetType("FarLands.FarLandsPieces");
+        if (pieces != null && pieces.GetField("ApiVersion", Published)?.GetValue(null) is int pv && pv == FarLandsSurface.SupportedPiecesApiVersion)
+        {
+            var pAdd = Method<Func<string, object>>(pieces, "Add");
+            var pSetZone = Method<Action<object, int, int, int[]?, Vector3[]?, Quaternion[]?, float[]?>>(pieces, "SetZone");
+            var pClear = Method<Action<object>>(pieces, "Clear");
+            var pRemove = Method<Action<object>>(pieces, "Remove");
+            if (pAdd != null && pSetZone != null && pClear != null && pRemove != null)
+                piecesCalls = new PiecesCalls(pAdd, pSetZone, pClear, pRemove);
+        }
+
         return new Calls(add, remove, zoneChanged, playerEdited,
-            () => active != null && x != null && z != null && active() ? new Vector2(x(), z()) : null);
+            () => active != null && x != null && z != null && active() ? new Vector2(x(), z()) : null,
+            piecesCalls);
     }
 }

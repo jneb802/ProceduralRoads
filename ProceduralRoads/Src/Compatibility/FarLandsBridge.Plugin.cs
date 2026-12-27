@@ -19,7 +19,8 @@ internal static partial class FarLandsBridge
             if (Bind(farLands.Instance.GetType().Assembly, out refused) is Calls calls)
             {
                 Connect(calls);
-                Log.LogInfo($"[FARLANDS] FarLands {farLands.Metadata.Version} found: roads are drawn on its distant land.");
+                string what = calls.Pieces != null ? "roads, bridges and staircases" : "roads";
+                Log.LogInfo($"[FARLANDS] FarLands {farLands.Metadata.Version} found: {what} are drawn on its distant land.");
                 return;
             }
         }

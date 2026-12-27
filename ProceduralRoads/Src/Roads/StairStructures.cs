@@ -243,6 +243,14 @@ public sealed class StairStructures : IStructureSource
         return has && CrossIslandReads.Sees(at.island) ? at.floor : float.NegativeInfinity;
     }
 
+    /// <summary>The walk floor at <paramref name="vertex"/> visible to <paramref name="view"/>: read from any thread without
+    /// touching thread-local island state (FarLandsSurface.Delta).</summary>
+    internal static float CutFloor(Vector2 vertex, CrossIslandReads.View view)
+    {
+        var key = (Mathf.RoundToInt(vertex.x), Mathf.RoundToInt(vertex.y));
+        return s_walkFloor.TryGetValue(key, out var at) && view.Sees(at.island) ? at.floor : float.NegativeInfinity;
+    }
+
     /// <summary>The walk floor (<see cref="s_walkFloor"/>) of staircases not stored yet, made as <see cref="Add"/> would add
     /// them (<see cref="AddWalkFloor"/>, on this thread's island): read through <see cref="CutFloor"/> beside the stored one.</summary>
     internal sealed class WalkFloor

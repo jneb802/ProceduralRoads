@@ -57,8 +57,9 @@ public class FarLandsSurfaceTests
         var snap = SnapshotOf(new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f) });
         uint mask = 0x55112233u;
 
-        // Forest queries ask spacing == 0; with cleared == null, print must be 0 and paint leaves mask unchanged.
-        Assert.Equal(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, 0f));
+        // Forest queries ask spacing == 0: print is non-zero for walked roads, while paint leaves mask unchanged.
+        Assert.NotEqual(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, 0f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, -1f));
         Assert.Equal(mask, FarLandsSurface.Paint(snap, 0f, 0f, 0f, mask, null));
         // Coarser than MaxPaintSpacing returns 0 / unchanged.
         Assert.Equal(0u, FarLandsSurface.Print(snap, -256f, -256f, 256f, 256f, 32f));
@@ -438,6 +439,123 @@ public class FarLandsSurfaceTests
             NetworkCutoff.ExcludedChanged -= handler;
             NetworkCutoff.Forget();
         }
+    }
+
+    [Fact]
+    public void ClearedAndForestPrintCoverRoadsAndPlannedStructures()
+    {
+        var roadPts = new[]
+        {
+            new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 40f),
+            new RoadSpatialGrid.RoadPoint(new Vector2(64f, 0f), 4f, 38f, cutOnly: true),
+            new RoadSpatialGrid.RoadPoint(new Vector2(128f, 0f), 4f, 42f, mound: true),
+        };
+        var walk = new StairSupport.Walk(new Vector2(190f, 0f), 90f, 6f, 4f, 43f, stair: false, thickness: 0.2f);
+        var clearByZone = new Dictionary<Vector2s, (List<StairSupport.Walk>, List<(Vector3, float)>)>
+        {
+            [new Vector2s(3, 0)] = (new List<StairSupport.Walk> { walk }, new List<(Vector3, float)> { (new Vector3(200f, 45f, 10f), 3f) }),
+        };
+        var structureClear = FarLandsSurface.BuildStructureClearing(clearByZone);
+        var snap = FarLandsSurface.Build(CellsOf(roadPts), NothingHidden, null, NoLocations, null,
+            structureClear: structureClear);
+
+        // Walked road clears within w * VegetationClearMultiplier; outside stays uncleared.
+        Assert.True(FarLandsSurface.Cleared(snap, 0f, 0f));
+        Assert.True(FarLandsSurface.Cleared(snap, 1.5f, 1.5f));
+        Assert.False(FarLandsSurface.Cleared(snap, 4f, 0f));
+        Assert.NotEqual(0u, FarLandsSurface.Print(snap, -16f, -16f, 16f, 16f, 0f));
+
+        // Cut-only and mound points do NOT clear forest and have 0 forest print.
+        Assert.False(FarLandsSurface.Cleared(snap, 64f, 0f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 48f, -16f, 80f, 16f, 0f));
+        Assert.False(FarLandsSurface.Cleared(snap, 128f, 0f));
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 112f, -16f, 144f, 16f, 0f));
+
+        // Planned bridge/staircase walks and clear areas clear forest and return non-zero print at spacing 0.
+        Assert.True(FarLandsSurface.Cleared(snap, 193f, 0f));
+        Assert.True(FarLandsSurface.Cleared(snap, 202f, 12f));
+        Assert.False(FarLandsSurface.Cleared(snap, 193f, 5f));
+        Assert.NotEqual(0u, FarLandsSurface.Print(snap, 180f, -16f, 210f, 20f, 0f));
+        // Structure-only zone has no road terrain print at spacing > 0.
+        Assert.Equal(0u, FarLandsSurface.Print(snap, 180f, -16f, 210f, 20f, 4f));
+    }
+
+    [Fact]
+    public void DeltaLevelsRoadsCutsStairsRespectsPlayerEditedAndClamps()
+    {
+        var world = new FlatWorld(); // constant 40 m natural ground
+        var pts = new[]
+        {
+            // Raised road at x=0 (target 43 m => +3 m delta)
+            new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 43f),
+            // Deeply lowered cut-only point at x=64 (target 36 m => -4 m delta)
+            new RoadSpatialGrid.RoadPoint(new Vector2(64f, 0f), 4f, 36f, cutOnly: true),
+            // Cut-only point ABOVE ground at x=128 (target 45 m => 0 delta, cuts never raise)
+            new RoadSpatialGrid.RoadPoint(new Vector2(128f, 0f), 4f, 45f, cutOnly: true),
+            // Extreme road height at x=192 (target 60 m => clamped to +TerrainDeltaMax)
+            new RoadSpatialGrid.RoadPoint(new Vector2(192f, 0f), 4f, 60f),
+        };
+        var snap = FarLandsSurface.Build(CellsOf(pts), NothingHidden, null, NoLocations, null, world: world);
+
+        // Flat core road levelling at spacing <= 4 m gives exact +3 m.
+        Assert.Equal(3f, FarLandsSurface.Delta(snap, 0f, 0f, 2f, null), 2);
+        // Coarse LOD spacing fades delta smoothly.
+        Assert.Equal(3f * FarLandsSurface.LodFade(16f), FarLandsSurface.Delta(snap, 0f, 0f, 16f, null), 2);
+        // Coarser than MaxDeltaSpacing or spacing <= 0 returns 0.
+        Assert.Equal(0f, FarLandsSurface.Delta(snap, 0f, 0f, 32f, null));
+        Assert.Equal(0f, FarLandsSurface.Delta(snap, 0f, 0f, 0f, null));
+
+        // PlayerEdited zone returns 0 so saved edits are never doubled.
+        Assert.Equal(0f, FarLandsSurface.Delta(snap, 0f, 0f, 2f, (zx, zz) => zx == 0 && zz == 0));
+
+        // Staircase cut lowers ground to 36 m (-4 m), and cut above ground changes nothing.
+        Assert.Equal(-4f, FarLandsSurface.Delta(snap, 64f, 0f, 2f, null), 2);
+        Assert.Equal(0f, FarLandsSurface.Delta(snap, 128f, 0f, 2f, null));
+
+        // Clamped to TerrainDeltaMax.
+        Assert.Equal(RoadConstants.TerrainDeltaMax, FarLandsSurface.Delta(snap, 192f, 0f, 2f, null), 2);
+
+        // Changing road height changes the zone's terrain print.
+        var ptsMoved = new[] { new RoadSpatialGrid.RoadPoint(new Vector2(0f, 0f), 4f, 44f) };
+        var snapMoved = FarLandsSurface.Build(CellsOf(ptsMoved), NothingHidden, null, NoLocations, null, world: world);
+        Assert.NotEqual(
+            FarLandsSurface.Print(snap, -16f, -16f, 16f, 16f, 4f),
+            FarLandsSurface.Print(snapMoved, -16f, -16f, 16f, 16f, 4f));
+    }
+
+    [Fact]
+    public void BuildZonePiecesPacksPrefabsRotationsScalesAndFiltersMalformed()
+    {
+        var unscaledZone = new Vector2s(1, 2);
+        var scaledZone = new Vector2s(3, 4);
+        var byZone = new Dictionary<Vector2s, List<StructurePiece>>
+        {
+            [unscaledZone] = new List<StructurePiece>
+            {
+                new StructurePiece { Prefab = "wood_floor", Position = new Vector3(64f, 35f, 128f), YawDegrees = 90f },
+                new StructurePiece { Prefab = "wood_beam", Position = new Vector3(float.NaN, 35f, 128f) }, // filtered out
+            },
+            [scaledZone] = new List<StructurePiece>
+            {
+                new StructurePiece { Prefab = "blackmarble_2x2x2", Position = new Vector3(192f, 40f, 256f) },
+                new StructurePiece { Prefab = BuriedPieces.PierRockPrefab, Position = new Vector3(192f, 32f, 256f), Scale = 1.75f },
+            },
+        };
+
+        var built = FarLandsSurface.BuildZonePieces(byZone);
+        Assert.Equal(2, built.Count);
+
+        FarLandsSurface.ZonePieces z1 = built[unscaledZone];
+        Assert.Single(z1.Prefabs);
+        Assert.Equal("wood_floor".GetStableHashCode(), z1.Prefabs[0]);
+        Assert.Null(z1.Scales);
+        Assert.NotEqual(0u, z1.Print);
+
+        FarLandsSurface.ZonePieces z2 = built[scaledZone];
+        Assert.Equal(2, z2.Prefabs.Length);
+        Assert.NotNull(z2.Scales);
+        Assert.Equal(1f, z2.Scales![0]);
+        Assert.Equal(1.75f, z2.Scales![1]);
     }
 
     private sealed class FlatWorld : WorldGenerator

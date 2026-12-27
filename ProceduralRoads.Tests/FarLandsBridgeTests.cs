@@ -23,18 +23,28 @@ namespace ProceduralRoads.Tests
         {
             internal readonly List<string> Asked = new();
             internal readonly List<(int x, int z)> Changed = new();
+            internal Func<float, float, float, float>? Delta;
             internal Func<float, float, float, uint, uint>? Paint;
             internal Func<float, float, float, float, float, uint>? Print;
+            internal Func<float, float, bool>? Cleared;
+            internal readonly Dictionary<(int x, int z), int[]?> PushedPieces = new();
+            internal int PiecesCleared;
+            internal int PiecesRemoved;
             /// <summary>The call that throws, and what is done as FarLands takes the roads out.</summary>
             internal string? Throws;
             internal Action? OnRemove;
             private void Ask(string what) { Asked.Add(what); if (Throws == what) throw new InvalidOperationException("FarLands broke"); }
             internal FarLandsBridge.Calls Calls => new(
-                (_, _, paint, print, _) => { Paint = paint; Print = print; Ask("Add"); return this; },
+                (_, delta, paint, print, cleared) => { Delta = delta; Paint = paint; Print = print; Cleared = cleared; Ask("Add"); return this; },
                 handle => { Assert.Same(this, handle); OnRemove?.Invoke(); Ask("Remove"); },
                 (x, z) => { Changed.Add((x, z)); if (Throws == "ZoneChanged") Ask("ZoneChanged"); },
                 (_, _) => { if (Throws == "PlayerEdited") Ask("PlayerEdited"); return false; },
-                () => { if (Throws == "Centre") Ask("Centre"); return null; });
+                () => { if (Throws == "Centre") Ask("Centre"); return null; },
+                new FarLandsBridge.PiecesCalls(
+                    _ => "pieces-handle",
+                    (_, zx, zz, prefabs, _, _, _) => PushedPieces[(zx, zz)] = prefabs,
+                    _ => { PiecesCleared++; PushedPieces.Clear(); },
+                    _ => { PiecesRemoved++; PushedPieces.Clear(); }));
             /// <summary>Whether a tile being built now draws the road at the origin, its print and its paint alike.</summary>
             internal bool Draws
             {
@@ -290,6 +300,41 @@ namespace ProceduralRoads.Tests
             Assert.Null(calls.Centre());
             global::FarLands.FarLandsReach.Active = true;
             Assert.Equal(new Vector2(100f, -200f), calls.Centre());
+            Assert.NotNull(calls.Pieces);
+            object ph = calls.Pieces!.Add("mod");
+            Assert.Equal("pieces:mod", ph);
+            calls.Pieces.SetZone(ph, 7, -8, new[] { 123 }, new[] { Vector3.zero }, new[] { Quaternion.identity }, null);
+            Assert.Equal((7, -8), global::FarLands.FarLandsPieces.LastZone);
+            calls.Pieces.Clear(ph);
+            Assert.Same(ph, global::FarLands.FarLandsPieces.ClearedHandle);
+            calls.Pieces.Remove(ph);
+            Assert.Same(ph, global::FarLands.FarLandsPieces.RemovedHandle);
+        }
+
+        [Fact]
+        public void FarLandsPiecesOfAnotherVersionIsSkippedWithoutBreakingFarLandsLand()
+        {
+            global::FarLands.FarLandsPieces.ApiVersion = 2;
+            try
+            {
+                FarLandsBridge.Calls? calls = FarLandsBridge.Bind(typeof(FarLandsBridgeTests).Assembly, out string refused);
+                Assert.NotNull(calls);
+                Assert.Equal("", refused);
+                Assert.Null(calls!.Pieces);
+            }
+            finally { global::FarLands.FarLandsPieces.ApiVersion = 1; }
+        }
+
+        [Fact]
+        public void RegistrationWiresDeltaAndClearedCallbacks()
+        {
+            Network();
+            Frame();
+            Assert.NotNull(_farLands.Delta);
+            Assert.NotNull(_farLands.Cleared);
+            Assert.True(_farLands.Cleared!(0f, 0f));
+            Assert.False(_farLands.Cleared!(500f, 500f));
+            Assert.NotEqual(0u, _farLands.Print!(-8f, -8f, 8f, 8f, 0f));
         }
 
         [Fact]
@@ -325,5 +370,18 @@ namespace FarLands
         public static bool Active { get; set; }
         public static float CenterX => 100f;
         public static float CenterZ => -200f;
+    }
+
+    public static class FarLandsPieces
+    {
+        public static int ApiVersion = 1;
+        internal static (int, int) LastZone;
+        internal static object? ClearedHandle;
+        internal static object? RemovedHandle;
+        public static object Add(string owner) => "pieces:" + owner;
+        public static void SetZone(object handle, int zoneX, int zoneZ, int[]? prefabs, Vector3[]? positions, Quaternion[]? rotations, float[]? scales) =>
+            LastZone = (zoneX, zoneZ);
+        public static void Clear(object handle) => ClearedHandle = handle;
+        public static void Remove(object handle) => RemovedHandle = handle;
     }
 }

@@ -117,6 +117,19 @@ public sealed class ApproachTrialTests : IDisposable
         }
     }
 
+    /// <summary>A trial is made again once the zones the road goes round are others (land explored while its road is planned).</summary>
+    [Fact]
+    public void ATrialIsMadeAgainOnceTheZonesItGoesRoundAreOthers()
+    {
+        using (RoadNetworkGenerator.OneRoad())
+        {
+            Planned();
+            int made = RoadNetworkGenerator.TrialsRepeated;
+            using (NetworkCutoff.AvoidWhilePlanning(new HashSet<Vector2s> { new(50, 50) }, 0f)) Planned();
+            Assert.Equal(made, RoadNetworkGenerator.TrialsRepeated);
+        }
+    }
+
     /// <summary>
     /// An approach trial is judged by the one list with its location end, as generation's road is (RoadNetworkGenerator.RoadRefusal,
     /// its location ends' refusals first): the road from the east to the location, with that very arrival already a way into the
@@ -159,6 +172,8 @@ public sealed class ApproachTrialTests : IDisposable
 
     private static readonly ConstructorInfo Ctor = typeof(RoadNetworkGenerator.ApproachTrial).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
 
+    private static readonly object GoneRound = new();
+
     private object?[] Arguments() => Ctor.GetParameters().Select(p => p.Name switch
     {
         "finder" => (object?)_finder,
@@ -178,6 +193,7 @@ public sealed class ApproachTrialTests : IDisposable
         "width" => 4f,
         "world" => _world,
         "network" => 3,
+        "planning" => GoneRound,
         "ground" => 5,
         "unpricedLedge" => false,
         "shaping" => 0,
@@ -196,6 +212,7 @@ public sealed class ApproachTrialTests : IDisposable
             case float f: yield return (name, f + 0.25f); yield return (name + " by an ulp", Float(Bits(f) + 1)); break;
             case Vector2 v: yield return (name + ".x", new Vector2(v.x + 0.25f, v.y)); yield return (name + ".y", new Vector2(v.x, v.y + 0.25f)); break;
             case RoadPathfinder: yield return (name, new RoadPathfinder(_world, RoadRules.Plain)); break;
+            case object o when ReferenceEquals(o, GoneRound): yield return (name, new object()); break;
             case WorldGenerator: yield return (name, new Hillside()); yield return (name + " none", null); break;
             case List<Vector2> road:
                 yield return (name + " a point fewer", road.Take(road.Count - 1).ToList());

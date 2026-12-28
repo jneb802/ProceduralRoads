@@ -78,7 +78,7 @@ public sealed class RoadRidgeFillTests : IDisposable
         var points = new List<Vector2>();
         int n = Mathf.RoundToInt(Vector2.Distance(from, to) / Step);
         for (int k = 0; k <= n; k++) points.Add(Vector2.Lerp(from, to, k / (float)n));
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Top), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Top),
             RoadConstants.RoadWidth, Vector2.Distance(from, to), false);
     }
 
@@ -237,7 +237,7 @@ public sealed class RoadRidgeFillTests : IDisposable
         {
             RoadSpatialGrid.RoadPoint[] at = RoadSpatialGrid.StoredAt(piece)!;
             Assert.NotNull(at);
-            stored.Add(new RoadSpatialGrid.PlannedPath(piece.ToList(), at.Select(p => p.h).ToList(), new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 0f, false));
+            stored.Add(new RoadSpatialGrid.PlannedPath(piece.ToList(), at.Select(p => p.h).ToList(), RoadConstants.RoadWidth, 0f, false));
         }
         Assert.Equal(2, stored.Count);
         RoadRidges.Stretch gate = Assert.Single(RoadRidges.Find(stored, RoadNetworkGenerator.GroundBeforeRoads(WorldGenerator.instance), null, null,

@@ -49,4 +49,26 @@ public sealed class StairKeepOutIndexTests
         var walk = new StairClearance(new Vector3(0f, 0f, 0f), new Vector3(1f, 1f, 1f), 0f, 0f);
         Assert.Null(StairKeepOut.None.MetAt(walk, out _));
     }
+
+    [Fact]
+    public void LazyIndex_PreservesOrderAcross16And17ThresholdAndDroppedViews()
+    {
+        // Overlapping boxes at the same cell verify first-box-order parity across direct scan (16) and lazy indexed scan (17+),
+        // as well as dropped views sharing the owner's lazy index.
+        var boxes = new List<StairKeepOut.Box>();
+        for (int i = 0; i < 20; i++)
+            boxes.Add(new StairKeepOut.Box(new Vector2(i * 0.1f, 0f), new Vector2(1f, 0f), 2f, 2f, 0f, 10f,
+                i % 2 == 0 ? StructurePieceKind.ViaductPier : StructurePieceKind.ViaductDeck));
+        var set16 = new StairKeepOut(boxes.GetRange(0, 16));
+        var set20 = new StairKeepOut(boxes);
+        var dropped = StairKeepOut.Without(set20, new[] { 0, 1 })!;
+        var walk = new StairClearance(new Vector3(0.5f, 5f, 0f), new Vector3(1f, 1f, 1f), 0f, 4f);
+
+        Assert.Equal(boxes[0].Centre, set16.MetAt(walk, out StructurePieceKind k16));
+        Assert.Equal(boxes[0].Kind, k16);
+        Assert.Equal(boxes[0].Centre, set20.MetAt(walk, out StructurePieceKind k20));
+        Assert.Equal(boxes[0].Kind, k20);
+        Assert.Equal(boxes[2].Centre, dropped.MetAt(walk, out StructurePieceKind kd));
+        Assert.Equal(boxes[2].Kind, kd);
+    }
 }

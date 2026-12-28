@@ -78,7 +78,7 @@ public sealed class LeavingReachedTests : IDisposable
         var heights = points.ConvertAll(p => _world.GetHeight(p.x, p.y));
         float length = 0f;
         for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, length, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f, length, false));
         var toward = new List<Vector2>(points);
         var hs = new List<float>(heights);
         if (foot) { toward.Reverse(); hs.Reverse(); }
@@ -188,7 +188,7 @@ public sealed class LeavingReachedTests : IDisposable
         var points = new List<Vector2>();
         for (float x = 150f; x >= 20f; x -= 2f) points.Add(new Vector2(x, 0f));
         var heights = points.ConvertAll(p => _world.GetHeight(p.x, p.y));
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 130f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f, 130f, false));
         var plan = Plan(RoundOntoIt(8f, joinX: 30f), startRadius);
         Assert.True(WithItsStub(plan), $"{plan.Stop} {RoadSpatialGrid.LastRefusal}: not planned with its stub");
     }

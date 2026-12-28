@@ -302,7 +302,7 @@ public static class RoadRidges
     {
         float length = 0f;
         for (int i = 1; i < walk.Count; i++) length += Vector2.Distance(walk[i - 1], walk[i]);
-        var plan = new RoadSpatialGrid.PlannedPath(walk, heights, new List<RoadPointDebugInfo>(), 0f, length, false);
+        var plan = new RoadSpatialGrid.PlannedPath(walk, heights, 0f, length, false);
         foreach (Stretch stretch in Find(new[] { plan }, ground, biomeAt, null, rules))
             if ((ridges || stretch.Kind == Kind.Trench) && stretch.Points.Exists(judged)) return stretch;
         return null;

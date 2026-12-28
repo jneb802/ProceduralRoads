@@ -109,7 +109,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     }
 
     private static void FinishGeneration() =>
-        Assert.True(System.Threading.SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return !RoadLifecycleManager.IsGenerating; }, 20000));
+        Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the generation did not end", RoadLifecycleManager.Tick);
 
     /// <summary>The world unloads and the next session opens it from what was saved.</summary>
     private static void Reopen(ZoneSystem zones)
@@ -159,6 +159,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
 
         Assert.True(RoadLifecycleManager.ChoicePending);
         Assert.True(RoadLifecycleManager.HoldsTheWorld, "the host would spawn before answering");
+        Assert.Equal(JoinHold.Hold.Asking, JoinHold.Now);
         Assert.NotNull(JoinHold.Reason);
         Assert.False(RoadLifecycleManager.IsGenerating);
         // Another signal while asking decides nothing.
@@ -248,7 +249,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
 
         Open(zones);
         // Set when the network is planned (the first preparation step), held until it is published.
-        Assert.True(System.Threading.SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return NetworkCutoff.AvoidsAny || !RoadLifecycleManager.IsGenerating; }, 20000));
+        Hang.Until(() => NetworkCutoff.AvoidsAny || !RoadLifecycleManager.IsGenerating, "the network was not planned", RoadLifecycleManager.Tick);
         Assert.True(NetworkCutoff.Avoids(Built), "the search would go through a player's base");
         Assert.True(NetworkCutoff.Avoids(Dug));
         Assert.False(NetworkCutoff.Avoids(Wild));
@@ -517,7 +518,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     private static Outcome Run(Func<bool> begin)
     {
         Assert.True(begin());
-        Assert.True(System.Threading.SpinWait.SpinUntil(() => { RoadLifecycleManager.Tick(); return NetworkCutoff.AvoidsAny || !RoadLifecycleManager.IsGenerating; }, 20000));
+        Hang.Until(() => NetworkCutoff.AvoidsAny || !RoadLifecycleManager.IsGenerating, "the network was not planned", RoadLifecycleManager.Tick);
         string avoided = ZonesOf(NetworkCutoff.Avoids);
         FinishGeneration();
         Assert.True(RoadNetworkGenerator.RoadsGenerated);

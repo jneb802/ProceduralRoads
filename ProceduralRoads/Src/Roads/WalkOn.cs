@@ -219,6 +219,26 @@ public static class WalkOn
         return false;
     }
 
+    /// <summary>The zones the boxes (<see cref="AddBoxes"/>) of the corridors recorded for hidden island <paramref name="island"/> (0: in the
+    /// open), from the <paramref name="since"/>th recorded on, reach, into <paramref name="zones"/>: part of what an append reaches
+    /// (RoadSpatialGrid.ZonesChangedSince).</summary>
+    internal static void AddZones(HashSet<Vector2s> zones, int island = 0, int since = 0)
+    {
+        lock (s_gate)
+            for (int c = since; c < s_corridors.Count; c++)
+            {
+                if (s_corridors[c].island != island) continue;
+                Corridor k = s_corridors[c].corridor;
+                float half = new Vector2(RoadProfile.PaintEdge(k.Width), RockClearances.ClearanceHalfLength).magnitude;
+                int n = Mathf.CeilToInt(k.Length / Step);
+                for (int i = 0; i <= n; i++)
+                {
+                    Vector2 p = Vector2.Lerp(k.From, k.To, n == 0 ? 0f : (float)i / n);
+                    NetworkCutoff.ZonesOver(p - new Vector2(half, half), p + new Vector2(half, half), zones);
+                }
+            }
+    }
+
     /// <summary>
     /// The corridors' boxes within <paramref name="radius"/> of <paramref name="centre"/>, as RockClearances.Near makes a road
     /// point's (RockClearances.Box): one every <see cref="Step"/> from the end to its far point, turned along the walk, as wide as

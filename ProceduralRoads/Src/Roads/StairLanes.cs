@@ -19,7 +19,7 @@ public static class StairLanes
     {
         if (a.Stair != b.Stair || (!a.Stair && (a.Across < StairLayout.PieceRun - 0.01f || a.Depth < StairLayout.PieceRun - 0.01f
                 || b.Across < StairLayout.PieceRun - 0.01f || b.Depth < StairLayout.PieceRun - 0.01f))) return false;
-        if (FloatBits.Abs(RailingCatalogue.Delta(a.Heading, b.Heading)) > 0.01f || FloatBits.Abs(a.Underside - b.Underside) > 0.01f) return false;
+        if (FloatBits.Abs(StairRailing.Delta(a.Heading, b.Heading)) > 0.01f || FloatBits.Abs(a.Underside - b.Underside) > 0.01f) return false;
         Vector2 d = b.Back - a.Back;
         return FloatBits.Abs(Vector2.Dot(d, a.Dir)) < 0.01f && FloatBits.Abs(FloatBits.Abs(Vector2.Dot(d, a.Right)) - (a.Across + b.Across) / 2f) < 0.01f;
     }

@@ -1,0 +1,27 @@
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "warpalicious"
+name = "Procedural_Roads"
+versionNumber = "2.0.0"
+description = "Adds procedurally generated roads to your Valheim world."
+websiteUrl = "https://discord.gg/KjgZ63VZv5"
+containsNsfwContent = false
+
+[package.dependencies]
+denikson-BepInExPack_Valheim = "5.4.2360"
+ValheimModding-Jotunn = "2.30.3"
+
+[build]
+icon = "./ProceduralRoads/Thunderstore/icon.png"
+readme = "./ProceduralRoads/Thunderstore/README.md"
+outdir = "./build"
+
+[[build.copy]]
+source = "./ProceduralRoads/bin/Release/ProceduralRoads.dll"
+target = "ProceduralRoads.dll"
+
+[[build.copy]]
+source = "./ProceduralRoads/Thunderstore/CHANGELOG.md"
+target = "CHANGELOG.md"

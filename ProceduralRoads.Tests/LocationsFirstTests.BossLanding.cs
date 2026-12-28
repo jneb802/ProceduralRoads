@@ -22,7 +22,7 @@ public partial class LocationsFirstTests
         Vector2 landing = cave.Shape.Landing;
         float ground = cave.Ground(landing.x, landing.y);
         var points = new List<Vector2> { landing + new Vector2(-3f, 4f), landing + new Vector2(0f, 4f), landing + new Vector2(3f, 4f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 6f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => ground), 4f, 6f, false));
 
         Assert.True(RoadNetworkGenerator.LandingReached(cave));
         Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
@@ -39,7 +39,7 @@ public partial class LocationsFirstTests
     public void ABossEntranceNotPlacedFirstIsNotReachedByARoadPassingBy()
     {
         var points = new List<Vector2> { new(-20f, 6f), new(0f, 6f), new(20f, 6f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), 4f, 40f, false));
         const string boss = "Mistlands_DvergrBossEntrance1";
         Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current), "an ordinary location there is reached");
         Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current, boss));

@@ -30,7 +30,7 @@ public partial class LocationsFirstTests
         Vector2 middle = landing + front * out_;
         float h = cave.Ground(landing.x, landing.y) + over;
         var points = new List<Vector2> { middle - side, middle, middle + side };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => h), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 6f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => h), 4f, 6f, false));
         bool reached = RoadNetworkGenerator.LandingReached(cave);
         RoadSpatialGrid.Clear();
         return reached;

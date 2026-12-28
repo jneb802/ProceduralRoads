@@ -67,7 +67,7 @@ public partial class LocationsFirstTests
         var path = Enumerable.Range(0, cells + 1).Select(k => Vector2.Lerp(from, end, k / (float)cells)).ToList();
         int metres = Mathf.RoundToInt(Vector2.Distance(from, end));
         var points = Enumerable.Range(0, metres + 1).Select(k => Vector2.Lerp(from, end, k / (float)metres)).ToList();
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => CryptNatural(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => CryptNatural(p.x, p.y)),
             RoadConstants.RoadWidth, metres, false);
         return (path, new List<RoadSpatialGrid.PlannedPath> { piece });
     }

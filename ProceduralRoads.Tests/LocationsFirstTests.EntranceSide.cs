@@ -61,7 +61,7 @@ public partial class LocationsFirstTests
         PlacedLocations.Ready(location);
         Vector2 across = new Vector2(-through.y, through.x).normalized * 6f;
         var points = new List<Vector2> { through - across, through, through + across };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 12f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), 4f, 12f, false));
         return location;
     }
 

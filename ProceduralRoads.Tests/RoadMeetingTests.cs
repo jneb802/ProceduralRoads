@@ -68,14 +68,13 @@ public class RoadMeetingTests : IDisposable
         {
             var points = new List<Vector2>();
             var heights = new List<float>();
-            var debug = new List<RoadPointDebugInfo>();
             int length = Mathf.CeilToInt(Vector2.Distance(from, to));
             for (int i = 0; i <= length; i++)
             {
                 points.Add(Vector2.Lerp(from, to, i / (float)length));
-                heights.Add(40f); debug.Add(default);
+                heights.Add(40f);
             }
-            return new RoadSpatialGrid.PlannedPath(points, heights, debug, 4f, length, false);
+            return new RoadSpatialGrid.PlannedPath(points, heights, 4f, length, false);
         }
         RoadSpatialGrid.Commit(Line(new Vector2(-30f, 0f), new Vector2(30f, 0f)));
         RoadSpatialGrid.FinalizeRoadNetwork();
@@ -98,7 +97,7 @@ public class RoadMeetingTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (float z = -60f; z <= 60f; z += 1f) { points.Add(new Vector2(x(z), z)); heights.Add(40f); }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, 4f, 120f, false);
     }
 
     /// <summary>Beside a built road at its height: a road off
@@ -205,7 +204,7 @@ public class RoadMeetingTests : IDisposable
                 var points = new List<Vector2>();
                 int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
                 for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
             }
             RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
             RoadSpatialGrid.Commit(Laid(-6f, -8f, -6f, -40f, 40f));
@@ -234,7 +233,7 @@ public class RoadMeetingTests : IDisposable
         SetPathfinder(finder);
         var points = new List<Vector2>();
         for (int x = -60; x <= 60; x += 2) points.Add(new Vector2(x, 19f));
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 41f).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 41f).ToList(), 4f, 120f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         float laid = RoadSpatialGrid.TotalRoadLength;
         var hints = new List<Vector2>(points);
@@ -263,7 +262,7 @@ public class RoadMeetingTests : IDisposable
             var points = new List<Vector2>();
             int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
             for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-            return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+            return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
         }
         RoadSpatialGrid.Commit(Laid(-4f, 7f, 4f, 7f, 43.5f));
         // A short road south of the line, ending 40 m short of the sea.
@@ -287,7 +286,7 @@ public class RoadMeetingTests : IDisposable
                 plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = "stone_stair", Position = new Vector3(x, 40f + row, 2f * row) });
         var span = new RoadStairSpan { FromPoint = new Vector2(0f, -1f), ToPoint = new Vector2(0f, 5f), Plan = plan };
         var road = new List<RoadSpatialGrid.PlannedPath> { new(new List<Vector2> { new(0f, -20f), new(0f, -2f) }, new List<float> { 40f, 40f },
-            new List<RoadPointDebugInfo> { default, default }, 4f, 18f, false) };
+            4f, 18f, false) };
 
         var all = RoadNetworkGenerator.WithEntry(false, road, new Vector2(0f, -2f), null, span);
 
@@ -321,7 +320,7 @@ public class RoadMeetingTests : IDisposable
                 var points = new List<Vector2>();
                 int n = Mathf.CeilToInt(Vector2.Distance(new Vector2(x0, z0), new Vector2(x1, z1)));
                 for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(new Vector2(x0, z0), new Vector2(x1, z1), i / (float)n));
-                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+                return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
             }
             var trunk = Laid(-100f, 0f, 100f, 0f, 40f);
             RoadSpatialGrid.Commit(trunk);

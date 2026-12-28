@@ -49,10 +49,11 @@ public static class LocationsFirstLoad
         preparation.BeginStage(ListingStage, selected.Count, "destinations"); yield return true;
         foreach (var (_, position, _) in selected)
         {
-            List(position);
-            if (preparation.Checkpoint()) yield return true;
+            // A destination a step: the first of its prefab may read that prefab (LocationLevelling.OpsAt).
+            foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.ReadLoaded(new Vector2(position.x, position.z), preparation, levellingOnly: true, () => List(position)))) yield return step;
+            preparation.Checkpoint(); yield return true;
         }
-        if (RoadNetworkGenerator.RoadsLog) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
+        if (DevBuild.RoadsLog) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(
             $"[LOCATIONS] before the roads: {s_pending.Count} location(s) to predict, {s_placed.Count} already placed");
         int count = s_pending.Count + s_placed.Count;
         if (count == 0) yield break;
@@ -61,18 +62,21 @@ public static class LocationsFirstLoad
         // the first one's frame.
         foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.PrimeFootprintSteps(preparation))) yield return step;
         preparation.BeginStage(PredictingStage, count, "locations"); yield return true;
-        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        long began = DevBuild.Began;
         int predicted = 0;
         foreach (var (centre, zone) in s_pending)
         {
-            if (Predict(centre, zone)) predicted++;
-            else PlacedLocations.NoteWhyNotPlaced(centre, "how the game will place it could not be predicted");
+            foreach (var step in RoadPreparation.Own(LocationPrefabLevelling.ReadLoaded(centre, preparation, levellingOnly: false, () =>
+                {
+                    if (Predict(centre, zone)) DevBuild.Add(ref predicted);
+                    else PlacedLocations.NoteWhyNotPlaced(centre, "how the game will place it could not be predicted");
+                }))) yield return step;
             preparation.CompleteUnit();
             preparation.Checkpoint(); yield return true;
         }
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
+        DevBuild.Say(FormattableString.Invariant(
             $"[SEEDEDTURN] before the roads: predicted {predicted} of {s_pending.Count} location(s) without placing them, in {Ms(began):F0} ms"));
-        began = System.Diagnostics.Stopwatch.GetTimestamp();
+        began = DevBuild.Began;
         int read = 0;
         foreach (var (centre, zone) in s_placed)
         {
@@ -81,7 +85,7 @@ public static class LocationsFirstLoad
             preparation.CompleteUnit();
             preparation.Checkpoint(); yield return true;
         }
-        if (s_placed.Count > 0 && RoadNetworkGenerator.RoadsLog) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
+        if (s_placed.Count > 0 && DevBuild.RoadsLog) ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo(FormattableString.Invariant(
             $"[LOCATIONS] before the roads: read {read} of {s_placed.Count} placed location(s) (turn, root, parts, rocks) in {Ms(began):F0} ms"));
         Reset();
     }

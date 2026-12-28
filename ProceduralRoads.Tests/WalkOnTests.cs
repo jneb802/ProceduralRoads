@@ -103,6 +103,16 @@ public sealed class WalkOnTests : IDisposable
             Assert.Equal(RockClearances.Top(box.Surface), box.Top, 3);
             Assert.True(box.ToTheSky);
         }
+        // The zones an append that records it reaches hold every corner of every box.
+        var zones = new HashSet<Vector2s>();
+        WalkOn.AddZones(zones);
+        foreach (RockClearance box in boxes)
+            foreach (var (x, z) in new[] { (-1f, -1f), (-1f, 1f), (1f, -1f), (1f, 1f) })
+                Assert.Contains(ZoneSystem.GetZone(box.Centre + box.Turn * new Vector3(x * box.Half.x, 0f, z * box.Half.z)), zones);
+        var none = new HashSet<Vector2s>();
+        WalkOn.AddZones(none, since: WalkOn.Count);
+        WalkOn.AddZones(none, island: 3);
+        Assert.Empty(none);
     }
 
     /// <summary>Whether a point is inside a turned box.</summary>

@@ -150,14 +150,15 @@ public static class RoadSwitchbacks
     /// this far back from a turn holds everything Shape weighs for it.</summary>
     internal static float SwitchbackReach(float width) => width * 8;
 
-    /// <summary>Thread-local scratch arrays for <see cref="Shape"/> when <c>endsOnly</c> asks only for <see cref="LastEnds"/>:
-    /// avoids per-call allocations across the search's gate-turn checks while keeping the exact same math.</summary>
-    private sealed class ShapeScratch
+    /// <summary>Thread-local scratch arrays for <see cref="Shape"/>: avoids per-call working-array allocations across both
+    /// full shaping and <c>endsOnly</c> gate-turn checks while keeping the exact same math.</summary>
+    private sealed class ShapeScratch : RoadNetworkGenerator.GenerationScratch
     {
         public readonly List<Vector2> Points = new(32);
         public float[] Angle = new float[32], Trim = new float[32], Rad = new float[32], UseIn = new float[32], UseOut = new float[32];
         public bool[] Mark = new bool[32], BendAt = new bool[32];
         public int[] TightStart = new int[32], Group = new int[32];
+        public float[] Along = new float[64];
 
         public void Prepare(int n)
         {
@@ -173,8 +174,29 @@ public static class RoadSwitchbacks
             Array.Clear(Rad, 0, n);
             Array.Clear(BendAt, 0, n);
         }
+
+        public float[] EnsureAlong(int n)
+        {
+            if (Along.Length < n) Along = new float[Math.Max(n, Along.Length * 2)];
+            return Along;
+        }
+
+        internal override void Clear()
+        {
+            Points.Clear();
+            Angle = Trim = Rad = UseIn = UseOut = Along = Array.Empty<float>();
+            Mark = BendAt = Array.Empty<bool>();
+            TightStart = Group = Array.Empty<int>();
+        }
     }
     [ThreadStatic] private static ShapeScratch? s_scratch;
+
+    private static ShapeScratch ShapeScratchMine()
+    {
+        ShapeScratch? s = s_scratch;
+        if (s == null || s.Released) s_scratch = s = new ShapeScratch();
+        return s;
+    }
 
     /// <summary>
     /// Whether the turns at the ends of <paramref name="line"/> (or at <paramref name="startAt"/> / <paramref name="endAt"/>
@@ -251,7 +273,10 @@ public static class RoadSwitchbacks
     public static List<Vector2> RoundKeptCorners(List<Vector2> waypoints, float segmentLength)
     {
         if (waypoints.Count < 2) return new List<Vector2>(waypoints);
-        var result = new List<Vector2>();
+        int total = 1;
+        for (int i = 0; i < waypoints.Count - 1; i++)
+            total += Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(waypoints[i], waypoints[i + 1]) / segmentLength));
+        var result = new List<Vector2>(total);
         for (int i = 0; i < waypoints.Count - 1; i++)
         {
             Vector2 p0 = waypoints[Mathf.Max(0, i - 1)], p1 = waypoints[i], p2 = waypoints[i + 1], p3 = waypoints[Mathf.Min(waypoints.Count - 1, i + 2)];
@@ -280,10 +305,9 @@ public static class RoadSwitchbacks
         LastEnds = (EndTurn.None, EndTurn.None);
         Shapes++;
         shaped = null; landing = null;
-        ShapeScratch? scratch = endsOnly ? (s_scratch ??= new ShapeScratch()) : null;
-        List<Vector2> p;
-        if (scratch != null) { p = scratch.Points; p.Clear(); }
-        else p = new List<Vector2>(input.Count);
+        ShapeScratch scratch = ShapeScratchMine();
+        List<Vector2> p = scratch.Points;
+        p.Clear();
         foreach (var v in input)
         {
             if (p.Count > 0 && Vector2.Distance(p[p.Count-1],v)<SamePoint) continue;
@@ -312,9 +336,9 @@ public static class RoadSwitchbacks
         LastEnds = (Clip(clippedStart), Clip(clippedEnd));
         if (p.Count<3) return true;
         int n=p.Count;
-        float[] angle; bool[] mark;
-        if (scratch != null) { scratch.Prepare(n); angle = scratch.Angle; mark = scratch.Mark; }
-        else { angle = new float[n]; mark = new bool[n]; }
+        scratch.Prepare(n);
+        float[] angle = scratch.Angle;
+        bool[] mark = scratch.Mark;
         bool any=false;
         for (int i=1;i<n-1;i++)
         {
@@ -367,9 +391,9 @@ public static class RoadSwitchbacks
         }
         if (!any && bendRadius <= 0f) { if (startV >= 0) End(startV, 0f); if (endV >= 0 && endV != startV) End(endV, 0f); return true; }
         float radius=stairs ? StairRadius : width+RoadConstants.TerrainBlendMargin;
-        float[] trim = scratch != null ? scratch.Trim : new float[n];
-        float[] rad = scratch != null ? scratch.Rad : new float[n];
-        bool[] bendAt = scratch != null ? scratch.BendAt : new bool[n];
+        float[] trim = scratch.Trim;
+        float[] rad = scratch.Rad;
+        bool[] bendAt = scratch.BendAt;
         for(int i=1;i<n-1;i++) if(mark[i])
         {
             if(Math.Abs(angle[i])>Math.PI-0.02) { LastRefusal=SwitchbackRefusal.HairpinReverses; End(i, 0f, LastRefusal); return false; }
@@ -377,7 +401,7 @@ public static class RoadSwitchbacks
             rad[i]=radius;
         }
         // Tight staircase switchbacks: a run of marked corners making a U.
-        int[] tightStart = scratch != null ? scratch.TightStart : new int[n];
+        int[] tightStart = scratch.TightStart;
         for(int k=0;k<n;k++) tightStart[k]=-1;
         Dictionary<int,(Vector2 pin,Vector2 l1,Vector2 l2,Vector2 pout,int end)>? tightIn = null;
         if (tightTurns)
@@ -448,9 +472,9 @@ public static class RoadSwitchbacks
                     }
                 }
         // How much of the leg before (useIn) and after (useOut) each vertex its turn takes.
-        float[] useIn = scratch != null ? scratch.UseIn : new float[n];
-        float[] useOut = scratch != null ? scratch.UseOut : new float[n];
-        int[] group = scratch != null ? scratch.Group : new int[n];
+        float[] useIn = scratch.UseIn;
+        float[] useOut = scratch.UseOut;
+        int[] group = scratch.Group;
         for(int k=0;k<n;k++){useIn[k]=useOut[k]=trim[k];group[k]=-1;}
         Dictionary<int,Fillet>? fillets = null;
         if (filletRadius > 0f)
@@ -545,15 +569,20 @@ public static class RoadSwitchbacks
         if (startV >= 0) End(startV, TurnRadius(startV));
         if (endV >= 0 && endV != startV) End(endV, TurnRadius(endV));
         if (endsOnly) return true;
-        var output=new List<Vector2>(); var flags=new List<bool>(); var curve=new List<bool>(); var widths=new List<float>();
+        float step = Mathf.Max(0.25f, width / 4);
+        int est = 2;
+        for (int i = 1; i < n; i++) est += Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(p[i - 1], p[i]) / step)) + 2;
+        var output = new List<Vector2>(est);
+        var flags = new List<bool>(est);
+        var curve = new List<bool>(est);
+        List<float>? widths = tightIn != null ? new List<float>(est) : null;
         void Add(Vector2 v,bool flat,bool onArc=false,float w=-1f)
         {
             if(w<0f) w=width;
             if(output.Count>0 && Vector2.Distance(output[output.Count-1],v)<0.001f)
-            { flags[flags.Count-1]|=flat; curve[curve.Count-1]|=onArc; widths[widths.Count-1]=Mathf.Min(widths[widths.Count-1],w); return; }
-            output.Add(v);flags.Add(flat);curve.Add(onArc);widths.Add(w);
+            { flags[flags.Count-1]|=flat; curve[curve.Count-1]|=onArc; if (widths != null) widths[widths.Count-1]=Mathf.Min(widths[widths.Count-1],w); return; }
+            output.Add(v);flags.Add(flat);curve.Add(onArc);if (widths != null) widths.Add(w);
         }
-        float step=Mathf.Max(0.25f,width/4);
         void Line(Vector2 end,bool onArc=false)
         {
             if(output.Count==0) {Add(end,false,onArc);return;}
@@ -613,10 +642,11 @@ public static class RoadSwitchbacks
             Add(p[i]+outgoing*trim[i],flat,true);
         }
         Line(p[n-1]);
-        if (stairs && rules.JunctionLanding > 0f)
+        if (any && stairs && rules.JunctionLanding > 0f)
         {
             // Carry each turn's landing RoadPitches.JunctionLanding metres along both legs.
-            var along=new float[output.Count];
+            float[] along = scratch.EnsureAlong(output.Count);
+            along[0] = 0f;
             for(int k=1;k<output.Count;k++) along[k]=along[k-1]+Vector2.Distance(output[k-1],output[k]);
             var extended=new List<bool>(flags);
             for(int k=0;k<output.Count;k++)

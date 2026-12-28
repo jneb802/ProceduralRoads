@@ -88,7 +88,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
         RoadNetworkGenerator.MarkLocationsReady();
         var far = new List<Vector2> { new(200f, 200f), new(240f, 200f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.ConvertAll(_ => 31f), far.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.ConvertAll(_ => 31f), 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         int before = RoadSpatialGrid.RoadNetworkVersion;
         var across = new List<Vector2> { new(-24f, 0f), new(-16f, 0f), new(-8f, 0f), new(8f, 0f), new(16f, 0f), new(24f, 0f) };
@@ -104,7 +104,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(bank.X, 31.5f, bank.Z), YawDegrees = 180f });
         var road = new List<Vector2>();
         for (float x = -60f; x <= c.FromBank.x + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
-        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 31f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 44f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 31f), 4f, 44f, false);
         var append = new RoadNetworkGenerator.ManualAppend();
         append.WithFills.Add(piece);
         append.Runs.Add((run, new StairPlan(), StairKit.Stone));
@@ -165,7 +165,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         RoadNetworkGenerator.MarkLocationsReady();
         var older = new List<Vector2>();
         for (float z = -60f; z <= -20f + 0.01f; z += 2f) older.Add(new Vector2(-24f, z));
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.ConvertAll(_ => 36f), older.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.ConvertAll(_ => 36f), 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         int before = RoadSpatialGrid.RoadNetworkVersion;
         RoadSpatialGrid.RoadPoint onLanding = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(-24f, 0f, -20f), 0.1f).First(rp => rp.IsRoad);
@@ -179,7 +179,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         c.ToRaised = new List<(RoadSpatialGrid.RoadPoint at, float to)> { (onLanding, 37f) };
         var road = new List<Vector2>();
         for (float x = -60f; x <= -16f + 0.01f; x += 1f) road.Add(new Vector2(x, 0f));
-        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 44f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), 4f, 44f, false);
         RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing> { c }, Array.Empty<RoadStairSpan>(), road[0], before, TestRecord.Current);
 
         var raised = RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(-24f, 0f, -20f), 0.1f).Where(rp => rp.IsRoad).ToList();
@@ -227,7 +227,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         c.ToEnd = new StructureEnds.End(c.ToBank, -c.Direction, 36f, 0);
         var road = new List<Vector2>();
         for (float x = -60f; x <= -16f + StructureEnds.JoinOverlap + 0.01f; x += 0.5f) road.Add(new Vector2(x, 0f));
-        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 44f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), 4f, 44f, false);
         RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing> { c }, Array.Empty<RoadStairSpan>(), road[0], before, TestRecord.Current);
 
         // No road reaches it, and the bridge stands in the zone next to it: its walk is all it owes.
@@ -413,7 +413,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         // The road to the edge and on under the deck's end at its walking surface, as the generator lays it.
         var road = new List<Vector2>();
         for (float x = -60f; x <= -16f + StructureEnds.JoinOverlap + 0.01f; x += 0.5f) road.Add(new Vector2(x, 0f));
-        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), road.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 44f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 36f), 4f, 44f, false);
         RoadNetworkGenerator.AppendManualRoad(new[] { piece }, new List<RoadCrossing> { c }, Array.Empty<RoadStairSpan>(), road[0], before, TestRecord.Current);
 
         var zone = new Vector2s(0, 0);
@@ -551,7 +551,11 @@ public sealed class ManualRoadPipelineTests : IDisposable
         int version = RoadSpatialGrid.RoadNetworkVersion, clearing = VegetationClearing.Version;
         try
         {
-            Action fault = () => throw new InvalidOperationException("a structure's build faulted");
+            Action fault = () =>
+            {
+                Assert.True(BridgeStructures.HoldTelling, "a road that may be taken back is told of");
+                throw new InvalidOperationException("a structure's build faulted");
+            };
             if (!afterRecords) RoadNetworkGenerator.ManualStructuresBuiltForTests = fault;
             else RoadNetworkGenerator.ManualRoadRecordedForTests = () =>
             {
@@ -565,6 +569,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
             Assert.Equal("a structure's build faulted", error.Message);
         }
         finally { RoadNetworkGenerator.ManualStructuresBuiltForTests = null; RoadNetworkGenerator.ManualRoadRecordedForTests = null; }
+        Assert.False(BridgeStructures.HoldTelling);
         Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);
         Assert.Equal(0, RoadSpatialGrid.AppendCount);
         Assert.Equal(clearing, VegetationClearing.Version);
@@ -725,7 +730,7 @@ public sealed class ManualRoadPipelineTests : IDisposable
         float deck = BridgeStructures.DeckHeight(bridge, world, TestRecord.Current);
         var under = new List<RoadSpatialGrid.PlannedPath>
         {
-            new(points, points.ConvertAll(p => Mathf.Max(world.GetHeight(p.x, p.y), deck - 2f)), new List<RoadPointDebugInfo>(), 4f, 40f, false),
+            new(points, points.ConvertAll(p => Mathf.Max(world.GetHeight(p.x, p.y), deck - 2f)), 4f, 40f, false),
         };
         Assert.True(deck - world.GetHeight(bridge.Center.x, bridge.Center.y) > 2f, "the deck stands over the river bed");
         Assert.Equal("passes under a bridge's deck", RoadNetworkGenerator.UnderALaidDeck(under, out Vector2 at));

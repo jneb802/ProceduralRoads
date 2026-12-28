@@ -8,8 +8,8 @@ using Jotunn.Managers;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The road network's points, sent by the server to its validated same-version modded peers (the version handshake's
-/// RpcHandlers.ValidatedPeers) so a client can read them: its road queries answer (RoadSpatialGrid.RoadHeightAt,
+/// The road network's points, sent by the server to its modded peers, each in the newest format it said it speaks
+/// (<see cref="PeerFormat"/>), so a client can read them: its road queries answer (RoadSpatialGrid.RoadHeightAt,
 /// GetRoadPointsNearPosition, the on-road checks) and RoadLifecycleManager.HasNetwork is true; it writes nothing
 /// (RoadLifecycleManager.WritesTheNetwork). Over one Jotunn CustomRPC, which compresses and slices a big package.
 /// The one rule for what is sent and when (docs/OWNERS.md), event-driven, never on a timer, a poll or an Update loop:
@@ -18,9 +18,14 @@ namespace ProceduralRoads;
 /// <item>after that only when the network changed (RoadSpatialGrid.RoadNetworkVersion: a generation ended, road_regen_islands,
 /// a manual road), once per change (<see cref="Publish"/> from the lifecycle and ManualRoads.Commit);</item>
 /// <item>"gone" when a generation starts (<see cref="Gone"/>);</item>
-/// <item>never again to a peer already sent the current version (<see cref="s_sent"/>).</item>
+/// <item>never again to a peer already sent the current version (<see cref="s_sent"/>);</item>
+/// <item>one package on its way to a peer at a time: what changed meanwhile goes once it is out, as the newest alone
+/// (<see cref="Send"/>).</item>
 /// </list>
-/// A vanilla peer, a peer with another version, a dedicated server alone and single player are sent nothing.
+/// Each package says which of the server's networks it is by its place among them (<see cref="s_order"/>), and a client takes
+/// none older than one it was told of already (<see cref="Receive"/>), "gone" among them: whatever order they arrive in, it
+/// ends on the newest. A build that gives or reads no place (<see cref="PeerFormat.Ordered"/>) takes them in the order they arrive.
+/// A vanilla peer, a dedicated server alone and single player are sent nothing.
 /// Another owner hears of each real change (<see cref="NetworkChanged"/>) and may add a record of its own to the same send
 /// (<see cref="AddRecord"/>): it rides the package above, at the same times, with no RPC of its own.
 /// </summary>
@@ -30,19 +35,47 @@ public static class RoadNetworkSync
 
     internal const string RpcName = "ProceduralRoads_RoadNetwork";
 
-    /// <summary>The package's own layout: [format][mod version][network version][kind], then for <see cref="Full"/> [count]
-    /// and per record [name][bytes]. A client refuses any other format or version.</summary>
-    internal const int Format = 1;
+    /// <summary>The package's own layout: [format][mod version][order, where <see cref="PeerFormat.Ordered"/>][network version][kind], then
+    /// for <see cref="Full"/> [count] and per record [name][bytes]. A client refuses a format newer than its own. The mod version is only
+    /// said in the log, but the first format's readers refuse any other than their own, so they are sent theirs.</summary>
     private const byte Full = 1, GoneKind = 2;
 
     private static CustomRPC? s_rpc;
 
-    /// <summary>Whether a connected peer is one the version handshake validated (same version, modded): given once, with the
-    /// RPC (<see cref="Register"/>; the plugin's is RpcHandlers.ValidatedPeers). Before that, no peer is.</summary>
-    private static Func<ZNetPeer, bool> s_isValidated = _ => false;
+    /// <summary>What a connected peer can be sent: given once, with the RPC (<see cref="Register"/>; the plugin's is
+    /// <see cref="PeerFormat.Of"/>). Before that, nothing.</summary>
+    private static Func<ZNetPeer, PeerFormat> s_formatOf = _ => default;
 
     /// <summary>The network version each peer (by id) was last sent: 0 for "gone". A peer not here was sent nothing yet.</summary>
     private static readonly Dictionary<long, int> s_sent = new();
+
+    /// <summary>The server: which of its networks, "gone" among them, the current one is, one more at each change (<see cref="Changed"/>).
+    /// A version is a hash and says nothing of which came first. Never back, not for another world either.</summary>
+    private static long s_order;
+
+    /// <summary>A client: the <see cref="s_order"/> of the newest package of this session it was sent; 0 for none.</summary>
+    private static long s_newestReceived;
+
+    /// <summary>The peers (by id) a package is on its way to, each with that send's own mark.</summary>
+    private static readonly Dictionary<long, object> s_onItsWay = new();
+
+    /// <summary>The current network whole, kept while any peer is being sent one.</summary>
+    private static Whole? s_whole;
+
+    /// <summary>One of the server's networks as it is sent whole: its records written once, and its package once for each format.</summary>
+    private sealed class Whole
+    {
+        internal readonly long Order;
+        private readonly int m_version;
+        private readonly IReadOnlyList<(string name, byte[] bytes)> m_records;
+        private readonly Dictionary<(int format, string? version), byte[]> m_packages = new();
+        internal Whole(int version, long order, IReadOnlyList<(string name, byte[] bytes)> records) { m_version = version; Order = order; m_records = records; }
+        internal byte[] For(PeerFormat to)
+        {
+            var key = (to.Number, to.Ordered ? null : to.Version);
+            return m_packages.TryGetValue(key, out byte[]? bytes) ? bytes : m_packages[key] = Package(m_version, m_records, to, Order);
+        }
+    }
 
     /// <summary>
     /// Raised once per real change of the network this peer holds or reads, with its version (0: none). On the server when
@@ -82,22 +115,22 @@ public static class RoadNetworkSync
     /// <summary>Tests: the records other owners added, dropped.</summary>
     internal static void ForgetRecords() => s_records.Clear();
 
-    /// <summary>Register the RPC, once, before the game starts (Jotunn registers its RPCs at Game.Start), with the check of
-    /// which peers the version handshake validated.</summary>
-    public static void Register(Func<ZNetPeer, bool> isValidated)
+    /// <summary>Register the RPC, once, before the game starts (Jotunn registers its RPCs at Game.Start), with what each peer
+    /// can be sent.</summary>
+    internal static void Register(Func<ZNetPeer, PeerFormat> formatOf)
     {
-        s_isValidated = isValidated;
+        s_formatOf = formatOf;
         s_rpc = NetworkManager.Instance.AddRPC(RpcName, OnServerReceive, OnClientReceive);
     }
 
     /// <summary>The world unloaded, or a peer left: what it was sent is forgotten.</summary>
-    internal static void Reset() { s_sent.Clear(); s_raised = 0; }
+    internal static void Reset() { s_sent.Clear(); s_onItsWay.Clear(); s_whole = null; s_raised = 0; s_newestReceived = 0; }
 
-    internal static void PeerLeft(long uid) => s_sent.Remove(uid);
+    internal static void PeerLeft(long uid) { s_sent.Remove(uid); s_onItsWay.Remove(uid); }
 
     /// <summary>The server, once anything may have changed what its peers should hold (a peer joined, a generation ended, a
-    /// manual road was added, a network was loaded): every validated peer not already at the current network is sent it
-    /// whole, or "gone" when there is none. A peer at the current version is sent nothing.</summary>
+    /// manual road was added, a network was loaded): every peer that reads it and is not already at the current network is sent it
+    /// whole, or "gone" when there is none, one with a package on its way once that is out. A peer at the current version is sent nothing.</summary>
     internal static void Publish() => SendTo(RoadLifecycleManager.HasNetwork ? RoadSpatialGrid.RoadNetworkVersion : 0);
 
     /// <summary>The server: a generation started; every peer sent a network is told it is gone.</summary>
@@ -108,19 +141,41 @@ public static class RoadNetworkSync
         if (!RoadLifecycleManager.HoldsTheNetwork) return;
         Changed(version);
         if (s_rpc == null || ZNet.instance == null) return;
-        byte[]? full = null;
+        // A small package may be out before the next peer's turn, which lets go of the kept one (Sending).
+        Whole? whole = s_whole?.Order == s_order ? s_whole : null;
         foreach (ZNetPeer peer in ZNet.instance.GetPeers())
         {
-            if (peer == null || !peer.IsReady() || !s_isValidated(peer)) continue;
+            if (peer == null || !peer.IsReady() || s_formatOf(peer) is not { GetsTheNetwork: true } to) continue;
+            if (s_onItsWay.ContainsKey(peer.m_uid) && s_rpc.IsSending) continue;
             bool known = s_sent.TryGetValue(peer.m_uid, out int at);
             if (known ? at == version : version == 0) { s_sent[peer.m_uid] = version; continue; }
-            byte[] bytes = version == 0 ? Package(0, null) : full ??= Package(version, Records());
-            s_rpc.SendPackage(peer.m_uid, new ZPackage(bytes));
+            byte[] bytes = version == 0 ? Package(0, null, to) : (s_whole = whole ??= new Whole(version, s_order, Records())).For(to);
             s_sent[peer.m_uid] = version;
+            Send(peer.m_uid, bytes);
             Log.LogInfo(version == 0
                 ? $"[SYNC] told peer {peer.m_uid} the road network is gone"
                 : $"[SYNC] sent peer {peer.m_uid} the road network {version} ({bytes.Length} bytes before compression)");
         }
+        if (s_onItsWay.Count == 0) s_whole = null;
+    }
+
+    /// <summary>The one way a package goes to a peer. Jotunn sends each in a routine of its own, a slice at a time as the peer's
+    /// queue takes them, so two begun together end in either order: a peer's next waits until this one is out, and is then of the
+    /// network last published (<see cref="Sending"/>). A send that broke off (the RPC sends nothing any more) holds back none.</summary>
+    private static void Send(long uid, byte[] bytes)
+    {
+        var mark = new object();
+        s_onItsWay[uid] = mark;
+        ZNet.instance.StartCoroutine(Sending(uid, mark, s_rpc!.SendPackageRoutine(uid, new ZPackage(bytes))));
+    }
+
+    private static IEnumerator Sending(long uid, object mark, IEnumerator send)
+    {
+        yield return send;
+        if (!s_onItsWay.TryGetValue(uid, out object? now) || !ReferenceEquals(now, mark)) yield break;
+        s_onItsWay.Remove(uid);
+        // What was last published, "gone" too. A network changed since is published by whoever changed it.
+        if (s_raised == 0 || RoadLifecycleManager.HasNetwork && RoadSpatialGrid.RoadNetworkVersion == s_raised) SendTo(s_raised);
     }
 
     /// <summary>The server: the records sent with the network, the road network's own (RoadNetworkGenerator.SentRecords), then
@@ -144,6 +199,7 @@ public static class RoadNetworkSync
     {
         if (version == s_raised) return;
         s_raised = version;
+        if (RoadLifecycleManager.HoldsTheNetwork) s_order++;
         if (NetworkChanged == null) return;
         foreach (Delegate listener in NetworkChanged.GetInvocationList())
         {
@@ -152,12 +208,14 @@ public static class RoadNetworkSync
         }
     }
 
-    /// <summary>The package for <paramref name="version"/> (0: gone) and its records.</summary>
-    internal static byte[] Package(int version, IReadOnlyList<(string name, byte[] bytes)>? records)
+    /// <summary>The package of the network <paramref name="version"/> (0: gone) and its records, in the format <paramref name="to"/>, with
+    /// its place among the server's networks (<paramref name="order"/>; null: the current one's).</summary>
+    internal static byte[] Package(int version, IReadOnlyList<(string name, byte[] bytes)>? records, PeerFormat to, long? order = null)
     {
         var pkg = new ZPackage();
-        pkg.Write(Format);
-        pkg.Write(ProceduralRoadsPlugin.ModVersion);
+        pkg.Write(to.Number);
+        pkg.Write(to.Ordered ? ProceduralRoadsPlugin.ModVersion : to.Version!);
+        if (to.Ordered) pkg.Write(order ?? s_order);
         pkg.Write(version);
         pkg.Write(version == 0 ? GoneKind : Full);
         if (version != 0)
@@ -184,8 +242,8 @@ public static class RoadNetworkSync
 
     /// <summary>
     /// A client: the server's package read. A full network is read through the one reader (RoadNetworkGenerator.LoadReceivedNetwork)
-    /// and must come out at the server's version; "gone", another format or mod version, a record not sent by this build,
-    /// or a read that fails leaves this client no network. Never generates one. True when a network was taken. The records
+    /// and must come out at the server's version; one older than another it was sent already changes nothing; "gone", a format this build does not
+    /// speak, a record it does not know, or a read that fails leaves this client no network. Never generates one. True when a network was taken. The records
     /// other owners added (<see cref="AddRecord"/>) go to their readers once the network was taken; then
     /// <see cref="NetworkChanged"/>.
     /// </summary>
@@ -199,12 +257,19 @@ public static class RoadNetworkSync
         try
         {
             int format = package.ReadInt();
-            string mod = format == Format ? package.ReadString() : "";
-            if (format != Format) refused = $"package format {format} (this build reads {Format})";
-            else if (mod != ProceduralRoadsPlugin.ModVersion) refused = $"sent by {ProceduralRoadsPlugin.ModName} {mod} (this client runs {ProceduralRoadsPlugin.ModVersion})";
+            string mod = package.ReadString();
+            if (format < PeerFormat.Oldest || format > PeerFormat.Newest)
+                refused = $"package format {format} from {ProceduralRoadsPlugin.ModName} {mod} (this build reads {PeerFormat.Oldest} to {PeerFormat.Newest})";
             else
             {
+                long? order = new PeerFormat(format, mod).Ordered ? package.ReadLong() : null;
                 version = package.ReadInt();
+                if (order < s_newestReceived)
+                {
+                    Log.LogInfo($"[SYNC] the road network {version} arrived after a newer one: ignored");
+                    return false;
+                }
+                s_newestReceived = order ?? s_newestReceived;
                 byte kind = package.ReadByte();
                 if (kind == GoneKind && version == 0)
                 {

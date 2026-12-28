@@ -130,7 +130,7 @@ public partial class LocationsFirstTests
         PlacedLocation tower = TowerOnAPad(PadSlope, PadHeight, PadBatter, new[] { Piece(at, OnThePad(at.x, at.y) + pieceOver) });
         // A way in level across the pad, roadOver over it, past the piece.
         var points = new List<Vector2> { new(-0.25f, 4f), new(-0.25f, 8f), new(-0.25f, 12f), new(-0.25f, 15f) };
-        var entry = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => OnThePad(p.x, p.y) + roadOver), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var entry = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => OnThePad(p.x, p.y) + roadOver),
             4f, 11f, false) { Locations = new RoadLocationProtection.Targets(null, tower.Centre) };
         string? why = RoadNetworkGenerator.UnderALocationsPieces(entry, out _, TestRecord.Current);
         Assert.True((why != null) == refused, FormattableString.Invariant($"{roadOver:F2} over, the piece {pieceOver:F2} up: {why ?? "allowed"}"));
@@ -147,7 +147,7 @@ public partial class LocationsFirstTests
         Assert.True(rock.Large);
         var points = new List<Vector2> { new(-0.25f, 4f), new(-0.25f, 8f), new(-0.25f, 12f), new(-0.25f, 15f) };
         RoadSpatialGrid.PlannedPath Entry(PlacedLocation tower) =>
-            new(points, points.ConvertAll(p => OnThePad(p.x, p.y) + 0.3f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 11f, false)
+            new(points, points.ConvertAll(p => OnThePad(p.x, p.y) + 0.3f), 4f, 11f, false)
             { Locations = new RoadLocationProtection.Targets(null, tower.Centre) };
         PlacedLocation withRock = TowerOnAPad(PadSlope, PadHeight, PadBatter, new[] { rock });
         Assert.Null(RoadNetworkGenerator.UnderALocationsPieces(Entry(withRock), out _, TestRecord.Current));

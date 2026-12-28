@@ -3,7 +3,7 @@ namespace ProceduralRoads;
 /// <summary>
 /// Console commands for the locations placed before their roads:
 /// road_locations_dump and road_placed_locations_dump (for offline tools).
-/// Registered only with PROCEDURALROADS_DEV_COMMANDS on (<see cref="ConsoleCommands.DevCommands"/>);
+/// Registered only with PROCEDURALROADS_DEV_COMMANDS on (<see cref="DevBuild.Commands"/>);
 /// off by default. Read-only.
 /// </summary>
 public static class LocationCommands

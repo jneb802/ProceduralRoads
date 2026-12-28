@@ -81,18 +81,19 @@ public sealed class ServerBakeBuilderRequests
     /// whether it comes back (it waits on its terrain, or the cap refused it): a zone that comes back holding its
     /// request leaves the queue for the waiting zones; one that comes back without one (refused) stays at
     /// <paramref name="next"/> and ends the slice. The check that a request is free comes before the zone is worked at
-    /// all, so a full cap costs no zone's planning. A waiting zone that comes back without its request (nothing does
-    /// today) goes to the back of the queue rather than being lost.
+    /// all, so a full cap costs no zone's planning. A waiting zone that comes back without its request (it took its
+    /// terrain, and what is left filled the frame) goes to the front of the queue, first in the next slice.
     /// </summary>
     public void RunSlice(List<Vector2s> queue, ref int next, Func<Vector2s, bool> process, Func<bool> inBudget)
     {
         if (m_waiting.Count > 0)
         {
             Vector2s[] waiting = m_waiting.ToArray();
+            int first = next;
             foreach (Vector2s zone in waiting)
             {
                 if (!inBudget()) return;
-                if (process(zone) && !Holds(zone)) queue.Add(zone);
+                if (process(zone) && !Holds(zone)) queue.Insert(first++, zone);
             }
         }
         while (next < queue.Count && !IsFull && inBudget())

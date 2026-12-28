@@ -153,7 +153,7 @@ public class StairEndsBeyondTests : IDisposable
         var points = new List<Vector2> { new(-4584f, -4785f), new(-4584.95f, -4784.88f), new(-4585.9f, -4784.76f) };
         for (int k = 1; k <= 12; k++) points.Add(new Vector2(-4585.9f - k, -4784.6f));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 42f).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+            RoadConstants.RoadWidth, 15f, false));
         StairEnds.End foot = StairEnds.Read(run, StairEnds.WithRoads(Ground), TestRecord.Current).Single(e => !e.Top);
         Assert.True(foot.Edge is Vector3 edge && Mathf.Abs(edge.z + 4783f) < 0.01f && Mathf.Abs(edge.y - 42f) < 0.01f, StairEnds.Line(foot));
         Assert.True(foot.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(foot));
@@ -212,7 +212,7 @@ public class StairEndsBeyondTests : IDisposable
         var points = new List<Vector2> { new(-4584f, -4785f), new(-4584.95f, -4784.88f), new(-4585.9f, -4784.76f) };
         for (int k = 1; k <= 12; k++) points.Add(new Vector2(-4585.9f - k, -4784.6f));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 42f).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+            RoadConstants.RoadWidth, 15f, false));
         StairEnds.End foot = StairEnds.Read(run, StairEnds.WithRoads(Ground), TestRecord.Current).Single(e => !e.Top);
         Assert.True(foot.Verdict == StairEnds.Verdict.Gap, StairEnds.Line(foot));
         Assert.Contains("no room beyond", foot.Why);
@@ -254,7 +254,7 @@ public class StairEndsBeyondTests : IDisposable
         var points = new List<Vector2>();
         for (int k = 0; k <= 14; k++) points.Add(new Vector2(-2.5f, -0.5f - k));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.Select(_ => Dry).ToList(),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 15f, false));
+            RoadConstants.RoadWidth, 15f, false));
         StairEnds.End foot = StairEnds.Read(run, StairEnds.WithRoads(Ground), TestRecord.Current).Single(e => !e.Top);
         Assert.True(foot.OntoRoad, StairEnds.Line(foot));
     }

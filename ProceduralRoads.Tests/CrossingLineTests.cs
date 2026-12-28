@@ -56,7 +56,7 @@ public class CrossingLineTests : IDisposable
         for (float x = -60f; x <= 60f; x += 1f) { points.Add(new Vector2(x, -30f)); heights.Add(40f); }
         var across = new List<RoadSpatialGrid.PlannedPath>
         {
-            new(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false),
+            new(points, heights, 4f, 120f, false),
         };
 
         Assert.True(RoadNetworkGenerator.CrossesNetwork(across, out Vector2 at), "the road across the trunk was not seen to cross it");
@@ -84,7 +84,7 @@ public class CrossingLineTests : IDisposable
         for (float z = -60f; z <= 60f; z += 1f) { points.Add(new Vector2(z * 0.25f, z)); heights.Add(height); }
         var across = new List<RoadSpatialGrid.PlannedPath>
         {
-            new(points, heights, points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false),
+            new(points, heights, 4f, 120f, false),
         };
         Assert.Equal(crosses, RoadNetworkGenerator.CrossesNetwork(across, out _));
     }

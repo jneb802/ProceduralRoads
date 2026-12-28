@@ -140,23 +140,26 @@ public static partial class DvergrViaduct
     /// over the rock, or the finished ground under any of the pier's shafts is not known. Its root on the lowest finished ground under the pier's shafts (<paramref name="finished"/>), nested as
     /// the vanilla viaduct's (<see cref="RockNestAlong"/>); its <see cref="PierRock.Low"/> the lowest point under the cross.
     /// </summary>
-    internal static PierRock? PierRockOf(RoadCrossing crossing, WorldGenerator world, Func<Vector2, float> finished, int pier, float along, float scale)
+    internal static PierRock? PierRockOf(RoadCrossing crossing, WorldGenerator world, Func<Vector2, float>? finished, int pier, float along, float scale,
+        float minFloor = float.NegativeInfinity)
     {
-        Vector2 dir = crossing.Direction, side = new(-dir.y, dir.x);
-        Vector2 At(float a, float v) => crossing.FromBank + dir * a + side * v;
-        Vector2 centre = At(along, 0f);
+        Vector2 fromBank = crossing.FromBank, dir = crossing.Direction, side = new(-dir.y, dir.x);
+        Vector2 centre = fromBank + dir * along;
         if (!RoadRules.For(RoadBiome.At(world, centre)).PierRock) return null;
         float root = float.PositiveInfinity;
         // Every shaft's ground read and tested: Mathf.Min(NaN, x) is x, so a test of the least alone sees ground not known
         // only under the last shaft read. Ground not known under any shaft roots no rock there.
-        foreach (var (du, v, _) in Shafts)
+        for (int si = 0; si < Shafts.Length; si++)
         {
-            float under = finished(At(along + du, v));
+            var (du, v, _) = Shafts[si];
+            Vector2 sp = fromBank + dir * (along + du) + side * v;
+            float under = finished != null ? finished(sp) : Ground(sp, world);
+            if (!float.IsNaN(under) && under < minFloor) under = minFloor;
             if (float.IsNaN(under) || float.IsInfinity(under)) return null;
             root = Mathf.Min(root, under);
         }
         if (float.IsInfinity(root)) return null;
-        Vector2 at = At(along + RockNestAlong * scale, RockNestAcross * scale);
+        Vector2 at = fromBank + dir * (along + RockNestAlong * scale) + side * (RockNestAcross * scale);
         float reach = ReachAt(scale);
         if (RoadLocationProtection.BlocksSegment(at, at, reach, default)) return null;
         var rock = new PierRock(pier, new Vector3(at.x, root, at.y), StairLayout.Wrap(BridgeLayout.YawDegrees(dir) + RockTurn), scale, 0f);
@@ -164,16 +167,20 @@ public static partial class DvergrViaduct
         float low = float.PositiveInfinity;
         float half = Extents(Footing).u;
         const float step = RockReadStep;
-        foreach (var (du, v, _) in Shafts)
+        for (int si = 0; si < Shafts.Length; si++)
+        {
+            var (du, v, _) = Shafts[si];
             for (float a = -half; a <= half + 1e-3f; a += step)
                 for (float b = -half; b <= half + 1e-3f; b += step)
                 {
-                    Vector2 p = At(along + du + a, v + b);
+                    Vector2 p = fromBank + dir * (along + du + a) + side * (v + b);
                     float top = rock.Top(p.x, p.y);
                     if (float.IsNaN(top)) return null;
-                    float ground = finished(p);
+                    float ground = finished != null ? finished(p) : Ground(p, world);
+                    if (!float.IsNaN(ground) && ground < minFloor) ground = minFloor;
                     low = Mathf.Min(low, float.IsNaN(ground) ? top : Mathf.Max(top, ground));
                 }
+        }
         return new PierRock(pier, rock.Root, rock.Yaw, scale, low);
     }
 
@@ -184,19 +191,26 @@ public static partial class DvergrViaduct
     /// until the whole holds; where no pier at fault can take a larger one, none at all (reject, never protect: a rock only
     /// where it makes the viaduct hold).
     /// </summary>
-    private static PierRocks RocksFor(RoadCrossing crossing, WorldGenerator world, int worldSeed, Func<int, int, float> vertices, RoadRules rules)
+    private static PierRocks RocksFor(RoadCrossing crossing, WorldGenerator world, int worldSeed,
+        Func<int, int, float> vertices, Func<Vector2, float> finished, ViaductSupport.Grounding grounding,
+        RoadRules rules, out Layout? solvedLayout)
     {
-        Func<Vector2, float> finished = StructureGround.At(world, rules);
-        var scales = new Dictionary<int, int>();
+        solvedLayout = null;
+        Dictionary<int, int>? scales = null;
         PierRocks rocks = PierRocks.None;
         float[] steps = BuriedPieces.PierRockScales;
         for (int round = 0; ; round++)
         {
-            var grounding = new ViaductSupport.Grounding(rocks.Over(vertices));
-            Layout layout = Lay(crossing, world, worldSeed, ruin: false, grounding, rocks, rules);
+            if (round > 0) grounding.Reset(rocks.Over(vertices));
+            Layout layout = Lay(crossing, world, worldSeed, ruin: false, grounding, rocks, rules, finished);
             List<StructurePiece> faults = Faults(crossing, grounding, layout);
-            if (faults.Count == 0) return rocks;
+            if (faults.Count == 0)
+            {
+                solvedLayout = layout;
+                return rocks;
+            }
             if (round > layout.PierTops.Count * steps.Length) return PierRocks.None;
+            scales ??= new Dictionary<int, int>();
             var atFault = new HashSet<int>();
             foreach (StructurePiece p in faults)
             {

@@ -12,7 +12,7 @@ namespace ProceduralRoads;
 /// on this thread (<see cref="LocationEnds"/>, <see cref="StairStarts"/>, <see cref="HeldPoints"/>, <see cref="LevelledEnds"/>,
 /// <see cref="SuppressWiggle"/>, RoadWiggle.HeldAt, RoadSwitchbacks' SuppressFillets, SuppressSwitchbacks, SuppressBends and
 /// LeastBends, the last resort's pitch (RoadPitches.LastResort), a trial's plan (RoadGrade.Trial), the network as a road not
-/// stored yet would leave it (RoadTerrainModifier.StoringNow)), and the island's network
+/// stored yet would leave it (RoadTerrainModifier.StoringNow)), the zones it goes round (NetworkCutoff.PlanningStamp), and the island's network
 /// (<see cref="RoadNetworkGenerator.IslandNetworkVersion"/>); the terrain it reads does not change in a generation, nor do the
 /// settings within an island. Asked again with all of those the same, bit for bit, it is answered as it was: a copy of its
 /// plan, and what it leaves on this thread as it left it (<see cref="LastRefusal"/>, <see cref="RefusedAt"/>, RoadSwitchbacks'
@@ -69,13 +69,14 @@ public static partial class RoadSpatialGrid
         private Vector2[]? m_held, m_wiggleHeld;
         private (Vector2 at, float height)[]? m_levelled;
         private (Vector2 at, float overlap)[]? m_overlaps;
-        private object? m_storing;
+        private object? m_storing, m_planning;
         internal int Flags;
 
         internal static PlanningState Now() => new()
         {
             m_held = HeldPoints?.ToArray(), m_wiggleHeld = RoadWiggle.HeldAt?.ToArray(), m_levelled = LevelledEnds?.ToArray(),
-            m_overlaps = LevelledOverlaps?.ToArray(), m_storing = RoadTerrainModifier.StoringNow, Flags = FlagsNow(),
+            m_overlaps = LevelledOverlaps?.ToArray(), m_storing = RoadTerrainModifier.StoringNow,
+            m_planning = NetworkCutoff.PlanningStamp, Flags = FlagsNow(),
         };
 
         /// <summary>The switches of what the road being planned has set on this thread (<see cref="Flags"/>), the last resort and
@@ -89,7 +90,7 @@ public static partial class RoadSpatialGrid
 
         internal bool Same(PlanningState o)
         {
-            if (Flags != o.Flags || !ReferenceEquals(m_storing, o.m_storing)) return false;
+            if (Flags != o.Flags || !ReferenceEquals(m_storing, o.m_storing) || !ReferenceEquals(m_planning, o.m_planning)) return false;
             if (!RoadSpatialGrid.Same(m_held, o.m_held) || !RoadSpatialGrid.Same(m_wiggleHeld, o.m_wiggleHeld)) return false;
             if (!SamePairs(m_levelled, o.m_levelled)) return false;
             return SamePairs(m_overlaps, o.m_overlaps);
@@ -210,7 +211,7 @@ public static partial class RoadSpatialGrid
     private static PlannedPath? Replay(PieceAnswered known)
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
-        System.Threading.Interlocked.Increment(ref s_recalled);
+        DevBuild.Count(ref s_recalled);
         LastRefusal = known.LastRefusal;
         RefusedAt = known.RefusedAt;
         t_refusedPiece = known.RefusedPiece;

@@ -667,6 +667,7 @@ public static class VegetationClearing
 
     /// <summary>Counts a turned or run-through lying one, and notes the first <see cref="NotedMost"/>. Called where a verdict is
     /// carried out (generation's placing, the server's clearing), never by a count or a preview.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void Note(int prefab, Vector2 position, Lying verdict, float yaw, float turned)
     {
         if (verdict != Lying.Turned && verdict != Lying.Through && verdict != Lying.Remove || !s_lyingByHash.TryGetValue(prefab, out var lying)) return;
@@ -1034,7 +1035,7 @@ public static class VegetationClearing
         bool ours = Version != 0 && Version == parent;
         // No record yet, or another network's: it starts afresh at this version (CarryOver).
         if (!ours) CarryOver(RoadSpatialGrid.RoadNetworkVersion);
-        HashSet<Vector2s>? reached = RoadSpatialGrid.ZonesChangedSince(parent);
+        RoadSpatialGrid.ZoneSet? reached = RoadSpatialGrid.ZonesChangedSince(parent);
         if (reached != null) OweAgain(reached, ours);
         if (!ours) return;
         Version = RoadSpatialGrid.RoadNetworkVersion;

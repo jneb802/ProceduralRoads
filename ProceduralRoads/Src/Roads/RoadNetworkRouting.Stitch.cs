@@ -152,17 +152,16 @@ public static partial class RoadNetworkGenerator
     {
         if (RoadSpatialGrid.BendJoin(junction, metRoad, structureGap, GenerationWorld, rules, out string? why) is not { } bend)
         {
-            if (why != null) Log.LogInfo(FormattableString.Invariant($"[BEND] island {islandId}: road ends meet at ({junction.x:F1}, {junction.y:F1}), left as they are: {why}"));
+            if (why != null) DevBuild.Say(FormattableString.Invariant($"[BEND] island {islandId}: road ends meet at ({junction.x:F1}, {junction.y:F1}), left as they are: {why}"));
             return null;
         }
         List<RoadSpatialGrid.BentEnd> bent = bend.Ends;
         foreach (RoadSpatialGrid.BentEnd b in bent) ForgetStretch(b.End, b.Now, b.Gone, hints);
         if (hints != null) { hints.Add(bent[0].Now); IslandNetworkChanged(); }
         if (bend.Line.Count > 0)
-            Committed(bent[0].End.Label, "road")(new RoadSpatialGrid.PlannedPath(bend.Line, bend.Heights,
-                bend.Line.ConvertAll(_ => default(RoadPointDebugInfo)), bend.Width, 0f, false));
+            Committed(bent[0].End.Label, "road")(new RoadSpatialGrid.PlannedPath(bend.Line, bend.Heights, bend.Width, 0f, false));
         string on = bend.OnFillArc ? "on the junction fill's arc" : "on its own bend";
-        Log.LogInfo(FormattableString.Invariant(
+        DevBuild.Say(FormattableString.Invariant(
             $"[BEND] island {islandId}: {bent[0].End.Label ?? "road"} and {bent[1].End.Label ?? "road"} meet end to end at ({junction.x:F1}, {junction.y:F1}), laid as one bend {on} (radius {bend.Radius:F1} m): the first runs on round it to ({bent[0].Now.x:F1}, {bent[0].Now.y:F1}), the second's end is now at ({bent[1].Now.x:F1}, {bent[1].Now.y:F1}); {bent[0].Gone.Count} + {bent[1].Gone.Count} road point(s) inside it, {bend.Line.Count} laid, {bend.Fill.Count} junction fill point(s) taken out{(why != null ? "; " + why : "")}"));
         return bend;
     }
@@ -523,7 +522,7 @@ public static partial class RoadNetworkGenerator
             if (hintsDst.Count == 0) return;
 
             st.PairsTried++;
-            System.Threading.Interlocked.Increment(ref m_componentStitchAttempts);
+            DevBuild.Count(ref m_componentStitchAttempts);
             var triedEnds = new List<Vector2>();
             bool OnSrc(Vector2 q) => map.ComponentOf(q, RoadRide.Reach) is int c && c >= 0 && FindRoot(c) == srcRoot;
             bool TargetAllowed(Vector2 q)
@@ -541,7 +540,7 @@ public static partial class RoadNetworkGenerator
                     hintsDst, TargetAllowed, location: null, iterationLimit: iterBudget);
                 if (path == null || path.Count < 2)
                 {
-                    Log.LogDebug(FormattableString.Invariant(
+                    DevBuild.Say(FormattableString.Invariant(
                         $"[STITCH] island {islandId}: C{srcRoot} -> C{dstRoot} try {attempt + 1} no route (gap {Mathf.Sqrt(gapSq):F0} m, {starts.Count} seed(s))"));
                     break;
                 }
@@ -580,14 +579,14 @@ public static partial class RoadNetworkGenerator
                 {
                     UnionRoot(srcRoot, dstRoot);
                     st.Stitched++;
-                    System.Threading.Interlocked.Increment(ref m_componentsStitched);
+                    DevBuild.Count(ref m_componentsStitched);
                     Log.LogInfo(FormattableString.Invariant(
                         $"[STITCH] island {islandId}: connected C{srcRoot} -> C{dstRoot} from ({depart.x:F1}, {depart.y:F1}) to ({end.x:F1}, {end.y:F1}) (gap {Mathf.Sqrt(gapSq):F0} m, try {attempt + 1})"));
                     TrimSecondWaysIn(map, sourceLocations, FindRoot, trimmedEnds, islandId, rules, hints);
                     break;
                 }
 
-                Log.LogDebug(FormattableString.Invariant(
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STITCH] island {islandId}: C{srcRoot} -> C{dstRoot} try {attempt + 1} refused ({RoadSpatialGrid.LastRefusal ?? "no route"}) from ({depart.x:F1}, {depart.y:F1}) to ({end.x:F1}, {end.y:F1})"));
                 triedEnds.Add(end);
                 // Always prune the failed departure seed (and nearby seeds within JoinRetryApart) when other seeds remain,

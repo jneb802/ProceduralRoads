@@ -37,6 +37,8 @@ public static partial class RoadSpatialGrid
         /// <see cref="CommitAppend"/>'s return): what the network's length is summed from again when roads are forgotten
         /// (<see cref="ForgetOn"/>, <see cref="KeptLength"/>).</summary>
         public readonly float Length;
+        /// <summary>A road forgotten in place (<see cref="EmptyLaid"/>): its number stays taken, and nothing of it is read.</summary>
+        public bool Emptied => Island < 0;
         public LaidRoad(Vector2[][] pieces, int island, int phase, int order, string? label, bool manual, float length)
         { Pieces = pieces; Island = island; Phase = phase; LaidBy = order; Label = label; Manual = manual; Length = length; }
     }
@@ -145,7 +147,7 @@ public static partial class RoadSpatialGrid
     {
         var seen = new List<int>(s_laid.Count);
         for (int r = 0; r < s_laid.Count; r++)
-            if (view.SeesAll || view.Sees(s_laid[r].Island)) seen.Add(r);
+            if (!s_laid[r].Emptied && (view.SeesAll || view.Sees(s_laid[r].Island))) seen.Add(r);
         return seen;
     }
 
@@ -160,34 +162,39 @@ public static partial class RoadSpatialGrid
     /// saved as its own, as the pitches are (RoadPitches.Serialize).</summary>
     internal static byte[] SerializeLaid()
     {
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new System.IO.BinaryWriter(ms))
+        List<LaidRoad> roads = SeenLaidRoads();
+        var head = new byte[2 * sizeof(int)];
+        System.BitConverter.GetBytes(LaidFormat).CopyTo(head, 0);
+        System.BitConverter.GetBytes(roads.Count).CopyTo(head, sizeof(int));
+        return s_savedLaid.Bytes(roads, WriteLaid, _ => head, System.Array.Empty<byte>());
+    }
+
+    /// <summary>The laid roads a save would write afresh, written ahead of it.</summary>
+    internal static void KeepLaid() => s_savedLaid.Keep(SeenLaidRoads(), WriteLaid);
+
+    private static List<LaidRoad> SeenLaidRoads()
+    {
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        lock (m_recordGate) return SeenLaidOrder(view).ConvertAll(r => s_laid[r]);
+    }
+
+    /// <summary>Each laid road's bytes as last written (<see cref="SerializeLaid"/>).</summary>
+    private static readonly SavedParts<LaidRoad> s_savedLaid = new();
+
+    private static void WriteLaid(System.IO.BinaryWriter writer, LaidRoad laid)
+    {
+        writer.Write(laid.Label != null);
+        if (laid.Label != null) writer.Write(laid.Label);
+        writer.Write(laid.Manual);
+        writer.Write(laid.Length);
+        writer.Write(laid.Phase);
+        writer.Write(laid.LaidBy);
+        writer.Write(laid.Pieces.Length);
+        foreach (Vector2[] piece in laid.Pieces)
         {
-            writer.Write(LaidFormat);
-            CrossIslandReads.View view = CrossIslandReads.Capture();
-            lock (m_recordGate)
-            {
-                List<int> order = SeenLaidOrder(view);
-                writer.Write(order.Count);
-                foreach (int r in order)
-                {
-                    LaidRoad laid = s_laid[r];
-                    writer.Write(laid.Label != null);
-                    if (laid.Label != null) writer.Write(laid.Label);
-                    writer.Write(laid.Manual);
-                    writer.Write(laid.Length);
-                    writer.Write(laid.Phase);
-                    writer.Write(laid.LaidBy);
-                    writer.Write(laid.Pieces.Length);
-                    foreach (Vector2[] piece in laid.Pieces)
-                    {
-                        writer.Write(piece.Length);
-                        foreach (Vector2 p in piece) { writer.Write(p.x); writer.Write(p.y); }
-                    }
-                }
-            }
+            writer.Write(piece.Length);
+            foreach (Vector2 p in piece) { writer.Write(p.x); writer.Write(p.y); }
         }
-        return ms.ToArray();
     }
 
     /// <summary>The record read from a save (<see cref="SerializeLaid"/>), in place of any held: untagged, as the network it
@@ -306,25 +313,6 @@ public static partial class RoadSpatialGrid
         long left = reader.BaseStream.Length - reader.BaseStream.Position;
         if (count < 0 || (long)count * bytesPerEntry > left)
             throw new System.IO.InvalidDataException($"{count} {what} with {left} byte(s) left in the record");
-    }
-
-    /// <summary>How many roads are recorded as laid (<see cref="RecordLaid"/>): read by the offline gate (its routes and ridge
-    /// judge, by reflection), never by the mod.</summary>
-    internal static int LaidCount
-    {
-        get { CrossIslandReads.View view = CrossIslandReads.Capture(); lock (m_recordGate) return view.SeesAll ? s_laid.Count : SeenLaid(view).Count; }
-    }
-
-    /// <summary>Laid road <paramref name="road"/> of those this thread sees: its label and its pieces' points in travel order
-    /// (the offline gate's routes).</summary>
-    internal static (string? label, IReadOnlyList<Vector2[]> pieces) LaidRoadAt(int road)
-    {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (m_recordGate)
-        {
-            int r = view.SeesAll ? road : SeenLaid(view)[road];
-            return (s_laid[r].Label, s_laid[r].Pieces);
-        }
     }
 
     /// <summary>One laid road as another owner reads it (<see cref="ReadLaidRoads"/>).</summary>
@@ -541,7 +529,7 @@ public static partial class RoadSpatialGrid
             if (toward) { points.Reverse(); heights.Reverse(); }
             float length = 0f;
             for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-            into.Add(new PlannedPath(points, heights, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, length, false));
+            into.Add(new PlannedPath(points, heights, RoadConstants.RoadWidth, length, false));
         }
     }
 
@@ -582,6 +570,42 @@ public static partial class RoadSpatialGrid
     internal static void ClearLaid()
     {
         lock (m_recordGate) { s_laid.Clear(); s_laidCount = 0; s_laidCells.Clear(); s_laidPhase = 0; s_laidPhaseIslands = false; s_laidCoversLength = true; }
+    }
+
+    /// <summary>The roads <paramref name="going"/> takes (hidden islands', <see cref="Going.Hidden"/>) out of the record in place, every
+    /// other road keeping its number: the worker of an island being built holds the numbers of its own roads from one read to the
+    /// next (<see cref="LaidEnd"/>). An emptied place goes when the record is next made again (<see cref="ForgetOn(Going, int?)"/>,
+    /// <see cref="ClearLaid"/>).</summary>
+    private static void EmptyLaid(Going going)
+    {
+        lock (m_recordGate)
+        {
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                if (laid.Emptied || !going.ByTag(laid.Island)) continue;
+                s_laid[r] = new LaidRoad(System.Array.Empty<Vector2[]>(), -1, laid.Phase, laid.LaidBy, null, false, 0f);
+                foreach (Vector2[] piece in laid.Pieces)
+                    foreach (Vector2 p in piece)
+                        if (s_laidCells.TryGetValue(LaidCell(p), out var list))
+                        {
+                            list.RemoveAll(e => e.road == r);
+                            if (list.Count == 0) s_laidCells.Remove(LaidCell(p));
+                        }
+            }
+        }
+    }
+
+    /// <summary>Every laid road carries <paramref name="tag"/> from now on (<see cref="ForgetOn(Going, int?)"/>, nothing going):
+    /// its place, its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>) stay.</summary>
+    private static void RetagLaid(int tag)
+    {
+        lock (m_recordGate)
+            for (int r = 0; r < s_laid.Count; r++)
+            {
+                LaidRoad laid = s_laid[r];
+                s_laid[r] = new LaidRoad(laid.Pieces, tag, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, laid.Length);
+            }
     }
 
     /// <summary>Some laid roads' lines (their pieces' segments, a one-point piece as a point), filed by cell, for whether a point
@@ -754,8 +778,6 @@ public static partial class RoadSpatialGrid
             pieces[end.Piece] = kept;
             s_laid[end.Road] = new LaidRoad(pieces, laid.Island, laid.Phase, laid.LaidBy, laid.Label, laid.Manual, Mathf.Max(0f, laid.Length - length));
             Refile(end.Road, end.Piece);
-            // The points' debug record, as Commit kept it.
-            foreach (Vector2 p in gone) m_debugInfo.Remove(p);
         }
         fill = RoadJunctionFillet.LetGo(gone);
         var taken = new List<Vector2>(gone);

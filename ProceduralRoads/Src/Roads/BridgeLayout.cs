@@ -361,16 +361,6 @@ public static partial class BridgeLayout
     public static float PierHeight(RoadCrossing crossing, WorldGenerator world) =>
         DeckHeight(crossing, world) - crossing.RiverbedHeight;
 
-    /// <summary>How much bank the stairs have to absorb: the fall from the
-    /// deck to each bank. Reported by the diagnostic; the deck itself is
-    /// level, so this is a property of the CROSSING, not of the deck.</summary>
-    public static (float from, float to) BankDrop(RoadCrossing crossing, WorldGenerator world)
-    {
-        (float from, float to) = DeckEndHeights(crossing, world);
-        float deck = Mathf.Max(from, to);
-        return (deck - from, deck - to);
-    }
-
     /// <summary>
     /// Horizontal distance between stations. The deck is level, so a plate
     /// spans exactly its own length and its corners land on its neighbours'.
@@ -575,6 +565,19 @@ public static partial class BridgeLayout
             return null;
         float structureTop = surface + BridgeStructures.TopOverDeck(kit);
         var (deckWidth, shipWay) = Ships.NavigationGapWidth(underside - crossing.WaterLevel, structureTop - crossing.WaterLevel);
+        // The same crossing is asked for its ship's way by its deck's height, raise, piers, ends and keep-out, many times each.
+        var asked = (crossing.FromBank, crossing.Direction, crossing.Width, crossing.WaterLevel, deckWidth, shipWay, DeepWaterLanes);
+        var kept = ChannelScratch.Mine(0).ChannelsOf(world);
+        if (kept.TryGetValue(asked, out ShipWay? way)) return way;
+        way = ReadChannel(crossing, world, deckWidth, shipWay);
+        kept[asked] = way;
+        return way;
+    }
+
+    /// <summary><see cref="NavigationChannel"/>'s reading of the terrain along <paramref name="crossing"/>, for a deck gap of
+    /// <paramref name="deckWidth"/> and a way between the piers of <paramref name="shipWay"/>.</summary>
+    private static ShipWay? ReadChannel(RoadCrossing crossing, WorldGenerator world, float deckWidth, float shipWay)
+    {
         Vector2 At(float along) => crossing.FromBank + crossing.Direction * along;
         float Weight(float along)
         {
@@ -673,14 +676,37 @@ public static partial class BridgeLayout
         return new ShipWay(best, deckWidth, shipWay);
     }
 
+    /// <summary>Lets go of this thread's kept ship's ways, its island built.</summary>
+    internal static void ForgetThreadChannels() => ChannelScratch.Forget();
+
     /// <summary>Each thread's river weights and depths across a crossing for <see cref="NavigationChannel"/>, grown to the widest
     /// asked: a viaduct's ship way is asked for every valley crossing a road's search prices, and two fresh rows each time were
     /// garbage. NavigationChannel holds neither past its return and is not entered again from inside.</summary>
     private sealed class ChannelScratch : RoadNetworkGenerator.GenerationScratch
     {
         public float[] Weights = new float[64], Depth = new float[64];
-        internal override void Clear() { }
+        /// <summary>The most ship's ways kept at once; past it they are read afresh.</summary>
+        private const int MostKept = 8192;
+        private readonly Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> m_channels = new();
+        /// <summary>Held weakly: a thread's kept ways outlast its island, and must not keep a world left behind.</summary>
+        private System.WeakReference<WorldGenerator>? m_world;
+        private int m_ground;
+        /// <summary>The ship's ways read in <paramref name="world"/> on its planning ground as it stands (RoadStairRuns.GroundGeneration).</summary>
+        internal Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> ChannelsOf(WorldGenerator world)
+        {
+            int ground = RoadStairRuns.GroundGeneration;
+            bool same = m_world != null && m_world.TryGetTarget(out WorldGenerator? kept) && ReferenceEquals(kept, world);
+            if (!same || m_ground != ground || m_channels.Count >= MostKept)
+            {
+                m_channels.Clear();
+                if (!same) m_world = new System.WeakReference<WorldGenerator>(world);
+                m_ground = ground;
+            }
+            return m_channels;
+        }
+        internal override void Clear() { m_channels.Clear(); m_world = null; }
         [System.ThreadStatic] private static ChannelScratch? t_mine;
+        internal static void Forget() => t_mine?.Clear();
         internal static ChannelScratch Mine(int length)
         {
             ChannelScratch mine = t_mine is { Released: false } kept ? kept : t_mine = new ChannelScratch();
@@ -959,29 +985,6 @@ public static partial class BridgeLayout
         Vector2 deckEnd = crossing.FromBank + dir * BuiltLength(crossing.Width);
         System.Func<Vector2, float> ground = Generator(world);
         return (StructureEnds.Decide(crossing.FromBank, dir, deckH, ground), StructureEnds.Decide(deckEnd, -dir, deckH, ground));
-    }
-
-    /// <summary>
-    /// Whether each of a crossing's two stair runs reaches the dirt, near end
-    /// first. The answer is geometry, not ruin -- a missing step is a repair,
-    /// a run that never lands is a crossing this layout cannot walk off --
-    /// so the diagnostic reports it apart from the missing pieces. An end the
-    /// road met (<see cref="RoadCrossing.FromEnd"/>) lands on the road; one not met is walked off onto the ground before roads by the
-    /// one walk-onto reader of a structure end (StructureEnds.WalksOntoItsRoad).
-    /// </summary>
-    public static (bool near, bool far) StairRunsLand(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
-    {
-        if (crossing == null || world == null || crossing.Width < DeckSpan)
-            return (true, true);
-        bool span = crossing.Kind == CrossingKind.Ford && crossing.Style == FordStyle.Span;
-        if (crossing.Kind == CrossingKind.Ford && !span)
-            return (true, true);   // a wading or raised ford is road, not pieces
-
-        var (near, far) = StructureEnds.Of(crossing, world, rules);
-        System.Func<Vector2, float> ground = Generator(world);
-        bool Lands(StructureEnds.End end, bool met) =>
-            met || StructureEnds.WalksOntoItsRoad(end, (x, z) => ground(new Vector2(x, z)), out _);
-        return (Lands(near, crossing.FromEnd != null), Lands(far, crossing.ToEnd != null));
     }
 
     /// <summary>A column of <paramref name="segment"/>-long posts (origin at their centre) from topHeight down until one

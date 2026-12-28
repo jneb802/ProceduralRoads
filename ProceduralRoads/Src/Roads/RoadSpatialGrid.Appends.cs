@@ -13,10 +13,53 @@ public static partial class RoadSpatialGrid
     // networks have no chain.
     private static List<int> s_appendParents = new();
     /// <summary>The zones each append of this session reaches beyond its road points (its committed scope: the zones its
-    /// structures put pieces in, ManualRoads.ZonesReached), by its addition number. Not saved: a reload bakes every zone
+    /// structures put pieces in, ManualRoads.ZonesReached; those it released and its walks on to Locations' entrances,
+    /// <see cref="AppendReaches"/>), by its addition number. Not saved: a reload bakes every zone
     /// with roads or structures again (ServerTerrainBake), and the clearing each zone owes is saved with it
     /// (VegetationClearing.ClearedThrough).</summary>
     private static Dictionary<int, HashSet<Vector2s>> s_appendReach = new();
+    /// <summary>The grid cells holding a point each append of this session brought or raised, by its addition number: where the points
+    /// added since are looked for (<see cref="CellsSince"/>). Not saved.</summary>
+    private static readonly Dictionary<int, HashSet<Vector2i>> s_appendCells = new();
+
+    /// <summary>The cells any point an append after the first <paramref name="after"/> brought or raised stands in: those appends' own
+    /// (<see cref="s_appendCells"/>) where every one of them is this session's, else every cell. Under the grid's lock.</summary>
+    private static IEnumerable<KeyValuePair<Vector2i, RoadPoint[]>> CellsSince(int after)
+    {
+        if (after < 0 || after >= s_appendParents.Count) return m_roadPoints;
+        var own = new HashSet<Vector2i>();
+        for (int addition = after + 1; addition <= s_appendParents.Count; addition++)
+        {
+            if (!s_appendCells.TryGetValue(addition, out var cells)) return m_roadPoints;
+            own.UnionWith(cells);
+        }
+        var since = new List<KeyValuePair<Vector2i, RoadPoint[]>>(own.Count);
+        foreach (Vector2i cell in own)
+            if (m_roadPoints.TryGetValue(cell, out var points)) since.Add(new KeyValuePair<Vector2i, RoadPoint[]>(cell, points));
+        return since;
+    }
+
+    /// <summary>The points this thread sees that an append after the first <paramref name="after"/> brought or raised (-1: every
+    /// point), as <see cref="SnapshotAllRoadPoints"/> lists them.</summary>
+    internal static List<RoadPoint> PointsSince(int after)
+    {
+        if (after < 0) return SnapshotAllRoadPoints();
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        var since = new List<RoadPoint>();
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            foreach (var cell in CellsSince(after))
+            {
+#if ROADS_TESTS
+                System.Threading.Interlocked.Add(ref PointsCountedForTests, cell.Value.Length);
+#endif
+                foreach (RoadPoint rp in cell.Value) if (rp.addition > after && view.Sees(rp.island)) since.Add(rp);
+            }
+        }
+        finally { m_roadCacheLock.ExitReadLock(); }
+        return since;
+    }
 #if ROADS_TESTS
     internal static Action? BeforeAppendTransaction;
     internal static Action? AfterAppendPublication;
@@ -52,21 +95,67 @@ public static partial class RoadSpatialGrid
     /// with appends (null when it is another network): the zones whose road points changed, the zones whose vegetation their
     /// roads reach (RoadClearAreaManager.ZonesReached: a tree or log of a zone next to the road, over it), and the zones the
     /// appends' committed scope reaches (their structures' pieces, <see cref="CommitAppend"/>'s reached). The one owner of an
-    /// append's affected zones: the server bake queues them, the clearing record owes them (VegetationClearing.AppendPublished).
+    /// append's affected zones: the server bake queues them, the clearing record owes them (VegetationClearing.AppendPublished), the live
+    /// rock pass looks at those near them again (RoadRockPolicy.StillFinished). Made once per pair of versions, from the appends' own cells
+    /// where they are this session's, and given to every reader.
     /// </summary>
-    public static HashSet<Vector2s>? ZonesChangedSince(int older)
+    public static ZoneSet? ZonesChangedSince(int older)
     {
         if (older == 0) return null;
-        if (older == RoadNetworkVersion) return new HashSet<Vector2s>();
+        if (older == RoadNetworkVersion) return ZoneSet.None;
         int after = s_appendParents.IndexOf(older);
         if (after < 0) return null;
-        var zones = new HashSet<Vector2s>();
-        foreach (Vector2s zone in GetZonesWithRoadPoints())
-            if (PendingPoints(GetRoadPointsInZone(zone), older).Count > 0) zones.Add(zone);
+        int now = RoadNetworkVersion;
+        lock (s_changedSince) if (s_changedAt == now && s_changedSince.TryGetValue(older, out var known)) return known;
+#if ROADS_TESTS
+        ScopesMadeForTests++;
+#endif
+        HashSet<Vector2s> zones = GetZonesWithRoadPoints(after);
         zones.UnionWith(RoadClearAreaManager.ZonesReached(after));
         foreach (var reach in s_appendReach)
             if (reach.Key > after) zones.UnionWith(reach.Value);
-        return zones;
+        lock (s_changedSince)
+        {
+            if (s_changedAt != now) { s_changedSince.Clear(); s_changedAt = now; }
+            return s_changedSince[older] = new ZoneSet(zones);
+        }
+    }
+
+    /// <summary>A set of zones many readers share: read, never changed.</summary>
+    public sealed class ZoneSet : IReadOnlyCollection<Vector2s>
+    {
+        internal static readonly ZoneSet None = new(new HashSet<Vector2s>());
+        private readonly HashSet<Vector2s> m_zones;
+        internal ZoneSet(HashSet<Vector2s> zones) => m_zones = zones;
+        public int Count => m_zones.Count;
+        public bool Contains(Vector2s zone) => m_zones.Contains(zone);
+        public IEnumerator<Vector2s> GetEnumerator() => m_zones.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>What <see cref="ZonesChangedSince"/> made for the network at <see cref="s_changedAt"/>, by the older version. Under its
+    /// own lock; forgotten (<see cref="ForgetChanged"/>) where a scope or the points change under one version.</summary>
+    private static readonly Dictionary<int, ZoneSet> s_changedSince = new();
+    private static int s_changedAt;
+#if ROADS_TESTS
+    /// <summary>How many times <see cref="ZonesChangedSince"/> went over the network.</summary>
+    internal static int ScopesMadeForTests;
+#endif
+
+    private static void ForgetChanged() { lock (s_changedSince) { s_changedSince.Clear(); s_changedAt = 0; } }
+
+    /// <summary>The last append reaches <paramref name="zones"/> too: what it builds and records once its points are in (the structures it
+    /// released, the walks on to Locations' entrances; RoadNetworkGenerator.AppendManualRoad), before its publication is announced.</summary>
+    internal static void AppendReaches(IEnumerable<Vector2s> zones)
+    {
+        m_roadCacheLock.EnterWriteLock();
+        try
+        {
+            if (!s_appendReach.TryGetValue(s_appendParents.Count, out var reach)) s_appendReach[s_appendParents.Count] = reach = new HashSet<Vector2s>();
+            reach.UnionWith(zones);
+        }
+        finally { m_roadCacheLock.ExitWriteLock(); }
+        ForgetChanged();
     }
 
     /// <summary>Whether the appends since <paramref name="older"/> owe the zone work (as <see cref="ZonesChangedSince"/> reads
@@ -74,6 +163,7 @@ public static partial class RoadSpatialGrid
     public static bool ZoneChangedSince(Vector2s zone, int older)
     {
         if (older == RoadNetworkVersion) return false;
+        lock (s_changedSince) if (s_changedAt == RoadNetworkVersion && s_changedSince.TryGetValue(older, out var known)) return known.Contains(zone);
         int after = older == 0 ? -1 : s_appendParents.IndexOf(older);
         if (after >= 0)
             foreach (var reach in s_appendReach)
@@ -182,6 +272,7 @@ public static partial class RoadSpatialGrid
         if (tag <= 0 || CrossIslandReads.IsHidden(tag)) throw new InvalidOperationException($"island {tag} is not a shown island");
         int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
         int parent;
+        var changed = new HashSet<Vector2s>(reached);
         RoadNetworkGenerator.IslandNetworkChanged();
         m_roadCacheLock.EnterWriteLock();
         try
@@ -206,15 +297,20 @@ public static partial class RoadSpatialGrid
             if (s_appendParents.Count >= ManualRoadDraft.MaxAppends)
                 throw new InvalidOperationException($"The network holds the most appends a saved network may ({ManualRoadDraft.MaxAppends}); island {tag} cannot join it.");
             // Cells are replaced, never edited: a reader holding a cell's array holds it as it was.
-            foreach (var cell in restamped) m_roadPoints[cell.Key] = cell.Value;
+            foreach (var cell in restamped) { m_roadPoints[cell.Key] = cell.Value; changed.Add(ZoneOf(cell.Key)); }
             s_appendParents = new List<int>(s_appendParents) { parent };
             s_appendReach[addition] = new HashSet<Vector2s>(reached);
+            s_appendCells[addition] = new HashSet<Vector2i>(restamped.ConvertAll(cell => cell.Key));
             RoadNetworkVersion = ComputeRoadNetworkVersion(m_roadPoints, worldSeed);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        StructureGround.ChangedIn(changed);
         VegetationClearing.AppendPublished(parent);
         return true;
     }
+
+    /// <summary>The zone a cell of the grid stands in.</summary>
+    private static Vector2s ZoneOf(Vector2i cell) => ZoneSystem.GetZone(new Vector3(cell.x * GridSize, 0f, cell.y * GridSize));
 
     // Caller holds the grid lock.
     private static void CheckAppend(int expectedVersion)
@@ -232,6 +328,9 @@ public static partial class RoadSpatialGrid
         IEnumerable<Vector2s>? reached = null, Action? built = null)
     {
         Before? before = null;
+        // Where it changes what structures are laid on (StructureGround.ChangedIn): the cells its points are filed in, those it raises
+        // and the zones its structures reach.
+        var changed = reached != null ? new HashSet<Vector2s>(reached) : new HashSet<Vector2s>();
         int worldSeed=WorldGenerator.instance?.GetSeed() ?? 0;
         RoadNetworkGenerator.IslandNetworkChanged();
 #if ROADS_TESTS
@@ -247,13 +346,21 @@ public static partial class RoadSpatialGrid
             float? length = build(addition, newPoints);
             float narrowest = s_narrowestFiled, widest = s_widestFit;
             NoteFiled(newPoints);
+            foreach (Vector2i cell in newPoints.Keys) changed.Add(ZoneOf(cell));
+            if (raised != null) foreach (var (at, _) in raised) changed.Add(ZoneOf(GetRoadGrid(at.p.x, at.p.y)));
             var combined = NewCells(m_roadPoints);
             foreach (var cell in newPoints)
             {
                 var points = combined.TryGetValue(cell.Key, out var old) ? new List<RoadPoint>(old) : new List<RoadPoint>();
                 points.AddRange(cell.Value); combined[cell.Key] = points.ToArray();
             }
-            if (raised != null && raised.Count > 0) Raise(combined, raised, addition);
+            var cells = new HashSet<Vector2i>(newPoints.Keys);
+            if (raised != null && raised.Count > 0)
+            {
+                var raises = new Raises(raised);
+                RaiseBy(combined, raises, addition);
+                cells.UnionWith(raises.Cells);
+            }
             int added=0;
             foreach(var points in newPoints.Values) added=checked(added+points.Count);
             int total=checked(m_storedPointRecords+added);
@@ -266,20 +373,24 @@ public static partial class RoadSpatialGrid
                     s_cellsWithRoads, m_initialized, RoadNetworkVersion, narrowest, widest);
             s_appendParents=parents;
             if (reached != null) s_appendReach[addition] = new HashSet<Vector2s>(reached);
+            s_appendCells[addition] = cells;
             m_roadPoints = combined;
             m_storedPointRecords=total; m_committedPathLength=nextLength;
             s_cellsWithRoads = combined.Count; m_initialized = true;
             RoadNetworkVersion=nextVersion;
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        StructureGround.ChangedIn(changed);
         if (before != null)
         {
             try { built!(); }
             catch
             {
                 TakeBack(before);
+                StructureGround.ChangedIn(changed);
                 throw;
             }
+            StructureGround.ChangedIn(changed); // its structures stand among those near them
         }
         // The clearing record moves with the network at once, before any bake or save reads it.
         VegetationClearing.AppendPublished(expectedVersion);
@@ -303,6 +414,8 @@ public static partial class RoadSpatialGrid
             if (s_appendParents.Count != before.Addition)
                 throw new InvalidOperationException("An append was taken back after another was published.");
             s_appendReach.Remove(before.Addition);
+            s_appendCells.Remove(before.Addition);
+            ForgetChanged();
             s_appendParents = before.Parents;
             m_roadPoints = before.Points;
             m_storedPointRecords = before.Stored; m_committedPathLength = before.Length;

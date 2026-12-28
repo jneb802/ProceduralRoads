@@ -126,7 +126,7 @@ public static partial class RoadStairRuns
         float half = StairLayout.ExitHalf(width);
         (int k, Vector2 l1, Vector2 l2, float down, float turn)? best = null;
         (Vector2 at, float most, float across)? capped = null;
-        List<string>? why = RoadNetworkGenerator.RoadsLog ? new List<string>() : null;
+        List<string>? why = DevBuild.RoadsLog ? new List<string>() : null;
         for (int k = 1; k <= 6; k++)
         {
             if (!first.TryGetValue(k, out var f) || !second.TryGetValue(k, out var g)) { why?.Add($"{k}: no stair in {(first.ContainsKey(k) ? "the second" : "the first")}"); continue; }
@@ -167,7 +167,7 @@ public static partial class RoadStairRuns
         {
             if (capped is { } c) StairChain.LogWalkway(c.at, kit, c.most, c.across, laid: false);
             if (why != null)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STAIRS] valley at {(below.Foot is Vector3 f0 ? $"({f0.x:F1}, {f0.z:F1}) " : "")}{bottom:F2}: not spanned ({string.Join("; ", why)})"));
             return false;
         }
@@ -184,16 +184,16 @@ public static partial class RoadStairRuns
         }
         if (!relaid.Reached || !usable(relaid, span.l1))
         {
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STAIRS] valley span at ({span.l1.x:F1}, {span.l1.y:F1}) -> ({span.l2.x:F1}, {span.l2.y:F1}) at {height:F2}: {(relaid.Reached ? "refused: " + Said(said?.Why ?? Refusal.None) : "not reached: " + relaid.Reason)}"));
             keepBelow.Restore(below);
             return false;
         }
-        if (RoadNetworkGenerator.RoadsLog)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (DevBuild.RoadsLog)
+            DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] valley spanned at {height:F2}, {span.k} rise(s) over the bottom: ({span.l1.x:F1}, {span.l1.y:F1}) toward ({span.l2.x:F1}, {span.l2.y:F1}), turning {span.turn:F1}"));
-        System.Threading.Interlocked.Increment(ref ValleysSpanned);
+        DevBuild.Count(ref ValleysSpanned);
         if (level)
         {
             var (most, length) = StairChain.Walkway(relaid, height, kit, ground);
@@ -273,8 +273,8 @@ public static partial class RoadStairRuns
             up.ToPoint = row.Edge;
             a = row.Edge;
             meet = row.Edge;
-            if (RoadNetworkGenerator.RoadsLog)
-                ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+            if (DevBuild.RoadsLog)
+                DevBuild.Say(FormattableString.Invariant(
                     $"[STAIRS] ridge at ({crest.Edge.x:F1}, {crest.Edge.y:F1}): snapped off the crest {(second ? "past a second floor" : "from its floor's side, on " + row.Heading.ToString("F1"))}"));
             return down;
         }
@@ -330,8 +330,8 @@ public static partial class RoadStairRuns
         // Doubling back, alongside each other or round a wider loop: joined where they pass, by a flat run.
         if (turnsBack || StairChain.BackTracks(first.Pieces, down.Pieces, kit).Count > 0) joins.AddRange(PassingJoins(first, down, crest: true, kit, ground, width));
         if (!TryJoins(first, down, joins.OrderBy(j => j.Height).ThenBy(j => j.Turn), crest: true, kit, usable, out at, out PassJoin? made)) return false;
-        if (RoadNetworkGenerator.RoadsLog)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(FormattableString.Invariant(
+        if (DevBuild.RoadsLog)
+            DevBuild.Say(FormattableString.Invariant(
                 $"[STAIRS] ridge joined low at ({at.x:F1}, {at.y:F1}): {made!.Said}, the tops over it taken away"));
         return true;
     }

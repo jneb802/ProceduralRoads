@@ -145,7 +145,7 @@ public abstract class LocationsFirstTestBase : IDisposable
         int n = Mathf.CeilToInt(Vector2.Distance(a, b) / 2f);
         for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 4f, false));
+            4f, 4f, false));
     }
 
 

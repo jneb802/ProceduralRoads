@@ -88,7 +88,7 @@ public class JunctionHeightTests
         {
             var trunk = new List<Vector2>(); var trunkHeights = new List<float>();
             for (int i = 0; i <= 40; i++) { trunk.Add(new Vector2(i, 0f)); trunkHeights.Add(60f + RoadGrade.Configured * i); }
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(trunk, trunkHeights, trunk.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(trunk, trunkHeights, 4f, 40f, false));
             var points = new List<Vector2>(); var heights = new List<float>();
             for (float x = 5f; x <= 35f + 1e-3f; x += 0.9f) { points.Add(new Vector2(x, 0f)); heights.Add(60f); }
             var held = new bool[points.Count];
@@ -105,7 +105,7 @@ public class JunctionHeightTests
     }
 
     private static void Commit(List<Vector2> points, List<float> heights) =>
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f,
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f,
             points.Count - 1, false));
 
     /// <summary>One reader of a met road's height (RoadSpatialGrid.SurfaceReader): a road held to a trunk at the cap, the
@@ -389,7 +389,7 @@ public class JunctionHeightTests
                 var heights = new List<float>();
                 for (int z = -24; z <= -1; z++) { points.Add(new Vector2(0f, z)); heights.Add(z >= -2 ? 62f : 65.5f); }
                 var junctions = RoadSpatialGrid.HoldToNetwork(points, heights, 4f, 0.35f, p => world.GetHeight(p.x, p.y));
-                var plan = new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 23f, false)
+                var plan = new RoadSpatialGrid.PlannedPath(points, heights, 4f, 23f, false)
                 { Junctions = junctions };
                 var plans = new List<RoadSpatialGrid.PlannedPath> { plan };
 
@@ -430,7 +430,7 @@ public class JunctionHeightTests
             var across = new List<Vector2>();
             var acrossHeights = new List<float>();
             for (int z = -40; z <= 40; z += 2) { across.Add(new Vector2(90f, z)); acrossHeights.Add(own[45] + 1.5f); }
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(across, acrossHeights, across.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(across, acrossHeights, 4f, 80f, false));
 
             (List<float> heights, bool[] held) Hold(IReadOnlyList<float>? edgeGrades, float withCap)
             {
@@ -473,7 +473,7 @@ public class JunctionHeightTests
         try
         {
             var across = Line(0f, -40f, 0f, 40f);
-            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(across, across.ConvertAll(_ => below), across.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(across, across.ConvertAll(_ => below), 4f, 80f, false));
             var plan = RoadSpatialGrid.PlanRoadPath(Line(-40f, 0f, 40f, 0f), 4f, world, RoadRules.Plain, minHeight: 59.5f);
             if (!built) { Assert.Null(plan); return; }
             Assert.NotNull(plan);
@@ -520,7 +520,7 @@ public class JunctionHeightTests
             {
                 var pts = wade.GetRange(from, to - from + 1);
                 RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(pts, bed.GetRange(from, to - from + 1),
-                    pts.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, Vector2.Distance(pts[0], pts[pts.Count - 1]), painted));
+                    4f, Vector2.Distance(pts[0], pts[pts.Count - 1]), painted));
             }
             Store(0, 4, false);
             Store(4, 21, true);

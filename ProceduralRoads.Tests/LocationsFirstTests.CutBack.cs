@@ -21,7 +21,7 @@ public partial class LocationsFirstTests
             for (int i = 0; i < 20; i++) path.Add(new Vector2(i * 8f, 0f));
             var dense = new List<Vector2>();
             for (float x = 0f; x <= 96.01f; x += 1f) dense.Add(new Vector2(x, 0f));
-            var piece = new RoadSpatialGrid.PlannedPath(dense, dense.ConvertAll(_ => 50f), dense.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, dense.Count - 1, false);
+            var piece = new RoadSpatialGrid.PlannedPath(dense, dense.ConvertAll(_ => 50f), 4f, dense.Count - 1, false);
             var stairs = new List<RoadStairSpan> { new RoadStairSpan { FromIndex = 16, ToIndex = 17 } };
             var crossings = new List<RoadCrossing> { new RoadCrossing { FromIndex = crossingFrom, ToIndex = crossingFrom + 2 } };
             return (path, piece, stairs, crossings);

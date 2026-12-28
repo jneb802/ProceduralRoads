@@ -431,7 +431,7 @@ public sealed class EndGateTests : IDisposable
     public void AFarEndAskedLaterReadsItsGateRoadOutOfItsBankAsAskedAtOnce()
     {
         float cap = RoadConstants.TerrainDeltaMax;
-        string Side(StructureEnds.EndGate[] gates) => string.Join(";", gates.Select(x => $"{x.Heading}:{x.Gate}:{x.Ways.Best?.End.Steps}:{x.Ways.Best?.Price}"));
+        string Side(StructureEnds.EndGate[] gates) => string.Join(";", gates.Select(x => $"{x.Heading}:{x.Gate}:{x.Ways.Best?.Steps}:{x.Ways.Best?.Price}"));
         var sites = new List<(WorldGenerator world, RoadCrossing east, RoadCrossing west)>
         {
             (new BrokenShore(),
@@ -472,7 +472,7 @@ public sealed class EndGateTests : IDisposable
     public void AFarEndIsAskedOnlyWhenReadAndOnce()
     {
         float cap = RoadConstants.TerrainDeltaMax;
-        string Far(StructureEnds.CrossingGates g) => string.Join(";", g.Far.Select(x => $"{x.Heading}:{x.Gate}:{x.Ways.Best?.End.Steps}:{x.Ways.Best?.Price}"));
+        string Far(StructureEnds.CrossingGates g) => string.Join(";", g.Far.Select(x => $"{x.Heading}:{x.Gate}:{x.Ways.Best?.Steps}:{x.Ways.Best?.Price}"));
         foreach (Func<float, float> west in Banks)
         {
             var world = new StructureEndTests.WestBank { West = west };
@@ -542,6 +542,14 @@ public sealed class EndGateTests : IDisposable
             StructureEnds.CrossingGates kept = StructureEnds.Gates(Crossing(), world, cap, RoadRules.Ambient);
             StructureEnds.EndGate? near = kept.Near.FirstOrDefault(g => g.Heading == west), far = kept.Far.FirstOrDefault(g => g.Heading == east);
             Assert.True(near != null && far != null, $"no gates straight on at both ends on the bare ground: {Headings(kept)}");
+            // No road stands anywhere: each end's questions of the roads, none answered, are kept as one box, not one by one.
+            const System.Reflection.BindingFlags Own = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            foreach (string end in new[] { "m_read", "m_farRead" })
+            {
+                var read = (RoadSpatialGrid.CellsRead)typeof(StructureEnds.CrossingGates).GetField(end, Own)!.GetValue(kept)!;
+                Assert.True(read.Count > 0);
+                Assert.Empty((Array)typeof(RoadSpatialGrid.CellsRead).GetField("m_asked", Own)!.GetValue(read)!);
+            }
             var finder = new RoadPathfinder(world, RoadRules.Ambient) { Fords = true, Bridges = true };
             StructureEnds.CrossingGates? searchedBefore = Bought(finder);
             Assert.True(searchedBefore != null && searchedBefore.Far.Any(g => g.Heading == east), $"the search does not buy the bridge on the bare ground: {Headings(searchedBefore)}");
@@ -553,14 +561,14 @@ public sealed class EndGateTests : IDisposable
             var beside = new List<Vector2>();
             for (float z = -60f; z <= -30f + 0.01f; z += 2f) beside.Add(new Vector2(46f, z));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(beside, beside.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-                beside.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 48f, false));
+                4f, 48f, false));
             Assert.Same(kept, StructureEnds.Gates(Crossing(), world, cap, RoadRules.Ambient));
 
             // The older road, along the valley floor and over the ridge through the far end's landing, at the ground's height.
             var older = new List<Vector2>();
             for (float z = -60f; z <= 60f + 0.01f; z += 2f) older.Add(new Vector2(33f, z));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-                older.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 120f, false));
+                4f, 120f, false));
 
             // Served after the road was laid, and the build on the road the search bought before it.
             StructureEnds.CrossingGates served = StructureEnds.Gates(Crossing(), world, cap, RoadRules.Ambient);
@@ -596,6 +604,8 @@ public sealed class EndGateTests : IDisposable
         var world = new StructureEndTests.WestBank { West = Banks[0] };
         _scope.WithWorld(world);
         float cap = RoadConstants.TerrainDeltaMax;
+        IslandMemos.Begin(1);
+        IslandMemos.Begin(2);
         StructureEnds.CrossingGates one = CrossIslandReads.On(1, () => StructureEnds.Gates(Crossing(), world, cap, RoadRules.Plain));
         Assert.True(one.Meets, "the level bank's crossing has no gates to keep");
         Assert.Same(one, CrossIslandReads.On(1, () => StructureEnds.Gates(Crossing(), world, cap, RoadRules.Plain)));

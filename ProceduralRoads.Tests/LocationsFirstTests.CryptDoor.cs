@@ -103,7 +103,7 @@ public partial class LocationsFirstOffLevelTests
         PlacedLocation crypt = Crypt("Crypt4", Crypt4Ops, 90f, 18f);
         PlacedLocations.Ready(crypt);
         var points = new List<Vector2> { new(-40f, -34f), new(0f, -34f), new(40f, -34f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 80f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 50f), 4f, 80f, false));
 
         Assert.False(RoadNetworkGenerator.Reached(Vector3.zero, 18f, TestRecord.Current));
         RoadSpatialGrid.Clear();

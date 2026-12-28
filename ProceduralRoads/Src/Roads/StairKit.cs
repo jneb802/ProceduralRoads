@@ -321,13 +321,14 @@ public sealed class StairKit
     public static StairKit Of(string name) => Named(name) ?? Stone;
 
     /// <summary>The kit a piece's prefab names (the part before its first underscore: a wooden kit's pieces "wood" and "dvergrprops", never its
-    /// record name, which a reserved record name "wood" also spells); stone for none.</summary>
-    public static StairKit OfPrefab(string prefab) => prefab.Split('_')[0] switch
+    /// record name, which a reserved record name "wood" also spells); stone for none. Kept by prefab: asked of every piece read.</summary>
+    public static StairKit OfPrefab(string prefab) => s_ofPrefab.TryGetValue(prefab, out StairKit? known) ? known : s_ofPrefab[prefab] = prefab.Split('_')[0] switch
     {
         "wood" => Wood,
         "dvergrprops" => DvergrWood,
         var prefix => Of(prefix),
     };
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StairKit> s_ofPrefab = new();
 
     /// <summary>Where the black-marble and Dvergr kits belong: the Mistlands. Read by the share rule (RoadBiome.Leans)
     /// for staircases and bridges.</summary>

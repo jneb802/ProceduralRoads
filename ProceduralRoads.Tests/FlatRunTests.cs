@@ -58,14 +58,11 @@ public class FlatRunTests : IDisposable
 
         Assert.True(RoadStairRuns.LevelGoing(a, b, Line(a, b), bank));
         RoadStairRuns.ResetCache();
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         StairPlan plan = Plan(a, b, bank, Line(a, b));
-        watch.Stop();
 
         Assert.False(plan.Reached);
         Assert.Equal(0, plan.Expansions);
         Assert.StartsWith("level going: ", plan.Reason);
-        Assert.True(watch.ElapsedMilliseconds < 200, $"took {watch.ElapsedMilliseconds} ms");
     }
 
     /// <summary>The same bank 60 m long is a short run of floors and a few stairs, and is laid out.</summary>

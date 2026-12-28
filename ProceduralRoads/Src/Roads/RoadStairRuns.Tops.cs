@@ -350,7 +350,7 @@ public static partial class RoadStairRuns
     /// </summary>
     private static StairPlan? TopBesideItsRoad(List<Vector2> path, int from, int to, Vector2 a, Vector2 b, StairKit kit,
         LayoutGround laidOn, List<Vector2> corridor, int tops, float? facing, float? topFacing, WorldGenerator world,
-        List<RoadStairSpan> spans, StretchAnswers? answers, RoadRules rules, LayRefusal said)
+        List<RoadStairSpan> spans, StretchAnswers? answers, RoadRules rules, LayRefusal said, bool skipRelaxed)
     {
         if (topFacing is not float leave) return null;
         Func<float, float, float> ground = laidOn.Read;
@@ -367,8 +367,8 @@ public static partial class RoadStairRuns
             var line = new List<Vector2>(corridor);
             line[reversed ? 0 : line.Count - 1] = beside;
             StairPlan again = reversed
-                ? Plan(beside, b, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, beside, b, ground), answers: answers)
-                : Plan(a, beside, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, a, beside, ground), answers: answers);
+                ? Plan(beside, b, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, beside, b, ground), answers: answers, skipRelaxed: skipRelaxed)
+                : Plan(a, beside, kit, laidOn, null, null, line, rules, topLandings: tops, retried: true, facing: facing, topFacing: topFacing, ring: FootRingOf(path, from, to, a, beside, ground), answers: answers, skipRelaxed: skipRelaxed);
             if (Usable(again, path, from, to, world, spans, null, rules, said)) return again;
         }
         return null;

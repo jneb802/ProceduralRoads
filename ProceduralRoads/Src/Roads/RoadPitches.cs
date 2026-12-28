@@ -30,7 +30,7 @@ namespace ProceduralRoads;
 /// <see cref="BeginIsland"/>) and spread out (<see cref="PitchSpacing"/>), judged on the road as it is committed
 /// (<see cref="PitchRefusal"/>) and recorded once it is stored (<see cref="Record"/>). The search never prices one in.
 /// </summary>
-public static class RoadPitches
+public static partial class RoadPitches
 {
     /// <summary>How often a climb rests and how long a rest is, as set (RoadRules.EaseEveryMin, EaseEveryMax, EaseMin, EaseMax, the
     /// config's: one value for the planner's eases and the stair layer's rests, StairLayout.RestFloors).</summary>
@@ -86,9 +86,6 @@ public static class RoadPitches
     internal static void ForgetLastResort() => t_lastPlannedFor = null;
 
     private static int s_climbsTooSteepForRests;
-    /// <summary>Climbs too steep for their rests: the edges between the rests, at the cap, cannot make the climb's height.
-    /// A rest is never dropped for height; such a climb refuses its road (<see cref="Landing.TooSteepForRests"/>). Trials count too.</summary>
-    public static int ClimbsTooSteepForRests => s_climbsTooSteepForRests;
     public static void ResetCounters()
     {
         s_climbsTooSteepForRests = 0;
@@ -280,6 +277,51 @@ public static class RoadPitches
         }
     }
 
+    private sealed class PitchesScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public float[] S = System.Array.Empty<float>();
+        public int[] Dir = System.Array.Empty<int>();
+        public readonly List<float> Capped = new();
+        public readonly List<float> Trial = new();
+        public readonly List<Vector2> Steep = new();
+        public readonly List<(float from, float to)> FixedEases = new();
+        public readonly List<(float from, float to)> Eases = new();
+        public readonly List<(float from, float to)> AllEases = new();
+
+        public float[] EnsureS(int n)
+        {
+            if (S.Length < n) S = new float[System.Math.Max(n, S.Length * 2)];
+            return S;
+        }
+
+        public int[] EnsureDir(int n)
+        {
+            if (Dir.Length < n) Dir = new int[System.Math.Max(n, Dir.Length * 2)];
+            return Dir;
+        }
+
+        internal override void Clear()
+        {
+            S = System.Array.Empty<float>();
+            Dir = System.Array.Empty<int>();
+            Capped.Clear(); Capped.TrimExcess();
+            Trial.Clear(); Trial.TrimExcess();
+            Steep.Clear(); Steep.TrimExcess();
+            FixedEases.Clear(); FixedEases.TrimExcess();
+            Eases.Clear(); Eases.TrimExcess();
+            AllEases.Clear(); AllEases.TrimExcess();
+        }
+    }
+
+    [System.ThreadStatic] private static PitchesScratch? t_pitchesScratch;
+
+    private static PitchesScratch ScratchMine()
+    {
+        PitchesScratch? s = t_pitchesScratch;
+        if (s == null || s.Released) t_pitchesScratch = s = new PitchesScratch();
+        return s;
+    }
+
     /// <summary>Hold the edges of a joined end's landing to the landing grade: the <paramref name="length"/> metres that
     /// begin <paramref name="startFrom"/> (<paramref name="endFrom"/>) metres along the road from its start (end), where it
     /// leaves the stretch it shares with the road it meets (<see cref="SharedRun"/>; 0, the end itself, where it shares none);
@@ -289,7 +331,8 @@ public static class RoadPitches
     {
         int n = points.Count;
         var result = edgeGrades ?? Filled(n, cap);
-        var s = new float[n];
+        float[] s = ScratchMine().EnsureS(n);
+        if (n > 0) s[0] = 0f;
         for (int i = 1; i < n; i++) s[i] = s[i - 1] + Vector2.Distance(points[i - 1], points[i]);
         for (int i = 1; i < n; i++)
         {
@@ -368,6 +411,7 @@ public static class RoadPitches
         bool restless = false;
         bool Shared(int i) => shared != null && i < shared.Count && shared[i];
         bool HeldAt(int i) => held != null && i < held.Count && held[i];
+        PitchesScratch scratch = ScratchMine();
         bool Limited(List<float> trial, float[]? g)
         {
             float top = LimitCap(cap, g);
@@ -383,17 +427,7 @@ public static class RoadPitches
                     && RoadGrade.EdgeLimit(g, i, cap) < RoadGrade.EdgeLimit(planned, i, cap);
                 if (i - from > 1 || tightened)
                 {
-                    var part = new List<Vector2>(i - from + 1);
-                    for (int k = from; k <= i; k++) part.Add(points[k]);
-                    var partHeights = trial.GetRange(from, i - from + 1);
-                    float[]? partGrades = null;
-                    if (g != null)
-                    {
-                        partGrades = new float[i - from + 1];
-                        for (int k = from; k <= i; k++) partGrades[k - from] = k < g.Length ? g[k] : cap;
-                    }
-                    if (!RoadGrade.Limit(part, partHeights, top, partGrades)) return false;
-                    for (int k = from; k <= i; k++) trial[k] = partHeights[k - from];
+                    if (!RoadGrade.Limit(points, trial, from, i - from + 1, top, g, cap)) return false;
                 }
                 from = i;
             }
@@ -421,11 +455,15 @@ public static class RoadPitches
                 // Place the pitches on the profile the road will actually have at the cap, not on
                 // the ground-following one: a climb over 50 % ground is spread to the cap by the
                 // limiter, so judging its room on the raw rise dropped eases that fit.
-                var capped = new List<float>(heights);
+                List<float> capped = scratch.Capped;
+                capped.Clear();
+                if (capped.Capacity < heights.Count) capped.Capacity = heights.Count;
+                for (int i = 0; i < heights.Count; i++) capped.Add(heights[i]);
                 var basis = Limited(capped, g) ? capped : heights;
-                var steep = new List<Vector2>();
+                List<Vector2> steep = scratch.Steep;
+                steep.Clear();
                 g = PlacePitches(points, basis, cap, g, ground: ground, tooSteep: steep, rules: rules) ?? g;
-                if (steep.Count > 0) { restless = true; t_tooSteepForRests = steep; return null; }
+                if (steep.Count > 0) { restless = true; t_tooSteepForRests = new List<Vector2>(steep); return null; }
             }
             // An edge on a met road's own surface (both its ends on it) is that road's, built on its own schedule: neither
             // this road's landing nor its rest, so no limit of this road's is kept on it.
@@ -440,7 +478,10 @@ public static class RoadPitches
         var (keepStart, keepEnd) = (required.start || feet.start, required.end || feet.end);
         float[]? g = Profile(keepStart, keepEnd);
         if (restless) return Landing.TooSteepForRests;
-        var trial = new List<float>(heights);
+        List<float> trial = scratch.Trial;
+        trial.Clear();
+        if (trial.Capacity < heights.Count) trial.Capacity = heights.Count;
+        for (int i = 0; i < heights.Count; i++) trial.Add(heights[i]);
         // A failed limit leaves the profile as it was (RoadGrade.Limit).
         float sLen = startLanding ?? rules.JunctionLanding, eLen = endLanding ?? rules.JunctionLanding;
         if (!Limited(trial, g))
@@ -559,10 +600,16 @@ public static class RoadPitches
         float lMin = easeMin ?? active.EaseMin, lMax = easeMax ?? active.EaseMax, eg = easeGrade ?? EaseGrade, climbing = minGrade ?? MinGrade;
         int n = Mathf.Min(points.Count, heights.Count);
         if (n < 3 || cap <= 0f) return null;
-        var s = new float[n];
+        PitchesScratch scratch = ScratchMine();
+        float[] s = scratch.EnsureS(n);
+        s[0] = 0f;
         for (int i = 1; i < n; i++) s[i] = s[i - 1] + Vector2.Distance(points[i - 1], points[i]);
-        var dir = ClimbDirections(s, heights, n, climbing);
+        int[] dir = scratch.EnsureDir(n);
+        FillClimbDirections(s, heights, n, climbing, dir);
         float[]? result = null;
+        List<(float from, float to)> fixedEases = scratch.FixedEases;
+        List<(float from, float to)> eases = scratch.Eases;
+        List<(float from, float to)> allEases = scratch.AllEases;
         int a = 0;
         while (a < n)
         {
@@ -572,7 +619,7 @@ public static class RoadPitches
             float rise = FloatBits.Abs(heights[b] - heights[a]);
             // A switchback landing (or any limit already at an ease's grade) IS
             // an ease. Collect them first; the next ease is spaced from their end.
-            var fixedEases = new List<(float from, float to)>();
+            fixedEases.Clear();
             if (edgeGrades != null)
                 for (int i = a + 1; i <= b; i++)
                 {
@@ -582,7 +629,7 @@ public static class RoadPitches
                 }
             // Lay eases along the climb, then drop the last until the climb can
             // still make its height: eases at their grade, every other edge at the cap.
-            var eases = new List<(float from, float to)>();
+            eases.Clear();
             float at = s[a];
             int nextFixed = 0;
             while (true)
@@ -619,38 +666,38 @@ public static class RoadPitches
                 eases.Add((from, to));
                 at = to;
             }
-            List<(float from, float to)> All() { var l = new List<(float, float)>(fixedEases); l.AddRange(eases); return l; }
-            float Room()
-            {
-                float room = 0f; var all = All();
-                for (int i = a + 1; i <= b; i++) room += (s[i] - s[i - 1]) * EdgeLimit(s[i - 1], s[i], all, cap, eg);
-                return room;
-            }
+            allEases.Clear();
+            for (int k = 0; k < fixedEases.Count; k++) allEases.Add(fixedEases[k]);
+            for (int k = 0; k < eases.Count; k++) allEases.Add(eases[k]);
             // A climb keeps every ease, every other edge at the cap (tight, within the slack, but buildable). One that cannot
             // make its height so is too steep for its rests: counted and reported, never given its height by dropping a rest
             // or by an edge past the cap ("if a climb is too steep we shouldn't climb there").
             (float from, float to)? pitch = null;
-            if (eases.Count > 0 && rise > Room() + 1e-3f)
+            if (eases.Count > 0)
             {
-                // The last resort (AsLastResort): one pitch between two of its rests, if that makes its height; else, and
-                // outside the last resort, the climb is too steep for its rests.
-                if (LastResort) pitch = OnePitch(s, a, b, All(), ground ?? heights, rise, Room(), cap, eg, active.PitchLength);
-                if (pitch == null)
+                float room = 0f;
+                for (int i = a + 1; i <= b; i++) room += (s[i] - s[i - 1]) * EdgeLimit(s[i - 1], s[i], allEases, cap, eg);
+                if (rise > room + 1e-3f)
                 {
-                    System.Threading.Interlocked.Increment(ref s_climbsTooSteepForRests);
-                    if (!LastResort) t_restsRefusals++;
-                    for (int i = a; i <= b; i++) tooSteep?.Add(points[i]);
+                    // The last resort (AsLastResort): one pitch between two of its rests, if that makes its height; else, and
+                    // outside the last resort, the climb is too steep for its rests.
+                    if (LastResort) pitch = OnePitch(s, a, b, allEases, ground ?? heights, rise, room, cap, eg, active.PitchLength);
+                    if (pitch == null)
+                    {
+                        DevBuild.Count(ref s_climbsTooSteepForRests);
+                        if (!LastResort) t_restsRefusals++;
+                        for (int i = a; i <= b; i++) tooSteep?.Add(points[i]);
+                    }
+                    else DevBuild.Count(ref s_pitchClimbs);
                 }
-                else System.Threading.Interlocked.Increment(ref s_pitchClimbs);
             }
-            if (eases.Count > 0 || fixedEases.Count > 0)
+            if (allEases.Count > 0)
             {
                 result ??= edgeGrades != null ? (float[])edgeGrades.Clone() : Filled(n, cap);
-                var all = All();
                 for (int i = a + 1; i <= b; i++)
                 {
                     // A landing or other limit already below stands; nothing rises above the cap but a last-resort pitch.
-                    float lim = EdgeLimit(s[i - 1], s[i], all, cap, eg);
+                    float lim = EdgeLimit(s[i - 1], s[i], allEases, cap, eg);
                     if (pitch is (float, float) zone && InPitch(s[i - 1], s[i], zone.Item1, zone.Item2) && lim >= cap && result[i] >= cap - 1e-4f) result[i] = PitchGrade;
                     else result[i] = Mathf.Min(result[i], lim);
                 }
@@ -661,8 +708,6 @@ public static class RoadPitches
     }
 
     private static int s_pitchClimbs;
-    /// <summary>Climbs given a last-resort pitch as they were planned (trials and refused roads too).</summary>
-    public static int PitchClimbs => s_pitchClimbs;
 
     private static bool InPitch(float s0, float s1, float from, float to) => s0 >= from - 1e-3f && s1 <= to + 1e-3f;
 
@@ -709,7 +754,7 @@ public static class RoadPitches
     {
         if (edgeGrades == null || !Capped(cap)) return cap;
         float top = cap;
-        foreach (var g in edgeGrades) if (g > top) top = g;
+        for (int i = 0; i < edgeGrades.Count; i++) { float g = edgeGrades[i]; if (g > top) top = g; }
         return Mathf.Min(top, Mathf.Max(cap, PitchGrade));
     }
 
@@ -916,20 +961,6 @@ public static class RoadPitches
     /// <summary>None of the world's pitches held (a save's record not read).</summary>
     internal static void ForgetStored() { lock (s_stored) s_stored.Clear(); }
 
-    /// <summary>Every pitch the world stores (count, metres, longest), for the generation summary.</summary>
-    internal static (int count, float metres, float longest) Stored()
-    {
-        CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (s_stored)
-        {
-            float metres = 0f, longest = 0f;
-            int count = 0;
-            foreach (var (island, p, _) in s_stored)
-                if (view.SeesAll || view.Sees(island)) { count++; metres += p.Length; longest = Mathf.Max(longest, p.Length); }
-            return (count, metres, longest);
-        }
-    }
-
     private static float EdgeLimit(float s0, float s1, List<(float from, float to)> eases, float cap, float ease)
     {
         foreach (var (from, to) in eases)
@@ -944,20 +975,18 @@ public static class RoadPitches
         return i;
     }
 
-    private static int[] ClimbDirections(float[] s, IReadOnlyList<float> heights, int n, float climbing)
+    private static void FillClimbDirections(float[] s, IReadOnlyList<float> heights, int n, float climbing, int[] dir)
     {
-        var dir = new int[n];
         int lo = 0, hi = 0;
         for (int i = 0; i < n; i++)
         {
             while (lo < i && s[i] - s[lo] > Window * 0.5f) lo++;
             while (hi < n - 1 && s[hi + 1] - s[i] <= Window * 0.5f) hi++;
             float run = s[hi] - s[lo];
-            if (run < Window * 0.5f) continue;
+            if (run < Window * 0.5f) { dir[i] = 0; continue; }
             float g = (heights[hi] - heights[lo]) / run;
             dir[i] = g > climbing ? 1 : g < -climbing ? -1 : 0;
         }
-        return dir;
     }
 
     private static float[] Filled(int n, float value)

@@ -243,7 +243,7 @@ public static partial class RoadStairRuns
     {
         if (changed.Count == 0) return true;
         var at = new List<Vector2>(points);
-        var plan = new RoadSpatialGrid.PlannedPath(at, new List<float>(heights), new List<RoadPointDebugInfo>(), widths(0), 0f, false)
+        var plan = new RoadSpatialGrid.PlannedPath(at, new List<float>(heights), widths(0), 0f, false)
         { Widths = Enumerable.Range(0, at.Count).Select(widths).ToList() };
         // Only the changed points are judged, and the first past the cap decides it.
         bool within = true;
@@ -502,6 +502,7 @@ public static partial class RoadStairRuns
             }
         }
         if (landing.FootAtFrom) landing.Trimmed.FromRoad = meets; else landing.Trimmed.ToRoad = meets;
+        StairStructures.ChangedAsStored(landing.Trimmed);
     }
 
     /// <summary>A copy of the plan a standing run was laid from, where it was laid this generation as it stands (its turns
@@ -544,7 +545,7 @@ public static partial class RoadStairRuns
         if (raiseOwn) RoadSpatialGrid.SetRoadHeights(landing.Others);
         if (s_laid.TryRemove(landing.Run, out _)) s_laid[landing.Trimmed] = (landing.Plan, landing.Kit);
         RoadSpatialGrid.TakeBack(CutsTakenBack(landing));
-        System.Threading.Interlocked.Increment(ref FlightLandings);
+        DevBuild.Count(ref FlightLandings);
         return true;
     }
 }

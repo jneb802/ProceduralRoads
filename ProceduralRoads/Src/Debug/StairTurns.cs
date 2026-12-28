@@ -48,7 +48,7 @@ public static class StairTurns
             {
                 Row last = rows[rows.Count - 1];
                 // A lane beside the last row's (one heading, one height, one kind): the same row.
-                if (last.Stair == w.Stair && FloatBits.Abs(RailingCatalogue.Delta(last.Heading, w.Heading)) < 0.01f && FloatBits.Abs(last.Base - from) < 0.01f
+                if (last.Stair == w.Stair && FloatBits.Abs(StairRailing.Delta(last.Heading, w.Heading)) < 0.01f && FloatBits.Abs(last.Base - from) < 0.01f
                     && FloatBits.Abs(Vector2.Dot(middle - last.Middle, w.Dir)) < 0.01f) continue;
             }
             rows.Add(new Row(w.Heading, from, w.Stair, middle));
@@ -62,7 +62,7 @@ public static class StairTurns
         {
             Row a = rows[i - 1], b = rows[i];
             if (a.Stair) { lastStair = a; floorsSince = false; landingTurn = 0f; landingTurns = 0; }
-            float d = RailingCatalogue.Delta(a.Heading, b.Heading);
+            float d = StairRailing.Delta(a.Heading, b.Heading);
             var at = new Vector3((a.Middle.x + b.Middle.x) / 2f, b.Base, (a.Middle.y + b.Middle.y) / 2f);
             if (!b.Stair) floorsSince = true;
             if (FloatBits.Abs(d) > 0.01f)
@@ -75,7 +75,7 @@ public static class StairTurns
             // A stair after floors: the whole turn over that landing, where it is more than its one last turn.
             if (b.Stair && floorsSince && lastStair is Row before && landingTurns > 1)
             {
-                float whole = RailingCatalogue.Delta(before.Heading, b.Heading);
+                float whole = StairRailing.Delta(before.Heading, b.Heading);
                 if (FloatBits.Abs(landingTurn) > 179.99f) whole = landingTurn;
                 turns.Add(new Turn(at, whole, Kind.OverALanding));
             }

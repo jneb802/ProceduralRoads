@@ -222,7 +222,7 @@ public static class RoadLocationApproach
                     while (parents.TryGetValue(cursor,out var parent)) { candidate.Add(Point(parent)); cursor=parent; }
                     candidate.Reverse();
                     float score=Score(candidate,out float worst);
-                    ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+                    DevBuild.Say(
                         $"Location arrival {centre}: {here} ground {height:F2}, score {score:F2}/{oldScore:F2}, earthwork {worst:F2}/{oldWorst:F2}, {lastRejection}");
                     if (worst <= Mathf.Max(2f,oldWorst+oldMismatch*0.5f) && score < bestScore && score <= oldScore*0.8f)
                         ranked.Add((score, candidate));
@@ -248,11 +248,11 @@ public static class RoadLocationApproach
                 }
             }
             TakeBuilt();
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+            DevBuild.Say(
                 $"Location contour {centre}: margin {margin}m, {visited} nodes, {goals} arrivals near platform, accepted={best != null}");
         }
         if (best == null || chosen == null) return path;
-        ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+        DevBuild.Say(
             $"Location approach {centre}: end {oldEnd} -> {best[best.Count - 1]}, earthwork score {oldScore:F2} -> {bestScore:F2}");
         return chosen;
     }

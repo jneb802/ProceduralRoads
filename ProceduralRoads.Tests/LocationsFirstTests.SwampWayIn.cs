@@ -62,7 +62,7 @@ public partial class LocationsFirstWayInTests : LocationsFirstTestBase
         var path = Enumerable.Range(0, 9).Select(k => At(-22f - RoadPathfinder.CellSize * (8 - k))).ToList();
         float from = path[0].y;
         var points = Enumerable.Range(0, Mathf.RoundToInt(-22f - from) + 1).Select(k => At(from + k)).ToList();
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => RoadConstants.DryRoadFloor), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => RoadConstants.DryRoadFloor),
             RoadConstants.RoadWidth, points.Count - 1, false);
         return (path, new List<RoadSpatialGrid.PlannedPath> { piece });
     }
@@ -172,7 +172,7 @@ public partial class LocationsFirstWayInTests : LocationsFirstTestBase
         Vector2 At(float z) => new(0f, z);
         var path = Enumerable.Range(0, 9).Select(k => At(-50f - RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => At(path[0].y + k)).ToList();
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(_ => CryptDirt), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, points.ConvertAll(_ => CryptDirt),
             RoadConstants.RoadWidth, points.Count - 1, false) };
         var crossings = new List<RoadCrossing>();
         Vector2 roadEnd = path[path.Count - 1];
@@ -213,7 +213,7 @@ public partial class LocationsFirstWayInTests : LocationsFirstTestBase
         Vector2 ringEnd = new(0f, -22f), along = new Vector2(Mathf.Sin(40f * Mathf.Deg2Rad), Mathf.Cos(40f * Mathf.Deg2Rad));
         var path = Enumerable.Range(0, 9).Select(k => ringEnd - along * (RoadPathfinder.CellSize * (8 - k))).ToList();
         var points = Enumerable.Range(0, Mathf.RoundToInt(RoadPathfinder.CellSize * 8) + 1).Select(k => path[0] + along * k).ToList();
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => CryptDirt), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => CryptDirt),
             RoadConstants.RoadWidth, points.Count - 1, false);
         var plans = new List<RoadSpatialGrid.PlannedPath> { piece };
 

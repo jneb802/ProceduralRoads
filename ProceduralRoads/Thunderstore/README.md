@@ -22,26 +22,27 @@ Thanks to [Tys von Gaza](https://github.com/tvongaza) for writing most of 2.0!
 
 ## Road generation process
 - Road generation starts after all locations have been placed.
-- First we detect all the islands in the world. 
+- First we detect all the islands in the world.
 - With road generation on, we start with the starter island. By default the mod tries to spread the rest evenly across biomes.
 - Within the island, we find locations and build a network of roads between them. Some locations are prioritized over others, such as bosses and dungeons. Some locations are excluded entirely.
 - Once we have locations, we use A* pathfinding to find a route between them. Roads can cross rivers at fords or bridges.
 - Once a road is defined, paint it as a stone path and smooth its height to fit the surrounding terrain.
 
 ## Instructions
-- Roads will automatically generate for new worlds. 
+- Roads will automatically generate for new worlds.
 - If you're hosting a new world from the game, click Play now once the starter island and nearby islands have roads. The rest will generate in the background.
-- In tests on new worlds it took about 9 to 25 minutes to get to Play now. The rest took another 1 hour 21 minutes on a Windows PC and up to 9 hours 19 minutes on an 8 GB Mac mini.
+- In one Windows test it took about 3 minutes to get to Play now. On a 16 GB MacBook Air it took 26 minutes for five islands and about 5 minutes for just the starter island. The rest can take hours in the background.
+- Press F2 to see how many islands are done and what's being built. Use `road_status` in the console for more detail.
 - Dedicated servers generate all roads before anyone joins by default. Set `StagedGeneration` to On to let players join sooner.
 - If you're updating from 1.x, update the server to 2.0. Anyone still using 1.x will need to update or disable the mod to join.
 - Your 1.x world keeps its roads. To get 2.0 roads, start a new world or use `road_regen_islands` on unexplored islands.
-- Please make a backup before adding roads to an existing world! 
+- Please make a backup before adding roads to an existing world!
 - If you've already explored a world without roads, you can add roads to explored areas too, only add them to new areas or skip generation. Roads avoid areas where you've built or changed the terrain.
 - To add roads to an existing world, use the road_generate command shown below. This only works if the world has no road network yet. You can validate using the road_pins command to see where roads were placed. Then you can use road_clearpins to remove the road_pins on your map.
 
 ## Configuration
 
-Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or server settings apply.
+Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or server settings apply to roads.
 
 2.0 removes `RoadWidth` and `PathfindingMaxIterations`. Both are fixed now. `WorldDestinationBudget` replaces `MaxLocationsPerIsland`.
 
@@ -55,7 +56,7 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or s
 | `ExcludedDestinationBiomes` | AshLands, DeepNorth | Comma-separated biome names or None | Roads can pass through these biomes but won't pick locations in them. |
 | `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What to do the first time you load an explored world without roads. Dedicated servers use IncludeExplored for Ask. |
 | `StagedGeneration` | Off | On, Off | Generate roads on distant islands while players are online. Always on when hosting from the game. |
-| `StagedFirstLoadRadius` | 2000 | 0-20000 | With staged generation on, islands within this many meters of spawn get roads before you start playing. Set to 0 for just the starter island. |
+| `StagedFirstLoadRadius` | 300 | 0-20000 | How far from the starter island to build roads before you play, in meters from shore to shore. If the starter island gets no roads, we measure from spawn. Set to 0 for just the starter island. If your config already says 2000, it stays at 2000. |
 | `Weathered` | true | true, false | Generate bridges, stairs and viaducts as ruins. Set to false to build them intact. Gaps for boats stay open either way. |
 | `Enabled` (Analytics) | On | On, Off | Set to Off to disable anonymous analytics. |
 | `InstanceID` (Analytics) | Random | | Random ID for analytics. |
@@ -65,16 +66,16 @@ Changes apply to future road generation. Rebuilding islands keeps the original `
 ## Why some islands have no roads
 Even with IslandRoadPercentage set to 100, some islands may not receive roads. This setting controls which islands the mod *attempts* to place roads on, but road generation can still fail for several reasons:
 
-- **Not enough key locations** — Roads are built between recognized points of interest (bosses, dungeons, crypts, etc.). If an island has fewer than 2 recognized locations, no road network can be created.
+- **Not enough key locations**. Roads are built between recognized points of interest (bosses, dungeons, crypts, etc.). If an island has fewer than 2 recognized locations, no road network can be created.
 - **Terrain is impassable**. If there is no viable path between two locations, that road will not be generated.
 - **Pathfinding iteration limit**. Complex or long-distance routes may require more iterations than the fixed limit allows.
-- **Island is too small** — Very small landmasses are not detected as islands during the island detection phase.
+- **Island is too small**. Very small landmasses are not detected as islands during the island detection phase.
 
 To improve road coverage, try raising `WorldDestinationBudget` and adding location names to `CustomLocations`.
 
 ## Console Commands
 
-Anyone can use `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest`. All other commands require cheats enabled (`devcommands`).
+Anyone can use `road_status`, `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest`. All other commands require cheats enabled (`devcommands`).
 
 | Command | Description |
 |---------|-------------|
@@ -86,6 +87,7 @@ Anyone can use `road_progress`, `road_staged`, `road_topology` and `road_topolog
 | `road_connect [x z] [budget <steps>] [force]` | Connect your position or the coordinates you give to the road network on your island. |
 | `road_path x,z x,z ... [budget <steps>] [force]` | Build a road through the points in order. |
 | `road_mark add\|list\|undo\|build\|clear\|cancel` | Mark points as you explore and build a road through them. Use cancel to stop the search. |
+| `road_status` | Show islands finished and left to build, what's being built, time spent and memory use. Works on multiplayer clients too. |
 | `road_progress` | Show road generation progress. |
 | `road_staged` | Show which islands are left, in progress or failed. |
 | `road_topology [all]` | Show the road network as other mods see it. |

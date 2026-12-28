@@ -47,6 +47,41 @@ public sealed class ViaductApproachTests : IDisposable
         Assert.InRange(saved, 2f * 0.5f * (50f - 8f), 2f * 0.5f * (50f + 8f));
     }
 
+    /// <summary>Whether the roads under a viaduct's line pass under it is asked again once the network changes: a finder that kept
+    /// it finds what a new one does, before a road is laid across the line's end, with it, and once it is gone.</summary>
+    [Fact]
+    public void ARoadLaidUnderAViaductsLineIsReadByAFinderThatKeptTheLine()
+    {
+        var world = new MistValley();
+        _scope.WithWorld(world);
+        Vector2 from = new(-100f, 0f), to = new(100f, 0f);
+        RoadPathfinder kept = Finder(world, 0f);
+        (List<Vector2>? path, List<(Vector2, Vector2)> jumps) Search(RoadPathfinder finder)
+        {
+            var path = finder.FindPath(from, to);
+            return (path, new List<(Vector2, Vector2)>(finder.LastViaductJumps));
+        }
+        void SameAsNew()
+        {
+            var fresh = Search(Finder(world, 0f));
+            for (int again = 0; again < 2; again++)
+            {
+                var asked = Search(kept);
+                Assert.Equal(fresh.path, asked.path);
+                Assert.Equal(fresh.jumps, asked.jumps);
+            }
+        }
+        SameAsNew();
+        var before = Search(kept).jumps;
+        Assert.Single(before);
+        Assert.True(RoadSpatialGrid.AddRoadPath(new() { new Vector2(-15f, -40f), new Vector2(-15f, 40f) }, 4f, world, RoadRules.Plain));
+        SameAsNew();
+        Assert.NotEqual(before, Search(kept).jumps);
+        RoadSpatialGrid.Clear();
+        SameAsNew();
+        Assert.Equal(before, Search(kept).jumps);
+    }
+
     /// <summary>A Mistlands valley along z through x = 0 (flats at <see cref="Top"/>, a floor <see cref="Depth"/> below
     /// them), a river across the road at <see cref="RiverX"/> and, east of <see cref="CorridorFrom"/>, land only along
     /// z = 0. Sea past |x|, |z| = 200.</summary>

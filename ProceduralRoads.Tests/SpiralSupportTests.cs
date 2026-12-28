@@ -285,7 +285,6 @@ public sealed class SpiralSupportTests : IDisposable
         var ownRoad = new RoadSpatialGrid.PlannedPath(
             new List<Vector2> { new(0f, -20f), new(0f, 0f), new(0f, 20f) },
             new List<float> { 20f, 20f, 20f },
-            new List<RoadPointDebugInfo>(),
             RoadConstants.RoadWidth,
             40f,
             false);
@@ -296,7 +295,6 @@ public sealed class SpiralSupportTests : IDisposable
         var farRoad = new RoadSpatialGrid.PlannedPath(
             new List<Vector2> { new(40f, -20f), new(40f, 0f), new(40f, 20f) },
             new List<float> { 20f, 20f, 20f },
-            new List<RoadPointDebugInfo>(),
             RoadConstants.RoadWidth,
             40f,
             false);

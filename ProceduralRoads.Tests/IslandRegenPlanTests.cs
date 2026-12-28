@@ -101,7 +101,7 @@ public class IslandRegenPlanTests : System.IDisposable
         RoadSpatialGrid.PlannedPath Line(float z)
         {
             var points = new List<Vector2> { new(0f, z), new(8f, z), new(16f, z) };
-            return new RoadSpatialGrid.PlannedPath(points, new List<float> { 40f, 40f, 40f }, points.ConvertAll(_ => default(RoadPointDebugInfo)),
+            return new RoadSpatialGrid.PlannedPath(points, new List<float> { 40f, 40f, 40f },
                 RoadConstants.RoadWidth, 16f, false);
         }
         RoadSpatialGrid.RecordLaid(new[] { Line(0f) }, "generated");

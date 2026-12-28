@@ -1247,9 +1247,12 @@ public sealed class GenerationProgressTests : IDisposable
         }
     }
 
-    [Fact]
-    public void JoinsAreHeldWhileTheNetworkIsBuiltAndAdmittedOnceItIsDone()
+    [Theory]
+    [InlineData(ProceduralRoadsPlugin.Toggle.Off, 1)]
+    [InlineData(ProceduralRoadsPlugin.Toggle.On, 2)]
+    public void JoinsAreHeldWhileTheNetworkIsBuiltAndAdmittedOnceItIsDone(ProceduralRoadsPlugin.Toggle setting, int islands)
     {
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = setting;
         Assert.Null(JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.Connected,Join(101));
         world.Gate=true; Begin();
@@ -1257,11 +1260,12 @@ public sealed class GenerationProgressTests : IDisposable
         Assert.Contains("s in",JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.ErrorFull,Join(102));
         AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
-        Assert.StartsWith("Generating roads: 0 of 2 islands complete",JoinHold.Reason);
+        Assert.StartsWith($"Generating roads: 0 of {islands} islands complete",JoinHold.Reason);
         Assert.Equal(ZNet.ConnectionStatus.ErrorFull,Join(103));
         world.Release.Set(); Finish();
         Assert.Equal("Complete",RoadLifecycleManager.Progress.Phase);
         Assert.Null(JoinHold.Reason);
+        Assert.Equal(2 - islands, StagedIslands.Left);
         Assert.Equal(ZNet.ConnectionStatus.Connected,Join(104));
     }
 
@@ -1273,6 +1277,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void AHostedJoinIsRefusedWhileTheHostWaitsAndAdmittedAfterPlayNowWithOneSend()
     {
         ZNet.instance.Dedicated = false;
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.Off;
         RoadNetworkSync.Register(_ => PeerFormat.Ours);
         var rpc = Jotunn.Managers.NetworkManager.Instance.Rpcs[RoadNetworkSync.RpcName];
         try
@@ -1311,6 +1316,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void AHostedSpawnFallbackHoldsTheHostInTheWorldUntilPlayNow()
     {
         ZNet.instance.Dedicated = false;
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.Off;
         ZoneSystem.instance!.LocationsGenerated = true;
         RoadLifecycleManager.OnPlayerSpawn(new Vector3(-1800f, 45f, 0f));
         Assert.True(RoadLifecycleManager.IsGenerating);
@@ -1341,6 +1347,7 @@ public sealed class GenerationProgressTests : IDisposable
     public void ACancelledHostedStartOffersNoPlayNow()
     {
         ZNet.instance.Dedicated = false;
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.Off;
         int menus = 0; RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
         world.Gate = true; Begin(); AdvanceToCompute(); Hang.For(world.Entered, "no island worker read the world");
         Assert.Equal(RoadPlayNow.Preparing, RoadLifecycleManager.Progress.PlayNow);

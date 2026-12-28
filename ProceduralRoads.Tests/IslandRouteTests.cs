@@ -10,8 +10,8 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// Pins a hidden island's routing resumed from a checkpoint in a new process: stopped after any step that wrote a road (between
-/// two of the planner's legs, between two pairs of the stitch), its routing (RoadNetworkGenerator.IslandRoute) and its share of
+/// Pins a hidden island's routing resumed from a checkpoint in a new process: stopped after any pair priced or any step that wrote a road
+/// or searched for one in vain (between two of the planner's legs, between two pairs of the stitch), its routing (RoadNetworkGenerator.IslandRoute) and its share of
 /// the stores (IslandImage) written; every store and search memo then emptied, as a restart leaves them, the image read back and
 /// the routing read back resumed: it ends with the network the routing built without a stop, and every later checkpoint is the
 /// one it made there, byte for byte.
@@ -57,15 +57,23 @@ public class IslandRouteTests
         CrossIslandReads.Hide(Tag);
     }
 
+    /// <summary>The threads an island's pairs are priced on.</summary>
+    [ThreadStatic] private static int t_pricers;
+    private static int Pricers => Math.Max(1, t_pricers);
+
     private static T WithWorld<T>(Island island, Func<WorldGenerator, T> run)
     {
         using var scope = new ValheimWorldScope();
         var world = new CliffWorld(island);
         scope.WithWorld(world);
         NewProcess(world, island);
+        // One pricing thread unless a test says: which pairs a checkpoint of the pricing holds is then the same each time.
+        int workers = DevBuild.IslandWorkers;
+        DevBuild.IslandWorkers = Pricers;
         try { return run(world); }
         finally
         {
+            DevBuild.IslandWorkers = workers;
             RoadNetworkGenerator.RouteCheckpoint = null;
             CrossIslandReads.Current = 0;
             CrossIslandReads.EndStaging();
@@ -135,6 +143,14 @@ public class IslandRouteTests
     /// not keep (IslandImage.LaidLayoutsNotKept, the one open gap).</summary>
     private sealed record Checkpoint(RoadNetworkGenerator.IslandRoute.Phase Phase, bool MidRound, int StitchPair, byte[] Route, byte[] Image, int LayoutsNotKept);
 
+    /// <summary>What the island's row says of what is built (RoadIslandActivity): how many of its destinations are done, of how many, the
+    /// metres of road, the bridges and the staircases.</summary>
+    private sealed record Row(int Processed, int Destinations, double Metres, int Bridges, int Staircases);
+
+    private static RoadIslandProgress Progress(RoadIslandActivity activity) => Assert.Single(activity.Snapshot());
+    private static Row Built(RoadIslandActivity activity) => Progress(activity) is var p
+        ? new Row(p.Processed, p.Destinations, Math.Round(p.Kilometres * 1000, 1), p.Bridges, p.Staircases) : null!;
+
     /// <summary>What the island's routing ended with: its image, then, shown, the network's records as a save writes them.</summary>
     private sealed record Ended(byte[] Image, byte[] Points, byte[] Starts, byte[] Laid, string Reached, int Staircases, int Bridges);
 
@@ -143,6 +159,10 @@ public class IslandRouteTests
     /// <paramref name="fresh"/> replaces the routing read back (a negative control).</summary>
     private static (List<Checkpoint> checkpoints, Ended ended) Route(int stopAt,
         Func<RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute>? fresh = null) => Route(Plain, stopAt, fresh);
+
+    /// <summary>The searches the last <see cref="Route(Island, int, Func{RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute})"/>
+    /// went on with from an earlier one, read before its world is let go of (which begins the count again).</summary>
+    private static long s_resumed;
 
     private static (List<Checkpoint> checkpoints, Ended ended) Route(Island island, int stopAt,
         Func<RoadNetworkGenerator.IslandRoute, RoadNetworkGenerator.IslandRoute>? fresh = null)
@@ -161,7 +181,7 @@ public class IslandRouteTests
             };
             CrossIslandReads.Current = Tag;
             try { RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, island.Destinations(), rules, replace: null, islandId: 24); }
-            catch (OperationCanceledException) when (kept != null)
+            catch (Exception e) when (kept != null && e is (OperationCanceledException or AggregateException))
             {
                 NewProcess(world, island);
                 IslandImage.Restore(Tag, kept.Image, rules);
@@ -174,6 +194,7 @@ public class IslandRouteTests
                 RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, new List<(string, Vector3, float)>(), rules, replace: null, islandId: 24, resume: resumed);
             }
             finally { CrossIslandReads.Current = 0; }
+            s_resumed = RoadPathfinder.SearchesResumed;
             return (checkpoints, Shown());
         });
     }
@@ -198,6 +219,80 @@ public class IslandRouteTests
     }
 
     /// <summary>
+    /// The island's row (RoadIslandActivity) at each of its checkpoints and at its end, stopped at checkpoint <paramref name="stopAt"/>
+    /// (0: never) and resumed with a row of its own, as an attempt claims one; and that row as the resumed routing is about to store its
+    /// first road (null: it stored none), with how many of its destinations the network it goes on from reaches.
+    /// </summary>
+    private static (List<Row> rows, (RoadIslandProgress row, int reached)? first) Rows(Island island, int stopAt) => WithWorld(island, world =>
+    {
+        var rows = new List<Row>();
+        (RoadIslandProgress row, int reached)? first = null;
+        (byte[] route, byte[] image)? kept = null;
+        RoadIslandActivity activity = null!;
+        void Claimed()
+        {
+            activity = new RoadIslandActivity(1, 1);
+            RoadNetworkGenerator.IslandActivity = activity.Claim(Tag, island.Destinations().Count);
+        }
+        RoadNetworkGenerator.RouteCheckpoint = route =>
+        {
+            rows.Add(Built(activity));
+            if (rows.Count != stopAt) return;
+            kept = (route.Encode(), IslandImage.Capture(Tag));
+            throw new OperationCanceledException("stopped at a checkpoint");
+        };
+        CrossIslandReads.Current = Tag;
+        try
+        {
+            Claimed();
+            try { RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, island.Destinations(), island.Rules, replace: null, islandId: 24); }
+            catch (OperationCanceledException) when (kept is var (route, image))
+            {
+                NewProcess(world, island);
+                IslandImage.Restore(Tag, image, island.Rules);
+                CrossIslandReads.Current = Tag;
+                Claimed();
+                RoadNetworkGenerator.BeforeRoadStorage = () => first ??= (Progress(activity),
+                    island.Destinations().Count(d => RoadNetworkGenerator.Reached(d.position, d.radius, island.Rules, d.name)));
+                RoadNetworkGenerator.GenerateRoutedRoads(null, 0f, new List<(string, Vector3, float)>(), island.Rules, replace: null, islandId: 24,
+                    resume: RoadNetworkGenerator.IslandRoute.Decode(route));
+            }
+        }
+        finally { RoadNetworkGenerator.BeforeRoadStorage = null; RoadNetworkGenerator.IslandActivity = null; CrossIslandReads.Current = 0; }
+        rows.Add(Built(activity));
+        return (rows, first);
+    });
+
+    /// <summary>An island that builds on from a checkpoint shows what that checkpoint holds before its next road is stored, and counts on
+    /// from there: at every later checkpoint, and at its end, its row says what it says without a stop.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIslandBuiltOnFromACheckpointShowsWhatItHoldsAndCountsOnFromThere(bool structures)
+    {
+        Island island = structures ? WithStructures : Plain;
+        var (whole, _) = Rows(island, 0);
+        Row end = whole[whole.Count - 1];
+        Assert.Equal(end.Destinations, end.Processed);
+        Assert.True(end.Metres > 0);
+        if (structures) Assert.True(end.Bridges > 0 && end.Staircases > 0, $"{end}");
+        int went = 0;
+        for (int stop = 1; stop < whole.Count; stop++)
+        {
+            var (rows, first) = Rows(island, stop);
+            Assert.Equal(whole.Skip(stop), rows.Skip(stop));
+            if (first is not var (row, reached)) continue;
+            went++;
+            Row at = whole[stop - 1];
+            Assert.Equal((at.Metres, at.Bridges, at.Staircases), (Math.Round(row.Kilometres * 1000, 1), row.Bridges, row.Staircases));
+            Assert.InRange(row.Processed, at.Processed, (whole.Skip(stop).FirstOrDefault(r => r.Metres > at.Metres) ?? end).Processed);
+            Assert.Equal(reached, row.Reached);
+            Assert.True(row.Unreached <= row.Processed, $"{row.Unreached} unreached of {row.Processed}");
+        }
+        Assert.True(went > 0, "no resumed routing stored a road");
+    }
+
+    /// <summary>
     /// The island routed with its checkpoints written by the writer (CheckpointWriter.Island) to a store in
     /// <paramref name="directory"/>; killed as checkpoint <paramref name="killAt"/> (0: never) reaches <paramref name="step"/> of its
     /// write ("flushed": on the disk, not yet in place; "replaced": in place, not yet acknowledged), then built on in a new process
@@ -216,8 +311,8 @@ public class IslandRouteTests
             var save = new Guid("00010203-0405-0607-0809-0a0b0c0d0e0f");
             CheckpointWriter.NewBuildForTests = () => build;
             CheckpointWriter.Open(new CheckpointStore(directory, run), loaded: null);
-            Assert.Null(CheckpointWriter.BuildsOn(Tag, inputsHold: true));
-            CheckpointWriter.Saved(save, (_, _) => true);
+            Assert.Null(CheckpointWriter.BuildsOn(Tag));
+            CheckpointWriter.Saved(save, _ => true);
             CheckpointStore.StepForTests = (at, kept) =>
             {
                 if (kept.Number != killAt || at != step) return;
@@ -239,7 +334,7 @@ public class IslandRouteTests
                     CheckpointStore.StepForTests = null;
                     NewProcess(world, island);
                     CheckpointWriter.Open(new CheckpointStore(directory, run), save);
-                    CheckpointStore.Kept? kept = CheckpointWriter.BuildsOn(Tag, inputsHold: true);
+                    CheckpointStore.Kept? kept = CheckpointWriter.BuildsOn(Tag);
                     resumedFrom = kept?.Number;
                     CrossIslandReads.Current = Tag;
                     using (CheckpointWriter.Island(Tag, attempt: 2, System.Threading.CancellationToken.None, after: kept?.Number ?? 0))
@@ -310,10 +405,14 @@ public class IslandRouteTests
     public void AHiddenIslandStoppedAtAnyCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop()
     {
         var (checkpoints, whole) = Route(0);
-        // The fixture reaches every kind of checkpoint: the planner's round priced, between two of its legs, and the stitch
+        // The fixture reaches every kind of checkpoint: the planner's round being priced, a leg that wrote nothing, the round priced, between two of its legs, and the stitch
         // between two pairs with more to go.
         Assert.True(checkpoints.Count(c => c.Phase == RoadNetworkGenerator.IslandRoute.Phase.Plan && c.MidRound) >= 2, Kinds(checkpoints));
         Assert.Contains(checkpoints, c => c.Phase == RoadNetworkGenerator.IslandRoute.Phase.Stitch && c.StitchPair >= 1);
+        int pricing = checkpoints.TakeWhile(c => !c.MidRound).Count();
+        Assert.True(pricing >= 3, Kinds(checkpoints));
+        int Hints(int i) => RoadNetworkGenerator.IslandRoute.Decode(checkpoints[i].Route).Hints.Count;
+        Assert.Contains(Enumerable.Range(pricing + 1, checkpoints.Count - pricing - 1), i => Hints(i) == Hints(i - 1));
         Assert.NotEmpty(whole.Points);
         Assert.False(checkpoints[0].Image.SequenceEqual(whole.Image));
 
@@ -334,6 +433,31 @@ public class IslandRouteTests
                 Assert.True(checkpoints[i].Image.SequenceEqual(after[i].Image), $"{at}: checkpoint {i + 1}'s image differs");
             }
         }
+    }
+
+    /// <summary>An island whose pairs several threads price at once, stopped while they do: every pair its checkpoint says was asked has
+    /// its price in it, and the routing resumed from it ends with the network built without a stop.</summary>
+    [Fact]
+    public void AnIslandStoppedWhileSeveralThreadsPriceItResumesToTheNetworkBuiltWithoutAStop()
+    {
+        var (_, whole) = Route(0);
+        t_pricers = 4;
+        try
+        {
+            var (checkpoints, _) = Route(0);
+            Assert.False(checkpoints[0].MidRound);
+            foreach (Checkpoint c in checkpoints.TakeWhile(c => !c.MidRound))
+            {
+                var route = RoadNetworkGenerator.IslandRoute.Decode(c.Route);
+                Assert.True(route.Pricing);
+                Assert.All(route.Asked.Where(a => a.Value.HasValue), a => Assert.Equal(a.Value, route.Prices[a.Key]));
+            }
+            var (_, ended) = Route(1);
+            Assert.True(whole.Image.SequenceEqual(ended.Image));
+            Assert.True(whole.Points.SequenceEqual(ended.Points));
+            Assert.True(whole.Laid.SequenceEqual(ended.Laid));
+        }
+        finally { t_pricers = 0; }
     }
 
     /// <summary>What differs between the routing stopped at <paramref name="stop"/> and resumed, and the one without a stop: its
@@ -358,21 +482,25 @@ public class IslandRouteTests
     /// <summary>
     /// The same on an island holding every store: its roads cross a river on bridges and climb a scarp on staircases, so its
     /// image holds crossings, staircases with the plans and kits they were laid from, the cells its roads climbed. Stopped at
-    /// any checkpoint and resumed in a new process it ends as without a stop, every later checkpoint byte for byte. The one store
+    /// the first or the last checkpoint of any kind and resumed in a new process it ends as without a stop, every later checkpoint byte for byte. The one store
     /// the image does not keep (the laid layout a key gives, IslandImage.LaidLayoutsNotKept) is laid out again
     /// after a resume, so a resume may differ only where a later road of the island asks such a key again; here one is not
     /// kept at the last two stops and no later road asks it, so every stop is identical.
     /// </summary>
     [Fact]
-    public void AnIslandWithStaircasesAndBridgesStoppedAtAnyCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop()
+    public void AnIslandWithStaircasesAndBridgesStoppedAtAnyKindOfCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop()
     {
         var (checkpoints, whole) = Route(WithStructures, 0);
         Assert.True(whole.Staircases > 0, $"no staircase ({Kinds(checkpoints)})");
         Assert.True(whole.Bridges > 0, $"no bridge ({Kinds(checkpoints)})");
         Assert.True(checkpoints.Count >= 3, Kinds(checkpoints));
 
+        // Each stop builds the rest of the island again: the first and the last of each kind of step, with and without a laid
+        // layout that is not kept. A smaller island is stopped at every one of its steps.
+        var stops = Enumerable.Range(1, checkpoints.Count).GroupBy(n => (checkpoints[n - 1].Phase, checkpoints[n - 1].LayoutsNotKept > 0))
+            .SelectMany(kind => new[] { kind.First(), kind.Last() }).Distinct().OrderBy(n => n);
         var report = new List<string>();
-        for (int stop = 1; stop <= checkpoints.Count; stop++)
+        foreach (int stop in stops)
         {
             var (after, ended) = Route(WithStructures, stop);
             if (Differs(checkpoints, whole, stop, after, ended) is string d)
@@ -383,6 +511,29 @@ public class IslandRouteTests
         // The store a checkpoint does not keep is reached here (a laid layout not kept at a stop) and no later road of this
         // island asks its key again, so its resumes are whole; an island whose later road does may differ from a build without a stop.
         Assert.Contains(checkpoints, c => c.LayoutsNotKept > 0);
+    }
+
+    /// <summary>The searches a later one goes on from (RoadPathfinder.Resumed.cs) are not in a checkpoint: a resumed island starts
+    /// with none, and ends with the network it does with them, and without any.</summary>
+    [Fact]
+    public void AnIslandResumedWithoutTheSearchesItCouldGoOnFromEndsTheSame()
+    {
+        long resumed = 0;
+        try
+        {
+            RoadPathfinder.t_leastResumed = int.MaxValue;
+            var (checkpoints, whole) = Route(WithStructures, 0);
+            Assert.Equal(0, s_resumed);
+            RoadPathfinder.t_leastResumed = 1;
+            foreach (int stop in new[] { 0, 1, (checkpoints.Count + 1) / 2, checkpoints.Count })
+            {
+                var (after, ended) = Route(WithStructures, stop);
+                resumed += s_resumed;
+                Assert.Null(Differs(checkpoints, whole, stop, after, ended));
+            }
+        }
+        finally { RoadPathfinder.t_leastResumed = null; }
+        Assert.True(resumed > 0, "no search went on from an earlier one");
     }
 
     /// <summary>Negative control: a resume that begins its stitch again (reading the network as it stands, not as the stitch
@@ -403,7 +554,7 @@ public class IslandRouteTests
     public void ACheckpointOfAnotherCodecIslandOrCutShortIsRefused()
     {
         var (checkpoints, _) = Route(0);
-        var c = checkpoints[checkpoints.Count / 2];
+        var c = checkpoints[checkpoints.Count - 1];
         var other = (byte[])c.Route.Clone(); other[0] ^= 1;
         Assert.Throws<System.IO.InvalidDataException>(() => RoadNetworkGenerator.IslandRoute.Decode(other));
         Assert.ThrowsAny<Exception>(() => RoadNetworkGenerator.IslandRoute.Decode(c.Route.Take(c.Route.Length - 1).ToArray()));

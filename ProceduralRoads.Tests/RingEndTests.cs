@@ -80,7 +80,7 @@ public sealed class RingEndTests : IDisposable
         float ring = RoadNetworkGenerator.KeepOutEdge(Centre, Radius, 4f);
         var path = new List<Vector2> { new(0f, 120f), new(0f, ring) };
         var plan = new RoadSpatialGrid.PlannedPath(path, new List<float> { 50f, 50f },
-            new List<RoadPointDebugInfo> { default, default }, 4f, 120f - ring, false);
+            4f, 120f - ring, false);
         var road = new RoadNetworkGenerator.PlannedRoad
         {
             Path = path, Plans = new List<RoadSpatialGrid.PlannedPath> { plan }, EndCenter = Centre,

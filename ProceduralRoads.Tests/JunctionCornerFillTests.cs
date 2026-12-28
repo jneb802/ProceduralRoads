@@ -156,7 +156,7 @@ public class JunctionCornerFillTests
         var points = list.Select(p => new Vector2(p.x, p.z)).ToList();
         float length = 0f;
         for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.y).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), Width, length, false);
+        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.y).ToList(), Width, length, false);
     }
 
     private static float Off(Vector2 q, Vector3[] road) => road.Min(p => Vector2.Distance(q, new Vector2(p.x, p.z)));

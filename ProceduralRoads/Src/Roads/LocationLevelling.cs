@@ -98,6 +98,9 @@ public static class LocationLevelling
     public static System.Action? Prime;
     internal static System.Func<RoadPreparation,System.Collections.Generic.IEnumerable<bool>>? PrimeIncremental;
     internal static System.Func<bool>? CanPrimeIncrementally;
+    /// <summary>The locations' footprint index alone, built as a preparation's steps, a location prefab a step
+    /// (LocationPrefabLevelling.PrimeFootprintSteps); null where the game's prefabs are not read.</summary>
+    internal static System.Func<RoadPreparation, System.Collections.Generic.IEnumerable<bool>>? PrimeFootprints;
 
     /// <summary>Set once Prime has run, on the main thread, before any island
     /// worker starts; cleared when they are all finished.
@@ -164,6 +167,16 @@ public static class LocationLevelling
                 $"'{what}' was not prepared before road generation started, and cannot be read now: " +
                 "roads near it meet natural terrain. This is a gap in preparation, not in the world.");
         return true;
+    }
+
+    private static readonly System.Collections.Generic.HashSet<string> m_unread = new();
+
+    /// <summary>A location's prefab, or a part of one, that could not be read, and what its roads do without it
+    /// (<paramref name="without"/>): a warning, once a prefab and consequence for as long as the game runs.</summary>
+    internal static void WarnUnread(string prefab, string without, System.Exception? error = null)
+    {
+        lock (m_reportGate) if (!m_unread.Add(prefab + ": " + without)) return;
+        ProceduralRoadsPlugin.ProceduralRoadsLogger?.LogWarning($"Could not read {prefab} ({(error == null ? "it did not load" : error.GetType().Name + ": " + error.Message)}): {without}");
     }
 
     public static float CentreHeight(Vector2 centre, WorldGenerator world)

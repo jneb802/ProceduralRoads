@@ -47,7 +47,7 @@ public class EndpointRampTests
             var heights = new System.Collections.Generic.List<float>();
             var xs = new System.Collections.Generic.List<float>();
             for (float x = -200f; x <= 200f; x += 1f) { xs.Add(x); heights.Add(world.GetHeight(x, 0f)); }
-            var smoothed = RoadSpatialGrid.SmoothHeights(heights, RoadSpatialGrid.SmoothingWindow(4f, rules), out _);
+            var smoothed = RoadSpatialGrid.SmoothHeights(heights, RoadSpatialGrid.SmoothingWindow(4f, rules));
             Assert.Equal(heights.Count, smoothed.Count);
 
             foreach (float end in new[] { -200f, 200f })

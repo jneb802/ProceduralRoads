@@ -26,7 +26,7 @@ namespace ProceduralRoads;
 /// climbing stair, joined to nothing, has no finish laid: a miss. The ends are found along the walk (each walked piece's
 /// neighbours, the pieces its edges step onto), not by distance: a switchback's upper flight passes back by its foot.</para>
 /// </summary>
-public static class StairEnds
+public static partial class StairEnds
 {
     /// <summary>What the end rule chooses from the drop off the last stair.</summary>
     public enum Case { Floor, Reverse, StepBack, Short }
@@ -163,11 +163,14 @@ public static class StairEnds
     internal static FloorEdge Exit((float backLeft, float backRight, float farLeft, float farRight) d, float? over, Func<FloorEdge, bool>? joined,
         Func<float, float, bool>? also = null, float width = StairWidth.TwoStairsMetres, float depth = StairLayout.PieceRun)
     {
-        bool Takes(FloorEdge e, float a, float b) => (joined == null || !joined(e)) && EdgeIn(a, b, over) && (also == null || also(a, b));
-        foreach (FloorEdge e in StraightOnOnly(width, depth) ? new[] { FloorEdge.Front } : new[] { FloorEdge.Front, FloorEdge.Right, FloorEdge.Left })
+        if ((joined == null || !joined(FloorEdge.Front)) && EdgeIn(d.farLeft, d.farRight, over) && (also == null || also(d.farLeft, d.farRight)))
+            return FloorEdge.Front;
+        if (!StraightOnOnly(width, depth))
         {
-            var (a, b) = Corners(d, e);
-            if (Takes(e, a, b)) return e;
+            if ((joined == null || !joined(FloorEdge.Right)) && EdgeIn(d.backRight, d.farRight, over) && (also == null || also(d.backRight, d.farRight)))
+                return FloorEdge.Right;
+            if ((joined == null || !joined(FloorEdge.Left)) && EdgeIn(d.backLeft, d.farLeft, over) && (also == null || also(d.backLeft, d.farLeft)))
+                return FloorEdge.Left;
         }
         return FloorEdge.None;
     }
@@ -221,12 +224,12 @@ public static class StairEnds
         disagree = !float.IsNaN(d.farLeft) && !float.IsNaN(d.farRight) && CaseOf(d.farLeft) != CaseOf(d.farRight);
         if (Exit(d, width: width) != FloorEdge.None) return Case.Floor;
         static bool Off(float v) => !float.IsNaN(v) && CaseOf(v) != Case.Floor;
-        foreach (var (a, b) in new[] { (d.farLeft, d.farRight), (d.backLeft, d.backRight) })
-        {
-            if (Off(a) && Off(b)) return CaseOf(Gentler(a, b));
-            if (Off(a)) return CaseOf(a);
-            if (Off(b)) return CaseOf(b);
-        }
+        if (Off(d.farLeft) && Off(d.farRight)) return CaseOf(Gentler(d.farLeft, d.farRight));
+        if (Off(d.farLeft)) return CaseOf(d.farLeft);
+        if (Off(d.farRight)) return CaseOf(d.farRight);
+        if (Off(d.backLeft) && Off(d.backRight)) return CaseOf(Gentler(d.backLeft, d.backRight));
+        if (Off(d.backLeft)) return CaseOf(d.backLeft);
+        if (Off(d.backRight)) return CaseOf(d.backRight);
         return Case.Floor;
     }
 
@@ -271,12 +274,17 @@ public static class StairEnds
         var (l, r) = Drops(edge, outward, height, length, ground);
         off = float.NaN;
         float worst = -1f;
-        foreach (float d in new[] { l, r })
+        if (!float.IsNaN(l))
         {
-            if (float.IsNaN(d)) continue;
-            float miss = InBand(d, over) ? 0f
-                : Mathf.Min(FloatBits.Abs(StairLayout.PastStep(d, 0f)), FloatBits.Abs(over is float o ? d + o : StairLayout.PastStep(-d, 0f)));
-            if (miss > worst) { worst = miss; off = -d; }
+            float miss = InBand(l, over) ? 0f
+                : Mathf.Min(FloatBits.Abs(StairLayout.PastStep(l, 0f)), FloatBits.Abs(over is float o ? l + o : StairLayout.PastStep(-l, 0f)));
+            if (miss > worst) { worst = miss; off = -l; }
+        }
+        if (!float.IsNaN(r))
+        {
+            float miss = InBand(r, over) ? 0f
+                : Mathf.Min(FloatBits.Abs(StairLayout.PastStep(r, 0f)), FloatBits.Abs(over is float o ? r + o : StairLayout.PastStep(-r, 0f)));
+            if (miss > worst) { worst = miss; off = -r; }
         }
         return EdgeIn(l, r, over);
     }
@@ -350,14 +358,16 @@ public static class StairEnds
         /// <summary>Whether this stair is sunk in <paramref name="ground"/> on purpose, a foot's (<see cref="Read"/>): its high edge no
         /// more than a step over the ground there (at or under it), and its low edge more than a step under it across its middle
         /// and both sides. Both one-sided bands of the step, not a walk between two heights.</summary>
+        private static readonly float[] s_sunkSides = { 0f, -0.8f, 0.8f };
+
         public bool Sunk(Func<float, float, float> ground)
         {
             Vector2 hi = At(Depth, 0f);
             float g = ground(hi.x, hi.y);
             if (float.IsNaN(g) || !StairLayout.WithinStepOver(Walk(Depth), g)) return false;
-            foreach (float side in new[] { 0f, -0.8f, 0.8f })
+            for (int i = 0; i < s_sunkSides.Length; i++)
             {
-                Vector2 lo = At(0f, side * Across / 2f);
+                Vector2 lo = At(0f, s_sunkSides[i] * Across / 2f);
                 float gl = ground(lo.x, lo.y);
                 if (!float.IsNaN(gl) && StairLayout.WithinStepUnder(Walk(0f), gl)) return false;
             }
@@ -365,31 +375,30 @@ public static class StairEnds
         }
         /// <summary>Three points along an edge (0 front, 1 back, 2 left, 3 right), its way out, the walking heights there and
         /// its length.</summary>
-        public (Vector2[] at, Vector2 outward, float[] heights, float length) Edge(int e)
+        public FootEdge Edge(int e)
         {
-            float[] t = { -0.8f, 0f, 0.8f };
             if (e <= 1)
             {
                 float along = e == 0 ? Depth : 0f;
-                Foot me = this;
-                return (t.Select(k => me.At(along, k * me.Across / 2f)).ToArray(), e == 0 ? Dir : -Dir, new[] { Walk(along), Walk(along), Walk(along) }, Across);
+                float h = Walk(along);
+                return new FootEdge(
+                    At(along, -0.8f * Across / 2f),
+                    At(along, 0f * Across / 2f),
+                    At(along, 0.8f * Across / 2f),
+                    e == 0 ? Dir : -Dir,
+                    h, h, h, Across);
             }
             float sd = e == 3 ? 1f : -1f;
-            float[] al = { 0.1f * Depth, 0.5f * Depth, 0.9f * Depth };
-            Foot f = this;
-            return (al.Select(a => f.At(a, sd * f.Across / 2f)).ToArray(), Right * sd, al.Select(a => f.Walk(a)).ToArray(), Depth);
+            float a0 = 0.1f * Depth, a1 = 0.5f * Depth, a2 = 0.9f * Depth;
+            return new FootEdge(
+                At(a0, sd * Across / 2f),
+                At(a1, sd * Across / 2f),
+                At(a2, sd * Across / 2f),
+                Right * sd,
+                Walk(a0), Walk(a1), Walk(a2), Depth);
         }
-        /// <summary>Whether a walker steps between this piece and <paramref name="other"/> either way (<see cref="Meets"/>), each
-        /// pair's answer kept on the first asked: the layout search keeps a piece's footprint and asks again of the same pairs.</summary>
-        public bool Joins(Foot other)
-        {
-            if (m_joins != null)
-                foreach (var (o, j) in m_joins) if (ReferenceEquals(o, other)) return j;
-            bool joins = Meets(other) || other.Meets(this);
-            (m_joins ??= new List<(Foot, bool)>(8)).Add((other, joins));
-            return joins;
-        }
-        private List<(Foot other, bool joins)>? m_joins;
+        /// <summary>Whether a walker steps between this piece and <paramref name="other"/> either way (<see cref="Meets"/>).</summary>
+        public bool Joins(Foot other) => Meets(other) || other.Meets(this);
         /// <summary>Whether a walker on this piece steps across one of its edges onto <paramref name="other"/>.</summary>
         public bool Meets(Foot other)
         {
@@ -421,6 +430,26 @@ public static class StairEnds
         }
     }
 
+    internal readonly struct FootEdge
+    {
+        public readonly Vector2 P0, P1, P2, Outward;
+        public readonly float H0, H1, H2, Length;
+        public FootEdge(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 outward, float h0, float h1, float h2, float length) =>
+            (P0, P1, P2, Outward, H0, H1, H2, Length) = (p0, p1, p2, outward, h0, h1, h2, length);
+        public Vector2 At(int i) => i == 0 ? P0 : i == 1 ? P1 : P2;
+        public float Height(int i) => i == 0 ? H0 : i == 1 ? H1 : H2;
+    }
+
+    private static bool CoveredByOther(List<Foot> walked, List<Foot> buried, Foot self, Vector2 probe, float height)
+    {
+        for (int i = 0; i < walked.Count; i++)
+        {
+            Foot w = walked[i];
+            if (!ReferenceEquals(w, self) && !buried.Contains(w) && w.Covers(probe, height)) return true;
+        }
+        return false;
+    }
+
     /// <summary>The edge <paramref name="e"/> (0 front, 1 back) of the row lane piece <paramref name="p"/> stands in, at a
     /// staircase <paramref name="width"/> wide (StairLanes: pieces of one kind and heading on one height, back edges on one
     /// line, within the staircase's width of it): its middle and its length across the row. Null where a lane's edge there is
@@ -428,15 +457,16 @@ public static class StairEnds
     private static (Vector2 middle, float length)? RowEdge(Foot p, int e, List<Foot> walked, List<Foot> buried, float width)
     {
         float lo = -p.Across / 2f, hi = p.Across / 2f;
-        foreach (Foot f in walked)
+        for (int i = 0; i < walked.Count; i++)
         {
+            Foot f = walked[i];
             if (ReferenceEquals(f, p) || buried.Contains(f) || f.Stair != p.Stair || Vector2.Dot(f.Dir, p.Dir) < 0.999f
                 || FloatBits.Abs(f.Height - p.Height) > 0.01f) continue;
             var (along, side) = p.Local(f.Back);
             if (FloatBits.Abs(along) > 0.01f || FloatBits.Abs(side) >= width) continue;
-            var (at, o, hs, _) = f.Edge(e);
-            Vector2 middle = at[1] + o * StairLayout.EndReach;
-            if (walked.Any(w => !ReferenceEquals(w, f) && !buried.Contains(w) && w.Covers(middle, hs[1]))) return null;
+            FootEdge fe = f.Edge(e);
+            Vector2 middle = fe.P1 + fe.Outward * StairLayout.EndReach;
+            if (CoveredByOther(walked, buried, f, middle, fe.H1)) return null;
             lo = Mathf.Min(lo, side - f.Across / 2f);
             hi = Mathf.Max(hi, side + f.Across / 2f);
         }
@@ -458,8 +488,9 @@ public static class StairEnds
         for (int k = 1; k < rows; k++)
         {
             Foot? behind = null;
-            foreach (Foot q in walked)
+            for (int i = 0; i < walked.Count; i++)
             {
+                Foot q = walked[i];
                 if (ReferenceEquals(q, p) || buried.Contains(q) || q.Stair || Vector2.Dot(q.Dir, p.Dir) < 0.999f
                     || FloatBits.Abs(q.Height - p.Height) > 0.01f) continue;
                 var (along, side) = last.Local(q.Back);
@@ -468,9 +499,9 @@ public static class StairEnds
                 break;
             }
             if (behind == null) return null;
-            var (at, o, hs, _) = behind.Edge(e);
-            Vector2 middle = at[1] + o * StairLayout.EndReach;
-            if (walked.Any(w => !ReferenceEquals(w, behind) && !buried.Contains(w) && w.Covers(middle, hs[1]))) return null;
+            FootEdge fe = behind.Edge(e);
+            Vector2 middle = fe.P1 + fe.Outward * StairLayout.EndReach;
+            if (CoveredByOther(walked, buried, behind, middle, fe.H1)) return null;
             last = behind;
         }
         return (p.At((2 - rows) * p.Depth / 2f, sd * p.Across / 2f), rows * p.Depth);
@@ -481,14 +512,19 @@ public static class StairEnds
     /// the walk does not reach it.</summary>
     private static int[] Hops(List<int>[] next, int start)
     {
-        var hops = Enumerable.Repeat(-1, next.Length).ToArray();
-        var queue = new Queue<int>();
+        var hops = new int[next.Length];
+        for (int i = 0; i < hops.Length; i++) hops[i] = -1;
+        var queue = new Queue<int>(next.Length);
         hops[start] = 0; queue.Enqueue(start);
         while (queue.Count > 0)
         {
             int i = queue.Dequeue();
-            foreach (int j in next[i])
+            List<int> adj = next[i];
+            for (int k = 0; k < adj.Count; k++)
+            {
+                int j = adj[k];
                 if (hops[j] < 0) { hops[j] = hops[i] + 1; queue.Enqueue(j); }
+            }
         }
         return hops;
     }
@@ -596,69 +632,180 @@ public static class StairEnds
     /// </summary>
     public static List<End> Read(StairRun run, Func<float, float, float> ground, RoadRules rules, IReadOnlyList<StructurePiece>? others = null)
     {
-        var ends = new List<End>();
-        var walked = run.Pieces.Where(p => p.Walked).Select(p => new Foot(StairRun.PieceOf(p))).ToList();
+        var ends = new List<End>(2);
+        var walked = new List<Foot>(run.Pieces.Count);
+        var walkedPieces = new List<StairPiece>(run.Pieces.Count);
+        for (int i = 0; i < run.Pieces.Count; i++)
+        {
+            StructurePiece sp = run.Pieces[i];
+            if (!sp.Walked) continue;
+            StairPiece piece = StairRun.PieceOf(sp);
+            walkedPieces.Add(piece);
+            walked.Add(new Foot(piece));
+        }
         if (walked.Count == 0) return ends;
-        var beside = (others ?? Array.Empty<StructurePiece>()).Where(p => p.Walked).Select(p => new Foot(StairRun.PieceOf(p))).ToList();
+        var beside = others != null && others.Count > 0 ? new List<Foot>(others.Count) : new List<Foot>(0);
+        if (others != null)
+        {
+            for (int i = 0; i < others.Count; i++)
+                if (others[i].Walked) beside.Add(new Foot(StairRun.PieceOf(others[i])));
+        }
         // The finished ground under the roads, where the ground is read with the roads on it (WithRoads): a road is met only
         // where a walker stands on it (OnARoad).
         Func<float, float, float>? under = (ground.Target as OnRoads)?.Under;
         StairEnd[] meets = run.Ends;
         // The walk: each piece's neighbours, and each end's first piece (the one nearest where the end was recorded).
         var next = new List<int>[walked.Count];
+        for (int i = 0; i < walked.Count; i++) next[i] = new List<int>(4);
         for (int i = 0; i < walked.Count; i++)
         {
-            next[i] = new List<int>();
-            for (int j = 0; j < walked.Count; j++)
-                if (i != j && Vector2.Distance(walked[i].Centre, walked[j].Centre) <= WalkJoinReach
-                    && (walked[i].Meets(walked[j]) || walked[j].Meets(walked[i]))) next[i].Add(j);
+            Foot wi = walked[i];
+            for (int j = i + 1; j < walked.Count; j++)
+            {
+                Foot wj = walked[j];
+                if (Vector2.Distance(wi.Centre, wj.Centre) <= WalkJoinReach && (wi.Meets(wj) || wj.Meets(wi)))
+                {
+                    next[i].Add(j);
+                    next[j].Add(i);
+                }
+            }
         }
         // The walk's units: a staircase wider than a stair is read row by row, a row's lanes one unit (StairLayout.LaneRows,
         // StairLanes: its lanes side by side, one walk), every other walked piece (a 2 m staircase's every piece, a turn's
         // filler, a lone floor) a unit of its own. The walk steps from unit to unit: read piece by piece, it would step across a
         // row's lanes as well as along them, so a row's far lane would stand a hop further than its near one, and the order of a
         // 4 m end's pieces would turn on float noise. A 2 m staircase's units are its pieces, by construction.
-        var (laneWalks, laneRows) = StairLayout.LaneRows(walked.Select(f => f.Piece).ToList(), run.Width);
-        int[] unitOf = Enumerable.Repeat(-1, walked.Count).ToArray();
-        var units = new List<List<int>>();
-        foreach (List<int> row in laneRows)
-            if (row.Count > 1 && row.All(k => unitOf[k] < 0)) { foreach (int k in row) unitOf[k] = units.Count; units.Add(row.OrderBy(k => k).ToList()); }
-        for (int i = 0; i < walked.Count; i++) if (unitOf[i] < 0) { unitOf[i] = units.Count; units.Add(new List<int> { i }); }
+        var (laneWalks, laneRows) = StairLayout.LaneRows(walkedPieces, run.Width);
+        var unitOf = new int[walked.Count];
+        for (int i = 0; i < unitOf.Length; i++) unitOf[i] = -1;
+        var units = new List<List<int>>(walked.Count);
+        for (int r = 0; r < laneRows.Count; r++)
+        {
+            List<int> row = laneRows[r];
+            if (row.Count <= 1) continue;
+            bool free = true;
+            for (int k = 0; k < row.Count; k++) if (unitOf[row[k]] >= 0) { free = false; break; }
+            if (!free) continue;
+            int id = units.Count;
+            var sortedRow = new List<int>(row.Count);
+            for (int k = 0; k < row.Count; k++) { unitOf[row[k]] = id; sortedRow.Add(row[k]); }
+            sortedRow.Sort();
+            units.Add(sortedRow);
+        }
+        for (int i = 0; i < walked.Count; i++) if (unitOf[i] < 0) { unitOf[i] = units.Count; units.Add(new List<int>(1) { i }); }
         var unitNext = new List<int>[units.Count];
         for (int u = 0; u < units.Count; u++)
-            unitNext[u] = units[u].SelectMany(i => next[i]).Select(j => unitOf[j]).Where(v => v != u).Distinct().OrderBy(v => v).ToList();
-        Vector2 UnitCentre(int u) => units[u].Aggregate(new Vector2(0f, 0f), (s, i) => s + walked[i].Centre) * (1f / units[u].Count);
+        {
+            var adj = new List<int>(4);
+            List<int> members = units[u];
+            for (int m = 0; m < members.Count; m++)
+            {
+                List<int> ni = next[members[m]];
+                for (int k = 0; k < ni.Count; k++)
+                {
+                    int v = unitOf[ni[k]];
+                    if (v != u && !adj.Contains(v)) adj.Add(v);
+                }
+            }
+            adj.Sort();
+            unitNext[u] = adj;
+        }
+        var unitCentres = new Vector2[units.Count];
+        for (int u = 0; u < units.Count; u++)
+        {
+            List<int> members = units[u];
+            Vector2 s = new(0f, 0f);
+            for (int m = 0; m < members.Count; m++) s += walked[members[m]].Centre;
+            unitCentres[u] = s * (1f / members.Count);
+        }
         // An end recorded on the edge between two units (a deck flight's foot on its sunk stair's high edge, StructureEnds.ShortFlight:
         // the stair under the road and the one off it equally near) is the outer one's: of the pieces as near, the one furthest from
         // the other end. Read by the nearer alone, a two-row flight's foot fell on float noise onto its top row, and its top was
         // read off the sunk row, "2 stairs down" laid past it and a gap off the deck.
         int FirstOf(int n)
         {
-            float near = Enumerable.Range(0, walked.Count).Min(i => Vector2.Distance(walked[i].Centre, meets[n].Meet));
-            return unitOf[Enumerable.Range(0, walked.Count).Where(i => Vector2.Distance(walked[i].Centre, meets[n].Meet) <= near + 0.01f)
-                .OrderByDescending(i => Vector2.Distance(walked[i].Centre, meets[1 - n].Meet)).First()];
+            Vector2 meetN = meets[n].Meet, meetOther = meets[1 - n].Meet;
+            float near = float.PositiveInfinity;
+            for (int i = 0; i < walked.Count; i++)
+            {
+                float d = Vector2.Distance(walked[i].Centre, meetN);
+                if (d < near) near = d;
+            }
+            float limit = near + 0.01f;
+            int bestIdx = -1;
+            float bestFar = float.NegativeInfinity;
+            for (int i = 0; i < walked.Count; i++)
+            {
+                if (Vector2.Distance(walked[i].Centre, meetN) > limit) continue;
+                float far = Vector2.Distance(walked[i].Centre, meetOther);
+                if (bestIdx < 0 || far > bestFar) { bestIdx = i; bestFar = far; }
+            }
+            return unitOf[bestIdx];
         }
-        int[] first = { FirstOf(0), FirstOf(1) };
-        int[][] hops = first.Select(s => Hops(unitNext, s)).ToArray();
+        int first0 = FirstOf(0), first1 = FirstOf(1);
+        int[] hops0 = Hops(unitNext, first0), hops1 = Hops(unitNext, first1);
         // From each end inward, unit by unit: the units furthest along the walk from the other end first (a crest's two stairs
         // or a stair down laid past the point the end was recorded at come before the stair they are laid off), then nearest
         // where the end was recorded; where the walk does not join the two ends, by distance from where the end was recorded,
         // as laid.
-        bool joined = hops[0][first[1]] >= 0;
-        List<int> Order(int n) => joined
-            ? Enumerable.Range(0, units.Count).Where(u => hops[1 - n][u] >= 0)
-                .OrderByDescending(u => hops[1 - n][u]).ThenBy(u => Vector2.Distance(UnitCentre(u), meets[n].Meet)).ToList()
-            : Enumerable.Range(0, units.Count).OrderBy(u => Vector2.Distance(UnitCentre(u), meets[n].Meet)).ToList();
-        var order = new[] { Order(0), Order(1) };
-        float Mean(List<int> unitSeq) => unitSeq.SelectMany(u => units[u]).Take(3).Average(i => walked[i].Piece.Position.y);
+        bool joined = hops0[first1] >= 0;
+        List<int> Order(int n, int[] otherHops)
+        {
+            Vector2 meetN = meets[n].Meet;
+            var list = new List<int>(units.Count);
+            if (joined)
+            {
+                for (int u = 0; u < units.Count; u++) if (otherHops[u] >= 0) list.Add(u);
+                list.Sort((a, b) =>
+                {
+                    int c = otherHops[b].CompareTo(otherHops[a]);
+                    if (c != 0) return c;
+                    c = Vector2.Distance(unitCentres[a], meetN).CompareTo(Vector2.Distance(unitCentres[b], meetN));
+                    return c != 0 ? c : a.CompareTo(b);
+                });
+            }
+            else
+            {
+                for (int u = 0; u < units.Count; u++) list.Add(u);
+                list.Sort((a, b) =>
+                {
+                    int c = Vector2.Distance(unitCentres[a], meetN).CompareTo(Vector2.Distance(unitCentres[b], meetN));
+                    return c != 0 ? c : a.CompareTo(b);
+                });
+            }
+            return list;
+        }
+        List<int> order0 = Order(0, hops1), order1 = Order(1, hops0);
+        float Mean(List<int> unitSeq)
+        {
+            double sum = 0;
+            int cnt = 0;
+            for (int k = 0; k < unitSeq.Count && cnt < 3; k++)
+            {
+                List<int> members = units[unitSeq[k]];
+                for (int m = 0; m < members.Count && cnt < 3; m++)
+                {
+                    sum += walked[members[m]].Piece.Position.y;
+                    cnt++;
+                }
+            }
+            return (float)(sum / cnt);
+        }
+        float mean0 = Mean(order0), mean1 = Mean(order1);
         for (int n = 0; n < 2; n++)
         {
-            List<int> unitSeq = order[n];
+            List<int> unitSeq = n == 0 ? order0 : order1;
             // The higher end is the top; level (a run of a stair or two), To's.
-            float mine = Mean(unitSeq), other = Mean(order[1 - n]);
+            float mine = n == 0 ? mean0 : mean1, other = n == 0 ? mean1 : mean0;
             var end = new End { Top = mine > other || mine == other && n == 1 };
             var buried = new List<Foot>();
-            bool AllStairs(int u) => units[u].All(i => walked[i].Stair);
+            bool AllStairs(int u)
+            {
+                List<int> members = units[u];
+                for (int m = 0; m < members.Count; m++) if (!walked[members[m]].Stair) return false;
+                return true;
+            }
+            int unitStart = 0;
             if (!end.Top)
                 // A foot's stairs sunk under the ground on purpose: their high edge at or under it (a road's surface where its
                 // road comes onto it, WithRoads), within a step, and their low edge under it by more than a step (their slope
@@ -669,31 +816,41 @@ public static class StairEnds
                 // ground falling away on the other, is walked off that side, not sunk (read at its middle alone, a foot's
                 // stair down cut into a side slope would read sunk and the foot off the stair above it, a gap). A row is
                 // sunk with every lane of it sunk.
-                while (unitSeq.Count > 1 && AllStairs(unitSeq[0]) && units[unitSeq[0]].All(i => walked[i].Sunk(ground)))
+                while (unitSeq.Count - unitStart > 1 && AllStairs(unitSeq[unitStart]))
                 {
-                    buried.AddRange(units[unitSeq[0]].Select(i => walked[i]));
-                    unitSeq = unitSeq.Skip(1).ToList();
+                    List<int> firstMembers = units[unitSeq[unitStart]];
+                    bool allSunk = true;
+                    for (int m = 0; m < firstMembers.Count; m++)
+                        if (!walked[firstMembers[m]].Sunk(ground)) { allSunk = false; break; }
+                    if (!allSunk) break;
+                    for (int m = 0; m < firstMembers.Count; m++) buried.Add(walked[firstMembers[m]]);
+                    unitStart++;
                 }
-            List<Foot> seq = unitSeq.SelectMany(u => units[u]).Select(i => walked[i]).ToList();
             // The last stair: from the end inward, the first stair row whose exit edge (its high edge at a top, its low edge at
             // a foot) faces out of the staircase, past the next unit; every floor and stair before it is laid past it, counted
             // piece by piece (a 4 m row of floors is two floors). The end is the row's exit edge's middle.
             int last = -1;
-            for (int k = 0; k < unitSeq.Count && last < 0; k++)
+            for (int k = unitStart; k < unitSeq.Count && last < 0; k++)
             {
                 List<int> members = units[unitSeq[k]];
-                if (!AllStairs(unitSeq[k])) { end.FloorsPast += members.Count(i => walked[i].Floor); continue; }
+                if (!AllStairs(unitSeq[k]))
+                {
+                    for (int m = 0; m < members.Count; m++) if (walked[members[m]].Floor) end.FloorsPast++;
+                    continue;
+                }
                 Foot p = walked[members[0]];
-                bool outFront = k + 1 >= unitSeq.Count || Vector2.Dot(UnitCentre(unitSeq[k]) - UnitCentre(unitSeq[k + 1]), p.Dir) > 0f;
+                bool outFront = k + 1 >= unitSeq.Count || Vector2.Dot(unitCentres[unitSeq[k]] - unitCentres[unitSeq[k + 1]], p.Dir) > 0f;
                 if (end.Top ? outFront : !outFront) last = k;
                 else end.StairsPast += members.Count;
             }
-            var lastRow = last >= 0 ? units[unitSeq[last]].Select(i => walked[i]).ToList() : new List<Foot>();
+            var lastRow = last >= 0 ? new List<Foot>(units[unitSeq[last]].Count) : new List<Foot>(0);
             if (last >= 0)
             {
+                List<int> lastMembers = units[unitSeq[last]];
+                for (int m = 0; m < lastMembers.Count; m++) lastRow.Add(walked[lastMembers[m]]);
                 Foot s = lastRow[0];
                 float along = end.Top ? s.Depth : 0f;
-                float mid = lastRow.Count < 2 ? 0f : Vector2.Dot(StairLanes.Joined(laneWalks, units[unitSeq[last]]).Back - s.Back, s.Right);
+                float mid = lastRow.Count < 2 ? 0f : Vector2.Dot(StairLanes.Joined(laneWalks, lastMembers).Back - s.Back, s.Right);
                 Vector2 edge = s.At(along, mid), outward = end.Top ? s.Dir : -s.Dir;
                 end.Edge = new Vector3(edge.x, s.Walk(along), edge.y);
                 float across = Mathf.Max(run.Width, s.Across);
@@ -719,28 +876,61 @@ public static class StairEnds
             bool steps = false, wet = false;
             // A way off onto the ground with no zone left to keep out of the bodies (the floors laid past reaching its depth).
             bool clearWay = false;
-            var tried = new List<Foot>();
-            int firstWalked = 0;
-            while (firstWalked < unitSeq.Count - 1 && units[unitSeq[firstWalked]].All(i => !walked[i].Stair && !walked[i].Floor)) firstWalked++;
-            for (int k = 0; k <= firstWalked; k++) tried.AddRange(units[unitSeq[k]].Select(i => walked[i]));
-            if (end.FloorsPast + end.StairsPast > 1)
-                for (int k = firstWalked + 1; k <= firstWalked + 2 && k < (last < 0 ? unitSeq.Count : last); k++) tried.AddRange(units[unitSeq[k]].Select(i => walked[i]));
-            foreach (Foot p in tried)
+            var tried = new List<Foot>(6);
+            int firstWalked = unitStart;
+            while (firstWalked < unitSeq.Count - 1)
             {
+                List<int> fm = units[unitSeq[firstWalked]];
+                bool hasWalked = false;
+                for (int m = 0; m < fm.Count; m++) if (walked[fm[m]].Stair || walked[fm[m]].Floor) { hasWalked = true; break; }
+                if (hasWalked) break;
+                firstWalked++;
+            }
+            for (int k = unitStart; k <= firstWalked; k++)
+            {
+                List<int> km = units[unitSeq[k]];
+                for (int m = 0; m < km.Count; m++) tried.Add(walked[km[m]]);
+            }
+            if (end.FloorsPast + end.StairsPast > 1)
+            {
+                int stop = last < 0 ? unitSeq.Count : last;
+                for (int k = firstWalked + 1; k <= firstWalked + 2 && k < stop; k++)
+                {
+                    List<int> km = units[unitSeq[k]];
+                    for (int m = 0; m < km.Count; m++) tried.Add(walked[km[m]]);
+                }
+            }
+            for (int ti = 0; ti < tried.Count; ti++)
+            {
+                Foot p = tried[ti];
                 // Laid past the last stair (a floor, a stair down, a turn's filler), it is the finish the rule laid where a
                 // floor off that stair would stand: read at its own corners there. The last stair itself off its edge.
                 bool laidPast = last >= 0 && !lastRow.Contains(p);
-                foreach (int e in p.Stair ? new[] { 0, 1 } : new[] { 0, 1, 2, 3 })
+                int edgeCount = p.Stair ? 2 : 4;
+                for (int e = 0; e < edgeCount; e++)
                 {
-                    var (at, o, hs, length) = p.Edge(e);
+                    FootEdge fe = p.Edge(e);
+                    Vector2 o = fe.Outward;
+                    float length = fe.Length;
                     // Only a free edge is a way off: one stepped across onto another of its own walked pieces is the walk going
                     // on, not off it, onto the next staircase or its road. Read before the joins: a foot's stair sunk a rise
                     // under its road but not buried (its start pad left out over the falling ground beside it) had its high
                     // edge, stepped across onto the stair above, read "onto its road" (the road's surface level with that edge
                     // there, over the stair above), and the foot, its bottom row standing out of the ground beside the road,
                     // was kept.
-                    if (walked.Any(w => !ReferenceEquals(w, p) && !buried.Contains(w) && w.Covers(at[1] + o * StairLayout.EndReach, hs[1]))) continue;
-                    if (at.Select((q, i) => (q, i)).Any(x => beside.Any(b => b.Covers(x.q + o * StairLayout.EndReach, hs[x.i]))))
+                    if (CoveredByOther(walked, buried, p, fe.P1 + o * StairLayout.EndReach, fe.H1)) continue;
+                    bool joinsBeside = false;
+                    if (beside.Count > 0)
+                    {
+                        for (int ci = 0; ci < 3 && !joinsBeside; ci++)
+                        {
+                            Vector2 probe = fe.At(ci) + o * StairLayout.EndReach;
+                            float h = fe.Height(ci);
+                            for (int bi = 0; bi < beside.Count; bi++)
+                                if (beside[bi].Covers(probe, h)) { joinsBeside = true; break; }
+                        }
+                    }
+                    if (joinsBeside)
                     { end.Joined = true; steps = true; walkOff = 0f; break; }
                     // Met by its road's surface level with it, within a step, just past the edge: the walker steps onto the
                     // road, as onto the next staircase (a staircase whose road climbs steeply off its end, its start pad not
@@ -751,31 +941,31 @@ public static class StairEnds
                     // road where the road starts under its third row and leaves sideways): a corner just past the
                     // edge standing on one of its own walked pieces' footprints (buried ones, a foot's sunk stairs the road runs
                     // over, aside) meets no road.
-                    int onto = OntoRoadAt(at, o, hs, under, q => !UnderOwn(q, walked, buried));
+                    int onto = OntoRoadAt(in fe, under, walked, buried);
                     // And a road met is a way off only with room beyond (RoomBeyond): its own
                     // pieces out of it; the road itself, its grade and the bodies along it, is its own planning's (no walking boxes kept
                     // out for it: a deck flight's top onto its viaduct's deck walks on between the deck's own parapets).
                     if (onto >= 0)
                     {
-                        var (zm, _) = ZoneEdge(p, e, at[1], length);
-                        if (!RoomBeyond(zm, o, hs[1], float.NaN, Depth(zm, o, laidPast && !p.Stair), onRoad: true, ground, rules, walked, buried, out string? noRoomOff))
+                        var (zm, _) = ZoneEdge(p, e, fe.P1, length);
+                        if (!RoomBeyond(zm, o, fe.H1, float.NaN, Depth(zm, o, laidPast && !p.Stair), onRoad: true, ground, rules, walked, buried, out string? noRoomOff))
                         { cramped ??= noRoomOff; onto = -1; }
                     }
                     // A foot's landing stands above the water, even if that refuses the route: a foot onto a road under the
                     // built-dry floor there, or onto ground under it, has no way off (RoadWater.BuiltDry: the water surface alone
                     // would leave a landing at 30.35 m standing in the shallows).
-                    if (onto >= 0 && !end.Top && RoadAt(at[onto] + o * StairLayout.EndReach, out float roadThere) && !RoadWater.BuiltDry(roadThere))
+                    if (onto >= 0 && !end.Top && RoadAt(fe.At(onto) + o * StairLayout.EndReach, out float roadThere) && !RoadWater.BuiltDry(roadThere))
                     { wet = true; continue; }
                     if (onto >= 0)
                     {
                         end.Joined = true; end.OntoRoad = true; steps = true; walkOff = 0f;
                         break;
                     }
-                    Vector2 middle = at[1] + o * StairLayout.EndReach;
+                    Vector2 middle = fe.P1 + o * StairLayout.EndReach;
                     // A staircase wider than a stair ends straight on across its whole width (StraightOnOnly): a lane's piece is
                     // read as its row (StairLanes: its lanes side by side, one walk), off the row's edge straight along the walk,
                     // never off a floor's side; a row with a lane's edge there walked on across opens no whole width.
-                    Vector2 edgeMiddle = at[1];
+                    Vector2 edgeMiddle = fe.P1;
                     if (StraightOnOnly(run.Width))
                     {
                         if ((e >= 2 ? SquareSide(p, e, walked, buried, run.Width) : RowEdge(p, e, walked, buried, run.Width))
@@ -794,21 +984,21 @@ public static class StairEnds
                     float off;
                     bool bare = p.Stair && !laidPast, wetExit = false;
                     // Off a bare stair, its exit's own ground is the one asked to stand dry (a foot's).
-                    bool stepped = !p.Stair ? StepsOff(back, o, hs[1], length, null, ground, out off)
-                        : laidPast ? StairEdgeMeets(back, o, hs[1], length, over, ground, out off)
-                        : StairStepsOff(overSunk ? back : edgeMiddle, o, hs[1], length, over, ground, out off, end.Top ? null : RoadWater.BuiltDry, out wetExit);
+                    bool stepped = !p.Stair ? StepsOff(back, o, fe.H1, length, null, ground, out off)
+                        : laidPast ? StairEdgeMeets(back, o, fe.H1, length, over, ground, out off)
+                        : StairStepsOff(overSunk ? back : edgeMiddle, o, fe.H1, length, over, ground, out off, end.Top ? null : RoadWater.BuiltDry, out wetExit);
                     if (wetExit) wet = true;
-                    if (stepped && !bare && !end.Top && !RoadWater.BuiltDry(hs[1] + off)) { wet = true; stepped = false; }
+                    if (stepped && !bare && !end.Top && !RoadWater.BuiltDry(fe.H1 + off)) { wet = true; stepped = false; }
                     // A way off only with room beyond it (RoomBeyond).
                     float depth = Depth(edgeMiddle, o, laidPast && !p.Stair);
-                    if (stepped && !RoomBeyond(edgeMiddle, o, hs[1], hs[1] + off, depth, onRoad: false, ground, rules, walked, buried, out string? noRoom))
+                    if (stepped && !RoomBeyond(edgeMiddle, o, fe.H1, fe.H1 + off, depth, onRoad: false, ground, rules, walked, buried, out string? noRoom))
                     { cramped ??= noRoom; stepped = false; }
                     if (stepped)
                     {
                         steps = true; best = 0f; walkOff = off;
                         // Every edge stepped off is a way off the walker may take: its zone is kept beside the others' (one clear
                         // of the bodies keeps the end, RoadStairRuns.BeyondMet).
-                        if (BeyondBoxes(edgeMiddle, o, hs[1], length, depth, ground) is StairClearance[] boxes) (end.Beyond ??= new List<StairClearance[]>()).Add(boxes);
+                        if (BeyondBoxes(edgeMiddle, o, fe.H1, length, depth, ground) is StairClearance[] boxes) (end.Beyond ??= new List<StairClearance[]>()).Add(boxes);
                         else clearWay = true;
                     }
                     else if (!float.IsNaN(off) && !steps)
@@ -932,19 +1122,104 @@ public static class StairEnds
     /// a floor or a turn's filler.</summary>
     internal static bool IsLevel(StairPiece piece) => piece.Kind is StairPieceKind.Landing or StairPieceKind.Filler;
 
+    private sealed class LevelRunScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        public int[] Group = Array.Empty<int>();
+        public int[] Roots = Array.Empty<int>();
+        public int[] Side = Array.Empty<int>();
+        public int[] Count = Array.Empty<int>();
+        public bool[] Done = Array.Empty<bool>();
+        public bool[] Over = Array.Empty<bool>();
+        public float[] Under = Array.Empty<float>();
+        public float[] Reach = Array.Empty<float>();
+        public readonly List<int> Floors = new(16);
+        public readonly List<(int i, int j)> Joins = new(32);
+
+        public void Ensure(int n)
+        {
+            if (Group.Length >= n) return;
+            int cap = Math.Max(16, Group.Length * 2);
+            while (cap < n) cap *= 2;
+            Group = new int[cap];
+            Roots = new int[cap];
+            Side = new int[cap];
+            Count = new int[cap];
+            Done = new bool[cap];
+            Over = new bool[cap];
+            Under = new float[cap];
+        }
+
+        public void EnsureReach(int m)
+        {
+            if (Reach.Length >= m) return;
+            int cap = Math.Max(16, Reach.Length * 2);
+            while (cap < m) cap *= 2;
+            Reach = new float[cap];
+        }
+
+        internal override void Clear()
+        {
+            Group = Array.Empty<int>();
+            Roots = Array.Empty<int>();
+            Side = Array.Empty<int>();
+            Count = Array.Empty<int>();
+            Done = Array.Empty<bool>();
+            Over = Array.Empty<bool>();
+            Under = Array.Empty<float>();
+            Reach = Array.Empty<float>();
+            Floors.Clear();
+            Joins.Clear();
+        }
+    }
+
+    [ThreadStatic] private static LevelRunScratch? t_levelRuns;
+
+    private static LevelRunScratch LevelRunScratchMine()
+    {
+        LevelRunScratch? s = t_levelRuns;
+        if (s == null || s.Released) t_levelRuns = s = new LevelRunScratch();
+        return s;
+    }
+
+    internal static void ForgetThreadScratch() => t_levelRuns?.Clear();
+
+    /// <summary>Appends the joins of <paramref name="level"/>'s pieces <paramref name="from"/> up to <paramref name="to"/> onto
+    /// earlier pieces into <paramref name="dest"/>.</summary>
+    internal static void AppendJoins(IReadOnlyList<Foot> level, int from, int to, List<(int i, int j)> dest)
+    {
+        for (int j = from; j < to; j++)
+        {
+            Foot lj = level[j];
+            for (int i = 0; i < j; i++)
+                if (Vector2.Distance(level[i].Centre, lj.Centre) <= WalkJoinReach && lj.Joins(level[i]))
+                    dest.Add((i, j));
+        }
+    }
+
     /// <summary>The joins of <paramref name="level"/>'s pieces <paramref name="from"/> up to <paramref name="to"/> onto the pieces
     /// before each (a walker steps from one onto the other, <see cref="Foot.Joins"/>), as index pairs, the earlier first: the joins
     /// <see cref="LevelRuns(IReadOnlyList{Foot}, int, float, Func{float, float, float}, int, IReadOnlyList{ValueTuple{int, int}})"/>
     /// groups a level run by. The layout search keeps each step's joins once (StairLayout.PastARestIn).</summary>
     internal static (int i, int j)[] Joins(IReadOnlyList<Foot> level, int from, int to)
     {
-        var joins = new List<(int i, int j)>();
-        for (int j = from; j < to; j++)
-            for (int i = 0; i < j; i++)
-                if (Vector2.Distance(level[i].Centre, level[j].Centre) <= WalkJoinReach && level[j].Joins(level[i]))
-                    joins.Add((i, j));
-        return joins.ToArray();
+        LevelRunScratch scratch = LevelRunScratchMine();
+        List<(int i, int j)> joins = scratch.Joins;
+        joins.Clear();
+        AppendJoins(level, from, to, joins);
+        if (joins.Count == 0) return Array.Empty<(int, int)>();
+        var arr = new (int, int)[joins.Count];
+        joins.CopyTo(arr);
+        joins.Clear();
+        return arr;
     }
+
+    private static int RootOf(int[] g, int i) { while (g[i] != i) i = g[i] = g[g[i]]; return i; }
+
+    /// <summary>Zero-allocation search predicate: whether any level run on <paramref name="level"/> walks past a rest
+    /// (<see cref="LevelRun.IsPastARest"/>), sharing <see cref="LevelRunsCore"/> with <see cref="LevelRuns(IReadOnlyList{Foot}, int, float, Func{float, float, float}, int, IReadOnlyList{ValueTuple{int, int}})"/>.</summary>
+    internal static bool AnyPastARest(IReadOnlyList<Foot> level, int own, float width, Func<float, float, float> ground, int carried,
+        IReadOnlyList<(int i, int j)>? joins, int restFloors) =>
+        LevelRunsCore(level, own, width, ground, carried, joins, into: null, restFloors: restFloors);
 
     /// <summary>The level runs' judge on the level pieces' footprints (<paramref name="level"/>: floors and fillers, the first
     /// <paramref name="own"/> the staircase's own), as the overloads above give them; the layout search keeps each piece's
@@ -952,24 +1227,43 @@ public static class StairEnds
     internal static List<LevelRun> LevelRuns(IReadOnlyList<Foot> level, int own, float width, Func<float, float, float> ground, int carried = 0,
         IReadOnlyList<(int i, int j)>? joins = null)
     {
+        var runs = new List<LevelRun>();
+        LevelRunsCore(level, own, width, ground, carried, joins, into: runs, restFloors: null);
+        return runs;
+    }
+
+    private static bool LevelRunsCore(IReadOnlyList<Foot> level, int own, float width, Func<float, float, float> ground, int carried,
+        IReadOnlyList<(int i, int j)>? joins, List<LevelRun>? into, int? restFloors)
+    {
         int n = level.Count;
+        if (n == 0) return false;
         int anchor = -1;
         if (carried > 0) for (int k = 0; k < n && anchor < 0; k++) if (level[k].Floor) anchor = k;
-        var group = new int[n];
-        for (int i = 0; i < n; i++) group[i] = i;
-        static int Root(int[] g, int i) { while (g[i] != i) i = g[i] = g[g[i]]; return i; }
-        IReadOnlyList<(int i, int j)> joined = joins ?? Joins(level, 0, n);
-        foreach (var (i, j) in joined) group[Root(group, i)] = Root(group, j);
+        LevelRunScratch scratch = LevelRunScratchMine();
+        scratch.Ensure(n);
+        int[] group = scratch.Group, roots = scratch.Roots, side = scratch.Side, count = scratch.Count;
+        bool[] done = scratch.Done, over = scratch.Over;
+        float[] under = scratch.Under;
+        List<int> floors = scratch.Floors;
+        for (int i = 0; i < n; i++) { group[i] = i; done[i] = false; }
+        IReadOnlyList<(int i, int j)> joined;
+        if (joins != null)
+        {
+            joined = joins;
+        }
+        else
+        {
+            scratch.Joins.Clear();
+            AppendJoins(level, 0, n, scratch.Joins);
+            joined = scratch.Joins;
+        }
+        for (int idx = 0; idx < joined.Count; idx++)
+        {
+            var (i, j) = joined[idx];
+            group[RootOf(group, i)] = RootOf(group, j);
+        }
         int lanes = StairLayout.Lanes(width);
-        var runs = new List<LevelRun>();
-        var roots = new int[n];
-        for (int i = 0; i < n; i++) roots[i] = Root(group, i);
-        var done = new bool[n];
-        var floors = new List<int>(n);
-        var under = new float[n];
-        var over = new bool[n];
-        var side = new int[n];
-        var count = new int[n];
+        for (int i = 0; i < n; i++) roots[i] = RootOf(group, i);
         for (int first = 0; first < n; first++)
         {
             int key = roots[first];
@@ -982,13 +1276,14 @@ public static class StairEnds
             if (!owned) continue;
             Vector2 at = new(0f, 0f);
             float low = float.PositiveInfinity;
-            foreach (int f in floors)
+            for (int fi = 0; fi < floors.Count; fi++)
             {
-                at += level[f].Centre;
+                int f = floors[fi];
+                if (into != null) at += level[f].Centre;
                 under[f] = level[f].GroundUnder(ground);
                 low = Math.Min(low, under[f]);
             }
-            at *= 1f / floors.Count;
+            if (into != null) at *= 1f / floors.Count;
             // Its two floors farthest apart (the first such pair in walk order). A floor whose floors' box's farthest corner is
             // nearer than the pair found so far is in no farther pair (the bound rounds as the distance does, so it is exact):
             // only the run's ends are read pairwise.
@@ -997,13 +1292,14 @@ public static class StairEnds
             if (floors.Count > 1)
             {
                 Vector2 min = level[floors[0]].Centre, max = min;
-                foreach (int f in floors)
+                for (int fi = 0; fi < floors.Count; fi++)
                 {
-                    Vector2 c = level[f].Centre;
+                    Vector2 c = level[floors[fi]].Centre;
                     min = new Vector2(Math.Min(min.x, c.x), Math.Min(min.y, c.y));
                     max = new Vector2(Math.Max(max.x, c.x), Math.Max(max.y, c.y));
                 }
-                var reach = new float[floors.Count];
+                scratch.EnsureReach(floors.Count);
+                float[] reach = scratch.Reach;
                 for (int x = 0; x < floors.Count; x++)
                 {
                     Vector2 c = level[floors[x]].Centre;
@@ -1013,8 +1309,9 @@ public static class StairEnds
                 for (int x = 0; x < floors.Count; x++)
                 {
                     if (reach[x] < apart) continue;
+                    Vector2 cx = level[floors[x]].Centre;
                     for (int y = x + 1; y < floors.Count; y++)
-                        if (reach[y] >= apart && (level[floors[x]].Centre - level[floors[y]].Centre).sqrMagnitude is float d && d > apart)
+                        if (reach[y] >= apart && (cx - level[floors[y]].Centre).sqrMagnitude is float d && d > apart)
                             (endA, endB, apart) = (floors[x], floors[y], d);
                 }
             }
@@ -1025,29 +1322,45 @@ public static class StairEnds
             float groundA = ground(edgeA.x, edgeA.y), groundB = ground(edgeB.x, edgeB.y);
             // Its floors beside the dip, joined again without the floors over it: each side of the dip its own stretch.
             bool anchorIn = false, anchorOver = false;
-            foreach (int f in floors)
+            for (int fi = 0; fi < floors.Count; fi++)
             {
+                int f = floors[fi];
                 over[f] = StairLayout.OverTheDip(under[f], level[f].Height, groundA, groundB);
                 if (f == anchor) { anchorIn = true; anchorOver = over[f]; }
             }
             for (int i = 0; i < n; i++) side[i] = i;
-            foreach (var (i, j) in joined)
+            for (int idx = 0; idx < joined.Count; idx++)
+            {
+                var (i, j) = joined[idx];
                 if (!(level[i].Floor && over[i] && roots[i] == key) && !(level[j].Floor && over[j] && roots[j] == key) && roots[i] == key)
-                    side[Root(side, i)] = Root(side, j);
+                    side[RootOf(side, i)] = RootOf(side, j);
+            }
             // A laid run carried on from (carried): its floors walked just before the anchor's, beside the dip, on its stretch.
             int laid = anchorIn ? carried * lanes : 0;
-            foreach (int f in floors) count[Root(side, f)] = 0;
+            for (int fi = 0; fi < floors.Count; fi++) count[RootOf(side, floors[fi])] = 0;
             int beside = 0;
-            foreach (int f in floors)
-                if (!over[f]) count[Root(side, f)]++;
-            foreach (int f in floors)
-                if (!over[f]) beside = Math.Max(beside, count[Root(side, f)] + (anchorIn && !anchorOver && Root(side, anchor) == Root(side, f) ? laid : 0));
+            for (int fi = 0; fi < floors.Count; fi++)
+                if (!over[floors[fi]]) count[RootOf(side, floors[fi])]++;
+            for (int fi = 0; fi < floors.Count; fi++)
+            {
+                int f = floors[fi];
+                if (!over[f]) beside = Math.Max(beside, count[RootOf(side, f)] + (anchorIn && !anchorOver && RootOf(side, anchor) == RootOf(side, f) ? laid : 0));
+            }
             if (anchorIn && anchorOver) beside = Math.Max(beside, laid);
-            var centres = new Vector2[floors.Count];
-            for (int k = 0; k < floors.Count; k++) centres[k] = level[floors[k]].Centre;
-            runs.Add(new LevelRun((floors.Count + laid + lanes - 1) / lanes, (beside + lanes - 1) / lanes, at, low, groundA, groundB, centres));
+            int rows = (floors.Count + laid + lanes - 1) / lanes;
+            int besideRows = (beside + lanes - 1) / lanes;
+            if (into != null)
+            {
+                var centres = new Vector2[floors.Count];
+                for (int k = 0; k < floors.Count; k++) centres[k] = level[floors[k]].Centre;
+                into.Add(new LevelRun(rows, besideRows, at, low, groundA, groundB, centres));
+            }
+            else if (restFloors is int cap && new LevelRun(rows, besideRows, default, low, groundA, groundB, Array.Empty<Vector2>()).IsPastARest(cap))
+            {
+                return true;
+            }
         }
-        return runs;
+        return false;
     }
 
     /// <summary>One line for an end: what the rule chose, the drops, what is laid and the walk off.</summary>
@@ -1088,11 +1401,11 @@ public static class StairEnds
         Func<float, float, float>? under = (ground.Target as OnRoads)?.Under;
         // The edge as a staircase's free edge is read (Foot.Edge): its middle and a point 0.8 of the way to each side.
         var (l, r) = Corners(edge, outward, width, 0f);
-        var at = new[] { Vector2.Lerp(edge, l, 0.8f), edge, Vector2.Lerp(edge, r, 0.8f) };
-        int onto = OntoRoadAt(at, outward, new[] { height, height, height }, under);
+        var fe = new FootEdge(Vector2.Lerp(edge, l, 0.8f), edge, Vector2.Lerp(edge, r, 0.8f), outward, height, height, height, width);
+        int onto = OntoRoadAt(in fe, under);
         if (onto >= 0)
         {
-            Vector2 p = at[onto] + outward * StairLayout.EndReach;
+            Vector2 p = fe.At(onto) + outward * StairLayout.EndReach;
             off = ground(p.x, p.y) - height;
             return true;
         }
@@ -1105,13 +1418,16 @@ public static class StairEnds
         return EdgeIn(height - gl, height - gr, lowEdge ? StairLayout.PieceRise : (float?)null);
     }
 
-    /// <summary>The first of an edge's corners (<paramref name="at"/>, each at its walking height in <paramref name="hs"/>, the walk
-    /// going on along <paramref name="o"/>) a walker steps off onto a road's surface at, just past the edge (<see cref="StairLayout.EndReach"/>,
-    /// <see cref="OnRoadLevel"/>), or -1. The one test of an edge met by a road: <see cref="Read"/> asks it of every free edge of a
-    /// staircase, <see cref="StepsOntoItsRoad"/> of a structure's end.</summary>
-    private static int OntoRoadAt(Vector2[] at, Vector2 o, float[] hs, Func<float, float, float>? under, Func<Vector2, bool>? may = null)
+    /// <summary>The first of an edge's corners (<paramref name="edge"/>) a walker steps off onto a road's surface at, just past
+    /// the edge (<see cref="StairLayout.EndReach"/>, <see cref="OnRoadLevel"/>), or -1. The one test of an edge met by a road:
+    /// <see cref="Read"/> asks it of every free edge of a staircase, <see cref="StepsOntoItsRoad"/> of a structure's end.</summary>
+    private static int OntoRoadAt(in FootEdge edge, Func<float, float, float>? under, List<Foot>? walked = null, List<Foot>? buried = null)
     {
-        for (int c = 0; c < at.Length; c++) if ((may == null || may(at[c] + o * StairLayout.EndReach)) && OnRoadLevel(at[c] + o * StairLayout.EndReach, hs[c], under)) return c;
+        for (int c = 0; c < 3; c++)
+        {
+            Vector2 probe = edge.At(c) + edge.Outward * StairLayout.EndReach;
+            if ((walked == null || !UnderOwn(probe, walked, buried!)) && OnRoadLevel(probe, edge.Height(c), under)) return c;
+        }
         return -1;
     }
 
@@ -1214,25 +1530,4 @@ public static class StairEnds
     /// finished as its rule chose (<see cref="Unfinished"/>). A staircase's top and foot as they are laid both ask it
     /// (RoadStairRuns.TopFinished, RoadStairRuns.FootFinished).</summary>
     public static bool Finished(End e) => e.Verdict == Verdict.Ok && Unfinished(e) == null;
-
-    /// <summary>Every end of every staircase in the network (StairStructures.Runs), each on <paramref name="groundOf"/>'s ground
-    /// for its run (offline and in game: <see cref="GroundOf"/>): one line per end, and the counts (an end not verified is
-    /// none of ok, miss or gap); beside them the ends with a way off not finished as the rule chose (<see cref="Unfinished"/>,
-    /// their lines marked UNFINISHED), counted in <c>unfinished</c> and among <c>ok</c> too.</summary>
-    public static (List<(Verdict verdict, string line)> lines, int ok, int miss, int gap, int unverified, int unfinished) AuditAll(Func<StairRun, Func<float, float, float>> groundOf, RoadRules rules)
-    {
-        // Read on the finished ground: a walker's step there is StairLayout.FinishedStepUp.
-        using IDisposable finishedStep = StairLayout.OnTheFinishedGround();
-        var lines = new List<(Verdict, string)>();
-        int ok = 0, miss = 0, gap = 0, unverified = 0, unfinished = 0;
-        foreach (StairRun run in StairStructures.Runs)
-            foreach (End e in Read(run, groundOf(run), rules, StairStructures.MetAtEnds(run)))
-            {
-                string? left = Unfinished(e);
-                lines.Add((e.Verdict, Line(e) + (left != null ? " UNFINISHED: " + left : "")));
-                if (left != null) unfinished++;
-                if (e.Verdict == Verdict.Ok) ok++; else if (e.Verdict == Verdict.Miss) miss++; else if (e.Verdict == Verdict.Gap) gap++; else unverified++;
-            }
-        return (lines, ok, miss, gap, unverified, unfinished);
-    }
 }

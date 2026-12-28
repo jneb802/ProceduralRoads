@@ -48,7 +48,7 @@ public class OneRoadTests
         var points = list.Select(p => new Vector2(p.x, p.z)).ToList();
         float length = 0f;
         for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, length, false);
+        return new RoadSpatialGrid.PlannedPath(points, list.Select(p => p.h).ToList(), 4f, length, false);
     }
 
     private static IEnumerable<float> Metres(float from, float to) { for (float x = from; x <= to + 1e-3f; x += 1f) yield return x; }

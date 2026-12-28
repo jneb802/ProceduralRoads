@@ -33,7 +33,7 @@ public partial class LocationsFirstWayInTests
                 int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(points[k - 1], points[k])));
                 for (int c = k == 1 ? 0 : 1; c <= n; c++) dense.Add(Vector2.Lerp(points[k - 1], points[k], (float)c / n));
             }
-            return new RoadSpatialGrid.PlannedPath(dense, dense.ConvertAll(_ => level), dense.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, dense.Count - 1, false);
+            return new RoadSpatialGrid.PlannedPath(dense, dense.ConvertAll(_ => level), 4f, dense.Count - 1, false);
         }
         var swayedWith = new List<bool>();
         RoadNetworkGenerator.WayInPlan? Planner(List<Vector2> line, float height, out string why)

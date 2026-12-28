@@ -833,8 +833,9 @@ public sealed class PlacedLocationShape
             if (rock.InTheWay(p, keep, g, out float d, walkedFrom: stair ? _doorLevel : float.NaN))
                 return FormattableString.Invariant($"at its mouth's {rock.Name} at ({rock.At.x:F1}, {rock.At.y:F1}) ({2f * rock.HalfX:F1} by {2f * rock.HalfZ:F1} m turned {rock.Yaw:F0}; {d:F1} m off it, {keep:F1} kept)");
         }
-        foreach (LocationRock rock in Rocks)
+        for (int i = 0; i < Rocks.Count; i++)
         {
+            LocationRock rock = Rocks[i];
             if (rock.InTheWay(p, rockMargin, g, out float d))
                 return FormattableString.Invariant($"on its {rock.Name} at ({rock.At.x:F1}, {rock.At.y:F1}) ({2f * rock.HalfX:F1} by {2f * rock.HalfZ:F1} m turned {rock.Yaw:F0}; {d:F1} m off it, {rockMargin:F1} kept)");
         }

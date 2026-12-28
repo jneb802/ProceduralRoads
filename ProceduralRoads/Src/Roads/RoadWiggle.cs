@@ -175,7 +175,14 @@ public static class RoadWiggle
         // on it, not sway beside it, or corners are drawn twice. Nor round a
         // spot the sway is held at (HeldAt).
         List<Vector2>? held = HeldAt;
-        bool Near(List<Vector2>? spots, Vector2 p) => spots != null && spots.Exists(h => (h - p).sqrMagnitude <= HoldRadius * HoldRadius);
+        static bool Near(List<Vector2>? spots, Vector2 p)
+        {
+            if (spots == null) return false;
+            const float r2 = HoldRadius * HoldRadius;
+            for (int i = 0; i < spots.Count; i++)
+                if ((spots[i] - p).sqrMagnitude <= r2) return true;
+            return false;
+        }
         bool Still(Vector2 p) => (onRoad != null && onRoad(p)) || Near(held, p) || Near(keep, p);
         var shareFade = new float[points.Count];
         {

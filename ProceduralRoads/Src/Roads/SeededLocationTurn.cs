@@ -213,6 +213,6 @@ public static class SeededLocationTurn
         string line = FormattableString.Invariant(
             $"[SEEDEDTURN] {record.Prefab} at ({centre.x:F1}, {centre.y:F1}) placed: turn {yaw:F2} (predicted {record.Yaw:F2}), root {root:F3} (predicted {record.Root:F3})");
         if (dYaw > 0.01f || dRoot > 0.01f) log.LogWarning(line + " MISMATCH: its road was laid onto the predicted landing");
-        else if (RoadNetworkGenerator.RoadsLog) log.LogInfo(line + " as predicted");
+        else if (DevBuild.RoadsLog) log.LogInfo(line + " as predicted");
     }
 }

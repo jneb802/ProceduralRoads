@@ -347,6 +347,36 @@ public sealed class DvergrViaductBankParapetTests : IDisposable
         Assert.Contains(pieces, p => p.Prefab == DvergrViaduct.Arch);
     }
 
+    /// <summary>What a viaduct lacks is told once, as it stands in the published network: nothing of the lays a search reads of it (every
+    /// kit's, weathered and whole), nor while its island is hidden.</summary>
+    [Fact]
+    public void WhatAViaductLacksIsToldOnceItIsInTheNetwork()
+    {
+        var world = new NotchedValley { Notch = 40f };
+        RoadCrossing c = At(world);
+        BridgeStructures.ForgetTold();
+        var lines = new List<string>();
+        BepInEx.Logging.ManualLogSource.Captured = lines;
+        try
+        {
+            int Told() => lines.FindAll(l => l.StartsWith("[VIADUCT] viaduct (", StringComparison.Ordinal) && l.Contains("left out under the support rule")).Count;
+            c.Kit = BridgeStructures.Kit.DvergrViaduct;
+            foreach (var _ in BridgeStructures.EveryLayItMay(c, world, TestRecord.Current)) { }
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(0, Told());
+            c.Island = 7;
+            CrossIslandReads.Hide(7);
+            BridgeStructures.PlannedPieces(c, world, world.GetSeed(), TestRecord.Current);
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(0, Told());
+            CrossIslandReads.EndStaging();
+            BridgeStructures.TellLacks(new[] { c });
+            BridgeStructures.TellLacks(new[] { c });
+            Assert.Equal(1, Told());
+        }
+        finally { BepInEx.Logging.ManualLogSource.Captured = null; CrossIslandReads.EndStaging(); }
+    }
+
     // ------------------------------------------------------------ a road turning at the end
 
     /// <summary>

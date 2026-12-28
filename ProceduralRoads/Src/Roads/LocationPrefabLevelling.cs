@@ -38,6 +38,7 @@ public static partial class LocationPrefabLevelling
     /// <summary>Wire this up as LocationLevelling's source. Called from the plugin.</summary>
     public static void Install()
     {
+        LoadBehind = LoadBehindTheGame;
         LocationLevelling.Source = OpsAt;
         LocationLevelling.PlacementHeightSource = PlacementHeightAt;
         LocationLevelling.FacesDownhillSource = FacesDownhillAt;
@@ -47,6 +48,7 @@ public static partial class LocationPrefabLevelling
         LocationLevelling.Prime = PrimeSynchronously;
         RoadLocationProtection.Source = Footprints;
         LocationLevelling.PrimeIncremental=PrimeSteps;
+        LocationLevelling.PrimeFootprints=PrimeFootprintSteps;
         LocationLevelling.CanPrimeIncrementally=()=>LocationLevelling.Prime==PrimeSynchronously && BuiltInSources();
     }
 
@@ -99,7 +101,7 @@ public static partial class LocationPrefabLevelling
         var locations=RoadLocationProtection.InstalledButUnprepared ? ZoneSystem.instance?.GetLocationList()?.ToArray() : null;
         if(locations!=null && locations.Length>0)
         {
-            preparation.BeginStage("Finding location prefabs",locations.Length,"locations"); yield return true;
+            preparation.BeginStage("Finding the world's locations",locations.Length,"locations"); yield return true;
             var distinct=new List<ZoneSystem.ZoneLocation>();
             var names=new HashSet<string>();
             foreach(var location in locations)
@@ -107,21 +109,21 @@ public static partial class LocationPrefabLevelling
                 if(names.Add(location.m_location.m_prefab.name)) distinct.Add(location.m_location);
                 if(preparation.Checkpoint()) yield return true;
             }
-            preparation.BeginStage("Preparing location prefabs",distinct.Count,"prefabs"); yield return true;
+            preparation.BeginStage("Reading the world's locations",distinct.Count,"kinds"); yield return true;
             foreach(var location in distinct)
             {
                 // ForPrefab fully releases its temporary asset before control is yielded.
                 ForPrefab(location);
                 preparation.Checkpoint(); yield return true;
             }
-            preparation.BeginStage("Preparing location footprints",locations.Length,"locations"); yield return true;
+            preparation.BeginStage("Measuring the world's locations",locations.Length,"locations"); yield return true;
             var footprints=new List<RoadLocationProtection.Footprint>(locations.Length);
             foreach(var location in locations)
             {
                 footprints.Add(FootprintAt(location));
                 if(preparation.Checkpoint()) yield return true;
             }
-            preparation.BeginStage("Indexing location footprints",footprints.Count,"footprints"); yield return true;
+            preparation.BeginStage("Mapping the world's locations",footprints.Count,"locations"); yield return true;
             foreach(var step in RoadLocationProtection.SetSteps(footprints,preparation)) yield return step;
         }
     }
@@ -138,35 +140,6 @@ public static partial class LocationPrefabLevelling
             result.Add(FootprintAt(inst));
         }
         return result;
-    }
-
-    /// <summary>
-    /// Every location prefab of the loaded world with what it does to the ground,
-    /// as CSV: one row per levelling operation (a prefab that levels nothing has
-    /// one row with no operation), for offline tools.
-    /// Main thread, outside generation.
-    /// </summary>
-    public static string DescribeCsv()
-    {
-        var sb = new System.Text.StringBuilder("prefab,terrainRadius,offsetX,offsetZ,height,radius,square,smoothRadius,smoothPower,exteriorRadius,slopeRotation,randomRotation,unique,iconPlaced,iconAlways\n");
-        if (ZoneSystem.instance == null) return sb.ToString();
-        var seen = new HashSet<string>();
-        foreach (var inst in ZoneSystem.instance.GetLocationList())
-        {
-            string name = inst.m_location.m_prefab.name;
-            if (!seen.Add(name)) continue;
-            IReadOnlyList<LevelOp> ops = ForPrefab(inst.m_location);
-            m_terrainRadius.TryGetValue(name, out float terrainRadius);
-            string head = FormattableString.Invariant($"{name},{terrainRadius:F3}");
-            string tail = FormattableString.Invariant(
-                $",{inst.m_location.m_exteriorRadius:F3},{(inst.m_location.m_slopeRotation ? 1 : 0)},{(inst.m_location.m_randomRotation ? 1 : 0)}") +
-                FormattableString.Invariant($",{(inst.m_location.m_unique ? 1 : 0)},{(inst.m_location.m_iconPlaced ? 1 : 0)},{(inst.m_location.m_iconAlways ? 1 : 0)}\n");
-            if (ops.Count == 0) sb.Append(head).Append(",,,,,,,").Append(tail);
-            foreach (LevelOp op in ops)
-                sb.Append(head).Append(FormattableString.Invariant(
-                    $",{op.OffsetX:F3},{op.OffsetZ:F3},{op.Height:F3},{op.Radius:F3},{(op.Square ? 1 : 0)},{op.SmoothRadius:F3},{op.SmoothPower:F3}")).Append(tail);
-        }
-        return sb.ToString();
     }
 
     public static void Reset()
@@ -217,6 +190,25 @@ public static partial class LocationPrefabLevelling
 
     private static IReadOnlyList<LevelOp>? OpsAt(Vector2 centre) =>
         LocationAt(centre, out ZoneSystem.LocationInstance inst, out _) ? ForPrefab(inst.m_location) : null;
+
+    /// <summary>The prefab of the location at <paramref name="centre"/> asked for behind the game (<see cref="ReadLoaded"/>).</summary>
+    private static (Func<bool> loading, Action release)? LoadBehindTheGame(Vector2 centre, bool levellingOnly)
+    {
+        if (AssetBundleLoader.Instance is not { } loader || !LocationOf(centre, out ZoneSystem.LocationInstance at) && !LocationAt(centre, out at, out _)) return null;
+        var prefab = at.m_location.m_prefab;
+        if (!prefab.IsValid || prefab.IsLoaded || levellingOnly && m_byPrefab.ContainsKey(prefab.name)) return null;
+        if (!loader.m_assetIDToLoaderIndex.TryGetValue(prefab.m_assetID, out int index)) return null;
+        uint before = loader.m_assetLoaders[index].ReferenceCount;
+        try { prefab.LoadAsync(); }
+        catch (Exception e)
+        {
+            // Left to the read itself, which says what it could not read.
+            DevBuild.Say($"Could not load {prefab.name} behind the game: {e.GetType().Name}");
+            if (loader.m_assetLoaders[index].ReferenceCount > before) prefab.Release();
+            return null;
+        }
+        return (() => prefab.IsLoading, () => prefab.Release());
+    }
 
     /// <summary>
     /// The terrain modifiers a placed location really has. A location's parts are
@@ -305,14 +297,18 @@ public static partial class LocationPrefabLevelling
                 }
                 return true;
             });
+            if (!read) LocationLevelling.WarnUnread(location.m_prefab.name, PlacingNotKnown);
             return read ? ops : null;
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not RoadParallel.NeedsThisThread)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Could not replay {location.m_prefab.name}'s placement: {e.GetType().Name} {e.Message}");
+            LocationLevelling.WarnUnread(location.m_prefab.name, PlacingNotKnown, e);
             return null;
         }
     }
+
+    private const string PlacingNotKnown = "how it is placed is not known, so it may get no road",
+        LevelNotKnown = "roads to it end on the natural ground";
 
     private static bool FacesDownhillAt(Vector2 centre)
     {
@@ -338,7 +334,7 @@ public static partial class LocationPrefabLevelling
             var reference = location.m_prefab;
             var loader = AssetBundleLoader.Instance;
             int index = loader.m_assetIDToLoaderIndex[reference.m_assetID];
-            TemporaryAssetRead.Read(
+            bool read = TemporaryAssetRead.Read(
                 () => loader.m_assetLoaders[index].ReferenceCount,
                 () => reference.Load(),
                 () => reference.Release(),
@@ -368,11 +364,11 @@ public static partial class LocationPrefabLevelling
                 }
                 return true;
             });
+            if (!read) LocationLevelling.WarnUnread(name, LevelNotKnown);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not RoadParallel.NeedsThisThread)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
-                $"Could not read levelling for {name}: {e.GetType().Name}; road ends there meet natural terrain");
+            LocationLevelling.WarnUnread(name, LevelNotKnown, e);
             ops.Clear();
         }
 

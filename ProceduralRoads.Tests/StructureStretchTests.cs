@@ -129,7 +129,7 @@ public sealed class StructureStretchTests : IDisposable
         var cross = new List<Vector2>();
         var heights = new List<float>();
         for (float z = -20f; z <= 20f; z += 1f) { cross.Add(new Vector2(4f, z)); heights.Add(other); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(cross, heights, cross.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(cross, heights, 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         Vector2 a = new(0f, 0f), b = new(30f, 0f);
         RoadSpatialGrid.LevelledEnds = new List<(Vector2 at, float height)> { (a, 40f) };
@@ -157,7 +157,7 @@ public sealed class StructureStretchTests : IDisposable
         var along = new List<Vector2>();
         var heights = new List<float>();
         for (float x = 2f; x <= 40f; x += 1f) { along.Add(new Vector2(x, 0f)); heights.Add(40.6f); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(along, heights, along.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 38f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(along, heights, 4f, 38f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         Vector2 a = new(0f, 0f), b = new(30f, 0f);
         RoadSpatialGrid.LevelledEnds = new List<(Vector2 at, float height)> { (a, 40f) };
@@ -209,7 +209,7 @@ public sealed class StructureStretchTests : IDisposable
             points.Add(p);
             heights.Add(height(p));
         }
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), 4f, Vector2.Distance(a, b), false);
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, 4f, Vector2.Distance(a, b), false);
         RoadSpatialGrid.Commit(plan);
         return plan;
     }
@@ -257,7 +257,7 @@ public sealed class StructureStretchTests : IDisposable
         var (near, far) = DvergrViaduct.Ends(c!, world, TestRecord.Current);
         Assert.True(far.Steps > 0, "the far end has stairs");
         RoadSpatialGrid.PlannedPath Piece(Vector2 a, Vector2 b, float h) =>
-            new(new List<Vector2> { a, b }, new List<float> { h, h }, new List<RoadPointDebugInfo>(), 4f, Vector2.Distance(a, b), false);
+            new(new List<Vector2> { a, b }, new List<float> { h, h }, 4f, Vector2.Distance(a, b), false);
         var own = new List<RoadSpatialGrid.PlannedPath> { Piece(near.Apron, near.Joint, near.MeetHeight), Piece(far.Joint, far.Apron, far.MeetHeight) };
         Assert.Equal(DvergrViaduct.TallestPier(c!, world, TestRecord.Current), DvergrViaduct.TallestPierOnFinishedGround(c!, world, own, TestRecord.Current), 3);
     }
@@ -775,7 +775,7 @@ public sealed class StructureStretchTests : IDisposable
         Assert.True(c != null, why);
         var (near, far) = DvergrViaduct.Ends(c!, world, TestRecord.Current);
         RoadSpatialGrid.PlannedPath Piece(Vector2 a, Vector2 b, float h) =>
-            new(new List<Vector2> { a, b }, new List<float> { h, h }, new List<RoadPointDebugInfo>(), 4f, Vector2.Distance(a, b), false);
+            new(new List<Vector2> { a, b }, new List<float> { h, h }, 4f, Vector2.Distance(a, b), false);
         var own = new List<RoadSpatialGrid.PlannedPath> { Piece(near.Apron, near.Joint, near.MeetHeight), Piece(far.Joint, far.Apron, far.MeetHeight) };
         var crossings = new List<RoadCrossing> { c! };
         Assert.Null(RoadNetworkGenerator.BuiltRefusal(own, crossings, out _, out _, TestRecord.Current));
@@ -803,7 +803,7 @@ public sealed class StructureStretchTests : IDisposable
         Assert.True(c != null, why);
         var (near, far) = DvergrViaduct.Ends(c!, world, TestRecord.Current);
         RoadSpatialGrid.PlannedPath Piece(Vector2 a, Vector2 b, float h) =>
-            new(new List<Vector2> { a, b }, new List<float> { h, h }, new List<RoadPointDebugInfo>(), 4f, Vector2.Distance(a, b), false);
+            new(new List<Vector2> { a, b }, new List<float> { h, h }, 4f, Vector2.Distance(a, b), false);
         var own = new List<RoadSpatialGrid.PlannedPath> { Piece(near.Apron, near.Joint, near.MeetHeight), Piece(far.Joint, far.Apron, far.MeetHeight) };
         var crossings = new List<RoadCrossing> { c! };
         float x = near.Edge.x + 4f;
@@ -845,7 +845,7 @@ public sealed class StructureStretchTests : IDisposable
         // A road planned under the deck's west end, along z, 1 m inside its edge.
         Vector2 under = near.Edge + near.Up * 1f;
         var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2> { under + new Vector2(0f, -20f), under, under + new Vector2(0f, 20f) },
-            new List<float> { world.Top - 3f, world.Top - 3f, world.Top - 3f }, new List<RoadPointDebugInfo>(), 4f, 40f, false);
+            new List<float> { world.Top - 3f, world.Top - 3f, world.Top - 3f }, 4f, 40f, false);
         Assert.NotNull(RoadNetworkGenerator.UnderALaidDeck(new List<RoadSpatialGrid.PlannedPath> { plan }, out _));
         AssertNoRoadUnderTheDeck(c, world);
     }

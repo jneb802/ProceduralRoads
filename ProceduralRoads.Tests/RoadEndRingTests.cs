@@ -46,7 +46,7 @@ public class RoadEndRingTests
     {
         var points = Enumerable.Range(0, 13).Select(k => end - StairLayout.Forward(travel) * (12 - k)).ToList();
         if (atStart) points.Reverse();
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height),
             RoadConstants.RoadWidth, 12f, true);
     }
 
@@ -492,7 +492,7 @@ public class RoadEndRingTests
         Vector2 end = new(3489.3f, -5760.3f);
         var path = new List<Vector2> { end - StairLayout.Forward(89f) * 8f, end };
         var points = Enumerable.Range(0, 13).Select(k => end - StairLayout.Forward(138f) * (12 - k)).ToList();
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 119.1f), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 119.1f),
             RoadConstants.RoadWidth, 12f, true);
         float planned = RoadStairRuns.ArrivingTravel(path, piece, end, false);
         Assert.InRange(planned, 137f, 139f);
@@ -501,7 +501,7 @@ public class RoadEndRingTests
         Assert.True(new RoadEndRing(end, planned, 119.1f).Intrudes(plan), "by the road as planned");
         // Where the planned road does not reach the end (it ends on a staircase), the search's path.
         var short_ = new RoadSpatialGrid.PlannedPath(points.Take(10).ToList(), Enumerable.Repeat(119.1f, 10).ToList(),
-            Enumerable.Repeat(default(RoadPointDebugInfo), 10).ToList(), RoadConstants.RoadWidth, 9f, true);
+            RoadConstants.RoadWidth, 9f, true);
         Assert.Equal(RoadStairRuns.ArrivingTravel(path, end, false), RoadStairRuns.ArrivingTravel(path, short_, end, false));
     }
 

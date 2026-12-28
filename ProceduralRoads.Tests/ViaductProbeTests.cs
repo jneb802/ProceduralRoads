@@ -159,11 +159,14 @@ public sealed class ViaductProbeTests : IDisposable
         Vector2 from = new(-24f, 0f), to = new(24f, 0f);
         RoadCrossing c = DvergrViaduct.ValleyCrossing(from, to, world, out string why, TestRecord.Current)!;
         Assert.True(c != null, why);
+        // Each worked out afresh, not answered from what this worker keeps.
+        BridgeLayout.ForgetThreadChannels();
         world.Rivers = 0;
         DvergrViaduct.ShipWayUnder(c!, world);
         int shipWay = world.Rivers;
         Assert.True(shipWay > 0);
 
+        BridgeLayout.ForgetThreadChannels();
         world.Rivers = 0;
         RoadCrossing probe = DvergrViaduct.ValleyCrossing(from, to, world, out _, out DvergrViaduct.GradeDeck? grade, TestRecord.Current)!;
         new RoadPathfinder(world, RoadRules.Plain).ViaductPrice(grade!);

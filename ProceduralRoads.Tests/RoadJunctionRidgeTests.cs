@@ -64,7 +64,7 @@ public sealed class RoadJunctionRidgeTests : IDisposable
             points.Add(from + dir.normalized * along);
             heights.Add(on(along) ? Ground + offset : Ground);
         }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
+        return new RoadSpatialGrid.PlannedPath(points, heights, RoadConstants.RoadWidth,
             n * Step, false);
     }
 
@@ -201,7 +201,7 @@ public sealed class RoadJunctionRidgeTests : IDisposable
         var heights = new List<float>(comeOnto.Heights);
         points.AddRange(ride.Points.Skip(1));
         heights.AddRange(ride.Heights.Skip(1));
-        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 46f, false) };
+        var plans = new List<RoadSpatialGrid.PlannedPath> { new(points, heights, RoadConstants.RoadWidth, 46f, false) };
         Assert.Empty(RoadRidges.Find(plans, _ => Ground, null, null, RoadSpatialGrid.JoinedAt(plans), TestRecord.Current));
         Assert.NotNull(RoadNetworkGenerator.AlongARidge(plans, new List<RoadCrossing>(), out _, out string reason, TestRecord.Current));
         Assert.Equal(RoadNetworkGenerator.RidgeRoadRefusal, reason);

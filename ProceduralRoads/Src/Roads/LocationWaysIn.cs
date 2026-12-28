@@ -23,7 +23,7 @@ namespace ProceduralRoads;
 /// other side), are other ways in. Off with the corridor snap, as the rest of the
 /// corridor rule. The road corridor snap for roads not arriving at a location is its own rule (RoadNetworkGenerator.SnapToNetwork).
 /// </summary>
-public static class LocationWaysIn
+public static partial class LocationWaysIn
 {
     /// <summary>How far apart, in degrees, two ways climbing the same way onto one location may head and still be one way in
     /// (the same side of it): under it they are twins, at or over it other ways in (the road
@@ -184,7 +184,7 @@ public static class LocationWaysIn
         // Twins only because both go up or both go down from the landing, their grades more than a landing grade apart: the
         // verdicts the direction part decides, logged so each can be found on the map.
         if (same && gradesApart)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger?.LogDebug(FormattableString.Invariant(
+            DevBuild.Say(FormattableString.Invariant(
                 $"[WAYSIN] twins by direction ({(mine.Direction > 0 ? "both up" : "both down")} from the landing): mine ({mine.Outer.x:F1}, {mine.Outer.y:F1}) -> ({mine.Inner.x:F1}, {mine.Inner.y:F1}) {mine.Grade:P1}{(mine.Approach != null ? " staircase" : "")}; theirs ({theirs.Outer.x:F1}, {theirs.Outer.y:F1}) -> ({theirs.Inner.x:F1}, {theirs.Inner.y:F1}) {theirs.Grade:P1}{(theirs.Approach != null ? " staircase" : "")}"));
         return same;
     }
@@ -256,42 +256,6 @@ public static class LocationWaysIn
         var list = way.Foot ? s_feet : s_roads;
         lock (list) list.Add((location, way, CrossIslandReads.Tag));
     }
-
-    /// <summary>
-    /// The whole network's twins: every location with two ways in that arrive the same way (<see cref="SameWay"/>, the rule's own
-    /// test), each pair once, with a line naming the location and both ways by their ends. Read over the network as it stands
-    /// (its approach staircases, <see cref="RoadStairRuns.LocationOf"/>, and the roads recorded arriving as road), whether or
-    /// not the rule was on: the invariant beside the staircase-end audit (StairEnds), which a gate holds at none.
-    /// The one owner of ways into a location, and twin ways (docs/OWNERS.md).
-    /// </summary>
-    public static List<(Vector2 location, Way first, Way second, string line)> Twins()
-    {
-        var byLocation = new List<(Vector2 into, List<Way> ways)>();
-        List<Way> At(Vector2 into)
-        {
-            foreach (var (at, ways) in byLocation) if ((at - into).sqrMagnitude < 1f) return ways;
-            var added = new List<Way>();
-            byLocation.Add((into, added));
-            return added;
-        }
-        foreach (StairRun run in StairStructures.Runs)
-            if (RoadStairRuns.LocationOf(run) is Vector2 into && Of(run, into) is Way w) At(into).Add(w);
-        var view = CrossIslandReads.Capture();
-        lock (s_roads)
-            foreach (var (location, way, island) in s_roads)
-                if (view.Sees(island)) At(RoadStairRuns.IntoTheLocation(location)).Add(way);
-        var twins = new List<(Vector2, Way, Way, string)>();
-        foreach (var (into, ways) in byLocation)
-            for (int i = 0; i < ways.Count; i++)
-                for (int j = i + 1; j < ways.Count; j++)
-                    if (SameWay(ways[j], ways[i]))
-                        twins.Add((into, ways[i], ways[j], FormattableString.Invariant(
-                            $"[STAIRS] twin ways in at ({into.x:F1}, {into.y:F1}): {Name(ways[i])} and {Name(ways[j])} arrive the same way")));
-        return twins;
-    }
-
-    private static string Name(Way way) => FormattableString.Invariant(
-        $"{(way.Approach != null ? "staircase" : "road")} ({way.Outer.x:F1}, {way.Outer.y:F1}) -> ({way.Inner.x:F1}, {way.Inner.y:F1})");
 
     /// <summary>No roads arriving anywhere: a new network.</summary>
     public static void Reset()

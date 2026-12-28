@@ -125,26 +125,9 @@ public static partial class RoadSpatialGrid
     private static ReaderWriterLockSlim m_roadCacheLock = new ReaderWriterLockSlim();
     private static bool m_initialized = false;
     
-    private static Dictionary<Vector2, RoadPointDebugInfo> m_debugInfo = new Dictionary<Vector2, RoadPointDebugInfo>();
     private static readonly object m_recordGate = new object();
     internal static object RecordGate => m_recordGate;
 
-    /// <summary>
-    /// Keep each road point's smoothing record for road_debug_markers and
-    /// road_debug_log (PROCEDURALROADS_ROAD_POINT_DEBUG). Off by default: the
-    /// records live until the world unloads and hold an array of window heights
-    /// per point, roughly one per metre of road, which on a large network is
-    /// hundreds of thousands of objects the garbage collector walks for the
-    /// whole session. Without them the commands show the point's height alone,
-    /// as they already do for a network loaded from the save. Read once at load;
-    /// only the tests set it.
-    /// </summary>
-#if ROADS_TESTS
-    internal static bool RecordPointDebugInfo = DebugSwitches.Flag("ROAD_POINT_DEBUG", false);
-#else
-    internal static readonly bool RecordPointDebugInfo = DebugSwitches.Flag("ROAD_POINT_DEBUG", false);
-#endif
-    
 #if ROADS_TESTS
     internal static Action? BeforeStatisticsPublication;
     internal static Action? BeforeVersionCalculation;
@@ -174,6 +157,9 @@ public static partial class RoadSpatialGrid
                 int records = 0, cells = 0;
                 foreach (RoadPoint[] cell in m_roadPoints.Values)
                 {
+#if ROADS_TESTS
+                    System.Threading.Interlocked.Add(ref PointsCountedForTests, cell.Length);
+#endif
                     int seen = 0;
                     foreach (RoadPoint rp in cell) if (view.Sees(rp.island)) seen++;
                     records += seen;
@@ -183,6 +169,44 @@ public static partial class RoadSpatialGrid
             }
             finally { m_roadCacheLock.ExitReadLock(); }
         }
+    }
+
+#if ROADS_TESTS
+    /// <summary>How many stored points <see cref="Statistics"/>, <see cref="AnyRoad"/> and the walks for what an append brought (<see cref="CellsSince"/>) have looked at.</summary>
+    internal static long PointsCountedForTests;
+#endif
+
+    /// <summary>Whether this thread sees any road point (CrossIslandReads), as <see cref="GridCellsWithRoads"/> over none says: with an
+    /// island hidden, up to the first one seen.</summary>
+    internal static bool AnyRoad
+    {
+        get
+        {
+            if (!CrossIslandReads.AnyHidden) return s_cellsWithRoads > 0;
+            CrossIslandReads.View view = CrossIslandReads.Capture();
+            m_roadCacheLock.EnterReadLock();
+            try
+            {
+                foreach (var cell in m_roadPoints)
+                    foreach (RoadPoint rp in cell.Value)
+                    {
+#if ROADS_TESTS
+                        System.Threading.Interlocked.Increment(ref PointsCountedForTests);
+#endif
+                        if (view.Sees(rp.island)) return true;
+                    }
+                return false;
+            }
+            finally { m_roadCacheLock.ExitReadLock(); }
+        }
+    }
+
+    /// <summary>The length committed so far on hidden island <paramref name="tag"/>, in metres; 0 for none.</summary>
+    internal static float StagedLength(int tag)
+    {
+        m_roadCacheLock.EnterReadLock();
+        try { return s_stagedLength.TryGetValue(tag, out float staged) ? staged : 0f; }
+        finally { m_roadCacheLock.ExitReadLock(); }
     }
 
     /// <summary>Island <paramref name="tag"/>'s staged length goes into the published network's (unknown stays unknown):
@@ -208,7 +232,16 @@ public static partial class RoadSpatialGrid
             throw new InvalidOperationException($"island {me}, hidden while it builds, would change a published road point (island {rp.island}) at ({rp.p.x:F1}, {rp.p.y:F1})");
     }
     public static int StoredPointRecords=>Statistics.StoredPointRecords;
-    public static float? CommittedPathLengthMeters=>Statistics.CommittedPathLengthMeters;
+    /// <summary>The published network's committed length, <see cref="Statistics"/>', without its counts.</summary>
+    public static float? CommittedPathLengthMeters
+    {
+        get
+        {
+            m_roadCacheLock.EnterReadLock();
+            try { return m_committedPathLength; }
+            finally { m_roadCacheLock.ExitReadLock(); }
+        }
+    }
     /// <summary>Compatibility alias: counts stored cell records, including cell copies.</summary>
     public static int TotalRoadPoints=>StoredPointRecords;
     /// <summary>How many cells of the published network hold road points (<see cref="Statistics"/>).</summary>
@@ -256,7 +289,7 @@ public static partial class RoadSpatialGrid
     /// <summary>Compatibility alias. NaN means legacy committed length is unknown.
     /// New consumers should use the nullable Statistics projection.</summary>
     public static float TotalRoadLength=>CommittedPathLengthMeters ?? float.NaN;
-    internal static double? SnapshotTotalKilometres()=>Statistics.CommittedKilometres;
+    internal static double? SnapshotTotalKilometres()=>CommittedPathLengthMeters/1000d;
     
     /// <summary>
     /// Version hash for the current road network. Changes when roads are regenerated.
@@ -287,6 +320,8 @@ public static partial class RoadSpatialGrid
             m_roadPoints.Clear();
             s_appendParents.Clear();
             s_appendReach.Clear();
+            s_appendCells.Clear();
+            ForgetChanged();
             m_initialized = false;
             m_storedPointRecords = 0;
             lock (m_recordGate) Junctions.Clear();
@@ -298,21 +333,12 @@ public static partial class RoadSpatialGrid
             s_widestFit = 0f;
             m_committedPathLength = 0f;
             RoadNetworkVersion = 0;
-            lock (m_recordGate) m_debugInfo.Clear();
-            System.Threading.Interlocked.Exchange(ref locationRefusalSamples, 0);
         }
         finally
         {
             m_roadCacheLock.ExitWriteLock();
         }
-    }
-
-    /// <summary>
-    /// Try to get debug info for a road point at the given position.
-    /// </summary>
-    public static bool TryGetDebugInfo(Vector2 position, out RoadPointDebugInfo debugInfo)
-    {
-        lock (m_recordGate) return m_debugInfo.TryGetValue(position, out debugInfo);
+        ForgetSaved();
     }
 
     /// <summary>
@@ -329,7 +355,6 @@ public static partial class RoadSpatialGrid
     {
         public readonly List<Vector2> Points;
         public readonly List<float> Heights;
-        public readonly List<RoadPointDebugInfo> DebugInfos;
         public readonly float Width;
         /// <summary>Per-point widths where a tight switchback narrowed the
         /// road; null when every point is <see cref="Width"/>.</summary>
@@ -382,9 +407,9 @@ public static partial class RoadSpatialGrid
         internal List<Vector2>? ShapedFrom;
 
         internal PlannedPath(List<Vector2> points, List<float> heights,
-            List<RoadPointDebugInfo> debugInfos, float width, float totalLength, bool followTerrain)
+            float width, float totalLength, bool followTerrain)
         {
-            Points = points; Heights = heights; DebugInfos = debugInfos;
+            Points = points; Heights = heights;
             Width = width; TotalLength = totalLength; FollowTerrain = followTerrain;
         }
 
@@ -401,7 +426,7 @@ public static partial class RoadSpatialGrid
             float length = 0f;
             for (int i = from + 1; i <= to; i++) length += Vector2.Distance(Points[i - 1], Points[i]);
             var slice = new PlannedPath(Points.GetRange(from, n), Heights.GetRange(from, n),
-                DebugInfos.Count == Points.Count ? DebugInfos.GetRange(from, n) : new List<RoadPointDebugInfo>(DebugInfos), Width, length, FollowTerrain)
+                Width, length, FollowTerrain)
             {
                 Widths = Widths != null && Widths.Count == Points.Count ? Widths.GetRange(from, n) : Widths,
                 Unpainted = Unpainted != null && Unpainted.Count == Points.Count ? Unpainted.GetRange(from, n) : null,
@@ -433,7 +458,7 @@ public static partial class RoadSpatialGrid
                 for (int j = 1; j < n; j++) r.Add(edges[n - j]);
                 return r;
             }
-            return new PlannedPath(Back(Points)!, Back(Heights)!, Back(DebugInfos)!, Width, TotalLength, FollowTerrain)
+            return new PlannedPath(Back(Points)!, Back(Heights)!, Width, TotalLength, FollowTerrain)
             {
                 Widths = Back(Widths), Junctions = Junctions?.ConvertAll(j => j.Reversed()), Unpainted = Back(Unpainted),
                 Mound = Mound,
@@ -448,7 +473,7 @@ public static partial class RoadSpatialGrid
         /// <summary>A copy of it, every field its own (its lists copied, what they hold shared: values, and the staircases its
         /// ends meet): what a remembered piece hands out (RoadSpatialGrid.RemembersPlans), so no caller edits another's.</summary>
         internal PlannedPath Copy() =>
-            new(new List<Vector2>(Points), new List<float>(Heights), new List<RoadPointDebugInfo>(DebugInfos), Width, TotalLength, FollowTerrain)
+            new(new List<Vector2>(Points), new List<float>(Heights), Width, TotalLength, FollowTerrain)
             {
                 Widths = Widths == null ? null : new List<float>(Widths),
                 Junctions = Junctions == null ? null : new List<Junction>(Junctions),
@@ -569,8 +594,6 @@ public static partial class RoadSpatialGrid
     /// road is not built.</summary>
     internal const string TooSteepForRestsRefusal = "grade: a climb too steep for its rests within the cap";
     private static int s_locationLandingsStored;
-    /// <summary>Road ends held at a location's ground stored with a level landing this generation (<see cref="LocationEnds"/>).</summary>
-    public static int LocationLandingsStored => s_locationLandingsStored;
     internal static void ResetLocationLandings() => s_locationLandingsStored = 0;
 
     internal static PlannedPath? PlanRoadPathFresh(List<Vector2> path, float width, WorldGenerator worldGen, RoadRules rules,
@@ -590,9 +613,9 @@ public static partial class RoadSpatialGrid
         bool sways = rules.Sway > 0f && !followTerrain && !SuppressWiggle && !ShapedBeforeCrossings && Preshaped == null;
         if (sways && asItWas)
         {
-            if (plan == null) System.Threading.Interlocked.Increment(ref SwayPlainRefusedToo);
-            else if (swayed == RoadWiggle.Outcome.TooShort) System.Threading.Interlocked.Increment(ref SwayTooShort);
-            else System.Threading.Interlocked.Increment(ref SwayDroppedByKeepClear);
+            if (plan == null) DevBuild.Count(ref SwayPlainRefusedToo);
+            else if (swayed == RoadWiggle.Outcome.TooShort) DevBuild.Count(ref SwayTooShort);
+            else DevBuild.Count(ref SwayDroppedByKeepClear);
         }
         else if (sways)
         {
@@ -660,17 +683,17 @@ public static partial class RoadSpatialGrid
             // Counted apart from the sway's own losses: a road refused unswayed too (the sway lost it nothing), and a line the
             // sway left as it was (too short, its sway dropped to keep clear of a location: the plan is
             // the plain one).
-            if (refused && plain == null) { System.Threading.Interlocked.Increment(ref SwayPlainRefusedToo); LastRefusal = plainWhy; }
-            else if (refused) { System.Threading.Interlocked.Increment(ref SwayRefused); plan = plain; LastRefusal = plainWhy; }
-            else if (moreEarth) { System.Threading.Interlocked.Increment(ref SwayMoreEarth); plan = plain; LastRefusal = plainWhy; }
-            else if (swayed == RoadWiggle.Outcome.TooShort) { System.Threading.Interlocked.Increment(ref SwayTooShort); LastRefusal = why; }
-            else if (swayed == RoadWiggle.Outcome.DroppedByKeepClear) { System.Threading.Interlocked.Increment(ref SwayDroppedByKeepClear); LastRefusal = why; }
-            else if (swayed == RoadWiggle.Outcome.ResampledNothingSwayed) { System.Threading.Interlocked.Increment(ref SwayNothingSwayed); LastRefusal = why; }
+            if (refused && plain == null) { DevBuild.Count(ref SwayPlainRefusedToo); LastRefusal = plainWhy; }
+            else if (refused) { DevBuild.Count(ref SwayRefused); plan = plain; LastRefusal = plainWhy; }
+            else if (moreEarth) { DevBuild.Count(ref SwayMoreEarth); plan = plain; LastRefusal = plainWhy; }
+            else if (swayed == RoadWiggle.Outcome.TooShort) { DevBuild.Count(ref SwayTooShort); LastRefusal = why; }
+            else if (swayed == RoadWiggle.Outcome.DroppedByKeepClear) { DevBuild.Count(ref SwayDroppedByKeepClear); LastRefusal = why; }
+            else if (swayed == RoadWiggle.Outcome.ResampledNothingSwayed) { DevBuild.Count(ref SwayNothingSwayed); LastRefusal = why; }
             else
             {
-                System.Threading.Interlocked.Increment(ref SwayKept);
-                if (swayed == RoadWiggle.Outcome.SwayedRoundCorner) System.Threading.Interlocked.Increment(ref SwayKeptRoundCorner);
-                if (held != null) System.Threading.Interlocked.Increment(ref SwayKeptHeld);
+                DevBuild.Count(ref SwayKept);
+                if (swayed == RoadWiggle.Outcome.SwayedRoundCorner) DevBuild.Count(ref SwayKeptRoundCorner);
+                if (held != null) DevBuild.Count(ref SwayKeptHeld);
                 LastRefusal = why;
                 if (plain != null) CountSlopeSway(plan!.Points, plain.Points, Ground);
             }
@@ -678,8 +701,6 @@ public static partial class RoadSpatialGrid
         if (plan != null) plan.Locations = locations;
         return plan;
     }
-
-    private static int locationRefusalSamples;
 
     private static PlannedPath? CheckLocationClearance(PlannedPath? plan, List<Vector2> input, RoadLocationProtection.Targets locations)
     {
@@ -697,15 +718,8 @@ public static partial class RoadSpatialGrid
             {
                 LastRefusal = "final road crosses a protected location";
                 RefusedAt = (plan.Points[i - 1] + plan.Points[i]) * 0.5f;
-                string location = hit.HasValue
-                    ? System.FormattableString.Invariant($"location=({hit.Value.Centre.x:F2},{hit.Value.Centre.y:F2}) radius={hit.Value.Radius:F2}")
-                    : "location=index unavailable";
-                string detail = System.FormattableString.Invariant(
-                    $"POI clearance refused trial: segment=({plan.Points[i - 1].x:F2},{plan.Points[i - 1].y:F2})->({plan.Points[i].x:F2},{plan.Points[i].y:F2}); {location}; width={width:F2}; input=({start.x:F2},{start.y:F2})->({end.x:F2},{end.y:F2}). Trial refusal, not necessarily a lost road.");
-                // Keep ordinary server logs useful without printing thousands
-                // of rejected sway/approach trials. Debug retains every one.
-                if (System.Threading.Interlocked.Increment(ref locationRefusalSamples) <= 20) Log.LogInfo(detail);
-                else Log.LogDebug(detail);
+                DevBuild.Say(System.FormattableString.Invariant(
+                    $"POI clearance refused trial: segment=({plan.Points[i - 1].x:F2},{plan.Points[i - 1].y:F2})->({plan.Points[i].x:F2},{plan.Points[i].y:F2}); {(hit.HasValue ? System.FormattableString.Invariant($"location=({hit.Value.Centre.x:F2},{hit.Value.Centre.y:F2}) radius={hit.Value.Radius:F2}") : "location=index unavailable")}; width={width:F2}; input=({start.x:F2},{start.y:F2})->({end.x:F2},{end.y:F2}). Trial refusal, not necessarily a lost road."));
                 return null;
             }
         }
@@ -739,11 +753,27 @@ public static partial class RoadSpatialGrid
     /// shaping a road's line: a piece as it is planned, and a searched road through standing water before its crossings are
     /// found.
     /// </summary>
+    private static bool IsHeldPoint(List<Vector2>? held, Vector2 p)
+    {
+        if (held == null) return false;
+        for (int i = 0; i < held.Count; i++)
+            if ((held[i] - p).sqrMagnitude < 0.25f) return true;
+        return false;
+    }
+
+    private static bool AnyHeldPoint(List<Vector2> path, List<Vector2>? held)
+    {
+        if (held == null || held.Count == 0) return false;
+        for (int i = 0; i < path.Count; i++)
+            if (IsHeldPoint(held, path[i])) return true;
+        return false;
+    }
+
     internal static List<Vector2> PullAndSway(List<Vector2> path, float width, WorldGenerator worldGen, RoadRules rules, System.Func<Vector2, float> ground,
         List<Vector2>? held, RoadLocationProtection.Targets locations, bool sway)
     {
-        bool Held(Vector2 p) => held != null && held.Exists(h => (h - p).sqrMagnitude < 0.25f);
-        bool holds = held != null && path.Exists(Held);
+        bool Held(Vector2 p) => IsHeldPoint(held, p);
+        bool holds = AnyHeldPoint(path, held);
         if (rules.Pull)
             path = RoadPathPull.Pull(path, width, ground, p => !RoadWater.BuiltDry(worldGen, p), RoadGrade.Configured + RoadConstants.SearchGradeMargin, rules.PullTolerance,
             anchor: rules.RoadSnap > 0f ? p => TryGetRoadWithin(p, 0.5f, out _) || Held(p)
@@ -763,31 +793,7 @@ public static partial class RoadSpatialGrid
     internal static int SlopeSwayPlans;
     internal static readonly long[] SlopeSwayMillimetres = new long[3];
 
-    private static void CountSlopeSway(IList<Vector2> swayed, IList<Vector2> plain, System.Func<Vector2, float> ground)
-    {
-        if (plain.Count < 2 || swayed.Count < 3) return;
-        var metres = new float[3];
-        for (int i = 1; i < swayed.Count - 1; i++)
-        {
-            float run = Vector2.Distance(swayed[i - 1], swayed[i + 1]);
-            if (run < 1f) continue;
-            float grade = FloatBits.Abs(ground(swayed[i + 1]) - ground(swayed[i - 1])) / run;
-            if (grade <= RoadWiggle.Flat) continue;
-            float best = float.MaxValue;
-            for (int j = 1; j < plain.Count; j++)
-            {
-                Vector2 a = plain[j - 1], ab = plain[j] - a;
-                float l2 = ab.sqrMagnitude;
-                float t = l2 > 0f ? Mathf.Clamp01(Vector2.Dot(swayed[i] - a, ab) / l2) : 0f;
-                best = Mathf.Min(best, Vector2.Distance(swayed[i], a + ab * t));
-            }
-            if (best <= 1f) continue;
-            metres[grade < 0.20f ? 0 : grade < 0.28f ? 1 : 2] += run * 0.5f;
-        }
-        if (metres[0] + metres[1] + metres[2] <= 0f) return;
-        System.Threading.Interlocked.Increment(ref SlopeSwayPlans);
-        for (int b = 0; b < 3; b++) System.Threading.Interlocked.Add(ref SlopeSwayMillimetres[b], (long)(metres[b] * 1000f));
-    }
+    static partial void CountSlopeSway(IList<Vector2> swayed, IList<Vector2> plain, System.Func<Vector2, float> ground);
     /// <summary>Waypoints the road being planned must keep where they are, on this thread: the foot of a structure's end
     /// stairs and its apron (RoadNetworkGenerator.PlanPieces, StructureEnds.MeetEnds), which the pull would
     /// otherwise skip and the sway's resampling cut past, leaving the foot off the road. The sway keeps them where they
@@ -833,8 +839,8 @@ public static partial class RoadSpatialGrid
     /// (<see cref="RoadSwitchbacks.LeastBends"/>) or not at all; per refusal of the full arcs. Trial plans included.</summary>
     internal enum BendStage { Least, Corners }
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(BendStage, string), int> BendFallbacks = new();
-    private static void Shaped(BendStage stage, string? refusedFor) =>
-        BendFallbacks.AddOrUpdate((stage, refusedFor ?? "other"), 1, (_, n) => n + 1);
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    private static void Shaped(BendStage stage, string? refusedFor) => DevBuild.Tally(BendFallbacks, (stage, refusedFor ?? "other"));
 
     /// <summary>The ends of a piece of <paramref name="points"/> that are landed on a structure's end (<see cref="LevelledEnds"/>),
     /// each whether at its start, at the height the end rule landed it (StructureEnds.MeetEnds: its own, or a landing it shares
@@ -1038,8 +1044,8 @@ public static partial class RoadSpatialGrid
 
         // A held waypoint (a viaduct's end-stair foot, HeldPoints) is never pulled past, as one snapped onto a road.
         List<Vector2>? held = HeldPoints;
-        bool Held(Vector2 p) => held != null && held.Exists(h => (h - p).sqrMagnitude < 0.25f);
-        bool holds = held != null && path.Exists(Held);
+        bool Held(Vector2 p) => IsHeldPoint(held, p);
+        bool holds = AnyHeldPoint(path, held);
         // The ends the road is planned between: every shaping step below keeps the line clear of protected locations as the
         // final check (CheckLocationClearance) will judge it, against these ends, the locations they arrive at (locations) and the
         // road's width (RoadLocationProtection.BlocksRoad).
@@ -1088,7 +1094,7 @@ public static partial class RoadSpatialGrid
             shapeWidths = RoadSwitchbacks.LastWidths;
             curve = RoadSwitchbacks.LastCurve;
             if (!shapedOk)
-            { LastRefusal = RoadSwitchbacks.LastRefusal ?? SwitchbackRefusal.NoTurningRoom; RefusedAt = RoadSwitchbacks.LastRefusalAt; Log.LogDebug($"Road refused: {LastRefusal}"); return null; }
+            { LastRefusal = RoadSwitchbacks.LastRefusal ?? SwitchbackRefusal.NoTurningRoom; RefusedAt = RoadSwitchbacks.LastRefusalAt; DevBuild.Say($"Road refused: {LastRefusal}"); return null; }
         }
         // A line the bend owner gave no turns for (two points, or its corners kept: RoadSwitchbacks.SuppressBends) has those
         // corners rounded through their waypoints by the same owner. That curve swings a little past the legs; where the swing
@@ -1163,7 +1169,7 @@ public static partial class RoadSpatialGrid
             {
                 LastRefusal = LevelledOverHeldEnd;
                 t_refusedPiece = densePoints[densePoints.Count / 2];
-                Log.LogDebug("Road refused: a structure's levelled end reaches a held end at another height");
+                DevBuild.Say("Road refused: a structure's levelled end reaches a held end at another height");
                 return null;
             }
             foreach (var (atStart, height, overlap) in levelledOn)
@@ -1192,18 +1198,21 @@ public static partial class RoadSpatialGrid
             }
         }
 
-        List<float> smoothedHeights = SmoothHeights(smoothInput, followTerrain ? RoadConstants.HeightSmoothingWindow : SmoothingWindow(width, rules), out var debugInfos);
+        List<float> smoothedHeights = SmoothHeights(smoothInput, followTerrain ? RoadConstants.HeightSmoothingWindow : SmoothingWindow(width, rules));
 
         int overlapCount = DetectOverlap(densePoints, width);
         if (overlapCount > densePoints.Count * RoadConstants.OverlapThreshold)
         {
-            Log.LogDebug($"Road path overlaps with existing roads ({overlapCount}/{densePoints.Count} points), blending heights");
+            DevBuild.Say($"Road path overlaps with existing roads ({overlapCount}/{densePoints.Count} points), blending heights");
             BlendWithExistingRoads(densePoints, smoothedHeights, width);
         }
 
-        Log.LogDebug($"Road path: {path.Count} waypoints -> {densePoints.Count} dense points");
-        Log.LogDebug($"  Path length: {totalLength:F0}m, smoothing window: {RoadConstants.HeightSmoothingWindow} points");
-        Log.LogDebug($"  Overlap: {overlapCount}/{densePoints.Count} points overlap existing roads");
+        if (DevBuild.RoadsLog)
+        {
+            DevBuild.Say($"Road path: {path.Count} waypoints -> {densePoints.Count} dense points");
+            DevBuild.Say($"  Path length: {totalLength:F0}m, smoothing window: {RoadConstants.HeightSmoothingWindow} points");
+            DevBuild.Say($"  Overlap: {overlapCount}/{densePoints.Count} points overlap existing roads");
+        }
 
         // Out of an end held at a structure's end the road is its climb out of its landing (RoadPitches.ClimbOutOfLanding:
         // 6 m at 5 % + rests past its JoinOverlap) until that climb meets the ground; the smoothed height fades in only past it,
@@ -1299,10 +1308,10 @@ public static partial class RoadSpatialGrid
                 if ((structStart && !stairOnlyStart) || (structEnd && !stairOnlyEnd))
                 {
                     LastRefusal = "a structure's end cannot be met within the grade cap";
-                    Log.LogDebug("Road refused: a structure's end cannot be landed within its grade limits");
+                    DevBuild.Say("Road refused: a structure's end cannot be landed within its grade limits");
                     return null;
                 }
-                Log.LogDebug($"Road profile refused: no room for a staircase foot's level landing within the {RoadGrade.Configured:P0} cap");
+                DevBuild.Say($"Road profile refused: no room for a staircase foot's level landing within the {RoadGrade.Configured:P0} cap");
                 LastRefusal = NoFootLandingRefusal;
                 return null;
             }
@@ -1310,13 +1319,13 @@ public static partial class RoadSpatialGrid
             {
                 var climb = RoadPitches.LastTooSteepForRests;
                 RefusedAt = climb != null && climb.Count > 0 ? climb[climb.Count / 2] : null;
-                Log.LogDebug($"Road profile refused: a climb too steep for its rests within the {RoadGrade.Configured:P0} cap at {RefusedAt}");
+                DevBuild.Say($"Road profile refused: a climb too steep for its rests within the {RoadGrade.Configured:P0} cap at {RefusedAt}");
                 LastRefusal = TooSteepForRestsRefusal;
                 return null;
             }
             if (landing == RoadPitches.Landing.TooSteep)
             {
-                Log.LogDebug(
+                DevBuild.Say(
                     $"Road profile refused: ends {finalHeights[0]:F1}m and {finalHeights[finalHeights.Count - 1]:F1}m " +
                     $"are {FloatBits.Abs(finalHeights[finalHeights.Count - 1] - finalHeights[0]):F1}m apart over {pathTotal:F0}m, " +
                     $"over the {RoadGrade.Configured:P0} cap including turn landings");
@@ -1325,8 +1334,8 @@ public static partial class RoadSpatialGrid
             }
             float steepestAfter = RoadGrade.SteepestStep(densePoints, finalHeights);
             RoadGrade.RecordSteepest(steepestAfter);
-            if (steepestAfter < steepestBefore - 0.001f)
-                Log.LogDebug($"  Grade limited: steepest step {steepestBefore:P0} -> {steepestAfter:P0}");
+            if (DevBuild.RoadsLog && steepestAfter < steepestBefore - 0.001f)
+                DevBuild.Say($"  Grade limited: steepest step {steepestBefore:P0} -> {steepestAfter:P0}");
 
             // The limiter may cut a point below a raised ford's surface; the
             // floor is a constant, so putting it back leaves the profile
@@ -1371,14 +1380,14 @@ public static partial class RoadSpatialGrid
                                 {
                                     LastRefusal = LevelledOnARoadRefusal;
                                     RefusedAt = densePoints[i];
-                                    Log.LogDebug(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
+                                    DevBuild.Say(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
                                     return null;
                                 }
                             }
                         }
                     LastRefusal = "held to a road over the grade cap";
                     t_refusedPiece = densePoints[worst];
-                    Log.LogDebug(FormattableString.Invariant($"Road refused: held to a road it meets, a step climbs over its limit (cap {RoadGrade.Configured:P0}) at ({densePoints[worst].x:F1}, {densePoints[worst].y:F1}): {FloatBits.Abs(finalHeights[worst] - finalHeights[worst - 1]) / Mathf.Max(1e-3f, Vector2.Distance(densePoints[worst - 1], densePoints[worst])):P1}, held {heldAt[worst - 1]}/{heldAt[worst]}"));
+                    DevBuild.Say(FormattableString.Invariant($"Road refused: held to a road it meets, a step climbs over its limit (cap {RoadGrade.Configured:P0}) at ({densePoints[worst].x:F1}, {densePoints[worst].y:F1}): {FloatBits.Abs(finalHeights[worst] - finalHeights[worst - 1]) / Mathf.Max(1e-3f, Vector2.Distance(densePoints[worst - 1], densePoints[worst])):P1}, held {heldAt[worst - 1]}/{heldAt[worst]}"));
                     return null;
                 }
             }
@@ -1404,7 +1413,7 @@ public static partial class RoadSpatialGrid
                     {
                         LastRefusal = LevelledOnARoadRefusal;
                         RefusedAt = densePoints[i];
-                        Log.LogDebug(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
+                        DevBuild.Say(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
                         return null;
                     }
                     finalHeights[i] = target;
@@ -1423,12 +1432,12 @@ public static partial class RoadSpatialGrid
                             {
                                 LastRefusal = LevelledOnARoadRefusal;
                                 RefusedAt = densePoints[i];
-                                Log.LogDebug(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
+                                DevBuild.Say(FormattableString.Invariant($"Road refused: a structure's levelled end at {target:F2} lies on a road at {finalHeights[i]:F2} at ({densePoints[i].x:F1}, {densePoints[i].y:F1})"));
                                 return null;
                             }
                         }
                     LastRefusal = "a structure's end cannot be met within the grade cap";
-                    Log.LogDebug("Road refused: a structure's levelled end cannot be met within its edges' grade limits");
+                    DevBuild.Say("Road refused: a structure's levelled end cannot be met within its edges' grade limits");
                     return null;
                 }
                 any = true;
@@ -1439,7 +1448,7 @@ public static partial class RoadSpatialGrid
                 if (WorstOverLimit(densePoints, finalHeights, edgeGrades, RoadPitches.LimitCap(RoadGrade.Configured, edgeGrades), segmentLength) >= 0)
                 {
                     LastRefusal = "a structure's end cannot be met within the grade cap";
-                    Log.LogDebug("Road refused: a structure's levelled end cannot be met within its edges' grade limits");
+                    DevBuild.Say("Road refused: a structure's levelled end cannot be met within its edges' grade limits");
                     return null;
                 }
             }
@@ -1447,7 +1456,7 @@ public static partial class RoadSpatialGrid
 
         if (!followTerrain && turns != null && landings != null && landings.Contains(true) && !RoadSwitchbacks.Separated(densePoints, finalHeights, width,
                 rules.StairTurns || tightTurns ? landings : null, surfaceOnly: rules.StairTurns || tightTurns, widths: shapeWidths))
-        { LastRefusal = SwitchbackRefusal.LegsTooClose; Log.LogDebug("Road refused: switchback legs blend at different heights"); return null; }
+        { LastRefusal = SwitchbackRefusal.LegsTooClose; DevBuild.Say("Road refused: switchback legs blend at different heights"); return null; }
         // Held: at a road it meets (HoldToNetwork) and along a structure's JoinOverlap / meeting point (LevelledEnds).
         List<bool>? heldOnPlan = heldPoints != null && System.Array.IndexOf(heldPoints, true) >= 0 ? new List<bool>(heldPoints) : null;
         if (!followTerrain && levelledOn is { Count: > 0 } && densePoints.Count > 1)
@@ -1459,7 +1468,7 @@ public static partial class RoadSpatialGrid
                     heldOnPlan ??= new List<bool>(new bool[densePoints.Count]);
                     heldOnPlan[i] = true;
                 }
-        return new PlannedPath(densePoints, finalHeights, debugInfos, width, totalLength, followTerrain)
+        return new PlannedPath(densePoints, finalHeights, width, totalLength, followTerrain)
         {
             Widths = shapeWidths, Junctions = junctions, ShapedFrom = new List<Vector2>(shapedFrom),
             Grades = edgeGrades == null ? null : new List<float>(edgeGrades), Held = heldOnPlan, Landed = landedEnds,
@@ -1488,18 +1497,10 @@ public static partial class RoadSpatialGrid
     {
         Dictionary<Vector2i, List<RoadPoint>> tempPoints = new Dictionary<Vector2i, List<RoadPoint>>();
         AddPlan(tempPoints, plan, addition, intoLocation);
-        if (RecordPointDebugInfo)
-            for (int i = 0; i < plan.Points.Count; i++)
-            {
-                RoadPointDebugInfo debugInfo = plan.DebugInfos[i];
-                debugInfo.SmoothedHeight = plan.Heights[i];
-                lock (m_recordGate) m_debugInfo[plan.Points[i]] = debugInfo;
-            }
-
-        if (plan.LocationLandingStart) System.Threading.Interlocked.Increment(ref s_locationLandingsStored);
-        if (plan.LocationLandingEnd) System.Threading.Interlocked.Increment(ref s_locationLandingsStored);
+        if (plan.LocationLandingStart) DevBuild.Count(ref s_locationLandingsStored);
+        if (plan.LocationLandingEnd) DevBuild.Count(ref s_locationLandingsStored);
         MergePoints(tempPoints,plan.TotalLength,true);
-        if (plan.Junctions != null && SearchStats.Enabled) lock (m_recordGate) Junctions.AddRange(plan.Junctions);
+        if (plan.Junctions != null && DevBuild.Timings) lock (m_recordGate) Junctions.AddRange(plan.Junctions);
         RoadNetworkGenerator.IslandActivity?.Committed(plan.TotalLength);
     }
 
@@ -1550,7 +1551,7 @@ public static partial class RoadSpatialGrid
     {
         if (!ownChecked && RoadRide.Doubled(pieces, decks) is Vector2 at)
         {
-            System.Threading.Interlocked.Increment(ref RoadRide.m_caught);
+            DevBuild.Count(ref RoadRide.m_caught);
 #if ROADS_TESTS
             if (RoadRide.ThrowWhenCaught) throw new System.InvalidOperationException(System.FormattableString.Invariant($"a road stored along a road already stored (a double road) at ({at.x:F1}, {at.y:F1})"));
 #endif
@@ -1645,6 +1646,23 @@ public static partial class RoadSpatialGrid
         private readonly LaidLines m_gone, m_kept;
         private readonly List<(Vector2 from, Vector2 to)> m_spans = new();
 
+        /// <summary>Nothing goes: what stands is only tagged anew (RoadNetworkGenerator.KeepLoadedNetworkApart).</summary>
+        internal static readonly Going Nothing = new();
+        private Going()
+        {
+            m_byTag = _ => false;
+            m_onLand = _ => false;
+            m_gone = m_kept = new LaidLines(Array.Empty<LaidRoad>());
+        }
+
+        /// <summary>The records tagged by the islands <paramref name="byTag"/> takes, nothing else, whatever stands beside them:
+        /// islands hidden while they build (every record of theirs carries their tag), with others being built meanwhile.</summary>
+        internal static Going Hidden(Func<int, bool> byTag) => new(byTag);
+        private Going(Func<int, bool> byTag) : this() { m_byTag = byTag; HiddenAlone = true; }
+
+        /// <summary>Whether only hidden islands' records go (<see cref="Hidden"/>).</summary>
+        internal bool HiddenAlone { get; }
+
         internal Going(Func<int, bool> byTag, Func<Vector2, bool> onLand)
         {
             m_byTag = byTag;
@@ -1672,8 +1690,12 @@ public static partial class RoadSpatialGrid
         internal bool Takes(Vector2 p, float reach)
         {
             if (m_onLand(p)) return true;
-            if (m_kept.Within(p, reach)) return false;
-            if (m_gone.Within(p, reach)) return true;
+            // What goes near it is asked first: most records stand near nothing that goes, and near many roads that are kept.
+            return (m_gone.Within(p, reach) || OverAGoneSpan(p)) && !m_kept.Within(p, reach);
+        }
+
+        private bool OverAGoneSpan(Vector2 p)
+        {
             foreach (var (from, to) in m_spans)
                 if (Geometry2D.DistanceToSegment(p, from, to) <= RoadConstants.RoadWidth) return true;
             return false;
@@ -1702,7 +1724,7 @@ public static partial class RoadSpatialGrid
     /// width: on the islands' land, or with its gone road or over a gone crossing's water where no kept road is as near) leave the
     /// network, with every laid road it takes (<see cref="Going.Goes"/>: by tag or a point on the land only)
     /// (RoadNetworkGenerator.ForgetNetworkOn: the islands an island set's regeneration builds again, by place; a generation's
-    /// islands that failed, by tag). With <paramref name="tag"/> what is left is the head's
+    /// islands that failed, by tag; islands hidden while they build, by tag alone, while others are being built, <see cref="Going.Hidden"/>). With <paramref name="tag"/> what is left is the head's
     /// network to grow, whatever format it was read from, its points and laid roads tagged <paramref name="tag"/>
     /// (<see cref="RoadPoint.island"/>, CrossIslandReads); without, it keeps its tags. Either way each kept laid road keeps its phase and the island that laid it (<see cref="LaidRoad.LaidBy"/>), and the record its laying turn, so the laid order is unchanged. Where
     /// anything went, its committed length is the kept laid roads' (<see cref="KeptLength"/>); unknown where it was unknown (a
@@ -1712,17 +1734,24 @@ public static partial class RoadSpatialGrid
     {
         // What a hidden island (CrossIslandReads.Hide) loses is not the published network's: its length stays as it is.
         int publishedGone = 0;
-        int removed = RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
+        ForgetChanged();
+        int removed = ReferenceEquals(going, Going.Nothing) ? 0 : RemovePoints(new List<Vector2i>(m_roadPoints.Keys), rp =>
         {
             bool goes = going.ByTag(rp.island) || going.Takes(rp.p, rp.w * 0.5f);
             if (goes && !CrossIslandReads.IsHidden(rp.island)) publishedGone++;
             return goes;
         });
-        bool roadsWent;
-        float? keptLength;
-        lock (m_recordGate)
+        bool roadsWent = false;
+        float? keptLength = null;
+        if (ReferenceEquals(going, Going.Nothing))
         {
-            var kept = s_laid.FindAll(laid => !going.Goes(laid));
+            // The same roads in the same order, filed as they are.
+            if (tag is int whose) RetagLaid(whose);
+        }
+        else if (going.HiddenAlone) EmptyLaid(going);
+        else lock (m_recordGate)
+        {
+            var kept = s_laid.FindAll(laid => !laid.Emptied && !going.Goes(laid));
             roadsWent = s_laid.Exists(laid => going.Goes(laid) && !CrossIslandReads.IsHidden(laid.Island));
             int phase = s_laidPhase;
             bool phaseIslands = s_laidPhaseIslands;
@@ -1750,6 +1779,7 @@ public static partial class RoadSpatialGrid
                 if (going.ByTag(hidden)) s_stagedLength.Remove(hidden);
         }
         finally { m_roadCacheLock.ExitWriteLock(); }
+        if (tag != null) ForgetSaved();
         return removed;
     }
 
@@ -1834,9 +1864,6 @@ public static partial class RoadSpatialGrid
     /// array is always replaced, never changed in place: other threads read a committed array without the lock. With
     /// <paramref name="addition"/> (an append) each moved point becomes the append's, so a terrain compiler stamped before it
     /// writes the point again.</summary>
-    private static int Raise(IDictionary<Vector2i, RoadPoint[]> cells, IReadOnlyList<(RoadPoint at, float to)> changes, int? addition) =>
-        RaiseBy(cells, new Raises(changes), addition);
-
     private static int RaiseBy(IDictionary<Vector2i, RoadPoint[]> cells, Raises raises, int? addition)
     {
         int moved = 0;
@@ -1957,7 +1984,7 @@ public static partial class RoadSpatialGrid
         m_roadCacheLock.EnterWriteLock();
         try { RoadNetworkVersion=ComputeRoadNetworkVersion(m_roadPoints,worldSeed); }
         finally { m_roadCacheLock.ExitWriteLock(); }
-        Log.LogDebug($"Road network finalized: version={RoadNetworkVersion}, stored-records={StoredPointRecords}, cells={GridCellsWithRoads}");
+        DevBuild.Say($"Road network finalized: version={RoadNetworkVersion}, stored-records={StoredPointRecords}, cells={GridCellsWithRoads}");
     }
     // Caller owns the grid write lock; no locking getters or callbacks inside the hash publication.
     private static int ComputeRoadNetworkVersion(IReadOnlyDictionary<Vector2i,RoadPoint[]> geometry,int worldSeed)
@@ -2080,29 +2107,13 @@ public static partial class RoadSpatialGrid
     /// Simple moving average height smoothing.
     /// Creates smooth road surfaces by averaging heights in a sliding window.
     /// </summary>
-    internal static List<float> SmoothHeights(List<float> heights, int windowSize, out List<RoadPointDebugInfo> debugInfos)
+    internal static List<float> SmoothHeights(List<float> heights, int windowSize)
     {
-        debugInfos = new List<RoadPointDebugInfo>(heights.Count);
-        
-        if (heights.Count < 2)
-        {
-            if (heights.Count == 1)
-            {
-                debugInfos.Add(new RoadPointDebugInfo
-                {
-                    PointIndex = 0,
-                    TotalPoints = 1,
-                    OriginalHeight = heights[0],
-                    SmoothedHeight = heights[0],
-                    ActualWindowSize = 1
-                });
-            }
-            return new List<float>(heights);
-        }
-        
+        if (heights.Count < 2) return new List<float>(heights);
+
         List<float> smoothed = new List<float>(heights.Count);
         int halfWindow = windowSize / 2;
-        bool keepWindows = RecordPointDebugInfo;
+
 
         for (int i = 0; i < heights.Count; i++)
         {
@@ -2132,18 +2143,6 @@ public static partial class RoadSpatialGrid
                 smoothedHeight = LineFitAt(heights, windowStart, windowEnd, i, smoothedHeight);
             }
             smoothed.Add(smoothedHeight);
-            
-            debugInfos.Add(new RoadPointDebugInfo
-            {
-                PointIndex = i,
-                TotalPoints = heights.Count,
-                OriginalHeight = heights[i],
-                SmoothedHeight = smoothedHeight,
-                WindowStart = windowStart,
-                WindowEnd = windowEnd,
-                ActualWindowSize = count,
-                WindowHeights = keepWindows ? heights.GetRange(windowStart, count).ToArray() : null!
-            });
         }
         
         return smoothed;
@@ -2218,7 +2217,7 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>Every junction of the roads committed this generation (under m_recordGate), for the
-    /// generation summary: recorded only with PROCEDURALROADS_TIMINGS (<see cref="SearchStats.Enabled"/>).</summary>
+    /// generation summary: recorded only with PROCEDURALROADS_TIMINGS (<see cref="DevBuild.Timings"/>).</summary>
     public static readonly List<Junction> Junctions = new();
 
     /// <summary>How many held stretches a road may let go before it is refused.</summary>
@@ -2808,34 +2807,40 @@ public static partial class RoadSpatialGrid
     }
 
     /// <summary>
-    /// Every zone for which GetRoadPointsInZone is not empty: the zones a road
-    /// writes terrain into, found from the points instead of by asking each
-    /// zone in the world. Candidates come from each point's reach (the zone
-    /// square widened by the point's width, GetRoadPointsInZone's own bounds,
-    /// plus a zone of slack either way against rounding at the edges); each
-    /// candidate is then kept only if GetRoadPointsInZone finds points in it,
-    /// so the two agree zone for zone by construction.
+    /// Every zone for which GetRoadPointsInZone is not empty (of a point an append after the first <paramref name="after"/>
+    /// brought; -1: of any): the zones a road writes terrain into. Read from the points: a zone gathers from the cells round it
+    /// alone, so each cell's points are asked of its own zone and the eight round it, by that gather's own test
+    /// (<see cref="Gathers"/>), until each is known.
     /// </summary>
-    public static HashSet<Vector2s> GetZonesWithRoadPoints()
+    public static HashSet<Vector2s> GetZonesWithRoadPoints(int after = -1)
     {
-        var candidates = new HashSet<Vector2s>();
+        var zones = new HashSet<Vector2s>();
         if (!m_initialized)
-            return candidates;
+            return zones;
 
         CrossIslandReads.View view = CrossIslandReads.Capture();
+        var round = new List<(Vector2s zone, Vector3 at)>(9);
         m_roadCacheLock.EnterReadLock();
         try
         {
-            foreach (RoadPoint[] cell in m_roadPoints.Values)
+            foreach (KeyValuePair<Vector2i, RoadPoint[]> cell in CellsSince(after))
             {
-                foreach (RoadPoint rp in cell)
+#if ROADS_TESTS
+                System.Threading.Interlocked.Add(ref PointsCountedForTests, cell.Value.Length);
+#endif
+                round.Clear();
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        var zone = new Vector2s(cell.Key.x + dx, cell.Key.y + dy);
+                        if (!zones.Contains(zone)) round.Add((zone, ZoneSystem.GetZonePos(zone)));
+                    }
+                foreach (RoadPoint rp in cell.Value)
                 {
-                    if (!view.Sees(rp.island)) continue;
-                    float reach = RoadConstants.HalfZoneSize + ZoneReach(rp.w);
-                    var (x0, x1, y0, y1) = RoadConstants.ZonesWithin(rp.p, reach);
-                    for (int y = y0; y <= y1; y++)
-                        for (int x = x0; x <= x1; x++)
-                            candidates.Add(new Vector2s(x, y));
+                    if (round.Count == 0) break;
+                    if (rp.addition <= after || !view.Sees(rp.island)) continue;
+                    for (int i = round.Count - 1; i >= 0; i--)
+                        if (Gathers(round[i].at, rp)) { zones.Add(round[i].zone); round.RemoveAt(i); }
                 }
             }
         }
@@ -2843,11 +2848,6 @@ public static partial class RoadSpatialGrid
         {
             m_roadCacheLock.ExitReadLock();
         }
-
-        var zones = new HashSet<Vector2s>();
-        foreach (Vector2s zone in candidates)
-            if (GetRoadPointsInZone(zone).Count > 0)
-                zones.Add(zone);
         return zones;
     }
 
@@ -3056,8 +3056,7 @@ public static partial class RoadSpatialGrid
     /// (<see cref="RoadPoint.unpainted"/>: a staircase's start pad, the ground under a deck's end).</param>
     public static bool TryGetRoadWithin(Vector2 position, float reach, out Vector2 nearest, System.Func<Vector2, bool>? allowed = null,
         float minHeight = float.NegativeInfinity, float maxHeight = float.PositiveInfinity, bool painted = false) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.Walked && !(painted && point.unpainted) && point.h >= minHeight && point.h <= maxHeight, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(minHeight, maxHeight, painted), allowed);
 
     /// <summary>The ground a road meeting the network is judged on (at grade, arriving level, branching off a trunk): the
     /// levelled ground before roads (RoadNetworkGenerator.GroundBeforeRoads: the ground the game renders, as the Locations placed before roads leave it), which the roads' junctions are measured
@@ -3074,8 +3073,7 @@ public static partial class RoadSpatialGrid
     /// </summary>
     public static bool TryGetRoadAtGradeWithin(Vector2 position, float reach, float groundHere, float maxStep, out Vector2 nearest,
         System.Func<Vector2, bool>? allowed = null) =>
-        TryGetNearestPoint(position, reach, out nearest,
-            point => point.IsRoad && FloatBits.Abs(point.h - groundHere) <= maxStep, allowed);
+        TryGetNearestPoint(position, reach, out nearest, new PointMatch(groundHere, maxStep), allowed);
 
     /// <summary>
     /// If <paramref name="junction"/> lies within <paramref name="maxReach"/> along a stored road of a true non-location,
@@ -3092,7 +3090,8 @@ public static partial class RoadSpatialGrid
         if (RoadLocationProtection.Contains(junction)) return false;
 
         float width = RoadConstants.RoadWidth;
-        var lines = RoadRide.Around(new[] { junction }, maxReach + width * 2f);
+        using RoadRide.Lease lease = RoadRide.RentAround(junction, maxReach + width * 2f);
+        RoadRide.Lines lines = lease.Lines;
         if (!lines.Nearest(junction, width * 0.5f, out RoadRide.Hit startHit, paintOnly: false, structures: false) || !startHit.HasHeading)
             return false;
 
@@ -3100,8 +3099,9 @@ public static partial class RoadSpatialGrid
         float bestDist = float.PositiveInfinity;
         float clearance = RoadLocationProtection.Clearance(width);
 
-        foreach (float sign in new[] { 1f, -1f })
+        for (int dirIdx = 0; dirIdx < 2; dirIdx++)
         {
+            float sign = dirIdx == 0 ? 1f : -1f;
             Vector2 cur = startHit.At;
             float curH = startHit.Height;
             Vector2 stepDir = startHit.Dir * sign;
@@ -3150,8 +3150,20 @@ public static partial class RoadSpatialGrid
         return true;
     }
 
+    /// <summary>Which stored points <see cref="TryGetNearestPoint"/> looks for: walked ones between two heights (painted ones alone
+    /// where asked), or road at grade. A value, not a delegate: it is asked at every point the searches and layouts judge.</summary>
+    private readonly struct PointMatch
+    {
+        private readonly bool m_atGrade, m_painted;
+        private readonly float m_low, m_high, m_ground, m_step;
+        internal PointMatch(float low, float high, bool painted) { m_atGrade = false; m_painted = painted; m_low = low; m_high = high; m_ground = m_step = 0f; }
+        internal PointMatch(float ground, float step) { m_atGrade = true; m_painted = false; m_low = m_high = 0f; m_ground = ground; m_step = step; }
+        internal bool Takes(in RoadPoint point) => m_atGrade ? point.IsRoad && FloatBits.Abs(point.h - m_ground) <= m_step
+            : point.Walked && !(m_painted && point.unpainted) && point.h >= m_low && point.h <= m_high;
+    }
+
     private static bool TryGetNearestPoint(Vector2 position, float reach, out Vector2 nearest,
-        System.Func<RoadPoint, bool> match, System.Func<Vector2, bool>? allowed)
+        PointMatch match, System.Func<Vector2, bool>? allowed)
     {
         nearest = position;
         if (!m_initialized || reach < 0) return false;
@@ -3167,7 +3179,7 @@ public static partial class RoadSpatialGrid
                     foreach (var point in points)
                     {
                         float distance = (point.p - position).sqrMagnitude;
-                        if (distance <= best && match(point))
+                        if (distance <= best && match.Takes(point))
                         {
                             if (!CrossIslandReads.Sees(me, point.island)) { skipped = point.island; continue; }
                             if (allowed == null || allowed(point.p)) { best = distance; nearest = point.p; found = true; }
@@ -3302,6 +3314,9 @@ public static partial class RoadSpatialGrid
         internal static AskedFilter FromDelegate(Func<List<RoadPoint>, bool>? reads) =>
             reads == null ? All : new(Kind.Custom, 0f, 0f, 0f, 0f, 0f, 0f, reads);
 
+        /// <summary>Whether taking points away never makes it hold where it did not (a caller's own test may be anything).</summary>
+        internal bool MorePointsOnlyAdd => m_kind != Kind.Custom;
+
         internal bool Evaluate(List<RoadPoint> points)
         {
             switch (m_kind)
@@ -3347,6 +3362,8 @@ public static partial class RoadSpatialGrid
     /// compared. While every answer is the same, so is the verdict (StructureEnds.Gates: a crossing's gates read the roads their
     /// landings raise, RoadStairRuns.RaiseOnTheGround). Asked again on this island with no write since it last held
     /// (RoadNetworkGenerator.IslandNetworkVersion: another island's writes are to roads this one does not read), nothing is read.
+    /// A question answered with nothing (most of them: no road stands at a landing yet) is not kept by itself: one box holds all of
+    /// them, and a road point new inside it has the verdict worked out again, whether or not that question would have read it.
     /// Frozen into compact flat arrays on exit from <see cref="Reading"/> (using thread-local scratch while recording) so cached
     /// gates retain no per-gate Dictionary or List overhead.
     /// </summary>
@@ -3397,8 +3414,15 @@ public static partial class RoadSpatialGrid
                 CellSnap[] cells = Cells.Count == 0 ? Array.Empty<CellSnap>() : new CellSnap[Cells.Count];
                 int i = 0;
                 foreach (var kv in Cells) cells[i++] = new CellSnap(kv.Key, kv.Value);
-                AskedEntry[] asked = AskedList.Count == 0 ? Array.Empty<AskedEntry>() : AskedList.ToArray();
-                return new CellsRead(cells, asked, HeldAt);
+                float x0 = float.PositiveInfinity, z0 = float.PositiveInfinity, x1 = float.NegativeInfinity, z1 = float.NegativeInfinity;
+                List<AskedEntry>? answered = null;
+                foreach (AskedEntry q in AskedList)
+                {
+                    if (q.Answer != 0L || !q.Filter.MorePointsOnlyAdd) { (answered ??= new()).Add(q); continue; }
+                    x0 = Mathf.Min(x0, q.At.x - q.Radius); x1 = Mathf.Max(x1, q.At.x + q.Radius);
+                    z0 = Mathf.Min(z0, q.At.z - q.Radius); z1 = Mathf.Max(z1, q.At.z + q.Radius);
+                }
+                return new CellsRead(cells, answered == null ? Array.Empty<AskedEntry>() : answered.ToArray(), (x0, z0, x1, z1), AskedList.Count, HeldAt);
             }
         }
 
@@ -3435,20 +3459,25 @@ public static partial class RoadSpatialGrid
             }
         }
 
-        private static readonly CellsRead Empty = new(Array.Empty<CellSnap>(), Array.Empty<AskedEntry>(), 0);
+        private static readonly CellsRead Empty = new(Array.Empty<CellSnap>(), Array.Empty<AskedEntry>(), default, 0, 0);
         private readonly CellSnap[] m_cells;
+        /// <summary>The questions something answered.</summary>
         private readonly AskedEntry[] m_asked;
+        /// <summary>The box round every question nothing answered (empty where there was none).</summary>
+        private readonly (float x0, float z0, float x1, float z1) m_nothingIn;
         private int m_heldAt;
 
-        private CellsRead(CellSnap[] cells, AskedEntry[] asked, int heldAt)
+        private CellsRead(CellSnap[] cells, AskedEntry[] asked, (float x0, float z0, float x1, float z1) nothingIn, int count, int heldAt)
         {
             m_cells = cells;
             m_asked = asked;
+            m_nothingIn = nothingIn;
+            Count = count;
             m_heldAt = heldAt;
         }
 
         /// <summary>How many questions were asked.</summary>
-        internal int Count => m_asked.Length;
+        internal int Count { get; }
 
         /// <summary>What a question answered, as far as its reader reads it, whatever the order the points came in: nothing where
         /// <paramref name="filter"/> does not hold of them (the reader then reads none of them), else the points, each by its
@@ -3472,10 +3501,17 @@ public static partial class RoadSpatialGrid
             return sum;
         }
 
-        /// <summary>Whether every question answers as it did.</summary>
+        private static bool StoodIn(RoadPoint[]? points, in RoadPoint rp)
+        {
+            if (points == null) return false;
+            foreach (RoadPoint had in points) if (had.p == rp.p && had.Kind == rp.Kind && had.island == rp.island) return true;
+            return false;
+        }
+
+        /// <summary>Whether every question answers as it did (a road point new where nothing was answered: taken as not).</summary>
         internal bool Unchanged()
         {
-            if (m_cells.Length == 0 && m_asked.Length == 0) return true;
+            if (Count == 0) return true;
             int now = RoadNetworkGenerator.IslandNetworkVersion;
             if (Volatile.Read(ref m_heldAt) == now) return true;
             lock (m_cells)
@@ -3488,6 +3524,12 @@ public static partial class RoadSpatialGrid
                 }
                 if (!same)
                 {
+                    int me = CrossIslandReads.Me;
+                    foreach (CellSnap c in m_cells)
+                        if (m_roadPoints.TryGetValue(c.Cell, out var stored) && !ReferenceEquals(stored, c.Points))
+                            foreach (RoadPoint rp in stored)
+                                if (rp.p.x >= m_nothingIn.x0 && rp.p.x <= m_nothingIn.x1 && rp.p.y >= m_nothingIn.z0 && rp.p.y <= m_nothingIn.z1
+                                    && CrossIslandReads.Sees(me, rp.island) && !StoodIn(c.Points, rp)) return false;
                     for (int i = 0; i < m_asked.Length; i++)
                     {
                         ref readonly AskedEntry q = ref m_asked[i];
@@ -3587,75 +3629,106 @@ public static partial class RoadSpatialGrid
     /// per point [px][py][w][h] floats, [paintOnly][cutOnly][intoLocation][unpainted][mound] bools, an into-location point's location (its
     /// centre, two floats), [addition] int; then the append block [count][parent ids] (count 0 when nothing was appended);
     /// then [known-length byte 0 or 1][committed planned-path length:float]. A released build (1.4.x) reads format 1 only
-    /// and refuses this one whole.
+    /// and refuses this one whole. Each cell's bytes are kept as last written (<see cref="SavedParts{T}"/>: a cell's array is
+    /// replaced, never edited), so a save writes only the cells changed since the last; written ahead off the main thread as the
+    /// network changes (RoadNetworkPersistence.SaveAhead). Any thread, none waiting for another: the grid's lock is held only to copy which cells there are.
     /// </summary>
     public static byte[]? SerializeAllRoadPoints()
     {
+        Dictionary<RoadPoint[], int> known = System.Threading.Volatile.Read(ref s_cellIslands);
         CrossIslandReads.View view = CrossIslandReads.Capture();
+        List<KeyValuePair<Vector2i, RoadPoint[]>> ordered;
+        var tail = new MemoryStream();
         m_roadCacheLock.EnterReadLock();
         try
         {
-            // Zero cells is a saved network too. Writing its header replaces
-            // an older nonempty blob and distinguishes it from no saved data.
-            using var ms = new MemoryStream();
-            using var writer = new BinaryWriter(ms);
-            
-            writer.Write(SavedFormat);
-            writer.Write(SavedEncoding);
-            
-            // Cells in a fixed order, so the saved bytes depend on the network only:
-            // the grid's own order is its hash table's, and islands fill it in parallel.
-            var ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
-            ordered.Sort((a, b) => a.Key.x != b.Key.x ? a.Key.x.CompareTo(b.Key.x) : a.Key.y.CompareTo(b.Key.y));
-            // The published network only: an island hidden while it builds is not saved or sent.
-            if (!view.SeesAll)
-            {
-                var seen = new List<KeyValuePair<Vector2i, RoadPoint[]>>(ordered.Count);
-                var points = new List<RoadPoint>();
-                foreach (var kvp in ordered)
-                {
-                    points.Clear();
-                    AddSeen(points, kvp.Value, view);
-                    if (points.Count > 0) seen.Add(new KeyValuePair<Vector2i, RoadPoint[]>(kvp.Key, points.ToArray()));
-                }
-                ordered = seen;
-            }
-            writer.Write(ordered.Count);
-
-            foreach (var kvp in ordered)
-            {
-                writer.Write(kvp.Key.x);
-                writer.Write(kvp.Key.y);
-
-                writer.Write(kvp.Value.Length);
-                foreach (var rp in kvp.Value)
-                {
-                    writer.Write(rp.p.x);
-                    writer.Write(rp.p.y);
-                    writer.Write(rp.w);
-                    writer.Write(rp.h);
-                    writer.Write(rp.paintOnly);
-                    writer.Write(rp.cutOnly);
-                    writer.Write(rp.intoLocation);
-                    writer.Write(rp.unpainted);
-                    writer.Write(rp.mound);
-                    if (rp.intoLocation) { writer.Write(rp.savedLocation.x); writer.Write(rp.savedLocation.y); }
-                    writer.Write(rp.addition);
-                }
-            }
-            
-            writer.Write(s_appendParents.Count);
-            foreach (int parent in s_appendParents) writer.Write(parent);
-            writer.Write((byte)(m_committedPathLength.HasValue?1:0));
-            writer.Write(m_committedPathLength ?? 0f);
-            return ms.ToArray();
+            ordered = new List<KeyValuePair<Vector2i, RoadPoint[]>>(m_roadPoints);
+            using var end = new BinaryWriter(tail);
+            end.Write(s_appendParents.Count);
+            foreach (int parent in s_appendParents) end.Write(parent);
+            end.Write((byte)(m_committedPathLength.HasValue?1:0));
+            end.Write(m_committedPathLength ?? 0f);
         }
         finally
         {
             m_roadCacheLock.ExitReadLock();
         }
+        // Cells in a fixed order, so the saved bytes depend on the network only:
+        // the grid's own order is its hash table's, and islands fill it in parallel.
+        ordered.Sort((a, b) => a.Key.x != b.Key.x ? a.Key.x.CompareTo(b.Key.x) : a.Key.y.CompareTo(b.Key.y));
+        // The published network only: an island hidden while it builds is not saved or sent.
+        var cells = new Dictionary<RoadPoint[], Vector2i>(ordered.Count);
+        var islands = new Dictionary<RoadPoint[], int>(ordered.Count);
+        var parts = new List<RoadPoint[]>(ordered.Count);
+        foreach (var kvp in ordered)
+        {
+            RoadPoint[]? seen = kvp.Value;
+            if (!known.TryGetValue(kvp.Value, out int island)) island = IslandOf(kvp.Value);
+            islands[kvp.Value] = island;
+            if (island >= 0) { if (!view.Sees(island)) seen = null; }
+            else if (!view.SeesAll)
+            {
+                var points = new List<RoadPoint>();
+                AddSeen(points, kvp.Value, view);
+                seen = points.Count == 0 ? null : points.Count == kvp.Value.Length ? kvp.Value : points.ToArray();
+            }
+            if (seen == null) continue;
+            cells[seen] = kvp.Key;
+            parts.Add(seen);
+        }
+        System.Threading.Interlocked.CompareExchange(ref s_cellIslands, islands, known);
+        // Zero cells is a saved network too. Writing its header replaces
+        // an older nonempty blob and distinguishes it from no saved data.
+        return s_savedCells.Bytes(parts, (writer, points) =>
+        {
+            Vector2i cell = cells[points];
+            writer.Write(cell.x);
+            writer.Write(cell.y);
+            writer.Write(points.Length);
+            foreach (var rp in points)
+            {
+                writer.Write(rp.p.x);
+                writer.Write(rp.p.y);
+                writer.Write(rp.w);
+                writer.Write(rp.h);
+                writer.Write(rp.paintOnly);
+                writer.Write(rp.cutOnly);
+                writer.Write(rp.intoLocation);
+                writer.Write(rp.unpainted);
+                writer.Write(rp.mound);
+                if (rp.intoLocation) { writer.Write(rp.savedLocation.x); writer.Write(rp.savedLocation.y); }
+                writer.Write(rp.addition);
+            }
+        }, _ =>
+        {
+            var head = new MemoryStream();
+            using (var writer = new BinaryWriter(head)) { writer.Write(SavedFormat); writer.Write(SavedEncoding); writer.Write(parts.Count); }
+            return head.ToArray();
+        }, tail.ToArray());
+
+        static int IslandOf(RoadPoint[] points)
+        {
+            for (int i = 1; i < points.Length; i++) if (points[i].island != points[0].island) return -1;
+            return points.Length == 0 ? 0 : points[0].island;
+        }
     }
 
+    /// <summary>The cells as last saved, and the island every point of each is of (-1 where they differ): the serializer's alone,
+    /// each replaced whole.</summary>
+    private static readonly SavedParts<RoadPoint[]> s_savedCells = new();
+    private static Dictionary<RoadPoint[], int> s_cellIslands = new();
+
+#if ROADS_TESTS
+    internal static IEnumerable<RoadPoint[]> CellsForTests => m_roadPoints.Values;
+#endif
+
+    /// <summary>What the last save kept, let go of: the grid is empty, or its points were given another island in place.</summary>
+    internal static void ForgetSaved()
+    {
+        s_savedCells.Clear();
+        s_savedLaid.Clear();
+        System.Threading.Volatile.Write(ref s_cellIslands, new Dictionary<RoadPoint[], int>());
+    }
     /// <summary>
     /// The format this build writes the network in (<see cref="SerializeAllRoadPoints"/>): a number distinct from the
     /// released build's 1, so that build refuses it whole instead of misreading it.
@@ -3828,6 +3901,8 @@ public static partial class RoadSpatialGrid
                 int networkVersion=ComputeRoadNetworkVersion(cells,worldSeed);
                 s_appendParents=parents;
                 s_appendReach = new Dictionary<int, HashSet<Vector2s>>();
+                s_appendCells.Clear();
+                ForgetChanged();
                 s_narrowestFiled = 0f;
                 float widest = 0f;
                 foreach (var cell in loadedPoints) foreach (var point in cell.Value) if (point.IsRoad && point.w > widest) widest = point.w;
@@ -3848,7 +3923,7 @@ public static partial class RoadSpatialGrid
             if (dropped > 0)
                 Log.LogWarning($"The saved road network (format 1, from a released build) held {dropped} point(s) with a " +
                                "non-finite position or height, or no width; they were left out and the rest of the network loaded.");
-            Log.LogDebug($"Deserialized {cellCount} grid cells, {totalPoints} stored records");
+            DevBuild.Say($"Deserialized {cellCount} grid cells, {totalPoints} stored records");
             return true;
         }
         catch (System.Exception ex)

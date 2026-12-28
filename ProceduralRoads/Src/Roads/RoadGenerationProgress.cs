@@ -42,7 +42,7 @@ public sealed class RoadGenerationProgress
         RoadPlayNow playNow = RoadPlayNow.None, int left = 0)
     {
         PlayNow = playNow; Left = left;
-        PreparationStage=phase=="Preparing" ? preparation?.Stage ?? "" : "";
+        PreparationStage=phase is "Preparing" or RoadLifecycleManager.LoadingPhase ? preparation?.Stage ?? "" : "";
         PreparationUnit=PreparationStage.Length>0 ? preparation!.Unit : "";
         PreparationCompleted=PreparationStage.Length>0 ? preparation!.Completed : 0;
         PreparationTotal=PreparationStage.Length>0 ? preparation!.Total : 0;
@@ -52,7 +52,7 @@ public sealed class RoadGenerationProgress
         active.Sort((left,right)=>left.Slot.CompareTo(right.Slot));
         ActiveIslands=active.AsReadOnly(); TotalKilometres=totalKilometres;
         RunId = runId; Phase = phase; Completed = completed; Failed = failed; Total = total; ElapsedSeconds = elapsedSeconds; Failure = failure; }
-    public string Text => Phase == "Stopping" ? "Stopping generation…" : Phase == "ReturningToMenu" ? "Returning to menu…" : Phase == "MenuFailed" ? "Generation stopped. Return to menu" : Phase == "Preparing" ? PreparationText : Phase == "Finalizing" ? "Finishing roads…" :
+    public string Text => Phase == RoadLifecycleManager.LoadingPhase ? PreparationText : Phase == "Stopping" ? "Stopping generation…" : Phase == "ReturningToMenu" ? "Returning to menu…" : Phase == "MenuFailed" ? "Generation stopped. Return to menu" : Phase == "Preparing" ? PreparationText : Phase == "Finalizing" ? "Finishing roads…" :
         Phase == "Failed" ? "Road generation failed (see the log)" :
         Phase == "Waiting" ? $"Starting area ready: {Completed - Failed} of {Total} islands built, {Left} left{(Failed > 0 ? $", {Failed} failed" : "")}" :
         $"Generating roads: {Completed - Failed} of {Total} islands complete{(Failed > 0 ? $", {Failed} failed" : "")}";
@@ -119,7 +119,7 @@ public static partial class RoadLifecycleManager
         internal bool Operator;
         /// <summary>Replace a network already there.</summary>
         internal bool Force;
-        /// <summary>A world's first network built staged (StagedIslands.Stages): the chosen islands far from the spawn are left
+        /// <summary>A world's first network built staged (StagedIslands.Stages): the chosen islands off its starting area are left
         /// unbuilt (RoadNetworkGenerator.GenerationWork.Later). Set only by <see cref="FirstLoad"/>.</summary>
         internal bool Staged;
         /// <summary>Only these islands (road_regen_islands: the island at a point), replacing the whole network or built again in it.</summary>
@@ -215,8 +215,9 @@ public static partial class RoadLifecycleManager
     /// <summary>Whether a return to menu from the waiting screen is actively stopping or logging out (not waiting for a retry).</summary>
     internal static bool WaitingLeavingInProgress => m_waiting is { Leaving: true, LeaveFailed: false };
 
-    /// <summary>Whether the generation panel shows and holds the host's player: a generation runs, or the host waits to play.</summary>
-    internal static bool HoldsForGeneration => IsGenerating || WaitingToPlay;
+    /// <summary>Whether the generation panel shows and holds the host's player: a generation runs, a saved
+    /// network loads (<see cref="LoadingNetwork"/>), or the host waits to play.</summary>
+    internal static bool HoldsForGeneration => IsGenerating || LoadingNetwork || WaitingToPlay;
 
     /// <summary>The panel's Play now (a UI request, like <see cref="RequestCancel"/>): the host's wait for run
     /// <paramref name="expectedRunId"/> ends and the game spawns it as ever (respawn, the bake's first-spawn hold), the queue
@@ -334,8 +335,8 @@ public static partial class RoadLifecycleManager
     /// a host whose load went past it, when its player spawns.</summary>
     private static void BeginInitialGeneration(NetworkCutoff.Next cutoff)
     {
-        if (IsGenerating || m_initialAttempted || !RoadLifecycleManager.HoldsTheNetwork) return;
-        if (!RoadNetworkGenerator.GenerateOnLoad)
+        if (IsGenerating || LoadingNetwork || m_initialAttempted || !RoadLifecycleManager.HoldsTheNetwork) return;
+        if (!DevBuild.GenerateOnLoad)
         {
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo("PROCEDURALROADS_GENERATE_ROADS_ON_LOAD is off: " +
                 "no roads until road_generate or road_regen_islands");
@@ -360,7 +361,7 @@ public static partial class RoadLifecycleManager
 
     private static Generation? Start(GenerationRequest request)
     {
-        if (IsGenerating || ManualRoads.Busy || WorldGenerator.instance == null || ZoneSystem.instance == null) return null;
+        if (IsGenerating || LoadingNetwork || ManualRoads.Busy || WorldGenerator.instance == null || ZoneSystem.instance == null) return null;
         m_generation = new Generation(WorldGenerator.instance, ZoneSystem.instance, request);
         m_nextRun++;
         m_generation.Preparation=RoadNetworkGenerator.BeginPreparation(request.Force, request.Rules, request.Cutoff, request.Islands, request.Staged);
@@ -489,6 +490,7 @@ public static partial class RoadLifecycleManager
     {
         if (!HoldsTheNetwork) return NotTheServer;
         if (ChoicePending) return "The host is still asked what this world's first road network does";
+        if (LoadingNetwork) return StillLoading;
         if (IsGenerating || ManualRoads.Busy) return Busy;
         if (StagedIslands.Refusal is string staged) return staged;
         return WorldCannotHold?.Invoke();
@@ -652,6 +654,7 @@ public static partial class RoadLifecycleManager
     /// <summary>Called each Unity frame, independently of the terrain sweep cadence.</summary>
     public static void Tick()
     {
+        if (m_loading is Loading loading) { TickLoading(loading); return; }
         if (m_waiting is Waiting waiting) TickWaiting(waiting);
         var run = m_generation;
         if (run == null) return;
@@ -680,7 +683,7 @@ public static partial class RoadLifecycleManager
                     {
                         SetProgress("Preparing",0,0);
                         if(previousStage!=preparation.Stage)
-                            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(Progress.PreparationText);
+                            DevBuild.Say(Progress.PreparationText);
                         run.NextPublicationMs=run.Clock.Elapsed.TotalMilliseconds+PublishEveryMs;
                     }
                     return;
@@ -886,10 +889,12 @@ public static partial class RoadLifecycleManager
 
     internal static void ReportPrepared(RoadNetworkGenerator.GenerationWork work)
     {
+        // A starting area's islands keep a row each once they are done (RoadGenerationPanel.TotalsText).
+        int rows = work.Later.Count > 0 ? work.Building : work.Workers;
 #if ROADS_TESTS
-        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(work.Workers, work.Building);
+        work.Activity = DisableActivityForTests ? null : new RoadIslandActivity(rows, work.Building);
 #else
-        work.Activity = new RoadIslandActivity(work.Workers, work.Building);
+        work.Activity = new RoadIslandActivity(rows, work.Building);
 #endif
         SetProgress("Generating", 0, work.Building);
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Generating roads on {work.Building} islands ({work.Workers} thread(s)). This can take many minutes.");
@@ -954,6 +959,7 @@ public static partial class RoadLifecycleManager
         StagedIslands.Stop();
         // The host's wait for Play now ends with the world (nothing to enter).
         EndWaiting(null);
+        DropLoading();
         var run = m_generation;
         if (run == null) return;
         run.Cancellation.Cancel();

@@ -54,7 +54,7 @@ public sealed class StructurePlanCacheTests : IDisposable
         Assert.True(cached.SetEquals(StructurePlans.BuildableStaircases()), "cached answer differs from a fresh rebuild");
         foreach (StairRun run in StairStructures.Runs)
         {
-            bool hasWalk = StairStructures.WalkBoxes().Any(box => run.Clearances.Contains(box));
+            bool hasWalk = StructurePlans.StairWalks().In(run.Clearances.Select(b => ZoneSystem.GetZone(b.Centre)).Distinct()).Any(b => ReferenceEquals(b.run, run));
             Assert.Equal(expected.Contains(run), hasWalk);
             Assert.Equal(expected.Contains(run), StructurePlans.ClearancesNear(run.Clearances[0].Centre, 0f).Count > 0);
         }
@@ -167,9 +167,18 @@ public sealed class StructurePlanCacheTests : IDisposable
             Assert.True(StructurePlans.BuildableStaircases().SetEquals(new[] { a }));
             Assert.Equal(builds, StructurePlans.Builds);
 
+            _ = StructurePlans.StairWalks();
+            StairWalkIndex.AddedForTests = 0;
             CrossIslandReads.Show(hidden);
             StructurePlans.IslandShown(hidden);
             Assert.Equal(2, StructurePlans.BuildableStaircases().Count);
+            // The boxes of the island's staircase alone are read for the walks by zone, which are those made afresh.
+            Vector2s[] zones = StairStructures.Runs.SelectMany(r => r.Clearances).Select(c => ZoneSystem.GetZone(c.Centre)).Distinct().ToArray();
+            var added = StructurePlans.StairWalks().In(zones);
+            Assert.Equal(StairStructures.Runs.Single(r => r.Island == hidden).Clearances.Count, StairWalkIndex.AddedForTests);
+            StructurePlans.ForgetBuildableStaircases();
+            Assert.Equal(StructurePlans.StairWalks().In(zones), added);
+            Assert.Equal(StairStructures.Runs.Sum(r => r.Clearances.Count), added.Count);
             Assert.Equal(builds, StructurePlans.Builds);
 
             var incrementalZones = SnapshotPlans();
@@ -178,6 +187,16 @@ public sealed class StructurePlanCacheTests : IDisposable
             AssertPlansBitIdentical(coldZones, incrementalZones);
         }
         finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>The walks by zone read before anything is planned (no world yet) are not kept: they hold the staircases once it is.</summary>
+    [Fact]
+    public void WalksReadBeforeThePlansAreNotKept()
+    {
+        StairRun run = Run(0f);
+        StairStructures.Add(run);
+        using (new ValheimWorldScope().WithWorld(null!)) Assert.Empty(StructurePlans.StairWalks().Zones);
+        Assert.NotEmpty(StructurePlans.StairWalks().Zones);
     }
 
     /// <summary>When structure plans are cold, StructurePlans.IslandShown leaves them cold without forcing a build.</summary>

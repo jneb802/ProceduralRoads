@@ -386,7 +386,7 @@ public sealed class StructureEndTests : IDisposable
         var older = new List<Vector2>();
         for (float x = -80f; x <= -34f + 0.01f; x += 2f) older.Add(new Vector2(x, 0f));
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(older, older.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-            older.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 46f, false));
+            4f, 46f, false));
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         var path = new List<Vector2> { new(-31f, -40f), new(-30.5f, -20f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
         float deck = BridgeStructures.DeckHeight(c, world, TestRecord.Current);
@@ -687,7 +687,7 @@ public sealed class StructureEndTests : IDisposable
         {
             _scope.WithWorld(new FlatAt { Height = ground });
             string? rule = StructureEnds.FlushEarthFits(end, points, road, RoadConstants.RoadWidth, TestRecord.Current);
-            var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2>(points), road, new List<RoadPointDebugInfo>(), RoadConstants.RoadWidth, 40f, false);
+            var plan = new RoadSpatialGrid.PlannedPath(new List<Vector2>(points), road, RoadConstants.RoadWidth, 40f, false);
             bool finished = RoadNetworkGenerator.AlongARidge(new List<RoadSpatialGrid.PlannedPath> { plan }, new List<RoadCrossing>(), out _, out _, TestRecord.Current) != null;
             if (end.WaySteps == 0) Assert.Equal(finished, rule != null);
             return rule;
@@ -1110,7 +1110,7 @@ public sealed class StructureEndTests : IDisposable
         var crossPts = new List<Vector2>();
         var crossHeights = new List<float>();
         for (float z = -20f; z <= 20f; z += 1f) { crossPts.Add(new Vector2(joinAt.x, z)); crossHeights.Add(joinHeight); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(crossPts, crossHeights, crossPts.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(crossPts, crossHeights, 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var rules = RoadRules.Plain with { JunctionMatch = true };
         var path = new List<Vector2> { new(-100f, 0f), new(-60f, 0f), new(-bank, 0f), new(bank, 0f), joinAt };
@@ -1208,7 +1208,7 @@ public sealed class StructureEndTests : IDisposable
     // ------------------------------------------------- the final check
 
     private static RoadSpatialGrid.PlannedPath Piece(Vector2 a, Vector2 b, float h) =>
-        new(new List<Vector2> { a, b }, new List<float> { h, h }, new List<RoadPointDebugInfo>(), 4f, Vector2.Distance(a, b), false);
+        new(new List<Vector2> { a, b }, new List<float> { h, h }, 4f, Vector2.Distance(a, b), false);
 
     /// <summary>A jump the road was refused with (a crossing whose end no way of meeting reaches, a valley viaduct the
     /// built road does not allow) is not bought again by its search: the road is searched again without it.</summary>
@@ -1277,7 +1277,7 @@ public sealed class StructureEndTests : IDisposable
         var points = new List<Vector2>();
         for (float x = -80f; x <= -34f + 0.01f; x += 2f) points.Add(new Vector2(x, 0f));
         var older = new RoadSpatialGrid.PlannedPath(points, points.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-            points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 46f, false);
+            4f, 46f, false);
         RoadSpatialGrid.Commit(older);
         var c = RoadCrossing.Between(new Vector2(-30f, 0f), new Vector2(30f, 0f), 28f, new Vector2(0f, 0f), 60f, CrossingKind.Bridge);
         var path = new List<Vector2> { new(-31f, -40f), new(-30.5f, -20f), new(-30f, 0f), new(30f, 0f), new(70f, 0f) };
@@ -1297,7 +1297,7 @@ public sealed class StructureEndTests : IDisposable
             heights[i] = to;
             moved.Add(at.p);
         }
-        var plan = new RoadSpatialGrid.PlannedPath(older.Points, heights, new List<RoadPointDebugInfo>(), older.Width, older.TotalLength, false);
+        var plan = new RoadSpatialGrid.PlannedPath(older.Points, heights, older.Width, older.TotalLength, false);
         var past = new List<Vector2>();
         RoadNetworkGenerator.EarthworkAcross(plan, RoadNetworkGenerator.GroundBeforeRoads(world), RoadConstants.TerrainDeltaMax, p => { if (moved.Contains(p)) past.Add(p); });
         return past;

@@ -105,7 +105,7 @@ public static partial class RoadNetworkGenerator
         // the road's walk below; this is the walk between the road and the piece.
         if (EndNotWalkedOnto(written, world, low, high, out Vector2 endAt, out string endSaid, rules) is bool laidEnd)
         {
-            System.Threading.Interlocked.Increment(ref laidEnd ? ref FinishedSpoilsRefused : ref FinishedEndRefused);
+            DevBuild.Count(ref laidEnd ? ref FinishedSpoilsRefused : ref FinishedEndRefused);
             return laidEnd
                 ? new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]" }
                 : new Refusal(FinishedEndRefusal, FinishedEndRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]" };
@@ -129,14 +129,14 @@ public static partial class RoadNetworkGenerator
         foreach (RoadSpatialGrid.PlannedPath piece in own)
             if (PastTheCap(piece, cap) is int i)
             {
-                System.Threading.Interlocked.Increment(ref FinishedGradeRefused);
+                DevBuild.Count(ref FinishedGradeRefused);
                 return new Refusal(FinishedGradeRefusal, FormattableString.Invariant(
                     $"{FinishedGradeRefusal}: {piece.Heights[i - 1]:F2} -> {piece.Heights[i]:F2} -> {piece.Heights[i + 1]:F2} m over {Vector2.Distance(piece.Points[i - 1], piece.Points[i]):F2} and {Vector2.Distance(piece.Points[i], piece.Points[i + 1]):F2} m"),
                     piece.Points[i]) { Tag = "[FINISHED]" };
             }
         if (WalkStep(own, out Vector2 at, level) is string step)
         {
-            System.Threading.Interlocked.Increment(ref FinishedWalkRefused);
+            DevBuild.Count(ref FinishedWalkRefused);
             return new Refusal(FinishedWalkRefusal, FinishedWalkRefusal + step.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]" };
         }
 
@@ -145,7 +145,7 @@ public static partial class RoadNetworkGenerator
         Func<Vector2, float> without = StructureGround.At(world, rules);
         if (WadesSpoiled(reaching, own, with, without, ends, out at, out string? wade))
         {
-            System.Threading.Interlocked.Increment(ref FinishedSpoilsRefused);
+            DevBuild.Count(ref FinishedSpoilsRefused);
             return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": a waded ford's walk" + wade, at) { Tag = "[FINISHED]" };
         }
         List<(int road, Vector2[][] pieces)> laid = RoadSpatialGrid.LaidNear(reaching);
@@ -181,9 +181,9 @@ public static partial class RoadNetworkGenerator
                     var before = new HashSet<int>(StretchesPastTheCap(pts, ho, null, cap, RoadSpatialGrid.RoadStep(a.Width)));
                     foreach (int i in StretchesPastTheCap(pts, hw, null, cap, RoadSpatialGrid.RoadStep(a.Width)))
                     {
-                        if (before.Contains(i)) { System.Threading.Interlocked.Increment(ref FinishedLaidAlreadyFailing); continue; }
+                        if (before.Contains(i)) { DevBuild.Count(ref FinishedLaidAlreadyFailing); continue; }
                         if (!moved[i - 1] && !moved[i] && !moved[i + 1]) continue;
-                        System.Threading.Interlocked.Increment(ref FinishedSpoilsRefused);
+                        DevBuild.Count(ref FinishedSpoilsRefused);
                         return new Refusal(SpoilsALaidRoadRefusal, FormattableString.Invariant(
                             $"{SpoilsALaidRoadRefusal}: its grade {ho[i - 1]:F2} -> {ho[i]:F2} -> {ho[i + 1]:F2} m without it, {hw[i - 1]:F2} -> {hw[i]:F2} -> {hw[i + 1]:F2} m with it"),
                             pts[i]) { Tag = "[FINISHED]" };
@@ -193,12 +193,12 @@ public static partial class RoadNetworkGenerator
         if (laidWith.Count == 0) return null;
         if (WalkStep(laidWithout, out _) != null)
         {
-            System.Threading.Interlocked.Increment(ref FinishedLaidAlreadyFailing);
+            DevBuild.Count(ref FinishedLaidAlreadyFailing);
             return null;
         }
         if ((WalkStep(laidWith, out at) ?? WalkStep(own.Concat(laidWith).ToList(), out at, level)) is string spoiled)
         {
-            System.Threading.Interlocked.Increment(ref FinishedSpoilsRefused);
+            DevBuild.Count(ref FinishedSpoilsRefused);
             return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": its walk" + spoiled.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]" };
         }
         return null;
@@ -273,7 +273,7 @@ public static partial class RoadNetworkGenerator
 
     /// <summary>A piece of road at <paramref name="points"/>, <paramref name="heights"/> high, the default width, judged at the cap.</summary>
     private static RoadSpatialGrid.PlannedPath Piece(List<Vector2> points, List<float> heights) =>
-        new(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth,
+        new(points, heights, RoadConstants.RoadWidth,
             points.Zip(points.Skip(1), Vector2.Distance).Sum(), false);
 
     /// <summary>
@@ -290,7 +290,7 @@ public static partial class RoadNetworkGenerator
         var heights = new List<float>();
         for (int i = 0; i < Mathf.Min(piece.Points.Count, piece.Heights.Count); i++)
             if (i >= under.Count || !under[i]) { points.Add(piece.Points[i]); heights.Add(piece.Heights[i]); }
-        return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), piece.Width, 0f, false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, piece.Width, 0f, false);
     }
 
     /// <summary>
@@ -304,7 +304,7 @@ public static partial class RoadNetworkGenerator
         foreach (RoadSpatialGrid.PlannedPath piece in pieces)
             for (int i = 0; i < Mathf.Min(piece.Points.Count, piece.Heights.Count); i++)
                 yield return new RoadSpatialGrid.PlannedPath(new List<Vector2> { piece.Points[i] }, new List<float> { piece.Heights[i] },
-                    new List<RoadPointDebugInfo> { default }, piece.Width, 0f, false);
+                    piece.Width, 0f, false);
     }
 
     /// <summary>
@@ -340,7 +340,7 @@ public static partial class RoadNetworkGenerator
         Func<float, float, float> without = StairEnds.FinishedGround(world, rules);
         foreach (var (c, end, which, off) in spoiled)
         {
-            if (!StructureEnds.WalksOntoItsRoad(end, without, out _)) { System.Threading.Interlocked.Increment(ref FinishedLaidAlreadyFailing); continue; }
+            if (!StructureEnds.WalksOntoItsRoad(end, without, out _)) { DevBuild.Count(ref FinishedLaidAlreadyFailing); continue; }
             (at, said) = (end.Meet, Said(c, end, which, off));
             return true;
         }
@@ -420,7 +420,7 @@ public static partial class RoadNetworkGenerator
             }
             List<float>? grades = piece.Grades != null && piece.Grades.Count == piece.Points.Count
                 ? piece.Grades.GetRange(first, pts.Count).ConvertAll(g => g > cap ? g : cap) : null;
-            yield return new RoadSpatialGrid.PlannedPath(pts, heights, pts.ConvertAll(_ => default(RoadPointDebugInfo)), piece.Width,
+            yield return new RoadSpatialGrid.PlannedPath(pts, heights, piece.Width,
                 pts.Zip(pts.Skip(1), Vector2.Distance).Sum(), false) { Grades = grades };
         }
     }

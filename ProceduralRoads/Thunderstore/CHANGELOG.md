@@ -10,7 +10,7 @@
 |           | - road_generate builds a network only on a world with none; road_regen_islands [x z] [force] rebuilds unexplored islands and lists what it will do first. |
 |           | - Manual roads (road_connect, road_path, road_mark): built while no other players are online, can search further with `budget <steps>`, show their progress, and can be cancelled with road_mark cancel. |
 |           | - Generation uses much less memory and runs as many islands at once as the machine can hold. If one island fails, the rest still get roads and the log names the island and the command to rebuild it. |
-|           | - Staged generation: a hosted world's loading screen offers **Play now** once the islands near the spawn are built, and the other islands' roads are built in the background while you play; a quit or crash resumes them on the next load. Dedicated servers opt in with StagedGeneration (StagedFirstLoadRadius sets the area built first); road_staged shows what is left. |
+|           | - Staged generation: a hosted world's loading screen offers **Play now** once the starter island and those near it are built, and the other islands' roads are built in the background while you play; a quit or crash resumes them on the next load. Dedicated servers opt in with StagedGeneration (StagedFirstLoadRadius sets how near); road_staged shows what is left. |
 |           | - A road travel API for other mods. |
 | 1.4.4     | - Added Valheim 1.0 compatibility for zone identifiers, debug markers, terrain rebuilds, and saved-world location readiness. |
 |           | - Fixed road metadata object initialization. Empty road networks now replace previously saved road data. |

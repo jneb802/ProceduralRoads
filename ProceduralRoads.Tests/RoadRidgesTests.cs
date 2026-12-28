@@ -87,7 +87,7 @@ public sealed partial class RoadRidgesTests : IDisposable
         {
             var points = new List<Vector2>();
             for (float z = from; z <= to + 1e-3f; z += 1f) points.Add(new Vector2(x, z));
-            return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
+            return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), 4f, 0f, false);
         }
         var ridge = Assert.Single(RoadRidges.Find(new[] { Piece(0f, 10f), Piece(11f, 20f) }, Ground, TestRecord.Current));
         Assert.Equal(RoadRidges.Kind.Ridge, ridge.Kind);
@@ -106,7 +106,7 @@ public sealed partial class RoadRidgesTests : IDisposable
     {
         var points = new List<Vector2>();
         for (float z = 0f; z <= 40f + 1e-3f; z += 1f) points.Add(new Vector2(0f, z));
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), 4f, 0f, false);
         bool On(Vector2 p) => p.y >= 5f && p.y <= 5f + length;
         var found = RoadRidges.Find(new[] { piece }, p => On(p) ? 40f + depth : 40f, TestRecord.Current);
         Assert.Equal(trench, found.Exists(st => st.Kind == RoadRidges.Kind.Trench));
@@ -127,7 +127,7 @@ public sealed partial class RoadRidgesTests : IDisposable
     {
         var points = new List<Vector2>();
         for (float z = 0f; z <= 40f + 1e-3f; z += 1f) points.Add(new Vector2(0f, z));
-        var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
+        var piece = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), 4f, 0f, false);
         // Readings a metre apart, each standing for the road half way to the next: length - 1 m of crest reads as length.
         bool On(Vector2 p) => p.y >= 5f && p.y <= 5f + length - 1f;
         float Ground(Vector2 p) => On(p) ? 40f - height : 40f;
@@ -245,7 +245,7 @@ public sealed partial class RoadRidgesTests : IDisposable
             int n = Mathf.Max(1, Mathf.RoundToInt(Vector2.Distance(corners[c - 1], corners[c])));
             for (int i = 1; i <= n; i++) points.Add(Vector2.Lerp(corners[c - 1], corners[c], i / (float)n));
         }
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), 4f, 0f, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), 4f, 0f, false);
     }
 
     /// <summary>A hillside falling 0.9 across the road: 6.3 m up on one side and down on the other, however long.</summary>

@@ -1,9 +1,31 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ProceduralRoads;
 
 public static partial class LocationPrefabLevelling
 {
+    /// <summary>Asks for the prefab of the location at a point behind the game: whether it is still loading, and its release; null
+    /// where nothing of it is left to read (with <c>levellingOnly</c>, where its levelling is known). Set with the levelling's
+    /// source.</summary>
+    internal static Func<Vector2, bool, (Func<bool> loading, Action release)?>? LoadBehind;
+
+    /// <summary><paramref name="read"/>, which reads the prefab of the location at <paramref name="centre"/>, as preparation steps:
+    /// while the game is played the prefab is loaded behind it first, over as many frames as that takes, and held until it is
+    /// read. Read at once it loads in that frame, a tenth of a second or more, which a preparation under a loading screen or run in
+    /// one go does. <paramref name="levellingOnly"/>: only its levelling is read, once a prefab.</summary>
+    internal static IEnumerable<bool> ReadLoaded(Vector2 centre, RoadPreparation preparation, bool levellingOnly, Action read)
+    {
+        (Func<bool> loading, Action release)? behind = preparation.WhilePlaying && !preparation.Draining ? LoadBehind?.Invoke(centre, levellingOnly) : null;
+        try
+        {
+            while (behind is var (loading, _) && loading() && !preparation.Draining) { preparation.EndSlice(); yield return true; }
+            read();
+        }
+        finally { behind?.release(); }
+    }
+
     /// <summary>
     /// The location standing within half a metre of <paramref name="centre"/> each way: the one resolver of a location from
     /// coordinates only (docs/OWNERS.md). Its levelling (<see cref="OpsAt"/>), its turn (<see cref="FacesDownhillAt"/>), its

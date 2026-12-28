@@ -391,13 +391,6 @@ public static partial class BridgeLayout
     internal static List<StructurePiece> SolveStoneComplete(RoadCrossing crossing, WorldGenerator world, int worldSeed, RoadRules rules) =>
         SolveStone(crossing, world, worldSeed, ruin: false, rules);
 
-    /// <summary>Dev only (the staircase gallery's stub, StairGallery.ViaductStub): the stone bridge whole as
-    /// <see cref="SolveStoneComplete"/> lays it, its deck's walking surface at <paramref name="deck"/> instead of its banks'
-    /// (<see cref="WoodDeckHeight"/>), over dry ground (its ship's way is read at the banks' deck). No network's bridge is
-    /// laid so.</summary>
-    internal static List<StructurePiece> SolveStoneCompleteAt(RoadCrossing crossing, WorldGenerator world, int worldSeed, float deck, RoadRules rules) =>
-        SolveStone(crossing, world, worldSeed, ruin: false, rules, deck: deck);
-
     /// <summary>
     /// The stone bridge its cheap estimate refuses, laid as it would stand with no pier stopped at the estimate's
     /// limit (<see cref="BridgeSupport.StoneMaxPierCourses"/>): the

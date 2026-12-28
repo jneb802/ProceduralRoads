@@ -35,7 +35,7 @@ public sealed class MistlandsTrenchTests : IDisposable
     private static RoadSpatialGrid.PlannedPath Road(float width)
     {
         List<Vector2> points = Enumerable.Range(0, 61).Select(i => new Vector2(0f, i)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), new List<RoadPointDebugInfo>(), width, 60f, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 40f).ToList(), width, 60f, false);
     }
 
     /// <summary>Ground <paramref name="over"/> metres over the road (under it where negative) along <paramref name="length"/> metres
@@ -151,7 +151,7 @@ public sealed class MistlandsTrenchTests : IDisposable
         foreach (float width in new[] { 2f, 4f })
         {
             List<Vector2> points = Enumerable.Range(0, 15).Select(i => new Vector2(0f, i)).ToList();
-            var plan = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 48f - cut).ToList(), new List<RoadPointDebugInfo>(), width, 14f, false);
+            var plan = new RoadSpatialGrid.PlannedPath(points, points.Select(_ => 48f - cut).ToList(), width, 14f, false);
             var world = new Level();
             _scope.WithWorld(world);
             Func<Vector2, float> ground = RoadNetworkGenerator.GroundBeforeRoads(world);

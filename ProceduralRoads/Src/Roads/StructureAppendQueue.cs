@@ -46,11 +46,11 @@ public static class StructureAppendQueue
         Prepare(Solved(crossings, rules), rules);
 
     /// <summary>Each site of <paramref name="crossings"/> (<see cref="BridgeLayout.DistinctSites"/>) with its pieces as its build
-    /// lays them (<see cref="BridgeStructures.PiecesOf"/>: saved, else solved now), nothing saved yet: what a manual road's
+    /// lays them (<see cref="BridgeStructures.PlannedPieces"/>: saved, else solved now), nothing saved yet: what a manual road's
     /// append solves before anything of it but its points is recorded (RoadNetworkGenerator.AppendManualRoad).</summary>
     internal static List<(RoadCrossing site, List<StructurePiece> pieces)> Solved(IEnumerable<RoadCrossing> crossings, RoadRules rules) =>
         BridgeLayout.DistinctSites(crossings.ToList())
-            .Select(crossing => (crossing, BridgeStructures.PiecesOf(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules)))
+            .Select(crossing => (crossing, BridgeStructures.PlannedPieces(crossing, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules)))
             .ToList();
 
     /// <summary>The sites <see cref="Solved"/> found built now (<see cref="BridgeStructures.Build"/>: their solved pieces saved

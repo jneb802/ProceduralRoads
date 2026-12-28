@@ -17,7 +17,7 @@ A Valheim mod that generates procedural roads connecting locations across your w
 2. Install [Jotunn](https://valheim.thunderstore.io/package/ValheimModding/Jotunn/)
 3. Drop `ProceduralRoads.dll` into `BepInEx/plugins/`
 
-On a dedicated server, install it on the server only. Players can join without the mod. Players running Procedural Roads 1.x must update to 2.0 or later or disable the mod before joining. Only matching versions receive the road network for local queries.
+On a dedicated server, install it on the server only. Players can join without the mod. Players running Procedural Roads 1.x must update to 2.0 or later or disable the mod before joining. Players with 2.0 or later also receive the road network for local queries.
 
 ## Generation
 
@@ -25,9 +25,9 @@ A world's road network is generated once, the first time the world loads, behind
 
 ### Staged generation
 
-A world hosted from the game (single player, or a player hosting) builds the starter island and the islands within `StagedFirstLoadRadius` of the spawn first; the loading screen then offers **Play now**, and the other islands' roads are built in the background while you play (waiting on the loading screen builds every island first). A dedicated server does the same with `StagedGeneration` On. The roads are the same either way; only when they are built changes.
+A world hosted from the game (single player, or a player hosting) builds the starter island first, and any island within `StagedFirstLoadRadius` of it, shore to shore; the loading screen then offers **Play now**, and the other islands' roads are built in the background while you play (waiting on the loading screen builds every island first). A dedicated server does the same with `StagedGeneration` On. The roads are the same either way; only when they are built changes.
 
-- Order: the slowest islands to build first until a player is in the world, then the island nearest a player, never one a player is about to explore.
+- Order: the island nearest the world's centre first until a player is in the world, then the island nearest a player, never one a player is about to explore.
 - Load: the background uses the processor cores the game leaves spare, builds several islands at once when the cores and memory allow and fewer when they do not, and pauses while the frame rate is low.
 - While islands are being built, `road_generate` and `road_regen_islands` are refused until it is done, and the manual road commands work only on islands already built (not while an island is being built, nor on or into an island still waiting). `road_staged` says what is left.
 - A world saved, quit or crashed with islands still waiting finishes them in the background when it loads again.
@@ -57,8 +57,8 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`:
 | RequiredLocations | (empty) | Comma-separated list of location names that are always destinations, past WorldDestinationBudget; an island holding one always gets roads (unless IslandRoadPercentage is 0) |
 | ExcludedDestinationBiomes | AshLands, DeepNorth | Biomes whose locations are never destinations (roads may still pass through); None allows every biome. Ashlands and Deep North islands hold no other biome, so with the default list roads do not reach them at all |
 | ExistingWorldFirstLoadRoads | Ask | First load of a world explored before it had roads: Ask, IncludeExplored, NewZonesOnly or Skip |
-| StagedGeneration | Off | On: a new world's first load builds the starter island and the islands within StagedFirstLoadRadius, then lets players in while the rest are built in the background (same roads). Off: every island is built before play. For dedicated servers; a hosted world always works as On, with Play now (see [Staged generation](#staged-generation)). While islands are being built, road_generate and road_regen_islands are refused until it is done and manual roads work only on finished islands. A world with islands still waiting finishes them when it loads again, whatever this says |
-| StagedFirstLoadRadius | 2000 | A hosted world's first load, and a dedicated server's with StagedGeneration On: metres from the spawn within which an island's roads are built before play; the starter island always is, 0 builds it alone (0-20000) |
+| StagedGeneration | Off | On: a new world's first load builds the starter island and any island within StagedFirstLoadRadius, then lets players in while the rest are built in the background (same roads). Off: every island is built before play. For dedicated servers; a hosted world always works as On, with Play now (see [Staged generation](#staged-generation)). While islands are being built, road_generate and road_regen_islands are refused until it is done and manual roads work only on finished islands. A world with islands still waiting finishes them when it loads again, whatever this says |
+| StagedFirstLoadRadius | 300 | A hosted world's first load, and a dedicated server's with StagedGeneration On: metres from the starter island, shore to shore, within which another island's roads are built before play; the starter island always is, 0 builds it alone (0-20000) |
 | Weathered (section Structures) | true | Whether road structures (bridges, Dvergr viaducts, and staircases) are laid as old ruins a player can repair (some pieces missing, every piece worn); when false, structures are laid whole and at full health (a bridge's gap for boats stays open either way) (true, false) |
 | Enabled, InstanceID (section Analytics) | On, random | One anonymous ping when the game starts; set Enabled to Off to stop it |
 
@@ -74,15 +74,16 @@ CustomLocations = Runestone_Boars,Runestone_Greydwarfs,MerchantCamp
 
 ## Console Commands
 
-`road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone. The others need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
+`road_status`, `road_progress`, `road_staged`, `road_topology` and `road_topology_nearest` work for anyone (including multiplayer clients, fetching live server status). Players can also open the **F2** menu at any time to see background road generation progress, active islands, worker count, and RAM usage. The other commands need cheats enabled (`devcommands`); `road_generate`, `road_regen_islands` and the manual road commands run on the host or server.
 
 | Command | Description |
 |---------|-------------|
-| `road_progress` | Generation phase and island count |
+| `road_status` | Detailed generation status: islands completed/left/failed, active island stages and targets, session elapsed time, worker budget, RAM usage, throttle reasons (RAM/FPS/players), and terrain bake progress (works on server and multiplayer clients) |
+| `road_progress` | Generation phase, island count, and a one-line background staged summary when active |
 | `road_topology [all]` | The road network other mods are answered from (on a client, the server's copy): its points, connected networks and location road ends |
 | `road_topology_nearest [radius]` | The road nearest you in that network: route, centre, heading and width |
 | `road_connect`, `road_path`, `road_mark` | Build when no other players are connected. You can still edit marks online. `budget <steps>` lets a search go further than the default 30,000 steps; `road_mark cancel` stops a running search. See [manual roads](docs/manual-roads.md) |
-| `road_staged` | While islands are built in the background (a hosted world after Play now, or StagedGeneration On): the islands left, the ones being built and any that failed |
+| `road_staged` | While islands are built in the background (a hosted world after Play now, or StagedGeneration On): the islands left, active islands, worker/RAM state, and any that failed (also works from multiplayer clients) |
 | `road_generate [NewZonesOnly\|IncludeExplored\|Skip] [force]` | Generate the whole network on a world that has none; it can take many minutes. The land explored so far is treated as you choose: `NewZonesOnly` builds only in land explored from now on; `IncludeExplored` (the default) saves and backs up the world, then builds through the explored land too, round your buildings and terrain edits (the backup is the undo); `Skip` runs nothing. On a world with a road network it refuses: `road_regen_islands` builds the unexplored islands again |
 | `road_regen_islands [x z] [force]` | Build the roads of every unexplored island again (or only the island at x z), the rest of the network kept as it is. An island with an explored zone or a manual road is never built again. It first lists what it would build again and keep; run it again within 2 minutes, or add `force`. Not on a network an older version (1.x) made |
 | `road_pins` | Place map pins at the start point of each generated road |
@@ -144,7 +145,7 @@ private static void RegisterRoadLocation(string locationName)
 
 ## Development
 
-Unit tests: `dotnet test ProceduralRoads.Tests`.
+Unit tests: `dotnet test ProceduralRoads.Tests`. Speed and looks are checked in the game before a release: [release checks](docs/release-checks.md).
 
 ## License
 

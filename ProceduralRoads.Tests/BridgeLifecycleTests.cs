@@ -29,6 +29,26 @@ public sealed class BridgeLifecycleTests : IDisposable
     }
     public void Dispose() { RoadNetworkGenerator.Reset(); _world.Dispose(); }
 
+    /// <summary>What a manual road's search remembered, off the islands, goes once the road is stored.</summary>
+    [Fact]
+    public void AManualRoadBuiltLeavesNothingRemembered() => Assert.Equal(0, IslandMemos.Held(0));
+
+    /// <summary>Nor does one searched and not built, and the staircases' bodies read for it go too: the next road reads them as they stand.</summary>
+    [Fact]
+    public void AManualRoadSearchedAndNotBuiltLeavesNothingRemembered()
+    {
+        var run = new StairRun { From = new Vector2(60f, 60f), To = new Vector2(60f, 50f), Width = 2f };
+        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(60f, 30f, 55f) });
+        StairStructures.Add(run);
+        StairKeepOut? bodies = StairKeepOut.OfStaircase(run, WorldGenerator.instance, TestRecord.Current);
+        Assert.NotNull(bodies);
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
+        for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
+        ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-160, 80), new Vector2(160, 80) }, false, new[] { island });
+        Assert.Equal(0, IslandMemos.Held(0));
+        Assert.NotSame(bodies, StairKeepOut.OfStaircase(run, WorldGenerator.instance, TestRecord.Current));
+    }
+
     // What the queue owes, by piece key, before anything is placed.
     private static Dictionary<string, int> Owed() => StructureAppendQueue.Zones.SelectMany(z => StructureAppendQueue.ForZone(z)!)
         .GroupBy(StructureAppendQueue.Key).ToDictionary(g => g.Key, g => g.Count());
@@ -54,6 +74,23 @@ public sealed class BridgeLifecycleTests : IDisposable
     {
         RoadLifecycleManager.OnPrepareSave(); RoadNetworkGenerator.Reset();
         Assert.True(RoadNetworkGenerator.TryLoadGlobalRoadData()); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+    }
+
+    /// <summary>What an append still owes is written with the world's save alone, not as its pieces go out: a world saved part way
+    /// through and loaded again puts out the rest, each piece once.</summary>
+    [Fact] public void PiecesOwedAreWrittenWithTheWorldsSaveAndPutOutOnceAfterALoad()
+    {
+        Dictionary<string, int> owed = Owed();
+        RegisterPrefabs();
+        RoadLifecycleManager.OnPrepareSave();
+        StructurePlacement.ApplyPendingAppends();
+        Dictionary<string, int> left = Owed();
+        Assert.InRange(left.Values.Sum(), 1, owed.Values.Sum() - 1);
+        Reload();
+        Assert.Equal(left.OrderBy(k => k.Key, StringComparer.Ordinal), Owed().OrderBy(k => k.Key, StringComparer.Ordinal));
+        Drain(100);
+        Assert.Equal(0, StructureAppendQueue.Count);
+        Assert.Equal(owed.OrderBy(k => k.Key, StringComparer.Ordinal), Emitted().OrderBy(k => k.Key, StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -375,7 +412,10 @@ public sealed class BridgeLifecycleTests : IDisposable
             var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
             for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
             ManualRoads.Plan plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(52f, -24f), new Vector2(84f, -24f) }, false, new[] { island });
+            int before = RoadSpatialGrid.RoadNetworkVersion;
             ManualRoads.Commit(plan, TestRecord.Current);
+            // The append reaches the bridge it released, not only its own road's zones: every reader of its scope is told.
+            Assert.Subset(RoadSpatialGrid.ZonesChangedSince(before)!.ToHashSet(), zones.ToHashSet());
             Assert.Contains(kept, plan.ExploredZonesWritten);
             Assert.False(NetworkCutoff.Excludes(kept));
             Assert.NotNull(StructureAppendQueue.ForZone(built));

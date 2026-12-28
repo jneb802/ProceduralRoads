@@ -21,6 +21,7 @@ internal static class RoadRockStats
 
     internal static long Now => Stopwatch.GetTimestamp();
 
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void EndPass(long started)
     {
         long spent = Stopwatch.GetTimestamp() - started;
@@ -29,6 +30,7 @@ internal static class RoadRockStats
         if (spent > MaxPassTicks) MaxPassTicks = spent;
     }
 
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void EndCarveFrame(long started)
     {
         long spent = Stopwatch.GetTimestamp() - started;
@@ -39,9 +41,8 @@ internal static class RoadRockStats
     /// <summary>Stopwatch ticks as milliseconds.</summary>
     internal static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
-    private static string MsText(long ticks) => Ms(ticks).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-
     /// <summary>Write the minute's line (when the pass ran at all) and start the next minute.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void MaybeLog()
     {
         float now = Time.unscaledTime;
@@ -49,7 +50,7 @@ internal static class RoadRockStats
         if (now < s_nextLog) return;
         s_nextLog = now + Period;
         if (Passes > 0 || Skipped > 0 || CarveFrames > 0)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug(
+            DevBuild.Say(
                 $"Road rocks timing ({Period:F0} s): {Passes} pass(es) ({Skipped} zone(s) skipped as done, {NotReady} not ready yet), {MsText(TotalTicks)} ms (worst pass {MsText(MaxPassTicks)} ms); " +
                 $"lookup {MsText(LookupTicks)} ms; ground {MsText(GroundTicks)} ms for {Points} road points; clearance boxes {MsText(ClearanceTicks)} ms; overlap {MsText(QueryTicks)} ms for {Queries} queries returning {Colliders} colliders; " +
                 $"judging {MsText(JudgeTicks)} ms for {Judged} objects; carving {MsText(CarveTicks)} ms ({Carved} carved, {Removed} removed whole, {RemovedWithRocks} vegetation resting on them with them; {CarveFrames} frame(s) carving after their pass, the longest {MsText(MaxCarveFrameTicks)} ms); " +
@@ -57,4 +58,6 @@ internal static class RoadRockStats
         Passes = Skipped = NotReady = Points = Queries = Colliders = Judged = Carved = Removed = RemovedWithRocks = CarveFrames = MaxCarveFrameTicks = 0;
         TotalTicks = MaxPassTicks = LookupTicks = ClearanceTicks = GroundTicks = QueryTicks = JudgeTicks = CarveTicks = SyncTicks = 0;
     }
+
+    private static string MsText(long ticks) => Ms(ticks).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
 }

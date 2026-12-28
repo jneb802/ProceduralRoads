@@ -52,7 +52,7 @@ public sealed class RoadAlongItsTargetsRimTests : IDisposable
     private static void CommitAlongTheRim(RoadLocationProtection.Targets targets)
     {
         var points = Enumerable.Range(-15, 31).Select(k => new Vector2(Along, k)).ToList();
-        var plan = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Road), points.ConvertAll(_ => default(RoadPointDebugInfo)), Width, 35f, false)
+        var plan = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => Road), Width, 35f, false)
             { Locations = targets };
         RoadSpatialGrid.CommitRoad(new List<RoadSpatialGrid.PlannedPath> { plan }, ownChecked: true);
     }

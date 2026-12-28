@@ -32,7 +32,7 @@ public sealed class TerrainGatherReachTests : IDisposable
         Assert.True(RoadSpatialGrid.Gathers(Vector3.zero, far), $"fit reaches {x}, zone gather drops it");
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(
             new List<Vector2> { far.p, new(31f, 0f) }, new List<float> { far.h, 40f },
-            new List<RoadPointDebugInfo> { default, default }, width, x - 31f, false));
+            width, x - 31f, false));
         var all = new List<RoadSpatialGrid.RoadPoint> { far, new(new Vector2(31f, 0f), width, 40f) };
         var gathered = RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(0, 0));
         Assert.Contains(gathered, p => p.p == far.p);

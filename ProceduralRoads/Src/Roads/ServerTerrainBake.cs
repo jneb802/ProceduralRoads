@@ -22,11 +22,12 @@ namespace ProceduralRoads;
 ///
 /// A zone whose compiler carries the current network version is left alone, so
 /// a restart writes nothing twice and later player edits survive.
-/// Switch: PROCEDURALROADS_PEER_PROBE
-/// (default off; logs where each connected player stands against the road).
 /// </summary>
-public static class ServerTerrainBake
+public static partial class ServerTerrainBake
 {
+    /// <summary>A developer's look at where each player stands against the road under them (Src/Debug).</summary>
+    static partial void ProbePeers();
+
     private static ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
     /// <summary>Main-thread time the queue may use per frame; the in-world rock pass spreads its carves by it too
@@ -42,11 +43,7 @@ public static class ServerTerrainBake
     /// <summary>How long a zone waits before it is tried again: for its compiler's owner, for a player to move off, after a failed write.</summary>
     private const float RetryDelaySeconds = 10f;
     private const float ProgressEverySeconds = 10f;
-    private const float ProbeEverySeconds = 5f;
     private const float GhostLogEverySeconds = 30f;
-
-    private static bool? s_probe;
-    private static bool Probe => s_probe ??= DebugSwitches.Flag("PEER_PROBE", false);
     private static readonly ServerBakeLoadScreen s_loadScreen = new();
     /// <summary>Frame time the bake used behind the loading screen; at the host's first spawn, frame time used so far (-1 before).</summary>
     private static double s_heldMs, s_busyAtSpawn = -1;
@@ -69,7 +66,6 @@ public static class ServerTerrainBake
     /// </summary>
     private static GhostRepairLedger s_ghostRepair => GhostRepairLedger.Bake;
     private static readonly ServerBakeFaults s_faults = new();
-    private static float s_nextProbe;
     private static bool s_finished;
     private static int s_loggedGhost;
     private static float s_nextGhostLog;
@@ -86,9 +82,15 @@ public static class ServerTerrainBake
         public double GhostMs;
     }
 
-    /// <summary>NotInPlace: finished for now, but the zone does not carry the road (failed, given up, duplicate
-    /// compilers), so its rocks are not judged and its vegetation is not marked cleared against it.</summary>
-    private enum Outcome { Done, NotInPlace, TerrainNotReady, Waiting }
+    /// <summary>What a try at a zone came to. NotInPlace: finished for now, but the zone does not carry the road (failed, given up,
+    /// duplicate compilers), so its rocks are not judged and its vegetation is not marked cleared against it. <see cref="Outcome.More"/>: a step of it filled the frame, so the rest is done when it
+    /// comes back, first in the next slice.</summary>
+    private enum Outcome { Done, NotInPlace, TerrainNotReady, Waiting, More }
+
+    /// <summary>The zone whose clearing was left to its next try (<see cref="Outcome.More"/>), so it is left once at most.</summary>
+    private static Vector2s? s_clearedNext;
+    /// <summary>The zone whose saved rocks are being carved over several tries, and how many it has left (<see cref="ClearSavedRocks"/>).</summary>
+    private static (Vector2s? zone, int left) s_carves;
 
     /// <summary>What a write on a ghost zone's terrain did (ServerBakePlanner.ReportOf).</summary>
     private enum WriteResult { Written, NothingToWrite, Failed }
@@ -110,6 +112,8 @@ public static class ServerTerrainBake
         s_finished = false;
         s_counts = default;
         s_vegetationPrefabs = null;
+        s_clearedNext = null;
+        s_carves = default;
         s_ghostRepair.Clear();
         s_faults.Clear();
         s_loadScreen.Clear();
@@ -165,218 +169,11 @@ public static class ServerTerrainBake
         if (!RoadLifecycleManager.HoldsTheNetwork || !game.m_firstSpawn) return;
         s_loadScreen.Release();
         if (s_version == 0) return;
-        s_busyAtSpawn = s_busyMs;
+        DevBuild.Note(ref s_busyAtSpawn, s_busyMs);
         int pending = Pending();
         // Wall time: game time crawls through a frame the bake holds long (Unity caps each frame's step).
-        Log.LogDebug($"[BAKE] first spawn {s_wall.Elapsed.TotalSeconds:F1} s after the bake started: {s_busyMs:F0} ms of bake before it " +
+        DevBuild.Say($"[BAKE] first spawn {s_wall.Elapsed.TotalSeconds:F1} s after the bake started: {s_busyMs:F0} ms of bake before it " +
                     $"({s_heldMs:F0} ms of it holding the spawn); {pending} zone(s) pending for the in-world slices");
-    }
-
-    /// <summary>
-    /// road_bake zone: what the server knows about one zone and what it would
-    /// do about it now. Answers from the save, so it works for zones nobody
-    /// has loaded.
-    /// </summary>
-    public static string DescribeZone(Vector3 point)
-    {
-        if (ZoneSystem.instance == null || ZDOMan.instance == null)
-            return "No world loaded";
-        Vector2s zone = ZoneSystem.GetZone(point);
-        bool generated = ZoneSystem.instance.IsZoneGenerated(zone);
-        bool loadedHere = ZoneSystem.instance.m_zones.ContainsKey(zone);
-        List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zone);
-        int points = roadPoints.Count;
-        // The road point nearest the zone centre, as somewhere to stand.
-        string sample = "";
-        Vector3 centre = ZoneSystem.GetZonePos(zone);
-        float best = float.MaxValue;
-        foreach (RoadSpatialGrid.RoadPoint rp in roadPoints)
-        {
-            float d2 = (rp.p - new Vector2(centre.x, centre.z)).sqrMagnitude;
-            if (d2 < best)
-            {
-                best = d2;
-                sample = $" (nearest the centre: {rp.p.x:F1} {rp.p.y:F1} at h {rp.h:F2}, {rp.w:F0} m wide{(rp.paintOnly ? ", paint only" : "")})";
-            }
-        }
-        int pieces = StructurePlans.PlannedPieceCount(zone);
-        List<ZDO> saved = RoadTerrainModifier.SavedTerrainCompilers(zone);
-        List<ServerBakePlanner.Compiler> facts = Describe(saved, zone);
-        var described = new List<string>();
-        long me = ZDOMan.GetSessionID();
-        foreach (ServerBakePlanner.Compiler c in facts)
-        {
-            string owner = c.Owner == 0 ? "nobody" : c.Owner == me ? "this peer" : c.OwnerActiveHere ? "a peer in the zone" : "a peer elsewhere";
-            string current = c.Current ? " (current)" : "";
-            described.Add($"stamp {c.AppliedVersion}{current}, owned by {owner}");
-        }
-        bool walks = points == 0 && RoadTerrainModifier.OwesWrite(zone, roadPoints);
-        string next = !RoadTerrainModifier.OwesWrite(zone, roadPoints)
-            ? "nothing to write (no road terrain)"
-            : ServerBakePlanner.Decide(RoadSpatialGrid.RoadNetworkVersion, generated, NetworkCutoff.Excludes(zone), loadedHere, facts, me).ToString();
-        if (s_faults.IsQuarantined(zone))
-            next = "stopped after a zone exception; fix the cause, then road_bake again";
-        else if (s_faults.IsPaused)
-            next = "queue paused after an error; fix the cause, then road_bake again";
-        return $"Zone {zone}: generated {generated}, loaded here {loadedHere}, {points} road points{sample}{(walks ? " (written for the laid walks over it alone)" : "")}, " +
-               $"{pieces} bridge pieces planned{(StructurePlans.IsSpawned(zone) ? " (spawned)" : "")}; " +
-               $"clearing: {DescribeClearing(zone, generated, loadedHere)}; " +
-               $"{saved.Count} terrain compiler(s){(described.Count > 0 ? ": " + string.Join("; ", described) : "")}; " +
-               $"next: {next}";
-    }
-
-    /// <summary>road_bake zone's clearing: the pass's own assessment (<see cref="AssessClearing"/>), formatted.</summary>
-    private static string DescribeClearing(Vector2s zone, bool generated, bool loadedHere)
-    {
-        ServerBakePlanner.Clearing clearing = AssessClearing(zone, generated, loadedHere, out OwedClearing? owed);
-        switch (clearing)
-        {
-            case ServerBakePlanner.Clearing.Stopped: return "stopped after a zone exception";
-            case ServerBakePlanner.Clearing.Protected: return "protected (the network leaves it as it is), nothing owed";
-            case ServerBakePlanner.Clearing.NotGenerated: return "not generated (its generation clears it)";
-            case ServerBakePlanner.Clearing.Completed: return "done for the current roads";
-        }
-        if (owed == null) return "owed";
-        string what = owed.Since >= 0 ? $"owed for the roads of appends after {owed.Since}" : "owed for every road";
-        int removes = CountVegetation(zone, owed, out int turns);
-        return what + (clearing == ServerBakePlanner.Clearing.WaitingForPlayer ? ", waiting for players near it to leave" : "") +
-               $": {removes} objects to remove, {turns} to turn" + (owed.Rocks ? ", saved rocks assessed only when the pass runs" : "");
-    }
-
-    /// <summary>road_bake server: the server's own zone machinery, as the running game reports it.</summary>
-    public static List<string> DescribeServer()
-    {
-        var lines = new List<string>();
-        if (ZNet.instance == null || ZoneSystem.instance == null)
-        {
-            lines.Add("No world loaded");
-            return lines;
-        }
-        lines.Add($"server {ZNet.instance.IsServer()}, connection status {ZNet.GetConnectionStatus()} " +
-                  "(ZoneSystem.Update returns at once unless this is Connected)");
-        lines.Add($"locations generated {ZoneSystem.instance.LocationsGenerated} " +
-                  "(on a server Update returns BEFORE CreateLocalZones while this is false)");
-        Vector3 rp = ZNet.instance.GetReferencePosition();
-        lines.Add($"reference position {rp.x:F1},{rp.y:F1},{rp.z:F1} -> zone {ZoneSystem.GetZone(rp)} " +
-                  "(CreateLocalZones sweeps outwards from here)");
-        lines.Add($"zones live on the server: {ZoneSystem.instance.m_zones.Count}");
-        // Aggregate over the WHOLE collection, separately from the capped
-        // listing below. Whether ANY live zone carries road points is the only
-        // thing that decides whether WriteLiveCompiler can run at all --
-        // ProcessTerrain returns where RoadTerrainModifier.OwesWrite says no before
-        // the planner is consulted -- and a capped listing cannot carry that
-        // claim, so the count is made over every live zone here.
-        int roadBearing = 0;
-        int minX = 0, maxX = 0, minY = 0, maxY = 0;
-        bool first = true;
-        foreach (var kv in ZoneSystem.instance.m_zones)
-        {
-            if (RoadTerrainModifier.OwesWrite(kv.Key, RoadSpatialGrid.GetRoadPointsInZone(kv.Key)))
-                roadBearing++;
-            int zx = kv.Key.x;
-            int zy = kv.Key.y;
-            if (first)
-            {
-                minX = maxX = zx;
-                minY = maxY = zy;
-                first = false;
-            }
-            else
-            {
-                if (zx < minX) minX = zx;
-                if (zx > maxX) maxX = zx;
-                if (zy < minY) minY = zy;
-                if (zy > maxY) maxY = zy;
-            }
-        }
-        lines.Add($"live zones owed a terrain write (road points or laid walks): {roadBearing} of {ZoneSystem.instance.m_zones.Count} " +
-                  "(counted over the WHOLE collection, not the sample below)");
-        if (!first)
-            lines.Add($"live zone index bounds: x {minX}..{maxX}, y {minY}..{maxY} (whole collection)");
-        int shown = 0;
-        foreach (var kv in ZoneSystem.instance.m_zones)
-        {
-            if (shown++ >= 10)
-            {
-                lines.Add("  ... (first 10 shown)");
-                break;
-            }
-            lines.Add($"  live zone {kv.Key}: {RoadSpatialGrid.GetRoadPointsInZone(kv.Key).Count} road points, " +
-                      $"generated {ZoneSystem.instance.IsZoneGenerated(kv.Key)}");
-        }
-        foreach (ZNetPeer peer in ZNet.instance.GetPeers())
-        {
-            Vector3 p = peer.GetRefPos();
-            lines.Add($"peer {peer.m_uid} at {p.x:F1},{p.y:F1},{p.z:F1} -> zone {ZoneSystem.GetZone(p)} " +
-                      "(peers drive CreateGhostZones, NOT CreateLocalZones)");
-        }
-        return lines;
-    }
-
-    /// <summary>
-    /// road_bake find: the road zones nobody has generated yet nearest a
-    /// point, each with a road point to stand on (DescribeZone).
-    /// </summary>
-    public static List<string> FindUngenerated(Vector3 point, float radius, int max)
-    {
-        var lines = new List<string>();
-        if (ZoneSystem.instance == null || !RoadLifecycleManager.HasNetwork)
-        {
-            lines.Add("No road network");
-            return lines;
-        }
-        var found = new List<KeyValuePair<float, Vector2s>>();
-        foreach (Vector2s zone in RoadSpatialGrid.GetZonesWithRoadPoints())
-        {
-            Vector3 centre = ZoneSystem.GetZonePos(zone);
-            float distance = new Vector2(centre.x - point.x, centre.z - point.z).magnitude;
-            if (distance <= radius && !ZoneSystem.instance.IsZoneGenerated(zone))
-                found.Add(new KeyValuePair<float, Vector2s>(distance, zone));
-        }
-        found.Sort((a, b) => a.Key.CompareTo(b.Key));
-        lines.Add($"{found.Count} ungenerated road zones within {radius:F0} m of ({point.x:F0}, {point.z:F0})");
-        for (int i = 0; i < found.Count && i < max; i++)
-            lines.Add($"  {found[i].Key:F0} m: {DescribeZone(ZoneSystem.GetZonePos(found[i].Value))}");
-        return lines;
-    }
-
-    /// <summary>
-    /// road_bake vegetation: the generated road zones that still hold the
-    /// game's vegetation inside their road's clear areas, most first, each with
-    /// a road point to stand on -- what the next clearing pass would take.
-    /// </summary>
-    public static List<string> FindVegetationOnRoads(int max)
-    {
-        var lines = new List<string>();
-        if (ZoneSystem.instance == null || ZDOMan.instance == null || !RoadLifecycleManager.HasNetwork)
-        {
-            lines.Add("No road network");
-            return lines;
-        }
-        HashSet<Vector2s> zones = ServerBakePlanner.NetworkZones(out _);
-        var found = new List<KeyValuePair<int, Vector2s>>();
-        int total = 0;
-        foreach (Vector2s zone in zones)
-        {
-            // A zone that owes nothing (protected, not generated, done) counts none (AssessClearing).
-            int count = CountVegetationOnRoad(zone);
-            if (count == 0)
-                continue;
-            found.Add(new KeyValuePair<int, Vector2s>(count, zone));
-            total += count;
-        }
-        found.Sort((a, b) => b.Key.CompareTo(a.Key));
-        lines.Add($"{found.Count} road zones owe their clearing {total} objects to remove now (what the bake's pass would take)");
-        for (int i = 0; i < found.Count && i < max; i++)
-            lines.Add($"  {found[i].Key}: {DescribeZone(ZoneSystem.GetZonePos(found[i].Value))}");
-        return lines;
-    }
-
-    /// <summary>Go over every road zone of the current network again, from the next frame (road_bake again).</summary>
-    public static void Requeue()
-    {
-        s_faults.Clear();
-        s_version = 0;
     }
 
     /// <summary>Every frame (ZoneSystem.Update postfix): work the queue for a slice of the frame (a larger one while the
@@ -389,8 +186,7 @@ public static class ServerTerrainBake
                 return;
             if (s_faults.IsPaused)
                 return;
-            if (Probe)
-                ProbePeers();
+            ProbePeers();
             if (!RoadLifecycleManager.WritesTheNetwork)
                 return;
             int version = RoadSpatialGrid.RoadNetworkVersion;
@@ -400,18 +196,18 @@ public static class ServerTerrainBake
             // replaces whatever was queued for the old one.
             if (version != s_version)
             {
-                HashSet<Vector2s>? changed = s_version == 0 ? null : RoadSpatialGrid.ZonesChangedSince(s_version);
+                RoadSpatialGrid.ZoneSet? changed = s_version == 0 ? null : RoadSpatialGrid.ZonesChangedSince(s_version);
                 if (changed == null) Enqueue(version);
                 else EnqueueAppend(version, changed);
             }
             // Zones owed their clearing with no change to the network (a structure built once its ground was known, a
-            // zone generated without the road's test): queued as an append's are, and the live rock pass looks again.
+            // zone generated without the road's test): queued as an append's are, and the live rock pass looks at those near them again.
             if (VegetationClearing.TakeReached() is { } reached)
             {
                 int added = s_requests.Admit(s_queue, s_next, reached, s_ghostRepair.Holds);
                 s_counts.Zones += added;
                 if (added > 0) s_finished = false;
-                RoadRockClearing.LookAgain();
+                RoadRockClearing.LookAgain(reached);
             }
             RunSlice();
         }
@@ -419,7 +215,7 @@ public static class ServerTerrainBake
         {
             s_faults.Pause(ex);
             Log.LogError($"[BAKE] queue paused after an error; ghost generation remains enabled. " +
-                         $"Fix the cause, then road_bake again: {ex}");
+                         $"Fix the cause, then restart the game or server: {ex}");
         }
     }
 
@@ -473,7 +269,7 @@ public static class ServerTerrainBake
             // A zone written for its laid walks alone moved no ground: nothing of it to settle, as before it was written.
             int rocks = ClearGhostRocks(zone, rules, settle: roadPoints.Count > 0);
             s_counts.GhostRocks += rocks;
-            Log.LogDebug($"[BAKE] zone {zone} (generated for a peer): {result}, " +
+            DevBuild.Say($"[BAKE] zone {zone} (generated for a peer): {result}, " +
                          $"{bytes} bytes, {rocks} rock(s) cleared, {clock.Elapsed.TotalMilliseconds:F1} ms");
         }
         catch (Exception ex)
@@ -495,7 +291,7 @@ public static class ServerTerrainBake
         RoadRockCarve.GhostSpawned = ZoneSystem.instance.m_tempSpawnedObjects;
         try
         {
-            long sync = RoadRockStats.Now;
+            long sync = DevBuild.Began;
             Physics.SyncTransforms();
             // What a client would do next: StaticPhysics drops an object onto
             // the ground, and the road cut has just lowered it (the ghost
@@ -506,10 +302,10 @@ public static class ServerTerrainBake
             float drop = 0f;
             int settled = settle ? SettleGhostObjects(zone, out drop) : 0;
             if (settled > 0) Physics.SyncTransforms();
-            RoadRockStats.SyncTicks += RoadRockStats.Now - sync;
+            DevBuild.AddTime(ref RoadRockStats.SyncTicks, sync);
             s_counts.GhostSettled += settled;
             if (settled > 0)
-                Log.LogDebug($"[BAKE] zone {zone} (generated for a peer): {settled} object(s) settled onto the graded ground, the largest move {drop:F2} m");
+                DevBuild.Say($"[BAKE] zone {zone} (generated for a peer): {settled} object(s) settled onto the graded ground, the largest move {drop:F2} m");
             // Its rocks may reach past its corners (a rock1_mountain is ~30 m
             // across): the road points under any of them are probed, in
             // whichever zone they lie.
@@ -517,8 +313,8 @@ public static class ServerTerrainBake
             float radius = GhostRockReach(centre);
             return ServerBakePlanner.ProbeGhostRocks(centre, radius, settle, () =>
             {
-                var lines = RoadRockProbe.RunPass(centre, radius, null, out int cleared, rules);
-                Log.LogDebug($"[BAKE] zone {zone} (generated for a peer): {lines[0]}");
+                RoadRockProbe.RunPass(centre, radius, null, out int cleared, rules);
+                DevBuild.Say($"[BAKE] zone {zone} (generated for a peer): {RoadRockProbe.LastSaid}");
                 return cleared;
             });
         }
@@ -535,13 +331,16 @@ public static class ServerTerrainBake
     /// generation has them, carved, and taken down
     /// again, leaving their data. False, with nothing done, when the zone's
     /// terrain is not ready (the caller sends the zone round the queue again).
+    /// <para>A rock's carve is a frame's work of its own: they are carved while the slice's budget lasts, one at least, and the
+    /// rest when the zone comes back (<paramref name="more"/>), judged again as it then stands. A zone comes back no more often
+    /// than it had rocks to carve at first (<see cref="s_carves"/>), and its last try carves all that is left.</para>
     /// </summary>
-    private static bool ClearSavedRocks(Vector2s zone, List<(ZDO zdo, GameObject prefab)> rocks, out int cleared, RoadRules rules)
+    private static bool ClearSavedRocks(Vector2s zone, List<(ZDO zdo, GameObject prefab)> rocks, out int cleared, out bool more, RoadRules rules)
     {
         cleared = 0;
+        more = false;
         var clock = Stopwatch.StartNew();
         double mark = 0;
-        double Lap() { double now = clock.Elapsed.TotalMilliseconds, d = now - mark; mark = now; return d; }
         // Asked again right before the terrain is made: Heightmap.Generate would otherwise wait on the main thread
         // (HeightmapBuilder.RequestTerrainSync) for terrain the builder evicted since the zone was first asked. The
         // builder's thread can still evict it between this answer and Generate, so a short wait stays possible, if rare.
@@ -549,13 +348,14 @@ public static class ServerTerrainBake
         GameObject? root = null, compiler = null;
         var alive = new List<GameObject>();
         var broughtVegetation = new List<(ZDO zdo, long owner, uint data)>();
+        var later = new List<RoadRockProbe.PendingCarve>();
         try
         {
             root = Object.Instantiate(ZoneSystem.instance.m_zonePrefab, ZoneSystem.GetZonePos(zone), Quaternion.identity);
             Heightmap? hmap = root.GetComponentInChildren<Heightmap>();
             if (hmap == null || !EnsureGenerated(hmap)) return true;
-            s_step.Reused = s_handedBack != null && hmap.m_buildData == s_handedBack;
-            s_step.RocksTerrain = Lap();
+            DevBuild.Note(ref s_step.Reused, s_handedBack != null && hmap.m_buildData == s_handedBack);
+            DevBuild.Lap(ref s_step.RocksTerrain, ref mark, clock.Elapsed.TotalMilliseconds);
             List<ZDO> saved = RoadTerrainModifier.SavedTerrainCompilers(zone);
             if (saved.Count == 1)
             {
@@ -563,7 +363,7 @@ public static class ServerTerrainBake
                 compiler = BringSavedAlive(saved[0], hmap.m_terrainCompilerPrefab);
                 hmap.Regenerate();
             }
-            s_step.RocksCompiler = Lap();
+            DevBuild.Lap(ref s_step.RocksCompiler, ref mark, clock.Elapsed.TotalMilliseconds);
             foreach (var (zdo, prefab) in rocks)
                 if (BringSavedAlive(zdo, prefab) is GameObject go) alive.Add(go);
             Physics.SyncTransforms();
@@ -576,14 +376,23 @@ public static class ServerTerrainBake
                 uint data = zdo.DataRevision;
                 if (BringSavedAlive(zdo, prefab) is GameObject go) { alive.Add(go); broughtVegetation.Add((zdo, owner, data)); }
             }
-            s_step.RocksAlive = Lap();
-            s_step.RocksCount = alive.Count;
+            DevBuild.Lap(ref s_step.RocksAlive, ref mark, clock.Elapsed.TotalMilliseconds);
+            DevBuild.Note(ref s_step.RocksCount, alive.Count);
             RoadRockCarve.GhostSpawned = alive;
             Physics.SyncTransforms();
             Vector3 centre = ZoneSystem.GetZonePos(zone);
-            var lines = RoadRockProbe.RunPass(centre, RoadRockPolicy.OwnRockReach(centre, alive, RoadRockCarve.FracturedFrom()), null, out cleared, rules);
-            s_step.RocksProbe = Lap();
-            Log.LogDebug($"[BAKE] zone {zone} (saved rocks): {lines[0]}");
+            RoadRockProbe.RunPass(centre, RoadRockPolicy.OwnRockReach(centre, alive, RoadRockCarve.FracturedFrom()), later, out cleared, rules);
+            if (s_carves.zone != zone) s_carves = (zone, later.Count);
+            double budget = s_carves.left <= 1 ? double.PositiveInfinity : ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs);
+            int carved = 0, tried = 0;
+            while (tried < later.Count && RoadRockPolicy.CarvesMoreThisFrame(carved, clock.Elapsed.TotalMilliseconds, budget))
+                if (RoadRockProbe.CarveDeferred(later[tried++], rules) is RoadRockProbe.DeferredOutcome.Carved or RoadRockProbe.DeferredOutcome.RemovedWhole)
+                    carved++;
+            cleared += carved;
+            more = tried < later.Count;
+            s_carves = more ? (zone, s_carves.left - 1) : default;
+            DevBuild.Lap(ref s_step.RocksProbe, ref mark, clock.Elapsed.TotalMilliseconds);
+            DevBuild.Say($"[BAKE] zone {zone} (saved rocks): {RoadRockProbe.LastSaid}");
             return true;
         }
         finally
@@ -603,8 +412,8 @@ public static class ServerTerrainBake
                 if (zdo.DataRevision != data) changed++;
             }
             if (broughtVegetation.Count > 0)
-                Log.LogDebug($"[BAKE] zone {zone} (saved rocks): {broughtVegetation.Count} saved vegetation over its rocks brought alive, {taken} gone with a rock, {changed} kept with its data changed");
-            s_step.RocksRelease = Lap();
+                DevBuild.Say($"[BAKE] zone {zone} (saved rocks): {broughtVegetation.Count} saved vegetation over its rocks brought alive, {taken} gone with a rock, {changed} kept with its data changed");
+            DevBuild.Lap(ref s_step.RocksRelease, ref mark, clock.Elapsed.TotalMilliseconds);
         }
     }
 
@@ -650,7 +459,7 @@ public static class ServerTerrainBake
             if (prefab != null && ServerBakePlanner.BringsRockAlive(prefab.name, PlayerChanges.IsPlayers(zdo), RoadRockCarve.FracturedFrom()))
                 rocks.Add((zdo, prefab));
         }
-        s_step.RocksFind += clock.Elapsed.TotalMilliseconds;
+        DevBuild.Note(ref s_step.RocksFind, s_step.RocksFind + clock.Elapsed.TotalMilliseconds);
         return rocks;
     }
 
@@ -661,7 +470,7 @@ public static class ServerTerrainBake
     /// </summary>
     private static ServerBakeBuilderRequests.Answer RockTerrainReady(Vector2s zone)
     {
-        s_step.Queue = BuilderQueue();
+        DevBuild.Note(ref s_step.Queue, BuilderQueue());
         HandBackKeptBuild(zone);
         return AskTerrain(zone);
     }
@@ -729,10 +538,11 @@ public static class ServerTerrainBake
             return builder.m_toBuild.Count;
     }
 
+    [Conditional(DevBuild.Symbol)]
     private static void LogSteps(Vector2s zone, double total)
     {
         StepTimes t = s_step;
-        Log.LogDebug(System.FormattableString.Invariant(
+        DevBuild.Say(System.FormattableString.Invariant(
             $"[BAKE] steps {zone}: {total:F1} ms = terrain {t.Terrain:F1}, vegetation {t.Vegetation:F1}, rocks: find {t.RocksFind:F1}, terrain {t.RocksTerrain:F1} ({(t.Reused ? "kept build" : "builder asked")}, builder queue {t.Queue}), compiler {t.RocksCompiler:F1}, {t.RocksCount} alive {t.RocksAlive:F1}, probe {t.RocksProbe:F1}, release {t.RocksRelease:F1}"));
     }
 
@@ -743,9 +553,6 @@ public static class ServerTerrainBake
     /// <summary>
     /// Move this zone's freshly spawned StaticPhysics objects where the game
     /// would (RoadRockClearing.FallTarget), transform and saved position both.
-    /// A debug line per zone also says how far the ground under its road
-    /// points is from the road's own height, which is ~0 only if the ghost
-    /// heightmap carries the road terrain: the settling means nothing if not.
     /// </summary>
     private static int SettleGhostObjects(Vector2s zone, out float largest)
     {
@@ -764,21 +571,21 @@ public static class ServerTerrainBake
             if (view != null && view.GetZDO() != null) view.GetZDO().SetPosition(p);
             moved++;
         }
-        if (Log != null && s_graderChecks < 20)
-        {
-            s_graderChecks++;
-            int n = 0; double sum = 0, worst = 0;
-            foreach (var point in RoadSpatialGrid.GetRoadPointsInZone(zone))
-            {
-                if (!point.IsRoad || !NaturalGround.Live(new Vector3(point.p.x, 0f, point.p.y), out float g)) continue;
-                double d = FloatBits.Abs(g - point.h); n++; sum += d; worst = System.Math.Max(worst, d);
-            }
-            if (n > 0) Log.LogDebug($"[BAKE] zone {zone}: ghost ground vs road height over {n} points: mean {sum / n:F2} m, worst {worst:F2} m");
-        }
+        SayGhostGround(zone);
         return moved;
     }
 
-    private static int s_graderChecks;
+    /// <summary>For the first zones: how far the ground under the zone's road points is from the road's own height (Src/Debug).</summary>
+    static partial void SayGhostGround(Vector2s zone);
+
+    /// <summary>Compact server terrain-bake progress summary for status reporting (zones settled, total road zones, zones still pending, and pause state).</summary>
+    internal static (int Done, int Total, int Pending, bool Paused, string? PauseReason) ProgressSummary()
+    {
+        Counts c = s_counts;
+        int pending = Pending();
+        int done = Math.Max(0, c.Zones - pending);
+        return (done, c.Zones, pending, s_faults.IsPaused, s_faults.IsPaused ? s_faults.PauseReason : null);
+    }
 
     public static string StatusLine()
     {
@@ -797,8 +604,8 @@ public static class ServerTerrainBake
                $"{c.GhostFailed} failed ({s_ghostRepair.RepairCount} awaiting repair), {c.GhostRocks} rock(s) cleared, {c.GhostSettled} object(s) settled, {c.GhostMs:F0} ms; " +
                $"{s_faults.Count} zone exception(s); queue " +
                (s_faults.IsPaused
-                   ? $"paused ({s_faults.PauseReason}); fix the cause, then road_bake again"
-                   : s_faults.Count > 0 ? "enabled; stopped zones need road_bake again after fixing the cause" : "enabled");
+                   ? $"paused ({s_faults.PauseReason}); fix the cause, then restart the game or server"
+                   : s_faults.Count > 0 ? "enabled; stopped zones need the game or server restarted after fixing the cause" : "enabled");
     }
 
     /// <summary>Zones still to work: the rest of the queue and the zones waiting on their terrain outside it.</summary>
@@ -837,7 +644,7 @@ public static class ServerTerrainBake
     /// committed scope reaches (RoadSpatialGrid.ZonesChangedSince: its road points' zones and its structures') are owed,
     /// a zone worked already included, each queued once (ServerBakeBuilderRequests.Admit).
     /// </summary>
-    private static void EnqueueAppend(int version, HashSet<Vector2s> zones)
+    private static void EnqueueAppend(int version, RoadSpatialGrid.ZoneSet zones)
     {
         s_version = version;
         RoadClearAreaManager.ClearCache();
@@ -849,6 +656,7 @@ public static class ServerTerrainBake
 
     private static void RunSlice()
     {
+        if (RoadTerrainModifier.WroteLoadedZone && !HoldsFirstSpawn) return;
         float now = Time.time;
 
         // One drain for the one scheduler: a zone comes back when it is due and
@@ -867,7 +675,7 @@ public static class ServerTerrainBake
                     Log.LogInfo($"[BAKE] zone {zone}: handed back to the queue after a failed write " +
                                 $"({s_ghostRepair.FailedWrites(zone)} so far)");
                 else
-                    Log.LogDebug($"[BAKE] zone {zone}: handed back to the queue after a deferral");
+                    DevBuild.Say($"[BAKE] zone {zone}: handed back to the queue after a deferral");
             }
         }
 
@@ -900,14 +708,14 @@ public static class ServerTerrainBake
                 s_finished = true;
                 s_wall.Stop();
                 Log.LogInfo((s_faults.Count == 0 ? "[BAKE] done: " : "[BAKE] incomplete: ") + StatusLine());
-                Log.LogDebug($"[BAKE] frame time: {s_heldMs:F0} ms behind the loading screen, " +
+                DevBuild.Say($"[BAKE] frame time: {s_heldMs:F0} ms behind the loading screen, " +
                             (s_busyAtSpawn < 0 ? "no spawn yet" : $"{s_busyMs - s_busyAtSpawn:F0} ms after the first spawn"));
             }
         }
         else if (now >= s_nextProgress)
         {
             s_nextProgress = now + ProgressEverySeconds;
-            Log.LogDebug((idle ? "[BAKE] waiting: " : "[BAKE] progress: ") + StatusLine());
+            DevBuild.Say((idle ? "[BAKE] waiting: " : "[BAKE] progress: ") + StatusLine());
         }
 
         // Zones generated for peers keep coming after the queue is done; say
@@ -917,7 +725,7 @@ public static class ServerTerrainBake
         {
             s_loggedGhost = ghost;
             s_nextGhostLog = now + GhostLogEverySeconds;
-            Log.LogDebug($"[BAKE] generated for peers so far: {s_counts.GhostCreated} compilers created, " +
+            DevBuild.Say($"[BAKE] generated for peers so far: {s_counts.GhostCreated} compilers created, " +
                         $"{s_counts.GhostRewritten} saved ones written, {s_counts.GhostFailed} failed, " +
                         $"{s_counts.GhostMs:F0} ms");
         }
@@ -928,12 +736,12 @@ public static class ServerTerrainBake
     private static bool TryZone(Vector2s zone)
     {
         if (s_faults.TryProcessZone(zone, () => ProcessZone(zone, RoadRules.OfNetwork), s_ghostRepair, out Outcome outcome, out Exception? error))
-            return outcome == Outcome.TerrainNotReady;
+            return outcome is Outcome.TerrainNotReady or Outcome.More;
         // Stopped (now or earlier): never back for its terrain, so whatever request it held is free.
         s_requests.Release(zone);
         if (error != null)
             Log.LogError($"[BAKE] zone {zone}: stopped after an exception; other zones continue. " +
-                         $"Fix the cause, then road_bake again: {error}");
+                         $"Fix the cause, then restart the game or server: {error}");
         return false;
     }
 
@@ -956,6 +764,13 @@ public static class ServerTerrainBake
                 return Outcome.Done;
             }
             if (terrain != Outcome.Done) return result = terrain;
+            // A long write fills its frame: the clearing, terrain of its own to make, waits for the next.
+            if (s_step.Terrain >= ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs) && s_clearedNext != zone)
+            {
+                s_clearedNext = zone;
+                return result = Outcome.More;
+            }
+            s_clearedNext = null;
             Outcome vegetation = ProcessVegetation(zone, generated, loadedHere, rules);
             double total = clock.Elapsed.TotalMilliseconds;
             if (total >= 5.0) LogSteps(zone, total);
@@ -981,13 +796,17 @@ public static class ServerTerrainBake
 
     private static Outcome ProcessTerrain(Vector2s zone, bool generated, bool loadedHere, RoadRules rules)
     {
-
+        var spawning = Stopwatch.StartNew();
         // Bridge pieces need no terrain: a generated zone the server does not
         // have loaded gets them as ZDOs now. (Ungenerated zones get them when
         // generated, loaded ones from the zone-spawn hook.)
         if (generated && !loadedHere && StructurePlans.PlanFor(zone) != null &&
             StructurePlacement.SpawnGhostInZone(zone, rules) > 0)
+        {
             s_counts.BridgeZones++;
+            // Pieces enough to fill the frame: the terrain under them waits for the next (they are out, so it comes back to less).
+            if (spawning.Elapsed.TotalMilliseconds >= ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs)) return Outcome.More;
+        }
 
         // Terrain has spent its attempts on this zone for this network: stop
         // without touching the ledger (a vegetation deferral must not hand it
@@ -1151,7 +970,7 @@ public static class ServerTerrainBake
         {
             case GhostRepairLedger.Answered.GaveUp:
                 Log.LogWarning($"[BAKE] zone {zone}: {GhostRepairLedger.MaxFailedWrites} writes failed; given up. " +
-                               "road_bake again after fixing the cause, or a new road network, will take it up afresh");
+                               "fixing the cause and restarting the game or server, or a new road network, will take it up afresh");
                 return false;
             case GhostRepairLedger.Answered.EndedWatched:
                 Log.LogWarning($"[BAKE] zone {zone}: its repair cannot be finished here and needs a person; no longer watched");
@@ -1206,7 +1025,7 @@ public static class ServerTerrainBake
                 if (WaitsForTerrain(zone))
                     return Outcome.TerrainNotReady;
                 Log.LogWarning($"[BAKE] zone {zone}: the game never built its terrain; its saved rocks are not cleared, " +
-                               "and its clearing stays owed (road_bake again)");
+                               "and its clearing stays owed (until the game or server restarts)");
                 savedRocks.Clear();
                 rocksUndone = true;
             }
@@ -1217,24 +1036,32 @@ public static class ServerTerrainBake
             {
                 s_counts.VegetationZones++;
                 s_counts.VegetationRemoved += removed;
-                Log.LogDebug($"[BAKE] zone {zone}: removed {removed} trees, rocks and bushes from the road");
+                DevBuild.Say($"[BAKE] zone {zone}: removed {removed} trees, rocks and bushes from the road");
             }
+            // Its rocks are the next frame's where the vegetation filled this one (gone now, so it comes back to them alone).
+            if (removed > 0 && savedRocks.Count > 0 && s_step.Vegetation >= ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs))
+                return Outcome.More;
             // The vegetation pass may have taken some of those rocks (their ZDOs gone): found again after it.
             if (removed > 0 && savedRocks.Count > 0)
                 savedRocks = FindSavedRocks(zone);
             if (savedRocks.Count > 0)
             {
-                if (!ClearSavedRocks(zone, savedRocks, out int cleared, rules))
+                if (!ClearSavedRocks(zone, savedRocks, out int cleared, out bool more, rules))
                 {
                     // Ready a moment ago, evicted from the builder's ready list since: back through the queue (the
                     // vegetation just removed is not found again).
                     if (WaitsForTerrain(zone))
                         return Outcome.TerrainNotReady;
                     Log.LogWarning($"[BAKE] zone {zone}: the game never built its terrain; its saved rocks are not cleared, " +
-                                   "and its clearing stays owed (road_bake again)");
+                                   "and its clearing stays owed (until the game or server restarts)");
                     rocksUndone = true;
                 }
                 s_counts.SavedRocks += cleared;
+                if (more)
+                {
+                    s_notReady.Remove(zone);
+                    return Outcome.More;
+                }
             }
         }
         if (!rocksUndone) VegetationClearing.MarkCleared(zone, owed.Gathered);
@@ -1265,7 +1092,7 @@ public static class ServerTerrainBake
         return owed;
     }
 
-    /// <summary>The zone's clearing as the pass and road_bake read it (ServerBakePlanner.AssessClearing), with what it owes
+    /// <summary>The zone's clearing as the pass and a developer's road_bake read it (ServerBakePlanner.AssessClearing), with what it owes
     /// when it owes anything (<paramref name="owed"/>). Reads only: nothing is queued, deferred, recorded or removed.</summary>
     private static ServerBakePlanner.Clearing AssessClearing(Vector2s zone, bool generated, bool loadedHere, out OwedClearing? owed)
     {
@@ -1295,34 +1122,6 @@ public static class ServerTerrainBake
                 return true;
         // ZNet's peer list leaves out the host's own player (listen host, single player).
         return Player.m_localPlayer != null && ZNetScene.InActiveArea(centre, Player.m_localPlayer.transform.position);
-    }
-
-    /// <summary>road_bake zone and road_bake vegetation: what the pass would remove and turn in the zone now, from the
-    /// clearing it owes (<see cref="AssessClearing"/>: none when it owes none) through the pass's own judgement
-    /// (<see cref="JudgeVegetation"/>), without touching anything. Saved rocks are not assessed: the rock pass needs the
-    /// zone's terrain made.</summary>
-    internal static int CountVegetationOnRoad(Vector2s zone) => CountVegetationOnRoad(zone, out _);
-
-    internal static int CountVegetationOnRoad(Vector2s zone, out int turned)
-    {
-        turned = 0;
-        ServerBakePlanner.Clearing clearing = AssessClearing(zone, ZoneSystem.instance.IsZoneGenerated(zone),
-            ZoneSystem.instance.m_zones.ContainsKey(zone), out OwedClearing? owed);
-        return owed != null && (clearing == ServerBakePlanner.Clearing.Owed || clearing == ServerBakePlanner.Clearing.WaitingForPlayer)
-            ? CountVegetation(zone, owed, out turned) : 0;
-    }
-
-    private static int CountVegetation(Vector2s zone, OwedClearing owed, out int turned)
-    {
-        int removes = 0, turns = 0;
-        if (owed.Areas.AnyRoadOrStructure || owed.Road.Count > 0)
-            JudgeVegetation(zone, owed.Areas, owed.Road, (_, verdict, _, _) =>
-            {
-                if (verdict == VegetationClearing.Lying.Remove) removes++;
-                else if (verdict == VegetationClearing.Lying.Turned || verdict == VegetationClearing.Lying.Through) turns++;
-            });
-        turned = turns;
-        return removes;
     }
 
     private static List<VegetationClearing.Footprint> LocationsNear(Vector2s zone)
@@ -1394,7 +1193,7 @@ public static class ServerTerrainBake
 
     /// <summary>Every saved object of the zone judged as the pass judges it (VegetationClearing.Decide, with the zone's
     /// locations and player ground): <paramref name="verdict"/> gets each object, its verdict, the yaw it would be turned to
-    /// and its rotation as Euler angles. The pass and road_bake's count share it, so they cannot disagree.</summary>
+    /// and its rotation as Euler angles. The pass and a developer's road_bake count share it, so they cannot disagree.</summary>
     private static void JudgeVegetation(Vector2s zone, VegetationClearing.ZoneAreas areas, List<VegetationClearing.RoadCentre> road,
         Action<ZDO, VegetationClearing.Lying, float, Vector3> verdict)
     {
@@ -1472,7 +1271,7 @@ public static class ServerTerrainBake
             if (vegetation.m_prefab != null)
                 s_vegetationPrefabs.Add(vegetation.m_prefab.name.GetStableHashCode());
         }
-        Log.LogDebug($"[BAKE] {s_vegetationPrefabs.Count} vegetation prefabs");
+        DevBuild.Say($"[BAKE] {s_vegetationPrefabs.Count} vegetation prefabs");
         return s_vegetationPrefabs;
     }
 
@@ -1537,7 +1336,7 @@ public static class ServerTerrainBake
             RoadTerrainModifier.LastWriteOutcome = RoadTerrainModifier.WriteOutcome.None;
             compiler = saved != null ? BringSavedCompilerAlive(saved, hmap) : CreateCompiler(hmap);
             result = Written(zone, compiler, hmap, out bytes);
-            Log.LogDebug($"[BAKE] zone {zone}: {(saved != null ? "saved" : "new")} compiler {result}, " +
+            DevBuild.Say($"[BAKE] zone {zone}: {(saved != null ? "saved" : "new")} compiler {result}, " +
                          $"{bytes} bytes, {clock.Elapsed.TotalMilliseconds:F1} ms");
             return result;
         }
@@ -1708,69 +1507,5 @@ public static class ServerTerrainBake
             view.ResetZDO();
         }
         Object.DestroyImmediate(go);
-    }
-
-    /// <summary>
-    /// PROCEDURALROADS_PEER_PROBE: where each connected player stands, against
-    /// the generated ground and the nearest road point. A player's height
-    /// comes from their own client's physics, so a player standing on a
-    /// raised road that their client did not build would show it here.
-    /// Peers are numbered, never named.
-    /// </summary>
-    private static void ProbePeers()
-    {
-        float now = Time.time;
-        if (now < s_nextProbe)
-            return;
-        s_nextProbe = now + ProbeEverySeconds;
-
-        List<ZNetPeer> peers = ZNet.instance.GetPeers();
-        for (int i = 0; i < peers.Count; i++)
-        {
-            ZNetPeer peer = peers[i];
-            ZDO? character = peer.m_characterID.IsNone() ? null : ZDOMan.instance.GetZDO(peer.m_characterID);
-            Vector3 pos = character != null ? character.GetPosition() : peer.m_refPos;
-            Vector2s zone = ZoneSystem.GetZone(pos);
-            float ground = WorldGenerator.instance != null
-                ? NaturalGround.ForDiagnostics(pos.x, pos.z, WorldGenerator.instance)
-                : float.NaN;
-
-            string road = "no road point within 3 m";
-            if (RoadLifecycleManager.HasNetwork)
-            {
-                float best = 9f;
-                RoadSpatialGrid.RoadPoint? nearest = null;
-                var here = new Vector2(pos.x, pos.z);
-                foreach (RoadSpatialGrid.RoadPoint rp in RoadSpatialGrid.GetRoadPointsInZone(zone))
-                {
-                    float d2 = (rp.p - here).sqrMagnitude;
-                    if (d2 < best)
-                    {
-                        best = d2;
-                        nearest = rp;
-                    }
-                }
-                if (nearest.HasValue)
-                    road = $"road h {nearest.Value.h:F2} at {Mathf.Sqrt(best):F1} m, " +
-                           $"player - road {pos.y - nearest.Value.h:+0.00;-0.00}";
-            }
-
-            Log.LogInfo($"[PROBE] peer {i + 1} {(character != null ? "player" : "ref")} " +
-                        $"({pos.x:F1}, {pos.y:F2}, {pos.z:F1}) zone {zone}: generated ground {ground:F2}, " +
-                        $"player - ground {pos.y - ground:+0.00;-0.00}; {road}; {DescribeCompilers(zone)}");
-        }
-    }
-
-    private static string DescribeCompilers(Vector2s zone)
-    {
-        List<ZDO> saved = RoadTerrainModifier.SavedTerrainCompilers(zone);
-        if (saved.Count == 0)
-            return "no terrain compiler";
-        if (saved.Count > 1)
-            return $"{saved.Count} terrain compilers";
-        int stamp = saved[0].GetInt(RoadTerrainModifier.AppliedVersionHash);
-        return RoadTerrainModifier.CarriesCurrentRoads(zone, stamp)
-            ? "its compiler carries the roads"
-            : $"compiler stamped {stamp}";
     }
 }

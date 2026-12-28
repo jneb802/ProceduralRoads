@@ -24,7 +24,7 @@ public partial class LocationsFirstWayInTests
     private static RoadSpatialGrid.PlannedPath OnTheGround(float from, float to)
     {
         var points = Enumerable.Range(0, Mathf.RoundToInt(to - from) + 1).Select(k => new Vector2(0f, from + k)).ToList();
-        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => GroundWithAFarHump(p.x, p.y)), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+        return new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(p => GroundWithAFarHump(p.x, p.y)),
             RoadConstants.RoadWidth, points.Count - 1, false);
     }
 

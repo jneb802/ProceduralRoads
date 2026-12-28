@@ -11,6 +11,31 @@ public class NetworkRoutingTests
 {
     private static RoadConnectionPlanner.Location P(string name,float x) => new(name,new Vector3(x,0,0),0);
 
+    /// <summary>Pricing stopped on several workers at once is a stop, as on one (RoadParallel.IsStop); with a fault among them, a fault.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PricingStoppedOnSeveralWorkersIsAStop(bool faulted)
+    {
+        int workers = DevBuild.IslandWorkers, islands = RoadParallel.IslandsRunning, asked = 0;
+        using var both = new System.Threading.CountdownEvent(2);
+        float? Price(RoadConnectionPlanner.Location a, RoadConnectionPlanner.Location b)
+        {
+            int turn = System.Threading.Interlocked.Increment(ref asked);
+            if (turn <= 2) { both.Signal(); Hang.For(both, "two workers did not price at once"); }
+            if (faulted && turn == 1) throw new InvalidOperationException("a fault");
+            throw new OperationCanceledException();
+        }
+        try
+        {
+            DevBuild.IslandWorkers = 4; RoadParallel.IslandsRunning = 1;
+            Exception? ended = Record.Exception(() => RoadConnectionPlanner.Begin(Enumerable.Range(0, 9).Select(i => P("p" + i, i * 100f)).ToArray(),
+                Price, _ => 1, (_, _) => { }, null, null, null, null, rooted: true));
+            Assert.Equal(!faulted, RoadParallel.IsStop(Assert.IsType<AggregateException>(ended)));
+        }
+        finally { DevBuild.IslandWorkers = workers; RoadParallel.IslandsRunning = islands; }
+    }
+
     [Fact]
     public void FailedProbeStillAttemptsAndReportsTheOrphan()
     {

@@ -57,10 +57,9 @@ public static partial class DvergrViaduct
         float top = deck - most;
         if (StructureGround.MayRaise(ground, top, rules)) return new PierStand(ground, top, 0f, top);
         if (rockCrossing is not RoadCrossing crossing || world == null) return null;
-        Func<Vector2, float> natural = p => Ground(p, world);
         foreach (float scale in BuriedPieces.PierRockScales)
         {
-            if (PierRockOf(crossing, world, natural, -1, along, scale) is not PierRock bare) continue;
+            if (PierRockOf(crossing, world, null, -1, along, scale) is not PierRock bare) continue;
             // The ground under the rock that brings its lowest point under the footings to the top the pier needs.
             float mound = top - (bare.Low - bare.Root.y);
             if (!(mound > ground))
@@ -69,7 +68,7 @@ public static partial class DvergrViaduct
                 continue;
             }
             if (!StructureGround.MayRaise(ground, mound, rules)) continue;
-            if (PierRockOf(crossing, world, p => Mathf.Max(natural(p), mound), -1, along, scale) is PierRock onMound && !(deck - onMound.Low > most))
+            if (PierRockOf(crossing, world, null, -1, along, scale, mound) is PierRock onMound && !(deck - onMound.Low > most))
                 return new PierStand(ground, mound, scale, onMound.Low);
         }
         return null;
@@ -132,14 +131,17 @@ public static partial class DvergrViaduct
         }
         if (way is not BridgeLayout.ShipWay w) return new PierStands(piers, stands, 0f, false);
         float shipGap = w.DeckWidth > 0f ? NavigationGap(w) : 0f;
-        var (_, _, first, last) = DeckGrid(crossing.Width, w);
-        bool Carried(List<PierStand> on, float gap)
+        var (_, first, last) = DeckBounds(crossing.Width, w);
+        static bool Carried(RoadCrossing crossing, WorldGenerator world, float deck, BridgeLayout.ShipWay w, List<float> piers, List<PierStand> on, float first, float last, float gap)
         {
-            var heights = new float[on.Count];
-            for (int k = 0; k < on.Count; k++) heights[k] = deck - on[k].Foot;
+            ViaductScratch scratch = ScratchMine();
+            int n = on.Count;
+            if (scratch.BayHeights.Length < n) scratch.BayHeights = new float[n];
+            float[] heights = scratch.BayHeights;
+            for (int k = 0; k < n; k++) heights[k] = deck - on[k].Foot;
             return Carries(crossing, world, deck, w, piers, heights, first, last, bayOnly: true, gap);
         }
-        if (Carried(stands, shipGap)) return new PierStands(piers, stands, shipGap, false);
+        if (Carried(crossing, world, deck, w, piers, stands, first, last, shipGap)) return new PierStands(piers, stands, shipGap, false);
         // S: the bay piers no taller than carries the bay, on their mounds and rocks.
         var (nearBay, farBay) = BayPiers(w);
         float most = Mathf.Min(PierCeiling, TallestCarrying(BayReachNeed(w)));
@@ -151,10 +153,10 @@ public static partial class DvergrViaduct
             if (Stand(crossing, world, deck, piers[k], most, earth, rules) is PierStand s) bay[k] = s;
             else stood = false;
         }
-        if (stood && Carried(bay, shipGap)) return new PierStands(piers, bay, shipGap, false);
+        if (stood && Carried(crossing, world, deck, w, piers, bay, first, last, shipGap)) return new PierStands(piers, bay, shipGap, false);
         // G: the deck open over the modules the bay piers do not carry, in whole modules centred on the way; at most every
         // module between them (none of the bay's then left to carry).
         for (float gap = shipGap > 0f ? shipGap + 2f * Module : Module; ; gap += 2f * Module)
-            if (gap >= farBay - nearBay - Module - 1e-3f || Carried(stands, gap)) return new PierStands(piers, stands, Mathf.Min(gap, farBay - nearBay - Module), true);
+            if (gap >= farBay - nearBay - Module - 1e-3f || Carried(crossing, world, deck, w, piers, stands, first, last, gap)) return new PierStands(piers, stands, Mathf.Min(gap, farBay - nearBay - Module), true);
     }
 }

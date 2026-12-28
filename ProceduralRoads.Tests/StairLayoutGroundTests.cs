@@ -240,6 +240,53 @@ public class StairLayoutGroundTests : IDisposable
         Assert.True(differences.Count == 0, string.Join("; ", differences));
     }
 
+    private static readonly MethodInfo FromLocation = typeof(RoadStairRuns).GetMethod("FromLocation", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+    /// <summary>
+    /// A leg handed out for a call other than the one that laid it (RoadStairRuns.PlanCache: its end held to a heading that turned
+    /// nothing away, a first leg laid the same) is, field for field, the leg that call lays by itself: up onto the cave's landing
+    /// and into ground no walk gets up to, on allowances that stop the search and ones that do not, and among first legs standing
+    /// across its way, a metre off that, and nowhere near.
+    /// </summary>
+    [Fact]
+    public void ALegSearchedOnceIsTheOneEachCallLays()
+    {
+        var bounds = new RoadStairRuns.ApproachBounds(CaveShape(), TestLattice.Of(Cave));
+        StairPlan Leg(float z) => new() { Kit = "stone", Reached = true, Pieces = { new StairPiece { Kind = StairPieceKind.Landing, Position = new Vector3(14f, 39f, z), YawDegrees = 90f } } };
+        StairKeepOut? Out(StairPlan? first) => first == null ? null
+            : (StairKeepOut?)typeof(RoadStairRuns).GetMethod("KeepOutOfLeg", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new object[] { first });
+        Assert.Same(Out(Leg(0f)), Out(Leg(0f)));
+        Assert.NotSame(Out(Leg(0f)), Out(Leg(1f)));
+        var calls = new List<RoadStairRuns.LocationLay>();
+        foreach (StairPlan? first in new[] { null, Leg(0f), Leg(1f), Leg(0f), Leg(40f) })
+            foreach (Vector2 to in new[] { new Vector2(6.5f, 0f), new Vector2(30f, 0f) })
+                foreach (var (leaving, into) in new (float?, Vector2?)[] { (null, new Vector2(0f, 0f)), (270f, null), (90f, null), (null, null) })
+                    foreach (int total in new[] { 60, 4000, 900, 80000 })
+                        calls.Add(MakeLocationLay(LocationLayCtor.GetParameters().Select(p => p.Name switch
+                        {
+                            "from" => (object?)new Vector2(24f, 0f), "to" => to, "bounds" => bounds, "kit" => StairKit.Stone, "width" => 4f, "legs" => 25000,
+                            "arriving" or "corridor" or "arriveWithin" or "after" or "facing" or "ring" or "intoHeading" => null,
+                            "leaving" => leaving, "intoLocation" => into, "total" => total, "stall" => 2000, "topLandings" => 0, "sunkFoot" => true,
+                            "maxBuried" => 0.25f, "onLanding" => true, "raisedArrival" or "unpricedLedge" => false, "generation" => 7, "endGuardReach" => 8f,
+                            "keepOut" => Out(first), "restFloors" => (int?)4, _ => throw new InvalidOperationException(p.Name),
+                        }).ToArray()));
+        int laid = 0, reached = 0, stopped = 0;
+        foreach (RoadStairRuns.LocationLay call in calls)
+        {
+            long searches = StairLayout.SearchCount[0] + StairLayout.SearchCount[1];
+            var given = (StairPlan)FromLocation.Invoke(null, new object?[] { call, null })!;
+            if (StairLayout.SearchCount[0] + StairLayout.SearchCount[1] != searches) laid++;
+            StairPlan alone = call.Lay();
+            if (alone.Reached) reached++;
+            if (alone.OutOfBudget) stopped++;
+            var differences = StairRowLayTests.Differences(alone, given);
+            Assert.True(differences.Count == 0, $"{call.To} {call.Leaving} {call.IntoLocation} {call.Total}: {string.Join("; ", differences)}");
+        }
+        Assert.InRange(reached, 1, calls.Count - 1);
+        Assert.InRange(stopped, 1, calls.Count - 1);
+        Assert.InRange(laid, 1, calls.Count * 4 / 5 - 1);
+    }
+
     // --- The ground in the key -----------------------------------------------------------------------------------
 
     /// <summary>A location's apron at 44.8 m out to 12 m from the origin, a face of 1.2 below it down to 40 m at 16 m out.</summary>

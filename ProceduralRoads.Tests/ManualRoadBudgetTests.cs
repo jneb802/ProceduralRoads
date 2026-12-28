@@ -63,7 +63,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
         var points = new List<Vector2>();
         int n = Mathf.CeilToInt(Vector2.Distance(a, b));
         for (int i = 0; i <= n; i++) points.Add(Vector2.Lerp(a, b, i / (float)n));
-        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, n, false);
+        return new RoadSpatialGrid.PlannedPath(points, points.Select(_ => h).ToList(), 4f, n, false);
     }
 
     [Fact]
@@ -176,11 +176,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
                 failure = error;
                 ManualRoads.EndSearch();
             });
-            Assert.True(System.Threading.SpinWait.SpinUntil(() =>
-            {
-                ManualRoads.Tick();
-                return !ManualRoads.Busy;
-            }, TimeSpan.FromSeconds(30)));
+            Hang.Until(() => !ManualRoads.Busy, "the search did not end", () => ManualRoads.Tick());
             if (cancel) Assert.IsAssignableFrom<OperationCanceledException>(failure);
             else Assert.Null(failure);
             Assert.NotNull(cache);
@@ -376,9 +372,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
         Assert.Equal(new[] { still, still, still }, _console.Output.Skip(console).ToArray());
 
         go.Set();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-        while (ManualRoads.Busy && DateTime.UtcNow < deadline) { ManualRoads.Tick(221.0); System.Threading.Thread.Sleep(5); }
-        Assert.False(ManualRoads.Busy);
+        Hang.Until(() => !ManualRoads.Busy, "the search did not end", () => ManualRoads.Tick(221.0));
         Assert.Equal(5, _told.Count);
         Assert.Equal(ManualRoads.PlanningEndedSaid, _told[4]);
         ManualRoads.Tick(400.0);

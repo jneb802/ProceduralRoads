@@ -12,8 +12,8 @@ public static partial class ZoneSystem_Patch
 #endif
     public static class ZoneSystem_SpawnZone_Patch
     {
-        /// <summary>Before vanilla spawns the zone (ghost or live) and its placement reads the ground: an island being built off
-        /// the main thread whose land the zone touches is drained first (StagedIslands.BeforeZoneRead). Nothing where none is.</summary>
+        /// <summary>Before vanilla spawns the zone (ghost or live) and its placement reads the ground: a zone generated now is noted as
+        /// explored, and an island being built whose land it touches goes round it (StagedIslands.BeforeZoneRead). Nothing where none is.</summary>
 #if !ROADS_TESTS
         [HarmonyPrefix]
 #endif

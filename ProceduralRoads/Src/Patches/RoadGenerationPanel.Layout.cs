@@ -94,9 +94,10 @@ internal static partial class RoadGenerationPanel
     internal static bool PlayShown(RoadGenerationProgress progress) => progress.PlayNow != RoadPlayNow.None;
     /// <summary>Whether Play now can be pressed: the starting area is ready and the host waits (phase "Waiting").</summary>
     internal static bool PlayEnabled(RoadGenerationProgress progress) => progress.PlayNow == RoadPlayNow.Ready && progress.Phase == "Waiting";
-    /// <summary>Whether the left footer button (Cancel / Return to menu) shows: always, including while the host waits for
+    /// <summary>Whether the left footer button (Cancel / Return to menu) shows: always but while a saved
+    /// network loads (nothing to discard, and soon over), including while the host waits for
     /// Play now (where it stays in place as "Return to menu", keeping the two-button footer layout without moving Play now).</summary>
-    internal static bool CancelShown(RoadGenerationProgress progress) => progress != null;
+    internal static bool CancelShown(RoadGenerationProgress progress) => progress.Phase != RoadLifecycleManager.LoadingPhase;
 
     /// <summary>Whether the left footer button (Cancel / Return to menu) can be pressed in <paramref name="progress"/>: while
     /// preparing or generating, retrying a return to menu, or waiting for Play now when no logout is already stopping the
@@ -153,16 +154,46 @@ internal static partial class RoadGenerationPanel
     /// cancelled start says nothing of a starting area.</summary>
     internal static string SummaryPrefix(RoadGenerationProgress progress) => progress.PlayNow == RoadPlayNow.Preparing ? PreparingPrefix : "";
 
+    /// <summary>What was built so far, under the summary, while Play now is offered: a line for the starting area and one for every chosen
+    /// island, those of the background with it. Null where the run has no starting area.</summary>
+    internal static string? TotalsText(RoadGenerationProgress progress)
+    {
+        if (!PlayShown(progress) || progress.Phase == "Preparing" || progress.Islands.Count == 0) return null;
+        string Line(string name, System.Func<RoadIslandProgress, bool> of)
+        {
+            int islands = 0, done = 0, reached = 0, locations = 0, bridges = 0, staircases = 0;
+            double kilometres = 0;
+            foreach (RoadIslandProgress row in progress.Islands)
+            {
+                if (!of(row)) continue;
+                islands++;
+                if (row.Assignment == 0) continue;
+                if (!row.Active) done++;
+                reached += row.Reached; locations += row.Destinations; bridges += row.Bridges; staircases += row.Staircases;
+                kilometres += row.Kilometres;
+            }
+            return $"{name} · {done} of {islands} islands done · {reached} of {locations} locations reached · {kilometres.ToString("F1", CultureInfo.InvariantCulture)} km"
+                + $" · {Count(bridges, "bridge", "bridges")} · {Count(staircases, "staircase", "staircases")}";
+        }
+        return Line($"<color={StartingGold}>Starting area</color>", row => !row.Background) + "\n" + Line("All islands", _ => true);
+    }
+
+    /// <summary>The height (pixels) <see cref="TotalsText"/>'s two lines take under the summary; the rows start below them.</summary>
+    internal const float TotalsStrip = 46f;
+
     /// <summary>The island rows the panel shows: the islands being built, the run's first, then those built in the background
-    /// beside them (RoadIslandProgress.Background, numbered after the run's); while the host waits (Play now enabled), the
+    /// beside them (RoadIslandProgress.Background, numbered after the run's), and while the starting area is built those of its islands
+    /// done already; while the host waits (Play now enabled), the
     /// starting area's islands as the run last showed them (finished, in their slots), so they stay on screen tagged
     /// "Starting area" in the colour Play now turns (the highlight goes with the button enabling), then every island built
     /// in the background so far (being built, or last built in its slot), untagged.</summary>
     internal static IReadOnlyList<RoadIslandProgress> ShownRows(RoadGenerationProgress progress)
     {
-        if (!PlayEnabled(progress)) return progress.ActiveIslands;
+        if (!PlayShown(progress)) return progress.ActiveIslands;
+        bool ready = PlayEnabled(progress);
         var rows = new List<RoadIslandProgress>();
-        foreach (RoadIslandProgress island in progress.Islands) if (island.Assignment > 0) rows.Add(island);
+        foreach (RoadIslandProgress island in progress.Islands)
+            if (island.Assignment > 0 && (ready || island.Active || !island.Background)) rows.Add(island);
         rows.Sort((left, right) => left.Slot.CompareTo(right.Slot));
         return rows;
     }

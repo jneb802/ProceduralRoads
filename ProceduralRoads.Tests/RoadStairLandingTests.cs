@@ -138,7 +138,7 @@ public class RoadStairLandingTests : RoadStairTestBase
     public void ARoadLaidLaterNeverRunsUnderAStaircasesFlight()
     {
         RoadSpatialGrid.PlannedPath Road(params (float x, float z, float h)[] points) => new(points.Select(p => new Vector2(p.x, p.z)).ToList(),
-            points.Select(p => p.h).ToList(), points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false);
+            points.Select(p => p.h).ToList(), 4f, 40f, false);
         RoadNetworkGenerator.Reset();
         _scope.WithWorld(new FlatWorld());
         StairStructures.Add(JunctionFootRun(0f));
@@ -175,7 +175,7 @@ public class RoadStairLandingTests : RoadStairTestBase
             (-9.04f, -4.52f, 33.34f), (-7.00f, -3.50f, 32.48f), (-6.01f, -3.01f, 32.48f), (-5.06f, -2.53f, 32.48f), (-4.15f, -2.07f, 32.48f),
             (-3.28f, -1.64f, 32.48f), (-2.48f, -1.24f, 32.48f), (-1.74f, -0.87f, 32.48f), (-1.08f, -0.54f, 32.48f), (-0.49f, -0.25f, 32.48f), (0f, 0f, 32.48f) };
         return new(points.Select(p => new Vector2(p.x, p.z)).ToList(), points.Select(p => p.h + up).ToList(),
-            points.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false);
+            4f, 40f, false);
     }
 
     /// <summary>A road laid later onto a staircase's lower stairs, not its foot, is not refused where a landing fits: the
@@ -209,7 +209,7 @@ public class RoadStairLandingTests : RoadStairTestBase
 
         // Its cuts as laid, one under the second stair, one under the sixth (a road far off: the network stands).
         var far = new List<Vector2> { new(300f, 300f), new(340f, 300f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), far.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), 4f, 40f, false));
         RoadSpatialGrid.CommitCuts(new[] { new Vector3(-0.924f, 32.327f, -0.383f), new Vector3(-9.34f, 36.327f, 1.689f) }, StairLayout.CutRadius * 2f);
         Assert.Null(RoadNetworkGenerator.MeetingRefusal(plans, out _, out landing, landOnFlight: true, TestRecord.Current));
 
@@ -311,7 +311,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         StairStructures.MarkStanding(laid);
         // The staircase's own road from the north-east, at the old foot's height, which the landing raises with it.
         RoadSpatialGrid.PlannedPath own = StaircasesOwnRoad();
-        own = new RoadSpatialGrid.PlannedPath(own.Points, own.Heights.Select(h => h + 40f - 32.48f).ToList(), own.DebugInfos, own.Width, own.TotalLength, false);
+        own = new RoadSpatialGrid.PlannedPath(own.Points, own.Heights.Select(h => h + 40f - 32.48f).ToList(), own.Width, own.TotalLength, false);
         RoadSpatialGrid.Commit(own);
         laid.FromRoad = StairRoad.Of(own, atStart: false);
         var centre = new Vector3(-30f, 0f, -15f);
@@ -371,7 +371,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         // Its cuts as laid, one under the second stair (taken back with it), one under the sixth.
         RoadSpatialGrid.CommitCuts(new[] { new Vector3(-0.924f, 32.327f + up, -0.383f), new Vector3(-9.34f, 36.327f + up, 1.689f) }, StairLayout.CutWidth);
         var far = new List<Vector2> { new(300f, 300f), new(340f, 300f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), far.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), 4f, 40f, false));
         var vertices = new List<(int x, int z)>();
         for (int x = -14; x <= 4; x++) for (int z = -8; z <= 12; z++) vertices.Add((x, z));
         Dictionary<(int, int), float>? read = null;
@@ -411,7 +411,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         var road = OntoTheLowerStairs();
         var plans = new List<RoadSpatialGrid.PlannedPath> { road };
         var far = new List<Vector2> { new(300f, 300f), new(340f, 300f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), far.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), 4f, 40f, false));
         RoadSpatialGrid.CommitCuts(new[] { new Vector3(-0.924f, 32.327f, -0.383f) }, StairLayout.CutWidth);
         Assert.Null(RoadNetworkGenerator.MeetingRefusal(plans, out _, out var landing, landOnFlight: true, TestRecord.Current));
         Assert.NotNull(landing);
@@ -443,7 +443,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         StairStructures.Add(standing);
         StairStructures.MarkStanding(standing);
         var far = new List<Vector2> { new(300f, 300f), new(340f, 300f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), far.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(far, far.Select(_ => 40f).ToList(), 4f, 40f, false));
         Vector2 location = new(4f, 2f);
         RoadNetworkGenerator.PlannedRoad Planned(RoadSpatialGrid.PlannedPath road, float radius)
         {
@@ -472,7 +472,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         // A road off the flight that nothing changes after its meeting: not met again.
         var off = Enumerable.Range(0, 12).Select(k => new Vector2(100f + 2f * k, 100f)).ToList();
         RoadNetworkGenerator.PlannedRoad plain = Planned(new RoadSpatialGrid.PlannedPath(off, off.Select(_ => 40f).ToList(),
-            off.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 22f, false), 0f);
+            4f, 22f, false), 0f);
         Assert.True(plain.Ends.MeetingAsked && plain.Landing == null && !plain.Ends.ChangedSinceMeeting);
         Assert.Equal(0, MeetingsIn(plain));
 
@@ -509,7 +509,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         StairStructures.Add(laid);
         StairStructures.MarkStanding(laid);
         RoadSpatialGrid.PlannedPath own = StaircasesOwnRoad();
-        own = new RoadSpatialGrid.PlannedPath(own.Points, own.Heights.Select(h => h + 40f - 32.48f).ToList(), own.DebugInfos, own.Width, own.TotalLength, false);
+        own = new RoadSpatialGrid.PlannedPath(own.Points, own.Heights.Select(h => h + 40f - 32.48f).ToList(), own.Width, own.TotalLength, false);
         RoadSpatialGrid.Commit(own);
         laid.FromRoad = StairRoad.Of(own, atStart: false);
         RoadSpatialGrid.t_raisesWritten = new List<RoadSpatialGrid.Raises>();
@@ -566,7 +566,7 @@ public class RoadStairLandingTests : RoadStairTestBase
     private static RoadSpatialGrid.PlannedPath StaircasesOwnRoad()
     {
         var own = new List<Vector2> { new(10.17f, 5.09f), new(6.78f, 3.39f), new(3.39f, 1.70f), new(0f, 0f) };
-        return new RoadSpatialGrid.PlannedPath(own, own.Select(_ => 32.48f).ToList(), own.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 11.4f, false);
+        return new RoadSpatialGrid.PlannedPath(own, own.Select(_ => 32.48f).ToList(), 4f, 11.4f, false);
     }
 
     /// <summary>At -6952,3360 the staircase's own road meets its old foot about two metres under the row the south-west road
@@ -647,7 +647,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         standing.FromRoad = StairRoad.Of(StaircasesOwnRoad(), atStart: false);
         // Beside the own road, 3 m south of it, from 4 m to 12 m east of the foot: within 4 m of the own road's points.
         var beside = new List<Vector2> { new(12f, 3.0f), new(9f, 1.5f), new(6f, 0f), new(4f, -1.0f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(beside, beside.Select(_ => 32.48f).ToList(), beside.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 9f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(beside, beside.Select(_ => 32.48f).ToList(), 4f, 9f, false));
         var road = OntoTheLowerStairs();
         RoadStairRuns.FlightLanding? landing = RoadStairRuns.LandingOnto(road.Points, road.Heights, Widths(road), (_, _) => 40f, _ => 40f, RoadConstants.TerrainDeltaMax, TestRecord.Current);
         Assert.NotNull(landing);
@@ -660,7 +660,7 @@ public class RoadStairLandingTests : RoadStairTestBase
         RoadSpatialGrid.Clear();
         RoadSpatialGrid.Commit(StaircasesOwnRoad());
         var onto = new List<Vector2> { new(-2f, 6f), new(-1f, 3f), new(-0.5f, 1.5f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(onto, onto.Select(_ => 32.48f).ToList(), onto.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 5f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(onto, onto.Select(_ => 32.48f).ToList(), 4f, 5f, false));
         Assert.Null(RoadStairRuns.LandingOnto(road.Points, road.Heights, Widths(road), (_, _) => 40f, _ => 40f, RoadConstants.TerrainDeltaMax, TestRecord.Current));
     }
 

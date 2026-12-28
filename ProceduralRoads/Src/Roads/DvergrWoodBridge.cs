@@ -48,7 +48,7 @@ namespace ProceduralRoads;
 /// open), a stringer lies under planks that rest on a bent's piles (as on the vanilla pier, where the
 /// stringers stand inside the piles and hang from the planks), and a plank is laid only over a bay whose two bents stand.</para>
 /// </summary>
-public static class DvergrWoodBridge
+public static partial class DvergrWoodBridge
 {
     // Sizes are the colliders measured in game (cli_piece_geometry); the layout is read off the vanilla
     // Mistlands_Harbour1 pier (fort (1)/pier).
@@ -371,9 +371,4 @@ public static class DvergrWoodBridge
             });
         }
     }
-
-    /// <summary>One line for road_bridge_repairs and road_crossings.</summary>
-    public static string Describe(RoadCrossing crossing, WorldGenerator world) =>
-        System.FormattableString.Invariant(
-            $"{(IsSpanFord(crossing) ? "ford span, " : "")}deck {BridgeLayout.WoodDeckHeight(crossing, world):F1} m, {BentAlongs(BridgeLayout.BuiltLength(crossing.Width)).Length} bents over {BridgeLayout.BuiltLength(crossing.Width):F0} m{(BridgeLayout.IsFreeSpan(crossing, world) ? ", free span" : "")}");
 }

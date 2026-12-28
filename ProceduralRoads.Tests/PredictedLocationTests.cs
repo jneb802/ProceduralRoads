@@ -69,6 +69,86 @@ public class PredictedLocationTests : IDisposable
         _scope.Dispose();
     }
 
+    /// <summary>While the game is played a location's prefab is loaded behind it: frames pass until it is in, it is held while it is
+    /// read, and let go after, the read failing or the preparation given up too. Under a loading screen, or run in one go, it is read
+    /// at once.</summary>
+    [Fact]
+    public void APrefabIsLoadedBehindTheGameBeforeItIsRead()
+    {
+        int held = 0, frames = 0, heldAsRead = -1;
+        var was = LocationPrefabLevelling.LoadBehind;
+        LocationPrefabLevelling.LoadBehind = (_, _) => { held++; return (() => frames < 3, () => held--); };
+        RoadPreparation Reading(bool playing, Action read) =>
+            new(p => LocationPrefabLevelling.ReadLoaded(EntranceAt, p, levellingOnly: false, read)) { WhilePlaying = playing };
+        try
+        {
+            using (var paced = Reading(true, () => heldAsRead = held))
+                while (!paced.Advance()) { Assert.Equal(-1, heldAsRead); frames++; }
+            Assert.Equal((3, 1, 0), (frames, heldAsRead, held));
+
+            foreach (bool playing in new[] { false, true })
+            {
+                (frames, heldAsRead) = (0, -1);
+                using var atOnce = Reading(playing, () => heldAsRead = held);
+                if (playing) atOnce.Drain(); else Assert.True(atOnce.Advance());
+                Assert.Equal((0, 0), (heldAsRead, held));
+            }
+
+            frames = 3;
+            using (var failing = Reading(true, () => throw new InvalidOperationException("unreadable")))
+                Assert.Throws<InvalidOperationException>(() => failing.Advance());
+            Assert.Equal(0, held);
+
+            frames = 0;
+            using (var givenUp = Reading(true, () => { }))
+            {
+                Assert.False(givenUp.Advance());
+                Assert.Equal(1, held);
+            }
+            Assert.Equal(0, held);
+        }
+        finally { LocationPrefabLevelling.LoadBehind = was; }
+    }
+
+    /// <summary>Making the destinations ready reads one destination a step (PlacedLocations.PrepareSteps): each may read its prefab
+    /// and build its predicted ground, and a queue prepared again while the game plays has a frame between them.</summary>
+    [Fact]
+    public void OneDestinationIsPredictedAStep()
+    {
+        MeadowsWorld world = SetUp();
+        var asked = new HashSet<Vector2>();
+        LocationLevelling.Source = c => { asked.Add(c); return Vector2.Distance(c, EntranceAt) < 0.5f ? Flat : null; };
+        var zones = ZoneSystem.instance!;
+        var destinations = new List<Vector2> { EntranceAt };
+        for (int i = 0; i < 3; i++)
+        {
+            var at = new Vector3(-220f + 70f * i, 0f, 240f);
+            destinations.Add(new Vector2(at.x, at.z));
+            TestLocations.Add(zones, new ZoneSystem.LocationInstance
+            {
+                m_location = new ZoneSystem.ZoneLocation { m_prefab = new SoftReferenceableAssets.SoftReference<GameObject>(Entrance), m_exteriorRadius = EntranceRadius },
+                m_position = at,
+            });
+        }
+        using var preparation = new RoadPreparation(p => PlacedLocations.PrepareSteps((x, z) => world.GetHeight(x, z), p, world, RoadRules.Default, destinations));
+        RoadPreparation.CheckpointsPerTickForTests = 1;
+        int all = 0;
+        try
+        {
+            bool done = false;
+            while (!done)
+            {
+                asked.Clear();
+                done = preparation.Advance();
+                Assert.InRange(asked.Count, 0, 1);
+                all += asked.Count;
+            }
+        }
+        finally { RoadPreparation.CheckpointsPerTickForTests = int.MaxValue; }
+        Assert.True(all >= destinations.Count);
+        Assert.True(PlacedLocations.TryGetReady(EntranceAt, out _));
+    }
+
     /// <summary>
     /// A predicted (unplaced) boss entrance gets its landing and its way in from the placed owner on its predicted ground: not
     /// placed first, it is made ready from the ground its levelling is predicted to leave (no record of its placing before the

@@ -516,7 +516,7 @@ public class RoadStairTests : RoadStairTestBase
         Vector2 foot = plan.Reversed ? span.ToPoint : span.FromPoint;
         var points = Enumerable.Range(0, 13).Select(k => foot - new Vector2(12 - k, 0f)).ToList();
         var road = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(q => world.GetHeight(q.x, q.y)),
-            points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, 12f, true);
+            RoadConstants.RoadWidth, 12f, true);
         Assert.Null(RoadStairRuns.SpanAcrossItsRoad(span, new[] { road }, out string piece));
         Assert.True(piece == "", piece);
     }

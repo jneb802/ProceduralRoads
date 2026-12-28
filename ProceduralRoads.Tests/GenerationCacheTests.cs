@@ -59,26 +59,6 @@ public class GenerationCacheTests
     }
 
     [Fact]
-    public void Forget_lets_go_of_the_dead_keys_only_and_keeps_the_bound_order()
-    {
-        // An island's own entries once it is built (StructureEnds.ForgetIslandGates): the rest are served as before.
-        var c = Of(3, CacheEviction.Fifo);
-        c.Set(1, "a"); c.Set(2, "b"); c.Set(3, "c");
-        c.Forget(k => k == 2);
-        Assert.False(c.Contains(2));
-        Assert.True(c.TryGet(1, out string? a) && a == "a");
-        Assert.True(c.Contains(3));
-        Assert.Equal(2, c.Count);
-        Assert.Equal(0, c.Evictions);
-        c.Set(4, "d");
-        Assert.Equal(3, c.Count);
-        Assert.Equal(0, c.Evictions);
-        c.Set(5, "e");
-        Assert.False(c.Contains(1));
-        Assert.Equal(1, c.Evictions);
-    }
-
-    [Fact]
     public void Setting_a_held_key_replaces_it_in_place_without_making_room()
     {
         var c = Of(2, CacheEviction.Fifo);
@@ -141,5 +121,21 @@ public class GenerationCacheTests
         Assert.True(a.Contains(1) && a.Contains(2) && b.Contains(2));
         Assert.Equal(1, b.Evictions);
         Assert.Equal(30, budget.Used);
+    }
+
+    /// <summary>The registry holds few of the caches gone with their owners: a session makes thousands.</summary>
+    [Fact]
+    public void Caches_gone_with_their_owners_leave_the_registry()
+    {
+        var all = (System.Collections.ICollection)typeof(GenerationCaches).GetField("s_all",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        int before = all.Count;
+        for (int round = 0; round < 8; round++)
+        {
+            var maker = new System.Threading.Thread(() => { for (int i = 0; i < 1000; i++) Of(1, CacheEviction.Fifo).Set(1, "a"); });
+            maker.Start(); maker.Join();
+            System.GC.Collect(); System.GC.WaitForPendingFinalizers(); System.GC.Collect();
+        }
+        Assert.True(all.Count < 2 * before + 4000, $"{all.Count} held after 8000 made and gone, {before} before");
     }
 }

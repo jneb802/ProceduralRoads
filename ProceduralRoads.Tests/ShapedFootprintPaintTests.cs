@@ -64,7 +64,7 @@ public sealed class ShapedFootprintPaintTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (int x = 2; x <= 30; x++) { points.Add(new Vector2(x, 0.3f)); heights.Add(Plateau); }
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), Width, 40f, false)
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, Width, 40f, false)
         {
             Locations = new RoadLocationProtection.Targets(null, Centre),
         };

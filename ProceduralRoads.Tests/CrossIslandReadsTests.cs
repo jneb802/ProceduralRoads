@@ -241,4 +241,53 @@ public sealed class CrossIslandReadsTests : IDisposable
             PlacedLocations.ForgetLanded();
         }
     }
+
+    /// <summary>One hidden island's forgetting while another is being built (RoadNetworkGenerator.ForgetStagedIsland) never hides the
+    /// first cells the other's worker marks meanwhile from it: those its staircases stand on and those under its decks, marked as the
+    /// forgetting reads the store empty but for the island going.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AForgettingNeverHidesTheCellsAnotherHiddenIslandMarksMeanwhile(bool decks)
+    {
+        const int gone = 1, builds = 2;
+        void Mark(int island, float x) => CrossIslandReads.On(island, () =>
+        {
+            if (decks) DvergrViaduct.MarkStanding(RoadCrossing.Between(new Vector2(x, 0f), new Vector2(x, 60f), 0f, new Vector2(x, 30f), 0f), (BridgeStructures.UnderDeck?)null);
+            else
+            {
+                var run = new StairRun { From = new Vector2(x, 0f), To = new Vector2(x, 60f), Width = 2f };
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.Stair, Prefab = "wood_stair", Position = new Vector3(x, 30f, 30f) });
+                StairStructures.Add(run);
+                StairStructures.MarkStanding(run);
+            }
+            return 0;
+        });
+        bool Sees(int island, float x) => CrossIslandReads.On(island, () =>
+        {
+            int cx = Mathf.RoundToInt(x / RoadPathfinder.CellSize), cz = Mathf.RoundToInt(30f / RoadPathfinder.CellSize);
+            return decks ? DvergrViaduct.Standing(cx, cz) : StairStructures.Standing(cx, cz);
+        });
+        DvergrViaduct.ResetStanding();
+        try
+        {
+            CrossIslandReads.Hide(gone);
+            CrossIslandReads.Hide(builds);
+            Mark(gone, 0f);
+            Assert.True(Sees(gone, 0f));
+            int reads = 0;
+            CrossIslandReads.BetweenStagedReadsForTests = () => { reads++; Mark(builds, 200f + 40f * reads); };
+            RoadNetworkGenerator.ForgetStagedIsland(gone, _ => false);
+            CrossIslandReads.BetweenStagedReadsForTests = null;
+            CrossIslandReads.Discard(gone);
+            Assert.True(reads > 1, $"{reads} read(s) between");
+            for (int k = 1; k <= reads; k++) Assert.True(Sees(builds, 200f + 40f * k), $"the {k}. mark of {reads} is hidden from its own island");
+            Assert.False(Sees(gone, 0f));
+        }
+        finally
+        {
+            CrossIslandReads.BetweenStagedReadsForTests = null;
+            DvergrViaduct.ResetStanding();
+        }
+    }
 }

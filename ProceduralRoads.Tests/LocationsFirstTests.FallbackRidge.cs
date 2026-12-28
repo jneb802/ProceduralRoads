@@ -88,7 +88,7 @@ public partial class LocationsFirstTests
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - 2f;
         var points = new List<Vector2> { new(-20f, 26f), new(0f, 26f), new(20f, 26f) };
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), points.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 40f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => under), 4f, 40f, false));
         try
         {
             Assert.True(Vector2.Distance(landing, new Vector2(0f, 26f)) > RoadNetworkGenerator.LandingReach, "the road is on the landing");
@@ -117,7 +117,7 @@ public partial class LocationsFirstTests
         float height = cave.LandingHeight - 2f;
         var path = new List<Vector2> { new(0f, 120f), new(0f, 26f) };
         var plan = new RoadSpatialGrid.PlannedPath(path, path.ConvertAll(_ => height),
-            path.ConvertAll(_ => default(RoadPointDebugInfo)), 4f, 94f, false);
+            4f, 94f, false);
         var refusal = RoadNetworkGenerator.EndNotLevel(path, new List<RoadSpatialGrid.PlannedPath> { plan },
             new List<RoadStairSpan>(), path[0], 0f, new Vector2(0f, 0f), 10f, false, true, TestRecord.Current);
         Assert.Equal(accepted ? null : RoadNetworkGenerator.RidgeRefusal, refusal?.refusal);

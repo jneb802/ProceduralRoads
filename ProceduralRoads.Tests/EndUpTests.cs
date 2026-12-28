@@ -255,7 +255,7 @@ public sealed class EndUpTests : IDisposable
         {
             RoadNetworkGenerator.Reset(); RoadSpatialGrid.Clear(); StructureEnds.ForgetRememberedEnds();
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, road.Select(p => world.GetHeight(p.x, p.y)).ToList(),
-                road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 60f, false));
+                4f, 60f, false));
             Assert.True(StructureEnds.StepsOnARoad(met), "the stored road is not read across the steps");
             Assert.False(Takes(StoneBridge(world), world, met), $"the end is still met by its {met.WaySteps} steps on the stored road");
         }

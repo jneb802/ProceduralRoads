@@ -270,7 +270,7 @@ public static class StairGallery
             var points = new List<Vector2>();
             foreach (float x in Steps(pad.min.x, pad.max.x, PadPointSpacing)) points.Add(new Vector2(x, z));
             if (points.Count < 2) continue;
-            lines.Add(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height), points.ConvertAll(_ => default(RoadPointDebugInfo)),
+            lines.Add(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => height),
                 PadLineWidth, pad.max.x - pad.min.x, false) { Unpainted = points.ConvertAll(_ => true) });
         }
         return lines;
@@ -306,7 +306,7 @@ public static class StairGallery
             {
                 if (run.Count >= 2)
                     lines.Add(new RoadSpatialGrid.PlannedPath(new List<Vector2>(run), run.ConvertAll(p => ground(p.x, p.y)),
-                        run.ConvertAll(_ => default(RoadPointDebugInfo)), PadLineWidth, Vector2.Distance(run[0], run[run.Count - 1]), false)
+                        PadLineWidth, Vector2.Distance(run[0], run[run.Count - 1]), false)
                     { Unpainted = run.ConvertAll(_ => true) });
                 run.Clear();
             }

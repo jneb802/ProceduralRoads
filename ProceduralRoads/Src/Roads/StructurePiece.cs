@@ -74,4 +74,6 @@ public sealed class StructurePiece
     /// <summary>A staircase's piece held out from a face, or what holds it (StairPiece.Cantilevered): its pillars are
     /// clipped into the face, not a column carried down to the ground. Generation only: not saved.</summary>
     public bool Cantilevered;
+
+    internal StructurePiece Clone() => (StructurePiece)MemberwiseClone();
 }

@@ -7,20 +7,3 @@ using UnityEngine;
 
 namespace ProceduralRoads;
 
-/// <summary>
-/// Shim for the debug-info struct from Src/Debug/RoadPointDebugMarker.cs
-/// (that file also contains a MonoBehaviour, so it is not compiled here).
-/// Field list mirrors the real struct.
-/// </summary>
-public struct RoadPointDebugInfo
-{
-    public int PointIndex;
-    public int TotalPoints;
-    public float OriginalHeight;
-    public float SmoothedHeight;
-    public int WindowStart;
-    public int WindowEnd;
-    public int ActualWindowSize;
-    public float[] WindowHeights;
-}
-

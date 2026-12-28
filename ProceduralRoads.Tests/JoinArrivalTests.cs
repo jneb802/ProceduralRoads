@@ -42,7 +42,7 @@ public class JoinArrivalTests : System.IDisposable
             RoadSpatialGrid.Clear();
             var road = new List<Vector2> { new(-2f, 0f), new(0f, 0f), new(2f, 0f) };
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, new List<float> { 40f, 40f, 40f },
-                new List<RoadPointDebugInfo> { default, default, default }, 4f, 4f, false));
+                4f, 4f, false));
             RoadSpatialGrid.FinalizeRoadNetwork();
             var finder = new RoadPathfinder(world, rules) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
             var path = finder.FindPathToNetwork(new Vector2(0f, 48f), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(0f, 48f), null, TestRecord.Current));
@@ -70,7 +70,7 @@ public class JoinArrivalTests : System.IDisposable
         RoadSpatialGrid.Clear();
         var road = new List<Vector2> { new(-2f, 0f), new(0f, 0f), new(2f, 0f) };
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, new List<float> { 40f, 40f, 40f },
-            new List<RoadPointDebugInfo> { default, default, default }, 4f, 4f, false));
+            4f, 4f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var used = typeof(RoadPathfinder).GetField("m_lastIterations", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         List<Vector2>? Search(int iterations, out int spent)
@@ -108,7 +108,7 @@ public class JoinArrivalTests : System.IDisposable
             RoadLocationProtection.Set(System.Array.Empty<RoadLocationProtection.Footprint>());
             var road = new List<Vector2> { new(-2f, 0f), new(0f, 0f), new(2f, 0f) };
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, new List<float> { 40f, 40f, 40f },
-                new List<RoadPointDebugInfo> { default, default, default }, 4f, 4f, false));
+                4f, 4f, false));
             RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
             var from = new Vector2(0f, 48f);
             var finder = RoadNetworkGenerator.NewFinder(world, RoadLocationProtection.Clearance(RoadConstants.RoadWidth), rules);
@@ -158,7 +158,7 @@ public class JoinArrivalTests : System.IDisposable
         var road = new List<Vector2>();
         var heights = new List<float>();
         for (int x = -40; x <= 40; x++) { road.Add(new Vector2(x, 0f)); heights.Add(PitchedRoadGround.Profile(x)); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 80f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, 4f, 80f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         var finder = new RoadPathfinder(world, rules) { Stairs = false, TerrainVarianceThreshold = 1000f, Meander = 0f };
         var path = finder.FindPathToNetwork(new Vector2(0f, 48f), RoadPathfinder.CellSize, () => RoadNetworkGenerator.Reached(new Vector2(0f, 48f), null, TestRecord.Current));
@@ -184,14 +184,14 @@ public class JoinArrivalTests : System.IDisposable
         var road = new List<Vector2>();
         var heights = new List<float>();
         for (int x = -40; x <= 40; x++) { road.Add(new Vector2(x, 0f)); heights.Add(PitchedRoadGround.Profile(x)); }
-        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 80f, false));
+        RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, heights, 4f, 80f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
         RoadSpatialGrid.PlannedPath Branch(float x)
         {
             var pts = new List<Vector2>();
             for (int z = 30; z >= 0; z--) pts.Add(new Vector2(x, z));
             float h = PitchedRoadGround.Profile(x);
-            return new RoadSpatialGrid.PlannedPath(pts, pts.Select(_ => h).ToList(), pts.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 30f, false);
+            return new RoadSpatialGrid.PlannedPath(pts, pts.Select(_ => h).ToList(), 4f, 30f, false);
         }
         Assert.Equal(RoadNetworkGenerator.JunctionOverCapRefusal, RoadNetworkGenerator.MeetingRefusal(new() { Branch(0f) }, out Vector2 at, TestRecord.Current));
         Assert.True(Mathf.Abs(at.x) < 3f, $"refused at {at}");
@@ -202,7 +202,7 @@ public class JoinArrivalTests : System.IDisposable
         for (int x = -12; x <= 0; x++) riding.Add(new Vector2(x, 0f));
         for (int z = 1; z <= 30; z++) riding.Add(new Vector2(0f, z));
         var ridingHeights = riding.Select(p => p.y == 0f ? PitchedRoadGround.Profile(p.x) : PitchedRoadGround.Profile(0f)).ToList();
-        var rides = new RoadSpatialGrid.PlannedPath(riding, ridingHeights, riding.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 42f, false);
+        var rides = new RoadSpatialGrid.PlannedPath(riding, ridingHeights, 4f, 42f, false);
         Assert.Equal(RoadNetworkGenerator.JunctionOverCapRefusal, RoadNetworkGenerator.MeetingRefusal(new() { rides }, out Vector2 left, TestRecord.Current));
         Assert.True(Mathf.Abs(left.x) < 3f, $"refused at {left}");
     }
@@ -233,7 +233,7 @@ public class JoinArrivalTests : System.IDisposable
             var road = new List<Vector2>();
             for (int x = 0; x <= 40; x++) road.Add(new Vector2(x, 0f));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, road.Select(_ => 40f).ToList(),
-                road.Select(_ => default(RoadPointDebugInfo)).ToList(), 4f, 40f, false));
+                4f, 40f, false));
             RoadSpatialGrid.FinalizeRoadNetwork();
 
             // 1. Direct snap check: 5 m back from the dead-end snaps right onto (0, 0); 20 m back does not.

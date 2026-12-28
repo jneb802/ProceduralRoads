@@ -28,7 +28,7 @@ public static class Analytics
 
         if (enabled.Value == ProceduralRoadsPlugin.Toggle.Off)
         {
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Analytics disabled by config");
+            DevBuild.Say("Analytics disabled by config");
             return;
         }
 
@@ -50,9 +50,9 @@ public static class Analytics
         yield return req.SendWebRequest();
 
         if (req.result == UnityWebRequest.Result.Success)
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug("Analytics ping sent");
+            DevBuild.Say("Analytics ping sent");
         else
-            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogDebug($"Analytics ping failed: {req.error}");
+            DevBuild.Say($"Analytics ping failed: {req.error}");
     }
 
     private static string Escape(string s) =>

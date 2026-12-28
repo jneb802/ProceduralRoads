@@ -134,6 +134,7 @@ public static class RoadNetworkPersistence
         NetworkRules = null;
         LastLoadUnreadable = false;
         s_kept.Clear();
+        s_ahead = default;
     }
 
     /// <summary>Saved records this build could not read at load, by key: not used this session and written back unchanged.
@@ -159,7 +160,10 @@ public static class RoadNetworkPersistence
         try { read(bytes); }
         catch (Exception e) when (!(e is OutOfMemoryException))
         {
-            Log.LogError($"[LOAD] The saved {what} could not be read; the roads load without them this session and the record is kept as it is: {e.Message}");
+            if (key == StairRunsHash && StairStructures.IsLegacy(bytes))
+                Log.LogInfo($"[LOAD] The saved staircases are in the earlier format {BitConverter.ToInt32(bytes!, 0)}, of a network this build does not read; the roads load without them and the record is kept as it is.");
+            else
+                Log.LogError($"[LOAD] The saved {what} could not be read; the roads load without them this session and the record is kept as it is: {e.Message}");
             empty();
             if (bytes != null) s_kept[key] = (what, bytes, revision, revision?.Invoke());
         }
@@ -231,7 +235,7 @@ public static class RoadNetworkPersistence
     {
         if (s_metadataZdo != null)
         {
-            Log.LogDebug("[META] Metadata ZDO already cached");
+            DevBuild.Say("[META] Metadata ZDO already cached");
             return;
         }
 
@@ -240,7 +244,7 @@ public static class RoadNetworkPersistence
         {
             // Migrate old ZDOs that were created at origin to far position
             MigrateZdoPosition(s_metadataZdo);
-            Log.LogDebug($"[META] Found existing metadata ZDO: {s_metadataZdo.m_uid}");
+            DevBuild.Say($"[META] Found existing metadata ZDO: {s_metadataZdo.m_uid}");
             return;
         }
 
@@ -255,7 +259,7 @@ public static class RoadNetworkPersistence
         s_metadataZdo.SetPrefab(MetadataPrefabHash);
         s_metadataZdo.SetOwner(ZDOMan.instance.m_sessionID);
 
-        Log.LogDebug($"[META] Created metadata ZDO directly: m_uid={s_metadataZdo.m_uid}, prefab={s_metadataZdo.GetPrefab()}, owner={s_metadataZdo.GetOwner()}");
+        DevBuild.Say($"[META] Created metadata ZDO directly: m_uid={s_metadataZdo.m_uid}, prefab={s_metadataZdo.GetPrefab()}, owner={s_metadataZdo.GetOwner()}");
     }
 
     /// <summary>
@@ -267,7 +271,7 @@ public static class RoadNetworkPersistence
         IReadOnlyList<RoadCrossing> roadCrossings,
         IReadOnlyCollection<Vector2s> bridgeZones)
     {
-        Log.LogDebug($"[SAVE] SaveGlobalRoadData called");
+        DevBuild.Say($"[SAVE] SaveGlobalRoadData called");
         if (!AllowsNetworkChanges)
         {
             Log.LogWarning("[SAVE] The road network was saved by a released build (format 1); it is not rewritten");
@@ -282,13 +286,13 @@ public static class RoadNetworkPersistence
             return;
         }
 
-        Log.LogDebug($"[SAVE] Using metadata ZDO: m_uid={metadataZdo.m_uid}, prefab={metadataZdo.GetPrefab()}, owner={metadataZdo.GetOwner()}");
+        DevBuild.Say($"[SAVE] Using metadata ZDO: m_uid={metadataZdo.m_uid}, prefab={metadataZdo.GetPrefab()}, owner={metadataZdo.GetOwner()}");
 
         byte[]? data = RoadSpatialGrid.SerializeAllRoadPoints();
         if (data != null && data.Length > 0)
         {
             metadataZdo.Set(GlobalRoadDataHash, data);
-            Log.LogDebug($"[SAVE] Saved global road data: {data.Length} bytes, {RoadSpatialGrid.GridCellsWithRoads} cells, {RoadSpatialGrid.StoredPointRecords} stored records");
+            DevBuild.Say($"[SAVE] Saved global road data: {data.Length} bytes, {RoadSpatialGrid.GridCellsWithRoads} cells, {RoadSpatialGrid.StoredPointRecords} stored records");
         }
         else if (RoadSpatialGrid.GridCellsWithRoads == 0)
         {
@@ -296,7 +300,7 @@ public static class RoadNetworkPersistence
             // is documented as disabling generation at zero - and it is saved on
             // the same schedule as any other, so warning here fired on every
             // autosave for the rest of the session.
-            Log.LogDebug("[SAVE] No roads to save; the network is empty.");
+            DevBuild.Say("[SAVE] No roads to save; the network is empty.");
         }
         else
         {
@@ -313,6 +317,42 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
+
+    /// <summary>
+    /// The records that take long to write written ahead of the next save, each frame on the main thread (the plugin's Update):
+    /// once the network has changed (loaded, generated, added to) a thread of its own below normal priority writes the road
+    /// points and the laid roads (where a save writes them, <paramref name="points"/>), the staircases and the placed locations, whose parts are kept
+    /// (<see cref="SavedParts{T}"/>), so the save itself writes only what changed since and never holds the game for all of it.
+    /// Only a cache is filled: a save that comes first writes them itself, and what is saved is the same either way.
+    /// </summary>
+    internal static void SaveAhead(bool points)
+    {
+        var now = (RoadSpatialGrid.RoadNetworkVersion, PlacedLocations.Count, points);
+        if (now == s_ahead || s_aheadThread is { IsAlive: true }) return;
+        s_ahead = now;
+        s_aheadThread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                if (points)
+                {
+                    RoadSpatialGrid.SerializeAllRoadPoints();
+                    RoadSpatialGrid.KeepLaid();
+                }
+                StairStructures.KeepSaved();
+                PlacedLocations.Serialize();
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { DevBuild.Say($"[SAVE] Records not written ahead (the save writes them): {e.Message}"); }
+        }) { IsBackground = true, Name = "ProceduralRoads save ahead", Priority = System.Threading.ThreadPriority.BelowNormal };
+        s_aheadThread.Start();
+    }
+    private static (int version, int placed, bool points) s_ahead;
+    private static System.Threading.Thread? s_aheadThread;
+
+#if ROADS_TESTS
+    /// <summary>The thread writing ahead waited for (<see cref="SaveAhead"/>).</summary>
+    internal static void JoinSaveAheadForTests() => s_aheadThread?.Join();
+#endif
 
     private static void WriteStructureRecords(ZDO metadataZdo, IReadOnlyCollection<Vector2s> bridgeZones)
     {
@@ -382,7 +422,7 @@ public static class RoadNetworkPersistence
                 }
             return ms.ToArray();
         });
-        Log.LogDebug($"[SAVE] Saved {zones.Count} zones cleared of vegetation for network {networkVersion}");
+        DevBuild.Say($"[SAVE] Saved {zones.Count} zones cleared of vegetation for network {networkVersion}");
     }
 
     /// <summary>The saved cleared-zone record into <see cref="VegetationClearing"/>; a save without one has cleared nothing.</summary>
@@ -410,41 +450,43 @@ public static class RoadNetworkPersistence
     /// The one owner of the saved network (docs/OWNERS.md).
     /// </summary>
     /// <param name="roadStartPoints">List to populate with loaded start points</param>
+    /// <param name="supports">Whether the cells the staircases' dressed supports stand on are indexed too
+    /// (StairStructures.RefreshSupportCells); else the caller does.</param>
     /// <returns>True if road data was found and loaded</returns>
     public static bool TryLoadGlobalRoadData(
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones)
+        HashSet<Vector2s> bridgeZones, bool supports = true)
     {
-        Log.LogDebug("[LOAD] TryLoadGlobalRoadData called");
+        DevBuild.Say("[LOAD] TryLoadGlobalRoadData called");
         LastLoadUnreadable = false;
         s_kept.Clear();
 
         if (ZDOMan.instance == null)
         {
-            Log.LogDebug("[LOAD] ZDOMan.instance is null!");
+            DevBuild.Say("[LOAD] ZDOMan.instance is null!");
             return false;
         }
 
         ZDO? metadataZdo = FindMetadataZDO();
         if (metadataZdo == null)
         {
-            Log.LogDebug("[LOAD] No road metadata ZDO found");
+            DevBuild.Say("[LOAD] No road metadata ZDO found");
             return false;
         }
 
-        Log.LogDebug($"[LOAD] Found metadata ZDO: m_uid={metadataZdo.m_uid}, prefab={metadataZdo.GetPrefab()}");
+        DevBuild.Say($"[LOAD] Found metadata ZDO: m_uid={metadataZdo.m_uid}, prefab={metadataZdo.GetPrefab()}");
 
         byte[]? data = metadataZdo.GetByteArray(GlobalRoadDataHash, null);
         if (data == null || data.Length == 0)
         {
-            Log.LogDebug("[LOAD] Metadata ZDO found but no global road data");
+            DevBuild.Say("[LOAD] Metadata ZDO found but no global road data");
             return false;
         }
 
-        Log.LogDebug($"[LOAD] Got {data.Length} bytes of road data, deserializing...");
+        DevBuild.Say($"[LOAD] Got {data.Length} bytes of road data, deserializing...");
         return ReadNetwork(key => metadataZdo.GetByteArray(key, null), received: false,
-            roadStartPoints, roadCrossings, bridgeZones);
+            roadStartPoints, roadCrossings, bridgeZones, supports);
     }
 
     /// <summary>Where the network's records are read from, by key: the metadata ZDO on the server, the package the server
@@ -487,18 +529,18 @@ public static class RoadNetworkPersistence
     private static bool ReadNetwork(RecordSource source, bool received,
         List<(Vector2 position, string label)> roadStartPoints,
         List<RoadCrossing> roadCrossings,
-        HashSet<Vector2s> bridgeZones)
+        HashSet<Vector2s> bridgeZones, bool supports = true)
     {
         byte[]? data = source(GlobalRoadDataHash);
         if (data == null || data.Length == 0)
         {
-            Log.LogDebug(received ? "[LOAD] The received network holds no road data" : "[LOAD] Metadata ZDO found but no global road data");
+            DevBuild.Say(received ? "[LOAD] The received network holds no road data" : "[LOAD] Metadata ZDO found but no global road data");
             if (received) LastLoadUnreadable = true;
             return false;
         }
         if (RoadSpatialGrid.DeserializeAllRoadPoints(data, received))
         {
-            Log.LogDebug($"[LOAD] Successfully loaded: {RoadSpatialGrid.GridCellsWithRoads} cells, {RoadSpatialGrid.StoredPointRecords} stored records");
+            DevBuild.Say($"[LOAD] Successfully loaded: {RoadSpatialGrid.GridCellsWithRoads} cells, {RoadSpatialGrid.StoredPointRecords} stored records");
 
             try
             {
@@ -525,7 +567,7 @@ public static class RoadNetworkPersistence
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
                 // Re-index dressed support standing cells now that BuiltStairs is loaded.
-                StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
+                if (supports) StairStructures.RefreshSupportCells(WorldGenerator.instance, RoadRules.OfNetwork);
                 Log.LogInfo($"[LOAD] saved structures: {PlacedLocations.Count} location(s) placed before their roads " +
                             $"({source(PlacedLocationsHash)?.Length ?? 0} bytes), {StairStructures.Runs.Count} staircase(s) " +
                             $"({source(StairRunsHash)?.Length ?? 0} bytes), {BuiltBridges.Sites.Count} built bridge(s) " +
@@ -541,7 +583,7 @@ public static class RoadNetworkPersistence
             {
                 // Half a network is not a network: forget what was read, and
                 // say the save could not be read rather than that it is empty.
-                Log.LogError($"[LOAD] The {(received ? "received" : "saved")} road network could not be read: {ex}");
+                SayUnread(received, ex);
                 RoadSpatialGrid.Clear();
                 roadStartPoints.Clear();
                 roadCrossings.Clear();
@@ -571,6 +613,17 @@ public static class RoadNetworkPersistence
                      "It is left as it is and no new network is generated over it; the world has no roads this session. " +
                      "Use a build that reads it, or road_generate to replace it on purpose.");
         return false;
+    }
+
+    private static void SayUnread(bool received, Exception why) =>
+        Log.LogError($"[LOAD] The {(received ? "received" : "saved")} road network could not be read: {why}");
+
+    /// <summary>The saved network was read but could not be made ready to use, and all read of it is forgotten: said, and held to be
+    /// unreadable, so none is built over it (<see cref="LastLoadUnreadable"/>).</summary>
+    internal static void NotMadeReady(Exception why)
+    {
+        SayUnread(received: false, why);
+        LastLoadUnreadable = true;
     }
 
     /// <summary>The saved record of zones generated with the network in place (NetworkCutoff), if any.</summary>
@@ -654,7 +707,7 @@ public static class RoadNetworkPersistence
         if (currentPos.x < 15000f && currentPos.x > -15000f &&
             currentPos.z < 15000f && currentPos.z > -15000f)
         {
-            Log.LogDebug($"[META] Migrating metadata ZDO from {currentPos} to {FarPosition}");
+            DevBuild.Say($"[META] Migrating metadata ZDO from {currentPos} to {FarPosition}");
             zdo.SetPosition(FarPosition);
         }
     }
@@ -678,7 +731,7 @@ public static class RoadNetworkPersistence
     {
         if (ZDOMan.instance == null)
         {
-            Log.LogDebug("[FIND] ZDOMan.instance is null");
+            DevBuild.Say("[FIND] ZDOMan.instance is null");
             return null;
         }
 
@@ -689,16 +742,16 @@ public static class RoadNetworkPersistence
         {
         }
 
-        Log.LogDebug($"[FIND] Search complete: found {zdos.Count} ZDOs matching '{MetadataPrefabName}'");
+        DevBuild.Say($"[FIND] Search complete: found {zdos.Count} ZDOs matching '{MetadataPrefabName}'");
 
         if (zdos.Count > 0)
         {
             var zdo = zdos[0];
-            Log.LogDebug($"[FIND] Found ZDO: m_uid={zdo.m_uid}, prefab={zdo.GetPrefab()}, persistent={zdo.Persistent}");
+            DevBuild.Say($"[FIND] Found ZDO: m_uid={zdo.m_uid}, prefab={zdo.GetPrefab()}, persistent={zdo.Persistent}");
             return zdo;
         }
 
-        Log.LogDebug("[FIND] No matching ZDO found");
+        DevBuild.Say("[FIND] No matching ZDO found");
         return null;
     }
 
@@ -883,7 +936,7 @@ public static class RoadNetworkPersistence
                         $"Their {zones.Count} zone(s) keep the pieces they have; only zones without pieces get the new layout.");
         }
         bridgeZones.UnionWith(zones);
-        Log.LogDebug($"Loaded {bridgeZones.Count} bridge zones from ZDO");
+        DevBuild.Say($"Loaded {bridgeZones.Count} bridge zones from ZDO");
     }
 
     /// <summary>
@@ -1309,9 +1362,9 @@ internal sealed class StagedQueueRecord
         for (int i = 0; i < failedCount; i++)
         {
             int number = r.ReadInt32();
-            if (number < 1 || number > chosen || !numbers.Add(number))
-                throw new InvalidDataException($"a failed island numbered {number} of {chosen}, twice or also waiting");
-            failed.Add(number);
+            if (number < 1 || number > chosen || failed.Contains(number)) throw new InvalidDataException($"a failed island numbered {number} of {chosen}, or twice");
+            // One that waits too is built again, the land explored on it kept for it (StagedIslands.LeavesQueue).
+            if (!numbers.Contains(number)) failed.Add(number);
         }
         List<Vector2s> explored = RoadNetworkPersistence.ReadZones(r, "staged explored zone");
         if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("the staged queue runs past its islands");

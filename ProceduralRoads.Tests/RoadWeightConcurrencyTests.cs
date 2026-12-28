@@ -86,13 +86,17 @@ public class RoadWeightConcurrencyTests : System.IDisposable
         Assert.Equal(0f, before);
 
         using var readersStop = new CancellationTokenSource();
+        using var reading = new CountdownEvent(8);
         var readers = new List<Task>();
         for (int i = 0; i < 8; i++)
             readers.Add(Task.Run(() =>
             {
+                RoadSpatialGrid.GetRoadWeight(probe.x, probe.y, out _, out _);
+                reading.Signal();
                 while (!readersStop.IsCancellationRequested)
                     RoadSpatialGrid.GetRoadWeight(probe.x, probe.y, out _, out _);
             }));
+        Hang.For(reading, "the readers did not all start");
 
         // Commit a second road through the probe while those readers hammer it.
         RoadSpatialGrid.AddRoadPath(Line(-400f, 400f, 64f), 4f, world, RoadRules.Plain, null, null);

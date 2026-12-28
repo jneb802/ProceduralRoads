@@ -164,8 +164,11 @@ public readonly struct RoadEndRing
     public bool Allows(Vector2 at, float heading, float width)
     {
         // The row's middle on the circle, or (a row wider than a lane) one of its outer lanes' back-edge centres (Starts).
-        foreach (float o in Asides(LaneAside(width)))
+        float aside = LaneAside(width);
+        for (int k = 0; k < (aside <= 0f ? 1 : 3); k++)
         {
+            // As Asides gives them, asked too often for an iterator each.
+            float o = k == 0 ? 0f : k == 1 ? aside : -aside;
             Vector2 on = at - StairLayout.Right(heading) * o;
             if (FloatBits.Abs(Vector2.Distance(on, Centre) - Radius) > 0.05f) continue;
             float arc = Turn(StairLayout.Bearing(Centre, on), Travel);
@@ -362,7 +365,7 @@ public readonly struct RoadEndRing
 
         /// <summary>As stored: levelled road points, never painted (the road's own paint is left as it was).</summary>
         public RoadSpatialGrid.PlannedPath ToPath() =>
-            new(new List<Vector2>(Points), new List<float>(Heights), Points.ConvertAll(_ => default(RoadPointDebugInfo)), PadPointWidth, 0f, false)
+            new(new List<Vector2>(Points), new List<float>(Heights), PadPointWidth, 0f, false)
             { Unpainted = Points.ConvertAll(_ => true), UnderAWalkedPiece = new List<bool>(UnderAPiece) };
 
         /// <summary>
@@ -411,7 +414,7 @@ public readonly struct RoadEndRing
                 if (points.Count < 2) return null;
                 float length = 0f;
                 for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
-                return new RoadSpatialGrid.PlannedPath(points, heights, points.ConvertAll(_ => default(RoadPointDebugInfo)), PadPointWidth, length, false);
+                return new RoadSpatialGrid.PlannedPath(points, heights, PadPointWidth, length, false);
             }
         }
     }

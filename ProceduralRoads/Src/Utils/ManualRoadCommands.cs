@@ -7,7 +7,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>Only local host/server-console commands. No client mutation RPC.</summary>
-public static class ManualRoadCommands
+public static partial class ManualRoadCommands
 {
     private static BepInEx.Logging.ManualLogSource Log => ProceduralRoadsPlugin.ProceduralRoadsLogger;
 
@@ -74,23 +74,19 @@ public static class ManualRoadCommands
         return ManualRoadDraft.ParsePoint(words[0], words[1]);
     }
 
-    /// <summary>The point a command is given as its first two words, "&lt;x&gt; &lt;z&gt;", read as every typed coordinate is
-    /// (<see cref="ManualRoadDraft.ParsePoint"/>: invariant culture, finite, inside the world), or null where it is given
-    /// fewer words (the command then acts where the player stands). False, with the reason printed after
-    /// <paramref name="usage"/>, where the two words are no such point.</summary>
-    internal static bool TryTypedPoint(Terminal.ConsoleEventArgs args, string usage, out Vector2? point)
-    {
-        point = null;
-        if (args.Length < 3) return true;
-        try { point = ManualRoadDraft.ParsePoint(args[1], args[2]); return true; }
-        catch (ArgumentException e) { args.Context.AddString($"{usage}: {e.Message}"); return false; }
-    }
-
     /// <summary>
     /// Runs a manual road's search off the main thread and hands its plan, or what it threw, back on the main thread
     /// (RoadLifecycleManager's per-frame tick, the generation's runner). Set by the plugin; unset (the unit suite), both at once.
     /// </summary>
     internal static Action<Func<ManualRoads.Plan>, Action<ManualRoads.Plan?, Exception?>>? OffMainThread;
+
+    /// <summary>When a command runs, for the time a second run confirms the first in (ManualRoads.ConfirmWindow).</summary>
+#if ROADS_TESTS
+    internal static DateTime? NowForTests;
+    private static DateTime Now => NowForTests ?? DateTime.UtcNow;
+#else
+    private static DateTime Now => DateTime.UtcNow;
+#endif
 
     private static void SearchThen(Func<ManualRoads.Plan> search, Action<ManualRoads.Plan?, Exception?> done)
     {
@@ -174,7 +170,7 @@ public static class ManualRoadCommands
                 if (ManualRoads.NoNetworkOn(rules, at)) throw new InvalidOperationException(ManualRoads.NoNetworkSaid(connect: true));
                 // Inside a location: the network is joined from the location, as the generator joins it, once asked twice.
                 location = ManualRoads.LocationAt(at, rules);
-                if (location != null && !ManualRoads.ConfirmLocation(actor, location, DateTime.UtcNow))
+                if (location != null && !ManualRoads.ConfirmLocation(actor, location, Now))
                 {
                     string warning = ManualRoads.InsideLocationWarning(at, location);
                     args.Context.AddString(warning);
@@ -268,7 +264,7 @@ public static class ManualRoadCommands
         }
         RequireSoloBuild();
         // Into zones players changed only on purpose: the same command a second time, or force.
-        if (!ManualRoads.ConfirmPlayerZones(actor, operation, plan, DateTime.UtcNow))
+        if (!ManualRoads.ConfirmPlayerZones(actor, operation, plan, Now))
         { args.Context.AddString(ManualRoads.PlayerZonesWarning(plan.PlayerZones, built: false)); return; }
         // Not saved here: the commit marks the network changed, and the next world save writes it whole
         // (RoadLifecycleManager.OnPrepareSave).

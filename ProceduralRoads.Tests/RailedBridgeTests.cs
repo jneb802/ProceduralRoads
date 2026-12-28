@@ -443,7 +443,7 @@ public sealed class RailedBridgeTests : IDisposable
             for (float along = -StructureEnds.ApronLength; along <= StructureEnds.JoinOverlap + 1e-3f; along += 0.5f)
                 points.Add(end.Meet + end.Up * along);
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => end.MeetHeight),
-                points.ConvertAll(_ => default(RoadPointDebugInfo)), RoadConstants.RoadWidth, StructureEnds.ApronLength + StructureEnds.JoinOverlap, false));
+                RoadConstants.RoadWidth, StructureEnds.ApronLength + StructureEnds.JoinOverlap, false));
         }
         RoadSpatialGrid.FinalizeRoadNetwork();
     }

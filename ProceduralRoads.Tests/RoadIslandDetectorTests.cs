@@ -255,12 +255,12 @@ public class RoadIslandDetectorTests
     [Fact]
     public void IslandsMappedOnSeveralThreadsAreThoseOneThreadMaps()
     {
-        int configured = RoadParallel.Configured;
+        int configured = DevBuild.IslandWorkers;
         try
         {
             List<Island> Map(int workers, out int offThread)
             {
-                RoadParallel.Configured = workers;
+                DevBuild.IslandWorkers = workers;
                 var world = new BlobWorld();
                 var islands = RoadIslandDetector.Detect(world, worldRadius: 768, minArea: 1, rules: RoadRules.Default);
                 offThread = world.ReadsByThread.Where(t => t.Key != Environment.CurrentManagedThreadId).Sum(t => t.Value);
@@ -272,7 +272,7 @@ public class RoadIslandDetectorTests
             Assert.True(oneOff > 0 && severalOff > 0, $"heights read off the preparation thread: {oneOff}, {severalOff}");
             Assert.Equal(Read(one), Read(several));
         }
-        finally { RoadParallel.Configured = configured; }
+        finally { DevBuild.IslandWorkers = configured; }
     }
 
     private sealed class MappingFault : Exception
@@ -291,16 +291,16 @@ public class RoadIslandDetectorTests
     [Fact]
     public void AMappingRunsFailureIsThrownAsItself()
     {
-        int configured = RoadParallel.Configured;
+        int configured = DevBuild.IslandWorkers;
         try
         {
             foreach (int workers in new[] { 1, 6 })
             {
-                RoadParallel.Configured = workers;
+                DevBuild.IslandWorkers = workers;
                 var error = Assert.Throws<MappingFault>(() => RoadIslandDetector.Detect(new FaultingWorld(), worldRadius: 768, minArea: 1));
                 Assert.StartsWith("no height at", error.Message);
             }
         }
-        finally { RoadParallel.Configured = configured; }
+        finally { DevBuild.IslandWorkers = configured; }
     }
 }

@@ -49,7 +49,7 @@ public sealed class EarthworkWriterSurfaceTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (int x = -20; x <= 20; x++) { points.Add(new Vector2(x, 0f)); heights.Add(Road(x)); }
-        return new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), Width, 40f, false);
+        return new RoadSpatialGrid.PlannedPath(points, heights, Width, 40f, false);
     }
 
     /// <summary>
@@ -109,7 +109,7 @@ public sealed class EarthworkWriterSurfaceTests : IDisposable
         var points = new List<Vector2>();
         var heights = new List<float>();
         for (int x = -20; x <= 20; x++) { points.Add(new Vector2(x, 0f)); heights.Add(Crest + Grade * x); }
-        var plan = new RoadSpatialGrid.PlannedPath(points, heights, new List<RoadPointDebugInfo>(), Width, 40f, false);
+        var plan = new RoadSpatialGrid.PlannedPath(points, heights, Width, 40f, false);
 
         RoadNetworkGenerator.Earthwork earth = RoadNetworkGenerator.EarthworkAcross(plan, RoadNetworkGenerator.GroundBeforeRoads(world), cap);
 

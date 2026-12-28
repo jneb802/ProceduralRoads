@@ -1,17 +1,13 @@
 | `Version` | `Update Notes`    |
 |-----------|-------------------|
-| 2.0.0     | - Roads to dungeons, settlements, ruins, boss altars and quest places, generated once per world behind the loading screen. |
-|           | - Roads and staircases are 4 m wide. Staircases climb steep ground and hug the hillside; fords, ruined bridges and Dvergr viaducts cross rivers and gaps, all built from vanilla pieces players can repair. |
-|           | - Roads reach dungeon and ruin entrances through a proper bend, join into one network per island, and pass under viaducts and arches where there is headroom. Railings where you could fall; bridges keep a sailable opening. |
-|           | - A world explored before it had roads asks what to do with the explored land (back up and build through it, new land only, or skip); zones with your buildings or terrain edits are left as they are. |
-|           | - Server-only install: players without the mod can join. Players on 1.x must update or disable the mod before joining. Only the server's settings are used. |
-|           | - 1.x worlds keep their roads exactly as they are; 2.0 does not regenerate or extend them. |
-|           | - New settings: IslandSelectionMode, WorldDestinationBudget, RequiredLocations, ExcludedDestinationBiomes, ExistingWorldFirstLoadRoads, Weathered. Removed: RoadWidth, PathfindingMaxIterations and MaxLocationsPerIsland (now fixed or automatic; cleaned out of the config file). |
-|           | - road_generate builds a network only on a world with none; road_regen_islands [x z] [force] rebuilds unexplored islands and lists what it will do first. |
-|           | - Manual roads (road_connect, road_path, road_mark): built while no other players are online, can search further with `budget <steps>`, show their progress, and can be cancelled with road_mark cancel. |
-|           | - Generation uses much less memory and runs as many islands at once as the machine can hold. If one island fails, the rest still get roads and the log names the island and the command to rebuild it. |
-|           | - Staged generation: a hosted world's loading screen offers **Play now** once the starter island and those near it are built, and the other islands' roads are built in the background while you play; a quit or crash resumes them on the next load. Dedicated servers opt in with StagedGeneration (StagedFirstLoadRadius sets how near); road_staged shows what is left. |
-|           | - A road travel API for other mods. |
+| 2.0.0     | - Added ruined wood and stone bridges you can repair with your hammer, hillside stairs and Dvergr viaducts in the Mistlands. |
+|           | - Joined roads on the same island and brought them right up to dungeon entrances. |
+|           | - Fixed getting stuck spinning at the start temple when you load a world. |
+|           | - Click Play now to start while the rest of the roads generate. Press F2 or use `road_status` to check progress. |
+|           | - Fixed roads disappearing and holes you dug filling back in when another island finished. |
+|           | - Your 1.x roads stay as they are. Start a new world or use `road_regen_islands` on unexplored islands for 2.0 roads. |
+|           | - Update the server and all players together. Players can also disable the mod to join. |
+|           | - Huge thanks to [Tys von Gaza](https://github.com/tvongaza) for writing most of 2.0! |
 | 1.4.4     | - Added Valheim 1.0 compatibility for zone identifiers, debug markers, terrain rebuilds, and saved-world location readiness. |
 |           | - Fixed road metadata object initialization. Empty road networks now replace previously saved road data. |
 |           | - Added the MaxLocationsPerIsland setting. Updated the Jotunn requirement to 2.30.2 and BepInExPack to 5.4.2351. |

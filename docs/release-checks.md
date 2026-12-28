@@ -20,8 +20,7 @@ A **freeze** is the longest single frame: record the frame times with a tool suc
 | | Do | Limit | Limit from | You measured |
 |---|---|---|---|---|
 | ☐ | Make a new world on a 16-core Windows PC. Time from the start of the road building until **Play now** lights up | 5 minutes | measured: 3 min 47 s, 4 islands | |
-| ☐ | The same on a 16 GB MacBook Air with `StagedFirstLoadRadius = 0` (the starting island alone) | 6 minutes | measured: 5 min 4 s, 24 roads | |
-| ☐ | The same on the MacBook with the default setting | 30 minutes | measured: 26 min, 5 islands | |
+| ☐ | The same on a 16 GB MacBook Air with default settings | 6 minutes | measured: 5 min 4 s, 24 roads | |
 | ☐ | Watch that loading screen: longest freeze | 0.5 s | goal | |
 | ☐ | Press **Cancel and return to menu** on it: time to the menu; the screen keeps moving | 5 s | goal | |
 | ☐ | Load a world with roads to about 185 locations: time until the roads are ready (**log:** `[LOAD] roads loaded over frames in ... s`) | 14 s | measured: 10 to 11 s | |

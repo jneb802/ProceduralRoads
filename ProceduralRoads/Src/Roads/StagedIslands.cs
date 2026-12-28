@@ -5,8 +5,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Staged generation: a world's first load builds the starter island and any chosen island near
-/// it (<see cref="RoadRules.StagedFirstLoadRadius"/>) before play and leaves the rest to be built afterwards. The one owner of which first network is staged
+/// A first load can leave all but the starter island for later. The one owner of which first network is staged
 /// (<see cref="Stages"/>) and of which chosen islands wait (<see cref="Later"/>). The world's selection, each island's
 /// destinations, its number in the chosen order (its tag, <see cref="CrossIslandReads"/>) and its share of the pitch budget
 /// are the whole list's whatever waits (RoadNetworkGenerator.GenerationWork.Plan), so an island built later is built as it
@@ -14,39 +13,17 @@ namespace ProceduralRoads;
 /// </summary>
 internal static class StagedIslands
 {
-    /// <summary>Whether a world's new first network is staged (the one lifecycle policy for a first load):
-    /// always where the host plays through the game's screen (<paramref name="hosted"/>: single player, or a player hosting; it
-    /// is offered Play now, RoadLifecycleManager.PlayNow), and on a dedicated server only with the run's record saying so
-    /// (<see cref="RoadRules.StagedGeneration"/>, Off by default: letting players in before every island is built is the
-    /// server's choice); never through land explored before (<see cref="NetworkCutoff.Next.IncludeKeeping"/>, the first load's
-    /// IncludeExplored answer), which builds every island first. Asked only by the first load
-    /// (RoadLifecycleManager.GenerationRequest.FirstLoad); an operator's run never stages. A saved queue asks nothing of it: it
-    /// always resumes (<see cref="Resume"/>).</summary>
-    internal static bool Stages(RoadRules rules, NetworkCutoff.Next cutoff, bool hosted) =>
-        (hosted || rules.StagedGeneration) && cutoff.IncludeKeeping == null;
+    /// <summary>Only the first load asks. IncludeExplored builds every island before play.
+    /// A saved queue always resumes, whatever the setting.</summary>
+    internal static bool Stages(RoadRules rules, NetworkCutoff.Next cutoff) =>
+        !rules.GenerateAllRoadsFirst && cutoff.IncludeKeeping == null;
 
-    /// <summary>Of <paramref name="chosen"/> (the islands a generation builds, in the chosen order), the places in that order of
-    /// those left for later: every island but the one holding <paramref name="spawn"/> (the starter island, always built first)
-    /// and those whose land lies within <paramref name="radius"/> metres of its land (<see cref="Island.LiesWithin"/>). With no
-    /// chosen island holding the spawn (it is at sea, or on an island that gets no roads), those with a land cell's centre
-    /// that near the spawn itself.</summary>
-    internal static HashSet<int> Later(IReadOnlyList<Island> chosen, Vector3 spawn, float radius)
+    /// <summary>Keep the chosen order. If no chosen island holds spawn, all wait.</summary>
+    internal static HashSet<int> Later(IReadOnlyList<Island> chosen, Vector3 spawn)
     {
         var later = new HashSet<int>();
-        var at = new Vector2(spawn.x, spawn.z);
-        float reach = radius * radius;
-        Island? starter = chosen.FirstOrDefault(i => i.ContainsPoint(spawn));
         for (int i = 0; i < chosen.Count; i++)
-        {
-            Island island = chosen[i];
-            if (ReferenceEquals(island, starter)) continue;
-            bool near = false;
-            if (starter != null) near = radius > 0f && island.LiesWithin(radius, starter);
-            else
-                foreach (Vector2Int cell in island.Cells)
-                    if ((island.CellToWorld(cell) - at).sqrMagnitude <= reach) { near = true; break; }
-            if (!near) later.Add(i);
-        }
+            if (!chosen[i].ContainsPoint(spawn)) later.Add(i);
         return later;
     }
 
@@ -145,8 +122,8 @@ internal static class StagedIslands
 
     /// <summary>
     /// The network a save loaded, on the server (RoadLifecycleManager's load): with a staged queue's saved record
-    /// (StagedQueueRecord), the queue resumes whatever Roads.StagedGeneration says, hosted or dedicated (the setting
-    /// decides only whether a new first load on a dedicated server stages; no world is left half-built): its run prepared again
+    /// (StagedQueueRecord), the queue resumes whatever Roads.GenerateAllRoadsFirst says, hosted or dedicated (the setting
+    /// decides only whether a new first load stages; no world is left half-built): its run prepared again
     /// from the record (RoadNetworkGenerator.BeginStagedResume, <see cref="Tick"/> steps it), then built on as a first load's
     /// queue is, with the saved run's settings, straight into play (its first network is published). A record that cannot be
     /// read, or whose settings are not this version's, is said and kept as saved; one saved for another network (a network made

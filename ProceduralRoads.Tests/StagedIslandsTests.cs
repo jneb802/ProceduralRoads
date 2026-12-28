@@ -33,67 +33,47 @@ public class StagedIslandsTests : IDisposable
         Max = new Vector2(cells.Max(c => c.x) * Cell, cells.Max(c => c.y) * Cell),
     };
 
-    /// <summary>The first-load policy: a hosted world (single player, or a player hosting) always stages
-    /// and is offered Play now, whatever the flag; a dedicated server stages only with the flag and is never offered Play now; no
-    /// first load built through land explored before stages, so a hosted IncludeExplored load builds everything
-    /// first and offers nothing, while a new-land-only answer over explored land stages as a fresh world does. A saved queue is
-    /// no row here: it always resumes, whatever the flag (IslandSetRegenerationTests.
-    /// ADedicatedServerFinishesASavedQueueWhateverTheFlagAndItsFirstLoadWithTheFlagOffStagesNothing). A client never gets here
-    /// (RoadLifecycleManager.HoldsTheNetwork, test GenerationProgressTests.SpawnFallbackDoesNotGenerateForJoinedClient), nor a
-    /// skipped world (ExistingWorldFirstLoadTests).</summary>
+    /// <summary>Only a staged host gets Play now. The same loads stage on both hosts and servers.</summary>
     [Theory]
-    //          hosted flag   cutoff             staged playNow
-    [InlineData(true,  false, "nothing",         true,  true)]
-    [InlineData(true,  true,  "nothing",         true,  true)]
-    [InlineData(true,  false, "newZonesOnly",    true,  true)]
-    [InlineData(true,  true,  "includeExplored", false, false)]
-    [InlineData(false, false, "nothing",         false, false)]
-    [InlineData(false, false, "newZonesOnly",    false, false)]
-    [InlineData(false, true,  "nothing",         true,  false)]
-    [InlineData(false, true,  "newZonesOnly",    true,  false)]
-    [InlineData(false, true,  "includeExplored", false, false)]
-    public void TheLifecyclePolicyStagesEveryHostedFirstLoadAndADedicatedOneOnlyWithTheFlag(bool hosted, bool flag, string cutoff,
+    [InlineData(true, false, "nothing", true, true)]
+    [InlineData(true, false, "newZonesOnly", true, true)]
+    [InlineData(true, false, "includeExplored", false, false)]
+    [InlineData(true, true, "nothing", false, false)]
+    [InlineData(true, true, "newZonesOnly", false, false)]
+    [InlineData(true, true, "includeExplored", false, false)]
+    [InlineData(false, false, "nothing", true, false)]
+    [InlineData(false, false, "newZonesOnly", true, false)]
+    [InlineData(false, false, "includeExplored", false, false)]
+    [InlineData(false, true, "nothing", false, false)]
+    [InlineData(false, true, "newZonesOnly", false, false)]
+    [InlineData(false, true, "includeExplored", false, false)]
+    public void HostsAndDedicatedServersStageTheSameFirstLoads(bool hosted, bool flag, string cutoff,
         bool staged, bool playNow)
     {
-        RoadRules rules = RoadRules.Plain with { StagedGeneration = flag };
+        RoadRules rules = RoadRules.Plain with { GenerateAllRoadsFirst = flag };
         NetworkCutoff.Next next = cutoff switch
         {
             "includeExplored" => NetworkCutoff.Next.IncludeExplored(Array.Empty<Vector2s>()),
             "newZonesOnly" => NetworkCutoff.Next.CarryForward(new HashSet<Vector2s> { new Vector2s(3, 4) }),
             _ => NetworkCutoff.Next.Nothing,
         };
-        Assert.Equal(staged, StagedIslands.Stages(rules, next, hosted));
+        Assert.Equal(staged, StagedIslands.Stages(rules, next));
         var request = RoadLifecycleManager.GenerationRequest.FirstLoad(rules, next, hosted);
         Assert.Equal(staged, request.Staged);
         Assert.Equal(playNow, request.PlayNow);
     }
 
-    /// <summary>The starter island is built whatever the radius, alone at 0; any other waits unless one of its land cells is within
-    /// the radius of one of the starter island's (their nearest cells, not their centres nor the spawn). With the spawn on no
-    /// chosen island the radius is round the spawn.</summary>
     [Fact]
-    public void TheStarterIslandAndIslandsWithLandWithinTheRadiusAreBuiltFirst()
+    public void OnlyTheIslandHoldingSpawnBuildsFirstEvenWithOtherLandCloseBy()
     {
-        static Vector2Int[] Square(int x, int y, int side) =>
-            Enumerable.Range(0, side * side).Select(i => new Vector2Int(x + i / side, y + i % side)).ToArray();
-        // A starter island 61 cells wide with the spawn at its west end: only its east shore is near the others.
-        Island starter = IslandOf(Square(0, 0, 61));
-        int near = (int)(RoadRules.Default.StagedFirstLoadRadius / Cell);
-        Assert.Equal(300f, RoadRules.Default.StagedFirstLoadRadius);
-        Island within = IslandOf(Square(60 + near, 20, 9));
-        Island beyond = IslandOf(Square(60 + near + 1, 40, 9));
-        Island farWithANearCape = IslandOf(Square(200, 0, 20).Append(new Vector2Int(60 + near, 5)).ToArray());
-        Island offTheCorner = IslandOf(Square(60 + near, 60 + near, 3));
-        var chosen = new[] { within, starter, beyond, farWithANearCape, offTheCorner };
+        Island starter = IslandOf(new Vector2Int(0, 0));
+        Island near = IslandOf(new Vector2Int(2, 0));
+        Island far = IslandOf(new Vector2Int(100, 0));
         Vector3 spawn = new(0f, 30f, 0f);
-
-        Assert.Equal(new[] { 2, 4 }, StagedIslands.Later(chosen, spawn, RoadRules.Default.StagedFirstLoadRadius).OrderBy(i => i));
-        Assert.Equal(new[] { 0, 2, 3, 4 }, StagedIslands.Later(chosen, spawn, 0f).OrderBy(i => i));
-        Assert.Empty(StagedIslands.Later(chosen, spawn, 5000f));
-
-        // The starter island not chosen: round the spawn, which none of the others is near.
-        var others = new[] { within, IslandOf(Square(-near, 0, 1)) };
-        Assert.Equal(new[] { 0 }, StagedIslands.Later(others, spawn, near * Cell));
+        Assert.Equal(new[] { 0, 2 }, StagedIslands.Later(new[] { near, starter, far }, spawn).OrderBy(i => i));
+        Assert.Equal(new[] { 0, 1 }, StagedIslands.Later(new[] { near, far }, spawn).OrderBy(i => i));
+        Assert.Empty(StagedIslands.Later(new[] { starter }, spawn));
+        Assert.Empty(StagedIslands.Later(Array.Empty<Island>(), spawn));
     }
 
     /// <summary>The island the queue builds next: the nearest to a player, or to the world's centre with nobody in it, ties by
@@ -631,7 +611,7 @@ public class StagedIslandsTests : IDisposable
         RoadLifecycleManager.OnZoneSystemStart(ZoneSystem.instance!);
         RoadNetworkGenerator.MarkLocationsReady();
         ManualRoadCommands.Register();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.True(StagedIslands.Holds);
@@ -957,7 +937,7 @@ public class StagedIslandsTests : IDisposable
                 });
             RoadLifecycleManager.OnZoneSystemStart(ZoneSystem.instance!);
             RoadNetworkGenerator.MarkLocationsReady();
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
             Assert.True(StagedIslands.Holds);

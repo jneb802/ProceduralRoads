@@ -7,7 +7,7 @@ namespace ProceduralRoads;
 /// <summary>What the server does the first time a world players have explored loads with no road network.</summary>
 public enum ExistingWorldRoads
 {
-    /// <summary>Ask on screen, with IncludeExplored recommended; where nobody can be asked (a dedicated server), IncludeExplored.</summary>
+    /// <summary>Ask on screen, with IncludeExplored recommended; where nobody can be asked (a dedicated server), NewZonesOnly.</summary>
     Ask,
     /// <summary>Build no roads: the world stays as it is.</summary>
     Skip,
@@ -55,12 +55,12 @@ public static class ExistingWorldFirstLoad
     {
         if (explored == 0) return Decision.AsAlways;
         if (skippedBefore) return Decision.Skip;
-        return setting == ExistingWorldRoads.Ask
-            ? canAsk && !playerInWorld ? Decision.Ask : DecisionFor(Recommended)
-            : DecisionFor(setting);
+        if (setting != ExistingWorldRoads.Ask) return DecisionFor(setting);
+        if (!canAsk) return Decision.NewZonesOnly;
+        return playerInWorld ? DecisionFor(Recommended) : Decision.Ask;
     }
 
-    /// <summary>What most players want, and what a dedicated server and the loading screen's first choice take: roads
+    /// <summary>What most players want, and the loading screen's first choice: roads
     /// through their world, round what they made.</summary>
     public const ExistingWorldRoads Recommended = ExistingWorldRoads.IncludeExplored;
 

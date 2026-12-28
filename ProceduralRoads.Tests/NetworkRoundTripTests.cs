@@ -631,7 +631,7 @@ public sealed class NetworkRoundTripTests : IDisposable
     {
         RoadRules rules = RoadRules.Default with
         {
-            SlopePrice = 7.25f, ExcludedBiomes = Heightmap.Biome.Swamp | Heightmap.Biome.Mountain, StagedGeneration = true,
+            SlopePrice = 7.25f, ExcludedBiomes = Heightmap.Biome.Swamp | Heightmap.Biome.Mountain, GenerateAllRoadsFirst = true,
             CustomLocations = LocationNames.Parse("Crypt4,StoneTower1"),
             ArrivalOrder = new[] { RoadNetworkGenerator.ArrivalRung.RingNearby, RoadNetworkGenerator.ArrivalRung.WayInRoad },
         };

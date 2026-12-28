@@ -2616,9 +2616,9 @@ public static partial class RoadNetworkGenerator
         // chosen order; everything above and below is prepared for every chosen island, as with every island built first.
         if (staged && only == null)
         {
-            work.Later = StagedIslands.Later(work.Islands.Select(i => i.Island).ToList(), spawn, rules.StagedFirstLoadRadius);
+            work.Later = StagedIslands.Later(work.Islands.Select(i => i.Island).ToList(), spawn);
             Log.LogInfo($"Staged generation: {work.Building} of the {work.Islands.Count} chosen island(s) are built before play (the starter " +
-                $"island and those within {rules.StagedFirstLoadRadius:F0} m of its land, or of the spawn where it gets no roads); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
+                $"island only, if chosen); {work.Later.Count} are built in the background, beside them on the workers they leave free and after: " +
                 (work.Later.Count == 0 ? "none" : string.Join(", ", work.Later.OrderBy(i => i).Select(i => $"number {i + 1} (id {work.Islands[i].Island.Id})"))));
         }
         if (only != null)
@@ -2725,9 +2725,9 @@ public static partial class RoadNetworkGenerator
         internal void Compute() =>
             Run(Building, Workers, Plan, admission =>
             {
-                // No island left to publish: the generation fails as one island set's does, and nothing is published.
+                // Islands left for later can still publish even if the starter failed. With no island left to publish: the generation fails as one island set's does, and nothing is published.
                 var failedHere = FailedIslands.Where(f => !Later.Contains(f.number - 1)).OrderBy(f => f.number).ToList();
-                if (Building > 0 && failedHere.Count == Building)
+                if (Islands.Count > 0 && failedHere.Count == Islands.Count)
                 {
                     // Each island's own fault said, not only the first one's that ends the generation. Only the run's: an island left for later
                     // that failed beside them (StagedIslands, built while the run builds) is the queue's to count.
@@ -3063,7 +3063,7 @@ public static partial class RoadNetworkGenerator
 
         /// <summary>Every island left for later (<see cref="Later"/>) weighed (<see cref="Slowness"/>) off the main thread, on up to
         /// the run's workers, as the first load's islands start (<see cref="Plan"/>): the staged queue orders them by it without
-        /// reading the world on the game's frames. Nothing where none waits (flag off).</summary>
+        /// reading the world on the game's frames. Nothing where none waits.</summary>
         internal void WeighLater()
         {
             if (Later.Count == 0) return;

@@ -289,7 +289,7 @@ public sealed class StaircasesNearChangesTests : IDisposable
         RoadRules rules = RoadRules.Ambient;
         try
         {
-            RoadRules.AmbientForTests = rules with { StagedGeneration = !rules.StagedGeneration, StairStall = rules.StairStall + 1 };
+            RoadRules.AmbientForTests = rules with { GenerateAllRoadsFirst = !rules.GenerateAllRoadsFirst, StairStall = rules.StairStall + 1 };
             Assert.Equal(0, Again());
             RoadRules.AmbientForTests = rules with { Weathered = !rules.Weathered };
             Assert.InRange(Again(), 1, int.MaxValue);

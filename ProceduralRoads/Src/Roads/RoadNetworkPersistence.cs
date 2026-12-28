@@ -1208,7 +1208,7 @@ internal sealed class StagedQueueRecord
     { NetworkVersion = networkVersion; Rules = rules; ChosenCount = chosenCount; Islands = islands; Failed = failed; Explored = explored; }
 
     /// <summary>This record with the zones explored while its islands waited replaced by <paramref name="explored"/>, in the
-    /// saved order (x, then y): a queue kept as saved (flag off, or being prepared again) still saves the land players saw.</summary>
+    /// saved order (x, then y): a queue kept as saved during preparation still saves the land players saw.</summary>
     internal StagedQueueRecord WithExplored(IEnumerable<Vector2s> explored) => new(NetworkVersion, Rules, ChosenCount, Islands, Failed,
         System.Linq.Enumerable.ToList(System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderBy(explored, z => z.x), z => z.y)));
 

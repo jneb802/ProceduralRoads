@@ -11,13 +11,13 @@ namespace ProceduralRoads.Tests;
 /// entry, onto their own fields of the record the run then holds.</summary>
 public class GenerationConfigurationTests
 {
-    /// <summary>The generation entries the .cfg binds: exactly these nine (a removed entry bound again fails here).</summary>
+    /// <summary>The generation entries the .cfg binds: exactly these eight (a removed entry bound again fails here).</summary>
     [Fact]
     public void TheGenerationEntriesAreExactlyTheKeptOnes()
     {
         using var config = new TestConfig();
         var keys = config.File.Keys.Select(k => k.Section + "." + k.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        Assert.Equal(new[] { "Locations.CustomLocations", "Locations.ExcludedDestinationBiomes", "Locations.RequiredLocations", "Roads.IslandRoadPercentage", "Roads.IslandSelectionMode", "Roads.StagedFirstLoadRadius", "Roads.StagedGeneration", "Roads.WorldDestinationBudget", "Structures.Weathered" }, keys);
+        Assert.Equal(new[] { "Locations.CustomLocations", "Locations.ExcludedDestinationBiomes", "Locations.RequiredLocations", "Roads.GenerateAllRoadsFirst", "Roads.IslandRoadPercentage", "Roads.IslandSelectionMode", "Roads.WorldDestinationBudget", "Structures.Weathered" }, keys);
     }
 
     /// <summary>The settings decided away before release are not bound (an old config's entry is an ignored orphan): the search
@@ -35,7 +35,7 @@ public class GenerationConfigurationTests
     }
 
     /// <summary>Each entry reaches its own field of the record a game entry builds, and nothing else: with the entries at their
-    /// shipped values the record is the ambient one, and with every entry changed only the nine fields differ. Staged generation is off unless the .cfg turns it on.</summary>
+    /// shipped values the record is the ambient one, and with every entry changed only the eight fields differ. Building all roads first is off unless the .cfg turns it on.</summary>
     [Fact]
     public void EachEntryReachesItsOwnFieldOnly()
     {
@@ -50,17 +50,15 @@ public class GenerationConfigurationTests
         ProceduralRoadsPlugin.CustomLocations.Value = " ModCamp , ,OtherCamp,ModCamp";
         ProceduralRoadsPlugin.RequiredLocations.Value = " Port ,Port, port,, ";
         ProceduralRoadsPlugin.WeatheredStructures.Value = false;
-        Assert.False(RoadRules.Default.StagedGeneration);
-        ProceduralRoadsPlugin.StagedGeneration.Value = ProceduralRoadsPlugin.Toggle.On;
-        ProceduralRoadsPlugin.StagedFirstLoadRadius.Value = 3500;
+        Assert.False(RoadRules.Default.GenerateAllRoadsFirst);
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.On;
         var rules = ProceduralRoadsPlugin.Configured(RoadRules.Default);
         Assert.Equal(LocationNames.Parse("Port,port"), rules.RequiredLocations);
         Assert.Equal(71, rules.IslandRoadPercentage);
         Assert.Equal(600, rules.WorldDestinationBudget);
         Assert.Equal(IslandSelectionMode.LargestFirst, rules.IslandSelection);
         Assert.False(rules.Weathered);
-        Assert.True(rules.StagedGeneration);
-        Assert.Equal(3500f, rules.StagedFirstLoadRadius);
+        Assert.True(rules.GenerateAllRoadsFirst);
         Assert.Equal(Heightmap.Biome.Swamp, rules.ExcludedBiomes);
         Assert.False(rules.Allows(Heightmap.Biome.Swamp));
         Assert.True(rules.Allows(Heightmap.Biome.AshLands));
@@ -72,7 +70,7 @@ public class GenerationConfigurationTests
             IslandSelection = RoadRules.Default.IslandSelection,
             ExcludedBiomes = RoadRules.Default.ExcludedBiomes, CustomLocations = RoadRules.Default.CustomLocations,
             RequiredLocations = RoadRules.Default.RequiredLocations, Weathered = RoadRules.Default.Weathered,
-            StagedGeneration = RoadRules.Default.StagedGeneration, StagedFirstLoadRadius = RoadRules.Default.StagedFirstLoadRadius,
+            GenerateAllRoadsFirst = RoadRules.Default.GenerateAllRoadsFirst,
         });
         // An island alone takes the whole budget it is given.
         Assert.Equal(600, RoadNetworkSelection.Quota(10_000_000, RoadNetworkSelection.Weight(10_000_000), 1,
@@ -206,7 +204,7 @@ public class GenerationConfigurationTests
         Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1), ("RoadTopologyService.cs", 1) },
             calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)).ToArray());
 
-        var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|StagedGeneration|StagedFirstLoadRadius)\.Value\b");
+        var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|GenerateAllRoadsFirst)\.Value\b");
         var readers = Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(f => File.ReadAllLines(f).Any(l => valueRead.IsMatch(l) && !l.TrimStart().StartsWith("//")))
             .Select(Path.GetFileName).ToArray();

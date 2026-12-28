@@ -104,11 +104,11 @@ public static partial class RoadLifecycleManager
         internal GenerationRequest(RoadRules rules, NetworkCutoff.Next cutoff) { Rules = rules; Cutoff = cutoff; }
         /// <summary>A world's first network (the load's, <see cref="BeginInitialGeneration"/>, and the tests' and offline
         /// exporter's load, RoadNetworkGenerator.GenerateRoads, as a dedicated server's): staged as the lifecycle policy says
-        /// (StagedIslands.Stages: <paramref name="hosted"/> always, a dedicated server with the flag, never through explored land),
+        /// (StagedIslands.Stages: unless all roads are requested first or the load builds through explored land),
         /// and on a hosted world offering Play now (<see cref="PlayNow"/>).</summary>
         internal static GenerationRequest FirstLoad(RoadRules rules, NetworkCutoff.Next cutoff, bool hosted)
         {
-            bool staged = StagedIslands.Stages(rules, cutoff, hosted);
+            bool staged = StagedIslands.Stages(rules, cutoff);
             return new(rules, cutoff) { Staged = staged, PlayNow = staged && hosted };
         }
         /// <summary>A hosted staged first load (<see cref="FirstLoad"/>): the panel shows Play now from the start, possible once

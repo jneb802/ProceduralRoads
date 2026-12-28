@@ -85,7 +85,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Empty(Points(east: false));
 
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), westStarts = Starts(east: false);
         int westLaid = Laid(east: false);
         Assert.NotEmpty(west);
@@ -107,7 +107,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Contains($"kept {westStarts.Length} road(s)", kept);
     }
 
-    /// <summary>A staged first load with the east island beyond the radius: the west island is built before play,
+    /// <summary>A staged first load with the spawn on the west island: the west island is built before play,
     /// operators' runs are refused while the queue builds the east one in the background (manual roads only on the waiting island,
     /// reaching its land, or while it builds), and the finished
     /// network is the one a first load building every island first makes (every point field but which append brought it, the
@@ -122,7 +122,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadNetworkGenerator.LocationsFirst = (work, preparation) => { run = work; return placing?.Invoke(work, preparation) ?? Enumerable.Empty<bool>(); };
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = run!.AllSelected.ToList();
             string[] west = Points(east: false), east = Points(east: true, addition: false);
             string[] westStarts = Starts(east: false), eastStarts = Starts(east: true);
@@ -132,7 +132,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
 
             RoadNetworkGenerator.Reset();
             var log = scope.CaptureLog();
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
             Assert.Equal(west, Points(east: false));
@@ -191,7 +191,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         using var eastGoes = new System.Threading.ManualResetEventSlim();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = Network();
             string[] west = Points(east: false);
 
@@ -214,7 +214,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             };
             var log = scope.CaptureLog();
             RoadNetworkGenerator.StagedPublishStepForTests = step => publishedBeforeTheStartingArea |= step == "hidden" && StagedIslands.StartingAreaPending;
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
             Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the starting area was not built", Frame);
             Assert.Equal("Waiting", RoadLifecycleManager.Progress.Phase);
@@ -270,7 +270,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadNetworkGenerator.IslandBuildsForTests = (_, background) => { if (!background) starterGoes.Wait(); };
         try
         {
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             int most = 0;
             Hang.Until(() => StagedIslands.Building.Count == 3 && StagedIslands.StillStopping == 0, "the three islands were not built", () =>
@@ -303,7 +303,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         zones.m_locationInstances.Remove(temple);
         start.m_position = new Vector3(0f, 45f, 0f);
         TestLocations.Add(zones, start);
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.Equal(2, StagedIslands.Left);
@@ -330,7 +330,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         try
         {
             var log = scope.CaptureLog();
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
             Hang.Until(() => StagedIslands.Building.Count > 0, "no island was built beside the starting area", Frame);
             Assert.True(RoadLifecycleManager.IsGenerating);
@@ -381,7 +381,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         int left = 0;
         try
         {
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
             Hang.Until(() => RoadLifecycleManager.WaitingToPlay && eastHeld.IsSet, "the host was not left waiting beside a building island", Frame);
             Assert.True(RoadLifecycleManager.WaitingToPlay);
@@ -417,7 +417,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     {
         FourIslands();
         using var pair = new PairReads();
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] allFirst = Points(east: false, addition: false).Concat(Points(east: true, addition: false)).ToArray();
         int version = RoadSpatialGrid.RoadNetworkVersion;
 
@@ -740,7 +740,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
 
     private static void BeginStaged()
     {
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.Equal(3, StagedIslands.Left);
@@ -783,7 +783,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         GenerationMemory.AvailableBytes = () => null;
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = Network();
             Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.p.x > 3000f);
             Assert.Contains(RoadSpatialGrid.SnapshotAllRoadPoints(), p => p.p.x < -3000f);
@@ -793,7 +793,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 RoadNetworkGenerator.Reset();
                 DevBuild.IslandWorkers = workers;
                 var log = scope.CaptureLog();
-                RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+                RoadRules staged = RoadRules.FromConfig();
                 Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
                 RoadLifecycleManager.RunToEndForTests();
                 Assert.Equal(3, StagedIslands.Left);
@@ -842,7 +842,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         using var islands = new HeldIslands();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
             RoadNetworkGenerator.Reset();
             DevBuild.IslandWorkers = 8;
@@ -910,7 +910,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         using var islands = new HeldIslands();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
             RoadNetworkGenerator.Reset();
             DevBuild.IslandWorkers = 8;
@@ -991,7 +991,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         using var islands = new HeldIslands();
         try
         {
-            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+            RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
             var allFirst = RoadSpatialGrid.SnapshotAllRoadPoints();
             RoadNetworkGenerator.Reset();
             DevBuild.IslandWorkers = 8;
@@ -1151,16 +1151,16 @@ public sealed class IslandSetRegenerationTests : IDisposable
                 Hang.For(beside, "no island was built beside the starting area");
                 if (System.Threading.Interlocked.Increment(ref starters) == 1) throw new InvalidOperationException("a fault in the starting area");
             };
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 2500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the starting area was not published", Frame);
-            Assert.Equal(2, starters);
+            Assert.Equal(1, starters);
             Assert.NotEmpty(forgetting);
-            Assert.All(forgetting, f => Assert.Equal((true, 2), f));
-            Assert.Equal(new StagedIslands.QueueCounts(4, 1, 2), StagedIslands.Counts);
+            Assert.All(forgetting, f => Assert.Equal((true, 3), f));
+            Assert.Equal(new StagedIslands.QueueCounts(4, 2, 2), StagedIslands.Counts);
             TickUntil(nobody, () => !StagedIslands.Holds);
             Assert.Single(log, l => l.Contains($"Staged island {later} (id ") && l.Contains(" started in the background"));
-            Assert.Single(log, l => l.Contains(" published: road network "));
+            Assert.Equal(2, log.Count(l => l.Contains(" published: road network ")));
         }
         finally
         {
@@ -1274,7 +1274,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         {
             var log = scope.CaptureLog();
             ZNet.instance.Peers[2] = new ZNetPeer();
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
             Assert.Equal(new long[] { 2 }, rpc.Sent.Select(s => s.Peer));
@@ -1305,7 +1305,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void ZonesExploredBesideASavedQueueThatCannotBeReadAreKeptOutOfTheNetworks()
     {
         var log = scope.CaptureLog();
-        RoadRules rules = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules rules = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         RoadLifecycleManager.OnPrepareSave();
@@ -1341,7 +1341,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AStagedQueueIsNotResumedOnANetworkWithARecordThatCouldNotBeRead()
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         RoadLifecycleManager.OnPrepareSave();
@@ -1365,7 +1365,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AStagedQueueThatChoseMoreIslandsThanTheWorldHasIsNotResumed()
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         RoadLifecycleManager.OnPrepareSave();
@@ -1391,7 +1391,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void TheQuitStopsTheQueueAndItsSaveStillRecordsTheIslandsLeft()
     {
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         using var building = new System.Threading.ManualResetEventSlim();
@@ -1425,7 +1425,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void ARegistrationWhileAStagedQueueHoldsWaitsUntilItLetsGo()
     {
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.True(StagedIslands.Holds);
@@ -1455,7 +1455,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void ASaveMidIslandRecordsItWaitingAndTheQueueGoesOnAndTheSaveAfterItsEndClearsTheRecord()
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.Null(RoadNetworkPersistence.LoadStagedQueue());
@@ -1476,7 +1476,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         StagedQueueRecord.Waiting east = Assert.Single(record.Islands);
         Assert.Equal(2, record.ChosenCount);
         Assert.Equal(RoadSpatialGrid.RoadNetworkVersion, record.NetworkVersion);
-        Assert.Equal(staged.StagedFirstLoadRadius, record.Rules.StagedFirstLoadRadius);
+        Assert.Equal(staged.GenerateAllRoadsFirst, record.Rules.GenerateAllRoadsFirst);
         Assert.True(east.Centre.x > 0);
         Assert.Contains(east.Destinations, d => d.name == "Eikthyrnir");
         Assert.Equal(attempt.Tag, east.Number);
@@ -1517,7 +1517,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
             Assert.Equal(stream.ToArray(), kept);
             return kept;
         }
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         byte[] first = Points();
@@ -1567,7 +1567,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AStagedIslandThatCannotBeForgottenStaysHiddenCountsFailedAndNothingThrows(bool atTheQuit)
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         int version = RoadSpatialGrid.RoadNetworkVersion;
@@ -1628,7 +1628,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AStagedIslandAtTheAppendLimitFailsAndLeavesTheNetworkAsItWas()
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         string[] west = Points(east: false);
@@ -1661,7 +1661,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AStagedIslandWhosePublishFailsIsForgottenAndCountedFailedOrKeptOnceJoinedAndTheQueueAndTheSaveGoOn(string step, bool atTheSave)
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         string[] west = Points(east: false), westStarts = Starts(east: false);
@@ -1738,7 +1738,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     public void AnIslandWhoseThreadsAreAllStoppedForAManualRoadIsStillBuilt()
     {
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         using var building = new System.Threading.ManualResetEventSlim();
@@ -1774,7 +1774,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AStagedIslandsPublishLeavesWhatPlayersDugInTheRoadsAlreadyThere()
     {
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         List<Vector2s> roads = RoadSpatialGrid.GetZonesWithRoadPoints().Where(z => RoadSpatialGrid.GetRoadPointsInZone(z).Any(p => p.Walked && p.p.x < 0f)).ToList();
@@ -1818,7 +1818,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AStagedQueueSavedAndLoadedAgainResumesAndFinishesAsTheNetworkBuiltAllFirst()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), east = Points(east: true, addition: false);
         string[] westStarts = Starts(east: false), eastStarts = Starts(east: true);
         int westLaid = Laid(east: false), eastLaid = Laid(east: true);
@@ -1826,7 +1826,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
 
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         RoadLifecycleManager.OnPrepareSave();
@@ -1902,7 +1902,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AResumedQueueTagsTheLoadedNetworkAndMakesNoneOfItAgain()
     {
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         AddWestBridges();
@@ -1944,7 +1944,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandSetBuiltAgainMeasuresOneKeptDeckAStep()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         AddWestBridges();
         RoadPreparation.CheckpointsPerTickForTests = 1;
         int most = 0;
@@ -1967,16 +1967,13 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
     }
 
-    /// <summary>A dedicated server with Roads.StagedGeneration Off (its default), through the load's own decision
-    /// (RoadLifecycleManager's load): a new world's first load stages nothing (every island built before play, no queue, no
-    /// record, the network a first load building every island first makes, byte for byte), while a world saved with an island
-    /// left in its staged queue (here by a server that had the flag on) finishes it in the background on load all the same,
-    /// straight into play, to the network built all first; the record is cleared at the next save.</summary>
+    /// <summary>On builds all roads before play but still resumes a queue saved with Off.</summary>
     [Fact]
-    public void ADedicatedServerFinishesASavedQueueWhateverTheFlagAndItsFirstLoadWithTheFlagOffStagesNothing()
+    public void ADedicatedServerBuildsAllFirstWhenAskedButStillResumesASavedQueue()
     {
         ZNet.instance.Dedicated = true;
-        Assert.Equal(ProceduralRoadsPlugin.Toggle.Off, ProceduralRoadsPlugin.StagedGeneration.Value);
+        Assert.Equal(ProceduralRoadsPlugin.Toggle.Off, ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value);
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.On;
         ZoneSystem.instance!.LocationsGenerated = true;
         RoadLifecycleManager.OnWorldDataLoaded();
         Assert.True(RoadLifecycleManager.IsGenerating);
@@ -1989,13 +1986,13 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadLifecycleManager.OnPrepareSave();
         Assert.Empty(RoadNetworkPersistence.LoadStagedQueue() ?? Array.Empty<byte>());
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { StagedGeneration = false });
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Assert.Equal(west, Points(east: false));
         Assert.Equal(east, Points(east: true));
 
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig() with { GenerateAllRoadsFirst = false };
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.True(StagedIslands.Holds);
@@ -2003,7 +2000,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadLifecycleManager.OnPrepareSave();
         Assert.Single(StagedQueueRecord.Read(RoadNetworkPersistence.LoadStagedQueue())!.Islands);
 
-        // The world unloaded and loaded again on the server, the flag still Off.
+        // The world unloaded and loaded again on the server, the flag still On.
         RoadNetworkGenerator.Reset();
         RoadLifecycleManager.OnWorldDataLoaded();
         Assert.True(RoadLifecycleManager.HasNetwork);
@@ -2025,12 +2022,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AHostedWorldQuitWhileTheHostWaitsResumesStraightIntoPlayOnReload()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), east = Points(east: true, addition: false);
         RoadNetworkGenerator.Reset();
         Assert.False(ZNet.instance.IsDedicated());
         var log = scope.CaptureLog();
-        RoadRules rules = RoadRules.FromConfig() with { StagedFirstLoadRadius = 500f };
+        RoadRules rules = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         RoadLifecycleManager.RunToEndForTests();
         Assert.True(RoadLifecycleManager.WaitingToPlay);
@@ -2074,13 +2071,13 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AStagedIslandWithAZoneExploredWhileItWaitedIsBuiltRoundIt()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Vector2s explored = AnEastRoadZone();
         Assert.True(EastPointsIn(explored) > 0);
 
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         ZoneSystem_Patch.ZoneSystem_SpawnZone_Patch.Prefix(explored);
@@ -2100,12 +2097,12 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandBeingBuiltGoesOnRoundAZoneExploredMeanwhile()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Vector2s explored = AnEastRoadZone();
 
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+        RoadRules staged = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
         RoadLifecycleManager.RunToEndForTests();
         using var go = new System.Threading.ManualResetEventSlim();
@@ -2148,7 +2145,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         bool over = false;
         try
         {
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
             CheckpointStore.StepForTests = (step, kept) =>
@@ -2252,7 +2249,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         finally { StagedIslands.SettlesAfter = settles; }
     }
 
-    /// <summary>A hosted first load (staged whatever the flag) offers Play now from its start, disabled
+    /// <summary>A hosted first load with the default settings offers Play now from its start, disabled
     /// while its starting area is built (the islands it shows tagged as such), and holds the world with no gap from the run's
     /// frames to the host's wait: the run publishes and applies the starting area, then the host waits (respawn, zone streaming and
     /// joins held, the panel's snapshot "Waiting" with every chosen island counted and no estimate yet) while the queue builds
@@ -2261,11 +2258,11 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AHostedFirstLoadHoldsTheHostUntilPlayNowWhileTheQueueBuildsAndLetsItInOnce()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Vector2s explored = AnEastRoadZone();
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules rules = RoadRules.FromConfig() with { StagedGeneration = false, StagedFirstLoadRadius = 500f };
+        RoadRules rules = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         long run = RoadLifecycleManager.Progress.RunId;
         Hang.Until(() => !RoadLifecycleManager.IsGenerating, "the run did not end", () =>
@@ -2332,11 +2329,11 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [InlineData(true)]
     public void AHostLeftWaitingEntersOnceTheQueueEndsWithTheNetworkBuiltAllFirst(bool clickAtTheLastPublish)
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), east = Points(east: true, addition: false);
         RoadNetworkGenerator.Reset();
         var log = scope.CaptureLog();
-        RoadRules rules = RoadRules.FromConfig() with { StagedFirstLoadRadius = 500f };
+        RoadRules rules = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         long run = RoadLifecycleManager.Progress.RunId;
         RoadLifecycleManager.RunToEndForTests();
@@ -2360,7 +2357,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void TheQuitEndsTheHostsWaitAndNoClickIsTakenAfter()
     {
-        RoadRules rules = RoadRules.FromConfig() with { StagedFirstLoadRadius = 500f };
+        RoadRules rules = RoadRules.FromConfig();
         Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
         long run = RoadLifecycleManager.Progress.RunId;
         RoadLifecycleManager.RunToEndForTests();
@@ -2401,7 +2398,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         };
         try
         {
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: true)));
             long runId = RoadLifecycleManager.Progress.RunId;
             // Refused before the starting area finishes (still generating).
@@ -2476,7 +2473,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
         try
         {
-            RoadRules rules = RoadRules.FromConfig() with { StagedFirstLoadRadius = 500f };
+            RoadRules rules = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
             long runId = RoadLifecycleManager.Progress.RunId;
             RoadLifecycleManager.RunToEndForTests();
@@ -2514,7 +2511,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         RoadLifecycleManager.MenuTransitionBlockedForTests = () => blocked;
         try
         {
-            RoadRules rules = RoadRules.FromConfig() with { StagedFirstLoadRadius = 500f };
+            RoadRules rules = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(rules, NetworkCutoff.Next.Nothing, hosted: true)));
             long runId = RoadLifecycleManager.Progress.RunId;
             RoadLifecycleManager.RunToEndForTests();
@@ -2562,7 +2559,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandSetBuiltAgainSavesAndReadsBackTheSame()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Assert.Null(RoadLifecycleManager.BeginForOperator(RoadRules.FromConfig(), null, _ => { }, islands: East));
         RoadLifecycleManager.RunToEndForTests();
         Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
@@ -2599,7 +2596,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         SameLength(eastAlone, LaidLength(east: true));
 
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         float whole = RoadSpatialGrid.CommittedPathLengthMeters!.Value;
         float west = LaidLength(east: false);
         Assert.True(west > 0f);
@@ -2650,7 +2647,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void RoadRegenIslandsPreviewsThenBuildsOnlyTheUnexploredIslandsAgain()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), westStarts = Starts(east: false);
         int westLaid = Laid(east: false);
         Assert.NotEmpty(west);
@@ -2682,7 +2679,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void RoadRegenIslandsAtAPointBuildsOnlyThatIslandAgain()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), westStarts = Starts(east: false);
         string? preview = RegenIslands(force: false, Now, EastPoint);
         Assert.StartsWith("Not run yet: road_regen_islands would build the roads of 1 unexplored island(s) again: island ", preview);
@@ -2703,7 +2700,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void RoadRegenIslandsRefusesAnExploredIsland()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), east = Points(east: true);
         ZoneSystem.instance!.m_generatedZones.Add(WestZone);
         foreach (bool force in new[] { false, true })
@@ -2740,7 +2737,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.False(plain);
 
         Assert.Null(RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll: false));
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         Assert.Equal(RoadLifecycleManager.GenerateOverNetworkText, RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll: false));
         Assert.Contains("road_regen_islands", RoadLifecycleManager.GenerateOverNetworkText);
         Assert.Null(RoadLifecycleManager.GenerateOverNetworkRefused(replaceAll: true));
@@ -2768,7 +2765,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AManualRoadOnAnUnexploredIslandSurvivesTheIslandsRegeneration()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         RoadNetworkGenerator.MarkLocationsReady();
         ManualRoads.Commit(ManualRoads.Prepare(RoadRules.FromConfig(), new[] { new Vector2(1700f, -250f), new Vector2(1900f, -250f) }, false), RoadRules.FromConfig());
         Assert.Contains(RoadSpatialGrid.ReadLaidRoads(), r => r.Manual);
@@ -2799,7 +2796,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandBuiltAgainTakesItsCrossingsSpanWithIt()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false);
         const float marker = 777f;
         Vector2 bank = new(1450f, 0f), far = new(1100f, 0f), over = new(1150f, 0f);
@@ -2831,7 +2828,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandBuiltAgainTakesItsRoadsPointsAndCrossingsOffItsLandWithThem()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false);
         var line = new List<Vector2>();
         for (float x = 1500f; x >= 1388f; x -= 2f) line.Add(new Vector2(x, 0f));
@@ -2863,7 +2860,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AKeptIslandsRoadAtABridgeHeadKeepsEveryPointItsLengthAndItsStairs()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         const float marker = 555f;
         var line = new List<Vector2>();
         for (float x = -1600f; x <= -1402f; x += 2f) line.Add(new Vector2(x, 0f));
@@ -2901,7 +2898,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
     [Fact]
     public void AnIslandSavedMidRoadBuildsOnFromItsCheckpointAfterALoadToTheNetworkBuiltAllFirst()
     {
-        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig());
+        RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig() with { GenerateAllRoadsFirst = true });
         string[] west = Points(east: false), east = Points(east: true, addition: false);
         string[] eastStarts = Starts(east: true);
         int eastLaid = Laid(east: true);
@@ -2912,7 +2909,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         var log = scope.CaptureLog();
         try
         {
-            RoadRules staged = RoadRules.FromConfig() with { StagedGeneration = true, StagedFirstLoadRadius = 500f };
+            RoadRules staged = RoadRules.FromConfig();
             Assert.True(RoadLifecycleManager.Begin(RoadLifecycleManager.GenerationRequest.FirstLoad(staged, NetworkCutoff.Next.Nothing, hosted: false)));
             RoadLifecycleManager.RunToEndForTests();
             RoadLifecycleManager.OnPrepareSave();

@@ -30,10 +30,10 @@ Thanks to [Tys von Gaza](https://github.com/tvongaza) for writing most of 2.0!
 
 ## Instructions
 - Roads will automatically generate for new worlds.
-- If you're hosting a new world from the game, click Play now once the starter island and nearby islands have roads. The rest will generate in the background.
-- In one Windows test it took about 3 minutes to get to Play now. On a 16 GB MacBook Air it took 26 minutes for five islands and about 5 minutes for just the starter island. The rest can take hours in the background.
+- If you're hosting a new world from the game, click Play now once the starter island is ready. The rest will generate in the background.
+- Zones you explore before an island gets its roads will stay clear. To wait for every island, set `GenerateAllRoadsFirst` to On before creating the world.
 - Press F2 to see how many islands are done and what's being built. Use `road_status` in the console for more detail.
-- Dedicated servers generate all roads before anyone joins by default. Set `StagedGeneration` to On to let players join sooner.
+- Dedicated servers let players join once the starter island is ready.
 - If you're updating from 1.x, update the server to 2.0. Anyone still using 1.x will need to update or disable the mod to join.
 - Your 1.x world keeps its roads. To get 2.0 roads, start a new world or use `road_regen_islands` on unexplored islands.
 - Please make a backup before adding roads to an existing world!
@@ -55,8 +55,7 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or s
 | `RequiredLocations` | *(empty)* | | Comma-separated list of locations to include even if you go over the budget. The mod still needs to find a route. |
 | `ExcludedDestinationBiomes` | AshLands, DeepNorth | Comma-separated biome names or None | Roads can pass through these biomes but won't pick locations in them. |
 | `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What to do the first time you load an explored world without roads. Dedicated servers use NewZonesOnly for Ask. |
-| `StagedGeneration` | Off | On, Off | Generate roads on distant islands while players are online. Always on when hosting from the game. |
-| `StagedFirstLoadRadius` | 300 | 0-20000 | How far from the starter island to build roads before you play, in meters from shore to shore. If the starter island gets no roads, we measure from spawn. Set to 0 for just the starter island. If your config already says 2000, it stays at 2000. |
+| `GenerateAllRoadsFirst` | Off | On, Off | Generate all roads before you play or join. IncludeExplored always waits for all roads. |
 | `Weathered` | true | true, false | Generate bridges, stairs and viaducts as ruins. Set to false to build them intact. Gaps for boats stay open either way. |
 | `Enabled` (Analytics) | On | On, Off | Set to Off to disable anonymous analytics. |
 | `InstanceID` (Analytics) | Random | | Random ID for analytics. |

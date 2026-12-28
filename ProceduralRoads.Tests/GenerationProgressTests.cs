@@ -75,8 +75,8 @@ public sealed class GenerationProgressTests : IDisposable
     public GenerationProgressTests()
     {
         scope.WithWorld(world).WithZdos().WithZoneSystem().WithNetwork(server: true);
-        // A dedicated server with staged generation Off (its default): the load builds every island before play, the run these
-        // tests pin. A hosted load stages its far islands and waits for Play now (IslandSetRegenerationTests).
+        // Exercise the full blocking load. IslandSetRegenerationTests covers the default queue.
+        ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.On;
         ZNet.instance.Dedicated = true;
         RoadNetworkGenerator.Reset();
         DevBuild.GenerateOnLoad = true;

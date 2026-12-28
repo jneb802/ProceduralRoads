@@ -67,7 +67,7 @@ namespace ProceduralRoads
             ExistingWorldFirstLoadRoads = Config.Bind("Roads", "ExistingWorldFirstLoadRoads", ExistingWorldFirstLoad.DefaultSetting,
                 "What happens the first time a world explored before it had roads loads with this mod. A new world, and a world " +
                 "that already has its roads, always load as they are. Ask: the loading screen asks, recommending IncludeExplored; " +
-                "a dedicated server, which has no screen, uses IncludeExplored. IncludeExplored: backs the world up first, then " +
+                "a dedicated server, which has no screen, uses NewZonesOnly. IncludeExplored: backs the world up first, then " +
                 "builds roads through the explored land too, going round every zone with player buildings or terrain edits, which " +
                 "stay exactly as they are (road_connect joins your builds to the network). NewZonesOnly: builds the network but " +
                 "lays it only in land explored from now on. Skip: builds no roads and leaves the world as it is (road_generate can " +

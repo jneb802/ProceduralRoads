@@ -124,7 +124,8 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     [InlineData(0, false, ExistingWorldRoads.Skip, true, false, ExistingWorldFirstLoad.Decision.AsAlways)]
     [InlineData(5, true, ExistingWorldRoads.IncludeExplored, true, false, ExistingWorldFirstLoad.Decision.Skip)]
     [InlineData(5, false, ExistingWorldRoads.Ask, true, false, ExistingWorldFirstLoad.Decision.Ask)]
-    [InlineData(5, false, ExistingWorldRoads.Ask, false, false, ExistingWorldFirstLoad.Decision.IncludeExplored)]
+    [InlineData(5, false, ExistingWorldRoads.Ask, false, false, ExistingWorldFirstLoad.Decision.NewZonesOnly)]
+    [InlineData(5, false, ExistingWorldRoads.Ask, false, true, ExistingWorldFirstLoad.Decision.NewZonesOnly)]
     [InlineData(5, false, ExistingWorldRoads.Ask, true, true, ExistingWorldFirstLoad.Decision.IncludeExplored)]
     [InlineData(5, false, ExistingWorldRoads.Skip, false, false, ExistingWorldFirstLoad.Decision.Skip)]
     [InlineData(5, false, ExistingWorldRoads.NewZonesOnly, true, false, ExistingWorldFirstLoad.Decision.NewZonesOnly)]
@@ -132,7 +133,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     public void TheDecision(int explored, bool skippedBefore, ExistingWorldRoads setting, bool canAsk, bool playerInWorld,
         ExistingWorldFirstLoad.Decision expected)
     {
-        // A fresh world generates as always; a skip is remembered; Ask without a screen (a dedicated server) or past
+        // A fresh world generates as always; a skip is remembered; a dedicated server protects explored land. A host past
         // the loading screen takes the recommended answer, the explored land included.
         Assert.Equal(expected, ExistingWorldFirstLoad.Decide(explored, skippedBefore, setting, canAsk, playerInWorld));
     }
@@ -176,7 +177,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
     }
 
     [Fact]
-    public void ADedicatedServerWithAskIncludesTheExploredLand()
+    public void ADedicatedServerWithAskLeavesTheExploredLandAlone()
     {
         ExistingWorldFirstLoad.Setting = ExistingWorldRoads.Ask;
         ExistingWorldFirstLoad.CanAsk = () => false;
@@ -184,7 +185,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         Assert.False(RoadLifecycleManager.ChoicePending);
         FinishGeneration();
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
-        Assert.False(NetworkCutoff.Excludes(Wild));
+        Assert.True(NetworkCutoff.Excludes(Wild));
         Assert.True(NetworkCutoff.Excludes(Built));
         Assert.True(NetworkCutoff.Excludes(Dug));
     }

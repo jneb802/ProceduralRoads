@@ -54,7 +54,7 @@ Edit `warpalicious.ProceduralRoads.cfg` in `BepInEx/config/`. Only the host or s
 | `CustomLocations` | *(empty)* | | Comma-separated list of location names to include in road generation. Use this for locations added by Expand World Data or other mods. Custom locations are prioritized at the same level as dungeons. |
 | `RequiredLocations` | *(empty)* | | Comma-separated list of locations to include even if you go over the budget. The mod still needs to find a route. |
 | `ExcludedDestinationBiomes` | AshLands, DeepNorth | Comma-separated biome names or None | Roads can pass through these biomes but won't pick locations in them. |
-| `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What to do the first time you load an explored world without roads. Dedicated servers use IncludeExplored for Ask. |
+| `ExistingWorldFirstLoadRoads` | Ask | Ask, IncludeExplored, NewZonesOnly, Skip | What to do the first time you load an explored world without roads. Dedicated servers use NewZonesOnly for Ask. |
 | `StagedGeneration` | Off | On, Off | Generate roads on distant islands while players are online. Always on when hosting from the game. |
 | `StagedFirstLoadRadius` | 300 | 0-20000 | How far from the starter island to build roads before you play, in meters from shore to shore. If the starter island gets no roads, we measure from spawn. Set to 0 for just the starter island. If your config already says 2000, it stays at 2000. |
 | `Weathered` | true | true, false | Generate bridges, stairs and viaducts as ruins. Set to false to build them intact. Gaps for boats stay open either way. |

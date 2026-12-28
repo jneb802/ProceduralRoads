@@ -40,7 +40,7 @@ Roads are best on a fresh world. A world explored before it had roads asks once,
 - **Skip road building**: no roads, and the world stays as it is. Not asked again; `road_generate` can still build them.
 - **Back to the menu**: nothing is decided; the next load asks again.
 
-A dedicated server, which has no screen, takes the recommended answer. `ExistingWorldFirstLoadRoads` gives the answer instead of asking.
+A dedicated server, which has no screen, uses NewZonesOnly for Ask. `ExistingWorldFirstLoadRoads` gives the answer instead of asking.
 
 A world whose roads were made by an older version (1.x) loads with its roads exactly as they are: 2.0 does not update them, add roads to them or build them again, and the log (and the host's screen) says so once per load.
 

@@ -69,6 +69,16 @@ public class Island
     
     public bool ContainsPoint(Vector3 worldPos) => ContainsPoint(worldPos.x, worldPos.z);
 
+    /// <summary>Whether <paramref name="p"/> is in one of the island's cells or in a cell next to one: ground at the shore, whose own
+    /// cell's centre may stand in the water.</summary>
+    internal bool IsBeside(Vector2 p)
+    {
+        for (int x = -1; x <= 1; x++)
+            for (int z = -1; z <= 1; z++)
+                if (ContainsPoint(p.x + x * CellSize, p.y + z * CellSize)) return true;
+        return false;
+    }
+
     /// <summary>The zones holding any of the island's cells (each cell is far smaller than a zone, so it lies in one): the
     /// land road_regen_islands builds in, every other zone being off the island.</summary>
     public HashSet<Vector2s> Zones()

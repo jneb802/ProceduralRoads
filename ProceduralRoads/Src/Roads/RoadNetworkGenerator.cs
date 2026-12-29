@@ -11438,14 +11438,30 @@ public static partial class RoadNetworkGenerator
         complete(new LocationData {SpawnPoint=spawn.Value,SpawnRadius=radius,AllLocations=all});
     }
 
-    /// <summary>Whether a location is a destination on <paramref name="island"/>: on it, a road location, in a biome the
+    /// <summary>Whether a location is a destination on <paramref name="island"/>: on it or, a custom one, at its shore
+    /// (<see cref="ComesAshoreOn"/>), a road location, in a biome the
     /// network allows, and not in a zone the network goes round (NetworkCutoff.Avoids: it is not chosen, so it neither
     /// ranks its island nor takes a location in its quota).</summary>
     private static bool IsIslandDestination(Island island, (string name, Vector3 position, float radius) location,
         WorldGenerator world, RoadRules rules) =>
-        island.ContainsPoint(location.position) && IsRoadLocation(location.name, rules)
+        IsRoadLocation(location.name, rules)
+        && (island.ContainsPoint(location.position) || ComesAshoreOn(island, location, world, rules))
         && rules.Allows(RoadBiome.OfLocation(world, new Vector2(location.position.x, location.position.z)))
         && !NetworkCutoff.Avoids(location.position);
+
+    /// <summary>Whether a custom location (<see cref="IsCustomLocation"/>) whose centre is in no cell of <paramref name="island"/> has
+    /// the ground its road ends at (<see cref="RoadEndpoint.FindGround"/>, as the search asks it, on the natural ground) on that island's shore: a port,
+    /// placed in shallow water on purpose. A vanilla location is on the island its centre is on, so a world with no custom
+    /// location chooses the destinations it always chose.</summary>
+    private static bool ComesAshoreOn(Island island, (string name, Vector3 position, float radius) location, WorldGenerator world, RoadRules rules)
+    {
+        if (!IsCustomLocation(location.name, rules)) return false;
+        var centre = new Vector2(location.position.x, location.position.z);
+        float reach = RoadEndpoint.Reach(location.radius) + 2f * island.CellSize;
+        return centre.x >= island.Min.x - reach && centre.x <= island.Max.x + reach
+            && centre.y >= island.Min.y - reach && centre.y <= island.Max.y + reach
+            && island.IsBeside(RoadEndpoint.FindGround(world, centre, location.radius, natural: true));
+    }
 
     /// <summary>Whether a road may go to <paramref name="locationName"/>: never to one LocationRules says is never a destination (Hildir's quest
     /// Locations, left for a player as the game leaves them), else a listed priority or a custom Location.</summary>

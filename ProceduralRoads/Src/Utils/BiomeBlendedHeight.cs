@@ -57,7 +57,17 @@ public static class BiomeBlendedHeight
     {
         if (worldGen == null)
             return 0f;
-        return Rendered(wx, wy, worldGen, corners);
+        return Rendered(wx, wy, worldGen, corners, memoized: true);
+    }
+
+    /// <summary><see cref="GetBlendedHeight(float, float, WorldGenerator, Corners)"/> without touching thread-local
+    /// generation height memos: safe for external worker threads (such as FarLands tile builders) that run outside
+    /// <see cref="RoadNetworkGenerator.GenerationScratch.ForWorker{T}"/> while a generation window is open.</summary>
+    internal static float GetBlendedHeightUnmemoized(float wx, float wy, WorldGenerator worldGen, Corners? corners = null)
+    {
+        if (worldGen == null)
+            return 0f;
+        return Rendered(wx, wy, worldGen, corners, memoized: false);
     }
 
     /// <summary>
@@ -67,22 +77,23 @@ public static class BiomeBlendedHeight
     /// owner <see cref="BuriedPieces.BetweenVertices"/>). A vertex is read as <see cref="AtPoint"/> reads it, to the bit; a point between vertices reads
     /// only its triangle's three. Offline from a 1 m dump, the game's ground exactly.
     /// </summary>
-    internal static float Rendered(float wx, float wy, WorldGenerator worldGen, Corners? corners)
+    internal static float Rendered(float wx, float wy, WorldGenerator worldGen, Corners? corners, bool memoized = true)
     {
         float x0 = Mathf.Floor(wx), z0 = Mathf.Floor(wy);
         float fx = wx - x0, fz = wy - z0;
-        if (fx == 0f && fz == 0f) return AtPoint(wx, wy, worldGen, corners);
+        if (fx == 0f && fz == 0f) return AtPoint(wx, wy, worldGen, corners, memoized);
         float x1 = x0 + 1f, z1 = z0 + 1f;
-        float h10 = AtPoint(x1, z0, worldGen, corners), h01 = AtPoint(x0, z1, worldGen, corners);
+        float h10 = AtPoint(x1, z0, worldGen, corners, memoized), h01 = AtPoint(x0, z1, worldGen, corners, memoized);
         return fx + fz <= 1f
-            ? BuriedPieces.BetweenVertices(fx, fz, AtPoint(x0, z0, worldGen, corners), h10, h01, float.NaN)
-            : BuriedPieces.BetweenVertices(fx, fz, float.NaN, h10, h01, AtPoint(x1, z1, worldGen, corners));
+            ? BuriedPieces.BetweenVertices(fx, fz, AtPoint(x0, z0, worldGen, corners, memoized), h10, h01, float.NaN)
+            : BuriedPieces.BetweenVertices(fx, fz, float.NaN, h10, h01, AtPoint(x1, z1, worldGen, corners, memoized));
     }
 
     /// <summary>The blended height at exactly (<paramref name="wx"/>, <paramref name="wy"/>), HeightmapBuilder's formula at that
     /// point (a vertex's height where the point is one), memoised while a generation's workers run.</summary>
-    private static float AtPoint(float wx, float wy, WorldGenerator worldGen, Corners? corners)
+    private static float AtPoint(float wx, float wy, WorldGenerator worldGen, Corners? corners, bool memoized)
     {
+        if (!memoized) return Blend(wx, wy, worldGen, corners);
         // While a generation's workers run in this world: a point this thread read before, the height it read, to the bit (Heights).
         HeightsWindow? window = System.Threading.Volatile.Read(ref s_heightsWindow);
         if (window == null || !ReferenceEquals(window.World, worldGen)) return Blend(wx, wy, worldGen, corners);

@@ -484,6 +484,9 @@ public static partial class StructurePlans
         return false;
     }
 
+    /// <summary>Whether structure plans are currently built in memory (without triggering a synchronous rebuild).</summary>
+    internal static bool HasPlans { get { lock (s_planGate) return s_plansByZone != null && s_plansBySource != null; } }
+
     /// <summary>The zones the plans put pieces in (a copy).</summary>
     public static List<Vector2s> PlannedZones
     {

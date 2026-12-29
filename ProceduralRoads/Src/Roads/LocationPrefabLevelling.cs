@@ -109,6 +109,7 @@ public static partial class LocationPrefabLevelling
                 if(names.Add(location.m_location.m_prefab.name)) distinct.Add(location.m_location);
                 if(preparation.Checkpoint()) yield return true;
             }
+            LocationMeasurements? pending = RestoreMeasurements(distinct);
             preparation.BeginStage("Reading the world's locations",distinct.Count,"kinds"); yield return true;
             foreach(var location in distinct)
             {
@@ -116,6 +117,7 @@ public static partial class LocationPrefabLevelling
                 ForPrefab(location);
                 preparation.Checkpoint(); yield return true;
             }
+            SaveMeasurements(pending, distinct);
             preparation.BeginStage("Measuring the world's locations",locations.Length,"locations"); yield return true;
             var footprints=new List<RoadLocationProtection.Footprint>(locations.Length);
             foreach(var location in locations)
@@ -133,13 +135,51 @@ public static partial class LocationPrefabLevelling
         if (ZoneSystem.instance == null) return null;
         var locations = ZoneSystem.instance.GetLocationList();
         if (locations == null || locations.Count == 0) return null;
-        var result = new List<RoadLocationProtection.Footprint>();
-        foreach (var inst in locations)
+        List<ZoneSystem.ZoneLocation> distinct = locations.Select(i => i.m_location)
+            .GroupBy(l => l.m_prefab.name).Select(g => g.First()).ToList();
+        LocationMeasurements? pending = RestoreMeasurements(distinct);
+        foreach (ZoneSystem.ZoneLocation location in distinct) ForPrefab(location);
+        SaveMeasurements(pending, distinct);
+        return locations.Select(FootprintAt).ToList();
+    }
+
+    private static bool incomplete;
+
+    private static LocationMeasurements? RestoreMeasurements(List<ZoneSystem.ZoneLocation> locations)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || incomplete || locations.Count == 0) return null;
+        try
         {
-            ForPrefab(inst.m_location);
-            result.Add(FootprintAt(inst));
+            IEnumerable<string> inputs = locations.Select(l => $"location:{l.m_prefab.m_assetID}:{l.m_prefab.name}")
+                .Concat(BepInEx.Bootstrap.Chainloader.PluginInfos.Values.Select(p => $"mod:{p.Metadata.GUID}:{p.Metadata.Version}"))
+                .Append("game:" + typeof(ZNet).Module.ModuleVersionId)
+                .Append("roads:" + typeof(LocationMeasurements).Module.ModuleVersionId);
+            LocationMeasurements cache = new(BepInEx.Paths.CachePath, ZNet.instance.GetWorldUID(), inputs,
+                BepInEx.Paths.PluginPath, BepInEx.Paths.ConfigPath);
+            var saved = cache.Read();
+            if (saved == null || saved.Count != locations.Count || locations.Any(l => !saved.ContainsKey(l.m_prefab.name)))
+                return cache;
+            // Mods may edit a live prefab in memory. Inspect those through ForPrefab as usual.
+            int reused = 0;
+            foreach (ZoneSystem.ZoneLocation location in locations)
+            {
+                string name = location.m_prefab.name;
+                if (m_byPrefab.ContainsKey(name) || location.m_prefab.IsLoaded) continue;
+                m_terrainRadius[name] = saved[name].Radius;
+                m_byPrefab[name] = saved[name].Ops;
+                reused++;
+            }
+            ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"[LOAD] Reused measurements for {reused} of {saved.Count} location types");
         }
-        return result;
+        catch (Exception e) { ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"Measuring locations again: {e.Message}"); }
+        return null;
+    }
+
+    private static void SaveMeasurements(LocationMeasurements? cache, List<ZoneSystem.ZoneLocation> locations)
+    {
+        if (cache == null || incomplete) return;
+        try { cache.Save(locations.Select(l => l.m_prefab.name), m_terrainRadius, m_byPrefab); }
+        catch (Exception e) { ProceduralRoadsPlugin.ProceduralRoadsLogger.LogWarning($"Could not save location measurements: {e.Message}"); }
     }
 
     public static void Reset()
@@ -150,6 +190,7 @@ public static partial class LocationPrefabLevelling
                 "levelling data was asked to clear while roads were being generated; refused");
             return;
         }
+        incomplete = false;
         m_byPrefab.Clear(); m_terrainRadius.Clear();
         LocationPlacementHeights.Clear();
         RoadLocationProtection.Reset();
@@ -364,10 +405,11 @@ public static partial class LocationPrefabLevelling
                 }
                 return true;
             });
-            if (!read) LocationLevelling.WarnUnread(name, LevelNotKnown);
+            if (!read) { incomplete = true; LocationLevelling.WarnUnread(name, LevelNotKnown); }
         }
         catch (Exception e) when (e is not RoadParallel.NeedsThisThread)
         {
+            incomplete = true;
             LocationLevelling.WarnUnread(name, LevelNotKnown, e);
             ops.Clear();
         }

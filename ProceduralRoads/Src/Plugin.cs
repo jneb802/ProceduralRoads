@@ -18,7 +18,7 @@ namespace ProceduralRoads
     public partial class ProceduralRoadsPlugin : BaseUnityPlugin
     {
         internal const string ModName = "ProceduralRoads";
-        internal const string ModVersion = "2.0.0";
+        internal const string ModVersion = "2.0.1";
         internal const string Author = "warpalicious";
         internal const string ModGUID = Author + "." + ModName;
         private static string ConfigFileName = ModGUID + ".cfg";

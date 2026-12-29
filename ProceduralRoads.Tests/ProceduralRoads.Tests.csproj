@@ -223,6 +223,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/NetworkGround.cs" Link="ModSrc/NetworkGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/ExistingWorldFirstLoad.cs" Link="ModSrc/ExistingWorldFirstLoad.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/TerrainFingerprint.cs" Link="ModSrc/TerrainFingerprint.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/LocationMeasurements.cs" Link="ModSrc/LocationMeasurements.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/LocationLevelling.cs" Link="ModSrc/LocationLevelling.cs"
                  Condition="Exists('../ProceduralRoads/Src/Roads/LocationLevelling.cs')"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadGrade.cs" Link="ModSrc/RoadGrade.cs"

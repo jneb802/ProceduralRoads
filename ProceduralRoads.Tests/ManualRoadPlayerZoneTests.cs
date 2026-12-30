@@ -58,6 +58,27 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
     private static bool Touches(ManualRoads.Plan plan, Vector2s zone) =>
         ManualRoads.ZonesReached(plan.Paths, plan.Crossings, TestRecord.Current).Contains(zone);
 
+    /// <summary>Of the zones a road comes to beyond those asked about before its search, only one players changed is said to be theirs: a forced road says
+    /// so once it is built too, also where they only dug in explored land, which it opens.</summary>
+    [Fact]
+    public void AForcedRoadNamesAZoneBeyondTheIslandThatPlayersDug()
+    {
+        var dug = new Vector2s(2, 0);
+        ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(dug), RoadTerrainModifier.TerrainCompilerPrefabHash);
+        NetworkCutoff.Forget();
+        NetworkCutoff.SnapshotWorld(new[] { dug });
+        NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
+        var plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() }, force: true);
+        Assert.Equal(new[] { Base, dug }, plan.PlayerZones);
+        // Had none of them been asked about before the search:
+        plan.PlayerZones = Array.Empty<Vector2s>();
+        plan.Unasked.UnionWith(new[] { Base, dug, new Vector2s(0, 0) });
+        Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", plan, DateTime.UtcNow));
+        ManualRoads.Commit(plan, TestRecord.Current);
+        Assert.False(NetworkCutoff.Excludes(dug));
+        Assert.Equal(new[] { Base, dug }, plan.PlayerZones);
+    }
+
     [Fact]
     public void ByDefaultTheRoadGoesRoundAZonePlayersChanged()
     {
@@ -66,6 +87,18 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
         Assert.Empty(plan.PlayerZones);
         Assert.True(ManualRoads.ConfirmPlayerZones("host", "path", plan, DateTime.UtcNow), "nothing to confirm");
         Assert.False(NetworkCutoff.AvoidsAny, "the avoidance outlived the planning");
+    }
+
+    /// <summary>What players changed is asked of the zones a road on its island can come to: nothing they made elsewhere in the world is looked at.</summary>
+    [Fact]
+    public void WhatPlayersMadeOnOtherIslandsIsNotLookedAt()
+    {
+        for (int i = 0; i < 500; i++)
+            ZDOMan.instance!.CreateNewZDO(new Vector3(4000f + i, 0f, 4000f), "wood_floor".GetStableHashCode()).Set(ZDOVars.s_creator, 1234L);
+        PlayerChanges.LookedAt = 0;
+        var plan = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(176f, 0f) }, false, new[] { Island() });
+        Assert.False(Touches(plan, Base), "the road or its levelling reaches the player's base");
+        Assert.InRange(PlayerChanges.LookedAt, 1, 499);
     }
 
     /// <summary>
@@ -166,7 +199,7 @@ public sealed class ManualRoadPlayerZoneTests : IDisposable
         NetworkCutoff.SnapshotWorld(new[] { dugExplored });
         NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
 
-        HashSet<Vector2s> changed = PlayerChanges.Zones(null, NetworkCutoff.Excludes);
+        HashSet<Vector2s> changed = PlayerChanges.Zones(new[] { dugExplored, networkZone, Base }, NetworkCutoff.Excludes);
         Assert.Contains(dugExplored, changed);
         Assert.DoesNotContain(networkZone, changed);
         Assert.Contains(Base, changed);

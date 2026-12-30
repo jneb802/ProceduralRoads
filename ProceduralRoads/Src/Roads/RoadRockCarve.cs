@@ -114,6 +114,37 @@ public static partial class RoadRockCarve
         }
 
         rock.LoadHealth();
+        bool captureOriginal = false;
+        int origPrefabHash = 0;
+        Vector3 origPos = default, origScale = Vector3.one;
+        Quaternion origRot = Quaternion.identity;
+        ZDOID origZdoId = ZDOID.None;
+        bool captureMineRock = false;
+        string preCarveHealth = "";
+        float undoSearchRadius = 0f;
+        if (RoadNetworkCommitLog.HasActiveCommits)
+        {
+            undoSearchRadius = RockAttachSearchRadius(rock);
+            if (original != null)
+            {
+                ZNetView? origView = original.GetComponent<ZNetView>();
+                ZDO? origZdo = origView != null && origView.IsValid() ? origView.GetZDO() : null;
+                if (origZdo != null && !PlayerChanges.IsPlayers(origZdo) && origZdo.GetInt(StructurePlans.MarkerHash) != 1)
+                {
+                    captureOriginal = true;
+                    origPrefabHash = origZdo.GetPrefab();
+                    origPos = original.transform.position;
+                    origRot = original.transform.rotation;
+                    origScale = original.transform.localScale;
+                    origZdoId = origZdo.m_uid;
+                }
+            }
+            else if (rock.m_nview.GetZDO() is ZDO rockZdo && !PlayerChanges.IsPlayers(rockZdo) && rockZdo.GetInt(StructurePlans.MarkerHash) != 1)
+            {
+                captureMineRock = true;
+                preCarveHealth = rockZdo.GetString(ZDOVars.s_health);
+            }
+        }
         var areas = rock.m_hitAreas;
         result.chunks = areas.Count;
         var near = RoadClearances(rock, new GroundReader());
@@ -159,6 +190,9 @@ public static partial class RoadRockCarve
             }
             original.SetActive(false);
             Physics.SyncTransforms();
+            if (captureOriginal && rock.m_nview.GetZDO() is ZDO keptFracturedZdo)
+                RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.SwappedToFractured, origPrefabHash, origPos, origRot,
+                    origScale, keptFracturedZdo.m_uid, searchRadius: undoSearchRadius);
             ZNetScene.instance.Destroy(original);
             result.rock = rock;
             result.outcome = Outcome.Carved;
@@ -187,12 +221,35 @@ public static partial class RoadRockCarve
 
         if (rock.AllDestroyed())
         {
+            if (captureOriginal)
+                RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.RemovedWhole, origPrefabHash, origPos, origRot,
+                    origScale, origZdoId, searchRadius: undoSearchRadius);
+            else if (captureMineRock && rock.m_nview.GetZDO() is ZDO doomedZdo)
+                RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.RemovedWhole, doomedZdo.GetPrefab(),
+                    rock.transform.position, rock.transform.rotation, rock.transform.localScale,
+                    doomedZdo.m_uid, preCarveHealth, searchRadius: undoSearchRadius);
             rock.m_nview.Destroy();
             result.outcome = Outcome.Removed;
             return result;
         }
+        if (captureOriginal && rock.m_nview.GetZDO() is ZDO swappedZdo)
+            RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.SwappedToFractured, origPrefabHash, origPos, origRot,
+                origScale, swappedZdo.m_uid, searchRadius: undoSearchRadius);
+        else if (captureMineRock && rock.m_nview.GetZDO() is ZDO carvedZdo)
+            RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.CarvedMineRock5, carvedZdo.GetPrefab(),
+                rock.transform.position, rock.transform.rotation, rock.transform.localScale,
+                carvedZdo.m_uid, preCarveHealth, searchRadius: undoSearchRadius);
         result.outcome = Outcome.Carved;
         return result;
+    }
+
+    private static float RockAttachSearchRadius(MineRock5 rock)
+    {
+        float margin = WidestRoadHalfWidth + RoadNetworkCommitLog.UndoRoadClearanceMargin;
+        if (RockBounds(rock) is not Bounds b) return margin;
+        Vector3 p = rock.transform.position;
+        float offset = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(b.center.x, b.center.z));
+        return offset + new Vector2(b.extents.x, b.extents.z).magnitude + margin;
     }
 
     /// <summary>A chunk any of whose body is in a zone explored before the road network (<see cref="RoadRockPolicy.MayTouch"/>):

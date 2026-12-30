@@ -251,13 +251,16 @@ public static class RoadClearAreaManager
     /// (ServerTerrainBake), and an append owes them (RoadSpatialGrid.ZonesChangedSince). Candidates from each point's reach
     /// with a zone of slack either way, each kept only where the zone gathers the point, so the two agree zone for zone.
     /// </summary>
-    internal static HashSet<Vector2s> ZonesReached(int sinceAppend = -1)
+    internal static HashSet<Vector2s> ZonesReached(int sinceAppend = -1) => ZonesReached(RoadSpatialGrid.PointsSince(sinceAppend), sinceAppend);
+
+    /// <summary>As <see cref="ZonesReached(int)"/>, by <paramref name="points"/>: those of a road being torn up (RoadSpatialGrid.CommitRevert).</summary>
+    internal static HashSet<Vector2s> ZonesReached(IEnumerable<RoadSpatialGrid.RoadPoint> points, int sinceAppend = -1)
     {
         var zones = new HashSet<Vector2s>();
         // A road's points follow one another through the same few zones: those of the last point's found already are not asked again.
         (int x0, int x1, int y0, int y1) last = default;
         var found = new List<Vector2s>();
-        foreach (RoadSpatialGrid.RoadPoint roadPoint in RoadSpatialGrid.PointsSince(sinceAppend))
+        foreach (RoadSpatialGrid.RoadPoint roadPoint in points)
         {
             if (!roadPoint.Walked)
                 continue;

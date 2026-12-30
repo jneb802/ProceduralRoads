@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using Valheim.Testing.Doubles;
 using Xunit;
@@ -16,7 +17,8 @@ public sealed class ManualRoadCutoffTests : IDisposable
 {
     private sealed class FlatWorld : WorldGenerator
     {
-        public override float GetHeight(float x, float z) => 40f;
+        internal float Bumps;
+        public override float GetHeight(float x, float z) => 40f + Bumps * Mathf.Sin(x);
         public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0; width = 0; }
     }
 
@@ -95,6 +97,44 @@ public sealed class ManualRoadCutoffTests : IDisposable
         NetworkCutoff.UseLoadedNetwork(version, record);
         Assert.False(NetworkCutoff.Excludes(Explored));
         Assert.True(NetworkCutoff.Excludes(FarAway));
+    }
+
+    /// <summary>A road undone and asked for again is planned as before, through explored land it was built in and with nothing to confirm: the
+    /// terrain compiler it leaves there is no player's. Where a player dug, before the road or since, the zone is one they changed.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ARoadUndoneInExploredLandIsPlannedAgainWithNoQuestionUnlessAPlayerDugThere(bool before, bool since)
+    {
+        GeneratedNetworkOnAnExploredWorld();
+        ((FlatWorld)WorldGenerator.instance!).Bumps = 0.2f; // which a road levels
+        // The game makes a zone's terrain compiler with the first change of its ground.
+        TerrainComp ground = null!;
+        void Dig() { ground ??= _scope.RegisterHeightmap(Explored, 64).m_terrainComp!; ground.m_modifiedHeight[5] = true; ground.m_levelDelta[5] -= 1f; ground.Save(); }
+        ManualRoads.Plan Plan(float to) => ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-16f, 0f), new Vector2(to, 0f) }, false, new[] { Island() }, force: before && RoadNetworkCommitLog.Count == 0);
+        if (before) Dig();
+        ManualRoads.Plan first = Plan(176f);
+        ManualRoads.Commit(first, TestRecord.Current);
+        ground ??= _scope.RegisterHeightmap(Explored, 64).m_terrainComp!;
+        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+        Assert.NotNull(WrittenGround.Read(ground.m_nview.GetZDO()));
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(RoadNetworkCommitLog.LatestRevertibleManualCommit()!.CommitId, RoadRules.Plain, out _, out string refused), refused);
+        Assert.True(NetworkCutoff.Excludes(Explored));
+        if (since) Dig();
+
+        int unpacked = WrittenGround.UnpackedForTests;
+        ManualRoads.Plan again = Plan(176f);
+        bool dug = before || since;
+        Assert.Equal(!dug, ManualRoads.ZonesReached(again.Paths, again.Crossings, TestRecord.Current).Contains(Explored));
+        if (!dug) Assert.Equal(first.Paths.SelectMany(p => p.Points), again.Paths.SelectMany(p => p.Points));
+        Assert.Equal(dug ? new[] { Explored } : Array.Empty<Vector2s>(), Plan(80f).PlayerZones);
+        // Its saved terrain is unpacked once for as long as it stays the same, and not at all where a player's piece stands.
+        Assert.Equal(unpacked + 1, WrittenGround.UnpackedForTests);
+        ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(Explored), "piece_workbench".GetStableHashCode()).Set(ZDOVars.s_creator, 1234L);
+        ground.Save();
+        Assert.Equal(new[] { Explored }, Plan(80f).PlayerZones);
+        Assert.Equal(unpacked + 1, WrittenGround.UnpackedForTests);
     }
 
     [Fact]

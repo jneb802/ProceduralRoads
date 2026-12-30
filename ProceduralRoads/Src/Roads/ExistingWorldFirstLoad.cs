@@ -222,23 +222,57 @@ public static class PlayerChanges
     /// <summary>Whether a player made this object: vanilla stamps what a player builds with its creator.</summary>
     public static bool IsPlayers(ZDO zdo) => zdo.GetLong(ZDOVars.s_creator, 0L) != 0L;
 
+    /// <summary>Where players' objects stand in <paramref name="zone"/> and the eight round it, of all this peer holds, loaded or not.</summary>
+    /// <param name="fixedOnly">Without those that move about, a cart or a boat: whose prefab has a body.</param>
+    internal static List<UnityEngine.Vector3> PiecesNear(Vector2s zone, bool fixedOnly = false)
+    {
+        var at = new List<UnityEngine.Vector3>();
+        if (ZDOMan.instance == null) return at;
+        var objects = new List<ZDO>();
+        var moving = new Dictionary<int, bool>();
+        bool Moves(int prefab)
+        {
+            if (!moving.TryGetValue(prefab, out bool moves))
+                moving[prefab] = moves = ZNetScene.instance != null && ZNetScene.instance.GetPrefab(prefab) is { } made && made != null && made.GetComponent<UnityEngine.Rigidbody>() != null;
+            return moves;
+        }
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                objects.Clear();
+                ZDOMan.instance.FindObjects(new Vector2s(zone.x + dx, zone.y + dy), objects, new HashSet<ZoneSystem.SectorIndex>());
+                foreach (ZDO zdo in objects) if (IsPlayers(zdo) && !(fixedOnly && Moves(zdo.GetPrefab()))) at.Add(zdo.GetPosition());
+            }
+        return at;
+    }
+
+#if ROADS_TESTS
+    /// <summary>How many saved objects <see cref="Zones"/> has looked at.</summary>
+    internal static int LookedAt;
+#endif
+
     /// <summary>
-    /// The zones players changed, among <paramref name="within"/> (null: anywhere). <paramref name="compilerIsPlayers"/>
-    /// says where a terrain compiler can only be a player's.
+    /// The zones players changed, among <paramref name="within"/>: only the objects there are looked at, of all the world holds.
+    /// <paramref name="compilerIsPlayers"/> says where a terrain compiler can only be a player's: there one counts, but one this mod
+    /// wrote that shows nothing (an undone road's, its ground put back: <see cref="WrittenGround.ShowsNothing"/>), asked where
+    /// nothing else there is a player's.
     /// </summary>
-    public static HashSet<Vector2s> Zones(IReadOnlyCollection<Vector2s>? within, Func<Vector2s, bool> compilerIsPlayers)
+    public static HashSet<Vector2s> Zones(IEnumerable<Vector2s> within, Func<Vector2s, bool> compilerIsPlayers)
     {
         var zones = new HashSet<Vector2s>();
         if (ZDOMan.instance == null) return zones;
-        HashSet<Vector2s>? only = within == null ? null : within as HashSet<Vector2s> ?? new HashSet<Vector2s>(within);
-        foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+        var objects = new List<ZDO>();
+        var visited = new HashSet<ZoneSystem.SectorIndex>();
+        foreach (Vector2s zone in within)
         {
-            bool compiler = zdo.GetPrefab() == RoadTerrainModifier.TerrainCompilerPrefabHash;
-            if (!compiler && !IsPlayers(zdo)) continue;
-            Vector2s zone = ZoneSystem.GetZone(zdo.GetPosition());
-            if (only != null && !only.Contains(zone)) continue;
-            if (compiler && !compilerIsPlayers(zone)) continue;
-            zones.Add(zone);
+            objects.Clear(); visited.Clear();
+            ZDOMan.instance.FindObjects(zone, objects, visited);
+#if ROADS_TESTS
+            LookedAt += objects.Count;
+#endif
+            if (objects.Exists(IsPlayers) || compilerIsPlayers(zone) && objects.Exists(zdo => zdo.GetPrefab() == RoadTerrainModifier.TerrainCompilerPrefabHash
+                && !(RoadTerrainModifier.WroteTo(zdo) && WrittenGround.ShowsNothing(zdo))))
+                zones.Add(zone);
         }
         return zones;
     }

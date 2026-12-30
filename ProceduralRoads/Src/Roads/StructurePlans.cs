@@ -317,6 +317,96 @@ public static partial class StructurePlans
     /// </summary>
     public static List<StructurePiece>? BuildablePlanFor(Vector2s zone) => Buildable(PlanFor(zone));
 
+    /// <summary>
+    /// Whether <paramref name="zone"/> has any buildable planned structure pieces without forcing a full-world
+    /// <see cref="EnsurePlans"/> rebuild when the plan cache is cold. When warm, reads the cache in O(1); when cold,
+    /// checks only existing crossings and staircases whose bounding box can reach <paramref name="zone"/>.
+    /// </summary>
+    internal static bool HasBuildablePlanIn(Vector2s zone) => BuildablePlansIn(new[] { zone }).Count > 0;
+
+    /// <summary>Those of <paramref name="zones"/> with a buildable plan (<see cref="HasBuildablePlanIn"/>), each structure that can reach any of them planned once.</summary>
+    internal static HashSet<Vector2s> BuildablePlansIn(IReadOnlyCollection<Vector2s> zones)
+    {
+        var planned = new HashSet<Vector2s>();
+        if (zones.Count == 0) return planned;
+        lock (s_planGate)
+        {
+            if (s_plansByZone != null)
+            {
+                foreach (Vector2s zone in zones)
+                    if (s_plansByZone.TryGetValue(zone, out List<StructurePiece>? list) && Buildable(list) != null) planned.Add(zone);
+                return planned;
+            }
+        }
+        if (WorldGenerator.instance is not WorldGenerator world) return planned;
+
+        bool Reaches(Vector2 a, Vector2 b, float margin) => BoxReaches(zones, a, b, margin);
+        const float bridgeMargin = 64f, stairMargin = PieceReach;
+        var crossings = new List<RoadCrossing>();
+        foreach (RoadCrossing c in RoadNetworkGenerator.CopyRoadCrossings())
+            if (BridgeStructures.HasDeck(c) && Reaches(c.FromBank, c.ToBank, bridgeMargin)) crossings.Add(c);
+        var runs = new List<StairRun>();
+        foreach (StairRun run in StairStructures.Runs)
+            if (Reaches(run.From, run.From, stairMargin) || Reaches(run.To, run.To, stairMargin)
+                || run.Pieces.Exists(p => { var at = new Vector2(p.Position.x, p.Position.z); return Reaches(at, at, stairMargin); }))
+                runs.Add(run);
+        if (crossings.Count == 0 && runs.Count == 0) return planned;
+
+        var asked = new HashSet<Vector2s>(zones);
+        void Add(List<StructurePiece> structure)
+        {
+            foreach (var inZone in structure.GroupBy(p => ZoneSystem.GetZone(p.Position)))
+                if (asked.Contains(inZone.Key) && !planned.Contains(inZone.Key) && Buildable(inZone.ToList()) != null) planned.Add(inZone.Key);
+        }
+        // As the plans of the whole world are made (EnsurePlans).
+        BiomeBlendedHeight.HeightsWindow heights = BiomeBlendedHeight.BeginHeights(world);
+        using IDisposable once = StairStructures.DressedOnce();
+        try
+        {
+            foreach (RoadCrossing c in BridgeLayout.DistinctSites(crossings)) Add(BridgeStructures.PlanCrossing(c, world, world.GetSeed()));
+            foreach (StairRun run in runs) Add(StairStructures.PlanRun(run, world));
+        }
+        finally { BiomeBlendedHeight.EndHeights(heights); }
+        return planned;
+    }
+
+    /// <summary>Farther than any piece's body reaches from its origin.</summary>
+    private const float PieceReach = 32f;
+
+    /// <summary>Whether the box with these corners comes within <paramref name="margin"/> of any of the zones.</summary>
+    private static bool BoxReaches(IReadOnlyCollection<Vector2s> zones, Vector2 a, Vector2 b, float margin)
+    {
+        Vector2 low = new(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y)), high = new(Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+        float reach = RoadConstants.HalfZoneSize + margin;
+        foreach (Vector2s zone in zones)
+        {
+            Vector3 at = ZoneSystem.GetZonePos(zone);
+            if (high.x >= at.x - reach && low.x <= at.x + reach && high.y >= at.z - reach && low.y <= at.z + reach) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Those of <paramref name="zones"/> no built bridge or staircase stands in (<see cref="ZonesOf"/>): only the pieces of those near them are gone over.</summary>
+    internal static HashSet<Vector2s> WithoutBuilt(IReadOnlyCollection<Vector2s> zones)
+    {
+        var free = new HashSet<Vector2s>(zones);
+        foreach (BuiltSite site in BuiltBridges.Sites.Concat<BuiltSite>(BuiltStairs.Sites))
+        {
+            if (free.Count == 0) break;
+            var (low, high) = site.Box;
+            if (!BoxReaches(free, low, high, PieceReach)) continue;
+#if ROADS_TESTS
+            SitesGoneOverForTests++;
+#endif
+            free.ExceptWith(ZonesOf(site.Pieces));
+        }
+        return free;
+    }
+#if ROADS_TESTS
+    /// <summary>The built structures whose pieces <see cref="WithoutBuilt"/> has gone over.</summary>
+    internal static int SitesGoneOverForTests;
+#endif
+
     /// <summary>The pieces of a list that may be built now (see BuildablePlanFor), or null when none may. The one owner of
     /// whether a structure may be built in the zones the network leaves alone (docs/OWNERS.md).</summary>
     internal static List<StructurePiece>? Buildable(List<StructurePiece>? pieces)

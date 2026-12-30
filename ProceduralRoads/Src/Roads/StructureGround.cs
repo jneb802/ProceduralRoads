@@ -159,7 +159,7 @@ public static class StructureGround
     }
 
     /// <summary>What structures are laid on changed in <paramref name="zones"/>: a road or an island joined the network or was taken
-    /// back (RoadSpatialGrid.CommitAppend, RoadSpatialGrid.AppendIsland), a staircase went (<see cref="StairStructures.Forget"/>).
+    /// back (RoadSpatialGrid.CommitAppend, RoadSpatialGrid.AppendIsland, RoadSpatialGrid.CommitRevert, RoadSpatialGrid.TryApplyDeltaChain), a staircase went (<see cref="StairStructures.Forget"/>).
     /// Called after the change is made. Any thread.</summary>
     internal static void ChangedIn(IEnumerable<Vector2s> zones) => Changed(new HashSet<(int, int)>(System.Linq.Enumerable.Select(zones, z => ((int)z.x, (int)z.y))));
 

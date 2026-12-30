@@ -50,8 +50,9 @@ public static class NetworkCutoff
     /// <summary>The zones the save said were generated when this world was loaded; null until known.</summary>
     private static HashSet<Vector2s>? s_generatedAtLoad;
 
-    /// <summary>The zones automatic writers leave alone, for the network in memory.</summary>
-    private static HashSet<Vector2s> s_excluded = new();
+    /// <summary>The zones automatic writers leave alone, for the network in memory. Replaced whole on every change: workers read it, each
+    /// question from the one set it took.</summary>
+    private static volatile HashSet<Vector2s> s_excluded = new();
 
     /// <summary>Whether this world has had a network in place this session.</summary>
     private static bool s_hadNetwork;
@@ -154,12 +155,13 @@ public static class NetworkCutoff
     /// (asked per rock and per chunk by the rock pass): the zones <see cref="ZonesOver"/> lists, walked in place.</summary>
     public static bool ExcludesAny(Vector2 min, Vector2 max)
     {
-        if (!Current || s_excluded.Count == 0) return false;
+        HashSet<Vector2s> excluded = s_excluded;
+        if (!Current || excluded.Count == 0) return false;
         Vector2s low = ZoneSystem.GetZone(new Vector3(min.x, 0f, min.y));
         Vector2s high = ZoneSystem.GetZone(new Vector3(max.x, 0f, max.y));
         for (int x = low.x; x <= high.x; x++)
             for (int y = low.y; y <= high.y; y++)
-                if (s_excluded.Contains(new Vector2s((short)x, (short)y))) return true;
+                if (excluded.Contains(new Vector2s((short)x, (short)y))) return true;
         return false;
     }
 
@@ -479,7 +481,9 @@ public static class NetworkCutoff
 
     /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by
     /// every writer and saved as explored (<see cref="Record"/>), the excluded set replaced whole (workers read it). Main thread.</summary>
-    internal static void ExcludeStaged(IEnumerable<Vector2s> zones)
+    internal static void ExcludeStaged(IEnumerable<Vector2s> zones) => Exclude(zones);
+
+    private static void Exclude(IEnumerable<Vector2s> zones)
     {
         if (!Current) return;
         var excluded = new HashSet<Vector2s>(s_excluded);
@@ -503,8 +507,11 @@ public static class NetworkCutoff
     {
         var admitted = new List<Vector2s>();
         if (!Current) return admitted;
+        var excluded = new HashSet<Vector2s>(s_excluded);
         foreach (Vector2s zone in zones)
-            if (s_excluded.Remove(zone)) admitted.Add(zone);
+            if (excluded.Remove(zone)) admitted.Add(zone);
+        if (admitted.Count == 0) return admitted;
+        s_excluded = excluded;
         StructurePlans.ForgetBuildableStaircases();
         admitted.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
         return admitted;
@@ -516,13 +523,8 @@ public static class NetworkCutoff
         "like land explored after it: every road there is built in full, over whatever stands on its line. Zones: " +
         string.Join(", ", System.Linq.Enumerable.Select(zones, z => $"({z.x}, {z.y})")) + ".";
 
-    /// <summary>Undo <see cref="Admit"/> when the road it was for was not added after all.</summary>
-    internal static void Readmit(IEnumerable<Vector2s> zones)
-    {
-        if (!Current) return;
-        foreach (Vector2s zone in zones) s_excluded.Add(zone);
-        StructurePlans.ForgetBuildableStaircases();
-    }
+    /// <summary>Undo <see cref="Admit"/>: the road it was for was not added after all, or is undone (RoadNetworkCommitLog.CloseOpened).</summary>
+    internal static void Readmit(IEnumerable<Vector2s> zones) => Exclude(zones);
 
     /// <summary>
     /// The world is going away. With the world named, only its own state is
@@ -558,7 +560,8 @@ public static class NetworkCutoff
     public static float SeamWeight(Vector2 point, out Vector2s kept)
     {
         kept = default;
-        return Current && s_excluded.Count > 0 ? SeamWeight(point, s_excluded, out kept) : 1f;
+        HashSet<Vector2s> excluded = s_excluded;
+        return Current && excluded.Count > 0 ? SeamWeight(point, excluded, out kept) : 1f;
     }
 
     /// <summary>
@@ -568,12 +571,13 @@ public static class NetworkCutoff
     /// </summary>
     public static bool SeamNear(Vector2s zone)
     {
-        if (!Current || s_excluded.Count == 0) return false;
+        HashSet<Vector2s> excluded = s_excluded;
+        if (!Current || excluded.Count == 0) return false;
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++)
             {
                 var near = new Vector2s((short)(zone.x + dx), (short)(zone.y + dy));
-                if (s_excluded.Contains(near)) return true;
+                if (excluded.Contains(near)) return true;
             }
         return false;
     }

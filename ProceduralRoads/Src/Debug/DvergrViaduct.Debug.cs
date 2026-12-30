@@ -20,6 +20,12 @@ public static partial class DvergrViaduct
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Vector2, Vector2, bool), byte> s_said = new();
     static partial void ForgetTheSaid() => s_said.Clear();
 
+    static partial void ForgetTheSaidOf(System.Collections.Generic.IEnumerable<(Vector2 from, Vector2 to)> crossings)
+    {
+        foreach (var (from, to) in crossings)
+            foreach (bool ruin in new[] { false, true }) s_said.TryRemove((from, to, ruin), out _);
+    }
+
     /// <summary>What the support rule changed: iron, pieces left out, or the viaduct refused for a piece that carries the deck under the margin.</summary>
     static partial void SayTheChange(RoadCrossing crossing, bool ruin, HoldReport report)
     {

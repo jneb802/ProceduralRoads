@@ -618,6 +618,8 @@ public static partial class BridgeLayout
                 return null;
             (first, last) = (deepFirst, deepLast);
         }
+        if (!IsNavigableWaterway(crossing, world, first * step, last * step))
+            return null;
         if ((last - first) * step < shipWay)
             return new ShipWay((first + last) * 0.5f * step, deckWidth, shipWay);
 
@@ -688,23 +690,57 @@ public static partial class BridgeLayout
         /// <summary>The most ship's ways kept at once; past it they are read afresh.</summary>
         private const int MostKept = 8192;
         private readonly Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> m_channels = new();
+        private readonly Dictionary<(Vector2 from, Vector2 direction, float width, float water, float runStart, float runEnd), bool> m_waterways = new();
         /// <summary>Held weakly: a thread's kept ways outlast its island, and must not keep a world left behind.</summary>
         private System.WeakReference<WorldGenerator>? m_world;
         private int m_ground;
-        /// <summary>The ship's ways read in <paramref name="world"/> on its planning ground as it stands (RoadStairRuns.GroundGeneration).</summary>
-        internal Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> ChannelsOf(WorldGenerator world)
+
+        /// <summary><see cref="ProbeSide"/>'s open cells, farthest first (pushed at minus their squared distance), and the cells
+        /// it has reached; emptied at the start of each side.</summary>
+        internal readonly RoadPathfinder.OpenHeap ProbeOpen = new();
+        internal readonly CellSet ProbeSeen = new();
+
+        private void EnsureWorld(WorldGenerator world)
         {
             int ground = RoadStairRuns.GroundGeneration;
             bool same = m_world != null && m_world.TryGetTarget(out WorldGenerator? kept) && ReferenceEquals(kept, world);
-            if (!same || m_ground != ground || m_channels.Count >= MostKept)
+            if (!same || m_ground != ground || m_channels.Count >= MostKept || m_waterways.Count >= MostKept)
             {
                 m_channels.Clear();
+                m_waterways.Clear();
                 if (!same) m_world = new System.WeakReference<WorldGenerator>(world);
                 m_ground = ground;
             }
+        }
+
+        /// <summary>The ship's ways read in <paramref name="world"/> on its planning ground as it stands (RoadStairRuns.GroundGeneration).</summary>
+        internal Dictionary<(Vector2 from, Vector2 direction, float width, float water, float deck, float way, bool deep), ShipWay?> ChannelsOf(WorldGenerator world)
+        {
+            EnsureWorld(world);
             return m_channels;
         }
-        internal override void Clear() { m_channels.Clear(); m_world = null; }
+
+        /// <summary>The waterway connectivity verdicts read in <paramref name="world"/> on its current planning ground.</summary>
+        internal Dictionary<(Vector2 from, Vector2 direction, float width, float water, float runStart, float runEnd), bool> WaterwaysOf(WorldGenerator world)
+        {
+            EnsureWorld(world);
+            return m_waterways;
+        }
+
+        internal void BeginProbe()
+        {
+            ProbeOpen.Clear();
+            ProbeSeen.Clear();
+        }
+
+        internal override void Clear()
+        {
+            m_channels.Clear();
+            m_waterways.Clear();
+            m_world = null;
+            ProbeOpen.Clear();
+            ProbeSeen.Clear();
+        }
         [System.ThreadStatic] private static ChannelScratch? t_mine;
         internal static void Forget() => t_mine?.Clear();
         internal static ChannelScratch Mine(int length)

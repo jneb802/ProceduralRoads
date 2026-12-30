@@ -122,4 +122,29 @@ public class ShorePortTests : IDisposable
         }
         finally { RoadNetworkGenerator.Reset(); }
     }
+
+    /// <summary>A port's roads stop at its painted ground, farther out than its radius (MWL_Port4: 28 m round a radius of 20). Another
+    /// mod is told of that road end; a road stopping a path cell farther out than any road to it does is not one.</summary>
+    [Theory]
+    [InlineData(28.25f, 0f, true)]
+    [InlineData(28.25f, 7.9f, true)]
+    [InlineData(28.25f, 8.1f, false)]
+    [InlineData(20f, 0f, true)]
+    public void ARoadStoppingAtAPortsPaintedGroundIsItsRoadEnd(float painted, float past, bool told)
+    {
+        _world.WithWorld(new Shore());
+        const float radius = 20f;
+        Vector2 centre = new(0f, 0f);
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(centre, painted) });
+        try
+        {
+            float stop = RoadNetworkGenerator.KeepOutEdge(centre, radius, RoadConstants.RoadWidth) + past;
+            List<RoadTopology.SourcePoint> road = Enumerable.Range(0, 30)
+                .Select(i => new RoadTopology.SourcePoint(new Vector2(stop + i, 0f), 32f, RoadConstants.RoadWidth, true)).ToList();
+            RoadTopology topology = RoadTopology.Build(1, RoadRide.Reach, road, new RoadTopology.SourceLink[0],
+                new[] { new RoadTopology.SourceLocation(centre, RoadNetworkGenerator.RoadEndReach(centre, radius), true) });
+            Assert.Equal(told, topology.TryGetLocationAccess(Vector3.zero, out _, out _, out _, out _));
+        }
+        finally { RoadLocationProtection.Reset(); }
+    }
 }

@@ -722,6 +722,15 @@ public static partial class RoadNetworkGenerator
     }
 
     /// <summary>
+    /// How far from a location's centre other mods are told a road ends at it (<see cref="RoadTopologyService"/>):
+    /// <see cref="ArrivalReach"/>, or where its roads really stop when that is farther out (<see cref="KeepOutEdge(Vector2, float, float)"/>,
+    /// its painted ground included, which <see cref="ArrivalReach"/> leaves out) and <see cref="ReachPastEdge"/> past it. A port painted
+    /// 28 m round a 20 m radius has its roads stop 32.2 m out, past the 32 m of its radius alone: its road was there and no mod was told.
+    /// </summary>
+    internal static float RoadEndReach(Vector2 centre, float radius) =>
+        Mathf.Max(ArrivalReach(centre, radius), KeepOutEdge(centre, radius, RoadConstants.RoadWidth) + ReachPastEdge);
+
+    /// <summary>
     /// How far over or under the location's own level (<see cref="ArrivalHeight"/>) the network may end and still reach it: the one
     /// height for "reached" (<see cref="Reached"/>, <see cref="LandingReached"/>) and for refusing a road whose end does not
     /// (<see cref="EndNotLevel"/>). About a step (a road ending more than about a step under or over the location's

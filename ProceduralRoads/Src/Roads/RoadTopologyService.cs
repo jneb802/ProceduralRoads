@@ -122,8 +122,10 @@ public static class RoadTopologyService
                 string? name = definition?.m_prefab.name;
                 if (definition == null || name == null) continue;
                 Vector2 centre = new(location.m_position.x, location.m_position.z);
-                locations.Add(new RoadTopology.SourceLocation(centre, RoadNetworkGenerator.ArrivalReach(centre, definition.m_exteriorRadius),
-                    RoadNetworkGenerator.IsCustomLocation(name, rules)));
+                bool offered = RoadNetworkGenerator.IsCustomLocation(name, rules);
+                locations.Add(new RoadTopology.SourceLocation(centre, offered
+                    ? RoadNetworkGenerator.RoadEndReach(centre, definition.m_exteriorRadius)
+                    : RoadNetworkGenerator.ArrivalReach(centre, definition.m_exteriorRadius), offered));
             }
         float reach = RoadRide.Reach;
         s_buildingVersion = version;

@@ -83,6 +83,21 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.Equal(forward.OrderBy(p => p.x).ThenBy(p => p.y).ToList(), forward);
     }
 
+    /// <summary>Whether a network has anything to join is known at the first point that will do, not once every point was asked.</summary>
+    [Fact]
+    public void WhetherThereIsANetworkToJoinIsKnownAtItsFirstPoint()
+    {
+        RoadSpatialGrid.Commit(Laid(new Vector2(-150f, 0f), new Vector2(150f, 0f), 40f));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        int asked = 0;
+        Assert.NotEmpty(RoadNetworkGenerator.JoinTargets(_ => { asked++; return true; }));
+        Assert.True(asked > 300);
+        asked = 0;
+        Assert.True(RoadNetworkGenerator.AnyJoinTarget(_ => { asked++; return true; }));
+        Assert.Equal(1, asked);
+        Assert.False(RoadNetworkGenerator.AnyJoinTarget(_ => false));
+    }
+
     private static RoadSpatialGrid.PlannedPath Laid(Vector2 a, Vector2 b, float h)
     {
         var points = new List<Vector2>();
@@ -268,6 +283,18 @@ public sealed class ManualRoadConnectTests : IDisposable
             done(plan, thrown);
         });
         return queued;
+    }
+
+    /// <summary>road_connect sets off from the end of a road close by, not from its middle with a stub left past it.</summary>
+    [Fact]
+    public void AnEndCloseByIsGoneOnFrom()
+    {
+        RoadSpatialGrid.Commit(Laid(new Vector2(-100f, 0f), new Vector2(20f, 0f), WorldGenerator.instance!.GetHeight(0f, 0f)));
+        RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        Assert.Equal(Connection.Built, Said(Run("road_connect 8 40").Last()));
+        List<Vector2> added = RoadNetworkCommitLog.GetCommits().Last().AddedCellPoints.ConvertAll(p => p.Point.p);
+        Assert.Contains(added, p => Vector2.Distance(p, new Vector2(20f, 0f)) < 3f);
+        Assert.DoesNotContain(added, p => p.x < 10f && p.y < 10f);
     }
 
     [Fact]

@@ -206,7 +206,8 @@ public static partial class RoadStairRuns
             float dSq = (points[i] - p0).sqrMagnitude;
             if (dSq > maxDistSq) maxDistSq = dSq;
         }
-        bool noLocNear = RoadLocationProtection.NoneWithin(p0, Mathf.Sqrt(maxDistSq) + LocationMargin);
+        // It only saves the questions below: where what is asked is kept (LineRead), those reach less far.
+        bool noLocNear = !RoadLocationProtection.LineRead.IsReading && RoadLocationProtection.NoneWithin(p0, Mathf.Sqrt(maxDistSq) + LocationMargin);
         Vector2? last = null;
         for (int i = 0; i < n; i++)
         {

@@ -181,6 +181,71 @@ public sealed class StairStructures : IStructureSource
     /// second beside it. Generation only: never saved.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), int> s_cells = new(CellPairComparer.Instance);
 
+    private sealed class PlanningOverlay
+    {
+        internal readonly StairRun[] Runs;
+        internal readonly HashSet<(int, int)> StandingCells;
+        internal PlanningOverlay(StairRun[] runs, HashSet<(int, int)> standingCells) { Runs = runs; StandingCells = standingCells; }
+    }
+
+    private static volatile int s_overlayActive;
+    [ThreadStatic] private static PlanningOverlay? t_overlay;
+    private static PlanningOverlay? ActiveOverlay => s_overlayActive > 0 ? t_overlay : null;
+
+    /// <summary>
+    /// Installs a thread-scoped existing-staircase overlay from a client planning snapshot so client A*, snap, pull, sway,
+    /// and <see cref="Between(Vector2, Vector2, Func{Vector2, Vector2, bool})"/> / <see cref="Runs"/> respect un-synced
+    /// server staircases without mutating <see cref="s_runs"/> or <see cref="s_standing"/>. Always restores on dispose.
+    /// </summary>
+    internal static IDisposable UsePlanningOverlay(IReadOnlyList<SnapshotSpan> spans)
+    {
+        var runs = new List<StairRun>(spans.Count);
+        var cells = new HashSet<(int, int)>(CellPairComparer.Instance);
+        const float size = RoadPathfinder.CellSize, half = size / 2f;
+        (int, int) Cell(Vector2 p) => (Mathf.RoundToInt(p.x / size), Mathf.RoundToInt(p.y / size));
+        for (int i = 0; i < spans.Count; i++)
+        {
+            SnapshotSpan s = spans[i];
+            var from = new Vector2(s.FromX, s.FromZ);
+            var to = new Vector2(s.ToX, s.ToZ);
+            float len = Vector2.Distance(from, to);
+            if (!ManualRoadDraft.IsFinite(len) || len < 0.5f) continue;
+            float width = s.Width > 0f && ManualRoadDraft.IsFinite(s.Width) ? s.Width : RoadStairRuns.Width;
+            runs.Add(new StairRun { From = from, To = to, Width = width });
+
+            float reach = Mathf.Max(width * 0.5f, RoadStairRuns.OnRoad);
+            var endA = Cell(from);
+            var endB = Cell(to);
+            int samples = Math.Max(2, Mathf.CeilToInt(len / 2f));
+            for (int k = 0; k <= samples; k++)
+            {
+                Vector2 pt = Vector2.Lerp(from, to, k / (float)samples);
+                for (int cx = Mathf.RoundToInt((pt.x - reach) / size); cx <= Mathf.RoundToInt((pt.x + reach) / size); cx++)
+                    for (int cz = Mathf.RoundToInt((pt.y - reach) / size); cz <= Mathf.RoundToInt((pt.y + reach) / size); cz++)
+                    {
+                        if ((cx, cz) == endA || (cx, cz) == endB) continue;
+                        float dx = Mathf.Max(FloatBits.Abs(pt.x - cx * size) - half, 0f);
+                        float dz = Mathf.Max(FloatBits.Abs(pt.y - cz * size) - half, 0f);
+                        if (dx * dx + dz * dz < reach * reach) cells.Add((cx, cz));
+                    }
+            }
+        }
+        IDisposable round = GoesRound.Using(GoesRound.Part.Staircases, spans);
+        PlanningOverlay? previous = t_overlay;
+        t_overlay = new PlanningOverlay(runs.Count > 0 ? runs.ToArray() : Array.Empty<StairRun>(), cells);
+        System.Threading.Interlocked.Increment(ref s_overlayActive);
+        return new Undoing(() =>
+        {
+            round.Dispose();
+            t_overlay = previous;
+            System.Threading.Interlocked.Decrement(ref s_overlayActive);
+        });
+    }
+
+    /// <summary>Whether the calling thread's planning overlay closes this pathfinding cell for an existing staircase.</summary>
+    internal static bool OverlayBlocksCell(int cellX, int cellZ) =>
+        ActiveOverlay is { StandingCells.Count: > 0 } ov && ov.StandingCells.Contains((cellX, cellZ));
+
     /// <summary>The runs as they are now: a copy taken under the lock islands add under, so a reader never walks a list
     /// being added to. On an island worker, its own island's and untagged runs; off one, all but an island hidden while it
     /// builds (CrossIslandReads).</summary>
@@ -189,7 +254,22 @@ public sealed class StairStructures : IStructureSource
         get
         {
             CrossIslandReads.View view = CrossIslandReads.Capture();
-            lock (s_runs) return SeenRuns(view).ToArray();
+            List<StairRun> seen;
+            lock (s_runs) seen = SeenRuns(view);
+            if (ActiveOverlay is { Runs.Length: > 0 } ov)
+            {
+                for (int i = 0; i < ov.Runs.Length; i++)
+                {
+                    StairRun candidate = ov.Runs[i];
+                    bool dup = false;
+                    for (int j = 0; j < seen.Count; j++)
+                        if (((seen[j].From - candidate.From).sqrMagnitude <= 1f && (seen[j].To - candidate.To).sqrMagnitude <= 1f)
+                            || ((seen[j].From - candidate.To).sqrMagnitude <= 1f && (seen[j].To - candidate.From).sqrMagnitude <= 1f))
+                        { dup = true; break; }
+                    if (!dup) seen.Add(candidate);
+                }
+            }
+            return seen.ToArray();
         }
     }
 
@@ -552,7 +632,7 @@ public sealed class StairStructures : IStructureSource
     private static volatile bool s_anyStanding;
 
     /// <summary>Whether any staircase of the network stands on a pathfinding cell.</summary>
-    internal static bool AnyStanding => s_anyStanding;
+    internal static bool AnyStanding => s_anyStanding || (s_overlayActive > 0 && t_overlay is { StandingCells.Count: > 0 });
 
     /// <summary>Pathfinding cells a staircase of the network stands on (laid, or loaded), its end cells apart: each entry
     /// holds the staircase and whether its walked pieces close the cell to snap/pull/sway (<see cref="StandingCells"/>; false
@@ -712,6 +792,7 @@ public sealed class StairStructures : IStructureSource
     /// <summary>Whether a staircase of the network stands on this pathfinding cell (walked pieces, <see cref="StandingCells"/>).</summary>
     public static bool Standing(int cellX, int cellZ)
     {
+        if (ActiveOverlay is { StandingCells.Count: > 0 } ov && ov.StandingCells.Contains((cellX, cellZ))) return true;
         if (!s_anyStanding || !s_standing.TryGetValue((cellX, cellZ), out var entries)) return false;
         int skipped = 0;
         foreach (var (run, walked) in entries)
@@ -881,6 +962,13 @@ public sealed class StairStructures : IStructureSource
                     break;
                 }
         if (skipped != 0) CrossIslandReads.Skipped(CrossIslandReads.Kind.Staircases, skipped, a);
+        if (found == null && ActiveOverlay is { Runs.Length: > 0 } ov)
+            for (int i = 0; i < ov.Runs.Length; i++)
+            {
+                StairRun run = ov.Runs[i];
+                if ((isEnd(run.From, a) && isEnd(run.To, b)) || (isEnd(run.From, b) && isEnd(run.To, a)))
+                { found = run; break; }
+            }
         return found;
     }
 
@@ -916,19 +1004,26 @@ public sealed class StairStructures : IStructureSource
     /// nothing); then the ground it stands on saved with it and held (<see cref="StructureGround.Measure"/>). Returns how
     /// many were dropped.
     /// </summary>
-    public static int Settle(StairRun run, Func<int, int, float> vertex, IDictionary<string, int>? byPrefab = null)
+    public static int Settle(StairRun run, Func<int, int, float> vertex, IDictionary<string, int>? byPrefab = null) =>
+        Settle(run, vertex, byPrefab, holdGround: true);
+
+    internal static int Settle(StairRun run, Func<int, int, float> vertex, IDictionary<string, int>? byPrefab, bool holdGround)
     {
         int dropped = BuriedPieces.Drop(run, vertex, byPrefab);
         run.Ground.Clear();
         run.Ground.AddRange(StructureGround.Measure(run.Pieces, vertex));
         ChangedAsStored(run);
         // A hidden island's ground is held at its show (FoldStaged): held ground is read by every terrain write.
-        if (!CrossIslandReads.IsHidden(run.Island)) StructureGround.Hold(run.Ground);
+        if (holdGround && !CrossIslandReads.IsHidden(run.Island)) StructureGround.Hold(run.Ground);
         return dropped;
     }
 
     /// <summary>Add a run; the structure plans are recomputed on their next use.</summary>
-    public static void Add(StairRun run)
+    public static void Add(StairRun run) => Add(run, invalidatePlans: true);
+
+    /// <summary>Add a run; callers that incrementally merge into <see cref="StructurePlans"/> pass
+    /// <paramref name="invalidatePlans"/> false so warm full-world structure plans are not wiped.</summary>
+    internal static void Add(StairRun run, bool invalidatePlans)
     {
         run.Island = CrossIslandReads.Tag;
         lock (s_runs)
@@ -940,7 +1035,7 @@ public sealed class StairStructures : IStructureSource
         StairKeepOut.PartsChanged(run.Island);
         RoadNetworkGenerator.IslandNetworkChanged();
         // A hidden island's staircase enters the plans at its show (StructurePlans.IslandShown), never from its worker.
-        if (!CrossIslandReads.IsHidden(run.Island)) StructurePlans.InvalidatePlans();
+        if (invalidatePlans && !CrossIslandReads.IsHidden(run.Island)) StructurePlans.InvalidatePlans();
     }
 
     /// <summary>Canonical ordering of two runs by endpoints.</summary>
@@ -966,7 +1061,23 @@ public sealed class StairStructures : IStructureSource
     public IEnumerable<StructurePiece> Plan(WorldGenerator world, int seed) => PlanWork(world).ToEnd().SelectMany(staircase => staircase);
 
     /// <summary><see cref="Plan"/>'s work, a staircase an item (StructurePlans.PlanSteps).</summary>
-    internal static RoadParallel.SideWork<StairRun, List<StructurePiece>> PlanWork(WorldGenerator world) => new(Runs.ToList(), run => PlanRun(run, world));
+    internal static RoadParallel.SideWork<StairRun, List<StructurePiece>> PlanWork(WorldGenerator world) =>
+        s_kept.Work(Runs.ToList(), world, run => PlanRun(run, world), StandsAsPlanned);
+
+    /// <summary>The staircases' plans, each kept while its layout, its pieces as saved and what is round it, and round those it meets (whose
+    /// posts it shares), are as they were.</summary>
+    private static readonly KeptPlans<StairRun> s_kept = new();
+
+    /// <summary>What a staircase is planned from as it is now: the answer tells later whether all of it still stands so.</summary>
+    internal static Func<bool> StandsAsPlanned(StairRun run)
+    {
+        List<RoadStairRuns.Surroundings> near = MetEnds(run, Runs).Select(met => new RoadStairRuns.Surroundings(met.Item1)).ToList();
+        near.Add(new RoadStairRuns.Surroundings(run));
+        int count = run.Pieces.Count;
+        BuiltStair? saved = BuiltStairs.Of(run);
+        object dresser = Dressing;
+        return () => run.Pieces.Count == count && ReferenceEquals(saved, BuiltStairs.Of(run)) && ReferenceEquals(dresser, Dressing) && near.TrueForAll(round => round.Stand);
+    }
 
     /// <summary>Plans a single staircase run into its held-whole pieces with its <see cref="PlannedSite"/> and
     /// <see cref="StructurePiece.Staircase"/> attached.</summary>
@@ -1016,6 +1127,7 @@ public sealed class StairStructures : IStructureSource
     /// that reads only the shortfall (<see cref="Refusal"/>).</para></summary>
     [ThreadStatic] private static IReadOnlyList<StairRun>? t_dressBeside;
     [ThreadStatic] private static IReadOnlyList<RoadSpatialGrid.PlannedPath>? t_dressRoads;
+    [ThreadStatic] private static RoadRules? t_dressRules;
 
     internal static List<StructurePiece> DressAmong(StairRun run, IEnumerable<StairRun> among, Func<StairRun, Func<float, float, float>> natural,
         Func<int, int, float> finished, StairSupport.Shortfall shortfall, bool? weathered, Func<float, float, Heightmap.Biome>? biomeAt,
@@ -1023,8 +1135,9 @@ public sealed class StairStructures : IStructureSource
     {
         var all = among as IReadOnlyCollection<StairRun> ?? among.ToList();
         // Read among a road not stored yet (Refusal's), or by an island still building, its walks and roads are not the network's
-        // alone: nothing of it is kept.
-        if (t_dressBeside != null || t_dressRoads != null || CrossIslandReads.Me != 0) once = null;
+        // alone, nor by a search among places of its own (GoesRound.Standing), whose ground is not the network's: nothing of it is kept or taken.
+        if (t_dressBeside != null || t_dressRoads != null || CrossIslandReads.Me != 0 || GoesRound.Standing != null) once = null;
+        bool? ownWeathered = weathered ?? (t_dressRules != null ? StructureWear.Enabled(t_dressRules) : (bool?)null);
         List<StructurePiece> Own(StairRun of, StairSupport.Shortfall said)
         {
             List<StructurePiece> Dress(StairSupport.Shortfall into)
@@ -1032,7 +1145,7 @@ public sealed class StairStructures : IStructureSource
 #if ROADS_TESTS
                 System.Threading.Interlocked.Increment(ref s_dressings);
 #endif
-                return KitOf(of).Dress(of, natural(of), finished, weathered, into, MetAtEnds(of, all), biomeAt, ExternalWalkHitFor(of, all, t_dressBeside, t_dressRoads));
+                return KitOf(of).Dress(of, natural(of), finished, ownWeathered, into, MetAtEnds(of, all), biomeAt, ExternalWalkHitFor(of, all, t_dressBeside, t_dressRoads));
             }
             // A staircase a road still being planned would add changes until it is stored.
             return once == null || !all.Contains(of) ? Dress(said) : once.GetOrAdd(of, run => new OwnDressing(run)).Take(Dress, said);
@@ -1088,11 +1201,12 @@ public sealed class StairStructures : IStructureSource
         return new DressedOnceScope(opened: true);
     }
 
-    /// <summary>No dressing is taken again (StructurePlans.ForgetKept).</summary>
+    /// <summary>No dressing and no plan is taken again (StructurePlans.ForgetKept).</summary>
     internal static void ForgetDressings()
     {
         s_keptDressings = new();
         s_keptIn = default;
+        s_kept.Forget();
     }
 
     private sealed class DressedOnceScope : IDisposable
@@ -1110,10 +1224,6 @@ public sealed class StairStructures : IStructureSource
         private readonly RoadStairRuns.Surroundings m_near;
         private List<StructurePiece>? m_pieces;
         private StairSupport.Shortfall? m_said;
-#if ROADS_TESTS
-        /// <summary>How many were laid, not taken as they stood.</summary>
-        internal static int LaidForTests;
-#endif
 
         internal OwnDressing(StairRun run) { m_count = run.Pieces.Count; m_near = new(run); }
 
@@ -1128,9 +1238,6 @@ public sealed class StairStructures : IStructureSource
                 {
                     var said = new StairSupport.Shortfall();
                     m_pieces = dress(said);
-#if ROADS_TESTS
-                    System.Threading.Interlocked.Increment(ref LaidForTests);
-#endif
                     m_said = said;
                 }
                 into.Add(m_said!);
@@ -1179,43 +1286,11 @@ public sealed class StairStructures : IStructureSource
         List<(Vector2 p, float surface)>? joinEnds = null;
         if (checkNet || checkOwn)
         {
-            joinEnds = new List<(Vector2 p, float surface)>();
-            float low = float.PositiveInfinity, high = float.NegativeInfinity;
-            foreach (StructurePiece p in run.Pieces)
-            {
-                if (p.Kind == StructurePieceKind.StairSupport) continue;
-                float s = RoadStairRuns.Surface(p);
-                low = Mathf.Min(low, s); high = Mathf.Max(high, s);
-            }
-            bool flat = high - low <= 0.1f;
-            bool hasEnds = (run.From - run.To).sqrMagnitude > 1e-4f;
-            foreach (StructurePiece p in run.Pieces)
-            {
-                if (p.Kind == StructurePieceKind.StairSupport) continue;
-                float s = RoadStairRuns.Surface(p);
-                if (!(s <= low + 0.1f || s >= high - 0.1f)) continue;
-                var pos = new Vector2(p.Position.x, p.Position.z);
-                if (flat && hasEnds && Vector2.Distance(pos, run.From) > StairLayout.PieceRun && Vector2.Distance(pos, run.To) > StairLayout.PieceRun) continue;
-                joinEnds.Add((pos, s));
-            }
+            joinEnds = JoiningEnds(run);
         }
 
-        bool AtJoiningEnd(in StairKeepOut.Box b)
-        {
-            if (joinEnds == null) return false;
-            foreach (var e in joinEnds)
-                if (Vector2.Distance(b.Centre, e.p) <= RoadStairRuns.JoiningStep && b.High <= e.surface + RoadStairRuns.JunctionHeight)
-                    return true;
-            return false;
-        }
-        bool RoadPointAtJoiningEnd(Vector2 q, float roadH)
-        {
-            if (joinEnds == null) return false;
-            foreach (var e in joinEnds)
-                if (Vector2.Distance(q, e.p) <= RoadStairRuns.JoiningStep && FloatBits.Abs(e.surface - roadH) <= RoadStairRuns.JunctionHeight)
-                    return true;
-            return false;
-        }
+        bool AtJoiningEnd(in StairKeepOut.Box b) => joinEnds != null && ReachesUnder(joinEnds, b);
+        bool RoadPointAtJoiningEnd(Vector2 q, float roadH) => joinEnds != null && RoadMeets(joinEnds, q, roadH);
 
         return (in StairKeepOut.Box b, float ownerUnderside) =>
         {
@@ -1306,7 +1381,7 @@ public sealed class StairStructures : IStructureSource
     /// (<see cref="StructureSites.Refuses"/>), which no record keeps either.</para></summary>
     internal static Func<StairRun, WorldGenerator, List<StructurePiece>> Dresser = (run, world) =>
     {
-        Func<int, int, float> finished = StructureGround.Vertices(world, RoadRules.OfNetwork);
+        Func<int, int, float> finished = StructureGround.Vertices(world, t_dressRules ?? RoadRules.OfNetwork);
         if (FirstUnknown(run, finished) is StructurePiece unknown)
         {
             StructureGround.NotLaid(run, Named(run), unknown);
@@ -1518,19 +1593,9 @@ public sealed class StairStructures : IStructureSource
         return null;
     }
 
-    /// <summary>Whether any dressed support piece of <paramref name="run"/> stands inside the pass-under
-    /// headroom box (RoadStairRuns.RoadHeadroomRange) of a network road (<see cref="RoadSpatialGrid"/>) or of its own road
-    /// (<paramref name="ownRoads"/>), outside its joining ends at the ends' level.</summary>
-    private static bool SupportOnRoad(StairRun run, List<StructurePiece> dressed, IReadOnlyList<RoadSpatialGrid.PlannedPath>? ownRoads, out Vector2 at)
+    /// <summary>A staircase's pieces at its lowest and its highest walk, where a road may meet it: by its ends only where it is all level.</summary>
+    private static List<(Vector2 p, float surface)> JoiningEnds(StairRun run)
     {
-        at = default;
-        bool checkNet = RoadSpatialGrid.IsInitialized;
-        bool checkOwn = ownRoads is { Count: > 0 };
-        if (!checkNet && !checkOwn) return false;
-        var supports = new List<StairKeepOut.Box>();
-        foreach (StructurePiece p in dressed)
-            if (p.Kind == StructurePieceKind.StairSupport) supports.Add(StairKeepOut.BodyOf(p));
-        if (supports.Count == 0) return false;
         var ends = new List<(Vector2 p, float surface)>();
         float low = float.PositiveInfinity, high = float.NegativeInfinity;
         foreach (StructurePiece p in run.Pieces)
@@ -1550,23 +1615,45 @@ public sealed class StairStructures : IStructureSource
             if (flat && hasEnds && Vector2.Distance(pos, run.From) > StairLayout.PieceRun && Vector2.Distance(pos, run.To) > StairLayout.PieceRun) continue;
             ends.Add((pos, s));
         }
-        bool AtJoiningEnd(in StairKeepOut.Box b)
-        {
-            foreach (var e in ends)
-                if (Vector2.Distance(b.Centre, e.p) <= RoadStairRuns.JoiningStep && b.High <= e.surface + RoadStairRuns.JunctionHeight)
-                    return true;
-            return false;
-        }
-        bool RoadPointAtJoiningEnd(Vector2 q, float roadH)
-        {
-            foreach (var e in ends)
-                if (Vector2.Distance(q, e.p) <= RoadStairRuns.JoiningStep && FloatBits.Abs(e.surface - roadH) <= RoadStairRuns.JunctionHeight)
-                    return true;
-            return false;
-        }
+        return ends;
+    }
+
+    /// <summary>Whether a support stands within a joining step of one of <paramref name="ends"/>, no higher than its walk's junction.</summary>
+    private static bool ReachesUnder(List<(Vector2 p, float surface)> ends, in StairKeepOut.Box b)
+    {
+        foreach (var e in ends)
+            if (Vector2.Distance(b.Centre, e.p) <= RoadStairRuns.JoiningStep && b.High <= e.surface + RoadStairRuns.JunctionHeight)
+                return true;
+        return false;
+    }
+
+    /// <summary>Whether a road at <paramref name="q"/>, <paramref name="roadH"/> high, meets the staircase at one of <paramref name="ends"/>.</summary>
+    private static bool RoadMeets(List<(Vector2 p, float surface)> ends, Vector2 q, float roadH)
+    {
+        foreach (var e in ends)
+            if (Vector2.Distance(q, e.p) <= RoadStairRuns.JoiningStep && FloatBits.Abs(e.surface - roadH) <= RoadStairRuns.JunctionHeight)
+                return true;
+        return false;
+    }
+
+    /// <summary>Whether any dressed support piece of <paramref name="run"/> stands inside the pass-under
+    /// headroom box (RoadStairRuns.RoadHeadroomRange) of a network road (<see cref="RoadSpatialGrid"/>) or of its own road
+    /// (<paramref name="ownRoads"/>), outside its joining ends at the ends' level.</summary>
+    private static bool SupportOnRoad(StairRun run, List<StructurePiece> dressed, IReadOnlyList<RoadSpatialGrid.PlannedPath>? ownRoads, out Vector2 at)
+    {
+        at = default;
+        bool checkNet = RoadSpatialGrid.IsInitialized;
+        bool checkOwn = ownRoads is { Count: > 0 };
+        if (!checkNet && !checkOwn) return false;
+        var supports = new List<StairKeepOut.Box>();
+        foreach (StructurePiece p in dressed)
+            if (p.Kind == StructurePieceKind.StairSupport) supports.Add(StairKeepOut.BodyOf(p));
+        if (supports.Count == 0) return false;
+        List<(Vector2 p, float surface)> ends = JoiningEnds(run);
+        bool RoadPointAtJoiningEnd(Vector2 q, float roadH) => RoadMeets(ends, q, roadH);
         foreach (StairKeepOut.Box b in supports)
         {
-            if (AtJoiningEnd(b)) continue;
+            if (ReachesUnder(ends, b)) continue;
             RoadStairRuns.RoadHeadroomRange(b, isSupport: true, out float lowest, out float highest);
             if (checkNet && RoadSpatialGrid.TryGetRoadWithin(b.Centre, RoadStairRuns.OnRoad, out Vector2 netPt, minHeight: lowest, maxHeight: highest))
             {
@@ -1788,17 +1875,32 @@ public sealed class StairStructures : IStructureSource
     /// reached, or one a world built zones of before staircases were saved, which is laid zone by zone so.</summary>
     public static List<StructurePiece> PiecesOf(StairRun run, WorldGenerator world) => BuiltStairs.Of(run)?.PiecesForPlan() ?? Dresser(run, world);
 
+    /// <summary><see cref="PiecesOf(StairRun, WorldGenerator)"/> with explicit <paramref name="rules"/> (e.g. player-road
+    /// <see cref="RoadRules.Weathered"/>) and optional uncommitted <paramref name="ownRoads"/> visible to
+    /// <see cref="ExternalWalkHitFor"/> so background pre-dressing matches post-commit <see cref="RoadSpatialGrid"/> reads.</summary>
+    internal static List<StructurePiece> PiecesOf(StairRun run, WorldGenerator world, RoadRules? rules, IReadOnlyList<RoadSpatialGrid.PlannedPath>? ownRoads = null)
+    {
+        if (rules == null && (ownRoads == null || ownRoads.Count == 0)) return PiecesOf(run, world);
+        RoadRules? prevRules = t_dressRules;
+        IReadOnlyList<RoadSpatialGrid.PlannedPath>? prevRoads = t_dressRoads;
+        if (rules != null) t_dressRules = rules;
+        if (ownRoads != null && ownRoads.Count > 0) t_dressRoads = ownRoads;
+        try { return PiecesOf(run, world); }
+        finally { t_dressRules = prevRules; t_dressRoads = prevRoads; }
+    }
+
     /// <summary>
     /// The pieces of a staircase whose first zone is built now: <paramref name="planned"/>, the pieces of the plan being
     /// laid, else its kit's laid over its layout now (<see cref="Dresser"/>), with this build's kits; saved with the ground its
     /// layout was settled on (<see cref="BuiltStairs.Keep"/>), so every later zone, on this build or a later one, lays the
     /// same pieces on the same ground. A staircase saved already keeps its pieces.
     /// </summary>
-    public static List<StructurePiece> Build(StairRun run, WorldGenerator world, RoadRules rules, List<StructurePiece>? planned = null)
+    public static List<StructurePiece> Build(StairRun run, WorldGenerator world, RoadRules rules, List<StructurePiece>? planned = null,
+        List<GroundPin>? ground = null)
     {
         if (BuiltStairs.Of(run) is BuiltStair built) return built.PiecesForPlan();
         List<StructurePiece> pieces = planned ?? Dresser(run, world);
-        if (pieces.Count > 0) BuiltStairs.Keep(run, KitOf(run), pieces, world, rules);
+        if (pieces.Count > 0) BuiltStairs.Keep(run, KitOf(run), pieces, world, rules, ground);
         return pieces;
     }
 
@@ -1857,13 +1959,19 @@ public sealed class StairStructures : IStructureSource
         float reach = radius + StairLayout.PieceRun;
         foreach (var (run, boxes) in StructurePlans.StairWalks().Near(c, reach))
         {
-            // A row's lanes as one row box with one walker's corridor through its middle (RowsOf, RoadRockPolicy.MinOpening):
-            // rock is cleared for a player to get through, and may overlap the rest of the stair over its tread layer.
-            foreach (StairClearance box in RowsOf(boxes, run.Width, c, reach))
-                if (Vector2.Distance(new Vector2(box.Centre.x, box.Centre.z), c) <= reach)
-                    clearances.Add(new StructureClearance(box.Centre, box.Half, box.YawDegrees, box.Surface, wholeOnly: false, run.KeepsLocationRocks,
-                        RoadRockPolicy.MinOpening * 0.5f));
+            AddClearances(run, boxes, c, reach, clearances);
         }
+    }
+
+    /// <summary>The rock a walker on <paramref name="run"/>, laid or planned, needs cleared, of its walking boxes <paramref name="boxes"/> within
+    /// <paramref name="reach"/> of <paramref name="c"/>: a row's lanes as one row box with one walker's corridor through its middle (RowsOf,
+    /// RoadRockPolicy.MinOpening): rock is cleared for a player to get through, and may overlap the rest of the stair over its tread layer.</summary>
+    internal static void AddClearances(StairRun run, IEnumerable<StairClearance> boxes, Vector2 c, float reach, List<StructureClearance> clearances)
+    {
+        foreach (StairClearance box in RowsOf(boxes, run.Width, c, reach))
+            if (Vector2.Distance(new Vector2(box.Centre.x, box.Centre.z), c) <= reach)
+                clearances.Add(new StructureClearance(box.Centre, box.Half, box.YawDegrees, box.Surface, wholeOnly: false, run.KeepsLocationRocks,
+                    RoadRockPolicy.MinOpening * 0.5f));
     }
 
     /// <summary>A run's stored walking boxes (<paramref name="boxes"/>, <paramref name="width"/> wide) near <paramref name="c"/>, the lanes of one row (boxes abreast: the same heading, surface
@@ -2075,6 +2183,7 @@ public sealed class StairStructures : IStructureSource
             if (byTag(cell.Value) || byPlace(new Vector2(cell.Key.Item1 * RoadPathfinder.CellSize, cell.Key.Item2 * RoadPathfinder.CellSize))) s_cells.TryRemove(cell.Key, out _);
         foreach (int hidden in new List<int>(s_hiddenCells.Keys))
             if (byTag(hidden)) s_hiddenCells.TryRemove(hidden, out _);
+        if (gone.Count == 0 && retag == null) return 0;
         if (neverShown)
         {
             var goneSet = new HashSet<StairRun>(gone);

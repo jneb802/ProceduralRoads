@@ -451,7 +451,7 @@ public class MeanderTests
             System.Collections.Generic.List<UnityEngine.Vector2> swayed = null!;
             System.Func<UnityEngine.Vector2, float> ground = _ => 60f;
             swayed = RoadWiggle.Apply(Straight(-150f, 150f), ground,
-                q => !RoadWater.BuiltDry(ground(q), river(q)), _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
+                q => !RoadWater.BuiltDry(ground(q), river(q), RoadRules.Default), _ => Heightmap.Biome.Meadows, 4f, RoadRules.Default.Sway);
             return swayed;
         }
         float Furthest(System.Collections.Generic.List<UnityEngine.Vector2> line) => line.ConvertAll(q => UnityEngine.Mathf.Abs(q.y)).Max();

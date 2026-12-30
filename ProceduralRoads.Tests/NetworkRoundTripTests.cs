@@ -629,6 +629,49 @@ public sealed class NetworkRoundTripTests : IDisposable
         finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }
 
+    /// <summary>Several hidden islands forgotten together (RoadNetworkGenerator.ForgetStagedIslands, as a road built while they
+    /// are being built stops them) leave every record the network is saved with as it was before any of them, and an island
+    /// not among them as hidden, and as whole, as it was.</summary>
+    [Fact]
+    public void HiddenIslandsForgottenTogetherLeaveTheNetworkAsItWas()
+    {
+        Generate();
+        string[] keys = { "ProceduralRoads_GlobalData", "ProceduralRoads_StartPoints", "ProceduralRoads_Crossings", "ProceduralRoads_StairRuns" };
+        List<byte[]?> Saved() { RoadNetworkGenerator.SaveGlobalRoadData(); return keys.Select(RoadNetworkPersistence.SavedRecord).ToList(); }
+        var before = Saved();
+        Vector2 At(int island) => new(200f + 100f * island, -300f);
+        try
+        {
+            for (int island = 7; island <= 10; island++)
+            {
+                CrossIslandReads.Hide(island);
+                CrossIslandReads.Current = island;
+                try
+                {
+                    var points = new List<Vector2> { At(island), At(island) + new Vector2(40f, 0f) };
+                    RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), 4f, 40f, false));
+                    RoadNetworkGenerator.RecordStart(points[0], $"Road {island}");
+                }
+                finally { CrossIslandReads.Current = 0; }
+            }
+            int[] gone = { 7, 8, 10 };
+            RoadNetworkGenerator.ForgetStagedIslands(gone.Select(t => (t, (Func<Vector2, bool>)(_ => false), false)).ToList());
+            foreach (int island in gone) CrossIslandReads.Discard(island);
+            Assert.Equal(before, Saved());
+            Assert.True(CrossIslandReads.IsHidden(9));
+
+            RoadSpatialGrid.FoldStaged(9);
+            RoadNetworkGenerator.FoldStagedStarts(9);
+            CrossIslandReads.Show(9);
+            Assert.Contains(RoadNetworkGenerator.GetRoadStartPoints(), s => s.label == "Road 9");
+            Assert.DoesNotContain(RoadNetworkGenerator.GetRoadStartPoints(), s => s.label is "Road 7" or "Road 8" or "Road 10");
+            Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(At(9).x, 0f, At(9).y), 5f));
+            foreach (int island in gone)
+                Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(At(island).x, 0f, At(island).y), 5f));
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
     // ---- The staged queue's record (StagedQueueRecord) ----
 
     /// <summary>The staged queue's record reads back as written: every setting of the run (a float, a flags enum, a list of

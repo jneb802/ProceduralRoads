@@ -153,6 +153,29 @@ public sealed class GridPublicationTests : IDisposable
         Assert.Empty(RoadSpatialGrid.GetRoadPointsInZone(new Vector2s(20, 20)));
     }
 
+    /// <summary>The finished ground under a staircase's cuts is the lowest any cut of its zone asks for, at every vertex: the
+    /// writer and its predictor read a row's nearby points alone (RoadTerrainModifier.NearRow), and that leaves none out.</summary>
+    [Fact]
+    public void TheGroundUnderManyCutsIsTheLowestAnyOfThemAsksFor()
+    {
+        var random = new System.Random(7);
+        var cuts = new List<Vector3>();
+        for (int i = 0; i < 160; i++)
+            cuts.Add(new Vector3((float)random.NextDouble() * 60f - 30f, 22f + (float)random.NextDouble() * 9f, (float)random.NextDouble() * 60f - 30f));
+        RoadSpatialGrid.CommitCuts(cuts, StairLayout.CutRadius * 2f);
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        var finished = RoadTerrainModifier.FinishedGround((_, _) => 30, TestRecord.Current);
+        int lowered = 0;
+        for (int x = -31; x <= 31; x++)
+            for (int z = -31; z <= 31; z++)
+            {
+                float expected = RoadTerrainModifier.GroundAfterCuts(30f, cuts, x, z);
+                Assert.Equal(expected, finished(x, z), 3);
+                if (expected < 30f) lowered++;
+            }
+        Assert.InRange(lowered, 500, 63 * 63);
+    }
+
     [Fact]
     public void EmptyAuxiliaryPublicationsDoNotInitializeOrChangeTheEmptyNetwork()
     {

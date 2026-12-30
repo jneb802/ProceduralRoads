@@ -46,7 +46,7 @@ public sealed class DevCommandsGateTests
     {
         Assert.Contains("static partial void RegisterThem()\n    {\n        if (!Commands) return;\n        ConsoleCommands.RegisterDevCommands();", Source("Debug", "DevBuild.Commands.cs"));
         string dev = Source("Debug", "ConsoleCommands.Debug.cs"), players = Source();
-        foreach (string name in new[] { "road_debug", "road_owner", "road_bake", "road_zone_report", "road_crossings", "road_bridges", "road_bridge_repairs", "road_location", "road_ends" })
+        foreach (string name in new[] { "road_debug", "road_owner", "road_bake", "road_zone_report", "road_crossings", "road_bridges", "road_bridge_repairs", "road_location", "road_ends", "road_extend_status" })
         {
             string registered = $"\"{name}\",";
             Assert.Single(Regex.Matches(dev, Regex.Escape(registered)));

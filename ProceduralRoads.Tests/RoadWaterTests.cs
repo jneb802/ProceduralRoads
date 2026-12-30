@@ -44,14 +44,14 @@ public class RoadWaterTests
         var world = new Bands();
         using var scope = new ValheimWorldScope().WithWorld(world);
         world.Height = 31f;
-        Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, Meadow));
-        Assert.Equal(RoadWater.Kind.River, RoadWater.At(world, River));
+        Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, Meadow, TestRecord.Current));
+        Assert.Equal(RoadWater.Kind.River, RoadWater.At(world, River, TestRecord.Current));
         world.Height = 29f;
-        Assert.Equal(RoadWater.Kind.Waded, RoadWater.At(world, Swamp));
-        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Swamp, wade: false));
-        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Meadow));
+        Assert.Equal(RoadWater.Kind.Waded, RoadWater.At(world, Swamp, TestRecord.Current));
+        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Swamp, TestRecord.Current, wade: false));
+        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Meadow, TestRecord.Current));
         world.Height = 27f;
-        Assert.Equal(RoadWater.Kind.Deep, RoadWater.At(world, Swamp));
+        Assert.Equal(RoadWater.Kind.Deep, RoadWater.At(world, Swamp, TestRecord.Current));
     }
 
     /// <summary>Named case Walked: the search and the shore fill walk a swamp's shallows only where fords are on (the
@@ -61,9 +61,9 @@ public class RoadWaterTests
     {
         var world = new Bands { Height = 29f };
         using var scope = new ValheimWorldScope().WithWorld(world);
-        Assert.True(RoadWater.Walked(world, Swamp));
-        Assert.False(RoadWater.Walked(world, Swamp, wade: false));
-        Assert.False(RoadWater.Walked(world, Meadow));
+        Assert.True(RoadWater.Walked(world, Swamp, TestRecord.Current));
+        Assert.False(RoadWater.Walked(world, Swamp, TestRecord.Current, wade: false));
+        Assert.False(RoadWater.Walked(world, Meadow, TestRecord.Current));
         Assert.Equal(RoadConstants.DeepWaterHeight, RoadWater.Floor(world, Swamp));
         Assert.Equal(RoadConstants.ShallowWaterHeight, RoadWater.Floor(world, Swamp, wade: false));
         // The shore fill asks the same test, the fords switch included.
@@ -83,11 +83,11 @@ public class RoadWaterTests
     {
         var world = new Bands { Height = 29f };
         using var scope = new ValheimWorldScope().WithWorld(world);
-        Assert.True(RoadWater.Walked(world, Swamp));
+        Assert.True(RoadWater.Walked(world, Swamp, TestRecord.Current));
         Assert.False(RoadWater.BuiltDry(29f));
         Assert.True(RoadWater.BuiltDry(RoadConstants.ShallowWaterHeight));
-        Assert.False(RoadWater.BuiltDry(31f, 0.6f));
-        Assert.True(RoadWater.BuiltDry(31f, 0.4f));
+        Assert.False(RoadWater.BuiltDry(31f, 0.6f, TestRecord.Current));
+        Assert.True(RoadWater.BuiltDry(31f, 0.4f, TestRecord.Current));
     }
 
     /// <summary>Named case LandingFloorFor: a crossing lands, a road ends and an island's land is a bank clearance over
@@ -132,16 +132,16 @@ public class RoadWaterTests
         var p = new Vector2(5f, 4f);
         Assert.True(world.GetHeight(p.x, p.y) < RoadConstants.ShallowWaterHeight, "the generator reads it under water");
         Assert.Equal(36.3f, RoadWater.Ground(world, p), 3);
-        Assert.True(RoadWater.BuiltDry(world, p));
-        Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, p));
+        Assert.True(RoadWater.BuiltDry(world, p, TestRecord.Current));
+        Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, p, TestRecord.Current));
         Assert.True(RoadWater.OnLand(world, p));
         Assert.False(RoadShoreFill.Wet(world, p));
 
         // The other way: raw 31 m inside corners rendered at 29 m is water.
         world.Inner = Heightmap.Biome.Meadows; world.Outer = Heightmap.Biome.Plains; world.InnerHeight = 31f; world.OuterHeight = 29f;
         Assert.True(world.GetHeight(p.x, p.y) >= RoadConstants.ShallowWaterHeight);
-        Assert.False(RoadWater.BuiltDry(world, p));
-        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, p));
+        Assert.False(RoadWater.BuiltDry(world, p, TestRecord.Current));
+        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, p, TestRecord.Current));
     }
 
     /// <summary>Real water stays water: ground the game renders under the shallow line is wet whatever reads it.</summary>
@@ -151,8 +151,8 @@ public class RoadWaterTests
         var world = new Patch { Outer = Heightmap.Biome.Meadows, Inner = Heightmap.Biome.Meadows, OuterHeight = 29f, InnerHeight = 29f };
         using var scope = new ValheimWorldScope().WithWorld(world);
         var p = new Vector2(5f, 4f);
-        Assert.False(RoadWater.BuiltDry(world, p));
-        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, p));
+        Assert.False(RoadWater.BuiltDry(world, p, TestRecord.Current));
+        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, p, TestRecord.Current));
         Assert.False(RoadWater.OnLand(world, p));
         Assert.True(RoadShoreFill.Wet(world, p));
     }
@@ -172,9 +172,9 @@ public class RoadWaterTests
             PlacedLocations.Ready(new PlacedLocation { Record = new PlacedLocationRecord { Prefab = "Test", Centre = centre }, Ground = (_, _) => 33f });
             var inside = centre + new Vector2(6f, 3f);
             Assert.Equal(33f, RoadWater.Ground(world, inside));
-            Assert.True(RoadWater.BuiltDry(world, inside));
-            Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, inside));
-            Assert.False(RoadWater.BuiltDry(world, centre + new Vector2(60f, 0f)));
+            Assert.True(RoadWater.BuiltDry(world, inside, TestRecord.Current));
+            Assert.Equal(RoadWater.Kind.Dry, RoadWater.At(world, inside, TestRecord.Current));
+            Assert.False(RoadWater.BuiltDry(world, centre + new Vector2(60f, 0f), TestRecord.Current));
         }
         finally
         {

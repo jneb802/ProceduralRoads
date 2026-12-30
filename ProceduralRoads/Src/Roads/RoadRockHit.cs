@@ -3,21 +3,19 @@ using System.Collections.Generic;
 
 namespace ProceduralRoads;
 
-/// <summary>What a judged object is to the road: cleared, kept, or kept because another peer owns it. Decisions read this;
-/// <see cref="RoadRockHit.Verdict"/> is the log's wording.</summary>
-internal enum RoadRockHitKind { Keep, KeepNotOwner, Clear }
-
 /// <summary>
 /// What the rock pass (RoadRockProbe) decided about one object in the clearance boxes: judged once, by the first box to meet
 /// it (<see cref="Judged"/>), and looked at again by every later one (<see cref="Revisited"/>). How it is then taken is
-/// <see cref="RoadRockPolicy.HowTaken"/>'s alone.
+/// <see cref="RoadRockPolicy.HowTaken"/>'s alone, and whether this peer is the one to take it <see cref="RoadRockPolicy.LeftToItsOwner"/>'s:
+/// who owns a rock is no part of what it is to the road. <see cref="Verdict"/> is the log's wording.
 /// </summary>
 internal readonly struct RoadRockHit
 {
     public readonly string Name, Verdict;
     public readonly float Size;
     public readonly bool Listed;
-    public readonly RoadRockHitKind Kind;
+    /// <summary>The road's clearing takes it.</summary>
+    public readonly bool Clears;
     /// <summary>A deck's clearance takes it, whatever the road's rule (<see cref="RoadRockPolicy.DeckTakes"/>).</summary>
     public readonly bool DeckTakes;
     /// <summary>It stands in a location's protected area (RoadLocationProtection): an approach to the location may keep it as its own.</summary>
@@ -32,15 +30,25 @@ internal readonly struct RoadRockHit
     /// <summary>Rooted in a zone generated with the network, its far side reaching a zone explored before it
     /// (<see cref="RoadRockPolicy.OldLand.FarSide"/>): carved, never removed whole, nothing taken in the explored zone.</summary>
     public readonly bool FarSideInOldLand;
+    /// <summary>Kept only because its network view is not valid now: with one the road's clearing would take it, or a deck's.</summary>
+    private readonly bool m_clearsOnceLoaded, m_deckTakesOnceLoaded;
 
-    public RoadRockHit(string name, string verdict, float size, bool listed, RoadRockHitKind kind = RoadRockHitKind.Keep,
-        bool deckTakes = false, bool inLocationArea = false, bool locationStakes = false, bool structure = false, bool farSideInOldLand = false)
+    public RoadRockHit(string name, string verdict, float size, bool listed, bool clears = false,
+        bool deckTakes = false, bool inLocationArea = false, bool locationStakes = false, bool structure = false, bool farSideInOldLand = false,
+        bool clearsOnceLoaded = false, bool deckTakesOnceLoaded = false)
     {
-        Name = name; Verdict = verdict; Size = size; Listed = listed; Kind = kind; DeckTakes = deckTakes; InLocationArea = inLocationArea;
+        Name = name; Verdict = verdict; Size = size; Listed = listed; Clears = clears; DeckTakes = deckTakes; InLocationArea = inLocationArea;
         LocationStakes = locationStakes; Structure = structure; FarSideInOldLand = farSideInOldLand;
+        m_clearsOnceLoaded = clearsOnceLoaded; m_deckTakesOnceLoaded = deckTakesOnceLoaded;
     }
 
-    public bool Clears => Kind == RoadRockHitKind.Clear;
+    /// <summary>Whether the pass will have this rock to take once its network view is valid, <paramref name="onDeck"/> where a deck meets it: its zone is looked at again.</summary>
+    public bool AwaitsItsView(bool onDeck) => m_clearsOnceLoaded || (onDeck && m_deckTakesOnceLoaded);
+
+    /// <summary>What the pass does with this rock, <paramref name="onDeck"/> where a deck meets it: whether it goes by the deck's rule, how it is taken
+    /// (<see cref="RoadRockPolicy.HowTaken"/>), and whether it <see cref="AwaitsItsView"/>.</summary>
+    public (bool byDeck, RoadRockPolicy.Taking taking, bool awaits) Decided(bool onDeck, bool networked) =>
+        (onDeck && DeckTakes, RoadRockPolicy.HowTaken(Clears, DeckTakes, onDeck, Size, networked, LocationStakes, Structure, FarSideInOldLand), AwaitsItsView(onDeck));
 
     /// <summary>
     /// A rock the first box meets, as it stands to the land explored before the network (<paramref name="oldLand"/>,
@@ -65,8 +73,8 @@ internal readonly struct RoadRockHit
     /// <summary>This judgement of a rock whose far side reaches a zone explored before the network
     /// (<see cref="RoadRockPolicy.OldLand.FarSide"/>): taken as judged but never whole (<see cref="RoadRockPolicy.HowTaken"/>),
     /// its line saying so; listed as judged (a known rock is), so a keep is logged once and a carve as every carve.</summary>
-    public RoadRockHit WithFarSideInOldLand() => new RoadRockHit(Name, Verdict + "; " + RoadRockPolicy.FarSideNote, Size, Listed, Kind,
-        DeckTakes, InLocationArea, LocationStakes, Structure, farSideInOldLand: true);
+    public RoadRockHit WithFarSideInOldLand() => new RoadRockHit(Name, Verdict + "; " + RoadRockPolicy.FarSideNote, Size, Listed, Clears,
+        DeckTakes, InLocationArea, LocationStakes, Structure, farSideInOldLand: true, m_clearsOnceLoaded, m_deckTakesOnceLoaded);
 
     /// <summary>The verdict on a viaduct pier's rock the pass carves (<see cref="Judged"/>'s <c>structure</c>).</summary>
     public const string CarvedAsStructure = "a viaduct pier's rock outside its virtual pier: carve";
@@ -77,56 +85,53 @@ internal readonly struct RoadRockHit
     /// A rock as the first box to meet it judges it, by the clearing rules (<see cref="RoadRockPolicy.CanClear"/>,
     /// <see cref="RoadRockPolicy.CanClearMistlands"/>, <see cref="RoadRockPolicy.DeckTakes"/>) under each of its
     /// <paramref name="policyNames"/> (<see cref="RoadRockPolicy.PolicyNames"/>). <paramref name="keptOnApproach"/>: why the
-    /// location keeps it on this box's approach (LocationRock.KeptAt), or null: a location's rock, a location's part, a player's piece
-    /// and another peer's rock are taken by no rule, a deck's neither. The one exception, a Location's stakes
+    /// location keeps it on this box's approach (LocationRock.KeptAt), or null: a location's rock, a location's part and a player's
+    /// piece are taken by no rule, a deck's neither. The one exception, a Location's stakes
     /// (<see cref="LocationRock.ClearedForAWay"/>, the one owner of which Location pieces a way may clear): taken whole by any box
-    /// that meets them, a Location's part or not, unless a player placed them (<paramref name="piece"/>: placed by a player) or
-    /// another peer owns them. Where a road or staircase goes through the spikes, the spikes go.
+    /// that meets them, a Location's part or not, unless a player placed them (<paramref name="piece"/>: placed by a
+    /// player). Where a road or staircase goes through the spikes, the spikes go.
     /// <paramref name="structure"/>: one of the network's own structure pieces (its ZDO carries StructurePlans.MarkerHash),
     /// such as a viaduct pier's rock (StructurePieceKind.ViaductRock), which the pier stands on: kept by
     /// every rule, a deck's too, never carved. The pier continued down
     /// through its rock is a body every walk keeps out of (DvergrViaduct.VirtualPier), so a box meeting the rock meets it
     /// outside that column: carved by the one carve as any rock (RoadRockCarve.Carve, its chunks in the boxes and what that
-    /// cuts off), never removed whole and never by a deck's rule (<see cref="Structure"/>), where this peer owns it.
+    /// cuts off), never removed whole and never by a deck's rule (<see cref="Structure"/>).
     /// </summary>
     public static RoadRockHit Judged(string name, float size, IEnumerable<string> policyNames,
         ICollection<string> natural, bool mist, bool cliffs, bool locationChild, bool inLocationArea, string? keptOnApproach,
-        bool piece, bool hasView, bool validView, bool owned, bool structure = false)
+        bool piece, bool hasView, bool validView, bool structure = false)
     {
         if (structure)
-            return validView && owned
-                ? new RoadRockHit(name, CarvedAsStructure, size, false, RoadRockHitKind.Clear, inLocationArea: inLocationArea, structure: true)
-                : new RoadRockHit(name, validView ? "keep: not owner" : "keep: not loaded (no valid network view)", size, false,
-                    validView ? RoadRockHitKind.KeepNotOwner : RoadRockHitKind.Keep, inLocationArea: inLocationArea, structure: true);
+            return new RoadRockHit(name, validView ? CarvedAsStructure : "keep: not loaded (no valid network view)", size, false, validView,
+                inLocationArea: inLocationArea, structure: true, clearsOnceLoaded: !validView);
         if (LocationRock.ClearedForAWay(name))
         {
-            bool free = !piece && (!hasView || (validView && owned));
+            bool free = !piece && (!hasView || validView);
             string why = free ? "a Location's stakes in the way: remove whole" : piece ? "keep: player piece"
-                : hasView && !validView ? "keep: not loaded (no valid network view)" : "keep: not owner";
-            RoadRockHitKind stakes = free ? RoadRockHitKind.Clear : piece || !validView ? RoadRockHitKind.Keep : RoadRockHitKind.KeepNotOwner;
-            return new RoadRockHit(name, why, size, false, stakes, inLocationArea: inLocationArea, locationStakes: true);
+                : "keep: not loaded (no valid network view)";
+            return new RoadRockHit(name, why, size, false, free, inLocationArea: inLocationArea, locationStakes: true, clearsOnceLoaded: !free && !piece);
         }
         bool protectedLocation = locationChild || keptOnApproach != null;
-        bool listed = false, ok = false, deckTakes = false;
+        // Judged as with a valid view, then kept while it has none.
+        bool listed = false, ok = false, deckTakes = false, loaded = !hasView || validView;
         foreach (string judged in policyNames)
         {
             listed |= RoadRockPolicy.IsNaturalBoulder(judged) || RoadRockPolicy.IsMistlandsRock(judged, mist, cliffs);
-            ok |= RoadRockPolicy.CanClear(judged, natural.Contains(judged), protectedLocation, piece, hasView, validView, owned) ||
-                RoadRockPolicy.CanClearMistlands(judged, mist, cliffs, natural.Contains(judged), protectedLocation, piece, hasView, validView, owned);
-            deckTakes |= RoadRockPolicy.DeckTakes(judged, mist, cliffs, protectedLocation, piece, hasView, validView, owned);
+            ok |= RoadRockPolicy.CanClear(judged, natural.Contains(judged), protectedLocation, piece, hasView, validView: true) ||
+                RoadRockPolicy.CanClearMistlands(judged, mist, cliffs, natural.Contains(judged), protectedLocation, piece, hasView, validView: true);
+            deckTakes |= RoadRockPolicy.DeckTakes(judged, mist, cliffs, protectedLocation, piece, hasView, validView: true);
         }
+        bool clearsOnceLoaded = ok && !loaded, deckOnceLoaded = deckTakes && !loaded;
+        ok &= loaded;
+        deckTakes &= loaded;
         string verdict = ok ? (inLocationArea ? "boulder in a location area: carve the road through it" : "boulder: clear") :
             !listed ? (RoadRockPolicy.IsMistlandsBoulder(name) ? "keep: Mistlands rock (add 'mist' to include)" :
                 RoadRockPolicy.IsMistlandsCliff(name) ? "keep: Mistlands cliff (add 'cliffs' to include)" : "keep: not a listed natural boulder") :
             locationChild ? "keep: part of a location" :
             keptOnApproach != null ? KeptForApproach(keptOnApproach) :
             piece ? "keep: player piece" :
-            hasView && !validView ? "keep: not loaded (no valid network view)" :
-            hasView && !owned ? "keep: not owner" : "keep: vegetation rule";
-        RoadRockHitKind kind = ok ? RoadRockHitKind.Clear
-            : listed && !protectedLocation && !piece && hasView && !owned ? RoadRockHitKind.KeepNotOwner
-            : RoadRockHitKind.Keep;
-        return new RoadRockHit(name, verdict, size, listed, kind, deckTakes, inLocationArea);
+            hasView && !validView ? "keep: not loaded (no valid network view)" : "keep: vegetation rule";
+        return new RoadRockHit(name, verdict, size, listed, ok, deckTakes, inLocationArea, clearsOnceLoaded: clearsOnceLoaded, deckTakesOnceLoaded: deckOnceLoaded);
     }
 
     /// <summary>
@@ -138,7 +143,7 @@ internal readonly struct RoadRockHit
     /// </summary>
     public RoadRockHit Revisited<T>(bool keepsLocationRocks, T rock, Func<T, string?> keptOnApproach)
     {
-        if (LocationStakes || !keepsLocationRocks || !InLocationArea || !(Clears || DeckTakes)) return this;
+        if (LocationStakes || !keepsLocationRocks || !InLocationArea || !(Clears || DeckTakes || AwaitsItsView(onDeck: true))) return this;
         string? why = keptOnApproach(rock);
         return why == null ? this : new RoadRockHit(Name, KeptForApproach(why), Size, Listed);
     }

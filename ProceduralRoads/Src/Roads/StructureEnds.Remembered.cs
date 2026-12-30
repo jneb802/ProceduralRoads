@@ -52,7 +52,7 @@ public static partial class StructureEnds
         private int m_island, m_fromIndex, m_toIndex, m_raiseAtMost;
         private Vector2 m_fromBank, m_toBank, m_center, m_direction, m_fairwayCenter;
         private Vector2? m_fromLand, m_toLand, m_shallowSite;
-        private bool m_shallow, m_shared, m_invalid, m_valleyJump, m_onTops, m_endsToWater;
+        private bool m_shallow, m_shared, m_invalid, m_valleyJump, m_onTops, m_endsToWater, m_noBoatLane;
         private bool m_fromEarthwork, m_toEarthwork, m_fromPad, m_toPad, m_fromStands, m_toStands, m_fromShared, m_toShared, m_fromRowStairs, m_toRowStairs;
         private string? m_shallowNote;
         private float m_wetLength, m_width, m_waterLevel, m_riverbedHeight, m_fairwayWidth;
@@ -69,7 +69,7 @@ public static partial class StructureEnds
             m_kind = c.Kind, m_style = c.Style, m_island = c.Island, m_fromIndex = c.FromIndex + indexOffset, m_toIndex = c.ToIndex + indexOffset,
             m_fromBank = c.FromBank, m_toBank = c.ToBank, m_fromLand = c.FromLand, m_toLand = c.ToLand,
             m_shallow = c.Shallow, m_shared = c.Shared, m_invalid = c.Invalid, m_shallowNote = c.ShallowNote,
-            m_shallowSite = c.ShallowSite, m_wetLength = c.WetLength, m_valleyJump = c.ValleyJump, m_onTops = c.OnTops, m_endsToWater = c.EndsToWater, m_kit = c.Kit,
+            m_shallowSite = c.ShallowSite, m_wetLength = c.WetLength, m_valleyJump = c.ValleyJump, m_onTops = c.OnTops, m_endsToWater = c.EndsToWater, m_noBoatLane = c.NoBoatLane, m_kit = c.Kit,
             m_fromEnd = c.FromEnd, m_toEnd = c.ToEnd, m_raiseAtMost = c.RaiseAtMost,
             m_fromRaised = Copy(c.FromRaised), m_toRaised = Copy(c.ToRaised), m_searched = Copy(c.Searched),
             m_fromEarthwork = c.FromEarthwork, m_toEarthwork = c.ToEarthwork, m_fromPad = c.FromPad, m_toPad = c.ToPad,
@@ -88,7 +88,7 @@ public static partial class StructureEnds
             c.Kind = m_kind; c.Style = m_style; c.Island = m_island; c.FromIndex = m_fromIndex + indexOffset; c.ToIndex = m_toIndex + indexOffset;
             c.FromBank = m_fromBank; c.ToBank = m_toBank; c.FromLand = m_fromLand; c.ToLand = m_toLand;
             c.Shallow = m_shallow; c.Shared = m_shared; c.Invalid = m_invalid; c.ShallowNote = m_shallowNote;
-            c.ShallowSite = m_shallowSite; c.WetLength = m_wetLength; c.ValleyJump = m_valleyJump; c.OnTops = m_onTops; c.EndsToWater = m_endsToWater; c.Kit = m_kit;
+            c.ShallowSite = m_shallowSite; c.WetLength = m_wetLength; c.ValleyJump = m_valleyJump; c.OnTops = m_onTops; c.EndsToWater = m_endsToWater; c.NoBoatLane = m_noBoatLane; c.Kit = m_kit;
             c.FromEnd = m_fromEnd; c.ToEnd = m_toEnd; c.RaiseAtMost = m_raiseAtMost;
             c.FromRaised = Copy(m_fromRaised); c.ToRaised = Copy(m_toRaised); c.Searched = Copy(m_searched);
             c.FromEarthwork = m_fromEarthwork; c.ToEarthwork = m_toEarthwork; c.FromPad = m_fromPad; c.ToPad = m_toPad;
@@ -109,7 +109,7 @@ public static partial class StructureEnds
             && Exact(m_direction, o.m_direction) && Exact(m_fairwayCenter, o.m_fairwayCenter)
             && Exact(m_fromLand, o.m_fromLand) && Exact(m_toLand, o.m_toLand) && Exact(m_shallowSite, o.m_shallowSite)
             && m_shallow == o.m_shallow && m_shared == o.m_shared && m_invalid == o.m_invalid && m_valleyJump == o.m_valleyJump
-            && m_onTops == o.m_onTops && m_endsToWater == o.m_endsToWater
+            && m_onTops == o.m_onTops && m_endsToWater == o.m_endsToWater && m_noBoatLane == o.m_noBoatLane
             && m_fromEarthwork == o.m_fromEarthwork && m_toEarthwork == o.m_toEarthwork && m_fromPad == o.m_fromPad && m_toPad == o.m_toPad
             && m_fromStands == o.m_fromStands && m_toStands == o.m_toStands && m_fromShared == o.m_fromShared && m_toShared == o.m_toShared
             && m_fromRowStairs == o.m_fromRowStairs && m_toRowStairs == o.m_toRowStairs

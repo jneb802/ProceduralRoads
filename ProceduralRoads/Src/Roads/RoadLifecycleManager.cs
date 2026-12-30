@@ -46,6 +46,14 @@ public static partial class RoadLifecycleManager
         RoadClearAreaManager.ClearCache();
         RoadTerrainModifier.ResetForWorld();
         RoadNetworkSync.Reset();
+        PlayerRoadLedger.Reset();
+        PlayerRoadSettings.Reset();
+#if !ROADS_TESTS
+        PlayerRoadClientPlanner.Reset();
+        PlayerRoadSync.Reset();
+        PlayerRoadPreview.Clear();
+        RoadSuppliesComponent.DestroyRopeAssets();
+#endif
 
         DevBuild.Say("Road data cleared on world unload");
     }
@@ -347,14 +355,15 @@ public static partial class RoadLifecycleManager
         if (RoadNetworkGenerator.NetworkDirty)
         {
             RoadNetworkGenerator.SaveGlobalRoadData();
-            // The bridge pieces still owed too where that saved no network (a released build's).
+            // Always flush StructureAppendQueue atomically even if SaveGlobalRoadData skipped (e.g. format-1 save).
             if (StructureAppendQueue.Dirty)
                 RoadNetworkGenerator.SaveBridgeZones();
         }
         else
         {
             // A loaded network is unchanged, but the zones that got their
-            // bridge pieces this session must be remembered.
+            // bridge pieces this session (and any dirty StructureAppendQueue / commit log / player ledger)
+            // must be flushed atomically in this save pass.
             RoadNetworkGenerator.SaveBridgeZones();
         }
         // Either way, the zones whose vegetation now matches the roads, and

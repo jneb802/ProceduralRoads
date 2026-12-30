@@ -83,12 +83,84 @@ public static class BiomeBlendedHeight
     /// point (a vertex's height where the point is one), memoised while a generation's workers run.</summary>
     private static float AtPoint(float wx, float wy, WorldGenerator worldGen, Corners? corners)
     {
+        if (t_kept is { } kept && ReferenceEquals(kept.World, worldGen) && Mathf.Floor(wx) == wx && Mathf.Floor(wy) == wy)
+            return kept.At((int)wx, (int)wy, corners);
         // While a generation's workers run in this world: a point this thread read before, the height it read, to the bit (Heights).
         HeightsWindow? window = System.Threading.Volatile.Read(ref s_heightsWindow);
         if (window == null || !ReferenceEquals(window.World, worldGen)) return Blend(wx, wy, worldGen, corners);
         Heights? memo = t_heights;
         if (memo == null || memo.Released) t_heights = memo = new Heights();
         return memo.Get(wx, wy, worldGen, corners);
+    }
+
+    /// <summary>
+    /// The ground at whole-metre vertices read by the searches of one survey, kept from one to the next and shared by those at work at
+    /// once: they read much of it again as the player's aim moves. A height is a fact of the world and the vertex alone, whatever the
+    /// network, so what is kept is never out of date in its world. In tiles, at most <see cref="MostTiles"/> (16 MB); full, it starts
+    /// again. A thread that finds none reads the world and keeps it: two that do write the same height.
+    /// </summary>
+    internal sealed class KeptGround
+    {
+        private const int Side = 64;
+        internal const int MostTiles = 1024;
+        internal readonly WorldGenerator World;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, float[]> m_tiles = new();
+        private int m_count;
+        internal KeptGround(WorldGenerator world) => World = world;
+        internal int Tiles => m_tiles.Count;
+
+        internal float At(int x, int z, Corners? corners)
+        {
+            int tx = SharedTerrain.FloorDiv(x, Side), tz = SharedTerrain.FloorDiv(z, Side);
+            long key = ((long)tx << 32) | (uint)tz;
+            if (!m_tiles.TryGetValue(key, out float[]? tile))
+            {
+                tile = new float[Side * Side];
+                for (int i = 0; i < tile.Length; i++) tile[i] = float.NaN;
+                if (m_tiles.TryAdd(key, tile))
+                {
+                    if (System.Threading.Interlocked.Increment(ref m_count) > MostTiles)
+                    {
+                        m_tiles.Clear();
+                        System.Threading.Interlocked.Exchange(ref m_count, 0);
+                    }
+                }
+                else if (m_tiles.TryGetValue(key, out float[]? theirs)) tile = theirs;
+            }
+            int at = (z - tz * Side) * Side + (x - tx * Side);
+            float height = System.Threading.Volatile.Read(ref tile[at]);
+            if (!float.IsNaN(height)) return height;
+            height = Blend(x, z, World, corners);
+            System.Threading.Volatile.Write(ref tile[at], height);
+            return height;
+        }
+    }
+
+    private static volatile KeptGround? s_kept;
+    [System.ThreadStatic] private static KeptGround? t_kept;
+
+    /// <summary>A survey in <paramref name="world"/> goes on: its searches (<see cref="ReadingKeptGround"/>) keep the ground they read.</summary>
+    internal static void KeepGround(WorldGenerator world)
+    {
+        if (s_kept is not { } kept || !ReferenceEquals(kept.World, world)) s_kept = new KeptGround(world);
+    }
+
+    /// <summary>The survey ended: a search still at work lets go of the ground as it ends.</summary>
+    internal static void LetGoOfGround() => s_kept = null;
+
+    /// <summary>This thread reads and keeps the survey's ground, where one goes on (<see cref="KeepGround"/>), until disposed.</summary>
+    internal static KeptScope ReadingKeptGround()
+    {
+        var scope = new KeptScope(t_kept);
+        t_kept = s_kept;
+        return scope;
+    }
+
+    internal readonly struct KeptScope : System.IDisposable
+    {
+        private readonly KeptGround? m_before;
+        internal KeptScope(KeptGround? before) => m_before = before;
+        public void Dispose() => t_kept = m_before;
     }
 
     [System.ThreadStatic] private static Heights? t_heights;

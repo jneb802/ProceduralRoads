@@ -49,7 +49,7 @@ internal sealed class WrittenGround
             Painted == o.Painted && Paint.r == o.Paint.r && Paint.g == o.Paint.g && Paint.b == o.Paint.b && Paint.a == o.Paint.a;
 
         /// <summary>The change to the ground the game applies (TerrainComp.ApplyToHeightmap).</summary>
-        private float Shown => Mathf.Clamp(Level + Smooth, RoadConstants.TerrainDeltaMin, RoadConstants.TerrainDeltaMax);
+        internal float Shown => Mathf.Clamp(Level + Smooth, RoadConstants.TerrainDeltaMin, RoadConstants.TerrainDeltaMax);
 
         /// <summary>The game reads the paint it paints over from a texture of 8 bits a channel, so paint it leaves as it was comes back rounded: the
         /// same within half a step of that texture.</summary>
@@ -149,6 +149,16 @@ internal sealed class WrittenGround
             return saved;
         }
         catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+    }
+
+    /// <summary>How much a zone's <paramref name="saved"/> terrain raises (below 0 lowers) the ground <paramref name="off"/> the zone's middle, between its vertices a metre apart.</summary>
+    internal static float ChangeAt(Vertex[] saved, Vector3 off)
+    {
+        int side = Mathf.RoundToInt(Mathf.Sqrt(saved.Length)), last = side - 1;
+        float x = Mathf.Clamp(off.x + last * 0.5f, 0f, last), z = Mathf.Clamp(off.z + last * 0.5f, 0f, last);
+        int x0 = Math.Min((int)x, last - 1), z0 = Math.Min((int)z, last - 1);
+        float Row(int row) => Mathf.Lerp(saved[row * side + x0].Shown, saved[row * side + x0 + 1].Shown, x - x0);
+        return Mathf.Lerp(Row(z0), Row(z0 + 1), z - z0);
     }
 
     /// <summary>Whether a zone's saved terrain shows its ground and paint as the world made them, whatever is marked in it. One that does not read shows something.</summary>

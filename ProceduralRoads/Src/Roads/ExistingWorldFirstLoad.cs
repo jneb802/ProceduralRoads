@@ -219,12 +219,28 @@ public static class PlayerChanges
     /// </summary>
     public static bool CompilerIsPlayers(Vector2s zone) => !RoadNetworkGenerator.NetworkInMemory || NetworkCutoff.Excludes(zone);
 
+    /// <summary>Whether a terrain compiler, where one can only be a player's (<see cref="CompilerIsPlayers"/>), shows ground a player shaped:
+    /// not an undone road's compiler that shows nothing, nor a saved compiler whose vertices carry zero height and paint changes.</summary>
+    internal static bool ShowsPlayersGround(ZDO compiler) =>
+        !(RoadTerrainModifier.WroteTo(compiler) && WrittenGround.ShowsNothing(compiler))
+        && !(compiler.GetByteArray(ZDOVars.s_TCData) is { Length: > 0 } && WrittenGround.ShowsNothing(compiler));
+
+    /// <summary>Whether <paramref name="zdo"/> in <paramref name="zone"/> is a terrain compiler showing player-shaped ground.</summary>
+    internal static bool IsPlayersTerrain(ZDO zdo, Vector2s zone, Func<Vector2s, bool>? compilerIsPlayers = null) =>
+        zdo.GetPrefab() == RoadTerrainModifier.TerrainCompilerPrefabHash
+        && (compilerIsPlayers ?? CompilerIsPlayers)(zone)
+        && ShowsPlayersGround(zdo);
+
     /// <summary>Whether a player made this object: vanilla stamps what a player builds with its creator.</summary>
     public static bool IsPlayers(ZDO zdo) => zdo.GetLong(ZDOVars.s_creator, 0L) != 0L;
 
-    /// <summary>Where players' objects stand in <paramref name="zone"/> and the eight round it, of all this peer holds, loaded or not.</summary>
+    /// <summary>Whether <paramref name="zdo"/> is a permanent player build (excludes temporary Road Supplies sites).</summary>
+    internal static bool IsBuild(ZDO zdo) => IsPlayers(zdo) && !RoadSupplies.IsYard(zdo);
+
+    /// <summary>Where players' objects stand in <paramref name="zone"/> and the eight round it, of all this peer holds, loaded or not: those
+    /// <paramref name="counts"/> says (null: every one, <see cref="IsPlayers"/>).</summary>
     /// <param name="fixedOnly">Without those that move about, a cart or a boat: whose prefab has a body.</param>
-    internal static List<UnityEngine.Vector3> PiecesNear(Vector2s zone, bool fixedOnly = false)
+    internal static List<UnityEngine.Vector3> PiecesNear(Vector2s zone, bool fixedOnly = false, System.Func<ZDO, bool>? counts = null)
     {
         var at = new List<UnityEngine.Vector3>();
         if (ZDOMan.instance == null) return at;
@@ -236,12 +252,14 @@ public static class PlayerChanges
                 moving[prefab] = moves = ZNetScene.instance != null && ZNetScene.instance.GetPrefab(prefab) is { } made && made != null && made.GetComponent<UnityEngine.Rigidbody>() != null;
             return moves;
         }
+        var seen = new HashSet<ZoneSystem.SectorIndex>();
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++)
             {
                 objects.Clear();
-                ZDOMan.instance.FindObjects(new Vector2s(zone.x + dx, zone.y + dy), objects, new HashSet<ZoneSystem.SectorIndex>());
-                foreach (ZDO zdo in objects) if (IsPlayers(zdo) && !(fixedOnly && Moves(zdo.GetPrefab()))) at.Add(zdo.GetPosition());
+                seen.Clear();
+                ZDOMan.instance.FindObjects(new Vector2s(zone.x + dx, zone.y + dy), objects, seen);
+                foreach (ZDO zdo in objects) if ((counts ?? IsPlayers)(zdo) && !(fixedOnly && Moves(zdo.GetPrefab()))) at.Add(zdo.GetPosition());
             }
         return at;
     }
@@ -253,9 +271,8 @@ public static class PlayerChanges
 
     /// <summary>
     /// The zones players changed, among <paramref name="within"/>: only the objects there are looked at, of all the world holds.
-    /// <paramref name="compilerIsPlayers"/> says where a terrain compiler can only be a player's: there one counts, but one this mod
-    /// wrote that shows nothing (an undone road's, its ground put back: <see cref="WrittenGround.ShowsNothing"/>), asked where
-    /// nothing else there is a player's.
+    /// <paramref name="compilerIsPlayers"/> says where a terrain compiler can only be a player's: there one counts that
+    /// shows ground a player shaped (<see cref="ShowsPlayersGround"/>), asked where nothing else there is a player's.
     /// </summary>
     public static HashSet<Vector2s> Zones(IEnumerable<Vector2s> within, Func<Vector2s, bool> compilerIsPlayers)
     {
@@ -270,8 +287,7 @@ public static class PlayerChanges
 #if ROADS_TESTS
             LookedAt += objects.Count;
 #endif
-            if (objects.Exists(IsPlayers) || compilerIsPlayers(zone) && objects.Exists(zdo => zdo.GetPrefab() == RoadTerrainModifier.TerrainCompilerPrefabHash
-                && !(RoadTerrainModifier.WroteTo(zdo) && WrittenGround.ShowsNothing(zdo))))
+            if (objects.Exists(IsBuild) || compilerIsPlayers(zone) && objects.Exists(zdo => IsPlayersTerrain(zdo, zone, compilerIsPlayers)))
                 zones.Add(zone);
         }
         return zones;

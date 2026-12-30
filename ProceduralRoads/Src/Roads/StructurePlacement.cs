@@ -499,7 +499,9 @@ public static class StructurePlacement
     }
 
     private const int UndoBatchPerFrame = RoadNetworkCommitLog.MaxUndoZdosPerFrame;
-    private static readonly Queue<ZDO> s_pendingUndoZdos = new();
+    // Queue value-typed ZDOIDs rather than pooled ZDO object references: ZDOPool recycles released ZDO instances
+    // in place (overwriting m_uid), so a queued ZDO destroyed early could otherwise alias a newly spawned live object.
+    private static readonly Queue<ZDOID> s_pendingUndoZdos = new();
 
     /// <summary>Number of structure ZDOs queued for frame-paced undo removal.</summary>
     internal static int PendingUndoZdoCount => s_pendingUndoZdos.Count;
@@ -545,10 +547,12 @@ public static class StructurePlacement
         var matched = new List<ZDO>();
         var seenIds = new HashSet<ZDOID>();
         var zoneZdos = new List<ZDO>();
+        var seen = new HashSet<ZoneSystem.SectorIndex>();
         foreach (Vector2s zone in searchZones)
         {
             zoneZdos.Clear();
-            ZDOMan.instance.FindObjects(zone, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+            seen.Clear();
+            ZDOMan.instance.FindObjects(zone, zoneZdos, seen);
             foreach (ZDO zdo in zoneZdos)
                 if (ShouldUndoStructureZdo(zdo, pieces) && seenIds.Add(zdo.m_uid))
                     matched.Add(zdo);
@@ -560,7 +564,7 @@ public static class StructurePlacement
             ZDO zdo = matched[i];
             condemned.Add(zdo.m_uid);
             condemnedOut?.Add(zdo.m_uid);
-            s_pendingUndoZdos.Enqueue(zdo);
+            s_pendingUndoZdos.Enqueue(zdo.m_uid);
         }
 
         // A zone another structure is planned in keeps its record: where players took that one down it is not built again.
@@ -586,8 +590,9 @@ public static class StructurePlacement
         while (count < maxCount && s_pendingUndoZdos.Count > 0)
         {
             if (budget != null && count > 0 && budget.Elapsed.TotalMilliseconds >= budgetMs) break;
-            ZDO zdo = s_pendingUndoZdos.Dequeue();
-            if (zdo != null && ZDOMan.instance.GetZDO(zdo.m_uid) == zdo)
+            ZDOID id = s_pendingUndoZdos.Dequeue();
+            ZDO? zdo = ZDOMan.instance.GetZDO(id);
+            if (zdo != null)
             {
                 Destroy(zdo);
                 count++;

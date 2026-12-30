@@ -150,6 +150,32 @@ public class ServerBakeTests
         Assert.Equal(ServerBakePlanner.Clearing.Owed, Assess(work: false, near: true));
     }
 
+    /// <summary>Freshly appended road zones clear vegetation and rocks immediately even while a player stands in the zone
+    /// and even while terrain waits on that peer's compiler; background bake zones still wait for players to leave.</summary>
+    [Fact]
+    public void FreshAppendZonesClearImmediatelyWhileNormalBakeZonesWaitForNearbyPlayers()
+    {
+        int nearChecks = 0;
+        bool PlayerNear() { nearChecks++; return true; }
+
+        // Background / first-load zone (waitForPlayer: true): waits when a player is near, and does not run clearing while terrain waits.
+        Assert.Equal(ServerBakePlanner.Clearing.WaitingForPlayer,
+            ServerBakePlanner.AssessClearing(stopped: false, generated: true, cleared: false, excluded: false, () => true, PlayerNear, waitForPlayer: true));
+        Assert.Equal(1, nearChecks);
+        Assert.False(ServerBakePlanner.RunsClearingAfterTerrain(terrainDone: false, terrainWaiting: true, immediateAppend: false));
+        Assert.True(ServerBakePlanner.RunsClearingAfterTerrain(terrainDone: true, terrainWaiting: false, immediateAppend: false));
+
+        // Freshly appended road zone (waitForPlayer: false, immediateAppend: true): clears immediately without waiting for players,
+        // even when terrain is waiting on the active peer's compiler, while still deferring when terrain is not ready or failed.
+        nearChecks = 0;
+        Assert.Equal(ServerBakePlanner.Clearing.Owed,
+            ServerBakePlanner.AssessClearing(stopped: false, generated: true, cleared: false, excluded: false, () => true, PlayerNear, waitForPlayer: false));
+        Assert.Equal(0, nearChecks);
+        Assert.True(ServerBakePlanner.RunsClearingAfterTerrain(terrainDone: false, terrainWaiting: true, immediateAppend: true));
+        Assert.True(ServerBakePlanner.RunsClearingAfterTerrain(terrainDone: true, terrainWaiting: false, immediateAppend: true));
+        Assert.False(ServerBakePlanner.RunsClearingAfterTerrain(terrainDone: false, terrainWaiting: false, immediateAppend: true));
+    }
+
     /// <summary>The stump and the log found on a paved road in an already generated zone, and one clear of it.</summary>
     [Fact]
     public void AnExistingStumpOnTheRoadIsRemovedAndALogAcrossItTurnedWhileOneClearIsLeft()
@@ -389,7 +415,7 @@ public class ServerBakeTests
         const string stakes = "dvergrprops_wood_stakewall";
         Assert.True(ServerBakePlanner.BringsRockAlive(stakes, playerCreated: false, new Dictionary<string, List<string>>()));
         RoadRockHit hit = RoadRockHit.Judged(stakes, 2f, new[] { stakes }, new HashSet<string>(), mist: true, cliffs: false,
-            locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+            locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true);
         Assert.True(hit.Clears);
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, false, hit.Size, true, hit.LocationStakes));
     }

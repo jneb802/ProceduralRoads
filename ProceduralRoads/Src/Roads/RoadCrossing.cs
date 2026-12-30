@@ -47,6 +47,9 @@ public sealed class RoadCrossing
     /// (RoadNetworkGenerator.GroundOf), so the cut reads the crossing, never the rule again. Not saved: a saved network's
     /// crossings are the ambient record's.</summary>
     internal bool EndsToWater;
+    /// <summary>Whether its bridge is whole over water a ship sails, with no lane left in it (RoadRules.BoatLanes, recorded where it is made): what
+    /// <see cref="BridgeLayout.NavigationChannel"/> reads, never the rule again. Saved in the crossing flags.</summary>
+    internal bool NoBoatLane;
     /// <summary>The island worker that recorded it (<see cref="CrossIslandReads.Tag"/>): another island's worker does not see it.
     /// 0 for none. Not saved.</summary>
     public int Island;
@@ -211,6 +214,7 @@ public sealed class RoadCrossing
         ShallowSite = existing.ShallowSite;
         WetLength = existing.WetLength;
         ValleyJump = existing.ValleyJump;
+        NoBoatLane = existing.NoBoatLane;
     }
 
     /// <summary>A crossing between two banks with its derived fields filled in.</summary>
@@ -252,8 +256,8 @@ public static class RoadCrossingDetector
     /// (RoadNetworkGenerator.GroundBeforeRoads), the one ground every pre-road judge and the road's planner read. Outside a
     /// placed-first Location's footprint it is the natural ground; inside one it is the ground the Location levels, so a pool
     /// running on under a Location's levelled landing ends at the landing, which is the pool's bank, and a wade, span or raise
-    /// is judged on the ground the road meets there. The water line is the sea level everywhere; a river's core is its weight
-    /// (RoadWater.River), which no levelling changes.</summary>
+    /// is judged on the ground the road meets there. The water line is the sea level everywhere; a river's course is its weight
+    /// (RoadWater.InCourse), which no levelling changes.</summary>
     internal static float Ground(float x, float z, WorldGenerator world) => RoadNetworkGenerator.GroundBeforeRoads(x, z, world);
 
     /// <summary>Ground this far under the water line or deeper is channel; above it, land that splits a jump.</summary>
@@ -594,7 +598,7 @@ public static class RoadCrossingDetector
         }
         if (bridges)
             JoinSharedBanks(path, crossings, world, fords, rules);
-        foreach (RoadCrossing c in crossings) c.EndsToWater = rules.BridgeEndsToWater;
+        foreach (RoadCrossing c in crossings) (c.EndsToWater, c.NoBoatLane) = (rules.BridgeEndsToWater, !rules.BoatLanes);
         return crossings;
     }
 
@@ -1027,7 +1031,7 @@ public static class RoadCrossingDetector
             float y = a.y + (b.y - a.y) * t;
             float h = ground != null ? ground(new Vector2(x, y)) : Ground(x, y, world);
             if (!RoadWater.Wet(h)) continue;
-            if (standing || RoadWater.River(RoadWater.RiverAt(world, new Vector2(x, y))))
+            if (standing || RoadWater.InCourse(RoadWater.RiverAt(world, new Vector2(x, y))))
                 return true;
         }
         return false;

@@ -29,6 +29,7 @@ ProceduralRoads.Tests.NetworkRoundTripTests
 ProceduralRoads.Tests.OperatorRegenerationTests
 ProceduralRoads.Tests.OwnerLiteralTests
 ProceduralRoads.Tests.OwnersDocTests
+ProceduralRoads.Tests.PlayerRoadExtensionsTests
 ProceduralRoads.Tests.ReleasedSavePolicyTests
 ProceduralRoads.Tests.RiverWeightReadsTests
 ProceduralRoads.Tests.RoadGenerationPanelTests

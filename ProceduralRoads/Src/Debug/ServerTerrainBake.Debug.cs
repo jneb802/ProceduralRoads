@@ -92,7 +92,7 @@ public static partial class ServerTerrainBake
     {
         turned = 0;
         ServerBakePlanner.Clearing clearing = AssessClearing(zone, ZoneSystem.instance.IsZoneGenerated(zone),
-            ZoneSystem.instance.m_zones.ContainsKey(zone), out OwedClearing? owed);
+            ZoneSystem.instance.m_zones.ContainsKey(zone), out OwedClearing? owed, waitForPlayer: !s_appendClearImmediate.Contains(zone));
         return owed != null && (clearing == ServerBakePlanner.Clearing.Owed || clearing == ServerBakePlanner.Clearing.WaitingForPlayer)
             ? CountVegetation(zone, owed, out turned) : 0;
     }
@@ -100,7 +100,7 @@ public static partial class ServerTerrainBake
     /// <summary>road_bake zone's clearing: the pass's own assessment (<see cref="AssessClearing"/>), formatted.</summary>
     private static string DescribeClearing(Vector2s zone, bool generated, bool loadedHere)
     {
-        ServerBakePlanner.Clearing clearing = AssessClearing(zone, generated, loadedHere, out OwedClearing? owed);
+        ServerBakePlanner.Clearing clearing = AssessClearing(zone, generated, loadedHere, out OwedClearing? owed, waitForPlayer: !s_appendClearImmediate.Contains(zone));
         switch (clearing)
         {
             case ServerBakePlanner.Clearing.Stopped: return "stopped after a zone exception";

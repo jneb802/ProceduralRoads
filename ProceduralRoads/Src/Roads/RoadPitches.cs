@@ -20,7 +20,7 @@ namespace ProceduralRoads;
 /// sustained grade (<see cref="OverSustainedPrice"/>) rather than refusing it,
 /// so gentle climbs are preferred and a clearly better steep line can still
 /// win. A road that joins another ends on a level landing
-/// (<see cref="JunctionLanding"/>). The fields are settable for tests.
+/// (<see cref="JunctionLanding"/>); one laid by hand that goes on from another's loose end runs on (RoadSpatialGrid.GoesOn). The fields are settable for tests.
 ///
 /// The one exception to the cap, and the one written exception to "reject, never protect" (50 % for up to 8 m, the 1 km per-world budget; <see cref="RoadConstants.DefaultMaxRoadGrade"/> names it), is the last resort
 /// (<see cref="AsLastResort{T}"/>): a road the normal flow refused for a climb
@@ -360,6 +360,36 @@ public static partial class RoadPitches
         return run;
     }
 
+    /// <summary>
+    /// How far a road climbs without a rest from its start (<paramref name="fromStart"/>) or its end, over 0, or falls, under 0: the metres to
+    /// the first stretch of <see cref="EaseMin"/> or more at the ease grade or less, or to where it turns the other way; 0 where that is no climb
+    /// (<see cref="MinGrade"/>).
+    /// </summary>
+    internal static float Unrested(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, bool fromStart)
+    {
+        int n = Mathf.Min(points.Count, heights.Count);
+        float along = 0f, rise = 0f, easy = 0f, easyRise = 0f;
+        for (int k = 1; k < n; k++)
+        {
+            int a = fromStart ? k - 1 : n - k, b = fromStart ? k : n - 1 - k;
+            float run = Vector2.Distance(points[a], points[b]), up = heights[b] - heights[a];
+            if (run <= 1e-4f) continue;
+            bool gentle = FloatBits.Abs(up) <= (EaseGrade + 0.02f) * run;
+            if (!gentle && rise * up < 0f) break;
+            along += run; rise += up;
+            (easy, easyRise) = gentle ? (easy + run, easyRise + up) : (0f, 0f);
+            if (easy >= EaseMin - 0.5f) break;
+        }
+        along -= easy; rise -= easyRise;
+        return along > 0f && FloatBits.Abs(rise) >= MinGrade * along ? rise > 0f ? along : -along : 0f;
+    }
+
+    /// <summary>Whether two roads that meet end to end climb on through the joint further than one road does without a rest: <paramref name="before"/>
+    /// and <paramref name="after"/>, each <see cref="Unrested"/> read away from the joint. A road's last rest is laid no nearer its climb's end than
+    /// <see cref="PlacePitches"/> has it.</summary>
+    internal static bool ClimbsOnTooFar(RoadRules rules, float before, float after) =>
+        before * after < 0f && FloatBits.Abs(before) + FloatBits.Abs(after) > rules.EaseEveryMax + rules.EaseMax + rules.EaseEveryMin * 0.5f;
+
     /// <summary>What <see cref="AcceptLanding"/> found for the level landings at a road's ends.</summary>
     internal enum Landing
     {
@@ -398,13 +428,14 @@ public static partial class RoadPitches
     /// required end that runs on along such a road lands where it leaves it, its landing the <see cref="JunctionLanding"/>
     /// metres before the shared stretch (<see cref="SharedRun"/>), so the road lands level before it joins. A road with no
     /// room for that landing within the cap is refused (BRIEF-RULES 17).
+    /// <paramref name="climbed"/>: the road goes on from another's end, which climbs so far to it without a rest (<see cref="PlacePitches"/>).
     /// The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).
     /// </summary>
     internal static Landing AcceptLanding(RoadRules rules, IReadOnlyList<Vector2> points, List<float> heights, (bool start, bool end) required,
         (bool start, bool end) feet, IReadOnlyList<float>? planned, float cap, IReadOnlyList<float>? ground,
         IReadOnlyList<bool>? held, out float[]? grades, out (bool start, bool end) landed, bool placed = false,
         IReadOnlyList<bool>? shared = null, float startFrom = 0f, float endFrom = 0f,
-        float? startLanding = null, float? endLanding = null)
+        float? startLanding = null, float? endLanding = null, float climbed = 0f)
     {
         int n = Mathf.Min(points.Count, heights.Count);
         // A try whose climb cannot keep its rests within the cap (PlacePitches): that try is refused, never limited without them.
@@ -462,7 +493,7 @@ public static partial class RoadPitches
                 var basis = Limited(capped, g) ? capped : heights;
                 List<Vector2> steep = scratch.Steep;
                 steep.Clear();
-                g = PlacePitches(points, basis, cap, g, ground: ground, tooSteep: steep, rules: rules) ?? g;
+                g = PlacePitches(points, basis, cap, g, ground: ground, tooSteep: steep, rules: rules, climbed: climbed) ?? g;
                 if (steep.Count > 0) { restless = true; t_tooSteepForRests = new List<Vector2>(steep); return null; }
             }
             // An edge on a met road's own surface (both its ends on it) is that road's, built on its own schedule: neither
@@ -589,11 +620,12 @@ public static partial class RoadPitches
     /// <summary>Per-edge grade limits with pitches and eases placed, or null
     /// when no climb takes an ease (the caller's limits stand). A rest is never dropped for height: a climb whose edges
     /// between its rests, at the cap, cannot make its height keeps them all, is counted (<see cref="ClimbsTooSteepForRests"/>)
-    /// and its points are added to <paramref name="tooSteep"/>, for the caller to refuse the road. The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).</summary>
+    /// and its points are added to <paramref name="tooSteep"/>, for the caller to refuse the road. <paramref name="climbed"/>: the metres climbed (over 0) or fallen
+    /// (under 0) to the first point since the last rest, on the road this one goes on from: its first rest there comes as much sooner. The one owner of the road grade cap, pitches, and the landing at a road's end (docs/OWNERS.md).</summary>
     public static float[]? PlacePitches(IReadOnlyList<Vector2> points, IReadOnlyList<float> heights, float cap, float[]? edgeGrades,
         float? everyMin = null, float? everyMax = null,
         float? easeMin = null, float? easeMax = null, float? easeGrade = null, float? minGrade = null,
-        IReadOnlyList<float>? ground = null, List<Vector2>? tooSteep = null, RoadRules? rules = null)
+        IReadOnlyList<float>? ground = null, List<Vector2>? tooSteep = null, RoadRules? rules = null, float climbed = 0f)
     {
         RoadRules active = rules ?? RoadRules.Ambient;
         float eMin = everyMin ?? active.EaseEveryMin, eMax = everyMax ?? active.EaseEveryMax;
@@ -630,7 +662,8 @@ public static partial class RoadPitches
             // Lay eases along the climb, then drop the last until the climb can
             // still make its height: eases at their grade, every other edge at the cap.
             eases.Clear();
-            float at = s[a];
+            bool goesOn = a == 0 && climbed * dir[a] > 0f;
+            float at = goesOn ? s[a] - FloatBits.Abs(climbed) : s[a];
             int nextFixed = 0;
             while (true)
             {
@@ -646,7 +679,7 @@ public static partial class RoadPitches
                 if (ground != null)
                 {
                     float best = float.MaxValue, bestFrom = from;
-                    for (float c = at + eMin; c <= at + eMax && c + easeLen <= s[b]; c += 1f)
+                    for (float c = goesOn ? Mathf.Max(at + eMin, s[a]) : at + eMin; c <= at + eMax && c + easeLen <= s[b]; c += 1f)
                     {
                         int i0 = FindIndex(s, c, a, b), i1 = FindIndex(s, c + easeLen, a, b);
                         if (i1 <= i0) continue;
@@ -655,6 +688,7 @@ public static partial class RoadPitches
                     }
                     from = bestFrom;
                 }
+                if (goesOn) from = Mathf.Max(from, s[a]);
                 float to = from + easeLen;
                 // A landing comes before this ease would end: it is the ease.
                 if (nextFixed < fixedEases.Count && fixedEases[nextFixed].from < to)

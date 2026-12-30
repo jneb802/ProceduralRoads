@@ -381,13 +381,13 @@ public class ManualRoadTests : IDisposable
         BaseRoad(); var draft=ManualRoads.Draft("host");draft.Add(new Vector2(0,40));draft.Add(new Vector2(80,40));
         var plan=ManualRoads.Prepare(RoadRules.Plain, draft.Points,false,new[]{Group()}); Add(16);
         var before=RoadSpatialGrid.SerializeAllRoadPoints();
-        Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
+        Assert.ThrowsAny<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
         Assert.Equal(before,RoadSpatialGrid.SerializeAllRoadPoints()); Assert.Equal(2,draft.Points.Count); Assert.False(ManualRoads.Busy);
     }
     [Fact] public void WorldUnloadInvalidatesAPlanEvenIfTheNetworkHashIsTheSame()
     {
         BaseRoad(); var plan=ManualRoads.Prepare(RoadRules.Plain, new[]{new Vector2(0,40),new Vector2(80,40)},false,new[]{Group()});
-        ManualRoads.Reset(); Assert.Throws<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
+        ManualRoads.Reset(); Assert.ThrowsAny<InvalidOperationException>(()=>ManualRoads.Commit(plan, TestRecord.Current));
     }
     /// <summary>A manual road searches on its own budget (RoadRules.ManualPathfindingMaxIterations), not the generation's: starved of
     /// the manual one it finds nothing, starved of the generation's only it is still planned.</summary>

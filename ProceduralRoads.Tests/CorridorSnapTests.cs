@@ -211,6 +211,41 @@ public class CorridorSnapTests
         finally { StairStructures.Reset(); }
     }
 
+    /// <summary>A staircase taken out of the network (StairStructures.Forget) leaves the others exactly as if they were laid without
+    /// it: the cells they stand on and the floors that hold a cut under their walks, where the two overlap too.</summary>
+    [Fact]
+    public void AStaircaseTakenOutLeavesTheOthersAsIfItWasNeverLaid()
+    {
+        StairRun Run(float x, float z, float y)
+        {
+            var run = new StairRun { From = new Vector2(x - 79f, z), To = new Vector2(x + 79f, z), Width = 2f };
+            for (int i = 0; i < 4; i++)
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x + 2f * i, y + i, z), YawDegrees = 90f });
+            return run;
+        }
+        List<(int, int, bool, float)> Read()
+        {
+            var read = new List<(int, int, bool, float)>();
+            for (int x = -24; x <= 40; x++)
+                for (int z = -24; z <= 24; z++)
+                    read.Add((x, z, StairStructures.Standing(x, z), StairStructures.CutFloor(new Vector2(x, z))));
+            return read;
+        }
+        try
+        {
+            StairStructures.Reset();
+            foreach (StairRun run in new[] { Run(0f, 0f, 30f), Run(12f, 3f, 28f) }) { StairStructures.Add(run); StairStructures.MarkStanding(run); }
+            var without = Read();
+            StairRun gone = Run(3f, 1f, 26f);
+            StairStructures.Add(gone);
+            StairStructures.MarkStanding(gone);
+            Assert.NotEqual(without, Read());
+            StairStructures.Forget(new[] { gone });
+            Assert.Equal(without, Read());
+        }
+        finally { StairStructures.Reset(); }
+    }
+
     /// <summary>A cell staircases of two islands both close (StairStructures.MarkStanding) is closed for both, whichever was
     /// marked first: it holds no island. Kept as the last writer's island, it was open under the other island's own flight
     /// or not, by thread timing.</summary>

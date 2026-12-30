@@ -314,7 +314,25 @@ public static class RoadTerrainModifier
         return dx * dx + dz * dz <= reach * reach;
     }
 
-    private static bool CanWriteRevertCompiler(ZNetView nview) => TakeIfReleased(nview);
+    /// <summary>Whether this peer may write a reverted terrain compiler (<see cref="TakeIfReleased"/>).</summary>
+    internal static bool CanWriteRevertCompiler(ZNetView nview) => TakeIfReleased(nview);
+
+    private static bool IsInLocalActiveArea(ZNetView nview)
+    {
+#if !ROADS_TESTS
+        Vector3 zoneCentre = ZoneSystem.GetZonePos(ZoneSystem.GetZone(nview.transform.position));
+        Vector3 refPos = ZNet.instance != null
+            ? ZNet.instance.GetReferencePosition()
+            : (Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : zoneCentre);
+        return ZNetScene.InActiveArea(zoneCentre, refPos);
+#else
+        return s_inLocalActiveAreaForTests;
+#endif
+    }
+
+#if ROADS_TESTS
+    internal static bool s_inLocalActiveAreaForTests = true;
+#endif
 
     /// <summary>The zones a road's points (<paramref name="added"/>) and the older roads' points it raised
     /// (<paramref name="raised"/>) are written in, each with those that reach it, and of <paramref name="zones"/>, the rest its
@@ -455,7 +473,7 @@ public static class RoadTerrainModifier
         {
             float spacing = RoadConstants.ZoneSize / width, reach = RoadConstants.HalfZoneSize + Reach;
             int round = Mathf.CeilToInt(Reach / spacing);
-            foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true))
+            foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true, PlayerRoadVerifier.IsBuild))
             {
                 if (FloatBits.Abs(piece.x - centre.x) > reach || FloatBits.Abs(piece.z - centre.z) > reach || but != null && but.Contains(piece)) continue;
                 int x = Mathf.Clamp(Mathf.RoundToInt((piece.x - centre.x) / spacing + width / 2f), 0, width), z = Mathf.Clamp(Mathf.RoundToInt((piece.z - centre.z) / spacing + width / 2f), 0, width);
@@ -501,7 +519,7 @@ public static class RoadTerrainModifier
             }
             var on = new HashSet<Vector3>();
             foreach (Vector2s zone in zones)
-                foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true))
+                foreach (Vector3 piece in PlayerChanges.PiecesNear(zone, fixedOnly: true, PlayerRoadVerifier.IsBuild))
                 {
                     if (on.Contains(piece)) continue;
                     Vector2i cell = Cell(piece);
@@ -683,7 +701,15 @@ public static class RoadTerrainModifier
             Vector2s zone = ZoneSystem.GetZone(heightmap.transform.position);
             if (!s_pendingTerrainReverts.ContainsKey(zone)) continue;
             TerrainComp? tc = TerrainComp.FindTerrainCompiler(heightmap.transform.position);
-            if (tc == null || tc.m_nview == null || !tc.m_nview.IsValid() || !CanWriteRevertCompiler(tc.m_nview)) continue;
+            if (tc == null || tc.m_nview == null || !tc.m_nview.IsValid()) continue;
+            if (!RoadLifecycleManager.HoldsTheNetwork
+                && tc.m_nview.GetZDO() is { } tcZdo
+                && tcZdo.GetInt(AppliedVersionHash, 0) == RoadSpatialGrid.RoadNetworkVersion)
+            {
+                ClearPendingTerrainRevert(zone);
+                continue;
+            }
+            if (!CanWriteRevertCompiler(tc.m_nview)) continue;
             // Its write is on its way: the zone is put back as its heightmap rebuilds.
             if (s_pendingWrites.TryGetValue(tc, out PendingWrite? queued) && queued.Version == RoadSpatialGrid.RoadNetworkVersion) continue;
             PutRevertedZoneBack(zone, heightmap, tc);
@@ -974,9 +1000,10 @@ public static class RoadTerrainModifier
             return;
 
         Vector2s zoneID = ZoneSystem.GetZone(terrainComp.m_hmap.transform.position);
-        if (s_pendingTerrainReverts.ContainsKey(zoneID) && CanWriteRevertCompiler(terrainComp.m_nview))
+        if (s_pendingTerrainReverts.ContainsKey(zoneID))
         {
-            PutRevertedZoneBack(zoneID, terrainComp.m_hmap, terrainComp);
+            if (TakeIfReleased(terrainComp.m_nview))
+                PutRevertedZoneBack(zoneID, terrainComp.m_hmap, terrainComp);
             return;
         }
         List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
@@ -1040,12 +1067,14 @@ public static class RoadTerrainModifier
             zdo.GetInt(AppliedVersionHash, 0));
     }
 
-    /// <summary>Whether the compiler is ours to write: already ours, or released by the game and now claimed. Another
-    /// peer's is left alone (false): it writes its own zones.</summary>
+    /// <summary>Whether the compiler is ours to write: already ours, or released (unowned) on the host or inside this
+    /// client's active area and now claimed. Outer-ring unowned compilers on a remote client (<c>!ZNetScene.InActiveArea</c>)
+    /// are left to <see cref="ServerTerrainBake"/>; another peer's is left alone (false): it writes its own zones.</summary>
     internal static bool TakeIfReleased(ZNetView nview)
     {
         if (nview.IsOwner()) return true;
         if (nview.HasOwner()) return false;
+        if (!RoadLifecycleManager.HoldsTheNetwork && !IsInLocalActiveArea(nview)) return false;
         nview.ClaimOwnership();
         return true;
     }
@@ -1068,7 +1097,7 @@ public static class RoadTerrainModifier
         return RoadSpatialGrid.AppendsCarriedBy(applied) >= 0 && !RoadSpatialGrid.ZoneChangedSince(zone, applied);
     }
 
-    /// <summary>Write appended roads into the loaded zones at once (a manual road's command, a staged island's publish): zones that
+    /// <summary>Write appended roads into the loaded zones at once (a staged island's publish): zones that
     /// carry the network and those it leaves as they are (NetworkCutoff.Excludes) are left alone, and each other gets only what
     /// it does not carry yet (OnTerrainCompilerReady).</summary>
     public static void ApplyAdditionsToLoadedZones()
@@ -1077,15 +1106,18 @@ public static class RoadTerrainModifier
         foreach (var heightmap in Heightmap.GetAllHeightmaps())
         {
             if (heightmap == null) continue;
-            var zone = ZoneSystem.GetZone(heightmap.transform.position);
-            var points = RoadSpatialGrid.GetRoadPointsInZone(zone);
-            if (OwesWrite(zone, points))
-            {
-                var compiler = TerrainComp.FindTerrainCompiler(heightmap.transform.position);
-                if (compiler != null) OnTerrainCompilerReady(compiler);
-                else OnZoneSpawned(zone, points);
-            }
+            ApplyAdditionsTo(ZoneSystem.GetZone(heightmap.transform.position), TerrainComp.FindTerrainCompiler(heightmap.transform.position));
         }
+    }
+
+    /// <summary><see cref="ApplyAdditionsToLoadedZones"/> of the one loaded zone <paramref name="zone"/>, whose terrain compiler is
+    /// <paramref name="compiler"/> (null: it has none).</summary>
+    internal static void ApplyAdditionsTo(Vector2s zone, TerrainComp? compiler)
+    {
+        var points = RoadSpatialGrid.GetRoadPointsInZone(zone);
+        if (!OwesWrite(zone, points)) return;
+        if (compiler != null) OnTerrainCompilerReady(compiler);
+        else OnZoneSpawned(zone, points);
     }
 
     /// <summary>
@@ -1477,12 +1509,12 @@ public static class RoadTerrainModifier
         {
             Vector3 centre = ZoneSystem.GetZonePos(zone);
             TerrainComp? live = TerrainComp.FindTerrainCompiler(centre);
-            if (live != null && live.m_initialized && live.m_levelDelta != null && live.m_smoothDelta != null &&
-                live.m_modifiedHeight != null && live.m_paintMask != null && live.m_modifiedPaint != null)
-                return new Zone { Width = live.m_width, Centre = centre, At = WrittenGround.Now(live) };
             List<ZDO> saved = SavedTerrainCompilers(zone);
-            return saved.Count == 1 && WrittenGround.Saved(saved[0]) is { } at
-                ? new Zone { Width = Mathf.RoundToInt(Mathf.Sqrt(at.Length)) - 1, Centre = centre, At = at } : null;
+            WrittenGround.Vertex[]? at = live != null && live.m_initialized && live.m_levelDelta != null && live.m_smoothDelta != null &&
+                live.m_modifiedHeight != null && live.m_paintMask != null && live.m_modifiedPaint != null ? WrittenGround.Now(live)
+                : saved.Count == 1 ? WrittenGround.Saved(saved[0]) : null;
+            if (at == null) return null;
+            return new Zone { Width = Mathf.RoundToInt(Mathf.Sqrt(at.Length)) - 1, Centre = centre, At = at };
         }
     }
 
@@ -1987,7 +2019,7 @@ public static class RoadTerrainModifier
     /// NaN where that is not known. <see cref="FinishedGround"/> and <see cref="Unwritten"/> read it.</summary>
     private static float BaseGround(Vector2 v, System.Func<int, int, float> natural, out bool inside)
     {
-        inside = RoadLocationProtection.Contains(v);
+        inside = RoadLocationProtection.ContainsPlace(v);
         return inside ? FootprintGround(v) : natural(Mathf.RoundToInt(v.x), Mathf.RoundToInt(v.y));
     }
 
@@ -1997,7 +2029,7 @@ public static class RoadTerrainModifier
     private static float BaseGround(float x, float z, WorldGenerator world)
     {
         var v = new Vector2(x, z);
-        return RoadLocationProtection.Contains(v) ? FootprintGround(v) : NaturalGround.UnderTheWriter(x, z, world);
+        return RoadLocationProtection.ContainsPlace(v) ? FootprintGround(v) : NaturalGround.UnderTheWriter(x, z, world);
     }
 
     /// <summary>Whether <paramref name="cuts"/> are written at <paramref name="vertex"/> inside a footprint:
@@ -3256,7 +3288,9 @@ public static class RoadTerrainModifier
             float clear = cleared != null ? cleared[index] : 0f;
             if (!(blendFactor > 0f) && !(clear > 0f) || within != null && !within[index]) continue;
             // Where nothing is painted yet, what the ground shows: another peer that took paint away here leaves the compiler its colour.
-            Color currentColor = terrainComp.m_modifiedPaint[index] ? terrainComp.m_paintMask[index] : hmap.GetPaintMask(index % gridSize, index / gridSize);
+            Color currentColor = terrainComp.m_modifiedPaint[index]
+                ? terrainComp.m_paintMask[index]
+                : hmap.GetPaintMask(index % gridSize, index / gridSize);
             float alpha = currentColor.a;
             Color newColor = currentColor;
             if (blendFactor > 0f)

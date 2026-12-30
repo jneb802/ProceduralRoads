@@ -8,6 +8,9 @@ namespace ProceduralRoads.Tests;
 
 public sealed class RoadParallelTests
 {
+    /// <summary>No budget to begin with: a player's search has one made too, whatever test it was in.</summary>
+    public RoadParallelTests() => RoadParallel.EndBudget();
+
     private static FieldInfo Count(string name) => typeof(RoadParallel).GetField(name, BindingFlags.NonPublic | BindingFlags.Static)!;
 
     [Fact]

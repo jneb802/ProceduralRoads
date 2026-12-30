@@ -103,6 +103,8 @@ public static class RoadNetworkPersistence
     /// (<see cref="RoadNetworkCommitLog.LoadOrBegin"/>).</summary>
     private static readonly int CommitLogHash = "ProceduralRoads_CommitLog".GetStableHashCode();
 
+    /// <summary>Additive record of committed player road extensions (PlayerRoadLedger). Never sent to peers.</summary>
+    private static readonly int PlayerExtensionsHash = "ProceduralRoads_PlayerExtensions".GetStableHashCode();
     /// <summary>The commit log a load could not read, as it was saved, for a build that reads it; empty for none.</summary>
     private static readonly int CommitLogAsideHash = "ProceduralRoads_CommitLogAside".GetStableHashCode();
 
@@ -329,7 +331,15 @@ public static class RoadNetworkPersistence
         WriteRecord(metadataZdo, PitchesHash, RoadPitches.Serialize);
         WriteRecord(metadataZdo, LaidRoadsHash, RoadSpatialGrid.SerializeLaid);
         WriteCommitLog(metadataZdo);
+        WritePlayersRoads(metadataZdo);
         WriteStructureRecords(metadataZdo, bridgeZones);
+    }
+
+    /// <summary>The players' roads and yards; nothing where there are none and none are saved.</summary>
+    private static void WritePlayersRoads(ZDO metadataZdo)
+    {
+        if (PlayerRoadLedger.HoldsAnything || s_kept.ContainsKey(PlayerExtensionsHash) || metadataZdo.GetByteArray(PlayerExtensionsHash, null) is { Length: > 0 })
+            WriteRecord(metadataZdo, PlayerExtensionsHash, PlayerRoadLedger.Serialize);
     }
 
     /// <summary>The commit log, with the one kept aside as the load left it, where it changed since it was saved.</summary>
@@ -397,7 +407,7 @@ public static class RoadNetworkPersistence
     /// <summary>
     /// Save only the zones that have their bridge pieces, and the crossings when
     /// given, on a network that was loaded rather than generated this session.
-    /// The bridge pieces still owed and, where it changed, the commit log are saved with them, so none is ahead of the others after a crash.
+    /// The bridge pieces still owed, players' roads (<see cref="PlayerRoadLedger"/>) and, where it changed, the commit log are saved with them, so none is ahead of the others after a crash.
     /// A released build's network keeps its crossings as saved (<see cref="AllowsNetworkChanges"/>).
     /// </summary>
     public static void SaveBridgeZones(IReadOnlyCollection<Vector2s> bridgeZones, IReadOnlyList<RoadCrossing>? roadCrossings = null)
@@ -408,11 +418,15 @@ public static class RoadNetworkPersistence
             Log.LogWarning("[SAVE] No metadata ZDO: bridge zones not saved");
             return;
         }
-        // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
-        if (roadCrossings != null && AllowsNetworkChanges)
-            WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
-        if (AllowsNetworkChanges && RoadNetworkCommitLog.CommitLogDirty) // a world with no history of its own keeps none
-            WriteCommitLog(metadataZdo);
+        if (AllowsNetworkChanges)
+        {
+            // The crossings, when given: the kits chosen as their bridges were built (BridgeStructures.ChooseKit).
+            if (roadCrossings != null)
+                WriteRecord(metadataZdo, RoadCrossingsHash, () => SerializeRoadCrossings(roadCrossings));
+            if (RoadNetworkCommitLog.CommitLogDirty) // a world with no history of its own keeps none
+                WriteCommitLog(metadataZdo);
+            WritePlayersRoads(metadataZdo);
+        }
         WriteStructureRecords(metadataZdo, bridgeZones);
     }
 
@@ -536,7 +550,11 @@ public static class RoadNetworkPersistence
     };
 
     /// <summary>Whether a peer's build knows a record sent with the network: it refuses a package with one it does not.</summary>
-    internal static bool GoesTo(string name, PeerFormat to) => name != "ProceduralRoads_TornUp" || to.PutsGroundBack;
+    internal static bool GoesTo(string name, PeerFormat to) => name switch
+    {
+        "ProceduralRoads_TornUp" => to.PutsGroundBack,
+        _ => true,
+    };
 
     /// <summary>A record of the saved network as the server would send it (RoadNetworkSync), read from where this peer holds
     /// it: the in-memory network serialized as a save writes it, never the possibly older ZDO. Null for one with nothing in it.</summary>
@@ -619,6 +637,8 @@ public static class RoadNetworkPersistence
                 ReadOrKeep(source, ZonesWithNetworkHash, "zones generated with the network", CheckZonesWithNetwork, () => { });
                 // Unread, which zones were cleared is not known, not none: none is cleared again on a guess.
                 ReadOrKeep(source, ClearedZonesHash, "zones cleared of vegetation", ReadClearedZones, VegetationClearing.HistoryUnread);
+                // An additive optional record: absent on a world without one (load empty), preserved untouched if unreadable.
+                ReadOrKeep(source, PlayerExtensionsHash, "player road extensions", PlayerRoadLedger.Load, PlayerRoadLedger.Reset);
                 // No part of the network: the roads stand without it, so unread it is kept aside and holds nothing back.
                 s_commitLogAside = RoadNetworkCommitLog.LoadOrBegin(source(CommitLogHash), source(CommitLogAsideHash));
                 if (received && source(TornUpHash) is byte[] tornUp)
@@ -634,6 +654,7 @@ public static class RoadNetworkPersistence
                 roadCrossings.Clear();
                 RoadPitches.ForgetStored();
                 RoadNetworkCommitLog.Reset();
+                PlayerRoadLedger.Reset();
                 bridgeZones.Clear();
                 StructureAppendQueue.Reset();
                 PlacedLocations.Reset();
@@ -885,7 +906,7 @@ public static class RoadNetworkPersistence
     /// and each end, from then to (<see cref="RoadCrossing.FromEnd"/>, <see cref="RoadCrossing.ToEnd"/>): [is][edgeX][edgeY][upX][upY][height][steps],
     /// is 0 for none (the rest then 0), 1 a structure's end, 2 an end where the crossing is road.
     /// flags: bit 0, a Mistlands viaduct the search bought over a dry valley (<see cref="RoadCrossing.ValleyJump"/>),
-    /// not a river's bridge; bit 1, standing water (RoadCrossing.Shallow). An undecided kit is a deck's whose kit is chosen when it is first built
+    /// not a river's bridge; bit 1, standing water (RoadCrossing.Shallow); bit 2, no lane left for boats (RoadCrossing.NoBoatLane). An undecided kit is a deck's whose kit is chosen when it is first built
     /// (<see cref="BridgeStructures.ChooseKit"/>). Any other version is refused. The rest of a crossing is derived
     /// from its banks on load.
     /// </summary>
@@ -925,7 +946,7 @@ public static class RoadNetworkPersistence
             writer.Write(crossing.FairwayWidth);
             writer.Write((int)crossing.Kind);
             writer.Write((int)crossing.Style);
-            writer.Write((crossing.ValleyJump ? 1 : 0) | (crossing.Shallow ? 2 : 0));
+            writer.Write((crossing.ValleyJump ? 1 : 0) | (crossing.Shallow ? 2 : 0) | (crossing.NoBoatLane ? 4 : 0));
             writer.Write(crossing.Kit switch { null => 0, BridgeStructures.Kit.Undecided => UndecidedKit, BridgeStructures.Kit kit => (int)kit + 1 });
             foreach (StructureEnds.End? end in new[] { crossing.FromEnd, crossing.ToEnd })
             {
@@ -1185,11 +1206,12 @@ public static class RoadNetworkPersistence
                 int kit = reader.ReadInt32();
                 bool undecided = kit == UndecidedKit;
                 if (!undecided && kit < 0) { Log.LogWarning($"Invalid crossing kit: {kit}"); return false; }
-                if ((flags & ~3) != 0) { Log.LogWarning($"Invalid river crossing {i}: flags {flags}"); return false; }
+                if ((flags & ~7) != 0) { Log.LogWarning($"Invalid river crossing {i}: flags {flags}"); return false; }
                 RoadCrossing crossing = RoadCrossing.Between(fromBank, toBank, riverbed, fairwayCenter, fairwayWidth, kind, style);
                 crossing.ValleyJump = (flags & 1) != 0;
                 crossing.EndsToWater = RoadRules.Ambient.BridgeEndsToWater;
                 crossing.Shallow = (flags & 2) != 0;
+                crossing.NoBoatLane = (flags & 4) != 0;
                 if (undecided) crossing.Kit = BridgeStructures.Kit.Undecided;
                 else if (kit > 0) crossing.Kit = (BridgeStructures.Kit)(kit - 1);
                 StructureEnds.End? from = ReadEnd(reader, out string? endFault), to = endFault == null ? ReadEnd(reader, out endFault) : null;
@@ -1379,7 +1401,8 @@ internal sealed class StagedQueueRecord
         object rules = RoadRules.Default with { };
         foreach (var setting in Settings)
         {
-            if (!values.TryGetValue(setting.Name, out string? text)) throw new RulesMismatch($"the saved run has no {setting.Name} setting");
+            if (!values.TryGetValue(setting.Name, out string? text))
+                throw new RulesMismatch($"the saved run has no {setting.Name} setting");
             values.Remove(setting.Name);
             object value;
             try { value = Value(setting.PropertyType, text); }

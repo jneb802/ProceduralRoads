@@ -26,10 +26,10 @@ public class RoadRockPolicyTests
     {
         // One list everywhere: a boulder is cleared whichever biome its centre stands
         // in, so one at a biome border is judged as its road's.
-        Assert.True(RoadRockPolicy.CanClear(name,true,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClear(name,false,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClear(name,true,true,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClear(name,true,false,true,true,true,true));
+        Assert.True(RoadRockPolicy.CanClear(name,true,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClear(name,false,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClear(name,true,true,false,true,true));
+        Assert.False(RoadRockPolicy.CanClear(name,true,false,true,true,true));
     }
 
     /// <summary>A large rock on the road is the rock clearing's alone: it carves it (whole when small).</summary>
@@ -90,9 +90,9 @@ public class RoadRockPolicyTests
     {
         foreach (string rock in RoadRockPolicy.KnownRocks)
             {
-                bool pass = RoadRockPolicy.CanClear(rock, true, false, false, true, true, true) ||
+                bool pass = RoadRockPolicy.CanClear(rock, true, false, false, true, true) ||
                     RoadRockPolicy.CanClearMistlands(rock, RoadRockPolicy.PassClearsMistlandsRocks, RoadRockPolicy.PassClearsMistlandsCliffs,
-                        true, false, false, true, true, true);
+                        true, false, false, true, true);
                 Assert.Equal(pass, RoadRockPolicy.ClearingTakes(rock));
             }
     }
@@ -110,10 +110,10 @@ public class RoadRockPolicyTests
     public void ARockThroughADeckGoesWholeAndBesideTheRoadIsCarvedInEveryBiome(string name)
     {
         bool mist = RoadRockPolicy.PassClearsMistlandsRocks, cliffs = RoadRockPolicy.PassClearsMistlandsCliffs;
-        bool clears = RoadRockPolicy.CanClear(name, true, false, false, true, true, true) ||
-            RoadRockPolicy.CanClearMistlands(name, mist, cliffs, true, false, false, true, true, true);
+        bool clears = RoadRockPolicy.CanClear(name, true, false, false, true, true) ||
+            RoadRockPolicy.CanClearMistlands(name, mist, cliffs, true, false, false, true, true);
         Assert.True(clears, "the road's rule takes it");
-        bool deck = RoadRockPolicy.DeckTakes(name, mist, cliffs, false, false, true, true, true);
+        bool deck = RoadRockPolicy.DeckTakes(name, mist, cliffs, false, false, true, true);
         Assert.True(deck, "the deck takes it");
         Assert.Equal(RoadRockPolicy.Taking.Carve, RoadRockPolicy.HowTaken(clears, deck, onDeck: false, 49.4f, networked: true));
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(clears, deck, onDeck: true, 49.4f, networked: true));
@@ -128,10 +128,10 @@ public class RoadRockPolicyTests
     public void ARockTheRoadKeepsGoesWholeThroughADeck(string name)
     {
         bool mist = RoadRockPolicy.PassClearsMistlandsRocks, cliffs = RoadRockPolicy.PassClearsMistlandsCliffs;
-        bool clears = RoadRockPolicy.CanClear(name, false, false, false, true, true, true) ||
-            RoadRockPolicy.CanClearMistlands(name, mist, cliffs, false, false, false, true, true, true);
+        bool clears = RoadRockPolicy.CanClear(name, false, false, false, true, true) ||
+            RoadRockPolicy.CanClearMistlands(name, mist, cliffs, false, false, false, true, true);
         Assert.False(clears, "the road's rule keeps it");
-        bool deck = RoadRockPolicy.DeckTakes(name, mist, cliffs, false, false, true, true, true);
+        bool deck = RoadRockPolicy.DeckTakes(name, mist, cliffs, false, false, true, true);
         Assert.True(deck, "the deck takes it");
         Assert.Equal(RoadRockPolicy.Taking.Keep, RoadRockPolicy.HowTaken(clears, deck, onDeck: false, 49.4f, networked: true));
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(clears, deck, onDeck: true, 49.4f, networked: true));
@@ -145,8 +145,8 @@ public class RoadRockPolicyTests
     [InlineData("silvervein")]
     public void EveryRockThroughADeckGoesWholeADepositToo(string name)
     {
-        bool clears = RoadRockPolicy.CanClear(name, true, false, false, true, true, true);
-        bool deck = RoadRockPolicy.DeckTakes(name, true, true, false, false, true, true, true);
+        bool clears = RoadRockPolicy.CanClear(name, true, false, false, true, true);
+        bool deck = RoadRockPolicy.DeckTakes(name, true, true, false, false, true, true);
         Assert.True(clears && deck);
         Assert.Equal(RoadRockPolicy.Taking.Carve, RoadRockPolicy.HowTaken(clears, deck, onDeck: false, 40f, networked: true));
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(clears, deck, onDeck: true, 40f, networked: true));
@@ -183,7 +183,7 @@ public class RoadRockPolicyTests
         var natural = vegetation ? new HashSet<string> { name } : new HashSet<string>();
         RoadRockHit Judge(bool approach) => RoadRockHit.Judged(name, 49.4f, new[] { name }, natural, mist, cliffs,
             locationChild: false, inLocationArea: true, keptOnApproach: approach && kept ? "large" : null,
-            piece: false, hasView: true, validView: true, owned: true);
+            piece: false, hasView: true, validView: true);
         RoadRockHit first = Judge(approachFirst);
         if (!approachFirst) Assert.Equal(roadClears, first.Clears);
         Assert.True(approachFirst && kept || first.DeckTakes, "a deck takes it unless the location holds it");
@@ -209,7 +209,7 @@ public class RoadRockPolicyTests
     {
         RoadRockHit first = RoadRockHit.Judged("rock4_coast", 49.4f, new[] { "rock4_coast" },
             new HashSet<string> { "rock4_coast" }, RoadRockPolicy.PassClearsMistlandsRocks, RoadRockPolicy.PassClearsMistlandsCliffs,
-            locationChild: false, inLocationArea: false, keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+            locationChild: false, inLocationArea: false, keptOnApproach: null, piece: false, hasView: true, validView: true);
         RoadRockHit hit = first.Revisited(true, 0, _ => throw new Xunit.Sdk.XunitException("asked the location about a rock outside its area"));
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, onDeck: true, hit.Size, networked: true));
     }
@@ -233,19 +233,18 @@ public class RoadRockPolicyTests
     }
 
     /// <summary>What still keeps a rock through a deck: a location holding it (a part of a location, a location's own rock on its
-    /// approach), a player's piece, another peer's (or a not yet valid) rock, and anything the clearing does not know as a rock.</summary>
+    /// approach), a player's piece, a not yet valid rock, and anything the clearing does not know as a rock.</summary>
     [Fact]
-    public void ADeckKeepsALocationsAPlayersAndAnotherPeersRock()
+    public void ADeckKeepsALocationsAndAPlayersRock()
     {
         const string name = "rock4_coast";
-        bool Deck(bool protectedLocation, bool piece, bool valid, bool owned) =>
-            RoadRockPolicy.DeckTakes(name, true, true, protectedLocation, piece, true, valid, owned);
-        Assert.False(Deck(protectedLocation: true, piece: false, valid: true, owned: true), "a location's own rock");
-        Assert.False(Deck(protectedLocation: false, piece: true, valid: true, owned: true), "a player's piece");
-        Assert.False(Deck(protectedLocation: false, piece: false, valid: true, owned: false), "another peer's");
-        Assert.False(Deck(protectedLocation: false, piece: false, valid: false, owned: false), "not yet valid");
+        bool Deck(bool protectedLocation, bool piece, bool valid) =>
+            RoadRockPolicy.DeckTakes(name, true, true, protectedLocation, piece, true, valid);
+        Assert.False(Deck(protectedLocation: true, piece: false, valid: true), "a location's own rock");
+        Assert.False(Deck(protectedLocation: false, piece: true, valid: true), "a player's piece");
+        Assert.False(Deck(protectedLocation: false, piece: false, valid: false), "not yet valid");
         foreach (string other in new[] { "MineRock_Tin", "Beech1", "Pickable_Stone", "rock1_mountain_frac" })
-            Assert.False(RoadRockPolicy.DeckTakes(other, true, true, false, false, true, true, true), other);
+            Assert.False(RoadRockPolicy.DeckTakes(other, true, true, false, false, true, true), other);
         Assert.Equal(RoadRockPolicy.Taking.Keep, RoadRockPolicy.HowTaken(false, false, onDeck: true, 49.4f, networked: true));
     }
 
@@ -262,10 +261,10 @@ public class RoadRockPolicyTests
     {
         Assert.True(RoadRockPolicy.IsClearableRock(name));
         Assert.Contains(name, RoadRockPolicy.KnownRocks);
-        Assert.True(RoadRockPolicy.CanClear(name, true, false, false, true, true, true));
-        Assert.False(RoadRockPolicy.CanClear(name, false, false, false, true, true, true));
-        Assert.False(RoadRockPolicy.CanClear(name, true, true, false, true, true, true));
-        Assert.False(RoadRockPolicy.CanClear(name, true, false, true, true, true, true));
+        Assert.True(RoadRockPolicy.CanClear(name, true, false, false, true, true));
+        Assert.False(RoadRockPolicy.CanClear(name, false, false, false, true, true));
+        Assert.False(RoadRockPolicy.CanClear(name, true, true, false, true, true));
+        Assert.False(RoadRockPolicy.CanClear(name, true, false, true, true, true));
         Assert.True(RoadRockPolicy.ClearingTakes(name));
         // Placed with the zone, left to the rock clearing rather than kept off the road with the vegetation.
         Assert.True(VegetationClearing.LeftToRockClearing(name.GetStableHashCode()));
@@ -293,7 +292,7 @@ public class RoadRockPolicyTests
             {
                 RoadRockPolicy.Taking Take(string rock)
                 {
-                    bool clears = RoadRockPolicy.CanClear(rock, true, false, false, networked, true, true);
+                    bool clears = RoadRockPolicy.CanClear(rock, true, false, false, networked, true);
                     Assert.True(clears, rock);
                     return RoadRockPolicy.HowTaken(clears, deckTakes: true, onDeck: false, size, networked);
                 }
@@ -327,18 +326,17 @@ public class RoadRockPolicyTests
     [InlineData("rock_3")]
     [InlineData("wood_floor")]
     public void TinFragmentsAndUnrecognisedSceneryStay(string name) =>
-        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,true,true));
+        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,true));
 
     [Theory]
     [InlineData("rock1_mountain")]
     [InlineData("rock2_heath")]
     [InlineData("rock4_forest")]
     [InlineData("Rock_3")]
-    public void ARemoteOrNotYetValidRockIsLeftForItsOwner(string name)
+    public void ARockNotYetLoadedIsKept(string name)
     {
-        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,true,false));
-        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,false,true));
-        Assert.True(RoadRockPolicy.CanClear(name,true,false,false,false,false,false));
+        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,false));
+        Assert.True(RoadRockPolicy.CanClear(name,true,false,false,false,false));
     }
 
     [Theory]
@@ -348,15 +346,14 @@ public class RoadRockPolicyTests
     [InlineData("cliff_mistlands2", false, true)]
     public void MistlandsRocksAndCliffsClearSeparatelyInEveryBiome(string name, bool rocks, bool cliffs)
     {
-        Assert.True(RoadRockPolicy.CanClearMistlands(name,rocks,cliffs,true,false,false,true,true,true));
-        Assert.True(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,cliffs,rocks,true,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,false,false,true,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,false,false,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,true,false,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,true,true,true,true));
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,false));
-        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,true,true));
+        Assert.True(RoadRockPolicy.CanClearMistlands(name,rocks,cliffs,true,false,false,true,true));
+        Assert.True(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,cliffs,rocks,true,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,false,false,true,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,false,false,false,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,true,false,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,true,true,true));
+        Assert.False(RoadRockPolicy.CanClear(name,true,false,false,true,true));
     }
 
     [Theory]
@@ -365,7 +362,7 @@ public class RoadRockPolicyTests
     [InlineData("Dverger")]
     [InlineData("cliff_mistlands1_creep")]
     public void TheMistlandsPathTakesNothingElse(string name) =>
-        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true,true));
+        Assert.False(RoadRockPolicy.CanClearMistlands(name,true,true,true,false,false,true,true));
 
     [Fact]
     public void AFracturedRockIsJudgedAsTheRocksThatFractureIntoIt()
@@ -382,7 +379,7 @@ public class RoadRockPolicyTests
         Assert.Equal(new[] { "rock4_forest", "rock_mistlands2" }, RoadRockPolicy.PolicyNames("rock4_forest_frac", map));
         Assert.Equal(new[] { "rock4_copper_frac" }, RoadRockPolicy.PolicyNames("rock4_copper_frac", map));
         Assert.Equal(new[] { "rock2_mountain" }, RoadRockPolicy.PolicyNames("rock2_mountain", map));
-        Assert.True(RoadRockPolicy.CanClear(RoadRockPolicy.PolicyNames("rock1_mountain_frac", map)[0], true, false, false, true, true, true));
+        Assert.True(RoadRockPolicy.CanClear(RoadRockPolicy.PolicyNames("rock1_mountain_frac", map)[0], true, false, false, true, true));
     }
 
     [Fact]
@@ -694,13 +691,13 @@ public class RoadRockPolicyTests
 
             var natural = new HashSet<string> { "rock1_mountain" };
             RoadRockHit judged = RoadRockHit.Judged("rock1_mountain", 35f, new[] { "rock1_mountain" }, natural, true, true,
-                false, false, null, false, true, true, true);
+                false, false, null, false, true, true);
             Assert.True(judged.Clears);
             RoadRockHit farSide = judged.WithFarSideInOldLand();
             Assert.True(farSide.FarSideInOldLand);
             Assert.True(farSide.Listed, "a known rock's line is logged once");
             Assert.Contains(RoadRockPolicy.FarSideNote, farSide.Verdict);
-            Assert.Equal(judged.Kind, farSide.Kind);
+            Assert.Equal(judged.Clears, farSide.Clears);
             RoadRockPolicy.Taking Taken(RoadRockHit hit, bool onDeck, float size, bool networked) =>
                 RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, onDeck, size, networked, hit.LocationStakes, hit.Structure, hit.FarSideInOldLand);
             Assert.Equal(RoadRockPolicy.Taking.Carve, Taken(farSide, false, 35f, true));
@@ -734,7 +731,7 @@ public class RoadRockPolicyTests
         RoadRockHit Judge()
         {
             judged++;
-            return RoadRockHit.Judged("rock1_mountain", 3f, new[] { "rock1_mountain" }, natural, true, true, false, false, null, false, true, true, true);
+            return RoadRockHit.Judged("rock1_mountain", 3f, new[] { "rock1_mountain" }, natural, true, true, false, false, null, false, true, true);
         }
         RoadRockHit rooted = RoadRockHit.ByOldLand(RoadRockPolicy.OldLand.Rooted, "rock1_mountain", () => true, Judge);
         Assert.Equal(0, judged);
@@ -749,6 +746,48 @@ public class RoadRockPolicyTests
         Assert.Equal(2, judged);
         Assert.False(plain.FarSideInOldLand);
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(plain.Clears, plain.DeckTakes, false, plain.Size, true));
+    }
+
+    /// <summary>A rock kept only for its network view, which is not valid now, has its zone looked at again; one the road leaves with a valid view too does not.</summary>
+    [Fact]
+    public void ARockWithoutAValidViewHasItsZoneLookedAtAgain()
+    {
+        const string rock = "rock1_mountain", stakes = "dvergrprops_wood_stakewall";
+        static RoadRockHit Judge(string name, bool valid, bool natural = true, bool child = false, bool piece = false, bool structure = false, bool view = true) =>
+            RoadRockHit.Judged(name, 5f, new[] { name }, natural ? new[] { name } : System.Array.Empty<string>(), true, true, child, false, null, piece, view, valid, structure);
+        Assert.True(Judge(rock, valid: true).Clears);
+        foreach (RoadRockHit hit in new[] { Judge(rock, valid: false), Judge(rock, valid: false, structure: true), Judge(rock, valid: false).WithFarSideInOldLand() })
+        {
+            Assert.False(hit.Clears || hit.DeckTakes);
+            Assert.True(hit.AwaitsItsView(onDeck: false));
+        }
+        // One only a deck takes is awaited where a deck meets it, and taken there with its view.
+        RoadRockHit foreign = Judge(rock, valid: false, natural: false);
+        Assert.Equal((false, RoadRockPolicy.Taking.Keep, true), foreign.Decided(onDeck: true, networked: true));
+        Assert.Equal((false, RoadRockPolicy.Taking.Keep, false), foreign.Decided(onDeck: false, networked: true));
+        Assert.Equal((true, RoadRockPolicy.Taking.RemoveWhole, false), Judge(rock, valid: true, natural: false).Decided(onDeck: true, networked: true));
+        Assert.All(new[] { Judge(rock, valid: true), Judge(rock, valid: false, view: false), Judge(rock, valid: false, child: true), Judge(rock, valid: false, piece: true), Judge("Beech1", valid: false) },
+            hit => Assert.False(hit.AwaitsItsView(onDeck: true)));
+        Assert.True(Judge(stakes, valid: false).AwaitsItsView(onDeck: false));
+    }
+
+    /// <summary>What a road does with a rock does not turn on who owns it; whether this peer takes it now does: one it does not own is left as it
+    /// is, one it owns or that is only this game's scenery is taken, and one that stays is nobody's to take.</summary>
+    [Fact]
+    public void WhoOwnsARockIsAskedByTheActOfClearingAlone()
+    {
+        foreach (RoadRockPolicy.Taking taking in new[] { RoadRockPolicy.Taking.Carve, RoadRockPolicy.Taking.RemoveWhole })
+        {
+            Assert.True(RoadRockPolicy.LeftToItsOwner(taking, networked: true, owner: false));
+            Assert.False(RoadRockPolicy.LeftToItsOwner(taking, networked: true, owner: true));
+            Assert.False(RoadRockPolicy.LeftToItsOwner(taking, networked: false, owner: false));
+        }
+        Assert.False(RoadRockPolicy.LeftToItsOwner(RoadRockPolicy.Taking.Keep, networked: true, owner: false));
+        string probe = OwnerLiteralTests.Code(System.IO.File.ReadAllText(System.IO.Path.Combine(OwnersDocTests.RepoRoot(), "ProceduralRoads", "Src", "Roads", "RoadRockProbe.cs")));
+        int look = probe.IndexOf("class Looking", System.StringComparison.Ordinal), judge = probe.IndexOf("RoadRockHit JudgeOne(", System.StringComparison.Ordinal);
+        Assert.True(look > 0 && judge > 0);
+        Assert.DoesNotContain("Owner", probe.Substring(look, probe.IndexOf("return met;", probe.IndexOf("foreach", look, System.StringComparison.Ordinal), System.StringComparison.Ordinal) - look));
+        Assert.DoesNotContain("Owner", probe.Substring(judge, probe.IndexOf("return hit;", judge, System.StringComparison.Ordinal) - judge));
     }
 
     /// <summary>
@@ -1089,6 +1128,10 @@ public class RoadRockPolicyTests
         Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(0, true, 0, 0, unowned: 1));
         Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(0, false, 1, 0, unowned: 1));
         Assert.Equal(RoadRockPolicy.ZoneVerdict.RetryOnTimer, RoadRockPolicy.JudgeZone(1, false, 0, 0, unowned: 1));
+
+        // Where the player stands the game soon gives it an owner: looked at again on the timer, in the zone they stay in.
+        Assert.True(RoadRockPolicy.OwnedOnlyOnceNearer(0L, active: false));
+        Assert.False(RoadRockPolicy.OwnedOnlyOnceNearer(0L, active: true) || RoadRockPolicy.OwnedOnlyOnceNearer(123456789L, active: false));
 
         var standing = new Vector2s(-47, -28);
         int looks = 0;

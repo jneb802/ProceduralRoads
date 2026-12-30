@@ -110,6 +110,7 @@ public class UnreadRecordTests : System.IDisposable
     [InlineData("ProceduralRoads_ReachedLocations")]
     [InlineData("ProceduralRoads_LaidRoads")]
     [InlineData("ProceduralRoads_StairRuns", true)]
+    [InlineData("ProceduralRoads_PlayerExtensions")]
     public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key, bool legacy = false)
     {
         _world.WithZdos();
@@ -136,7 +137,7 @@ public class UnreadRecordTests : System.IDisposable
     [Theory]
     [InlineData(new byte[] { 99, 1, 2, 3, 4, 5, 6 })]
     [InlineData(new byte[] { 3, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0 })]
-    [InlineData(new byte[] { 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 })]
+    [InlineData(new byte[] { 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 })]
     [InlineData(new byte[] { 3 })]
     public void AnUnreadableRoadHistoryIsBegunAgainAndHoldsNothingBack(byte[] unreadable)
     {

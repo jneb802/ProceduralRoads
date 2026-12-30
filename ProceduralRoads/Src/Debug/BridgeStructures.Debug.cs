@@ -19,11 +19,6 @@ public sealed partial class BridgeStructures
         _ => null,
     };
 
-    /// <summary>The pieces of one crossing in its kit with nothing missing, the navigation gap filled in: what a player can
-    /// repair it to (<see cref="Solve"/>'s plan, unruined).</summary>
-    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
-        SolveCompleteIn(KitFor(crossing, world, rules), crossing, world, seed, rules);
-
     /// <summary>The crossings whose support record was said (<see cref="SaySupport"/>): once each, and once more when a record
     /// said on ground not known (<see cref="SupportCheck.GroundNotKnown"/>, marked <see cref="s_saidOnUnknownGround"/>) is read.</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadCrossing, object> s_saidSupport = new();

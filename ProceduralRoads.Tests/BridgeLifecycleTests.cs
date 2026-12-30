@@ -33,20 +33,20 @@ public sealed class BridgeLifecycleTests : IDisposable
     [Fact]
     public void AManualRoadBuiltLeavesNothingRemembered() => Assert.Equal(0, IslandMemos.Held(0));
 
-    /// <summary>Nor does one searched and not built, and the staircases' bodies read for it go too: the next road reads them as they stand.</summary>
+    /// <summary>Nor does one searched and not built; a staircase that stands as it stood is not read again for the next.</summary>
     [Fact]
     public void AManualRoadSearchedAndNotBuiltLeavesNothingRemembered()
     {
         var run = new StairRun { From = new Vector2(60f, 60f), To = new Vector2(60f, 50f), Width = 2f };
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(60f, 30f, 55f) });
         StairStructures.Add(run);
-        StairKeepOut? bodies = StairKeepOut.OfStaircase(run, WorldGenerator.instance, TestRecord.Current);
+        StairKeepOut? bodies = StairKeepOut.OfStaircase(run, WorldGenerator.instance, RoadRules.Plain);
         Assert.NotNull(bodies);
         var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-216, -120), Max = new Vector2(216, 120) };
         for (int x = -27; x <= 27; x++) for (int z = -15; z <= 15; z++) island.Cells.Add(new Vector2Int(x, z));
         ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-160, 80), new Vector2(160, 80) }, false, new[] { island });
         Assert.Equal(0, IslandMemos.Held(0));
-        Assert.NotSame(bodies, StairKeepOut.OfStaircase(run, WorldGenerator.instance, TestRecord.Current));
+        Assert.Same(bodies, StairKeepOut.OfStaircase(run, WorldGenerator.instance, RoadRules.Plain));
     }
 
     // What the queue owes, by piece key, before anything is placed.

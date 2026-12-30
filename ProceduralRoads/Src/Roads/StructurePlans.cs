@@ -49,7 +49,7 @@ public static partial class StructurePlans
 
     /// <summary>Nothing worked out for one plan is taken again by the next: the network was replaced, or its roads were stored
     /// uncounted by a generation (StructureGround.ChangesNear). Any other change leaves what stands away from it
-    /// (StairStructures.DressedOnce, BridgeStructures.PlanWork).</summary>
+    /// (<see cref="KeptPlans{T}"/>, StairStructures.DressedOnce).</summary>
     internal static void ForgetKept()
     {
         StairStructures.ForgetDressings();
@@ -214,6 +214,16 @@ public static partial class StructurePlans
         }
         own.Add(piece);
         return zone;
+    }
+
+    /// <summary>Returns the already-cached planned pieces for <paramref name="zone"/> without triggering a synchronous full-world re-plan when cold.</summary>
+    internal static List<StructurePiece>? TryGetCachedPlanFor(Vector2s zone)
+    {
+        lock (s_planGate)
+        {
+            if (s_plansByZone == null) return null;
+            return s_plansByZone.TryGetValue(zone, out List<StructurePiece>? pieces) ? pieces : null;
+        }
     }
 
     /// <summary>Forget the plans only; they are recomputed on the next use.</summary>
@@ -874,3 +884,51 @@ public static partial class StructurePlans
         BridgeStructures.TellLacks(RoadNetworkGenerator.GetRoadCrossings());
     }
 }
+
+/// <summary>One source's structures' planned pieces, as its last plans had them, so plans made again plan anew only what changed: a structure's
+/// is taken as it stands while nothing it was planned from did. In one world, under rules that lay the same.</summary>
+internal sealed class KeptPlans<T> where T : notnull
+{
+    private volatile System.Collections.Concurrent.ConcurrentDictionary<T, (Func<bool> stands, List<StructurePiece> pieces)> m_kept = new();
+    private (WorldGenerator? world, RoadRules? rules) m_in;
+
+    /// <summary>The plans of <paramref name="structures"/>, one an item: each the last one's while it stands, else by
+    /// <paramref name="plan"/>. <paramref name="standing"/> reads what a structure is planned from, before it is, and tells later whether that is as it was.</summary>
+    internal RoadParallel.SideWork<T, List<StructurePiece>> Work(List<T> structures, WorldGenerator world, Func<T, List<StructurePiece>> plan, Func<T, Func<bool>> standing)
+    {
+        // A generation stores its roads uncounted: nothing is taken from before it, or kept from within it.
+        if (RoadNetworkGenerator.IsGenerating) return new(structures, plan);
+        RoadRules rules = RoadRules.OfNetwork;
+        var before = ReferenceEquals(m_in.world, world) && rules.LaysTheSame(m_in.rules) ? m_kept : null;
+        var kept = new System.Collections.Concurrent.ConcurrentDictionary<T, (Func<bool> stands, List<StructurePiece> pieces)>();
+        m_in = (world, rules);
+        m_kept = kept;
+        return new(structures, structure =>
+        {
+            if (before == null || !before.TryGetValue(structure, out var had) || !had.stands())
+            {
+                Func<bool> stands = standing(structure);
+                had = (stands, plan(structure));
+#if ROADS_TESTS
+                System.Threading.Interlocked.Increment(ref KeptPlans.MadeForTests);
+#endif
+            }
+            kept[structure] = had;
+            return had.pieces;
+        });
+    }
+
+    internal void Forget()
+    {
+        m_kept = new();
+        m_in = default;
+    }
+}
+
+#if ROADS_TESTS
+internal static class KeptPlans
+{
+    /// <summary>How many structures were planned, not taken as they stood.</summary>
+    internal static int MadeForTests;
+}
+#endif

@@ -20,6 +20,14 @@ namespace ProceduralRoads
         public static ConfigEntry<bool> WeatheredStructures = null!;
         public static ConfigEntry<Toggle> GenerateAllRoadsFirst = null!;
 
+        // Player Road Extensions ([PlayerRoadExtensions]) — bound separately from BindGenerationSettings.
+        public static ConfigEntry<bool> PlayerRoadExtensionsEnabled = null!;
+        public static ConfigEntry<float> PlayerRoadMaxExtensionLength = null!;
+        public static ConfigEntry<int> PlayerRoadMaxGuideMarks = null!;
+        public static ConfigEntry<bool> PlayerRoadWeathered = null!;
+        public static ConfigEntry<float> PlayerRoadCostMultiplier = null!;
+        public static ConfigEntry<int> PlayerRoadUndoWindowSeconds = null!;
+
         /// <summary>When a generation entry takes effect, said in each one's description (the one home of that sentence).</summary>
         private const string NextGeneration = " Takes effect the next time roads are generated: a new world's first load, " +
             "road_generate, road_regen_islands, or a manual road command (road_connect, road_path, road_mark build). Roads already " +
@@ -109,6 +117,62 @@ namespace ProceduralRoads
             Weathered = WeatheredStructures != null ? WeatheredStructures.Value : rules.Weathered,
             GenerateAllRoadsFirst = GenerateAllRoadsFirst != null ? GenerateAllRoadsFirst.Value == Toggle.On : rules.GenerateAllRoadsFirst,
         };
+
+        /// <summary>Binds the <c>[PlayerRoadExtensions]</c> entries (Awake), separate from generation settings so
+        /// existing world generation config remains untouched.</summary>
+        internal static void BindPlayerRoadExtensionSettings(ConfigFile config)
+        {
+            const string section = "PlayerRoadExtensions";
+            var d = PlayerRoadSettings.Default;
+
+            PlayerRoadExtensionsEnabled = config.Bind(section, "Enabled", d.Enabled,
+                "Enable survival player road extensions via the Hoe Mark Road tool. On by default; when false, the Hoe " +
+                "Mark Road tool and player road RPCs are disabled with zero per-frame cost." + ServerValue);
+
+            PlayerRoadMaxExtensionLength = config.Bind(section, "MaxExtensionLength", d.MaxExtensionLength,
+                $"Maximum length (metres) of a single player road extension (0 = unlimited; minimum positive cap is {PlayerRoadSettings.MinPositiveExtensionLength:F0} m)." + ServerValue);
+
+            PlayerRoadMaxGuideMarks = config.Bind(section, "MaxGuideMarks", d.MaxGuideMarks,
+                new ConfigDescription("Most survey stakes a player may place for one road." + ServerValue,
+                    new AcceptableValueRange<int>(PlayerRoadSettings.MinGuideMarks, PlayerRoadSettings.MaxAllowedGuideMarks)));
+
+            PlayerRoadWeathered = config.Bind(section, "Weathered", PlayerRoadSettings.DefaultWeathered,
+                "Whether bridges and staircases on player-built roads spawn weathered/ruined (false = pristine fresh construction)." + ServerValue);
+
+            PlayerRoadCostMultiplier = config.Bind(section, "CostMultiplier", d.CostMultiplier,
+                new ConfigDescription("Multiplier applied to all base material costs for player road extensions (0 = free)." + ServerValue,
+                    new AcceptableValueRange<float>(PlayerRoadSettings.MinCostMultiplier, PlayerRoadSettings.MaxCostMultiplier)));
+
+            PlayerRoadUndoWindowSeconds = config.Bind(section, "PlayerUndoWindowSeconds", d.PlayerUndoWindowSeconds,
+                new ConfigDescription("Grace window in seconds after building during which a player may undo their single most recently built road (-1 = disabled, 0 = unlimited time)." + ServerValue,
+                    new AcceptableValueRange<int>(PlayerRoadSettings.MinUndoWindowSeconds, PlayerRoadSettings.MaxUndoWindowSeconds)));
+
+            System.EventHandler onPlayerRoadConfigChanged = (_, _) =>
+            {
+                PlayerRoadSettings.InvalidateConfigCache();
+#if !ROADS_TESTS
+                PlayerRoadSync.BroadcastPolicyToPeers();
+#endif
+            };
+            PlayerRoadExtensionsEnabled.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxExtensionLength.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadMaxGuideMarks.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadWeathered.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadCostMultiplier.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadUndoWindowSeconds.SettingChanged += onPlayerRoadConfigChanged;
+            PlayerRoadSettings.InvalidateConfigCache();
+        }
+
+        /// <summary>Builds <see cref="PlayerRoadSettings"/> from the bound <c>[PlayerRoadExtensions]</c> entries.</summary>
+        internal static PlayerRoadSettings ConfiguredPlayerRoadExtensions(PlayerRoadSettings defaults) => (new PlayerRoadSettings
+        {
+            Enabled = PlayerRoadExtensionsEnabled != null ? PlayerRoadExtensionsEnabled.Value : defaults.Enabled,
+            MaxExtensionLength = PlayerRoadMaxExtensionLength != null ? PlayerRoadMaxExtensionLength.Value : defaults.MaxExtensionLength,
+            MaxGuideMarks = PlayerRoadMaxGuideMarks != null ? PlayerRoadMaxGuideMarks.Value : defaults.MaxGuideMarks,
+            CostMultiplier = PlayerRoadCostMultiplier != null ? PlayerRoadCostMultiplier.Value : defaults.CostMultiplier,
+            PlayerUndoWindowSeconds = PlayerRoadUndoWindowSeconds != null ? PlayerRoadUndoWindowSeconds.Value : defaults.PlayerUndoWindowSeconds,
+            WeatheredStructures = PlayerRoadWeathered != null ? PlayerRoadWeathered.Value : defaults.WeatheredStructures,
+        }).Sanitized();
 
         /// <summary>The 1.x settings 2.0 removed: a 1.x player's .cfg still holds them, and BepInEx writes a key no entry binds back
         /// into the file forever, with no description, so the file would show a setting that does nothing.</summary>

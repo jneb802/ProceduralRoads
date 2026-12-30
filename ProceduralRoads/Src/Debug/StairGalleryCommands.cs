@@ -199,7 +199,7 @@ public static class StairGalleryCommands
         if (!ManualRoads.Admits) { args.Context.AddString("ERROR: road generation is busy."); return null; }
         List<Vector2s> explored = ManualRoads.AppendHeld(() => RoadNetworkGenerator.AppendManualRoad(lines, new List<RoadCrossing>(),
             Array.Empty<RoadStairSpan>(), start, RoadSpatialGrid.RoadNetworkVersion, RoadRules.OfNetwork));
-        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+        ManualRoadApplication.ApplyLoadedZonesNow();
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, Cleared), FormattableString.Invariant($"cleared through network version {RoadSpatialGrid.RoadNetworkVersion}"));
         return explored;

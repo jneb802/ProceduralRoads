@@ -566,12 +566,11 @@ public sealed class PierWeaveTests : IDisposable
             StairKeepOut.ForUncachedParts = true;
             StairKeepOut? all = StairKeepOut.ForWalk(world, null, null, region, out string allParts, RoadRules.OfNetwork);
             StairKeepOut.ForUncachedParts = false;
-            ManualRoads.ForgetSearch();
+            StairKeepOut.Reset();
+            int read = StairKeepOut.ReadForTests;
             StairKeepOut? near = StairKeepOut.ForWalk(world, null, null, region, out _, RoadRules.OfNetwork);
             Assert.Equal(all?.Boxes.Select(Key), near?.Boxes.Select(Key));
-            int solved = IslandMemos.Mine.Structures.Count;
-            ManualRoads.ForgetSearch();
-            return solved;
+            return StairKeepOut.ReadForTests - read;
         }
         try
         {
@@ -582,6 +581,74 @@ public sealed class PierWeaveTests : IDisposable
         finally { StairKeepOut.ForUncachedParts = false; }
 
         static string Key(StairKeepOut.Box b) => FormattableString.Invariant($"{b.Centre} {b.U} {b.HalfU} {b.HalfV} {b.Low} {b.High} {b.Kind} {b.From}");
+    }
+
+    /// <summary>What is laid is read again by a walk under other rules on the same thread, not by one that only searches longer.</summary>
+    [Fact]
+    public void AWalkUnderOtherRulesReadsWhatIsLaidAgain()
+    {
+        var world = new RiverWorld { Sea = true };
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-280, -280), Max = new Vector2(280, 280) };
+        for (int x = -35; x <= 35; x++) for (int z = -35; z <= 35; z++) island.Cells.Add(new Vector2Int(x, z));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { island }), RoadRules.OfNetwork);
+        StairKeepOut.Reset();
+        int Read(RoadRules rules)
+        {
+            int read = StairKeepOut.ReadForTests;
+            Assert.NotNull(StairKeepOut.ForWalk(world, null, null, (-10f, -5f, 10f, 5f), out _, rules));
+            return StairKeepOut.ReadForTests - read;
+        }
+        Assert.Equal(1, Read(RoadRules.Plain));
+        Assert.Equal(0, Read(RoadRules.Plain with { StairStall = 1 }));
+        Assert.Equal(1, Read(RoadRules.Plain with { Weathered = !RoadRules.Plain.Weathered }));
+        Assert.Equal(1, Read(RoadRules.Plain));
+    }
+
+    /// <summary>What is laid is read again by a walk among other places that stand there, and is what it is among them; not by one whose line is only
+    /// led round more, nor among places far from it.</summary>
+    [Fact]
+    public void AWalkAmongOtherPlacesReadsWhatIsLaidAgain()
+    {
+        var world = new RiverWorld { Sea = true };
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-280, -280), Max = new Vector2(280, 280) };
+        for (int x = -35; x <= 35; x++) for (int z = -35; z <= 35; z++) island.Cells.Add(new Vector2Int(x, z));
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { island }), RoadRules.OfNetwork);
+        StairKeepOut.Reset();
+        string Bodies() => string.Join(" ", StairKeepOut.ForWalk(world, null, null, (-10f, -5f, 10f, 5f), out _, RoadRules.Plain)?.Boxes.Select(b => $"{b.Centre} {b.Low} {b.High}") ?? Array.Empty<string>());
+        (int, string) Read()
+        {
+            int read = StairKeepOut.ReadForTests;
+            string bodies = Bodies();
+            return (StairKeepOut.ReadForTests - read, bodies);
+        }
+        string Afresh()
+        {
+            StairKeepOut.ForUncachedParts = true;
+            StairKeepOut.Reset();
+            string bodies = Bodies();
+            StairKeepOut.ForUncachedParts = false;
+            StairKeepOut.Reset();
+            return bodies;
+        }
+        RoadLocationProtection.Footprint At(float x) => new(new Vector2(x, 0f), 8f);
+        IDisposable Among(params RoadLocationProtection.Footprint[] line) => RoadLocationProtection.UseKeepOutOverlay(line, new[] { At(0f) });
+        IDisposable FarFrom() => RoadLocationProtection.UseKeepOutOverlay(new[] { At(2000f) });
+        try
+        {
+            string alone = Afresh(), among;
+            using (Among(At(0f))) among = Afresh();
+            Assert.NotEqual(alone, among);
+            Assert.Equal((1, alone), Read());
+            using (Among(At(0f))) Assert.Equal((1, among), Read());
+            using (Among(At(0f), At(40f))) Assert.Equal((0, among), Read());
+            Assert.Equal((1, alone), Read());
+            using (FarFrom()) Assert.Equal((0, alone), Read());
+        }
+        finally { StairKeepOut.ForUncachedParts = false; }
     }
 
     /// <summary>What a later manual road keeps out of is a bridge as it stands: its kit chosen, its ends met and cut, the ground its road
@@ -748,6 +815,80 @@ public sealed class PierWeaveTests : IDisposable
             Assert.True(met > 0, "no way met");
         }
         finally { }
+    }
+
+    /// <summary>A crossing's gates and an end's ways are answered for what the search asking goes round, zones and places alike: never with what one that goes round
+    /// something else remembered, and without asking again for one that goes round the same.</summary>
+    [Fact]
+    public void AGateIsAnsweredForWhatItsSearchGoesRound()
+    {
+        var world = new RiverWorld();
+        _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene().AsServer();
+        RoadNetworkGenerator.MarkLocationsReady();
+        var island = new Island { Id = 1, CellSize = 8, WorldOffset = 0, Min = new Vector2(-280, -280), Max = new Vector2(280, 280) };
+        for (int x = -35; x <= 35; x++) for (int z = -35; z <= 35; z++) island.Cells.Add(new Vector2Int(x, z));
+        var across = ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(-100f, 0f), new Vector2(100f, 0f) }, false, new[] { island });
+        RoadCrossing bridge = Assert.Single(across.NewCrossings, c => c.Kind == CrossingKind.Bridge);
+        var (near, _) = BridgeStructures.Ends(bridge, world, RoadRules.Plain);
+        StairKit kit = StairKit.Of("blackmarble");
+        int[] steps = { -4, -3, -2, -1, 1, 2, 3, 4 };
+        Vector2 foot = steps.Select(s => StructureEnds.Priced(near, s, bridge, world, kit, 4, RoadRules.Plain)).First(f => f != null)!.Foot;
+        Vector2s zone = ZoneSystem.GetZone(new Vector3(foot.x, 0f, foot.y));
+        IDisposable None() => new Undoing(() => { });
+        IDisposable Place() => RoadLocationProtection.UseKeepOutOverlay(new[] { new RoadLocationProtection.Footprint(foot, 3f) });
+        IDisposable Zone() => NetworkCutoff.AvoidWhilePlanning(new HashSet<Vector2s> { zone }, 0f);
+        (string gates, string ways) Ask(Func<IDisposable> round)
+        {
+            using (round())
+            {
+                StructureEnds.CrossingGates gates = StructureEnds.Gates(bridge, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain);
+                string Said(StructureEnds.EndGate[] end) => string.Join(" ", end.Select(g => $"{g.Heading}/{g.Ways.Best?.Steps}/{g.Ways.Down?.Steps}/{g.Ways.Up?.Steps}"));
+                return ($"{Said(gates.Near)} | {Said(gates.Far)}", string.Join(" ", steps.Select(s => StructureEnds.Priced(near, s, bridge, world, kit, 4, RoadRules.Plain) != null)));
+            }
+        }
+        var asked = new[] { None, Place, Zone };
+        var afresh = asked.Select(round => { IslandMemos.End(0); return Ask(round); }).ToArray();
+        Assert.NotEqual(afresh[0].ways, afresh[1].ways);
+        Assert.NotEqual(afresh[0].gates, afresh[1].gates);
+        foreach (int first in new[] { 0, 1, 2 })
+        {
+            IslandMemos.End(0);
+            for (int i = 0; i < 3; i++) Assert.Equal(afresh[(first + i) % 3], Ask(asked[(first + i) % 3]));
+            int held = IslandMemos.Held(0), priced = StructureEnds.PricedFresh;
+            foreach (int i in new[] { 0, 1, 2 }) Assert.Equal(afresh[i], Ask(asked[i]));
+            Assert.Equal((held, priced), (IslandMemos.Held(0), StructureEnds.PricedFresh));
+        }
+
+        // A spot only the road's line is led round, as an attempt learns one: asked afresh where it lies in the way, and nowhere else.
+        IDisposable Learned(Vector2 at) => RoadLocationProtection.UseKeepOutOverlay(new[] { new RoadLocationProtection.Footprint(at, 3f) }, Array.Empty<RoadLocationProtection.Footprint>());
+        IslandMemos.End(0);
+        var round = Ask(() => Learned(foot));
+        Assert.NotEqual(afresh[0].ways, round.ways);
+        Assert.NotEqual(afresh[0].gates, round.gates);
+        Assert.Equal(afresh[0], Ask(None));
+        Assert.Equal(round, Ask(() => Learned(foot)));
+        Assert.Equal(afresh[0], Ask(None));
+        StructureEnds.CrossingGates Kept() => StructureEnds.Gates(bridge, world, RoadConstants.TerrainDeltaMax, RoadRules.Plain);
+        StructureEnds.CrossingGates kept = Kept();
+        int fresh = StructureEnds.PricedFresh;
+        Assert.Equal(afresh[0], Ask(() => Learned(foot + new Vector2(0f, 200f))));
+        using (Learned(foot - new Vector2(0f, 200f))) Assert.Same(kept, Kept());
+        Assert.Equal(fresh, StructureEnds.PricedFresh);
+
+        // Another search, led round other spots, keeps its own price while this one works out the same way: each has its own.
+        int way = steps.First(s => StructureEnds.Priced(near, s, bridge, world, kit, 4, RoadRules.Plain) != null);
+        bool Open() => StructureEnds.Priced(near, way, bridge, world, kit, 4, RoadRules.Plain) != null;
+        IslandMemos.End(0);
+        bool meanwhile = true;
+        StructureEnds.PricedForTests = () =>
+        {
+            StructureEnds.PricedForTests = null;
+            using (Learned(foot)) meanwhile = Open();
+        };
+        try { Assert.True(Open()); }
+        finally { StructureEnds.PricedForTests = null; }
+        Assert.False(meanwhile);
+        Assert.True(Open());
     }
 
     /// <summary>A flight's walk held to its region (StairKeepOut.InRegion, a short flight down's bodies): for every walking box

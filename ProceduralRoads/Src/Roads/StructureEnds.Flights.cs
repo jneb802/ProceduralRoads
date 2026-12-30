@@ -549,10 +549,18 @@ public static partial class StructureEnds
             model = StairKeepOut.Leaving(StairKeepOut.DeckModel(crossing, world, rules), natural);
             site.SetPrimaryModel(crossing, natural.Edge, model);
         }
-        var key = new PricedKey(natural, steps, most, kit, model, world, groundGen, NetworkCutoff.PlanningStamp,
+        var key = new PricedKey(natural, steps, most, kit, model, world, groundGen, NetworkCutoff.PlanningStampButKeepOuts,
             rules.ShapedLimit, rules.GradeCap, StairLayout.EndGuardReach, StairLayout.CutFlight);
-        var kept = IslandMemos.For(world, rules).Priced;
-        if (!kept.TryGet(key, out PricedWay way)) way = kept.Add(key, PriceOf(natural, steps, world, kit, model, most, rules));
+        IslandMemos memos = IslandMemos.For(world, rules);
+        var kept = memos.Priced;
+        if (!kept.TryGet(key, out PricedWay way) || way.Line != null && !way.Line.Unchanged())
+        {
+            way = PriceRead(memos, natural, steps, world, kit, model, most, rules);
+            // This search's own: one kept meanwhile may be of a search led round other spots.
+            if (way.Line != null) kept.Set(key, way);
+            else way = kept.Add(key, way);
+        }
+        else RoadLocationProtection.LineRead.Taken(way.Line);
         DeckFlight? flight = way.Refusal != null ? null
             : new DeckFlight(way.Foot, way.FootUp, way.FootHeight, s_pricedPlan, kit, steps < 0, priced: true) { Short = way.Short, LowEdge = way.LowEdge };
         if (site != null)
@@ -563,9 +571,24 @@ public static partial class StructureEnds
         return flight;
     }
 
+    /// <summary><see cref="PriceOf"/>, with what it read of the keep-outs where <paramref name="memos"/> keep that.</summary>
+    private static PricedWay PriceRead(IslandMemos memos, End natural, int steps, WorldGenerator world, StairKit kit, StairKeepOut? model, int most, RoadRules rules)
+    {
+        PricedWay way = RoadLocationProtection.LineRead.Reading(memos.ReadsKeepOuts, () => PriceOf(natural, steps, world, kit, model, most, rules), out RoadLocationProtection.LineRead? line) with { Line = line };
+#if ROADS_TESTS
+        PricedForTests?.Invoke();
+#endif
+        return way;
+    }
+
+#if ROADS_TESTS
+    /// <summary>Runs as a way is priced and not kept yet: what another search does meanwhile.</summary>
+    internal static Action? PricedForTests;
+#endif
+
     /// <summary>A priced way's verdict (<see cref="Priced"/>): the stage its flight was refused at (<see cref="Laid"/>'s, or past the
     /// most), or null with where the road meets it.</summary>
-    internal readonly record struct PricedWay(string? Refusal, Vector2 Foot, Vector2 FootUp, float FootHeight, bool LowEdge, int Short);
+    internal readonly record struct PricedWay(string? Refusal, Vector2 Foot, Vector2 FootUp, float FootHeight, bool LowEdge, int Short, RoadLocationProtection.LineRead? Line = null);
 
     /// <summary><see cref="Priced"/>'s verdict worked out fresh from every input it reads (<see cref="IslandMemos.Priced"/>'s key): the flight
     /// <see cref="ShortFlight"/> lays, against <paramref name="model"/> alone: where there is none, against no bodies

@@ -21,6 +21,7 @@ public struct SimulationDistance
     private readonly int near, far;
     public SimulationDistance(int nearSimulationDistance, int farSimulationDistance, bool classic = false)
     { near = nearSimulationDistance; far = farSimulationDistance; IsClassic = classic; }
+    public int NearSimulationDistance => near;
     public int TotalSimulationDistance => near + far;
     public bool IsClassic { get; }
 }

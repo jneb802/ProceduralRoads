@@ -386,6 +386,32 @@ public sealed class ClientNetworkSyncTests : IDisposable
         Assert.Equal(second, RoadSpatialGrid.RoadNetworkVersion);
     }
 
+    /// <summary>A client offers players' roads only on a server that builds them, whatever its own settings say; its server's rules, once
+    /// sent, stand.</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    public void AClientOffersPlayersRoadsOnlyWhereItsServerBuildsThem(int serverSpeaks, bool offers)
+    {
+        ServerNetwork();
+        PlayerRoadSettings.Reset();
+        Assert.True(PlayerRoadSettings.Current.Enabled); // on this host, by its settings
+        ZNet.instance.Server = false;
+        PeerFormat.OfTheServer = new PeerFormat(serverSpeaks, "2.0.0");
+        try
+        {
+            Assert.Equal(offers, PlayerRoadSettings.Current.Enabled);
+            PlayerRoadSettings.SetSyncedFromServer(PlayerRoadSettings.Default with { Enabled = true });
+            Assert.True(PlayerRoadSettings.Current.Enabled);
+        }
+        finally
+        {
+            PeerFormat.OfTheServer = default;
+            PlayerRoadSettings.Reset();
+        }
+    }
+
     // ---- Another owner's hook: the change event and a record riding the same send ----
 
     private readonly List<int> _changes = new();

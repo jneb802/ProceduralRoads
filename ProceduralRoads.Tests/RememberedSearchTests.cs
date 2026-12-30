@@ -244,7 +244,7 @@ public class RememberedSearchTests : IDisposable
         {
             "<LastStairSteps>k__BackingField", "<LastViaductJumps>k__BackingField", "<LastViaductGrounds>k__BackingField", "<LastPathCost>k__BackingField",
             "<AlreadyOnNetwork>k__BackingField", "<LastStartIndex>k__BackingField", "<LastEndIndex>k__BackingField", "m_lastIterations",
-            "m_lastFailure", "m_squeezeHits", "m_shoreFills", "Activity",
+            "m_lastFailure", "m_squeezeHits", "m_shoreFills", "Activity", "m_stepsBefore",
         };
         string[] memos =
         {
@@ -295,6 +295,8 @@ public class RememberedSearchTests : IDisposable
             // The settings it was made with (RoadRules): copied at its making into the fields asked (its prices, the viaduct
             // switch, its samples' measure); its junction step read through it is asked (JunctionStep).
             "Rules",
+            // The cells it steps on, given at its making and never changed: its searches are remembered by it alone.
+            "m_cell", "m_longestStepReach",
         };
         var known = new HashSet<string>(asked.Concat(left).Concat(memos));
         var fields = typeof(RoadPathfinder).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Select(f => f.Name).ToList();

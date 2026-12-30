@@ -97,9 +97,10 @@ public static class StructureAppendQueue
     }
 
     /// <summary>The sites <see cref="Solved"/> found built now (<see cref="BridgeStructures.Build"/>: their solved pieces saved
-    /// with their ground), their pieces owed through the queue as <see cref="Prepare(IEnumerable{StructurePiece})"/> owes them.</summary>
-    internal static Dictionary<Vector2s, List<StructurePiece>> Prepare(IReadOnlyList<(RoadCrossing site, List<StructurePiece> pieces)> solved, RoadRules rules) =>
-        Prepare(solved.SelectMany(s => BridgeStructures.Build(s.site, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules, s.pieces)));
+    /// with their ground, each site's in <paramref name="grounds"/> where it was measured with them), their pieces owed through the queue as <see cref="Prepare(IEnumerable{StructurePiece})"/> owes them.</summary>
+    internal static Dictionary<Vector2s, List<StructurePiece>> Prepare(IReadOnlyList<(RoadCrossing site, List<StructurePiece> pieces)> solved, RoadRules rules,
+        IReadOnlyList<List<GroundPin>>? grounds = null) =>
+        Prepare(solved.SelectMany((s, i) => BridgeStructures.Build(s.site, WorldGenerator.instance, WorldGenerator.instance.GetSeed(), rules, s.pieces, grounds?[i])));
 
     /// <summary>
     /// The pieces of the requested work, by zone, as the queue owes them: those pieces only. A zone's other structures are

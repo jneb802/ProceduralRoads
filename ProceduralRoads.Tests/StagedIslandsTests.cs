@@ -760,6 +760,7 @@ public class StagedIslandsTests : IDisposable
             ManualRoadCommands.OffMainThread = ManualRoads.RunOffMainThread;
             StagedIslands.Tick(Array.Empty<(float x, float z)>());
             Hang.For(started, "no island was being built");
+            _letStop = letStopFinish.Set;
             test(console, built, () =>
             {
                 letStopFinish.Set();
@@ -780,6 +781,8 @@ public class StagedIslandsTests : IDisposable
             scope.Dispose();
         }
     }
+
+    private static Action? _letStop;
 
     private static void Frame() { StagedIslands.Tick(Array.Empty<(float x, float z)>()); ManualRoads.Tick(); }
 
@@ -832,6 +835,88 @@ public class StagedIslandsTests : IDisposable
         }
         Hang.Until(() => !StagedIslands.Holds, "the queue did not end", Frame);
         Assert.Equal(appendsBefore + (cancelled ? 2 : 3), RoadSpatialGrid.AppendCount); // the undo and both islands
+    });
+
+    /// <summary>A player's own undo waits for the islands as an admin's does: told that it waits, it is answered once, and paid back once the road is
+    /// gone; stopped, the road stands and nothing is paid. The world goes on for the players.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APlayersUndoWaitsForBackgroundIslands(bool cancelled) => WhileAnIslandIsBuilt(built => built, (console, road, finish) =>
+    {
+        PlayerRoadLedger.RecordCommit("player:1", "island", default, default, 60f, 0, 0, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), road.CommitId, "Wood:5");
+        var said = new List<string>();
+        var answers = new List<(bool torn, string text)>();
+        int paid = 0;
+        void Ask() => PlayerRoadAdmission.UndoLast("player:1", said.Add, _ => { Assert.True(road.IsReverted); paid++; return true; }, (torn, text) => answers.Add((torn, text)));
+        Ask();
+        Assert.Equal(PlayerRoadAdmission.UndoWaits, Assert.Single(said));
+        Assert.Empty(answers);
+        Assert.False(road.IsReverted);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        Ask();
+        Assert.False(Assert.Single(answers).torn);
+        answers.Clear();
+        if (cancelled) RunConsole(console, "road_mark cancel");
+        finish();
+        Assert.Equal(!cancelled, Assert.Single(answers).torn);
+        Assert.Equal((!cancelled, cancelled ? 0 : 1), (road.IsReverted, paid));
+        Assert.Single(said);
+        Hang.Until(() => !StagedIslands.Holds, "the queue did not end", Frame);
+    });
+
+    /// <summary>A player's road the server verified is built once the islands have paused, with the world going on for the players meanwhile; stopped,
+    /// it is refused.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APlayersRoadWaitsForBackgroundIslands(bool cancelled) => WhileAnIslandIsBuilt(built => built, (console, _, finish) =>
+    {
+        int built = 0;
+        var refused = new List<RoadExtensionRefusal>();
+        void Build()
+        {
+            Assert.True(ManualRoads.Admits);
+            built++;
+        }
+        PlayerRoadAdmission.Build(default, Build, refused.Add);
+        Assert.True(ManualRoads.WaitingForStaged);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        Assert.Equal((0, 0), (built, refused.Count));
+        PlayerRoadAdmission.Build(default, Build, refused.Add);
+        Assert.Equal(RoadExtensionMessages.ServerBusy().Message, Assert.Single(refused).Message);
+        if (cancelled) RunConsole(console, "road_mark cancel");
+        finish();
+        Assert.Equal(cancelled ? (0, 2) : (1, 1), (built, refused.Count));
+        Hang.Until(() => !StagedIslands.Holds, "the queue did not end", Frame);
+    });
+
+    /// <summary>What a player's road is paid with is fetched once the islands have paused, and they stay paused, however many frames that takes, until it is built or is not
+    /// to be; then they go on. The world is not held for it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheIslandsWaitUntilAPlayersRoadIsPaidFor(bool pays) => WhileAnIslandIsBuilt(built => built, (console, _, finish) =>
+    {
+        int built = 0;
+        Action<bool>? paid = null;
+        var said = new List<string>();
+        var refused = new List<RoadExtensionRefusal>();
+        PlayerRoadAdmission.Build(default, () => { Assert.True(ManualRoads.Admits); built++; }, refused.Add, said.Add, answer => paid = answer);
+        Assert.Equal(PlayerRoadAdmission.RoadWaits, Assert.Single(said));
+        Assert.Null(paid);
+        StagedIslands.BeforeLaterBuildForTests = null;
+        _letStop!();
+        Hang.Until(() => paid != null, "it was never paid for", Frame);
+        for (int frame = 0; frame < 20; frame++) Frame();
+        Assert.Empty(StagedIslands.Building);
+        Assert.True(ManualRoads.Busy);
+        Assert.False(RoadLifecycleManager.HoldsTheWorld);
+        paid!(pays);
+        Assert.Equal((pays ? 1 : 0, false), (built, ManualRoads.Busy));
+        Assert.Empty(refused);
+        finish();
+        Hang.Until(() => !StagedIslands.Holds, "the queue did not end", Frame);
     });
 
     /// <summary>What players do on a road's ground while its undo waits for the islands is theirs: a forced undo takes with it what stood when it was given, and

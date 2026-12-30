@@ -541,7 +541,7 @@ public static partial class BridgeLayout
     /// (<see cref="Ships.Clears"/>) is continuous, its piers still clear of the hull's way.
     ///
     /// <para><b>The river's part</b> of the crossing: sampled every metre, the longest run of samples
-    /// that are both river (<see cref="RoadWater.River"/>) and water a ship floats in
+    /// that are both river (<see cref="RoadWater.InCourse"/>) and water a ship floats in
     /// (<see cref="RoadCrossingDetector.FairwayMinDepth"/>). The weight alone is not enough: it can pass
     /// the river line over a bank the terrain lifted out of the water, and a gap there opens the deck
     /// over dry ground. A river part at least the narrowest way a ship asks (<see cref="Ships.NarrowestWay"/>)
@@ -561,7 +561,7 @@ public static partial class BridgeLayout
     /// </summary>
     public static ShipWay? NavigationChannel(RoadCrossing crossing, WorldGenerator world, float underside, float surface, BridgeStructures.Kit kit)
     {
-        if (crossing == null || world == null || crossing.Kind != CrossingKind.Bridge || crossing.Width <= 0f)
+        if (crossing == null || world == null || crossing.Kind != CrossingKind.Bridge || crossing.Width <= 0f || crossing.NoBoatLane)
             return null;
         float structureTop = surface + BridgeStructures.TopOverDeck(kit);
         var (deckWidth, shipWay) = Ships.NavigationGapWidth(underside - crossing.WaterLevel, structureTop - crossing.WaterLevel);
@@ -603,7 +603,7 @@ public static partial class BridgeLayout
                 if (i - deepRun > deepLast - deepFirst) (deepFirst, deepLast) = (deepRun, i);
             }
             else deepRun = -1;
-            if (!RoadWater.River(weights[i]) || !afloat)
+            if (!RoadWater.InCourse(weights[i]) || !afloat)
             {
                 run = -1;
                 continue;

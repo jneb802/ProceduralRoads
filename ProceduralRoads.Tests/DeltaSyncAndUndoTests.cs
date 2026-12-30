@@ -1367,7 +1367,7 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         var log = _scope.CaptureLog();
         var console = new Terminal();
         ManualRoadCommands.ExecuteUndo(new Terminal.ConsoleEventArgs("road_undo last", console));
-        Assert.Equal("Undo refused: Run this command on the host or dedicated-server console.", Assert.Single(console.Output));
+        Assert.Equal("Undo refused: Run this command on the host, dedicated-server console, or as a server admin.", Assert.Single(console.Output));
         Assert.DoesNotContain(log, l => l.Contains("   at "));
         Assert.True(ManualRoads.IsRefusal(new InvalidOperationException("told to one who waits, never thrown")));
     }
@@ -2190,6 +2190,48 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         var road = new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 41.6f), 4f, 30f, false);
         RoadNetworkGenerator.AppendManualRoad(new[] { road }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), points[0], RoadSpatialGrid.RoadNetworkVersion, RoadRules.Plain);
         RoadTerrainModifier.ApplyAdditionsToLoadedZones();
+    }
+
+    // ---- A Construction Yard on the roads' ground ----
+
+    private static ZDO Yard(Vector2 at)
+    {
+        ZDO yard = ZDOMan.instance.CreateNewZDO(new Vector3(at.x, 41f, at.y), 0);
+        yard.SetPrefab(RoadSupplies.PrefabHash);
+        yard.Set(ZDOVars.s_creator, 77L);
+        yard.Set(RoadSupplies.TokenHash, PlayerRoadLedger.AddYard("player:77", 77L, yard.GetPosition()));
+        return yard;
+    }
+
+    /// <summary>A yard paints via a live TerrainModifier and never writes saved terrain: a road beside or under it
+    /// tears up cleanly, ignores temporary live yard dirt in its faded edge, and player builds/paint beside it stay protected.</summary>
+    [Fact]
+    public void AStandingYardNeverPollutesSavedTerrainOrBlocksRevertWhilePlayerWorkStaysProtected()
+    {
+        var bare = Beside(null, null, true, true).Select(TerrainSnapshot.Of).ToArray();
+        var at = new Vector2(44f, -31f);
+        ZDO yard = Yard(at);
+
+        // Slim last-stake Road Yard paints zero terrain dirt, so a nearby road writes and reverts cleanly.
+        TerrainComp[] withYard = Beside(Edge, null, true, true);
+        int commit = RoadNetworkCommitLog.GetCommits()[0].CommitId;
+        Assert.Equal(0, RoadNetworkCommitLog.EarthworksOn(commit, out _));
+
+        // Standing yard itself does NOT block tearing up the road, and ground returns to bare cleanly.
+        TearUp(withYard, commit, false, Way.Host);
+        for (int z = 0; z < withYard.Length; z++) TerrainAssert.Unchanged(bare[z], withYard[z]);
+
+        // A player's own building beside the yard still blocks tearing up a road there.
+        TerrainComp[] withWall = Beside(Edge, null, true, true);
+        int commit2 = RoadNetworkCommitLog.GetCommits()[0].CommitId;
+        ZDO wall = ZDOMan.instance.CreateNewZDO(new Vector3(45f, 41f, -31f), 0);
+        wall.SetPrefab("wood_wall".GetStableHashCode());
+        wall.Set(ZDOVars.s_creator, 77L);
+        Assert.False(RoadNetworkCommitLog.TryRevertCommit(commit2, RoadRules.Plain, out RevertResult refused, out string refusal));
+        Assert.Equal((1, new Vector2(45f, -31f)), (refused.Pieces, refused.PiecesAt));
+        Assert.Equal(RoadNetworkCommitLog.BuiltOnText, refusal);
+        Assert.NotNull(yard);
+        Assert.NotEmpty(withWall);
     }
 
     /// <summary>As a pickaxe: 0.5 m down within 1.5 m, dirt within 2.5 m, in every zone that holds the vertex.</summary>
@@ -3361,5 +3403,88 @@ public sealed class DeltaSyncAndUndoTests : IDisposable
         Assert.Contains(deferredB, queue);
         Assert.Contains(freshZone, queue);
         Assert.DoesNotContain(failedZone, queue);
+    }
+
+    [Fact]
+    public void StructureUndoQueueTracksZdoIdsSoRecycledPooledZdosAreNeverDestroyed()
+    {
+        SeedBaseNetwork();
+        int pieceHash = "wood_beam".GetStableHashCode();
+        int yardHash = RoadSupplies.PrefabHash;
+        ZNetScene.instance.AddPrefab("wood_beam");
+        ZNetScene.instance.AddPrefab(RoadSupplies.PrefabName);
+
+        Vector3 piecePos = new(128f, 40f, 0f);
+        ZDO bridgePiece = ZDOMan.instance.CreateNewZDO(piecePos, pieceHash);
+        bridgePiece.Set(StructurePlans.MarkerHash, 1);
+        ZDOID bridgeId = bridgePiece.m_uid;
+
+        int queued = StructurePlacement.UndoStructureZdos(
+            new[] { new StructurePieceRef("wood_beam", piecePos) },
+            new[] { ZoneSystem.GetZone(piecePos) });
+        Assert.Equal(1, queued);
+        Assert.Equal(1, StructurePlacement.PendingUndoZdoCount);
+
+        // Simulate the bridge piece being destroyed before its frame-paced undo turn AND ZDOPool recycling the
+        // same ZDO object instance in place for a newly spawned live Road Supplies yard with a fresh ZDOID.
+        ZDOMan.instance.DestroyZDO(bridgePiece);
+        ZDOMan.instance.ProcessDestroyed();
+        ZDO liveYard = ZDOMan.instance.CreateNewZDO(piecePos, yardHash);
+        ZDOID liveYardId = liveYard.m_uid;
+        Assert.NotEqual(bridgeId, liveYardId);
+        // Overwrite the old ZDO reference's m_uid in place (exactly what ZDOPool.Create does on pooled ZDO reuse).
+        bridgePiece.m_uid = liveYardId;
+
+        // Draining the undo queue must resolve by the original value-typed ZDOID (now gone) and leave liveYard untouched.
+        int drained = StructurePlacement.DrainPendingUndoZdos(int.MaxValue);
+        Assert.Equal(0, drained);
+        Assert.Equal(0, StructurePlacement.PendingUndoZdoCount);
+        Assert.DoesNotContain(liveYard, ZDOMan.instance.DestroyQueue);
+        Assert.Same(liveYard, ZDOMan.instance.GetZDO(liveYardId));
+    }
+
+    [Fact]
+    public void ClientCanWriteRevertCompilerLeavesOuterRingUnownedCompilersToServerBake()
+    {
+        SeedBaseNetwork();
+        Vector2s outerZone = new(26, -44);
+        Heightmap hm = _scope.RegisterHeightmap(outerZone, 64);
+        TerrainComp tc = hm.m_terrainComp!;
+        ZNetView nview = tc.m_nview;
+        ZDO zdo = nview.GetZDO();
+
+        bool prevServer = ZNet.instance.Server;
+        bool prevActiveArea = RoadTerrainModifier.s_inLocalActiveAreaForTests;
+        try
+        {
+            ZNet.instance.Server = false;
+
+            // Unowned compiler outside the client's active area (e.g. NearSimulationDistance outer ring):
+            // client must NOT claim ownership, leaving it for ServerTerrainBake (where AnyPeerNear == false).
+            zdo.SetOwner(0L);
+            RoadTerrainModifier.s_inLocalActiveAreaForTests = false;
+            Assert.False(RoadTerrainModifier.CanWriteRevertCompiler(nview));
+            Assert.False(nview.HasOwner());
+
+            // An unowned compiler INSIDE the client's active area IS claimed so the client reverts it locally.
+            RoadTerrainModifier.s_inLocalActiveAreaForTests = true;
+            Assert.True(RoadTerrainModifier.CanWriteRevertCompiler(nview));
+            Assert.True(nview.IsOwner());
+
+            // An already-owned compiler always remains writable regardless of active area.
+            RoadTerrainModifier.s_inLocalActiveAreaForTests = false;
+            Assert.True(RoadTerrainModifier.CanWriteRevertCompiler(nview));
+
+            // A compiler owned by another peer is never claimed.
+            zdo.SetOwner(999_999L);
+            RoadTerrainModifier.s_inLocalActiveAreaForTests = true;
+            Assert.False(RoadTerrainModifier.CanWriteRevertCompiler(nview));
+            Assert.Equal(999_999L, zdo.GetOwner());
+        }
+        finally
+        {
+            ZNet.instance.Server = prevServer;
+            RoadTerrainModifier.s_inLocalActiveAreaForTests = prevActiveArea;
+        }
     }
 }

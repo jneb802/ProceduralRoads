@@ -107,12 +107,12 @@ public sealed class RockBorderTests : IDisposable
         const string name = "rock2_heath";
         RoadRockHit unloaded = RoadRockHit.Judged(name, 20f, new[] { name }, new HashSet<string> { name },
             RoadRockPolicy.PassClearsMistlandsRocks, RoadRockPolicy.PassClearsMistlandsCliffs, locationChild: false, inLocationArea: false,
-            keptOnApproach: null, piece: false, hasView: true, validView: false, owned: true);
+            keptOnApproach: null, piece: false, hasView: true, validView: false);
         Assert.False(unloaded.Clears);
         Assert.Equal("keep: not loaded (no valid network view)", unloaded.Verdict);
         RoadRockHit notVegetation = RoadRockHit.Judged(name, 20f, new[] { name }, new HashSet<string>(),
             RoadRockPolicy.PassClearsMistlandsRocks, RoadRockPolicy.PassClearsMistlandsCliffs, locationChild: false, inLocationArea: false,
-            keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+            keptOnApproach: null, piece: false, hasView: true, validView: true);
         Assert.False(notVegetation.Clears);
         Assert.Equal("keep: vegetation rule", notVegetation.Verdict);
     }
@@ -121,5 +121,5 @@ public sealed class RockBorderTests : IDisposable
     private static RoadRockHit Judge(string name) =>
         RoadRockHit.Judged(name, 20f, new[] { name }, new HashSet<string> { name }, RoadRockPolicy.PassClearsMistlandsRocks,
             RoadRockPolicy.PassClearsMistlandsCliffs, locationChild: false, inLocationArea: false, keptOnApproach: null, piece: false,
-            hasView: true, validView: true, owned: true);
+            hasView: true, validView: true);
 }

@@ -503,7 +503,7 @@ public static partial class RoadNetworkGenerator
 
         PlacedLocation? loc = placed;
         bool WalkableAt(Vector2 p) => GenerationWorld != null
-            ? RoadWater.Walked(GenerationWorld, p)
+            ? RoadWater.Walked(GenerationWorld, p, rules)
             : RoadWater.BuiltDry(loc!.Ground(p.x, p.y));
 
         switch (tier)
@@ -1079,7 +1079,7 @@ public static partial class RoadNetworkGenerator
             }
             else
             {
-                river|=RoadWater.IsRiver(world, p);
+                river|=RoadWater.InCourse(RoadWater.RiverAt(world, p));
                 run+=span/samples;
             }
         }

@@ -116,7 +116,7 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
     private static string Water(Heightmap.Biome b, FlatWorld flat)
     {
         Vector2 p = new(3f, 4f);
-        return $"shallow={RoadWater.Of(29f, 0f, flat, p)} unwaded={RoadWater.Of(29f, 0f, flat, p, wade: false)}"
+        return $"shallow={RoadWater.Of(29f, 0f, flat, p, RoadRules.Default)} unwaded={RoadWater.Of(29f, 0f, flat, p, RoadRules.Default, wade: false)}"
             + $" floor={F(RoadWater.Floor(flat, p))} landing={F(RoadWater.LandingFloorFor(b))} onLand29.5={RoadWater.OnLand(flat, p, 29.5f)}";
     }
 

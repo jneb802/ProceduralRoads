@@ -1242,6 +1242,11 @@ internal static class StagedIslands
         ForgetAll(folded => !folded || !others);
     }
 
+    private static bool s_forgot;
+    /// <summary>Whether islands were forgotten (<see cref="ForgetAll"/>) since this was last asked: a manual road that waited for
+    /// it is built the frame after, not in the same one.</summary>
+    internal static bool TakeForgot() { bool forgot = s_forgot; s_forgot = false; return forgot; }
+
     /// <summary>Every waiting island <paramref name="now"/> takes (whether its publish had folded) forgotten, in one pass over the network however many they are
     /// (RoadNetworkGenerator.ForgetStagedIslands): a road built while several islands are being built stops them all at once.</summary>
     private static void ForgetAll(System.Func<bool, bool> now)
@@ -1261,6 +1266,7 @@ internal static class StagedIslands
             catch (System.Exception error) when (error is not System.OutOfMemoryException) { Unforgotten(left.Key, error); }
         }
         if (going.Count == 0) return;
+        s_forgot = true;
         try
         {
             RoadNetworkGenerator.ForgetStagedIslands(going);

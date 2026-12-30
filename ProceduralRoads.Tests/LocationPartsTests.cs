@@ -247,7 +247,7 @@ public class LocationPartsTests : IDisposable
             () => LocationPrefabLevelling.IsPart(Crypt, Root, Turn, at, fractured)));
         // Not a part and not kept on the approach: the rock pass judges it as the boulders it fractures from, and clears it.
         RoadRockHit hit = RoadRockHit.Judged(frac, 3f, new[] { Boulder }, new HashSet<string> { Boulder }, mist: false, cliffs: false,
-            locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+            locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true);
         Assert.True(hit.Clears);
     }
 
@@ -307,7 +307,7 @@ public class LocationPartsTests : IDisposable
             Assert.Equal(PlacedLocationReader.Own.Rock, Planning(ownCliff));
             // Not a part, so not kept on the approach (RoadRockProbe.KeptOnApproach): the rock pass carves it as any Mistlands cliff.
             RoadRockHit hit = RoadRockHit.Judged(cliff, 55f, new[] { cliff }, new HashSet<string> { cliff }, mist: true, cliffs: true,
-                locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+                locationChild: false, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true);
             Assert.True(hit.Clears);
 
             // A prefab that cannot be read: its parts stay unknown on every path, and the rock is kept as before.

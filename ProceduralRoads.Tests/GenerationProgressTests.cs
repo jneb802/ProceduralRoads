@@ -464,7 +464,7 @@ public sealed class GenerationProgressTests : IDisposable
         RoadLifecycleManager.OnPrepareSave();
         Assert.Empty(ZDOMan.instance!.Zdos);
         Assert.Throws<InvalidOperationException>(() => RoadNetworkGenerator.GenerateRoads(RoadRules.FromConfig()));
-        Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(0, 0), new Vector2(8, 0) }, false));
+        Assert.Throws<RoadRefusalException>(() => ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(0, 0), new Vector2(8, 0) }, false));
         world.Release.Set(); Finish();
         Assert.Equal("Complete", RoadLifecycleManager.Progress.Phase);
         Assert.Equal(2, RoadLifecycleManager.Progress.Completed);

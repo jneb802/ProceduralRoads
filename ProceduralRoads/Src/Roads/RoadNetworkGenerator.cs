@@ -225,11 +225,16 @@ public static partial class RoadNetworkGenerator
     /// are its own memo, for the network it was planning: forgotten here, so a road planned on the network as it is now lays
     /// them out afresh. Never while a generation runs (its workers read that memo): a manual road is refused then.
     /// </summary>
-    internal static IDisposable PlanningWith(RoadPathfinder finder, RoadCapture capture)
+    internal static IDisposable PlanningWith(RoadPathfinder finder, RoadCapture capture, bool fromAPoint = false)
     {
         if (RoadLifecycleManager.IsGenerating) throw new InvalidOperationException("A road is planned outside generation only while none runs.");
-        m_entryStairsFailed.Clear();
-        m_entryStairsTried.Clear();
+        // A road from a point to the network goes onto no location's landing: the memo is not its own to forget (the islands
+        // built in the background read it).
+        if (!fromAPoint)
+        {
+            m_entryStairsFailed.Clear();
+            m_entryStairsTried.Clear();
+        }
         var (finderBefore, captureBefore) = (t_finder, t_capture);
         (t_finder, t_capture) = (finder, capture);
         return new Restore(() => (t_finder, t_capture) = (finderBefore, captureBefore));
@@ -251,6 +256,9 @@ public static partial class RoadNetworkGenerator
         /// (<see cref="Refusal.Zones"/>, of every <see cref="ProtectedZoneRefusal"/>).</summary>
         public readonly HashSet<Vector2s> Protected = new();
         public PlannedRoad? Road;
+        /// <summary>The path <see cref="Road"/> was planned from, as its search found it, and the steps of it the search climbs on stairs.</summary>
+        public List<Vector2>? Searched;
+        public List<(Vector2 from, Vector2 to)> SearchedStairs = new();
         /// <summary>The refusals (by their index in <see cref="Refusals"/>) of a road whose search found no route on its whole budget
         /// (RoadPathfinder.LastSearchRanOut, that search's result): what a manual road's refusal says a bigger budget may find
         /// (ManualRoads.ConnectRefusal).</summary>
@@ -590,6 +598,13 @@ public static partial class RoadNetworkGenerator
     {
         var spans = StructureSpans();
         return RoadSpatialGrid.RoadTargets(p => allowed(p) && !OnStructureSpan(p, spans));
+    }
+
+    /// <summary>Whether <see cref="JoinTargets"/> has any.</summary>
+    internal static bool AnyJoinTarget(Func<Vector2, bool> allowed)
+    {
+        var spans = StructureSpans();
+        return RoadSpatialGrid.AnyRoadTarget(p => allowed(p) && !OnStructureSpan(p, spans));
     }
 
     /// <summary>The crossings bank to bank and the staircases end to end, where no join aims (<see cref="JoinTargets"/>).</summary>
@@ -1138,7 +1153,7 @@ public static partial class RoadNetworkGenerator
 
     /// <summary>The end along <paramref name="dir"/> at <see cref="StandOffPastRing"/> past the ring <paramref name="ring"/>, or the
     /// nearest acceptable cell short of it within one march step (<see cref="ReachPastEdge"/>), that the owners an end is judged by
-    /// accept, on the ground: dry (<see cref="RoadWater.BuiltDry(WorldGenerator, Vector2)"/>), the ground along the bearing within
+    /// accept, on the ground: dry (<see cref="RoadWater.BuiltDry(WorldGenerator, Vector2, RoadRules)"/>), the ground along the bearing within
     /// the grade cap (<see cref="RoadGrade.Configured"/>), not behind a ridge from the location (<see cref="BehindRidge"/>). Null where
     /// none does. The earthwork cap is the planner's: a road ending there that it refuses is searched again at the grade's
     /// stand-off (<see cref="GenerateRoad"/>). The one owner of the MWL stand-off's ends: the trim asks it
@@ -1149,7 +1164,7 @@ public static partial class RoadNetworkGenerator
         for (float r = BandOuter(ring); r >= BandInner(ring) - 0.01f; r -= ReachPastEdge)
         {
             Vector2 at = centre + dir * r;
-            if (!RoadWater.BuiltDry(world, at)) continue;
+            if (!RoadWater.BuiltDry(world, at, rules)) continue;
             if (FloatBits.Abs(H(r + ReachPastEdge) - H(r - ReachPastEdge)) > 2f * ReachPastEdge * RoadGrade.Configured) continue;
             if (BehindRidge(centre, radius, at, H(r), rules)) continue;
             return r;
@@ -1734,8 +1749,8 @@ public static partial class RoadNetworkGenerator
     /// <item>walkable: the landing's ground is a step from the network's surface (<see cref="StairLayout.Walkable"/>, the one owner
     /// of a walker's step; as <see cref="Reached(Vector2, Func{Vector2, bool})"/> serves a plain point);</item>
     /// <item>dry: the ground between, read every <see cref="WalkOn.Step"/> past the network's own reach
-    /// (<see cref="RidgePastEnd"/>: its cut or fill decides there), is dry (<see cref="RoadWater.BuiltDry(float, float)"/>, off a
-    /// river's core);</item>
+    /// (<see cref="RidgePastEnd"/>: its cut or fill decides there), is dry (<see cref="RoadWater.BuiltDry(float, float, RoadRules)"/>, off a
+    /// river);</item>
     /// <item>visible: from a player's eye over the network (<see cref="RoadRockPolicy.PlayerHeight"/>), at least one of the
     /// Location's own built pieces (<see cref="LocationRock.Built"/>) is in sight (<see cref="SeesAPiece"/>).</item>
     /// </list>
@@ -1759,7 +1774,7 @@ public static partial class RoadNetworkGenerator
             float g = ground(p.x, p.y);
             float river = 0f;
             if (world != null) river = RoadWater.RiverAt(world, p);
-            if (!RoadWater.BuiltDry(g, river)) return false;
+            if (!RoadWater.BuiltDry(g, river, RoadRules.OfNetwork)) return false;
         }
         return SeesAPiece(placedLocation, q, h + RoadRockPolicy.PlayerHeight);
     }
@@ -1996,7 +2011,7 @@ public static partial class RoadNetworkGenerator
             for (int i = 0; i < plan.Points.Count; i++)
             {
                 Vector2 p = plan.Points[i];
-                if (!RoadWater.BuiltDryOrFilled(world, p, plan.Heights[i], expected(p.x, p.y), rules.EarthworkLimit)) return;
+                if (!RoadWater.BuiltDryOrFilled(world, p, plan.Heights[i], expected(p.x, p.y), rules.EarthworkLimit, rules)) return;
             }
             // Nor where it meets the road's end a step no one walks up: a road ending on its own wade or raised ford, carried on at
             // dry land's floor (the one seam verdict on a ford's end, FordSeamMeets, as the road's own pieces are judged).
@@ -2014,10 +2029,57 @@ public static partial class RoadNetworkGenerator
     /// (<see cref="EndNotLevel"/>, <see cref="BehindRidge"/>).</summary>
     internal const string RidgeRefusal = "end behind a ridge from its location";
 
+    private static volatile int s_crossingOverlayActive;
+    [ThreadStatic] private static RoadCrossing[]? t_crossingOverlay;
+    private static RoadCrossing[]? ActiveCrossingOverlay => s_crossingOverlayActive > 0 ? t_crossingOverlay : null;
+
+    /// <summary>
+    /// Installs a thread-scoped existing-crossing overlay from a client planning snapshot so client A* (via
+    /// <see cref="DvergrViaduct.UseStandingOverlay"/>) and <see cref="SnapToExistingCrossings"/> / <see cref="CrossingsSnapshot"/>
+    /// see un-synced server crossings without mutating <see cref="m_roadCrossings"/>. Always restores on dispose.
+    /// </summary>
+    internal static IDisposable UseCrossingOverlay(IReadOnlyList<SnapshotSpan> spans)
+    {
+        var list = new List<RoadCrossing>(spans.Count);
+        for (int i = 0; i < spans.Count; i++)
+        {
+            SnapshotSpan s = spans[i];
+            var from = new Vector2(s.FromX, s.FromZ);
+            var to = new Vector2(s.ToX, s.ToZ);
+            if (!RoadCrossing.HasSpan(Vector2.Distance(from, to))) continue;
+            list.Add(RoadCrossing.Between(from, to, 0f, (from + to) * 0.5f, 0f));
+        }
+        IDisposable round = GoesRound.Using(GoesRound.Part.Crossings, spans);
+        IDisposable standing = DvergrViaduct.UseStandingOverlay(spans);
+        RoadCrossing[]? previous = t_crossingOverlay;
+        t_crossingOverlay = list.Count > 0 ? list.ToArray() : Array.Empty<RoadCrossing>();
+        System.Threading.Interlocked.Increment(ref s_crossingOverlayActive);
+        return new Undoing(() =>
+        {
+            t_crossingOverlay = previous;
+            System.Threading.Interlocked.Decrement(ref s_crossingOverlayActive);
+            standing.Dispose();
+            round.Dispose();
+        });
+    }
+
+    private static void SnapBanksToOverlay(RoadCrossing crossing, RoadCrossing existing)
+    {
+        bool sameOrder = (crossing.FromBank - existing.FromBank).sqrMagnitude <= (crossing.FromBank - existing.ToBank).sqrMagnitude;
+        crossing.FromBank = sameOrder ? existing.FromBank : existing.ToBank;
+        crossing.ToBank = sameOrder ? existing.ToBank : existing.FromBank;
+        crossing.Center = existing.Center;
+        crossing.Direction = crossing.ToBank - crossing.FromBank;
+        crossing.Direction.Normalize();
+        crossing.Width = existing.Width;
+        crossing.Shared = true;
+    }
+
     /// <summary>Read the crossing registry under the same gate used by commits.
     /// Another island may append while this road looks for shared banks.</summary>
     internal static void SnapToExistingCrossings(IEnumerable<RoadCrossing> crossings, RoadRules rules)
     {
+        RoadCrossing[]? overlay = ActiveCrossingOverlay;
         lock (m_recordGate)
         {
             // Only this island's crossings and untagged ones: another island's is not this island's network (CrossIslandReads).
@@ -2039,16 +2101,20 @@ public static partial class RoadNetworkGenerator
                     if (b == a) continue;
                     var span = RoadCrossing.Between(crossingsList[a].FromBank, crossingsList[b].ToBank, crossingsList[a].RiverbedHeight,
                         (crossingsList[a].FromBank + crossingsList[b].ToBank) * 0.5f, 0f, crossingsList[a].Kind, crossingsList[a].Style);
-                    span.EndsToWater = crossingsList[a].EndsToWater;
+                    (span.EndsToWater, span.NoBoatLane) = (crossingsList[a].EndsToWater, crossingsList[a].NoBoatLane);
                     RoadCrossing? match = null; float best = float.MaxValue;
+                    bool fromOverlay = false;
                     foreach (RoadCrossing existing in m_roadCrossings)
                         if (SameCorridorCrossing(existing, span, rules, out float d) && d < best && Seen(existing)) { best = d; match = existing; }
+                    if (match == null && overlay != null)
+                        for (int k = 0; k < overlay.Length; k++)
+                            if (SameCorridorCrossing(overlay[k], span, rules, out float d) && d < best) { best = d; match = overlay[k]; fromOverlay = true; }
                     if (match == null) { a = b; continue; }
                     var first = crossingsList[a];
                     int toIndex = crossingsList[b].ToIndex;
                     var toLand = crossingsList[b].ToLand;
-                    first.SnapTo(match);
-                    first.Shared = true;
+                    if (fromOverlay) SnapBanksToOverlay(first, match);
+                    else { first.SnapTo(match); first.Shared = true; }
                     first.ToIndex = toIndex;
                     first.ToLand = toLand;
                     crossingsList.RemoveRange(a + 1, b - a);
@@ -2058,6 +2124,7 @@ public static partial class RoadNetworkGenerator
             foreach (RoadCrossing crossing in crossings)
             {
                 RoadCrossing? match = null;
+                bool fromOverlay = false;
                 foreach (RoadCrossing existing in m_roadCrossings)
                     if (RoadCrossing.SameBanks(existing, crossing) && Seen(existing)) { match = existing; break; }
                 // Two roads crossing the same water side by side share one crossing (the corridor
@@ -2069,10 +2136,21 @@ public static partial class RoadNetworkGenerator
                     foreach (RoadCrossing existing in m_roadCrossings)
                         if (SameCorridorCrossing(existing, crossing, rules, out float d) && d < best && Seen(existing)) { best = d; match = existing; }
                 }
+                if (match == null && overlay != null)
+                {
+                    for (int k = 0; k < overlay.Length; k++)
+                        if (RoadCrossing.SameBanks(overlay[k], crossing)) { match = overlay[k]; fromOverlay = true; break; }
+                    if (match == null && rules.CorridorOn)
+                    {
+                        float best = float.MaxValue;
+                        for (int k = 0; k < overlay.Length; k++)
+                            if (SameCorridorCrossing(overlay[k], crossing, rules, out float d) && d < best) { best = d; match = overlay[k]; fromOverlay = true; }
+                    }
+                }
                 if (match != null)
                 {
-                    crossing.SnapTo(match);
-                    crossing.Shared = true;
+                    if (fromOverlay) SnapBanksToOverlay(crossing, match);
+                    else { crossing.SnapTo(match); crossing.Shared = true; }
                 }
             }
             if (passed != null) CrossIslandReads.Skipped(CrossIslandReads.Kind.Crossings, passed.Island, passed.Center);
@@ -2185,7 +2263,20 @@ public static partial class RoadNetworkGenerator
     internal static List<RoadCrossing> CrossingsSnapshot()
     {
         CrossIslandReads.View view = CrossIslandReads.Capture();
-        lock (m_recordGate) return Visible(m_roadCrossings, view);
+        List<RoadCrossing> visible;
+        lock (m_recordGate) visible = Visible(m_roadCrossings, view);
+        if (ActiveCrossingOverlay is { Length: > 0 } overlay)
+        {
+            for (int i = 0; i < overlay.Length; i++)
+            {
+                RoadCrossing candidate = overlay[i];
+                bool dup = false;
+                for (int j = 0; j < visible.Count; j++)
+                    if (RoadCrossing.SameBanks(visible[j], candidate)) { dup = true; break; }
+                if (!dup) visible.Add(candidate);
+            }
+        }
+        return visible;
     }
 
     /// <summary>A copy of <paramref name="all"/> holding what <paramref name="view"/> sees of it. The caller holds the gate.
@@ -2230,14 +2321,11 @@ public static partial class RoadNetworkGenerator
             DevBuild.Say($"Spawned bridges into {bridgeZones} zone(s) loaded before generation");
     }
 
-    /// <summary>A staged island published while the game is played reaches the zones loaded now: each gets the terrain it does not
-    /// carry yet and no other (RoadTerrainModifier.ApplyAdditionsToLoadedZones), so what players dug or built up in the roads
-    /// already there stays; then the pieces it is owed.</summary>
-    private static void ApplyIslandToLoadedZones(RoadRules rules)
-    {
-        RoadTerrainModifier.ApplyAdditionsToLoadedZones();
-        StructurePlacement.SpawnInLoadedZones(rules);
-    }
+    /// <summary>A staged island published while the game is played reaches the zones loaded now through
+    /// <see cref="ManualRoadApplication.ApplyLoadedZonesNow"/>: each gets the terrain it does not carry yet and no other,
+    /// so what players dug or built up in the roads already there stays; then the pieces it is owed.</summary>
+    private static void ApplyIslandToLoadedZones(RoadRules rules) =>
+        ManualRoadApplication.ApplyLoadedZonesNow(rules);
 
     /// <summary>
     /// Get the start points of all generated roads for visualization.
@@ -3943,7 +4031,7 @@ public static partial class RoadNetworkGenerator
         catch (Exception error) when (!t_storingRoad && t_capture == null && error is not OperationCanceledException)
         {
             RoadLifecycleManager.ThrowIfCancellationRequested();
-            RoadSpatialGrid.LastRefusal = PlanningExceptionRefusal;
+            RoadSpatialGrid.SetRefusal(PlanningExceptionRefusal, PlannerRefusalKind.Unknown);
             RoadSpatialGrid.RefusedAt = null;
             CountRefusal(PlanningExceptionRefusal);
             NoteFailure(startCenter, endCenter, "refused: " + PlanningExceptionRefusal);
@@ -4364,7 +4452,9 @@ public static partial class RoadNetworkGenerator
                 if (!water && !throughDeck) DevBuild.Count(ref m_earthworkUnavoided);
                 plans = null;
                 refusedAt.AddRange(where);
-                RoadSpatialGrid.LastRefusal = water ? ShallowWaterRefusal : throughDeck ? DeckThroughGroundRefusal : ridge ? JunctionRidgeRefusal : EarthworkRefusal(rules);
+                RoadSpatialGrid.SetRefusal(
+                    water ? ShallowWaterRefusal : throughDeck ? DeckThroughGroundRefusal : ridge ? JunctionRidgeRefusal : EarthworkRefusal(rules),
+                    water || throughDeck ? PlannerRefusalKind.WaterOrBridgeLimit : PlannerRefusalKind.EarthworkTooDeep);
             }
             else if (rules.EarthworkCapped && !crossings.Exists(c => c.Invalid))
                 (path, crossings, plans, stairs, startAtLocation, endAtLocation, kept) = OffRidges(finder, (path, crossings, plans, stairs, startAtLocation, endAtLocation, kept), pulled,
@@ -4455,7 +4545,7 @@ public static partial class RoadNetworkGenerator
         {
             plans = null;
             refusedAt.AddRange(refused.Marks);
-            RoadSpatialGrid.LastRefusal = refused.Reason;
+            RoadSpatialGrid.SetRefusal(refused.Reason, refused.Kind);
             // Its way onto a location arriving as another way into it does: a duplicate (GenerateRoad, ReEndOnAWayIn), the whole
             // road where its other end is reached too (DuplicateWhole, on the reach its plan was given), else only that stretch.
             if (refused.ReEnd is (Vector2 location, Vector2 onItsRoad))
@@ -4511,14 +4601,14 @@ public static partial class RoadNetworkGenerator
             if (again.Item2 != null && again.Item3 == null)
             {
                 (kept, road, written, refusal) = (again.Item1, again.Item2, again.Item4, null);
-                RoadSpatialGrid.LastRefusal = null;
+                RoadSpatialGrid.SetRefusal(null, PlannerRefusalKind.Unknown);
                 (path, plans, crossings, stairs, startAtLocation, endAtLocation) = (road.Path, road.Plans, road.Crossings, road.Stairs, again.Item1.StartAtLocation, again.Item1.EndAtLocation);
             }
             else
             {
                 // Refused again another way, or not planned so: the road is refused, every refusal's effects kept.
                 if (again.Item3 is Refusal other) Refused(other);
-                else RoadSpatialGrid.LastRefusal = refusal.Reason;
+                else RoadSpatialGrid.SetRefusal(refusal.Reason, refusal.Kind);
                 plans = null;
                 refusal = null;
             }
@@ -4568,12 +4658,12 @@ public static partial class RoadNetworkGenerator
             {
                 DevBuild.Count(ref StructureEnds.PairRetryFinishedBuilt);
                 (kept, road, written, refusal) = (bp, br, bw, null);
-                RoadSpatialGrid.LastRefusal = null;
+                RoadSpatialGrid.SetRefusal(null, PlannerRefusalKind.Unknown);
                 (path, plans, crossings, stairs, startAtLocation, endAtLocation) = (road.Path, road.Plans, road.Crossings, road.Stairs, bp.StartAtLocation, bp.EndAtLocation);
             }
             else
             {
-                RoadSpatialGrid.LastRefusal = refusal.Reason;
+                RoadSpatialGrid.SetRefusal(refusal.Reason, refusal.Kind);
                 plans = null;
                 refusal = null;
             }
@@ -4632,12 +4722,12 @@ public static partial class RoadNetworkGenerator
             {
                 DevBuild.Count(ref FordEdgeBuilt);
                 (kept, road, written, refusal) = (bp, br, bw, null);
-                RoadSpatialGrid.LastRefusal = null;
+                RoadSpatialGrid.SetRefusal(null, PlannerRefusalKind.Unknown);
                 (path, plans, crossings, stairs, startAtLocation, endAtLocation) = (road.Path, road.Plans, road.Crossings, road.Stairs, bp.StartAtLocation, bp.EndAtLocation);
             }
             else
             {
-                RoadSpatialGrid.LastRefusal = refusal.Reason;
+                RoadSpatialGrid.SetRefusal(refusal.Reason, refusal.Kind);
                 plans = null;
                 refusal = null;
             }
@@ -4688,6 +4778,8 @@ public static partial class RoadNetworkGenerator
                 StartCenter = startCenter, EndCenter = endCenter, Path = path, Plans = plans, Crossings = crossings, Stairs = stairs,
                 Entries = entries, Carried = carried, WaysIn = waysIn, Written = written,
             };
+            t_capture.Searched = kept.Searched;
+            t_capture.SearchedStairs = kept.SearchedStairs ?? new();
             return true;
         }
 
@@ -5860,6 +5952,8 @@ public static partial class RoadNetworkGenerator
         public readonly Vector2 At;
         public readonly Vector2[] Marks;
         public string? Tag;
+        /// <summary>Structured refusal kind for player-facing translation without parsing English text.</summary>
+        public PlannerRefusalKind Kind { get; init; } = PlannerRefusalKind.Unknown;
         /// <summary>The zones the network goes round that the road writes into (<see cref="ProtectedZoneRefusal"/>, read by
         /// <see cref="WritesProtected"/>); none for every other refusal. What an operator is told to mark or force.</summary>
         public IReadOnlyList<Vector2s> Zones = Array.Empty<Vector2s>();
@@ -6056,7 +6150,7 @@ public static partial class RoadNetworkGenerator
         static Refusal? CheckPath(RoadSpatialGrid.PlannedPath path)
         {
             foreach (Vector2 point in path.Points)
-                if (!RoadConstants.InWorld(point)) return new Refusal("road point outside the world", point);
+                if (!RoadConstants.InWorld(point)) return new Refusal("road point outside the world", point) { Kind = PlannerRefusalKind.OutOfWorld };
             return null;
         }
 
@@ -6065,7 +6159,7 @@ public static partial class RoadNetworkGenerator
             foreach (Vector3 cut in cuts)
             {
                 var point = new Vector2(cut.x, cut.z);
-                if (!RoadConstants.InWorld(point)) return new Refusal("road cut outside the world", point);
+                if (!RoadConstants.InWorld(point)) return new Refusal("road cut outside the world", point) { Kind = PlannerRefusalKind.OutOfWorld };
             }
             return null;
         }
@@ -6081,7 +6175,7 @@ public static partial class RoadNetworkGenerator
         // The mounds under its structures' piers and footings are stored as road points too (CrossingGround.CommitGround).
         foreach (var mound in footprint.Ground.MoundPlans())
             foreach (Vector2 point in mound.Points)
-                if (!RoadConstants.InWorld(point)) return new Refusal("road mound outside the world", point);
+                if (!RoadConstants.InWorld(point)) return new Refusal("road mound outside the world", point) { Kind = PlannerRefusalKind.OutOfWorld };
         return CheckCuts(footprint.StairCuts) ?? CheckCuts(footprint.Ground.Cuts);
     }
 
@@ -6108,7 +6202,7 @@ public static partial class RoadNetworkGenerator
         {
             DevBuild.Count(ref PadsDugAwayRefused);
             if (DevBuild.RoadsLog) Log.LogInfo("[STAIRS] refused: " + atEnds.Dug[0].why);
-            return new Refusal(RoadStairRuns.PadDugAway, atEnds.Dug[0].at) { Tag = "[STAIRS]" };
+            return new Refusal(RoadStairRuns.PadDugAway, atEnds.Dug[0].at) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.TooSteep };
         }
         IReadOnlyList<RoadRidges.AtEnd> ridgeEnds = road.AtEnds is { Count: > 0 } known ? atEnds.Lines.Concat(known).ToList() : atEnds.Lines;
         // Its own shape (ShapeRefusal, the one assembly a way in asks too), the pitch budget among them: a last-resort pitch
@@ -6119,18 +6213,18 @@ public static partial class RoadNetworkGenerator
         foreach (var entry in road.Entries) if (entry.road != null) extras.Add(entry.road);
         List<RoadPitches.Pitch> pitches = new();
         if (ShapeRefusal(plans, extras, crossings, road.RidgeCrossings, ridgeEnds, rules, walked =>
-                RoadPitches.PitchRefusal(rules, walked, RoadGrade.Configured, out Vector2 pitchAt, out pitches) is string pitch ? new Refusal(pitch, pitchAt) : null, atEnds.Pads,
+                RoadPitches.PitchRefusal(rules, walked, RoadGrade.Configured, out Vector2 pitchAt, out pitches) is string pitch ? new Refusal(pitch, pitchAt) { Kind = PlannerRefusalKind.TooSteep } : null, atEnds.Pads,
                 walk: false)
             is Refusal shaped)
             return shaped;
-        if (UnderALaidDeck(plans, out at) is string underDeck) return new Refusal(underDeck, at);
+        if (UnderALaidDeck(plans, out at) is string underDeck) return new Refusal(underDeck, at) { Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         // Met again as finished, but where its location ends' meeting was asked of these very plans (no landing nor approach
         // changed them since): the same verdict.
         if ((!road.Ends.MeetingAsked || road.Ends.ChangedSinceMeeting)
-            && MeetingRefusal(plans, out at, out _, landOnFlight: false, rules, laidWith: road.Landing) is string meeting) return new Refusal(meeting, at);
+            && MeetingRefusal(plans, out at, out _, landOnFlight: false, rules, laidWith: road.Landing) is string meeting) return new Refusal(meeting, at) { Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         foreach (RoadSpatialGrid.PlannedPath edge in road.Carried)
             if (MeetingRefusal(new List<RoadSpatialGrid.PlannedPath> { edge }, out at, rules) is string carriedMeeting)
-                return new Refusal(carriedMeeting, at);
+                return new Refusal(carriedMeeting, at) { Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         // Nothing it writes changes the ground under a structure another road planned (the one keep-clear), of the road as it
         // would be stored, the staircase it lands on its own.
         written = Written(plans, crossings, stairs, road.Entries, road.Carried, rules, road.Path.Count > 1 ? road.Path : null, road.Landing, atEnds);
@@ -6139,7 +6233,7 @@ public static partial class RoadNetworkGenerator
         string? named = roadEnds.Count > 1 ? FormattableString.Invariant(
             $"({roadEnds[0].x:F1}, {roadEnds[0].y:F1}) -> ({roadEnds[roadEnds.Count - 1].x:F1}, {roadEnds[roadEnds.Count - 1].y:F1})") : null;
         if (UnderAPlannedStructure(written.Footprint, crossings, stairs, out at, out string keptClear, road.Landing?.Run, named, rules) is string underStructure)
-            return new Refusal(keptClear, underStructure, at) { Tag = "[KEEPCLEAR]" };
+            return new Refusal(keptClear, underStructure, at) { Tag = "[KEEPCLEAR]", Kind = keptClear == GroundUnderALocationsPieces ? PlannerRefusalKind.ProtectedLandmark : PlannerRefusalKind.AnotherRoadInTheWay };
         // The staircases it lays (its own, its approaches, its ways onto its locations' landings).
         var laid = stairs.FindAll(st => !st.Existing);
         var laying = new List<RoadStairSpan>(laid);
@@ -6152,42 +6246,42 @@ public static partial class RoadNetworkGenerator
             if (road.Ends.StartAtLocation && road.Ends.StartLocation != null) endLocations.Add(road.Ends.StartLocation);
             if (road.Ends.EndAtLocation && road.Ends.EndLocation != null) endLocations.Add(road.Ends.EndLocation);
         }
-        if (LocationRules.NoStaircaseEndingAt(laid, endLocations, out Vector2 atRule) is string ruled) return new Refusal(ruled, atRule) { Tag = "[STAIRS]" };
+        if (LocationRules.NoStaircaseEndingAt(laid, endLocations, out Vector2 atRule) is string ruled) return new Refusal(ruled, atRule) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.ProtectedLandmark };
         // Its staircases met by their road where they end, by the ring (read on no ground); every end of them on the finished ground is
         // read with the structure ends it meets, in the one finished-ground judge (FinishedRefusal).
         string? unconnected = RoadStairRuns.ConnectionRefusal(laying, plans, out at, rules);
-        if (unconnected != null) return new Refusal(unconnected, at) { Tag = "[STAIRS]" };
+        if (unconnected != null) return new Refusal(unconnected, at) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.TooSteep };
         // A crossing the built road does not allow refuses it, of every kind alike (a viaduct, a river bridge, a span): none
         // is built with road under its deck. Of the crossings it stores of its own (WrittenRoad.Stored: none a road laid before
         // it carries, which it never builds), each structure read on the ground as the road would be stored (its Written): the
         // crossing bans' ground.
         if (BuiltRefusal(plans, written.Stored, out at, out string built, rules, written.Footprint) is RoadCrossing unmet)
-            return new Refusal(BuiltRoadRefusalReason + " (" + built + ")", built, at, unmet.FromBank, unmet.ToBank);
+            return new Refusal(BuiltRoadRefusalReason + " (" + built + ")", built, at, unmet.FromBank, unmet.ToBank) { Kind = PlannerRefusalKind.WaterOrBridgeLimit };
         // One keep-out for every staircase's walk, whichever is laid first (StairKeepOut, its one owner): each
         // staircase it lays out of every structure body and every staircase laid before it, its own structures but their joints
         // with it among them; and each structure it stores out of every staircase's walk laid before it. Off: nothing asked.
         if (StairKeepOut.WalkRefusal(laying, crossings, GenerationWorld, out at, rules) is string inABody)
-            return new Refusal(StairKeepOut.WalkInABody, inABody, at) { Tag = "[STAIRS]" };
+            return new Refusal(StairKeepOut.WalkInABody, inABody, at) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         if (StairKeepOut.StructureRefusal(written.Stored, GenerationWorld, out at, rules) is string throughAWalk)
-            return new Refusal(StairKeepOut.ThroughAWalk, throughAWalk, at) { Tag = "[STAIRS]" };
-        if (InAnotherLocation(plans, crossings, out at, out string inLocation, rules, written.Footprint) != null) return new Refusal(StructureInAnotherLocation, inLocation, at);
-        if (WithNoKit(crossings, out at, out string noKit, rules, written.Footprint) != null) return new Refusal(DeckWithNoKit, noKit, at);
+            return new Refusal(StairKeepOut.ThroughAWalk, throughAWalk, at) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.AnotherRoadInTheWay };
+        if (InAnotherLocation(plans, crossings, out at, out string inLocation, rules, written.Footprint) != null) return new Refusal(StructureInAnotherLocation, inLocation, at) { Kind = PlannerRefusalKind.ProtectedLandmark };
+        if (WithNoKit(crossings, out at, out string noKit, rules, written.Footprint) != null) return new Refusal(DeckWithNoKit, noKit, at) { Kind = PlannerRefusalKind.WaterOrBridgeLimit };
         // A bank at the road's own start or end is the location itself: its search path's ends where known, else its plans'.
         List<Vector2> ends = road.Path.Count > 1 ? road.Path : plans.SelectMany(p => p.Points).ToList();
         if (ends.Count > 1 && DanglingBridge(plans, crossings, ends[0], ends[ends.Count - 1], out RoadCrossing dangling, rules, stairs))
-            return new Refusal(DanglingRefusal, DanglingRefusal, dangling.Center, dangling.FromBank, dangling.ToBank);
+            return new Refusal(DanglingRefusal, DanglingRefusal, dangling.Center, dangling.FromBank, dangling.ToBank) { Kind = PlannerRefusalKind.WaterOrBridgeLimit };
         // Each staircase it lays (its own, location staircases, and deck flights), as what it writes lays them, read by its kit's
         // support response, unknown-ground check, and support-in-walkway checks on the ground as the road would be stored.
         var deckFlights = DeckFlightRuns(written.Stored, written.Own).ConvertAll(f => (f.run, f.flight.Plan));
         if (WorldEdgeRefusal(written.Footprint, deckFlights) is Refusal outside) return outside;
-        if (StairsRefusal(written.Footprint, out at, rules, deckFlights, plans) is string unheld) return new Refusal(unheld, at) { Tag = "[STAIRS]" };
+        if (StairsRefusal(written.Footprint, out at, rules, deckFlights, plans) is string unheld) return new Refusal(unheld, at) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.TooSteep };
         // The one finished-ground judge (FinishedRefusal): every place it meets steps (its staircases' ends, the structure ends it meets),
         // and its grade and walk, with every cut and fill of the network so far and its own, and the laid roads its
         // earthwork moves judged again with it. Last: the costliest read, asked only of a road every other judge passes.
         if (FinishedRefusal(road, written, rules) is Refusal finished) return finished;
         // The one final check of its whole footprint against the zones the network goes round, where it goes round any.
         if (NetworkCutoff.AvoidsAny && WritesProtected(plans, written, out List<Vector2s> into, rules) is Vector2 protectedAt)
-            return new Refusal(ProtectedZoneRefusal, protectedAt) { Zones = into };
+            return new Refusal(ProtectedZoneRefusal, protectedAt) { Zones = into, Kind = PlannerRefusalKind.ProtectedZone };
         return null;
     }
 
@@ -6212,15 +6306,15 @@ public static partial class RoadNetworkGenerator
     {
         var where = new List<Vector2>();
         List<RoadSpatialGrid.PlannedPath> stored = extras.Count == 0 ? plans : plans.Concat(extras).ToList();
-        if (PastTerrainLimit(stored, rules.EarthworkLimit, where) > 0) return new Refusal(EarthworkRefusal(rules), where[0]);
+        if (PastTerrainLimit(stored, rules.EarthworkLimit, where) > 0) return new Refusal(EarthworkRefusal(rules), where[0]) { Kind = PlannerRefusalKind.EarthworkTooDeep };
         if (InvalidCrossings(crossings, where) > 0)
             return new Refusal(crossings.Exists(c => c.Invalid && c.Shallow) ? ShallowWaterRefusal : DeckThroughGroundRefusal,
-                where.Count > 0 ? where[where.Count - 1] : default);
-        if (HeldRidges(stored, where) > 0) return new Refusal(JunctionRidgeRefusal, where[where.Count - 1]);
+                where.Count > 0 ? where[where.Count - 1] : default) { Kind = PlannerRefusalKind.WaterOrBridgeLimit };
+        if (HeldRidges(stored, where) > 0) return new Refusal(JunctionRidgeRefusal, where[where.Count - 1]) { Kind = PlannerRefusalKind.EarthworkTooDeep };
         List<RoadSpatialGrid.PlannedPath> walked = InTravelOrder(plans, extras);
-        if (AlongARidge(walked, ridgeCrossings ?? crossings, atEnds, out Vector2 at, out string alongWhy, rules) is string ridge) return new Refusal(alongWhy, ridge, at);
+        if (AlongARidge(walked, ridgeCrossings ?? crossings, atEnds, out Vector2 at, out string alongWhy, rules) is string ridge) return new Refusal(alongWhy, ridge, at) { Kind = PlannerRefusalKind.EarthworkTooDeep };
         if (between?.Invoke(stored) is Refusal refused) return refused;
-        if (walk && WalkStep(walked, out at, pads) is string step) return new Refusal(WalkStepRefusal, step, at);
+        if (walk && WalkStep(walked, out at, pads) is string step) return new Refusal(WalkStepRefusal, step, at) { Kind = PlannerRefusalKind.TooSteep };
         return null;
     }
 
@@ -6274,10 +6368,11 @@ public static partial class RoadNetworkGenerator
         return RoadRide.Own(plans, out ridden, decks);
     }
 
-    /// <summary>The search a road is planned with: generation's finders and a manual road's alike.</summary>
-    internal static RoadPathfinder NewFinder(WorldGenerator world, float locationClearance, RoadRules rules)
+    /// <summary>The search a road is planned with: generation's finders and a manual road's alike, on the network's grid but where
+    /// <paramref name="cell"/> says a finer one.</summary>
+    internal static RoadPathfinder NewFinder(WorldGenerator world, float locationClearance, RoadRules rules, float cell = RoadPathfinder.CellSize)
     {
-        var finder = new RoadPathfinder(world, rules) { LocationClearance = locationClearance };
+        var finder = new RoadPathfinder(world, rules, cell) { LocationClearance = locationClearance };
         ConfigureFinder?.Invoke(finder);
         return finder;
     }
@@ -7548,6 +7643,10 @@ public static partial class RoadNetworkGenerator
         /// in the road's stub dropped. Only the road's own plan flags the road with it (GenerateRoadCore); a trial, a re-route or
         /// a lay again is discarded with it.</summary>
         public (Vector2 location, Vector2 wayIn)? DuplicateOf;
+        /// <summary>The path it was planned from as the search found it, and its steps climbed on stairs; kept only for a road
+        /// handed over (<see cref="RoadCapture.Searched"/>).</summary>
+        public List<Vector2>? Searched;
+        public List<(Vector2 from, Vector2 to)>? SearchedStairs;
         /// <summary>What its staircases' lay ended on where they could not be laid (RoadStairRuns.Lay), or a staircase refused across
         /// its road once planned (RoadStairRuns.Refuse): set with each lay, null where it laid; read where <see cref="Stop"/> is
         /// <see cref="PlanStop.Staircase"/> (the stretch the road's next search closes to stairs, GenerateRoadCore).</summary>
@@ -7572,10 +7671,53 @@ public static partial class RoadNetworkGenerator
     /// (<see cref="WaypointRefusal"/>), else it is refused with the reason (<see cref="RoadPlan.Plans"/> null). The one owner of
     /// the searched path's stage order (docs/OWNERS.md).
     /// </summary>
+    /// <summary>
+    /// Shared generator entry point for planning and judging a searched manual or player road path:
+    /// runs <see cref="PlanSearchedPath"/>, <see cref="RoadRefusal"/>, and <see cref="WithStairsAdded"/> re-check
+    /// so admin manual roads and player road extensions apply identical stair-foot landing rules (docs/OWNERS.md).
+    /// </summary>
+    internal static (RoadPlan planned, Refusal? refused, WrittenRoad? written) PlanAndCheckSearchedPath(
+        RoadPathfinder finder,
+        List<Vector2> path,
+        float width,
+        RoadRules rules,
+        IReadOnlyList<Vector2>? marks = null)
+    {
+        LocationLevelling.BeginRoad();
+        var boughtGrounds = new List<RoadPathfinder.SearchGround>(finder.LastViaductGrounds);
+        (RoadPlan planned, Refusal? refused, WrittenRoad? written) Check(RoadPlan p)
+        {
+            if (p.Stop != PlanStop.Planned || p.Plans == null || p.Plans.Count == 0) return (p, null, null);
+            Refusal? refusal = RoadRefusal(new PlannedRoad { Path = p.Path, Plans = p.Plans, Crossings = p.Crossings, Stairs = p.Stairs },
+                out WrittenRoad? w, rules);
+            return (p, refusal, w);
+        }
+        var check = Check(PlanSearchedPath(finder, path, path[0], 0f, path[path.Count - 1], 0f,
+            startPlaced: false, endPlaced: false, startReached: false, endReached: false,
+            width, default, rules, marks));
+        // The steps and jumps as the road was planned on (its steps moved with the network snap, PlanSearchedPath).
+        var steps = new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps);
+        var jumps = new List<(Vector2 from, Vector2 to)>(finder.LastViaductJumps);
+        // Refused by the one list with a foot kept on a raised landing: this road laid once more, those feet with their stair
+        // added, and checked again, as generation's commit does (WithStairsAdded).
+        Func<IReadOnlyCollection<Vector2>, RoadPlan>? layAgain = check.planned.LayAgain;
+        var (relaid, laidAgain) = WithStairsAdded<(RoadPlan planned, Refusal? refused, WrittenRoad? written)>(
+            check.planned.Stairs, check.planned.StairsAddedAt, layAgain == null ? null : set =>
+            {
+                finder.LastStairSteps.Clear(); finder.LastStairSteps.AddRange(steps);
+                finder.LastViaductJumps.Clear(); finder.LastViaductJumps.AddRange(jumps);
+                finder.LastViaductGrounds.Clear(); finder.LastViaductGrounds.AddRange(boughtGrounds);
+                return Check(layAgain(set));
+            }, c => c.refused != null || c.planned.Plans == null || c.planned.Plans.Count == 0, StairsAddedAt.Manual, check.refused);
+        return relaid ? laidAgain : check;
+    }
+
     internal static RoadPlan PlanSearchedPath(RoadPathfinder finder, List<Vector2> path, Vector2 startCenter, float startRadius,
         Vector2 endCenter, float endRadius, bool startPlaced, bool endPlaced, bool startReached, bool endReached, float width,
         RoadLocationProtection.Targets locations, RoadRules rules, IReadOnlyList<Vector2>? marks = null)
     {
+        List<Vector2>? searched = t_capture != null ? new List<Vector2>(path) : null;
+        List<(Vector2 from, Vector2 to)>? searchedStairs = searched != null ? new List<(Vector2 from, Vector2 to)>(finder.LastStairSteps) : null;
         var moves = new List<(Vector2 from, Vector2 to)>();
         path = SnapToNetwork(path, finder.Rules, width, locations: locations, moves: moves)!;
         var snapped = new List<Vector2>(path);
@@ -7597,10 +7739,11 @@ public static partial class RoadNetworkGenerator
         RoadPlan Finished(RoadPlan planned)
         {
             (planned.Snapped, planned.StartEdge, planned.EndEdge) = (snapped, startEdge, endEdge);
+            (planned.Searched, planned.SearchedStairs) = (searched, searchedStairs);
             if (marks != null && planned.Plans != null && WaypointRefusal(planned.Plans, marks, width, out Vector2 mark) is string why)
             {
                 planned.Plans = null;
-                RoadSpatialGrid.LastRefusal = why;
+                RoadSpatialGrid.SetRefusal(why, PlannerRefusalKind.Unknown);
                 RoadSpatialGrid.RefusedAt = mark;
             }
             // Laid again (WithStairsAdded) as it was planned here: snapped, its edges and its marks kept to.
@@ -7787,7 +7930,10 @@ public static partial class RoadNetworkGenerator
     {
         // The radius asked of each location (its keep-out edges are startRadius and endRadius): what its location ends are judged at.
         float startAsked = startAskedRadius ?? startRadius, endAsked = endAskedRadius ?? endRadius;
-        List<Vector2>? trimmed = TrimWetEnds(TrimPathToRadii(path, startCenter, startRadius, endCenter, endRadius));
+        // A road of one or two structures alone has no points but their ends: nothing to trim.
+        bool structures = path.Count <= 3 && startRadius <= 0f && endRadius <= 0f && Enumerable.Range(1, path.Count - 1).All(i =>
+            finder.LastViaductJumps.Concat(finder.LastStairSteps).Any(s => DvergrViaduct.SameJump(path[i - 1], path[i], s.Item1, s.Item2)));
+        List<Vector2>? trimmed = TrimWetEnds(structures ? path : TrimPathToRadii(path, startCenter, startRadius, endCenter, endRadius));
         if (trimmed == null || trimmed.Count < 2) return new RoadPlan { Path = path, Stop = PlanStop.NothingBetween };
         path = trimmed;
         // Whether the whole road with an approach a candidate proposes is built: planned by the one continuation
@@ -7808,6 +7954,7 @@ public static partial class RoadNetworkGenerator
                 return known;
             }
             string? why = RoadSpatialGrid.LastRefusal;
+            PlannerRefusalKind whyKind = RoadSpatialGrid.LastRefusalKind;
             Vector2? at = RoadSpatialGrid.RefusedAt;
             bool built;
             try
@@ -7815,7 +7962,7 @@ public static partial class RoadNetworkGenerator
                 built = TrialBuilds(finder, road, startCenter, startRadius, endCenter, endRadius, startPlaced, endPlaced, startReached, endReached,
                     width, startAsked, endAsked, rules);
             }
-            finally { RoadSpatialGrid.LastRefusal = why; RoadSpatialGrid.RefusedAt = at; }
+            finally { RoadSpatialGrid.SetRefusal(why, whyKind); RoadSpatialGrid.RefusedAt = at; }
             if (key != null && !LocationLevelling.PreparationMissedHere) made![key] = built;
             return built;
         }
@@ -7916,7 +8063,7 @@ public static partial class RoadNetworkGenerator
             if (!moved || !WayEnd(centre, radius) || !LocationWaysIn.OnAWayIn(centre, at, rules)) continue;
             stubOnAWayIn = true;
             if (!DuplicateWhole(atStart, startReached, endReached)) continue;
-            RoadSpatialGrid.LastRefusal = DuplicateRefusal;
+            RoadSpatialGrid.SetRefusal(DuplicateRefusal, PlannerRefusalKind.AnotherRoadInTheWay);
             result.Path = path;
             result.Stop = PlanStop.Duplicate;
             result.DuplicateOf = (centre, at);
@@ -8097,7 +8244,7 @@ public static partial class RoadNetworkGenerator
                 // (GenerateRoadCore), or refused.
                 (result.Unmet, result.Plans) = (unmet, null);
                 failedCrossings.Add(unmet);
-                RoadSpatialGrid.LastRefusal = EndNotMet;
+                RoadSpatialGrid.SetRefusal(EndNotMet, PlannerRefusalKind.WaterOrBridgeLimit);
                 return true;
             }
             // The pairs its crossings' ends were met as, and how many combinations each had (read now: later steps may meet ends
@@ -8197,7 +8344,7 @@ public static partial class RoadNetworkGenerator
                 var failed = new List<RoadCrossing>();
                 bool Refused(OpenClimbs open) =>
                     PlanRoadPathWithCrossings(on, result.Crossings, width, finder.Rules, fromGround, toGround, null, arriving, failed, open) == null;
-                RoadSpatialGrid.LastRefusal = null;
+                RoadSpatialGrid.SetRefusal(null, PlannerRefusalKind.Unknown);
                 RoadSpatialGrid.RefusedAt = null;
                 if (Refused(kept) || kept.Refused.Count > 0
                     && Refused(new OpenClimbs(RoadStairRuns.AsLaid(on, climbs, result.Crossings, Ground, rules, lower: true), kept.Refused)))
@@ -8230,7 +8377,7 @@ public static partial class RoadNetworkGenerator
             // height nothing could read. Leaving the destination unconnected is
             // the recoverable half of that choice.
             if (LocationLevelling.PreparationMissedHere) { result.Stop = PlanStop.Preparation; return false; }
-            RoadSpatialGrid.LastRefusal = null;
+            RoadSpatialGrid.SetRefusal(null, PlannerRefusalKind.Unknown);
             result.Plans = PlanRoadPathWithCrossings(on, result.Crossings, width, finder.Rules, startGround, endGround, stairs,
                 arriving, failedCrossings);
             if (reverseInside && result.Plans != null
@@ -8729,9 +8876,12 @@ public static partial class RoadNetworkGenerator
     /// <summary>A laid staircase's run becomes the network's: a structure source's pieces, standing from now on for later
     /// roads, its layout committed. <see cref="JoinNetwork"/>'s second half, and a manual road's, whose cuts go in its own
     /// append.</summary>
-    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules)
+    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules) =>
+        AddToNetwork(run, plan, kit, rules, invalidatePlans: true);
+
+    private static void AddToNetwork(StairRun run, StairPlan plan, StairKit kit, RoadRules rules, bool invalidatePlans)
     {
-        StairStructures.Add(run);
+        StairStructures.Add(run, invalidatePlans);
         StairStructures.MarkStanding(run, rules);
         RoadStairRuns.Laid(run, plan, kit);
         if (DevBuild.RoadsLog)
@@ -9011,7 +9161,7 @@ public static partial class RoadNetworkGenerator
         var (unknownAt, structure) = unresolved[0];
         at = unknownAt;
         reason = UnknownGroundUnderAStructure;
-        string location = RoadLocationProtection.NearestFootprint(unknownAt, 0f, out RoadLocationProtection.Footprint f)
+        string location = RoadLocationProtection.NearestPlace(unknownAt, out RoadLocationProtection.Footprint f)
             ? FormattableString.Invariant($"({f.Centre.x:F1}, {f.Centre.y:F1})") : "(none found)";
         Log.LogError(FormattableString.Invariant(
             $"[KEEPCLEAR] road {road ?? "(unknown)"} would write ground not known at ({unknownAt.x:F0}, {unknownAt.y:F0}) under the {structure}, in the location at {location}, its ground not read: refused; a road stops at the edge of a location not placed first, so this should not happen"));
@@ -9258,6 +9408,15 @@ public static partial class RoadNetworkGenerator
         }
     }
 
+    [ThreadStatic] private static bool t_prefilterPlannedStructures;
+
+    internal static IDisposable UsePlannedStructurePrefilter()
+    {
+        bool prev = t_prefilterPlannedStructures;
+        t_prefilterPlannedStructures = true;
+        return new Undoing(() => t_prefilterPlannedStructures = prev);
+    }
+
     /// <summary>The network's structures this thread sees (CrossingsSnapshot, StairStructures.Runs: on an island worker its own
     /// island's) with their ground, but those the road shares, rides, walks or lands on (<see cref="UnderAPlannedStructure"/>), and
     /// a crossing's only where it can stand within <paramref name="low"/>-<paramref name="high"/> (BridgeStructures.BoxOf): one that
@@ -9265,9 +9424,11 @@ public static partial class RoadNetworkGenerator
     private static IEnumerable<(PlannedGround ground, string what)> PlannedStructures(WorldGenerator world, IReadOnlyList<RoadCrossing> crossings,
         IReadOnlyList<RoadStairSpan> stairs, StairRun? landsOn, Vector2 low, Vector2 high, RoadRules rules)
     {
+        bool prefilter = t_prefilterPlannedStructures;
         foreach (RoadCrossing c in CrossingsSnapshot())
         {
             if (!BridgeStructures.HasDeck(c)) continue;
+            if (t_crossingOverlay != null && Array.IndexOf(t_crossingOverlay, c) >= 0) continue;
             bool own = false;
             foreach (RoadCrossing mine in crossings) own |= RoadCrossing.SameBanks(c, mine);
             if (own) continue;
@@ -9276,9 +9437,16 @@ public static partial class RoadNetworkGenerator
             PlannedGround ground = GroundUnder(c, world, rules);
             yield return (ground, FormattableString.Invariant($"{(IsViaduct(c, rules) ? "viaduct" : c.Kind == CrossingKind.Ford ? "ford span" : "bridge")} ({c.FromBank.x:F1}, {c.FromBank.y:F1}) -> ({c.ToBank.x:F1}, {c.ToBank.y:F1})"));
         }
+        const float stairPad = RoadStairRuns.RunReachMost;
         foreach (StairRun run in StairStructures.Runs)
         {
             if (ReferenceEquals(run, landsOn)) continue;
+            if (prefilter
+                && (Mathf.Max(run.From.x, run.To.x) + stairPad < low.x
+                    || Mathf.Min(run.From.x, run.To.x) - stairPad > high.x
+                    || Mathf.Max(run.From.y, run.To.y) + stairPad < low.y
+                    || Mathf.Min(run.From.y, run.To.y) - stairPad > high.y))
+                continue;
             StairPlan? laid = RoadStairRuns.LaidPlan(run);
             bool walked = false;
             foreach (RoadStairSpan st in stairs) walked |= st.Existing && laid != null && ReferenceEquals(st.Plan, laid);
@@ -9875,7 +10043,7 @@ public static partial class RoadNetworkGenerator
                 RoadCrossing structure = up.Key;
                 if ((!structure.FromRowStairs && OnALevelledEnd(c, up.Value.near)) || (!structure.ToRowStairs && OnALevelledEnd(c, up.Value.far)))
                 {
-                    RoadSpatialGrid.LastRefusal = WadeOnALevelledEnd;
+                    RoadSpatialGrid.SetRefusal(WadeOnALevelledEnd, PlannerRefusalKind.WaterOrBridgeLimit);
                     if (!structure.Shared) failedCrossings?.Add(structure);
                     if (DevBuild.RoadsLog) DevBuild.Say(FormattableString.Invariant($"[BRIDGES] a wade {c.FromBank} -> {c.ToBank} on the levelled end of the crossing {structure.FromBank} -> {structure.ToBank}, which {(structure.Shared ? "stands: the road is refused" : "is not built with this road")}"));
                     return null;
@@ -10052,7 +10220,7 @@ public static partial class RoadNetworkGenerator
             if (structure == null) continue;
             if (StructureEnds.IsStub(points, fromH, toH) is string stub)
             {
-                RoadSpatialGrid.LastRefusal = "a stub of road between two structures";
+                RoadSpatialGrid.SetRefusal("a stub of road between two structures", PlannerRefusalKind.WaterOrBridgeLimit);
                 RoadCrossing? own = from != null && !from.Shared ? from : to != null && !to.Shared ? to : null;
                 LastStubBetween = own;
                 if (from != null && !from.Shared) failedCrossings?.Add(from);
@@ -10157,7 +10325,7 @@ public static partial class RoadNetworkGenerator
                 if (pieces[i].followTerrain && RoadSpatialGrid.WorstOverLimit(plan.Points, plan.Heights, null, RoadGrade.Configured,
                         RoadSpatialGrid.RoadStep(width)) is int steep && steep >= 0)
                 {
-                    RoadSpatialGrid.LastRefusal = WadeOverCapRefusal;
+                    RoadSpatialGrid.SetRefusal(WadeOverCapRefusal, PlannerRefusalKind.TooSteep);
                     RoadSpatialGrid.RefusedAt = plan.Points[steep];
                     DevBuild.Say(FormattableString.Invariant($"Road refused: a waded ford's bed climbs past the {RoadGrade.Configured:P0} cap at ({plan.Points[steep].x:F1}, {plan.Points[steep].y:F1})"));
                     return null;
@@ -10221,7 +10389,7 @@ public static partial class RoadNetworkGenerator
                     var piece = pieces[i];
                     Vector2 end = piece.points[piece.points.Count - 1];
                     float onGround = RoadStairRuns.GroundAt(end.x, end.y, GenerationWorld!);
-                    var (whyFree, atFree) = (RoadSpatialGrid.LastRefusal, RoadSpatialGrid.RefusedAt);
+                    var (whyFree, whyKindFree, atFree) = (RoadSpatialGrid.LastRefusal, RoadSpatialGrid.LastRefusalKind, RoadSpatialGrid.RefusedAt);
                     bool refused = true;
                     foreach (float height in OpenClimbs.EndHeights)
                     {
@@ -10232,7 +10400,8 @@ public static partial class RoadNetworkGenerator
                     if (!refused) continue;
                     climbs.Refused.Add(climb);
                     if (climbs.Asked == null) continue;
-                    (RoadSpatialGrid.LastRefusal, RoadSpatialGrid.RefusedAt) = (whyFree, atFree);
+                    RoadSpatialGrid.SetRefusal(whyFree, whyKindFree);
+                    RoadSpatialGrid.RefusedAt = atFree;
                     NameItsCrossings(i);
                     return null;
                 }
@@ -10268,7 +10437,7 @@ public static partial class RoadNetworkGenerator
                     if (met.from != null) failedCrossings?.Add(met.from);
                     if (met.to != null && met.to != met.from) failedCrossings?.Add(met.to);
                 }
-            RoadSpatialGrid.LastRefusal = FordEndStepRefusal;
+            RoadSpatialGrid.SetRefusal(FordEndStepRefusal, PlannerRefusalKind.WaterOrBridgeLimit);
             RoadSpatialGrid.RefusedAt = b.Points[0];
             DevBuild.Say(FormattableString.Invariant($"Road refused: two of its pieces meet {rise:F2} m apart at ({b.Points[0].x:F1}, {b.Points[0].y:F1}), more than a step"));
             return null;

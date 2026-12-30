@@ -11,7 +11,12 @@ namespace ProceduralRoads;
 public partial class RoadPathfinder
 {
     
+    /// <summary>The network's grid: a generated road's search cells, and the cells its standing staircases and viaducts are kept by.</summary>
     public const float CellSize = RoadConstants.PathfindingCellSize;
+    /// <summary>This search's own cells, metres a side: <see cref="CellSize"/>, or finer, a whole part of it, where a player's road is
+    /// looked for closer (<see cref="PlayerRoadClientPlanner.CloserCell"/>). Every length and reach is in metres, so a finer search
+    /// takes the same bridges, staircases and bans; where it may step differs, and what a step is priced at beside its length is paid more often.</summary>
+    private readonly float m_cell;
     /// <summary>This search's iteration budget: its rules' (<see cref="RoadRules.PathfindingMaxIterations"/>).</summary>
     internal int MaxIterations => Rules.PathfindingMaxIterations;
 
@@ -171,7 +176,7 @@ public partial class RoadPathfinder
     /// them. Asked of a point the search did not choose: the network snap never moves a waypoint onto one
     /// (<see cref="RoadNetworkGenerator.SnapToNetwork"/>), the pull never straightens a line through one
     /// (<see cref="RoadPathPull.Pull"/>) and the sway never moves a point onto one (<see cref="RoadWiggle.Apply"/>).</summary>
-    internal static bool ClosedToARoad(Vector2 p) => ClosedToARoad(Mathf.RoundToInt(p.x / CellSize), Mathf.RoundToInt(p.y / CellSize));
+    internal static bool ClosedToARoad(Vector2 p) => NetworkCellAt(p) is var cell && ClosedToARoad(cell.x, cell.y);
 
     /// <summary><see cref="ClosedToARoad(Vector2)"/> of a pathfinding cell.</summary>
     private static bool ClosedToARoad(int cellX, int cellZ) => ClosedByAStaircase(cellX, cellZ) || DvergrViaduct.Standing(cellX, cellZ);
@@ -341,17 +346,18 @@ public partial class RoadPathfinder
     internal const float OpenStairPrice = 0.5f;
     private bool OpenToStairsAt(Vector2i from, Vector2i to) =>
         m_stairOpen.Count > 0 && (m_stairOpen.Contains(from) || m_stairOpen.Contains(to));
-    /// <summary>Open the cells of these points, and <paramref name="reachCells"/> round each, to stairs; the cells not open
+    /// <summary>Open the cells of these points, and <paramref name="reachCells"/> of the network's round each, to stairs; the cells not open
     /// before.</summary>
     public List<Vector2i> OpenToStairs(IEnumerable<Vector2> points, int reachCells) => MarkCells(m_stairOpen, points, reachCells);
     /// <summary>Shut cells opened to stairs again.</summary>
     public void ShutToStairs(IEnumerable<Vector2i> cells) { foreach (var c in cells) m_stairOpen.Remove(c); }
-    /// <summary>Close the cells of these points, and <paramref name="reachCells"/> round each, to stairs.</summary>
+    /// <summary>Close the cells of these points, and <paramref name="reachCells"/> of the network's round each, to stairs.</summary>
     public void CloseToStairs(IEnumerable<Vector2> points, int reachCells) => MarkCells(m_noStairs, points, reachCells);
 
     private List<Vector2i> MarkCells(HashSet<Vector2i> cells, IEnumerable<Vector2> points, int reachCells)
     {
         var added = new List<Vector2i>();
+        reachCells = Mathf.RoundToInt(reachCells * CellSize / m_cell);
         foreach (Vector2 p in points)
         {
             Vector2i c = WorldToGrid(p);
@@ -473,11 +479,17 @@ public partial class RoadPathfinder
     /// <summary>The settings this search was made with (the generation's, or a manual road's): its prices start from them.</summary>
     internal readonly RoadRules Rules;
 
-    public RoadPathfinder(WorldGenerator worldGen, RoadRules rules)
+    /// <summary>A search on the network's grid.</summary>
+    public RoadPathfinder(WorldGenerator worldGen, RoadRules rules) : this(worldGen, rules, CellSize) { }
+
+    /// <summary>A search on cells of <paramref name="cell"/> metres a side (<see cref="m_cell"/>).</summary>
+    internal RoadPathfinder(WorldGenerator worldGen, RoadRules rules, float cell)
     {
+        m_cell = cell;
+        m_longestStepReach = Mathf.Sqrt(5f) * cell + 1f;
         m_worldGen = worldGen;
         Rules = rules;
-        m_terrain = new RoadTerrainSamples(worldGen, rules);
+        m_terrain = new RoadTerrainSamples(worldGen, rules, cell);
         SlopeMultiplier = rules.SlopePrice;
         ReuseFactor = rules.ReuseFactor;
         TurnLimitDegrees = rules.TurnLimit;
@@ -542,7 +554,7 @@ public partial class RoadPathfinder
         Vector2? joinedThrough = null, SearchKind? statKind = null)
     {
         long began = DevBuild.TimedFrom;
-        m_lastIterations = 0;
+        BeginSteps();
         List<Vector2>? path = FindPathCore(new[] { (start, 0f) }, new[] { (end, 0f) }, start, end, locations, iterationLimit, joinedThrough);
         FoldSqueezes();
         DevBuild.Searched(statKind ?? (iterationLimit.HasValue ? SearchKind.Pricing : SearchKind.Building), path != null,
@@ -552,6 +564,18 @@ public partial class RoadPathfinder
     }
 
     private int m_lastIterations;
+    private long m_stepsBefore;
+
+    /// <summary>The steps of all this pathfinder's searches, the one running now among them.</summary>
+    internal long StepsTaken => m_stepsBefore + m_lastIterations;
+
+    /// <summary>A search starts, its steps counted from none.</summary>
+    private void BeginSteps()
+    {
+        m_stepsBefore += m_lastIterations;
+        m_lastIterations = 0;
+        LastSearchRanOut = false;
+    }
 
     /// <summary>The steps the search running now has taken (its last one's once it ended), read from another thread: a manual
     /// road's "still planning" line (ManualRoads.StillPlanning).</summary>
@@ -585,6 +609,7 @@ public partial class RoadPathfinder
         finally
         {
             (Stairs, Viaducts, StopsAtItsGoal) = (stairs, viaducts, stops);
+            m_stepsBefore += m_lastIterations - iterations;
             LastStairSteps.Clear(); LastStairSteps.AddRange(steps);
             LastViaductJumps.Clear(); LastViaductJumps.AddRange(jumps);
             LastViaductGrounds.Clear(); LastViaductGrounds.AddRange(grounds);
@@ -608,7 +633,7 @@ public partial class RoadPathfinder
         Vector2? exemptStart, Vector2? exemptEnd, RoadLocationProtection.Targets locations = default, Vector2? joinedThrough = null)
     {
         long began = DevBuild.TimedFrom;
-        m_lastIterations = 0;
+        BeginSteps();
         List<Vector2>? path = FindPathCore(starts, ends, exemptStart, exemptEnd, locations, null, joinedThrough);
         FoldSqueezes();
         DevBuild.Searched(SearchKind.Building, path != null, m_lastIterations >= MaxIterations, m_lastIterations, began);
@@ -692,17 +717,17 @@ public partial class RoadPathfinder
             goalCells[e] = joining ? endGrid : WorldToGrid(ends[e].at);
             if (!goalAt.TryGetValue(goalCells[e], out int had) || ends[e].cost < ends[had].cost) goalAt[goalCells[e]] = e;
             leastCost = Mathf.Min(leastCost, ends[e].cost);
-            mx += CellCentre(goalCells[e]).x / ends.Count;
-            mz += CellCentre(goalCells[e]).y / ends.Count;
+            mx += CentreOf(goalCells[e]).x / ends.Count;
+            mz += CentreOf(goalCells[e]).y / ends.Count;
         }
         var middle = new Vector2(mx, mz);
-        for (int e = 0; e < ends.Count; e++) far = Mathf.Max(far, (CellCentre(goalCells[e]) - middle).magnitude);
+        for (int e = 0; e < ends.Count; e++) far = Mathf.Max(far, (CentreOf(goalCells[e]) - middle).magnitude);
         // On the discounted stretch after a viaduct's far bank, less the most that stretch can take off (a consistent bound).
         CellMap<float>? stretchLeft = null;
         float Bound(Vector2i key)
         {
             Vector2i from = CellOf(key);
-            float bound = ends.Count == 1 ? Heuristic(from, endGrid) : Mathf.Max(0f, (CellCentre(from) - middle).magnitude - far);
+            float bound = ends.Count == 1 ? Heuristic(from, endGrid) : Mathf.Max(0f, (CentreOf(from) - middle).magnitude - far);
             if (OnApproach(key)) bound = Mathf.Max(0f, bound - (1f - ViaductApproachFactor) * ApproachLeft(stretchLeft!, key));
             return bound + leastCost;
         }
@@ -833,7 +858,7 @@ public partial class RoadPathfinder
                     // A stair gate's first step may leave on any heading, back toward the crossing too (pier winding): the flight
                     // laid off the row turns as a staircase does. Elsewhere off a far gate road the bend owner judges the turn.
                     if (!stairGate)
-                        moveCost += GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, stair != 0 ? null : CellCentre(neighborPos),
+                        moveCost += GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, stair != 0 ? null : CentreOf(neighborPos),
                             m_gateJumps.Count > 0 && (stair != 0 || goalAt.TryGetValue(neighborPos, out _) || (joining && neighborPos == endGrid)));
                     if (onApproach) moveCost = ApproachAfterJump(approachLeft, i, moveCost);
                 }
@@ -913,11 +938,11 @@ public partial class RoadPathfinder
                     byViaduct.Remove(target);
                     m_gateJumps.Remove(target);
                     m_stairGates.Remove(target);
-                    if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * CellSize;
+                    if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * m_cell;
                     gCosts[target] = tentativeG;
                     float priority = tentativeG + Bound(target);
                     openSet.Push((priority, target));
-                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * CellSize : 0f);
+                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * m_cell : 0f);
                 }
             }
 
@@ -988,7 +1013,7 @@ public partial class RoadPathfinder
         RoadLocationProtection.Targets locations, InsideLocationDeparture? insideDeparture = null, int? iterationLimit = null)
     {
         long began = DevBuild.TimedFrom;
-        m_lastIterations = 0;
+        BeginSteps();
         int limit = iterationLimit ?? MaxIterations;
         List<Vector2>? path = FindPathToNetworkCore(starts, reach, hints, targetAllowed, served, locations, insideDeparture, limit);
         FoldSqueezes();
@@ -1041,7 +1066,7 @@ public partial class RoadPathfinder
         }
         float HintDistance(Vector2i cell)
         {
-            Vector2 world = CellCentre(cell);
+            Vector2 world = CentreOf(cell);
             float best = float.MaxValue;
             for (int i = 0; i < hints.Count; i++)
             {
@@ -1061,7 +1086,7 @@ public partial class RoadPathfinder
         // differ, and a trunk the branch rule (TrunkBranch) called at grade the search did not.
         bool Join(Vector2i cell, out Vector2 junction)
         {
-            Vector2 at = CellCentre(cell);
+            Vector2 at = CentreOf(cell);
             if (!RoadSpatialGrid.TryGetRoadWithin(at, reach, out junction, targetAllowed)) return false;
             float groundHere = JunctionStep > 0f ? JunctionGroundAt(cell, state) : float.NaN;
             if (JunctionStep > 0f
@@ -1259,7 +1284,7 @@ public partial class RoadPathfinder
                 {
                     // A stair gate's first step may leave on any heading, back toward the crossing too (pier winding).
                     if (!stairGate)
-                        moveCost += GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, stair != 0 ? null : CellCentre(neighborPos),
+                        moveCost += GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, stair != 0 ? null : CentreOf(neighborPos),
                             m_gateJumps.Count > 0 && (stair != 0 || (JunctionStep > 0f && JoinAt(neighborPos) != null)));
                     if (onApproach) moveCost = ApproachAfterJump(approachLeft, i, moveCost);
                 }
@@ -1316,7 +1341,7 @@ public partial class RoadPathfinder
                 {
                     float goalPriority = tentativeG + NetworkHeuristic(neighborPos);
                     if ((!haveGoal || goalPriority < goalKey.priority)
-                        && (insideDeparture is not InsideLocationDeparture dep || dep.StepAllowed(leaving ?? CellCentre(currentCell), meets))
+                        && (insideDeparture is not InsideLocationDeparture dep || dep.StepAllowed(leaving ?? CentreOf(currentCell), meets))
                         && ArrivesLevel(meets, currentPos, state, cameFrom) && !OnPathTo(cameFrom, currentPos, neighborPos))
                     {
                         haveGoal = true;
@@ -1337,11 +1362,11 @@ public partial class RoadPathfinder
                     byViaduct.Remove(target);
                     m_gateJumps.Remove(target);
                     m_stairGates.Remove(target);
-                    if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * CellSize;
+                    if (OnApproach(target)) stretchLeft[target] = approachLeft - DirectionCosts[i] * m_cell;
                     gCosts[target] = tentativeG;
                     float priority = tentativeG + Bound(target);
                     openSet.Push((priority, target));
-                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * CellSize : 0f);
+                    if (m_journal != null) NoteStep(target, currentPos, tentativeG, priority, stair, OnApproach(target) ? approachLeft - DirectionCosts[i] * m_cell : 0f);
                 }
             }
 
@@ -1363,7 +1388,7 @@ public partial class RoadPathfinder
     private float JunctionGroundAt(Vector2i cell, SearchState state)
     {
         var grounds = state.Grounds;
-        if (!grounds.TryGetValue(cell, out float h)) grounds[cell] = h = RoadSpatialGrid.JunctionGround(CellCentre(cell), m_worldGen);
+        if (!grounds.TryGetValue(cell, out float h)) grounds[cell] = h = RoadSpatialGrid.JunctionGround(CentreOf(cell), m_worldGen);
         return h;
     }
 
@@ -1386,7 +1411,7 @@ public partial class RoadPathfinder
     /// road, as the planner lays it (RoadPitches.AcceptLanding): RoadSpatialGrid.RoomToLandBefore on its way in, the last
     /// cells back from the junction. A shallow merge onto a steep road has its landing beside that road, held up its climb,
     /// and is not offered; a square arrival that lands level is. Asked only once the arrival is otherwise level.</summary>
-    private static bool RoomToLand(Vector2 junction, Vector2i before, CellMap<Vector2i> cameFrom, RoadRules rules)
+    private bool RoomToLand(Vector2 junction, Vector2i before, CellMap<Vector2i> cameFrom, RoadRules rules)
     {
         if (!(rules.JunctionLanding > 0f)) return true;
         var way = t_approach ??= new List<Vector2>();
@@ -1402,7 +1427,7 @@ public partial class RoadPathfinder
             float length = 0f;
             while (more && length < chunk)
             {
-                Vector2 at = CellCentre(CellOf(c));
+                Vector2 at = CentreOf(CellOf(c));
                 length += Vector2.Distance(way[way.Count - 1], at);
                 way.Add(at);
                 if (cameFrom.TryGetValue(c, out Vector2i back)) c = back; else more = false;
@@ -1572,19 +1597,29 @@ public partial class RoadPathfinder
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private Vector2i WorldToGrid(Vector2 world)
     {
-        return new Vector2i(Mathf.RoundToInt(world.x / CellSize), Mathf.RoundToInt(world.y / CellSize));
+        return new Vector2i(Mathf.RoundToInt(world.x / m_cell), Mathf.RoundToInt(world.y / m_cell));
     }
 
     /// <summary>The world position of a search cell: the one place cell indices become metres (the shared per-cell
     /// height cache is valid only while every reader agrees). The one owner of Zone, grid and cell arithmetic (docs/OWNERS.md).</summary>
     // Inlined (the game's runtime calls it otherwise): asked several times for every step a search prices.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal static Vector2 CellCentre(Vector2i grid) => new(grid.x * CellSize, grid.y * CellSize);
+    internal static Vector2 CellCentre(Vector2i grid, float cell = CellSize) => new(grid.x * cell, grid.y * cell);
+
+    /// <summary><see cref="CellCentre"/> of one of this search's own cells.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private Vector2 CentreOf(Vector2i cell) => new(cell.x * m_cell, cell.y * m_cell);
+
+    /// <summary>The network's cell (<see cref="CellSize"/>) at the centre of one of this search's: what stands there is asked by it.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private Vector2i NetworkCell(Vector2i cell) => m_cell == CellSize ? cell : NetworkCellAt(CentreOf(cell));
+
+    private static Vector2i NetworkCellAt(Vector2 p) => new(Mathf.RoundToInt(p.x / CellSize), Mathf.RoundToInt(p.y / CellSize));
 
     private float Heuristic(Vector2i from, Vector2i to)
     {
-        float dx = (to.x - from.x) * CellSize;
-        float dy = (to.y - from.y) * CellSize;
+        float dx = (to.x - from.x) * m_cell;
+        float dy = (to.y - from.y) * m_cell;
         return Mathf.Sqrt(dx * dx + dy * dy);
     }
 
@@ -1607,13 +1642,13 @@ public partial class RoadPathfinder
     internal void ClearEarthworkPenalty() => m_earthworkPenalty.Clear();
     internal void PenalizeAround(Vector2 world, float radius)
     {
-        int r = Mathf.CeilToInt(radius / CellSize);
+        int r = Mathf.CeilToInt(radius / m_cell);
         var centre = WorldToGrid(world);
         for (int dx = -r; dx <= r; dx++)
             for (int dz = -r; dz <= r; dz++)
             {
                 var cell = new Vector2i(centre.x + dx, centre.y + dz);
-                if (Vector2.Distance(CellCentre(cell), world) <= radius + CellSize * 0.5f) m_earthworkPenalty.Add(cell);
+                if (Vector2.Distance(CentreOf(cell), world) <= radius + m_cell * 0.5f) m_earthworkPenalty.Add(cell);
             }
     }
     internal int EarthworkPenaltyCells => m_earthworkPenalty.Count;
@@ -1864,7 +1899,7 @@ public partial class RoadPathfinder
         if (m_terrain.KnowsSqueeze(cell, out bool squeezed)) return squeezed;
         if (!m_squeezed.TryGetValue(cell, out squeezed))
         {
-            Vector2 p = CellCentre(cell);
+            Vector2 p = CentreOf(cell);
             m_squeezed[cell] = squeezed = LocationShoreSqueeze(p);
             if (!squeezed) RecordShoreFill(p);
         }
@@ -1921,8 +1956,26 @@ public partial class RoadPathfinder
         m_squeezeHits.Clear();
     }
 
+    /// <summary>Whether river water lies on the step or within the road's own fill of it (its half width and the terrain's blend), read
+    /// every two metres along it, at its middle and both edges.</summary>
+    private bool NearRiverWater(Vector2 from, Vector2 to)
+    {
+        const float Reach = RoadConstants.RoadWidth * 0.5f + RoadConstants.TerrainBlendMargin;
+        float length = Vector2.Distance(from, to);
+        if (length < 0.01f) return false;
+        Vector2 along = (to - from) * (1f / length), side = new Vector2(-along.y, along.x) * Reach;
+        int n = Mathf.CeilToInt(length / 2f);
+        for (int i = 0; i <= n; i++)
+            for (int j = -1; j <= 1; j++)
+            {
+                Vector2 p = from + along * (length * i / n) + side * j;
+                if (RoadWater.Wet(GroundHeightAt(p)) && RoadWater.InCourse(RoadWater.RiverAt(m_worldGen, p))) return true;
+            }
+        return false;
+    }
+
     /// <summary>Water the search would not walk (<see cref="RoadWater.Walked"/>).</summary>
-    private bool Wet(Vector2 p) => !RoadWater.Walked(m_worldGen, p, Fords);
+    private bool Wet(Vector2 p) => !RoadWater.Walked(m_worldGen, p, Rules, Fords);
 
     /// <summary>The road's price for a step, or the staircase's where that is
     /// cheaper (<paramref name="stair"/> is then +1 for a step up, -1 down);
@@ -1933,7 +1986,7 @@ public partial class RoadPathfinder
     {
         stair = 0;
         // A banned crossing walked cell by cell (a ford over shallow water) is banned as its jump is.
-        if (m_noJumps.Count > 0 && Banned(leaving ?? CellCentre(from), arrivingAt ?? CellCentre(to))) return float.PositiveInfinity;
+        if (m_noJumps.Count > 0 && Banned(leaving ?? CentreOf(from), arrivingAt ?? CentreOf(to))) return float.PositiveInfinity;
         float road = RoadStepCost(from, to, directionIndex, arriving, out float stairCost, out int climb, out bool tooSteep, leaving, arrivingAt);
         // A staircase only where the road cannot climb: where it can, it
         // traverses and switches back (where it is steep it builds stairs, where it is gentle it does not, so the
@@ -1953,11 +2006,18 @@ public partial class RoadPathfinder
     private float StairGateStep(Vector2i from, Vector2i to, int directionIndex, out int stair, Vector2? arrivingAt)
     {
         stair = 0;
-        if (m_noJumps.Count > 0 && Banned(CellCentre(from), arrivingAt ?? CellCentre(to))) return float.PositiveInfinity;
+        if (m_noJumps.Count > 0 && Banned(CentreOf(from), arrivingAt ?? CentreOf(to))) return float.PositiveInfinity;
         RoadStepCost(from, to, directionIndex, 0, out float stairCost, out int climb, out _, null, arrivingAt);
         if (float.IsPositiveInfinity(stairCost)) return float.PositiveInfinity;
         stair = climb;
         return stairCost;
+    }
+
+    /// <summary>Whether a step's two cells are both on a staircase a road climbed (<see cref="StairStructures.OnLaidStair"/>).</summary>
+    private bool OnLaidStairs(Vector2i from, Vector2i to)
+    {
+        (from, to) = (NetworkCell(from), NetworkCell(to));
+        return StairStructures.OnLaidStair(from.x, from.y) && StairStructures.OnLaidStair(to.x, to.y);
     }
 
     internal float RoadStepCost(Vector2i from, Vector2i to, int directionIndex, int arriving, out float stairCost, out int climb, out bool tooSteep,
@@ -1966,8 +2026,8 @@ public partial class RoadPathfinder
         climb = 0;
         tooSteep = false;
         stairCost = float.PositiveInfinity;
-        Vector2 fromWorld = leaving ?? CellCentre(from);
-        Vector2 toWorld = arrivingAt ?? CellCentre(to);
+        Vector2 fromWorld = leaving ?? CentreOf(from);
+        Vector2 toWorld = arrivingAt ?? CentreOf(to);
         // Another location's footprint, or a zone the network leaves alone (or a manual road's players' zones): round it, not through.
         if (NetworkGround.BlocksRoute(fromWorld, toWorld, LocationClearance, m_locations, m_searchStart, m_searchEnd,
             !leaving.HasValue && !arrivingAt.HasValue && FromClearOfLocations(from, fromWorld)))
@@ -1982,20 +2042,23 @@ public partial class RoadPathfinder
 
         float dist = insideLocation && (leaving.HasValue || arrivingAt.HasValue)
             ? Mathf.Max(0.1f, Vector2.Distance(fromWorld, toWorld))
-            : DirectionCosts[directionIndex] * CellSize;
+            : DirectionCosts[directionIndex] * m_cell;
         float h1 = insideLocation ? (leaving.HasValue ? m_insideDeparture!.Value.HeightAt(fromWorld) : m_terrain.Ground(from)) : m_terrain.Height(from);
         float h2 = insideLocation ? (arrivingAt.HasValue ? m_insideDeparture!.Value.HeightAt(toWorld) : m_terrain.Ground(to)) : m_terrain.Height(to);
         float slope = FloatBits.Abs(h2 - h1) / dist;
 
-        float riverWeight = m_terrain.River(to);
+        float riverWeight = m_terrain.River(to), ground = m_terrain.Ground(to);
+        // A road that uses dry ground in a river's course keeps off the river beside it and between its cells: neither its fill nor its
+        // shoulders close a channel among the rocks.
+        if (Rules.DryRiverBeds && RoadWater.InCourse(riverWeight) && NearRiverWater(fromWorld, toWorld)) return RiverPenalty;
         // Standing water reaches the same crossing step as river water, including swamp cells otherwise walked.
         // The detector decides whether the whole run is a crossing or a puddle left at the dry floor.
-        if ((Fords || Bridges) && Rules.Shallows && !RoadWater.River(riverWeight)
+        if ((Fords || Bridges) && Rules.Shallows && !RoadWater.River(riverWeight, ground, Rules)
             && (RoadWater.Wet(h2) || dist >= RoadCrossingDetector.ShallowMinLength
                 && StepInteriorWater(from, directionIndex))) return RiverPenalty;
         // The one water test (RoadWater), on the ground as it will be; with fords on, swamp shallows are waded at a price.
         float wadeCost = 0f;
-        switch (RoadWater.Of(m_terrain.Ground(to), riverWeight, m_worldGen, toWorld, Fords))
+        switch (RoadWater.Of(ground, riverWeight, m_worldGen, toWorld, Rules, Fords))
         {
             case RoadWater.Kind.River: return RiverPenalty;
             case RoadWater.Kind.Deep: return WaterPenalty * 2f;
@@ -2005,7 +2068,8 @@ public partial class RoadPathfinder
 
         if (!(m_insideDeparture.HasValue && m_locations.Into is Vector2 into && m_locations.Holding(toWorld) == into) && SqueezedCell(to))
         {
-            RecordSqueeze(CellCentre(to), landing: false);
+            Vector2 squeezeAt = CentreOf(to);
+            RecordSqueeze(squeezeAt, landing: false);
             return Impassable;
         }
 
@@ -2016,10 +2080,10 @@ public partial class RoadPathfinder
         // the two as two staircases. A staircase an earlier road laid here is
         // walked on at the reuse share, like road.
         climb = h2 >= h1 ? 1 : -1;
-        if (Stairs && wadeCost == 0f && !RoadWater.AnyRiver(riverWeight) && slope >= StairMinGrade && !StairStepTooSteep(slope)
+        if (Stairs && wadeCost == 0f && (Rules.DryRiverBeds || !RoadWater.AnyRiver(riverWeight)) && slope >= StairMinGrade && !StairStepTooSteep(slope)
             && (m_noStairs.Count == 0 || !(m_noStairs.Contains(from) || m_noStairs.Contains(to))))
         {
-            bool laid = StairStructures.OnLaidStair(from.x, from.y) && StairStructures.OnLaidStair(to.x, to.y);
+            bool laid = OnLaidStairs(from, to);
             Heightmap.Biome biome = m_terrain.Biome(to);
             float biomePrice = RoadRules.For(biome).StairPrice;
             bool open = OpenToStairsAt(from, to);
@@ -2043,7 +2107,7 @@ public partial class RoadPathfinder
         // from a laid stair cell to a laid stair cell.
         if (StairStructures.AnyStanding && !UnderStaircases(from, to, directionIndex, h1, h2))
         {
-            bool walking = StairStructures.OnLaidStair(from.x, from.y) && StairStructures.OnLaidStair(to.x, to.y);
+            bool walking = OnLaidStairs(from, to);
             if (!walking) stairCost = float.PositiveInfinity;
             tooSteep = walking;
             return Impassable;
@@ -2064,7 +2128,8 @@ public partial class RoadPathfinder
 
         // Every cell pays its water price, whatever flat price it also takes below: a rough or steep river-bank cell that
         // skipped it made a crossing cheapest where its bank is rough, often beside the sea edge, not where the road meets it.
-        float riverCost = riverWeight > 0 ? WaterPenalty * riverWeight : 0f;
+        // Dry ground a road's rules use in a river's course pays none (RoadRules.DryRiverBeds): it is land.
+        float riverCost = riverWeight > 0 && !(Rules.DryRiverBeds && wadeCost == 0f) ? WaterPenalty * riverWeight : 0f;
 
         if (slope > SteepSlopeThreshold)
         {
@@ -2105,9 +2170,10 @@ public partial class RoadPathfinder
     private bool UnderDecks(Vector2i from, Vector2i to, int directionIndex, float h1, float h2, out float under)
     {
         under = 0f;
-        List<BridgeStructures.UnderDeck>? decks = DvergrViaduct.DecksOver(to.x, to.y, out bool closed);
+        Vector2 a = CentreOf(from), b = CentreOf(to);
+        Vector2i toCell = NetworkCell(to), fromCell = NetworkCell(from);
+        List<BridgeStructures.UnderDeck>? decks = DvergrViaduct.DecksOver(toCell.x, toCell.y, out bool closed);
         if (closed) return false;
-        Vector2 a = CellCentre(from), b = CellCentre(to);
         if (decks != null)
             foreach (var d in decks)
                 if (d.ClosedOffEnds && BridgeStructures.OffTheEnds(b, d)) return false;
@@ -2117,11 +2183,13 @@ public partial class RoadPathfinder
             decks ??= new List<BridgeStructures.UnderDeck>(more.Count);
             foreach (var d in more) if (!decks.Contains(d)) decks.Add(d);
         }
-        Add(DvergrViaduct.DecksOver(from.x, from.y, out _));
+        Add(DvergrViaduct.DecksOver(fromCell.x, fromCell.y, out _));
         Vector2Int heading = Directions[directionIndex];
         if (FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1)
         {
             var (one, two) = KnightBetweenPair(from, heading);
+            (one, two) = (NetworkCell(one), NetworkCell(two));
+            if (DvergrViaduct.OverlayBlocksCell(one.x, one.y) || DvergrViaduct.OverlayBlocksCell(two.x, two.y)) return false;
             Add(DvergrViaduct.DecksOver(one.x, one.y, out _));
             Add(DvergrViaduct.DecksOver(two.x, two.y, out _));
         }
@@ -2169,25 +2237,33 @@ public partial class RoadPathfinder
     private bool UnderStaircases(Vector2i from, Vector2i to, int directionIndex, float h1, float h2)
     {
         if (!StairStructures.AnyStanding) return true;
-        StepScratch scratch = StepScratch.Mine();
-        var runs = scratch.AllRuns; runs.Clear();
-        StairStructures.CollectFlightsOver(to.x, to.y, runs);
-        StairStructures.CollectFlightsOver(from.x, from.y, runs);
+        Vector2i toCell = NetworkCell(to), fromCell = NetworkCell(from), oneCell = default, twoCell = default;
+        if (StairStructures.OverlayBlocksCell(toCell.x, toCell.y) || StairStructures.OverlayBlocksCell(fromCell.x, fromCell.y)) return false;
         Vector2Int heading = Directions[directionIndex];
-        var oneRuns = scratch.OneRuns; oneRuns.Clear();
-        var twoRuns = scratch.TwoRuns; twoRuns.Clear();
+        bool knight = FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1;
         Vector2i one = default, two = default;
-        if (FloatBits.Abs(heading.x) > 1 || FloatBits.Abs(heading.y) > 1)
+        if (knight)
         {
             (one, two) = KnightBetweenPair(from, heading);
-            StairStructures.CollectFlightsOver(one.x, one.y, runs, oneRuns);
-            StairStructures.CollectFlightsOver(two.x, two.y, runs, twoRuns);
+            (oneCell, twoCell) = (NetworkCell(one), NetworkCell(two));
+            if (StairStructures.OverlayBlocksCell(oneCell.x, oneCell.y) || StairStructures.OverlayBlocksCell(twoCell.x, twoCell.y)) return false;
+        }
+        StepScratch scratch = StepScratch.Mine();
+        var runs = scratch.AllRuns; runs.Clear();
+        StairStructures.CollectFlightsOver(toCell.x, toCell.y, runs);
+        StairStructures.CollectFlightsOver(fromCell.x, fromCell.y, runs);
+        var oneRuns = scratch.OneRuns; oneRuns.Clear();
+        var twoRuns = scratch.TwoRuns; twoRuns.Clear();
+        if (knight)
+        {
+            StairStructures.CollectFlightsOver(oneCell.x, oneCell.y, runs, oneRuns);
+            StairStructures.CollectFlightsOver(twoCell.x, twoCell.y, runs, twoRuns);
         }
         if (runs.Count == 0) return true;
         var flights = scratch.AllFlights; flights.Clear();
         for (int r = 0; r < runs.Count; r++)
             flights.Add(RoadStairRuns.FlightUnderOf(runs[r], m_worldGen, Rules));
-        Vector2 a = CellCentre(from), b = CellCentre(to);
+        Vector2 a = CentreOf(from), b = CentreOf(to);
         float length = Vector2.Distance(a, b), w = RoadConstants.RoadWidth;
         Vector2 dir = length > 1e-3f ? (b - a) * (1f / length) : new Vector2(1f, 0f);
         int n = Mathf.Max(1, Mathf.CeilToInt(length));
@@ -2201,7 +2277,7 @@ public partial class RoadPathfinder
         }
         if (oneRuns.Count > 0)
         {
-            Vector2 c = CellCentre(one);
+            Vector2 c = CentreOf(one);
             float hc = m_terrain.Height(one);
             for (int r = 0; r < oneRuns.Count; r++)
             {
@@ -2211,7 +2287,7 @@ public partial class RoadPathfinder
         }
         if (twoRuns.Count > 0)
         {
-            Vector2 c = CellCentre(two);
+            Vector2 c = CentreOf(two);
             float hc = m_terrain.Height(two);
             for (int r = 0; r < twoRuns.Count; r++)
             {
@@ -2425,6 +2501,26 @@ public partial class RoadPathfinder
         return ViaductLineAllowed(moved.FromBank, moved.ToBank, bought.FromBank, bought.ToBank, LastViaductGrounds[k]);
     }
 
+    /// <summary>
+    /// The viaducts of a path another search found (a player's road, sent as its points), taken as if this pathfinder had bought
+    /// them: each step that is a viaduct's deck line (PlayerRoadVerifier.IsViaductStep) and stands clear of the network and the
+    /// locations as a searched one must (<see cref="ViaductLineClear"/>). A step that is not is left to be planned as road.
+    /// </summary>
+    internal void TakeViaductsFrom(IReadOnlyList<Vector2> path)
+    {
+        LastViaductJumps.Clear();
+        LastViaductGrounds.Clear();
+        if (!Viaducts || !Bridges) return;
+        for (int i = 1; i < path.Count; i++)
+        {
+            Vector2 a = path[i - 1], b = path[i];
+            if (!PlayerRoadVerifier.IsViaductStep(a, b, m_worldGen, Rules)
+                || !ViaductLineClear(a, b, WorldToGrid(a), WorldToGrid(b), Ground)) continue;
+            LastViaductJumps.Add((a, b));
+            LastViaductGrounds.Add(Ground);
+        }
+    }
+
     /// <summary>What <see cref="MovedViaductAllowed"/> reads of this pathfinder beside the network, as it stands: the jumps and the
     /// ground each was bought on, the road's crossing bans and grid-heading sites, and the location clearance. The remembered
     /// structure ends key it (StructureEnds.MeetEndsRemembered): a move is answered again only where it would be judged the same.</summary>
@@ -2471,9 +2567,8 @@ public partial class RoadPathfinder
         float length = Vector2.Distance(a, b);
         for (float s = CellSize * 0.5f; s <= length - CellSize * 0.5f; s += 2f)
         {
-            Vector2 p = Vector2.Lerp(a, b, s / length);
-            Vector2i cell = WorldToGrid(p);
-            if (cell == from || cell == to || cell == WorldToGrid(a) || cell == WorldToGrid(b)) continue;
+            Vector2i cell = NetworkCellAt(Vector2.Lerp(a, b, s / length));
+            if (cell == NetworkCell(from) || cell == NetworkCell(to) || cell == NetworkCellAt(a) || cell == NetworkCellAt(b)) continue;
             if (StairStructures.Standing(cell.x, cell.y) || DvergrViaduct.Standing(cell.x, cell.y)) return false;
         }
         // Asked of the same line by every search that comes past it: worked out once on the network as it stands.
@@ -2551,7 +2646,7 @@ public partial class RoadPathfinder
     /// <paramref name="left"/> metres of it left arrives at <paramref name="to"/> in: still on the stretch while some of it
     /// is left past the step (its label then carries what is left), else the plain cell.</summary>
     private Vector2i ApproachNext(float left, Vector2i to, int d) =>
-        left - DirectionCosts[d] * CellSize > 0f ? ApproachKey(to) : to;
+        left - DirectionCosts[d] * m_cell > 0f ? ApproachKey(to) : to;
 
     /// <summary>A plain step's price in direction <paramref name="d"/> from a state with <paramref name="left"/> metres of
     /// the discounted stretch after a viaduct's far bank (<see cref="ViaductApproachReach"/>, along the path's own steps):
@@ -2559,7 +2654,7 @@ public partial class RoadPathfinder
     /// A crossing is not discounted, and ends the stretch (the search lands it on a plain cell).</summary>
     private float ApproachAfterJump(float left, int d, float moveCost)
     {
-        float length = DirectionCosts[d] * CellSize;
+        float length = DirectionCosts[d] * m_cell;
         return moveCost * (1f - (1f - ViaductApproachFactor) * Mathf.Min(length, left) / length);
     }
 
@@ -2612,7 +2707,7 @@ public partial class RoadPathfinder
         while (left > 0f && !OnApproach(at) && !byViaduct.Contains(at) && cameFrom.TryGetValue(at, out Vector2i prev)
                && !OnApproach(prev) && OneStep(prev, at))
         {
-            float length = Vector2.Distance(CellCentre(prev), CellCentre(at));
+            float length = Vector2.Distance(CentreOf(prev), CentreOf(at));
             float price = gCosts[at] - gCosts[prev];
             if (length > left) { approach += price * left / length; break; }
             approach += price;
@@ -2627,7 +2722,7 @@ public partial class RoadPathfinder
     private float ApproachToJumpWith(Vector2i from, Vector2i landing, float jumpCost, float approach)
     {
         if (ViaductApproachReach <= 0f) return jumpCost;
-        float floor = BaseCost * (Vector2.Distance(CellCentre(CellOf(from)), CellCentre(landing))
+        float floor = BaseCost * (Vector2.Distance(CentreOf(CellOf(from)), CentreOf(landing))
                                   + (1f - ViaductApproachFactor) * ViaductApproachReach);
         return Mathf.Max(floor, jumpCost - (1f - ViaductApproachFactor) * approach);
     }
@@ -2647,9 +2742,9 @@ public partial class RoadPathfinder
     {
         if (byViaduct.Count == 0) return true;
         List<(Vector2, Vector2)>? before = null;
-        Vector2 start = CellCentre(CellOf(from));
+        Vector2 start = CentreOf(CellOf(from));
         Vector2i at = from;
-        for (int guard = 0; guard < 64 && Vector2.Distance(CellCentre(CellOf(at)), start) <= JumpLookBack; guard++)
+        for (int guard = 0; guard < 64 && Vector2.Distance(CentreOf(CellOf(at)), start) <= JumpLookBack; guard++)
         {
             if (!cameFrom.TryGetValue(at, out Vector2i prev)) break;
             if (byViaduct.Contains(at))
@@ -2657,18 +2752,19 @@ public partial class RoadPathfinder
                 if (before == null) { before = StepScratch.Mine().JumpsBefore; before.Clear(); }
                 before.Add(m_gateJumps.TryGetValue(at, out GateJump gated) && gated.Crossing.Viaduct
                     ? (gated.Crossing.FromBank, gated.Crossing.ToBank)
-                    : (CellCentre(CellOf(prev)), CellCentre(CellOf(at))));
+                    : (CentreOf(CellOf(prev)), CentreOf(CellOf(at))));
             }
             at = prev;
         }
         if (before == null) return true;
-        return banks is var (a, b) ? !DvergrViaduct.IsTooClose(a, b, before) : !DvergrViaduct.IsTooClose(start, CellCentre(landing), before);
+        return banks is var (a, b) ? !DvergrViaduct.IsTooClose(a, b, before) : !DvergrViaduct.IsTooClose(start, CentreOf(landing), before);
     }
 
     private (Vector2i landing, float cost, Vector2 from, Vector2 to, RoadCrossing viaduct)? ViaductOverTerrain(Vector2i from, Vector2Int step)
     {
+        using PlayerRoadSearchReport.Way.Doing doing = PlayerRoadSearchReport.Way.At(PlayerRoadStep.Crossing);
         // No biome test here: whether the valley is Mistlands is the viaduct's own share rule (ValleyCrossing, through
-        int maxCells = Mathf.FloorToInt(DvergrViaduct.MaxValleySpan / (CellSize * Mathf.Sqrt(step.x * step.x + step.y * step.y)) + 1e-3f);
+        int maxCells = Mathf.FloorToInt(DvergrViaduct.MaxValleySpan / (m_cell * Mathf.Sqrt(step.x * step.x + step.y * step.y)) + 1e-3f);
         if (DvergrViaduct.ValleyJumpOnCells(from, step, m_terrain, maxCells, m_worldGen, Rules)
             is not var (cells, a, b, viaduct, deck))
             return null;
@@ -2736,7 +2832,7 @@ public partial class RoadPathfinder
         isDeferred = false;
 
         // Every heading the search steps on may cross (CrossingTerrainOf reads the cells a knight's step passes between).
-        Vector2 fromWorld = leaving ?? CellCentre(from);
+        Vector2 fromWorld = leaving ?? CentreOf(from);
 
         CrossingFacts facts = CrossingFactsFor(from, leaving, direction);
         // A wade can finish inside its pool. Targets belong to this search, not to the terrain memo.
@@ -2761,7 +2857,7 @@ public partial class RoadPathfinder
             RecordSqueeze(at, landing: true);
             return false;
         }
-        Vector2 world = CellCentre(facts.Landing);
+        Vector2 world = CentreOf(facts.Landing);
         if (m_journal != null) NoteBank(from, fromWorld, world);
         if (m_noJumps.Count > 0 && Banned(fromWorld, world))
             return false;
@@ -2789,7 +2885,7 @@ public partial class RoadPathfinder
         // a river's fixed charge. A puddle is still one ordinary step; bridges keep their bridge price.
         float price = facts.Puddle ? StandingWaterPenalty
             : facts.Bridge ? BridgePrice(facts.Distance, facts.StoneReach)
-            : facts.Standing ? StandingWaterPenalty * facts.WetLength / CellSize : RoadConstants.RiverCrossingPenalty;
+            : facts.Standing ? StandingWaterPenalty * facts.WetLength / m_cell : RoadConstants.RiverCrossingPenalty;
         if (shared)
             price *= RoadConstants.SharedCrossingCostFraction;
         crossingCost = price + BaseCost * facts.Distance
@@ -2855,6 +2951,7 @@ public partial class RoadPathfinder
         }
         var bridge = RoadCrossing.Between(facts.FromBank, facts.ToBank, bed, (facts.FromBank + facts.ToBank) * 0.5f, 0f, CrossingKind.Bridge);
         bridge.EndsToWater = Rules.BridgeEndsToWater;
+        bridge.NoBoatLane = !Rules.BoatLanes;
         return bridge;
     }
 
@@ -2901,7 +2998,7 @@ public partial class RoadPathfinder
     /// it is worked out until a crossing step asks for the rest; the same facts either way.</param>
     internal CrossingFacts CrossingFactsFor(Vector2i from, Vector2? leaving, Vector2Int direction, bool whole = true)
     {
-        Vector2 fromWorld = leaving ?? CellCentre(from);
+        Vector2 fromWorld = leaving ?? CentreOf(from);
         if (!whole)
         {
             bool wet = !leaving.HasValue && DirectionIndexOf(direction) is >= 0 and int di
@@ -2972,7 +3069,7 @@ public partial class RoadPathfinder
         int bit = 1 << directionIndex;
         if ((row.Known & bit) == 0)
         {
-            if (InteriorWater(CellCentre(from), from, Directions[directionIndex])) row.Wet |= bit;
+            if (InteriorWater(CentreOf(from), from, Directions[directionIndex])) row.Wet |= bit;
             row.Known |= bit;
         }
         return (row.Wet & bit) != 0;
@@ -3050,7 +3147,7 @@ public partial class RoadPathfinder
     // Ordinary crossings keep this terrain-only verdict cached. A clipped crossing asks again at its chosen end.
     private Vector2? CrossingSqueeze(CrossingFacts facts)
     {
-        if (SqueezedCell(facts.Landing)) return CellCentre(facts.Landing);
+        if (SqueezedCell(facts.Landing)) return CentreOf(facts.Landing);
         return DeckSqueezed(facts.FromBank, facts.ToBank, out Vector2 at) ? at : null;
     }
 
@@ -3110,7 +3207,7 @@ public partial class RoadPathfinder
     // Probe every move long enough to span a qualifying pool, including adjacent diagonals.
     private bool InteriorWater(Vector2 fromWorld, Vector2i from, Vector2Int direction)
     {
-        Vector2 nextWorld = CellCentre(new Vector2i(from.x + direction.x, from.y + direction.y));
+        Vector2 nextWorld = CentreOf(new Vector2i(from.x + direction.x, from.y + direction.y));
         return Vector2.Distance(fromWorld, nextWorld) >= RoadCrossingDetector.ShallowMinLength
             && RoadCrossingDetector.SegmentCrossesRiver(fromWorld, nextWorld, m_worldGen, standing: true, ground: m_groundHeightAt ??= GroundHeightAt);
     }
@@ -3118,6 +3215,7 @@ public partial class RoadPathfinder
     /// <param name="interiorWater">The move's own probe (<see cref="InteriorWater"/>), worked out once for both questions.</param>
     private CrossingFacts CrossingTerrainOf(Vector2i from, Vector2 fromWorld, Vector2Int direction, bool interiorWater)
     {
+        using PlayerRoadSearchReport.Way.Doing doing = PlayerRoadSearchReport.Way.At(PlayerRoadStep.Crossing);
         // A rejected crossing still contains water: ordinary moves must not reinterpret it as dry land.
         var none = new CrossingFacts { Kind = CrossingTerrain.None, InteriorWater = interiorWater };
         // Every heading the search steps on, the knight's moves included: a knight's step passes through the two cells
@@ -3130,7 +3228,7 @@ public partial class RoadPathfinder
         // every bank cell of a river reads each cell once, and stays out of the game's river
         // cache, whose every miss takes a write lock all workers share.
         bool sawRiverWater = false, sawWater = interiorWater || RoadWater.Wet(GroundHeightAt(fromWorld));
-        int maxCells = Bridges ? RoadConstants.MaxBridgeCrossingCells : RoadConstants.MaxRiverCrossingCells;
+        int maxCells = Mathf.RoundToInt((Bridges ? RoadConstants.MaxBridgeSpan : RoadConstants.MaxFordSpan) / m_cell);
         // As far as the longest crossing reaches (maxCells cells), not maxCells steps: a knight's step is 2.24 cells long, and
         // a landing past the reach is refused below anyway (the viaduct scan's bound, ViaductOverTerrain).
         int maxSteps = knight ? Mathf.FloorToInt(maxCells / Mathf.Sqrt(direction.x * direction.x + direction.y * direction.y) + 1e-3f) + 1 : maxCells;
@@ -3144,18 +3242,18 @@ public partial class RoadPathfinder
                 ReadBetween(one, ref sawWater, ref sawRiverWater);
                 ReadBetween(two, ref sawWater, ref sawRiverWater);
             }
-            Vector2 world = CellCentre(check);
+            Vector2 world = CentreOf(check);
             float height = m_terrain.Ground(check);
             float riverWeight = m_terrain.River(check);
             bool water = height < RoadWater.LandingFloor;
-            bool riverCore = RoadWater.River(riverWeight);
+            bool course = RoadWater.InCourse(riverWeight);
 
             // River jumps keep their dry-shore scan. Standing water ends at its water line on the ground before roads;
             // its complete measured run and treatment are the detector's, including the puddle exemption.
             bool wet = RoadWater.Wet(height);
             sawWater |= wet;
-            sawRiverWater |= water && riverCore;
-            if (riverCore || (sawRiverWater ? water : wet)) continue;
+            sawRiverWater |= water && course;
+            if (course || (sawRiverWater ? water : wet)) continue;
             if (!sawRiverWater && !(Rules.Shallows && sawWater)) return none;
 
             bool river = sawRiverWater || RoadCrossingDetector.SegmentCrossesRiver(fromWorld, world, m_worldGen);
@@ -3178,7 +3276,7 @@ public partial class RoadPathfinder
                 // bank reach as construction, including the near shore when leaving a cell inside the pool.
                 Vector2 near = fromWorld;
                 for (int back = 0; back < maxCells && RoadWater.Wet(RoadCrossingDetector.Ground(near.x, near.y, m_worldGen)); back++)
-                    near = CellCentre(new Vector2i(from.x - direction.x * (back + 1), from.y - direction.y * (back + 1)));
+                    near = CentreOf(new Vector2i(from.x - direction.x * (back + 1), from.y - direction.y * (back + 1)));
                 Vector2 along = (world - near).normalized;
                 var context = new List<Vector2> { near - along * RoadConstants.HighBankReach, near, world,
                     world + along * RoadConstants.HighBankReach };
@@ -3194,7 +3292,7 @@ public partial class RoadPathfinder
                 {
                     var next = new Vector2i(from.x + direction.x, from.y + direction.y);
                     return new CrossingFacts { Kind = CrossingTerrain.Crossing, Standing = true, Puddle = true, InteriorWater = interiorWater, Landing = next,
-                        FromBank = fromWorld, ToBank = CellCentre(next), Distance = Vector2.Distance(fromWorld, CellCentre(next)) };
+                        FromBank = fromWorld, ToBank = CentreOf(next), Distance = Vector2.Distance(fromWorld, CentreOf(next)) };
                 }
             }
             if (bridge ? !Bridges : !Fords) return none;
@@ -3203,7 +3301,7 @@ public partial class RoadPathfinder
             {
                 Vector2 along = (world - fromWorld).normalized;
                 int landingStep = step;
-                while (Vector2.Dot(CellCentre(check) - toBank, along) < 0f)
+                while (Vector2.Dot(CentreOf(check) - toBank, along) < 0f)
                 {
                     if (++landingStep > maxSteps) return none;
                     check = new Vector2i(from.x + direction.x * landingStep, from.y + direction.y * landingStep);
@@ -3215,7 +3313,7 @@ public partial class RoadPathfinder
             // planner may raise a span the search priced (RoadCrossingDetector.KeepStructuresApart) and meets the raise's bank.
             if (!river && !bridge
                 && (RoadNetworkGenerator.PastTerrainLimitOffBank(fromBank, fromWorld, m_worldGen, Rules)
-                    || RoadNetworkGenerator.PastTerrainLimitOffBank(toBank, CellCentre(check), m_worldGen, Rules)))
+                    || RoadNetworkGenerator.PastTerrainLimitOffBank(toBank, CentreOf(check), m_worldGen, Rules)))
                 return none;
             // In a swamp the detector walks a bridge's wet bank out over the
             // wade shelf until it finds dry ground, which can add a great deal
@@ -3347,7 +3445,7 @@ public partial class RoadPathfinder
     {
         float height = m_terrain.Ground(cell);
         sawWater |= RoadWater.Wet(height);
-        sawRiverWater |= height < RoadWater.LandingFloor && RoadWater.River(m_terrain.River(cell));
+        sawRiverWater |= height < RoadWater.LandingFloor && RoadWater.InCourse(m_terrain.River(cell));
     }
 
     /// <summary>The ground before roads at <paramref name="point"/>, as the crossing detector reads it (RoadCrossingDetector.Ground,
@@ -3357,7 +3455,7 @@ public partial class RoadPathfinder
     private float GroundHeightAt(Vector2 point)
     {
         var cell = WorldToGrid(point);
-        Vector2 centre = CellCentre(cell);
+        Vector2 centre = CentreOf(cell);
         return centre.x == point.x && centre.y == point.y ? m_terrain.Ground(cell) : RoadWater.Ground(point, m_terrain.NaturalAt(point));
     }
 
@@ -3378,13 +3476,13 @@ public partial class RoadPathfinder
 
     /// <summary>The longest step the search takes (a knight's move), and a metre more for the float rounding of a step's
     /// nearest point.</summary>
-    private static readonly float LongestStepReach = Mathf.Sqrt(5f) * CellSize + 1f;
+    private readonly float m_longestStepReach;
 
     private bool FromClearOfLocations(Vector2i from, Vector2 fromWorld)
     {
         if (!m_fromClearKnown || m_fromClearCell.x != from.x || m_fromClearCell.y != from.y)
         {
-            m_fromClear = RoadLocationProtection.NoneWithin(fromWorld, LocationClearance + LongestStepReach);
+            m_fromClear = RoadLocationProtection.NoneWithin(fromWorld, LocationClearance + m_longestStepReach);
             m_fromClearCell = from;
             m_fromClearKnown = true;
         }
@@ -3410,7 +3508,7 @@ public partial class RoadPathfinder
         int d = System.Array.IndexOf(Directions, direction);
         if (d >= 0 && d < RoadRules.ViaductHeadings && m_viaducts.TryGetValue(from, out ViaductRow? row) && row.TryGet(d, out ViaductRow.Jump found) && found.Landing == landing)
             return (found.From, found.To);
-        return BridgeLayout.TurnedOntoPlaceableHeading(CellCentre(from), CellCentre(landing));
+        return BridgeLayout.TurnedOntoPlaceableHeading(CentreOf(from), CentreOf(landing));
     }
 
     /// <summary>The search heading a jump of (<paramref name="dx"/>, <paramref name="dz"/>) cells was made on: the jump divided by
@@ -3435,7 +3533,7 @@ public partial class RoadPathfinder
         Vector2i current, Vector2 start, Vector2 end, int directStair = 0)
     {
         List<Vector2> path = new List<Vector2> { end };
-        if (directStair != 0) LastStairSteps.Add((cameFrom.ContainsKey(current) ? CellCentre(CellOf(current)) : start, end));
+        if (directStair != 0) LastStairSteps.Add((cameFrom.ContainsKey(current) ? CentreOf(CellOf(current)) : start, end));
 
         bool bankReplacedCell = false;
         // The keys are search states (a cell, or one on a viaduct's discounted stretch); the path is their cells.
@@ -3448,9 +3546,9 @@ public partial class RoadPathfinder
             Vector2i cell = CellOf(current), beforeCell = CellOf(before);
             // A goal landed at its exact gate: the far gate road ends at the goal itself (AddGateJump), no centre.
             bool exactGoal = m_gateJumps.Count > 0 && m_gateJumps.TryGetValue(current, out GateJump landedExact) && landedExact.FarPinned;
-            if (!bankReplacedCell && !skipGoalCentre && !exactGoal) path.Add(CellCentre(cell));
+            if (!bankReplacedCell && !skipGoalCentre && !exactGoal) path.Add(CentreOf(cell));
             bankReplacedCell = false;
-            if (byStair.ContainsKey(current)) LastStairSteps.Add((CellCentre(beforeCell), CellCentre(cell)));
+            if (byStair.ContainsKey(current)) LastStairSteps.Add((CentreOf(beforeCell), CentreOf(cell)));
             // A gated crossing: its gate roads and banks, then on from its near gate.
             if (AddGateJump(current, path)) { bankReplacedCell = false; current = before; continue; }
             if (byViaduct.Contains(current))
@@ -3460,9 +3558,9 @@ public partial class RoadPathfinder
                 var (deckFrom, deckTo) = ViaductJumpLine(beforeCell, cell);
                 LastViaductJumps.Add((deckFrom, deckTo));
                 LastViaductGrounds.Add(Ground);
-                if (deckTo != CellCentre(cell))
+                if (deckTo != CentreOf(cell))
                 {
-                    if (path[path.Count - 1] == CellCentre(cell)) path[path.Count - 1] = deckTo; else path.Add(deckTo);
+                    if (path[path.Count - 1] == CentreOf(cell)) path[path.Count - 1] = deckTo; else path.Add(deckTo);
                     path.Add(deckFrom);
                     bankReplacedCell = true;
                 }
@@ -3486,8 +3584,8 @@ public partial class RoadPathfinder
                     // A bridge on a knight's heading runs on the line the search priced it on, turned onto the hammer's
                     // heading (BridgeLayout.TurnedOntoPlaceableHeading): the road comes to the turned line's ends, so the
                     // detector finds its banks on a placeable line and turns nothing, and no approach bends back to a moved bank.
-                    var (lineFrom, lineTo) = BridgeLayout.TurnedOntoPlaceableHeading(CellCentre(beforeCell), CellCentre(cell));
-                    if (path[path.Count - 1] == CellCentre(cell)) path[path.Count - 1] = lineTo; else path.Add(lineTo);
+                    var (lineFrom, lineTo) = BridgeLayout.TurnedOntoPlaceableHeading(CentreOf(beforeCell), CentreOf(cell));
+                    if (path[path.Count - 1] == CentreOf(cell)) path[path.Count - 1] = lineTo; else path.Add(lineTo);
                     path.Add(lineFrom);
                     bankReplacedCell = true;
                 }
@@ -3516,8 +3614,8 @@ public partial class RoadPathfinder
         int dx = Mathf.RoundToInt(FloatBits.Abs(goalCell.x - beforeCell.x)), dy = Mathf.RoundToInt(FloatBits.Abs(goalCell.y - beforeCell.y));
         bool ordinary = (dx <= 1 && dy <= 1) || (dx == 2 && dy == 1) || (dx == 1 && dy == 2);
         if (!ordinary) return false;
-        Vector2 centre = CellCentre(goalCell);
-        Vector2 from = cameFrom.ContainsKey(before) ? CellCentre(beforeCell) : start;
+        Vector2 centre = CentreOf(goalCell);
+        Vector2 from = cameFrom.ContainsKey(before) ? CentreOf(beforeCell) : start;
         return Vector2.Dot(end - centre, from - centre) > 0f;
     }
 

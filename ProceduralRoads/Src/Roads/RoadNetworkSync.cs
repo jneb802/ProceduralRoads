@@ -510,10 +510,7 @@ public static class RoadNetworkSync
         pkg.Write(version == 0 ? GoneKind : Full);
         if (version != 0)
         {
-            var its = new List<(string name, byte[] bytes)>(records!);
-            its.RemoveAll(r => !RoadNetworkPersistence.GoesTo(r.name, to));
-            pkg.Write(its.Count);
-            foreach (var (name, bytes) in its) { pkg.Write(name); pkg.Write(bytes); }
+            WriteRecords(pkg, records!, to);
         }
         return pkg.GetArray();
     }
@@ -545,11 +542,17 @@ public static class RoadNetworkSync
             }
             pkg.Write(ms.ToArray());
         }
-        int extraCount = extraRecords?.Count ?? 0;
-        pkg.Write(extraCount);
-        if (extraRecords != null)
-            foreach (var (name, bytes) in extraRecords) { pkg.Write(name); pkg.Write(bytes); }
+        WriteRecords(pkg, extraRecords ?? Array.Empty<(string name, byte[] bytes)>(), to);
         return pkg.GetArray();
+    }
+
+    /// <summary>[count] and per record [name][bytes], of the records the peer's build knows (<see cref="RoadNetworkPersistence.GoesTo"/>).</summary>
+    private static void WriteRecords(ZPackage pkg, IReadOnlyList<(string name, byte[] bytes)> records, PeerFormat to)
+    {
+        var its = new List<(string name, byte[] bytes)>(records);
+        its.RemoveAll(r => !RoadNetworkPersistence.GoesTo(r.name, to));
+        pkg.Write(its.Count);
+        foreach (var (name, bytes) in its) { pkg.Write(name); pkg.Write(bytes); }
     }
 
     /// <summary>Client -> server full-snapshot resync request after a delta hash/version mismatch, in the format the delta came in: the

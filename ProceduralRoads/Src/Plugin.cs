@@ -48,6 +48,7 @@ namespace ProceduralRoads
         {
             // Lines logged on other threads wait for this one (AnyThreadLog).
             AnyThreadLog.MainThreadIsThis();
+            ManualRoadApplication.ClearZone = ServerTerrainBake.ClearLoadedZone;
             // Register the metadata prefab with Jotunn FIRST - must happen before ZNetScene.Awake
             RegisterMetadataPrefab();
             
@@ -56,6 +57,8 @@ namespace ProceduralRoads
 
             // Initialize configuration
             BindGenerationSettings(Config);
+            BindPlayerRoadExtensionSettings(Config);
+            HoeRoadSurveyor.Install();
 
             // Locations level the ground under themselves when they are
             // placed; roads are built before that happens, so the generator
@@ -158,14 +161,17 @@ namespace ProceduralRoads
             // pace (LoadingScreenPace): nobody plays, and its frames say nothing of the game's.
             m_screen.Frame(RoadLifecycleManager.HostHasScreen && StagedIslands.Holds
                 && (StagedIslands.StartingAreaPending || RoadLifecycleManager.WaitingToPlay));
-            if (StagedIslands.Holds)
+            if (StagedIslands.Holds || RoadParallel.PlayerWaits)
             {
                 bool wasPaused = RoadParallel.Paused;
-                if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null) is string budget)
+                if (!m_screen.Held && RoadParallel.Frame(Time.unscaledDeltaTime, StagedIslands.Running != null || RoadParallel.PlayerWaits) is string budget)
                 {
                     if (RoadParallel.Paused != wasPaused) ProceduralRoadsLogger.LogInfo(budget);
                     else DevBuild.Say(budget);
                 }
+            }
+            if (StagedIslands.Holds)
+            {
                 // While the run's starting area is still built (StagedIslands.StartingAreaPending) nobody is in the world: the islands
                 // left for later start beside it as before any player is in.
                 StagedIslands.Tick(StagedIslands.StartingAreaPending ? System.Array.Empty<(float x, float z)>()
@@ -194,6 +200,8 @@ namespace ProceduralRoads
             RoadNetworkSync.Tick();
             RoadTopologyService.Tick();
             RoadGenerationStatusSync.Tick();
+            PlayerRoadSync.Tick();
+            HoeRoadSurveyor.Tick();
             RoadGenerationPanel.Synchronize();
             if (DevBuild.Built && Time.unscaledTime >= m_nextWriteLine)
             {
@@ -221,6 +229,9 @@ namespace ProceduralRoads
             ConnectPanel_Patch.Clear();
             RoadGenerationStatusSync.Reset();
             ExistingWorldChoicePanel.Clear();
+            PlayerRoadPreview.Clear();
+            PlayerRoadClientPlanner.Reset();
+            PlayerRoadSync.Reset();
             RoadLifecycleManager.CancelAndDrain();
             AnyThreadLog.Drain();
             Config.Save();

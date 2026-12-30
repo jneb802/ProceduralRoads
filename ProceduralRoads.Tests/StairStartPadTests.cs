@@ -316,7 +316,7 @@ public class StairStartPadTests : IDisposable
         var world = new SwampPatch();
         _scope.WithWorld(world);
         Assert.True(world.GetHeight(End.x, End.y) < RoadConstants.ShallowWaterHeight);
-        Assert.True(RoadWater.BuiltDry(world, End));
+        Assert.True(RoadWater.BuiltDry(world, End, TestRecord.Current));
         StairPlan plan = FootFlight(90f, 90f);
         var span = new RoadStairSpan { FromPoint = End, FromHeight = H, ToPoint = new Vector2(11.5f, 0f), ToHeight = H + 5f, Kit = StairKit.Stone, Plan = plan };
         var path = Enumerable.Range(0, 41).Select(k => new Vector2(0f, -40f + k)).ToList();

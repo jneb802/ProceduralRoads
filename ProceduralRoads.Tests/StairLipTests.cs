@@ -114,16 +114,16 @@ public class StairLipTests
     }
 
     /// <summary>Rule (c): a Location's stakes in a road's or staircase's clearance are taken whole by the rock pass (bake and client
-    /// alike run it), a Location's part or not, on its approach or not, whatever their size; never where a player placed them or
-    /// another peer owns them. Any other Location piece is kept.</summary>
+    /// alike run it), a Location's part or not, on its approach or not, whatever their size; never where a player placed
+    /// them. Any other Location piece is kept.</summary>
     [Fact]
     public void TheRockPassTakesALocationsStakesInAWayWhole()
     {
         const string stakes = "dvergrprops_wood_stakewall";
         var natural = new HashSet<string>();
-        RoadRockHit Judge(string name, bool piece = false, bool owned = true) => RoadRockHit.Judged(name, 20f, new[] { name }, natural,
+        RoadRockHit Judge(string name, bool piece = false) => RoadRockHit.Judged(name, 20f, new[] { name }, natural,
             mist: true, cliffs: false, locationChild: true, inLocationArea: true, keptOnApproach: "one of its parts", piece: piece,
-            hasView: true, validView: true, owned: owned);
+            hasView: true, validView: true);
 
         RoadRockHit hit = Judge(stakes);
         Assert.True(hit.Clears);
@@ -132,7 +132,6 @@ public class StairLipTests
         Assert.True(hit.Revisited(true, 0, _ => "one of its parts").Clears, "an approach kept the stakes as the Location's own");
 
         Assert.False(Judge(stakes, piece: true).Clears);
-        Assert.Equal(RoadRockHitKind.KeepNotOwner, Judge(stakes, owned: false).Kind);
         Assert.False(Judge("dvergrprops_wood_wall").Clears);
         Assert.False(Judge("dverger_light_post").Clears);
     }

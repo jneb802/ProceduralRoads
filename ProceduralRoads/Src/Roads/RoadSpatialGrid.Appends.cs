@@ -296,6 +296,21 @@ public static partial class RoadSpatialGrid
         return result;
     }
 
+    /// <summary>Whether <paramref name="allowed"/> picks any point of <see cref="RoadTargets"/>: asked of them one by one, until the first.</summary>
+    internal static bool AnyRoadTarget(Func<Vector2, bool> allowed)
+    {
+        CrossIslandReads.View view = CrossIslandReads.Capture();
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            foreach (var cell in m_roadPoints.Values)
+                foreach (var point in cell)
+                    if (point.Walked && view.Sees(point.island) && allowed(point.p)) return true;
+            return false;
+        }
+        finally { m_roadCacheLock.ExitReadLock(); }
+    }
+
     /// <summary>Plan first; publish the union once. Old arrays are retained until
     /// the new dictionary is complete, so an allocation failure cannot publish half a route. A road's earthwork goes in the
     /// same append, published with it or not at all: its staircases' and structures' cuts (<paramref name="cuts"/>, each
@@ -317,32 +332,106 @@ public static partial class RoadSpatialGrid
         IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts = null,
         IReadOnlyList<(RoadPoint at, float to)>? raised = null, IReadOnlyList<PlannedPath>? intoLocationPlans = null,
         IEnumerable<Vector2s>? reached = null, Action<float>? built = null,
-        Action<AppendDelta>? onCommitted = null, bool recordCommit = true)
+        Action<AppendDelta>? onCommitted = null, bool recordCommit = true, VersionAhead? ahead = null)
     {
         float committed = 0f;
         PublishAppend(expectedVersion, plans.Count == 0 ? "No road plans to commit." : null, (addition, newPoints) =>
         {
-            float? length = 0f;
-            foreach (var plan in plans)
-            {
-                length=AddCommittedLength(length,plan.TotalLength);
-                AddPlan(newPoints, plan, addition, intoLocation);
-            }
-            // Into a location's location, as generation stores a way onto its landing (RoadSpatialGrid.CommitRoad, intoLocation).
-            if (intoLocationPlans != null)
-                foreach (var plan in intoLocationPlans)
-                {
-                    length=AddCommittedLength(length,plan.TotalLength);
-                    AddPlan(newPoints, plan, addition, true);
-                }
-            if (cuts != null)
-                foreach (var (at, width) in cuts)
-                    foreach (Vector3 c in at)
-                        AddRoadPoint(newPoints, new Vector2(c.x, c.z), width, c.y, paintOnly: false, addition, cutOnly: true);
+            float? length = AppendedPoints(newPoints, addition, plans, intoLocation, cuts, intoLocationPlans);
             committed = length!.Value;
             return length;
-        }, raised, reached, built == null ? null : () => built(committed), onCommitted, recordCommit);
+        }, raised, reached, built == null ? null : () => built(committed), onCommitted, recordCommit, ahead);
         return committed;
+    }
+
+    /// <summary>The points an append files (<see cref="CommitAppend"/>), into <paramref name="newPoints"/>; the metres it adds.</summary>
+    private static float? AppendedPoints(Dictionary<Vector2i, List<RoadPoint>> newPoints, int addition, IReadOnlyList<PlannedPath> plans, bool intoLocation,
+        IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts, IReadOnlyList<PlannedPath>? intoLocationPlans)
+    {
+        float? length = 0f;
+        foreach (var plan in plans)
+        {
+            length=AddCommittedLength(length,plan.TotalLength);
+            AddPlan(newPoints, plan, addition, intoLocation);
+        }
+        // Into a location's location, as generation stores a way onto its landing (RoadSpatialGrid.CommitRoad, intoLocation).
+        if (intoLocationPlans != null)
+            foreach (var plan in intoLocationPlans)
+            {
+                length=AddCommittedLength(length,plan.TotalLength);
+                AddPlan(newPoints, plan, addition, true);
+            }
+        if (cuts != null)
+            foreach (var (at, width) in cuts)
+                foreach (Vector3 c in at)
+                    AddRoadPoint(newPoints, new Vector2(c.x, c.z), width, c.y, paintOnly: false, addition, cutOnly: true);
+        return length;
+    }
+
+    /// <summary>The cells of <paramref name="map"/> with <paramref name="newPoints"/> filed among them.</summary>
+    private static ConcurrentDictionary<Vector2i, RoadPoint[]> With(ConcurrentDictionary<Vector2i, RoadPoint[]> map, Dictionary<Vector2i, List<RoadPoint>> newPoints)
+    {
+        var combined = NewCells(map);
+        foreach (var cell in newPoints)
+        {
+            var points = combined.TryGetValue(cell.Key, out var old) ? new List<RoadPoint>(old) : new List<RoadPoint>();
+            points.AddRange(cell.Value); combined[cell.Key] = points.ToArray();
+        }
+        return combined;
+    }
+
+    /// <summary>The version the network's points alone will give with one append on it (<see cref="WorkOutVersion"/>): good for that append alone, told by
+    /// the network it is on and every point it files or raises (<see cref="Holds"/>).</summary>
+    internal sealed class VersionAhead
+    {
+        internal readonly int OfPoints;
+        private readonly int m_parent, m_addition;
+        private readonly ulong m_points;
+        internal VersionAhead(int ofPoints, int parent, int addition, ulong points) => (OfPoints, m_parent, m_addition, m_points) = (ofPoints, parent, addition, points);
+        internal bool Holds(int parent, int addition, ulong points) => parent == m_parent && addition == m_addition && points == m_points;
+    }
+
+    /// <summary>A mark of the points an append files and raises, bit for bit, in canonical order.</summary>
+    private static ulong MarkOf(Dictionary<Vector2i, List<RoadPoint>> newPoints, IReadOnlyList<(RoadPoint at, float to)>? raised)
+    {
+        ulong mark = 14695981039346656037UL;
+        void Take(float value) { unchecked { mark = (mark ^ (uint)TerrainFingerprint.Bits(value)) * 1099511628211UL; } }
+        void Point(RoadPoint rp) { Take(rp.p.x); Take(rp.p.y); Take(rp.w); Take(rp.h); Take(rp.Kind); Take(rp.savedLocation.x); Take(rp.savedLocation.y); }
+        var keys = new List<Vector2i>(newPoints.Keys);
+        keys.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
+        foreach (Vector2i key in keys)
+        {
+            Take(key.x);
+            Take(key.y);
+            foreach (RoadPoint rp in newPoints[key]) Point(rp);
+        }
+        if (raised != null) foreach (var (at, to) in raised) { Point(at); Take(to); }
+        return mark;
+    }
+
+    /// <summary>What the network's points alone give as its version after <see cref="CommitAppend"/> of the same road, worked out from the network as it stands,
+    /// on any thread: the hash reads every stored point, whatever the road's length. Null where the network is no longer
+    /// <paramref name="expectedVersion"/>.</summary>
+    internal static VersionAhead? WorkOutVersion(IReadOnlyList<PlannedPath> plans, int expectedVersion, IReadOnlyList<(IReadOnlyList<Vector3> at, float width)>? cuts,
+        IReadOnlyList<(RoadPoint at, float to)>? raised, IReadOnlyList<PlannedPath>? intoLocationPlans)
+    {
+        int worldSeed = WorldGenerator.instance?.GetSeed() ?? 0;
+        ConcurrentDictionary<Vector2i, RoadPoint[]> map;
+        List<int> parents;
+        // The cells are copied under the lock and read after: a cell's array is replaced, never edited.
+        m_roadCacheLock.EnterReadLock();
+        try
+        {
+            if (RoadNetworkVersion != expectedVersion) return null;
+            map = NewCells(m_roadPoints);
+            parents = new List<int>(s_appendParents) { expectedVersion };
+        }
+        finally { m_roadCacheLock.ExitReadLock(); }
+        var newPoints = new Dictionary<Vector2i, List<RoadPoint>>();
+        AppendedPoints(newPoints, parents.Count, plans, false, cuts, intoLocationPlans);
+        var combined = With(map, newPoints);
+        if (raised != null && raised.Count > 0) RaiseBy(combined, new Raises(raised), parents.Count, new List<RaisedPointEntry>());
+        return new VersionAhead(ComputeRoadNetworkVersion(combined, worldSeed), expectedVersion, parents.Count, MarkOf(newPoints, raised));
     }
 
     /// <summary>
@@ -463,7 +552,7 @@ public static partial class RoadSpatialGrid
     private static void PublishAppend(int expectedVersion, string? empty,
         Func<int, Dictionary<Vector2i, List<RoadPoint>>, float?> build, IReadOnlyList<(RoadPoint at, float to)>? raised = null,
         IEnumerable<Vector2s>? reached = null, Action? built = null,
-        Action<AppendDelta>? onCommitted = null, bool recordCommit = true)
+        Action<AppendDelta>? onCommitted = null, bool recordCommit = true, VersionAhead? ahead = null)
     {
         Before? before = null;
         // Where it changes what structures are laid on (StructureGround.ChangedIn): the cells its points are filed in, those it raises
@@ -487,14 +576,10 @@ public static partial class RoadSpatialGrid
             NoteFiled(newPoints);
             foreach (Vector2i cell in newPoints.Keys) changed.Add(ZoneOf(cell));
             if (raised != null) foreach (var (at, _) in raised) changed.Add(ZoneOf(GetRoadGrid(at.p.x, at.p.y)));
-            var combined = NewCells(m_roadPoints);
+            var combined = With(m_roadPoints, newPoints);
             var addedEntries = new List<CellPointEntry>();
             foreach (var cell in newPoints)
-            {
-                var points = combined.TryGetValue(cell.Key, out var old) ? new List<RoadPoint>(old) : new List<RoadPoint>();
-                points.AddRange(cell.Value); combined[cell.Key] = points.ToArray();
                 foreach (RoadPoint rp in cell.Value) addedEntries.Add(new CellPointEntry(cell.Key, rp));
-            }
             var raisedEntries = new List<RaisedPointEntry>();
             var cells = new HashSet<Vector2i>(newPoints.Keys);
             if (raised != null && raised.Count > 0)
@@ -509,7 +594,8 @@ public static partial class RoadSpatialGrid
             int total=checked(m_storedPointRecords+added);
             float? nextLength=AddCommittedLength(m_committedPathLength,length);
             var parents=new List<int>(s_appendParents) {expectedVersion};
-            int nextVersion=ComputeRoadNetworkVersion(combined,worldSeed);
+            int nextVersion = ahead != null && ahead.Holds(expectedVersion, addition, MarkOf(newPoints, raised))
+                ? ahead.OfPoints : ComputeRoadNetworkVersion(combined, worldSeed);
             // A road added again after its undo is the same but for the last bit of its first point's height, so that the network with it
             // is not the one before, neither here nor in a build that has a version from the points alone.
             while (parents.Contains(nextVersion) && LiftFirst(combined, addedEntries, addition)) nextVersion = ComputeRoadNetworkVersion(combined, worldSeed);

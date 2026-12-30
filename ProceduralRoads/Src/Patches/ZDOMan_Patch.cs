@@ -17,4 +17,18 @@ public static class ZDOMan_Patch
             RoadLifecycleManager.OnPrepareSave();
         }
     }
+
+    [HarmonyPatch(typeof(ZDOMan), nameof(ZDOMan.RPC_ZDOData))]
+    public static class ZDOMan_RPC_ZDOData_Patch
+    {
+        [HarmonyPostfix]
+        public static void Postfix(ZDOMan __instance, ZRpc rpc)
+        {
+            if (!RoadLifecycleManager.HoldsTheNetwork) return;
+            // Valheim's RPC_ZDOData resurrects an in-flight ZDO that is already in m_deadZDOs and only queues
+            // DestroyZDO(zdo) for the next ZDOMan.Update(). Flush immediately so dead ZDOs never linger in m_objectsByID.
+            if (ZRoutedRpc.instance != null && __instance.m_destroySendList.Count > 0)
+                __instance.SendDestroyed();
+        }
+    }
 }

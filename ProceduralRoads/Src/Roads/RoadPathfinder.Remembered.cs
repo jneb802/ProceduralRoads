@@ -78,7 +78,7 @@ public partial class RoadPathfinder
         Bits(ViaductCostPerMeter), Bits(ViaductEndStairCostPerMeter), Bits(ViaductApproachReach), Bits(ViaductApproachFactor), Stairs ? 1 : 0, Bits(StairCostFixed), Bits(StairCostPerMeterClimbed),
         Bits(MaxGrade), Bits(ReuseFactor), Bits(LocationClearance), QuadVariance ? 1 : 0, Bits(TurnLimitDegrees), Bits(Meander),
         Bits(TurnWeight), MaxIterations, Bits(JunctionStep), Bits(SqueezeCorridor), Rules.Shallows ? 1 : 0,
-        StopsAtItsGoal ? 1 : 0,
+        StopsAtItsGoal ? 1 : 0, Rules.DryRiverBeds ? 1 : 0,
     };
 
     private static Vector2i[] Cells(HashSet<Vector2i> cells)

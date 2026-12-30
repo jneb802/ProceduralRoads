@@ -73,6 +73,9 @@
         FullyQualifiedName!=ProceduralRoads.Tests.RememberedSearchTests.ASearchGoingOnFromAnEarlierOneFindsTheRoadOfOneFromTheStart&amp;
         FullyQualifiedName!=ProceduralRoads.Tests.RidgeReRouteStructureTests.ARidgeReRouteOverTheGroundUnderAnotherRoadsStructureIsNotTaken&amp;
         FullyQualifiedName!=ProceduralRoads.Tests.RoadOwnersTests.AGeneratedRoadIsFoundByItsLabelNearItsPoints&amp;
+        FullyQualifiedName!=ProceduralRoads.Tests.PlayerRoadViaductTests.ACloserLookTakesNoThreadFromTheOtherWays&amp;
+        FullyQualifiedName!=ProceduralRoads.Tests.PlayerRoadViaductTests.ASearchSaysOneLineAsItEnds&amp;
+        FullyQualifiedName!=ProceduralRoads.Tests.PlayerRoadViaductTests.TheOtherWaysGoOnUntilOneHasARoad&amp;
         FullyQualifiedName!=ProceduralRoads.Tests.RoadOwnersTests.AManualRoadIsFoundByItsLabelNearItsPoints&amp;
         FullyQualifiedName!=ProceduralRoads.Tests.RoadOwnersTests.ARegeneratedIslandLeavesNoRecordOfTheRoadsItReplaced&amp;
         FullyQualifiedName!=ProceduralRoads.Tests.RoadRefusalListTests.ARidgeReRouteIntoAZoneTheNetworkGoesRoundIsNotTaken&amp;

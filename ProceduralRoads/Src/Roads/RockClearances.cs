@@ -82,14 +82,49 @@ public static class RockClearances
             boxes.Add(Road(point, surface, line, RoadRockPolicy.ClearanceHeight, wholeOnly: false,
                 keepsLocationRocks: point.intoLocation || RoadLocationProtection.Contains(point.p)));
         }
-        // A deck's box (WholeOnly, BridgeStructures.AddClearances) is the deck's own: given as it is, never read as a stair's.
-        foreach (var s in StructurePlans.ClearancesNear(centre, radius))
-            if (s.WholeOnly) boxes.Add(Of(s, Quaternion.Euler(0f, s.YawDegrees, 0f), s.Centre, s.Half));
-            else AddBox(s, boxes);
+        AddStructures(StructurePlans.ClearancesNear(centre, radius), boxes);
         // The walks on from road ends to a Location's entrance (WalkOn), as road boxes on its approach.
         WalkOn.AddBoxes(centre, radius, ground, boxes, ref groundMisses);
         return boxes;
     }
+
+    /// <summary>A structure's clearances as boxes. A deck's box (WholeOnly, BridgeStructures.AddClearances) is the deck's own: given as it is,
+    /// never read as a stair's.</summary>
+    private static void AddStructures(List<StructureClearance> structures, List<RockClearance> boxes)
+    {
+        foreach (var s in structures)
+            if (s.WholeOnly) boxes.Add(Of(s, Quaternion.Euler(0f, s.YawDegrees, 0f), s.Centre, s.Half));
+            else AddBox(s, boxes);
+    }
+
+    /// <summary>Every clearance of a road that is planned and not built, as <see cref="Near"/> will give them once it is: its road's at the
+    /// heights it is planned at, its staircases', and its bridges' in every kit each may be laid in. Reads nothing of what is loaded.</summary>
+    internal static List<RockClearance> Planned(RoadNetworkGenerator.WrittenRoad written, WorldGenerator world, RoadRules rules)
+    {
+        var line = new List<RoadSpatialGrid.RoadPoint>();
+        foreach (var (paths, into) in new[] { (written.Own, false), (written.Footprint.IntoLocation, true) })
+            foreach (RoadSpatialGrid.PlannedPath path in paths)
+                for (int i = 0; i < path.Points.Count; i++)
+                    line.Add(new RoadSpatialGrid.RoadPoint(path.Points[i], path.WidthAt(i), path.Heights[i], intoLocation: into));
+        var boxes = new List<RockClearance>();
+        for (int i = 0; i < line.Count; i++)
+        {
+            // Its neighbours along the line are those its heading is read from.
+            int from = Mathf.Max(0, i - PlannedNeighbours), to = Mathf.Min(line.Count - 1, i + PlannedNeighbours);
+            boxes.Add(Road(line[i], line[i].h, line.GetRange(from, to - from + 1), RoadRockPolicy.ClearanceHeight, wholeOnly: false,
+                keepsLocationRocks: line[i].intoLocation || RoadLocationProtection.Contains(line[i].p)));
+        }
+        var structures = new List<StructureClearance>();
+        foreach (var (run, _, _) in written.Footprint.Runs)
+            StairStructures.AddClearances(run, run.Clearances, default, float.MaxValue, structures);
+        foreach (RoadCrossing crossing in written.Stored)
+            if (!crossing.Invalid && !crossing.Shared)
+                BridgeStructures.AddClearances(new List<StructurePiece>(BridgeStructures.EveryPieceItMayLay(crossing, world, rules)), default, float.MaxValue, structures, rules);
+        AddStructures(structures, boxes);
+        return boxes;
+    }
+
+    private const int PlannedNeighbours = 4;
 
     /// <summary>The lowest a walker's box stands over its walking surface <paramref name="surface"/>: a rock reaching no higher
     /// is under the walk (<see cref="RoadRockPolicy.ClearanceLift"/> over it). The one owner of headroom (docs/OWNERS.md).</summary>

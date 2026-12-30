@@ -243,7 +243,7 @@ public class RoadTopologyTests
 
     // Roads are joined by a way up or down, so a location needs no
     // second road. A road that stops 12.7 m over a location's landing is no way through the location, so it must not count
-    // as joined there: then the island's stitch searches the road-to-road link. Fixtures/yard-offlevel.csv holds
+    // as joined there: then the island's stitch searches the road-to-road link. Fixtures/supplies-offlevel.csv holds
     // the roads as built: A (road 109, kept at GuardTower1_new's ring 12.7 m over its landing), B (road 127, the stretch
     // nearest A), L (road 112 where it lands on the tower at its level) and J (the link built by hand with road_mark).
     internal static readonly Vector2 Tower = new(-4536.45f, -5255.09f);
@@ -254,7 +254,7 @@ public class RoadTopologyTests
     internal static Dictionary<string, List<RoadTopology.SourcePoint>> Island51Roads()
     {
         Dictionary<string, List<RoadTopology.SourcePoint>> roads = new();
-        foreach (string line in System.IO.File.ReadLines(System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "yard-offlevel.csv")))
+        foreach (string line in System.IO.File.ReadLines(System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "supplies-offlevel.csv")))
         {
             if (line.StartsWith("#", StringComparison.Ordinal)) continue;
             string[] f = line.Split(',');

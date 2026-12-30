@@ -27,6 +27,12 @@ public static partial class RoadNetworkGenerator
     /// StructureEnds.WalksOntoItsRoad).</summary>
     internal const string FinishedEndRefusal = "a structure's end its road does not walk onto on the finished ground";
 
+    /// <summary>Why a road on the dry ground in a river's course whose fill or shoulders raise the river's own bed is refused
+    /// (<see cref="FinishedRefusal"/>, <see cref="FillsARiver"/>).</summary>
+    internal const string FillsARiverRefusal = "it fills a river's bed";
+    /// <summary>How much of a road's shoulder may lie on a river's bed, metres high: the thin edge of a bank's slope, never a channel filled.</summary>
+    private const float MostBedRaised = 0.5f;
+
     /// <summary>Roads refused by the finished-ground judge (<see cref="FinishedRefusal"/>): for their own grade, their own walk, a structure's
     /// end of their own they do not walk onto, a laid road or a laid structure's end they spoil; and laid roads or ends already past the
     /// rules there without the road (not this road's: counted, not judged).</summary>
@@ -85,7 +91,7 @@ public static partial class RoadNetworkGenerator
         stored.AddRange(flights.ConvertAll(f => f.run));
         using (AsWritten(written.Footprint, flights))
             noWay = RoadStairRuns.NoWayOff(stored, run => StairEnds.GroundOf(GenerationWorld, rules), out noWayWhy, rules);
-        if (noWay is Vector2 offAt) return new Refusal(noWayWhy, offAt) { Tag = "[STAIRS]" };
+        if (noWay is Vector2 offAt) return new Refusal(noWayWhy, offAt) { Tag = "[STAIRS]", Kind = PlannerRefusalKind.TooSteep };
         WorldGenerator? world = GenerationWorld ?? WorldGenerator.instance;
         if (world == null) return null;
 
@@ -107,8 +113,8 @@ public static partial class RoadNetworkGenerator
         {
             DevBuild.Count(ref laidEnd ? ref FinishedSpoilsRefused : ref FinishedEndRefused);
             return laidEnd
-                ? new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]" }
-                : new Refusal(FinishedEndRefusal, FinishedEndRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]" };
+                ? new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.AnotherRoadInTheWay }
+                : new Refusal(FinishedEndRefusal, FinishedEndRefusal + ": " + endSaid, endAt) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.TooSteep };
         }
 
         // Its grade and walk on the finished ground.
@@ -132,13 +138,16 @@ public static partial class RoadNetworkGenerator
                 DevBuild.Count(ref FinishedGradeRefused);
                 return new Refusal(FinishedGradeRefusal, FormattableString.Invariant(
                     $"{FinishedGradeRefusal}: {piece.Heights[i - 1]:F2} -> {piece.Heights[i]:F2} -> {piece.Heights[i + 1]:F2} m over {Vector2.Distance(piece.Points[i - 1], piece.Points[i]):F2} and {Vector2.Distance(piece.Points[i], piece.Points[i + 1]):F2} m"),
-                    piece.Points[i]) { Tag = "[FINISHED]" };
+                    piece.Points[i]) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.TooSteep };
             }
         if (WalkStep(own, out Vector2 at, level) is string step)
         {
             DevBuild.Count(ref FinishedWalkRefused);
-            return new Refusal(FinishedWalkRefusal, FinishedWalkRefusal + step.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]" };
+            return new Refusal(FinishedWalkRefusal, FinishedWalkRefusal + step.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.TooSteep };
         }
+
+        if (rules.DryRiverBeds && FillsARiver(written, road.Crossings, world, with, rules, out at))
+            return new Refusal(FillsARiverRefusal, at) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.FillsARiver };
 
         // The laid roads it moves, read with it and without it. Only a change it makes is its own: a laid road already past the rules
         // there without it is counted, not judged.
@@ -146,7 +155,7 @@ public static partial class RoadNetworkGenerator
         if (WadesSpoiled(reaching, own, with, without, ends, out at, out string? wade))
         {
             DevBuild.Count(ref FinishedSpoilsRefused);
-            return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": a waded ford's walk" + wade, at) { Tag = "[FINISHED]" };
+            return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": a waded ford's walk" + wade, at) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         }
         List<(int road, Vector2[][] pieces)> laid = RoadSpatialGrid.LaidNear(reaching);
         if (laid.Count == 0) return null;
@@ -186,7 +195,7 @@ public static partial class RoadNetworkGenerator
                         DevBuild.Count(ref FinishedSpoilsRefused);
                         return new Refusal(SpoilsALaidRoadRefusal, FormattableString.Invariant(
                             $"{SpoilsALaidRoadRefusal}: its grade {ho[i - 1]:F2} -> {ho[i]:F2} -> {ho[i + 1]:F2} m without it, {hw[i - 1]:F2} -> {hw[i]:F2} -> {hw[i + 1]:F2} m with it"),
-                            pts[i]) { Tag = "[FINISHED]" };
+                            pts[i]) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.AnotherRoadInTheWay };
                     }
                 }
             }
@@ -199,9 +208,46 @@ public static partial class RoadNetworkGenerator
         if ((WalkStep(laidWith, out at) ?? WalkStep(own.Concat(laidWith).ToList(), out at, level)) is string spoiled)
         {
             DevBuild.Count(ref FinishedSpoilsRefused);
-            return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": its walk" + spoiled.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]" };
+            return new Refusal(SpoilsALaidRoadRefusal, SpoilsALaidRoadRefusal + ": its walk" + spoiled.Substring(WalkStepRefusal.Length), at) { Tag = "[FINISHED]", Kind = PlannerRefusalKind.AnotherRoadInTheWay };
         }
         return null;
+    }
+
+    /// <summary>
+    /// Whether a road raises ground under a river's water: each terrain vertex the writer reaches that is nearest a point of the road standing in
+    /// the river's course (RoadWater.InCourse), off the jumps of its crossings (<see cref="RoadCrossing.Searched"/>: their banks are their own), its finished ground
+    /// (<paramref name="with"/>) more than <see cref="MostBedRaised"/> over the bed as it is.
+    /// </summary>
+    private static bool FillsARiver(WrittenRoad written, List<RoadCrossing> crossings, WorldGenerator world, Func<Vector2, float> with, RoadRules rules, out Vector2 at)
+    {
+        Func<Vector2, float>? without = null;
+        var asked = new HashSet<(int, int)>();
+        bool Crosses(Vector2 p) => crossings.Exists(c => (c.Searched ?? new List<(Vector2 from, Vector2 to)> { (c.FromBank, c.ToBank) })
+            .Exists(jump => Geometry2D.DistanceToSegment(p, jump.from, jump.to) <= RoadConstants.RoadWidth));
+        List<RoadSpatialGrid.RoadPoint> road = WrittenPoints(written.Footprint).FindAll(rp => rp.Levelled);
+        foreach (RoadSpatialGrid.RoadPoint rp in road)
+        {
+            if (!RoadWater.InCourse(RoadWater.RiverAt(world, rp.p)) || Crosses(rp.p)) continue;
+            float reach = RoadSpatialGrid.ZoneReach(rp.w);
+            for (int x = Mathf.CeilToInt(rp.p.x - reach); x <= rp.p.x + reach; x++)
+                for (int z = Mathf.CeilToInt(rp.p.y - reach); z <= rp.p.y + reach; z++)
+                {
+                    var bed = new Vector2(x, z);
+                    float away = (bed - rp.p).sqrMagnitude;
+                    if (away > reach * reach || asked.Contains((x, z)) || !RoadWater.Wet(RoadWater.Ground(world, bed))
+                        || !RoadWater.InCourse(RoadWater.RiverAt(world, bed))) continue;
+                    // The nearest of the road's points shapes it: another in the course asks of its own.
+                    if (road.Exists(other => (other.p - bed).sqrMagnitude < away)) continue;
+                    asked.Add((x, z));
+                    without ??= StructureGround.At(world, rules);
+                    if (with(bed) - without(bed) <= MostBedRaised) continue;
+                    // Told where the road stands, for the next search to go round.
+                    at = rp.p;
+                    return true;
+                }
+        }
+        at = default;
+        return false;
     }
 
     /// <summary>

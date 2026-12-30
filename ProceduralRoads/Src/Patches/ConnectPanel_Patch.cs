@@ -6,7 +6,7 @@ using UnityEngine.UI;
 namespace ProceduralRoads;
 
 /// <summary>
-/// Docks a compact native-styled Procedural Roads generation status strip beneath Valheim's F2 panel
+/// Docks a compact native-styled Procedural Roads generation status strip, with what this player's road searches do (<see cref="ScoutingStats"/>), beneath Valheim's F2 panel
 /// (<see cref="ConnectPanel.m_connectRoot"/>), refreshed at 2 Hz only while F2 is open (zero cost while closed).
 /// </summary>
 [HarmonyPatch(typeof(ConnectPanel))]
@@ -53,6 +53,9 @@ internal static class ConnectPanel_Patch
 
         RoadGenerationStatusSnapshot snap = RoadGenerationStatusSync.GetForF2Panel();
         string formatted = RoadGenerationStatus.FormatF2Panel(snap);
+        // What this player's own road searches do and did.
+        string scouting = ScoutingStats.Text(PlayerRoadSearchReport.Now(), RoadParallel.PlayerThreads);
+        if (scouting.Length > 0) formatted += "\n" + scouting;
         if (!string.Equals(s_text.text, formatted, System.StringComparison.Ordinal))
             s_text.text = formatted;
     }

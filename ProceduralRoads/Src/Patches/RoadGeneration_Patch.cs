@@ -134,6 +134,11 @@ internal static class RoadGeneration_Patch
     [HarmonyPrefix]
     private static void BeforeShutdown() { RoadGenerationPanel.Clear(); ExistingWorldChoicePanel.Clear(); RoadLifecycleManager.CancelAndDrain(); }
 
+    // Capture a thread-safe managed snapshot of live prefabs on the main thread once ZNetScene finishes initializing.
+    [HarmonyPatch(typeof(ZNetScene), nameof(ZNetScene.Awake))]
+    [HarmonyPostfix]
+    private static void AfterZNetSceneAwake() => StairKitApi.SnapshotLivePrefabs();
+
     [HarmonyPatch(typeof(GameCamera), "UpdateMouseCapture")]
     [HarmonyPrefix]
     private static bool UpdateMouseCapture()

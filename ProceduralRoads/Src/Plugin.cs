@@ -100,6 +100,13 @@ namespace ProceduralRoads
             }
         }
 
+        private void Start()
+        {
+            // Eagerly discover zero-dependency staircase kits from loaded BepInEx plugins on the main thread
+            // once all plugins have finished Awake() and before road generation starts.
+            StairKitApi.DiscoverLoadedPluginKits();
+        }
+
         /// <summary>
         /// Register the metadata prefab with Jotunn's PrefabManager.
         /// This creates an empty, invisible GameObject that will be used to store road data.

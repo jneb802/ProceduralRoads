@@ -2335,6 +2335,7 @@ public static partial class RoadNetworkGenerator
     internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null,
         bool staged = false)
     {
+        StairKitApi.PrepareForGeneration();
         var world=WorldGenerator.instance;
         var zones=ZoneSystem.instance;
         var start=DateTime.Now;

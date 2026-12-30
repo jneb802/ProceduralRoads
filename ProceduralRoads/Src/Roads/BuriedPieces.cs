@@ -30,7 +30,7 @@ namespace ProceduralRoads;
 /// without it (<see cref="Omit"/>, the support rule's reading): a piece standing on it mostly stands on its top, which is in
 /// the ground, so it is grounded itself, but not always (one beside it under unknown ground, or held through it).
 /// </summary>
-public static class BuriedPieces
+public static partial class BuriedPieces
 {
     /// <summary>
     /// One prefab's measured physical facts, the one owner every consumer reads them from (docs/OWNERS.md, measured prefab
@@ -48,14 +48,17 @@ public static class BuriedPieces
     {
         public readonly Vector3 Min, Max, ComOffset;
         public readonly bool MeshCollider;
+        /// <summary>False for pieces with <c>WearNTear.m_supports == false</c> (decorations, torches, lanterns, braziers):
+        /// they carry no neighbour in Valheim, so touching them never excuses a falling piece as <see cref="ViaductSupport.Held.ThroughUnread"/>.</summary>
+        public readonly bool Supports;
         public readonly SupportGraph.Material? Material;
         /// <summary>Its colliders where they are pitched inside the prefab (each a <see cref="PitchedBox"/>); null for one level
         /// box, <see cref="Min"/> to <see cref="Max"/>.</summary>
         public readonly PitchedBox[]? Pitched;
         public Measured(Vector3 min, Vector3 max, SupportGraph.Material? material, Vector3 comOffset = default, bool meshCollider = false,
-            PitchedBox[]? pitched = null)
+            PitchedBox[]? pitched = null, bool supports = true)
         {
-            Min = min; Max = max; Material = material; ComOffset = comOffset; MeshCollider = meshCollider; Pitched = pitched;
+            Min = min; Max = max; Material = material; ComOffset = comOffset; MeshCollider = meshCollider; Pitched = pitched; Supports = supports;
         }
     }
 
@@ -159,10 +162,12 @@ public static class BuriedPieces
 
     /// <summary>A prefab's measured physical facts (<see cref="Measured"/>); false for a piece they are not known of. The one
     /// owner of measured prefab data (docs/OWNERS.md).</summary>
-    public static bool DataOf(string prefab, out Measured data) => s_measured.TryGetValue(prefab, out data);
+    public static bool DataOf(string prefab, out Measured data) =>
+        s_measured.TryGetValue(prefab, out data) || s_vanilla.TryGetValue(prefab, out data);
 
     /// <summary>Whether the piece's bounds are known (an unknown piece is never dropped).</summary>
-    public static bool Known(string prefab) => s_measured.ContainsKey(prefab);
+    public static bool Known(string prefab) =>
+        s_measured.ContainsKey(prefab) || s_vanilla.ContainsKey(prefab);
 
     // ------------------------------------------------- a viaduct pier's rock
 
@@ -244,7 +249,7 @@ public static class BuriedPieces
     /// <summary>A piece's bounds about its origin, unturned (<see cref="DataOf"/>'s); false for a piece whose bounds are not known.</summary>
     public static bool BoundsOf(string prefab, out Vector3 min, out Vector3 max)
     {
-        bool known = s_measured.TryGetValue(prefab, out Measured b);
+        bool known = DataOf(prefab, out Measured b);
         min = b.Min; max = b.Max;
         return known;
     }

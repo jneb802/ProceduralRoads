@@ -77,6 +77,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/StairFiller.cs" Link="ModSrc/StairFiller.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairFiller.Table.cs" Link="ModSrc/StairFiller.Table.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairKit.cs" Link="ModSrc/StairKit.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/StairKitApi.cs" Link="ModSrc/StairKitApi.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadStairRuns.cs" Link="ModSrc/RoadStairRuns.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadStairRuns.Feet.cs" Link="ModSrc/RoadStairRuns.Feet.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadStairRuns.EndFloors.cs" Link="ModSrc/RoadStairRuns.EndFloors.cs"/>
@@ -191,6 +192,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/BuiltBridges.cs" Link="ModSrc/BuiltBridges.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairStructures.cs" Link="ModSrc/StairStructures.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BuriedPieces.cs" Link="ModSrc/BuriedPieces.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BuriedPieces.Vanilla.cs" Link="ModSrc/BuriedPieces.Vanilla.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureGround.cs" Link="ModSrc/StructureGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeSupport.cs" Link="ModSrc/BridgeSupport.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/SupportGraph.cs" Link="ModSrc/SupportGraph.cs"/>

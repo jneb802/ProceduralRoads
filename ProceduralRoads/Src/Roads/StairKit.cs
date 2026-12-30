@@ -60,8 +60,21 @@ public sealed class StairKit
     }
 
     /// <summary>The kit's number in the built staircases' record (<see cref="BuiltStairs"/>): fixed, never reused; 0 names no
-    /// kit.</summary>
+    /// kit. Numbers 3 ("wood") and 6 ("blackmarbleparapet") are reserved and never reused.</summary>
     public readonly int Number;
+
+    /// <summary>Built-in and custom staircase kit kinds (values match each kit's fixed <see cref="Number"/> in <see cref="BuiltStairs"/>).</summary>
+    public enum Kind
+    {
+        Stone = 1,
+        BlackMarble = 2,
+        DvergrWood = 4,
+        Wood = 5,
+        Custom = 7,
+    }
+
+    /// <summary>The kit's <see cref="Kind"/> (<see cref="Kind.Custom"/> for custom parametric kits registered via <see cref="StairKitApi"/>).</summary>
+    public readonly Kind KitKind;
 
     /// <summary>The blocks a wall under its pieces is laid of (<see cref="StairSupport"/>'s walls): a 2 x 1 stretcher and a
     /// 1 x 1 header, a course thick: stone's and black marble's own blocks (black marble walls only a wide staircase's inside lanes,
@@ -118,6 +131,14 @@ public sealed class StairKit
         string? archSpanPrefab = null)
     {
         Number = number; Name = name; Stair = stair; Floor = floor; FloorTop = floorTop; FloorThickness = floorThickness;
+        KitKind = number switch
+        {
+            2 => Kind.BlackMarble,
+            4 => Kind.DvergrWood,
+            5 => Kind.Wood,
+            7 => Kind.Custom,
+            _ => Kind.Stone,
+        };
         Fillers = fillers; WallStretcher = wallStretcher; WallHeader = wallHeader; Cornices = cornices; Walled = walled; Vines = vines;
         Post = post; PostSegment = postSegment; PostEvery = postEvery; Railing = railing; Planks = planks;
         ParapetSlope = parapetSlope; ParapetCap = parapetCap; ParapetCourse = parapetCourse; ParapetHalfCourse = parapetHalfCourse;
@@ -156,6 +177,8 @@ public sealed class StairKit
         StairSupport.Shortfall? shortfall, IReadOnlyList<StructurePiece>? beside,
         Func<float, float, Heightmap.Biome>? biomeAt, StairSupport.ExternalWalkHit? externalWalkHit)
     {
+        if (StairKitApi.HasAny && StairKitApi.TryDressRun(this, run, natural, finished, weathered, beside, biomeAt, out List<StructurePiece> customPieces))
+            return customPieces;
         List<StructurePiece> walking = run.Pieces.FindAll(p => p.Kind != StructurePieceKind.StairSupport).ConvertAll(Copy);
         // The blocks its sideways steps are filled with are walking pieces of its own (StairRailing.StepBlocks), laid with the
         // rest: buried, held and refused as any filler.
@@ -290,6 +313,12 @@ public sealed class StairKit
     private static float MeasuredThickness(string prefab) => MeasuredOf(prefab).Max.y - MeasuredOf(prefab).Min.y;
     private static float MeasuredHeight(string prefab) => MeasuredThickness(prefab);
 
+    /// <summary>Custom parametric staircase kit (<see cref="Kind.Custom"/>, registered via <see cref="StairKitApi"/>).
+    /// Number 7 and name "custom" are persisted cleanly in <see cref="StairStructures"/> and <see cref="BuiltStairs"/>
+    /// without altering existing Stone (1), BlackMarble (2), DvergrWood (4), Wood (5), or reserved (3, 6) numbers.</summary>
+    public static readonly StairKit Custom = new(7, "custom", BridgeLayout.StoneStairPrefab, BridgeLayout.StoneFloorPrefab, 0.5f, 1f,
+        Stone.Fillers, wallStretcher: "stone_wall_2x1", wallHeader: "stone_wall_1x1", walled: true, archSpanPrefab: BridgeLayout.StoneArchPrefab);
+
     /// <summary>The kits a road's own staircases are searched and laid in (stone, black marble), the share rule's (<see cref="ForPlaces"/>).</summary>
     internal static readonly StairKit[] All = { Stone, BlackMarble };
 
@@ -306,7 +335,7 @@ public sealed class StairKit
 
     /// <summary>The kit with this record number (<see cref="Number"/>), null for none this build has.</summary>
     public static StairKit? Numbered(int number) =>
-        Array.Find(All, k => k.Number == number) ?? Array.Find(Wooden, k => k.Number == number);
+        number == Custom.Number ? Custom : Array.Find(All, k => k.Number == number) ?? Array.Find(Wooden, k => k.Number == number);
 
     public static StairKit? Named(string name) => name switch
     {
@@ -314,6 +343,7 @@ public sealed class StairKit
         "blackmarble" or "marble" => BlackMarble,
         "wooden" => Wood,
         "dvergrwood" => DvergrWood,
+        "custom" => Custom,
         _ => null,
     };
 

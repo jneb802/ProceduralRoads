@@ -164,4 +164,47 @@ public static class RoadBiome
 
     /// <summary>The share rule itself: <paramref name="count"/> of <paramref name="places"/> are enough.</summary>
     private static bool Leans(int count, int places) => places > 0 && count >= Share * places;
+
+    /// <summary>Bitmask of every Valheim land biome.</summary>
+    public const Heightmap.Biome AllLandBiomes =
+        Heightmap.Biome.Meadows | Heightmap.Biome.BlackForest | Heightmap.Biome.Swamp | Heightmap.Biome.Mountain
+        | Heightmap.Biome.Plains | Heightmap.Biome.Mistlands | Heightmap.Biome.AshLands | Heightmap.Biome.DeepNorth;
+
+    /// <summary>Every Valheim land biome in canonical progression order.</summary>
+    public static readonly IReadOnlyList<Heightmap.Biome> LandBiomes = new[]
+    {
+        Heightmap.Biome.Meadows, Heightmap.Biome.BlackForest, Heightmap.Biome.Swamp, Heightmap.Biome.Mountain,
+        Heightmap.Biome.Plains, Heightmap.Biome.Mistlands, Heightmap.Biome.AshLands, Heightmap.Biome.DeepNorth,
+    };
+
+    /// <summary>Parses a single biome token (<c>"Meadows"</c>, <c>"BlackForest"</c>, ..., <c>"All"</c>) into its <see cref="Heightmap.Biome"/> mask.</summary>
+    public static bool TryParseName(string raw, out Heightmap.Biome biome)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant().Replace(" ", "").Replace("_", "").Replace("-", "");
+        Heightmap.Biome? parsed = s switch
+        {
+            "all" or "any" => AllLandBiomes,
+            "meadows" or "meadow" => Heightmap.Biome.Meadows,
+            "blackforest" => Heightmap.Biome.BlackForest,
+            "swamp" or "swamps" => Heightmap.Biome.Swamp,
+            "mountain" or "mountains" => Heightmap.Biome.Mountain,
+            "plains" or "plain" => Heightmap.Biome.Plains,
+            "mistlands" or "mistland" => Heightmap.Biome.Mistlands,
+            "ashlands" or "ashland" => Heightmap.Biome.AshLands,
+            "deepnorth" => Heightmap.Biome.DeepNorth,
+            _ => null,
+        };
+        if (parsed.HasValue) { biome = parsed.Value; return true; }
+        biome = Heightmap.Biome.None;
+        return false;
+    }
+
+    /// <summary>Returns the first canonical land biome present in <paramref name="mask"/> (or Meadows when <see cref="Heightmap.Biome.None"/>).</summary>
+    public static Heightmap.Biome FirstLandBiome(Heightmap.Biome mask)
+    {
+        if (mask == Heightmap.Biome.None) return Heightmap.Biome.Meadows;
+        for (int i = 0; i < LandBiomes.Count; i++)
+            if ((mask & LandBiomes[i]) != 0) return LandBiomes[i];
+        return Heightmap.Biome.Meadows;
+    }
 }

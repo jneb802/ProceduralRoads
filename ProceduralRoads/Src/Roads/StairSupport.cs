@@ -3145,8 +3145,10 @@ public static partial class StairSupport
                 continue;
             if (data.Material is not SupportGraph.Material material)
             {
-                // Its box round its colliders, for what it touches only (the material is no part of that).
-                unread.Add(new SupportGraph.Piece(p.Position, data.ComOffset, p.YawDegrees, data.Min, data.Max, SupportGraph.Wood, false, data.MeshCollider));
+                // Only pieces that can carry neighbours in Valheim (m_supports == true, e.g. wood_stair) excuse a falling
+                // neighbour as ThroughUnread; non-supporting ornaments (m_supports == false) carry nothing.
+                if (data.Supports)
+                    unread.Add(new SupportGraph.Piece(p.Position, data.ComOffset, p.YawDegrees, data.Min, data.Max, SupportGraph.Wood, false, data.MeshCollider));
                 continue;
             }
             if (data.Pitched != null)

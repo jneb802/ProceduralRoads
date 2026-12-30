@@ -10,6 +10,7 @@ internal static partial class DevBuild
         LocationCommands.Register();
         ViaductCommands.Register();
         StairGalleryCommands.Register();
+        StairKitCommands.Register();
         LaidDumpCommands.Register();
     }
 }

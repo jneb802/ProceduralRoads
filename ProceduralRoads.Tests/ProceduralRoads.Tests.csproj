@@ -177,6 +177,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/Geometry2D.cs" Link="ModSrc/Geometry2D.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/RoadCrossing.cs" Link="ModSrc/RoadCrossing.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.cs" Link="ModSrc/BridgeLayout.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.Waterway.cs" Link="ModSrc/BridgeLayout.Waterway.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.RailedKits.cs" Link="ModSrc/BridgeLayout.RailedKits.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.StoneKit.cs" Link="ModSrc/BridgeLayout.StoneKit.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/Ships.cs" Link="ModSrc/Ships.cs"/>

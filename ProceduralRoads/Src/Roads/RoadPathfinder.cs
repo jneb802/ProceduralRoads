@@ -1465,6 +1465,8 @@ public partial class RoadPathfinder
         private (float priority, Vector2i pos)[] m_items = new (float, Vector2i)[1024];
         private int m_count;
 
+        public int Count => m_count;
+
         public void Clear() => m_count = 0;
 
         /// <summary>The order a cell is taken in: priority, then x, then y.</summary>

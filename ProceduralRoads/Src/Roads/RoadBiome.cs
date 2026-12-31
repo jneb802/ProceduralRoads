@@ -37,6 +37,9 @@ public static class RoadBiome
     /// game's own WorldGenerator.GetBiome(Vector3) reads it).</summary>
     public static Heightmap.Biome At(Vector3 position) => At(WorldGenerator.instance, position.x, position.z);
 
+    /// <summary>Whether (<paramref name="x"/>, <paramref name="z"/>) lies in the Ocean biome (open sea).</summary>
+    public static bool IsOcean(WorldGenerator world, float x, float z) => At(world, x, z) == Heightmap.Biome.Ocean;
+
     /// <summary>The biomes the ground at <paramref name="p"/> is built from and their weights: the four corners of its heightmap,
     /// blended as the game's HeightmapBuilder blends their heights (<see cref="BiomeBlendedHeight.Ground"/>, the same weights
     /// the blended height uses). <paramref name="corners"/> memoises the corner biomes (null: the generation's open corner

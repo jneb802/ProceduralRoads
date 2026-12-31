@@ -364,7 +364,7 @@ public class IslandRegenerationTests : System.IDisposable
         }
         finally
         {
-            RoadNetworkGenerator.UnregisterLocation("ModCamp");
+            RoadLocationsApi.UnregisterLocation("ModCamp");
             TearDown();
         }
     }

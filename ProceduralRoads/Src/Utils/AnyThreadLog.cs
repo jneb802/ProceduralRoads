@@ -28,6 +28,17 @@ internal static class AnyThreadLog
     /// <summary>The calling thread is the game's main thread (the plugin's Awake).</summary>
     internal static void MainThreadIsThis() => Volatile.Write(ref s_main, Environment.CurrentManagedThreadId);
 
+    /// <summary>Whether the calling thread is the game's main thread (<see cref="MainThreadIsThis"/>); true where no main thread
+    /// is named (the offline tools, tests). The one check of the main thread.</summary>
+    internal static bool OnMainThread
+    {
+        get
+        {
+            int main = Volatile.Read(ref s_main);
+            return main == 0 || Environment.CurrentManagedThreadId == main;
+        }
+    }
+
     /// <summary>Lines waiting for the main thread (tests).</summary>
     internal static int Waiting => s_waiting.Count;
 

@@ -44,12 +44,13 @@ public sealed partial class BridgeStructures : IStructureSource
         });
     }
 
-    /// <summary>A crossing's planned pieces, with what they were planned from: the crossing as it was, its site as saved, and what is
-    /// round it.</summary>
+    /// <summary>A crossing's planned pieces, with what they were planned from: the crossing as it was, its site as saved, its
+    /// bridge-job state, and what is round it.</summary>
     private sealed class KeptPlan
     {
         private readonly StructureEnds.CrossingFields m_crossing;
         private readonly BuiltBridge? m_saved;
+        private readonly JobPlanKey m_job;
         private readonly RoadStairRuns.Surroundings m_near;
         internal List<StructurePiece> Pieces = null!;
 
@@ -58,11 +59,53 @@ public sealed partial class BridgeStructures : IStructureSource
             m_near = new(BoxOf(crossing));
             m_crossing = StructureEnds.CrossingFields.Of(crossing);
             m_saved = BuiltBridges.Of(crossing);
+            m_job = JobPlanKey.Of(crossing);
         }
 
-        /// <summary>Whether they are what planning <paramref name="crossing"/> now would give: nothing of it or near it changed.</summary>
+        /// <summary>Whether they are what planning <paramref name="crossing"/> now would give: nothing of it, its bridge-job
+        /// state, or near it changed.</summary>
         internal bool Stands(RoadCrossing crossing) =>
-            m_near.Stand && ReferenceEquals(m_saved, BuiltBridges.Of(crossing)) && m_crossing.SameButIsland(StructureEnds.CrossingFields.Of(crossing));
+            m_near.Stand
+            && ReferenceEquals(m_saved, BuiltBridges.Of(crossing))
+            && m_job.Equals(JobPlanKey.Of(crossing))
+            && m_crossing.SameButIsland(StructureEnds.CrossingFields.Of(crossing));
+    }
+
+    private readonly struct JobPlanKey : IEquatable<JobPlanKey>
+    {
+        private readonly bool m_hasJob;
+        private readonly BridgeJobStatus m_status;
+        private readonly bool m_leaveAbutments;
+
+        private JobPlanKey(bool hasJob, BridgeJobStatus status, bool leaveAbutments)
+        {
+            m_hasJob = hasJob;
+            m_status = status;
+            m_leaveAbutments = leaveAbutments;
+        }
+
+        internal static JobPlanKey Of(RoadCrossing crossing)
+        {
+            BridgeJobRecord? job = BridgeJobRegistry.FindForCrossing(crossing);
+            return job == null ? default : new JobPlanKey(true, job.Status, job.LeaveAbutments);
+        }
+
+        public bool Equals(JobPlanKey other) =>
+            m_hasJob == other.m_hasJob
+            && m_status == other.m_status
+            && m_leaveAbutments == other.m_leaveAbutments;
+
+        public override bool Equals(object? obj) => obj is JobPlanKey other && Equals(other);
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = m_hasJob ? 17 : 31;
+                h = h * 31 + (int)m_status;
+                h = h * 31 + (m_leaveAbutments ? 1 : 0);
+                return h;
+            }
+        }
     }
 
     /// <summary>How far past its banks and ends a structure in any kit reaches at most: the bay its deck runs on over a bank
@@ -461,9 +504,34 @@ public sealed partial class BridgeStructures : IStructureSource
     }
 
     /// <summary>The pieces a crossing of the network is planned with (<see cref="PiecesOf"/>), what they lack kept to be told once the
-    /// crossing is in the published network (<see cref="TellLacks"/>). A crossing only tried by a search is never planned.</summary>
+    /// crossing is in the published network (<see cref="TellLacks"/>). A crossing only tried by a search is never planned.
+    /// Honors <see cref="BridgeJobRegistry"/> status so open/claimed jobs lay only their ruin, completed jobs lay nothing,
+    /// and restored jobs lay the complete bridge.</summary>
     internal static List<StructurePiece> PlannedPieces(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
     {
+        BridgeJobRecord? job = BridgeJobRegistry.FindForCrossing(crossing);
+        if (job != null)
+        {
+            if (job.Status == BridgeJobStatus.Completed)
+                return new List<StructurePiece>();
+            if (job.Status == BridgeJobStatus.Restored)
+                return BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? RestoredPieces(crossing, world, seed, rules);
+            List<StructurePiece> basePieces;
+            if (BuiltBridges.Of(crossing) is BuiltBridge builtJob)
+            {
+                basePieces = builtJob.PiecesFor(crossing);
+            }
+            else
+            {
+                basePieces = Solve(crossing, world, seed, weathered: true, rules, out Lack? jobLack);
+                lock (s_told)
+                {
+                    s_lacks.Remove(crossing);
+                    if (jobLack != null) s_lacks.Add(crossing, jobLack);
+                }
+            }
+            return ApplyJobRuin(basePieces, job);
+        }
         if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
         List<StructurePiece> pieces = Solve(crossing, world, seed, StructureWear.Enabled(rules), rules, out Lack? lack);
         lock (s_told)
@@ -798,9 +866,85 @@ public sealed partial class BridgeStructures : IStructureSource
 
     /// <summary>The pieces of a crossing site as they are laid: those saved when its first zone was built
     /// (<see cref="BuiltBridges"/>, <see cref="StructureSites"/>), else solved now (<see cref="Solve"/>): a site nobody has reached, or one a world built
-    /// zones of before sites were saved, which is laid zone by zone as it is solved.</summary>
-    public static List<StructurePiece> PiecesOf(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
-        BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? Solve(crossing, world, seed, rules);
+    /// zones of before sites were saved, which is laid zone by zone as it is solved.
+    /// When the crossing is tracked by <see cref="BridgeJobRegistry"/>, applies the job's ruin (<see cref="ApplyJobRuin"/>),
+    /// omits completed sites so player bridges are never overwritten, and lays the complete bridge for restored sites.</summary>
+    public static List<StructurePiece> PiecesOf(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
+    {
+        BridgeJobRecord? job = BridgeJobRegistry.FindForCrossing(crossing);
+        if (job != null)
+        {
+            if (job.Status == BridgeJobStatus.Completed)
+                return new List<StructurePiece>();
+            if (job.Status == BridgeJobStatus.Restored)
+                return BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? RestoredPieces(crossing, world, seed, rules);
+            List<StructurePiece> basePieces = BuiltBridges.Of(crossing)?.PiecesFor(crossing)
+                ?? Solve(crossing, world, seed, weathered: true, rules);
+            return ApplyJobRuin(basePieces, job);
+        }
+        return BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? Solve(crossing, world, seed, rules);
+    }
+
+    /// <summary>A restored bridge job's pieces as laid: the crossing's complete bridge (<see cref="SolveComplete"/>), each piece
+    /// of the crossing, in its kit and whole. The one body of what a restored job lays: its plan, its site and its restoring.</summary>
+    internal static List<StructurePiece> RestoredPieces(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
+    {
+        List<StructurePiece> complete = SolveComplete(crossing, world, seed, rules);
+        Kit? kit = KitFor(crossing, world, rules);
+        foreach (StructurePiece piece in complete)
+        {
+            piece.Crossing = crossing;
+            piece.Kit = kit;
+            piece.HealthFraction = 1f;
+        }
+        return complete;
+    }
+
+    /// <summary>Every piece a bridge job's crossing may have standing as Procedural Roads' own, whatever the job's status: its
+    /// restored bridge (<see cref="RestoredPieces"/>) and its site as saved or solved weathered, of which its ruin
+    /// (<see cref="ApplyJobRuin"/>) is a part. What a live piece is matched against to say it is the crossing's own.</summary>
+    internal static List<StructurePiece> JobOwnedPieces(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
+    {
+        List<StructurePiece> all = RestoredPieces(crossing, world, seed, rules);
+        all.AddRange(BuiltBridges.Of(crossing)?.PiecesFor(crossing) ?? Solve(crossing, world, seed, weathered: true, rules));
+        return all;
+    }
+
+    /// <summary>
+    /// Filters a crossing's solved pieces down to what its bridge job leaves standing:
+    /// <list type="bullet">
+    /// <item><see cref="BridgeJobStatus.Completed"/>: empty list (player's bridge stays untouched forever).</item>
+    /// <item><see cref="BridgeJobStatus.Restored"/>: the pieces as solved.</item>
+    /// <item>Open or claimed: the deck is gone. Omits all deck, railing, beam, stair and flair pieces; keeps grounded
+    /// bank abutments/piers/footings (<see cref="StructurePieceKind.Post"/> without <see cref="StructurePiece.Railing"/>)
+    /// and riverbed <see cref="StructurePieceKind.Debris"/> when <see cref="BridgeJobRecord.LeaveAbutments"/> is true,
+    /// or returns empty when false.</item>
+    /// </list>
+    /// The one owner of laying a bridge job's ruin (docs/OWNERS.md).
+    /// </summary>
+    public static List<StructurePiece> ApplyJobRuin(IReadOnlyList<StructurePiece> pieces, BridgeJobRecord job)
+    {
+        if (job.Status == BridgeJobStatus.Completed)
+            return new List<StructurePiece>();
+        if (!job.IsUncompleted)
+            return new List<StructurePiece>(pieces);
+        if (!job.LeaveAbutments)
+            return new List<StructurePiece>();
+
+        var ruin = new List<StructurePiece>();
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            StructurePiece piece = pieces[i];
+            bool keep = (piece.Kind == StructurePieceKind.Post && !piece.Railing)
+                || piece.Kind == StructurePieceKind.Debris;
+            if (!keep) continue;
+            StructurePiece copy = BuiltSite.Copy(piece, piece.Crossing, piece.Kit);
+            if (copy.HealthFraction > BridgeLayout.RuinHealthMax)
+                copy.HealthFraction = BridgeLayout.RuinHealthMax;
+            ruin.Add(copy);
+        }
+        return ruin;
+    }
 
     /// <summary>
     /// The pieces of a crossing site whose first zone is built now: <paramref name="planned"/>, the site's pieces as the plan
@@ -810,13 +954,29 @@ public sealed partial class BridgeStructures : IStructureSource
     /// </summary>
     public static List<StructurePiece> Build(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules, List<StructurePiece>? planned = null)
     {
+        BridgeJobRecord? job = BridgeJobRegistry.FindForCrossing(crossing);
+        if (job != null)
+        {
+            if (job.Status == BridgeJobStatus.Completed)
+                return new List<StructurePiece>();
+            if (job.IsUncompleted)
+            {
+                // Keep a job's ruin out of BuiltBridges so a later Restore or Reopen lays the whole bridge or the ruin.
+                return ApplyJobRuin(planned ?? PlannedPieces(crossing, world, seed, rules), job);
+            }
+        }
         if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
-        List<StructurePiece> pieces = planned ?? Solve(crossing, world, seed, rules);
+        List<StructurePiece> pieces = planned ?? PlannedPieces(crossing, world, seed, rules);
         if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world, rules));
         return pieces;
     }
 
-    /// <summary>The repairable complete layout, shared by the support check and the repair plan.</summary>
+    /// <summary>The pieces of one crossing in its kit with nothing missing, the navigation gap filled in: what a player can
+    /// repair it to (<see cref="Solve"/>'s plan, unruined), and what a restored bridge job lays.</summary>
+    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
+        SolveCompleteIn(KitFor(crossing, world, rules), crossing, world, seed, rules);
+
+    /// <summary>The repairable complete layout, shared by the support check, bridge job restoration, and the repair plan.</summary>
     private static List<StructurePiece> SolveCompleteIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) => kit switch
     {
         Kit.DvergrViaduct => DvergrViaduct.SolveComplete(crossing, world, seed, rules),
@@ -1025,18 +1185,73 @@ public sealed partial class BridgeStructures : IStructureSource
     }
 
     /// <summary>None: a bridge keeps vegetation off its walking surface (<see cref="AddWalks"/>), not off squares round its
-    /// pieces.</summary>
+    /// pieces; a bridge job's span is kept clear zone by zone (<see cref="AddJobClearAreas"/>).</summary>
     public void AddClearAreas(List<StructurePiece> zonePieces, List<(Vector3 centre, float radius)> areas) { }
+
+    /// <summary>
+    /// Adds the clear areas of every open or claimed bridge job reaching into <paramref name="zone"/>, including jobs with
+    /// <see cref="BridgeJobRecord.LeaveAbutments"/> false or mid-span zones that carry no abutment pieces: each area along the
+    /// span whose circle reaches the zone, once. The one emitter of a bridge job's clear areas.
+    /// </summary>
+    internal static void AddJobClearAreas(Vector2s zone, List<(Vector3 centre, float radius)> areas)
+    {
+        if (!BridgeJobRegistry.HasUncompletedJobs || NetworkCutoff.Excludes(zone)) return;
+        List<BridgeJobRecord> active = BridgeJobRegistry.UncompletedSnapshot();
+        Vector3 zoneCentre = ZoneSystem.GetZonePos(zone);
+        for (int i = 0; i < active.Count; i++)
+        {
+            BridgeJobRecord job = active[i];
+            BridgeJobEvaluator.CrossingFrame frame = BridgeJobEvaluator.CrossingFrame.Of(job.FromBank2D, job.ToBank2D);
+            if (!frame.Valid) continue;
+            float clearRadius = BridgeJobEvaluator.JobClearRadius;
+            float reach = RoadConstants.HalfZoneSize + clearRadius;
+            int steps = Math.Max(1, Mathf.CeilToInt(frame.Span / BridgeLayout.DeckSpan));
+            for (int k = 0; k <= steps; k++)
+            {
+                Vector2 p = frame.At(frame.Span * k / steps, 0f);
+                if (FloatBits.Abs(p.x - zoneCentre.x) > reach || FloatBits.Abs(p.y - zoneCentre.z) > reach) continue;
+                areas.Add((new Vector3(p.x, job.DeckHeight, p.y), clearRadius));
+            }
+        }
+    }
 
     /// <summary>The walking surface of these laid pieces (<see cref="WalkOf"/>), each piece's own, so neither their order nor
     /// a piece beside them changes another's.</summary>
     public void AddWalks(List<StructurePiece> pieces, List<StairSupport.Walk> walks) => Walked(pieces, (_, walk) => walks.Add(walk), RoadRules.OfNetwork);
 
-    /// <summary>The walks of the buildable bridges' pieces in each near zone (<see cref="AddWalks"/>), zone by zone.</summary>
+    /// <summary>The walks of the buildable bridges' pieces in each near zone (<see cref="AddWalks"/>), zone by zone, plus the
+    /// open/claimed bridge job build-envelope corridors so vegetation stays clear across withheld spans.</summary>
     public void AddWalksNear(IReadOnlyList<Vector2s> near, System.Func<Vector2s, List<StructurePiece>?> buildable, List<StairSupport.Walk> walks)
     {
         foreach (Vector2s zone in near)
             if (buildable(zone) is { } pieces) AddWalks(pieces, walks);
+        if (!BridgeJobRegistry.HasUncompletedJobs) return;
+        var nearSet = new HashSet<Vector2s>(near);
+        foreach (BridgeJobRecord job in BridgeJobRegistry.UncompletedSnapshot())
+        {
+            Vector2s[] jobZones = BridgeJobRegistry.GetCorridorZones(job);
+            bool touches = false, excluded = false;
+            foreach (Vector2s z in jobZones)
+            {
+                if (NetworkCutoff.Excludes(z)) { excluded = true; break; }
+                touches |= nearSet.Contains(z);
+            }
+            if (!touches || excluded) continue;
+            if (JobCorridorWalk(job) is StairSupport.Walk corridorWalk)
+                walks.Add(corridorWalk);
+        }
+    }
+
+    /// <summary>A bridge job's span as one walk, bank to bank along the crossing's frame (<see cref="BridgeJobEvaluator.CrossingFrame"/>),
+    /// a deck's width across and depth under its deck height.</summary>
+    private static StairSupport.Walk? JobCorridorWalk(BridgeJobRecord job)
+    {
+        BridgeJobEvaluator.CrossingFrame frame = BridgeJobEvaluator.CrossingFrame.Of(job.FromBank2D, job.ToBank2D);
+        if (!frame.Valid) return null;
+        float heading = StairLayout.Bearing(job.FromBank2D, job.ToBank2D);
+        float deckDepth = BridgeLayout.DeckDepth;
+        return new StairSupport.Walk(job.FromBank2D, heading, frame.Span, BridgeLayout.DeckHalfWidth * 2f,
+            job.DeckHeight - deckDepth, false, deckDepth);
     }
 
     /// <summary>Each walked piece of <paramref name="pieces"/> with its walk (<see cref="WalkOf"/>), a viaduct's deck read at its
@@ -1113,6 +1328,19 @@ public sealed partial class BridgeStructures : IStructureSource
             clearances.Add(new StructureClearance(new Vector3(middle.x, (bottom + top) / 2f, middle.y), half, walk.Heading, highest,
                 wholeOnly: true, keepsLocationRocks: false));
         }, RoadRules.OfNetwork);
+        if (!BridgeJobRegistry.HasUncompletedJobs) return;
+        foreach (BridgeJobRecord job in BridgeJobRegistry.UncompletedSnapshot())
+        {
+            if (JobCorridorWalk(job) is not StairSupport.Walk walk) continue;
+            float highest = job.DeckHeight;
+            float top = RockClearances.Top(highest);
+            float bottom = highest - BridgeLayout.DeckDepth;
+            Vector2 middle = walk.At(walk.Depth / 2f, 0f);
+            var half = new Vector3(walk.Across / 2f, (top - bottom) / 2f, walk.Depth / 2f);
+            if (Vector2.Distance(middle, c) > radius + new Vector2(half.x, half.z).magnitude) continue;
+            clearances.Add(new StructureClearance(new Vector3(middle.x, (bottom + top) / 2f, middle.y), half, walk.Heading, highest,
+                wholeOnly: true, keepsLocationRocks: false));
+        }
     }
 
     /// <summary>The longest walked piece of any kit, the Dvergr plank: how far past a probe's reach a piece's origin may stand

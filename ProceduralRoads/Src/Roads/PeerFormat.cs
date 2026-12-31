@@ -11,13 +11,15 @@ namespace ProceduralRoads;
 /// <list type="number">
 /// <item>the road network whole, or "gone" (RoadNetworkSync), and the road topology whole (RoadTopologyService, which clients ask for);</item>
 /// <item>each network package with its place among the server's networks, and why a join is held (JoinHold.HeldRpc).</item>
+/// <item>the bridge jobs record with the network and a record's change between networks (RoadNetworkSync.RecordChanged), and the
+/// road topology's overlay and link deltas (RoadTopologyService).</item>
 /// </list>
 /// A change to any of these, to a record sent with the network or to how its version is worked out is a new number, and what the older
 /// numbers are sent stays as it is.
 /// </summary>
 internal readonly struct PeerFormat
 {
-    internal const int Oldest = 1, Newest = 2;
+    internal const int Oldest = 1, Newest = 3;
 
     /// <summary>The newest format both sides speak; 0 for none.</summary>
     internal readonly int Number;
@@ -32,6 +34,7 @@ internal readonly struct PeerFormat
     internal bool GetsTheNetwork => Number >= Oldest;
     internal bool Ordered => Number >= 2;
     internal bool ToldOfHolds => Number >= 2;
+    internal bool GetsChanges => Number >= 3;
 
     /// <summary>The server: what each connected peer said (<see cref="Heard"/>).</summary>
     private static readonly Dictionary<ZRpc, PeerFormat> s_said = new();

@@ -55,14 +55,14 @@ public class PredictedLocationTests : IDisposable
         LocationLevelling.Source = c => Vector2.Distance(c, EntranceAt) < 0.5f ? Flat : null;
         _scope.WithZdos().WithNetwork(server: true);
         RoadNetworkGenerator.Reset();
-        RoadNetworkGenerator.RegisterLocation(Entrance);
+        RoadLocationsApi.RegisterLocation(Entrance);
         PlacedLocations.Reset();
         return world;
     }
 
     public void Dispose()
     {
-        RoadNetworkGenerator.UnregisterLocation(Entrance);
+        RoadLocationsApi.UnregisterLocation(Entrance);
         LocationLevelling.Source = null;
         PlacedLocations.Reset();
         RoadNetworkGenerator.Reset();

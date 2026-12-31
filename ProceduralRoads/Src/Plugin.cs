@@ -83,6 +83,7 @@ namespace ProceduralRoads
 
             // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
+            BridgeJobRegistry.SendWithTheNetwork();
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -191,6 +192,8 @@ namespace ProceduralRoads
             ManualRoads.Tick();
             RoadTopologyService.Tick();
             RoadGenerationStatusSync.Tick();
+            if (RoadLifecycleManager.WritesTheNetwork && BridgeJobRegistry.Ready)
+                BridgeJobMonitor.Tick(Time.unscaledTime, RoadRules.OfNetwork, BridgeJobsAutoCompleteEnabled);
             RoadGenerationPanel.Synchronize();
             if (DevBuild.Built && Time.unscaledTime >= m_nextWriteLine)
             {

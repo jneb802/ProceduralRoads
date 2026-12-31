@@ -19,6 +19,18 @@ namespace ProceduralRoads
         public static ConfigEntry<string> RequiredLocations = null!;
         public static ConfigEntry<bool> WeatheredStructures = null!;
         public static ConfigEntry<Toggle> GenerateAllRoadsFirst = null!;
+        public static ConfigEntry<bool> BridgeJobs = null!;
+        public static ConfigEntry<float> BridgeJobsTargetShare = null!;
+        public static ConfigEntry<int> BridgeJobsMaxPerIsland = null!;
+        public static ConfigEntry<float> BridgeJobsMinSpacingMeters = null!;
+        public static ConfigEntry<float> BridgeJobsMinSpanMeters = null!;
+        public static ConfigEntry<float> BridgeJobsMaxSpanMeters = null!;
+        public static ConfigEntry<int> BridgeJobsStarterIslandCap = null!;
+        public static ConfigEntry<bool> BridgeJobsLeaveAbutments = null!;
+        public static ConfigEntry<bool> BridgeJobsAllowViaducts = null!;
+        public static ConfigEntry<bool> BridgeJobsIncludeShallowPools = null!;
+        public static ConfigEntry<BridgeJobPortLinkPolicy> BridgeJobsCutPortLinks = null!;
+        public static ConfigEntry<bool> BridgeJobsAutoComplete = null!;
 
         /// <summary>When a generation entry takes effect, said in each one's description (the one home of that sentence).</summary>
         private const string NextGeneration = " Takes effect the next time roads are generated: a new world's first load, " +
@@ -93,6 +105,57 @@ namespace ProceduralRoads
                 "Off: wait only for the starter island before playing or joining. Other islands build in the background, nearest first. " +
                 "On: build every island before play. IncludeExplored always builds every island first. " +
                 "This applies when roads are first generated. A saved queue always resumes in the background." + ServerValue);
+
+            BridgeJobConfig bj = RoadRules.Default.BridgeJobs;
+            BridgeJobs = config.Bind("BridgeJobs", "BridgeJobs", bj.Enabled,
+                "Leave selected river crossings as player-buildable bridge jobs (deck withheld, approaches graded, span kept clear). " +
+                "Off by default. Does not alter road routes, stairs, or crossing placement." + NextGeneration + ServerValue);
+
+            BridgeJobsTargetShare = config.Bind("BridgeJobs", "BridgeJobsTargetShare", bj.TargetShare,
+                new ConfigDescription("Target fraction of eligible crossings per island left as bridge jobs." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<float>(0f, 1f)));
+
+            BridgeJobsMaxPerIsland = config.Bind("BridgeJobs", "BridgeJobsMaxPerIsland", bj.MaxPerIsland,
+                new ConfigDescription("Maximum number of bridge jobs selected on any single island." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<int>(0, 50)));
+
+            BridgeJobsMinSpacingMeters = config.Bind("BridgeJobs", "BridgeJobsMinSpacingMeters", bj.MinSpacingMeters,
+                new ConfigDescription("Minimum spacing in metres between selected bridge jobs on the same island." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<float>(0f, 5000f)));
+
+            BridgeJobsMinSpanMeters = config.Bind("BridgeJobs", "BridgeJobsMinSpanMeters", bj.MinSpanMeters,
+                new ConfigDescription("Minimum crossing span in metres eligible for a bridge job." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<float>(1f, 200f)));
+
+            BridgeJobsMaxSpanMeters = config.Bind("BridgeJobs", "BridgeJobsMaxSpanMeters", bj.MaxSpanMeters,
+                new ConfigDescription("Maximum crossing span in metres eligible for a bridge job (0 = unlimited)." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<float>(0f, 500f)));
+
+            BridgeJobsStarterIslandCap = config.Bind("BridgeJobs", "BridgeJobsStarterIslandCap", bj.StarterIslandCap,
+                new ConfigDescription("Maximum number of bridge jobs on the starter island (0 keeps the starter island fully bridged)." + NextGeneration + ServerValue,
+                    new AcceptableValueRange<int>(0, 50)));
+
+            BridgeJobsLeaveAbutments = config.Bind("BridgeJobs", "BridgeJobsLeaveAbutments", bj.LeaveAbutments,
+                "Keep grounded bank abutments/piers/footings on bridge jobs so sites read as collapsed bridges." + NextGeneration + ServerValue);
+
+            BridgeJobsAllowViaducts = config.Bind("BridgeJobs", "BridgeJobsAllowViaducts", bj.AllowViaducts,
+                "Allow tall Mistlands Dvergr viaducts to be chosen as bridge jobs (off by default)." + NextGeneration + ServerValue);
+
+            BridgeJobsIncludeShallowPools = config.Bind("BridgeJobs", "BridgeJobsIncludeShallowPools", bj.IncludeShallowPools,
+                "Allow shallow standing-pool footbridges to be chosen as bridge jobs (off by default)." + NextGeneration + ServerValue);
+
+
+            BridgeJobsCutPortLinks = config.Bind("BridgeJobs", "BridgeJobsCutPortLinks", bj.CutPortLinks,
+                "Policy for crossings that are the only road link to a port: Prefer (boost priority), Allow (default, neutral; " +
+                "required-location bonus unchanged), or Never (exclude port-only crossings so wagon travel to ports stays open)." + NextGeneration + ServerValue);
+
+            BridgeJobsAutoComplete = config.Bind("BridgeJobs", "BridgeJobsAutoComplete", BridgeJobConfig.AutoCompleteDefault,
+                "Automatically complete open or claimed bridge jobs on the server when player-built pieces pass bridge evaluation. " +
+                "Set false when an external quest mod owns bridge job completion." + ServerValue);
+
+            config.SettingChanged += (_, _) => GenerationSettingsChanged();
+            config.ConfigReloaded += (_, _) => GenerationSettingsChanged();
+            GenerationSettingsChanged();
         }
 
         /// <summary>The .cfg's generation entries put on <paramref name="rules"/>: the one reader of their values, called only through
@@ -108,7 +171,35 @@ namespace ProceduralRoads
             RequiredLocations = RequiredLocations != null ? LocationNames.Parse(RequiredLocations.Value) : rules.RequiredLocations,
             Weathered = WeatheredStructures != null ? WeatheredStructures.Value : rules.Weathered,
             GenerateAllRoadsFirst = GenerateAllRoadsFirst != null ? GenerateAllRoadsFirst.Value == Toggle.On : rules.GenerateAllRoadsFirst,
+            BridgeJobs = rules.BridgeJobs with
+            {
+                Enabled = BridgeJobs != null ? BridgeJobs.Value : rules.BridgeJobs.Enabled,
+                TargetShare = BridgeJobsTargetShare != null ? BridgeJobsTargetShare.Value : rules.BridgeJobs.TargetShare,
+                MaxPerIsland = BridgeJobsMaxPerIsland != null ? BridgeJobsMaxPerIsland.Value : rules.BridgeJobs.MaxPerIsland,
+                MinSpacingMeters = BridgeJobsMinSpacingMeters != null ? BridgeJobsMinSpacingMeters.Value : rules.BridgeJobs.MinSpacingMeters,
+                MinSpanMeters = BridgeJobsMinSpanMeters != null ? BridgeJobsMinSpanMeters.Value : rules.BridgeJobs.MinSpanMeters,
+                MaxSpanMeters = BridgeJobsMaxSpanMeters != null ? BridgeJobsMaxSpanMeters.Value : rules.BridgeJobs.MaxSpanMeters,
+                StarterIslandCap = BridgeJobsStarterIslandCap != null ? BridgeJobsStarterIslandCap.Value : rules.BridgeJobs.StarterIslandCap,
+                LeaveAbutments = BridgeJobsLeaveAbutments != null ? BridgeJobsLeaveAbutments.Value : rules.BridgeJobs.LeaveAbutments,
+                AllowViaducts = BridgeJobsAllowViaducts != null ? BridgeJobsAllowViaducts.Value : rules.BridgeJobs.AllowViaducts,
+                IncludeShallowPools = BridgeJobsIncludeShallowPools != null ? BridgeJobsIncludeShallowPools.Value : rules.BridgeJobs.IncludeShallowPools,
+                CutPortLinks = BridgeJobsCutPortLinks != null ? BridgeJobsCutPortLinks.Value : rules.BridgeJobs.CutPortLinks,
+            },
         };
+
+        /// <summary>Live server setting for automatic bridge job completion, the one home of that switch: reads
+        /// <see cref="BridgeJobsAutoComplete"/> on every check, <see cref="BridgeJobConfig.AutoCompleteDefault"/> when it is not
+        /// bound (the unit suite). Not saved with the network: a server changes it at any time.</summary>
+        internal static bool BridgeJobsAutoCompleteEnabled =>
+            BridgeJobsAutoComplete != null ? BridgeJobsAutoComplete.Value : BridgeJobConfig.AutoCompleteDefault;
+
+        private static int s_generationSettingsVersion;
+
+        /// <summary>Changes whenever a value of a bound .cfg changes, the .cfg is read again, or the entries are bound
+        /// (<see cref="BindGenerationSettings"/>): the one signal that a record <see cref="RoadRules.FromConfig"/> built is stale.</summary>
+        internal static int GenerationSettingsVersion => System.Threading.Volatile.Read(ref s_generationSettingsVersion);
+
+        private static void GenerationSettingsChanged() => System.Threading.Interlocked.Increment(ref s_generationSettingsVersion);
 
         /// <summary>The 1.x settings 2.0 removed: a 1.x player's .cfg still holds them, and BepInEx writes a key no entry binds back
         /// into the file forever, with no description, so the file would show a setting that does nothing.</summary>

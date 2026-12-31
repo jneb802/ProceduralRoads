@@ -17,7 +17,29 @@ public class GenerationConfigurationTests
     {
         using var config = new TestConfig();
         var keys = config.File.Keys.Select(k => k.Section + "." + k.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        Assert.Equal(new[] { "Locations.CustomLocations", "Locations.ExcludedDestinationBiomes", "Locations.RequiredLocations", "Roads.GenerateAllRoadsFirst", "Roads.IslandRoadPercentage", "Roads.IslandSelectionMode", "Roads.WorldDestinationBudget", "Structures.Weathered" }, keys);
+        Assert.Equal(new[]
+        {
+            "BridgeJobs.BridgeJobs",
+            "BridgeJobs.BridgeJobsAllowViaducts",
+            "BridgeJobs.BridgeJobsAutoComplete",
+            "BridgeJobs.BridgeJobsCutPortLinks",
+            "BridgeJobs.BridgeJobsIncludeShallowPools",
+            "BridgeJobs.BridgeJobsLeaveAbutments",
+            "BridgeJobs.BridgeJobsMaxPerIsland",
+            "BridgeJobs.BridgeJobsMaxSpanMeters",
+            "BridgeJobs.BridgeJobsMinSpacingMeters",
+            "BridgeJobs.BridgeJobsMinSpanMeters",
+            "BridgeJobs.BridgeJobsStarterIslandCap",
+            "BridgeJobs.BridgeJobsTargetShare",
+            "Locations.CustomLocations",
+            "Locations.ExcludedDestinationBiomes",
+            "Locations.RequiredLocations",
+            "Roads.GenerateAllRoadsFirst",
+            "Roads.IslandRoadPercentage",
+            "Roads.IslandSelectionMode",
+            "Roads.WorldDestinationBudget",
+            "Structures.Weathered",
+        }, keys);
     }
 
     /// <summary>The settings decided away before release are not bound (an old config's entry is an ignored orphan): the search
@@ -52,6 +74,12 @@ public class GenerationConfigurationTests
         ProceduralRoadsPlugin.WeatheredStructures.Value = false;
         Assert.False(RoadRules.Default.GenerateAllRoadsFirst);
         ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.On;
+        ProceduralRoadsPlugin.BridgeJobs.Value = true;
+        ProceduralRoadsPlugin.BridgeJobsTargetShare.Value = 0.5f;
+        ProceduralRoadsPlugin.BridgeJobsMaxPerIsland.Value = 4;
+        ProceduralRoadsPlugin.BridgeJobsStarterIslandCap.Value = 0;
+        ProceduralRoadsPlugin.BridgeJobsCutPortLinks.Value = BridgeJobPortLinkPolicy.Never;
+        ProceduralRoadsPlugin.BridgeJobsAutoComplete.Value = false;
         var rules = ProceduralRoadsPlugin.Configured(RoadRules.Default);
         Assert.Equal(LocationNames.Parse("Port,port"), rules.RequiredLocations);
         Assert.Equal(71, rules.IslandRoadPercentage);
@@ -59,6 +87,12 @@ public class GenerationConfigurationTests
         Assert.Equal(IslandSelectionMode.LargestFirst, rules.IslandSelection);
         Assert.False(rules.Weathered);
         Assert.True(rules.GenerateAllRoadsFirst);
+        Assert.True(rules.BridgeJobs.Enabled);
+        Assert.Equal(0.5f, rules.BridgeJobs.TargetShare);
+        Assert.Equal(4, rules.BridgeJobs.MaxPerIsland);
+        Assert.Equal(0, rules.BridgeJobs.StarterIslandCap);
+        Assert.Equal(BridgeJobPortLinkPolicy.Never, rules.BridgeJobs.CutPortLinks);
+        Assert.False(ProceduralRoadsPlugin.BridgeJobsAutoCompleteEnabled);
         Assert.Equal(Heightmap.Biome.Swamp, rules.ExcludedBiomes);
         Assert.False(rules.Allows(Heightmap.Biome.Swamp));
         Assert.True(rules.Allows(Heightmap.Biome.AshLands));
@@ -71,6 +105,7 @@ public class GenerationConfigurationTests
             ExcludedBiomes = RoadRules.Default.ExcludedBiomes, CustomLocations = RoadRules.Default.CustomLocations,
             RequiredLocations = RoadRules.Default.RequiredLocations, Weathered = RoadRules.Default.Weathered,
             GenerateAllRoadsFirst = RoadRules.Default.GenerateAllRoadsFirst,
+            BridgeJobs = RoadRules.Default.BridgeJobs,
         });
         // An island alone takes the whole budget it is given.
         Assert.Equal(600, RoadNetworkSelection.Quota(10_000_000, RoadNetworkSelection.Weight(10_000_000), 1,
@@ -201,10 +236,13 @@ public class GenerationConfigurationTests
             .SelectMany(f => File.ReadAllLines(f).Select(l => (file: Path.GetFileName(f), line: l)))
             .Where(x => x.line.Contains("FromConfig()") && !x.line.TrimStart().StartsWith("//"))
             .GroupBy(x => x.file).ToDictionary(g => g.Key, g => g.Count());
-        Assert.Equal(new[] { ("ConsoleCommands.cs", 3), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1), ("RoadTopologyService.cs", 1) },
+        Assert.Equal(new[] { ("ConsoleCommands.cs", 4), ("ManualRoadCommands.cs", 3), ("PlacedLocations.cs", 1), ("Plugin.cs", 2), ("RoadGenerationProgress.cs", 1), ("RoadLocationsApi.cs", 1), ("RoadNetworkGenerator.cs", 1), ("RoadRules.cs", 1), ("RoadTopologyService.cs", 1) },
             calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)).ToArray());
 
-        var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|GenerateAllRoadsFirst)\.Value\b");
+        var valueRead = new Regex(@"\b(IslandRoadPercentage|WorldDestinationBudget|IslandSelectionMode|ExcludedDestinationBiomes|CustomLocations|RequiredLocations|GenerateAllRoadsFirst" +
+            @"|BridgeJobs|BridgeJobsTargetShare|BridgeJobsMaxPerIsland|BridgeJobsMinSpacingMeters|BridgeJobsMinSpanMeters|BridgeJobsMaxSpanMeters" +
+            @"|BridgeJobsStarterIslandCap|BridgeJobsLeaveAbutments|BridgeJobsAllowViaducts|BridgeJobsIncludeShallowPools" +
+            @"|BridgeJobsCutPortLinks|BridgeJobsAutoComplete)\.Value\b");
         var readers = Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(f => File.ReadAllLines(f).Any(l => valueRead.IsMatch(l) && !l.TrimStart().StartsWith("//")))
             .Select(Path.GetFileName).ToArray();

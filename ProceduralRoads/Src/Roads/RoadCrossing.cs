@@ -170,11 +170,15 @@ public sealed class RoadCrossing
     public static bool SameBanks(RoadCrossing a, RoadCrossing b, float radius) => SameBanks(a, b.FromBank, b.ToBank, radius);
 
     /// <summary>Whether a crossing's banks are these two, either way round, within <paramref name="radius"/>.</summary>
-    public static bool SameBanks(RoadCrossing a, Vector2 fromBank, Vector2 toBank, float radius)
+    public static bool SameBanks(RoadCrossing a, Vector2 fromBank, Vector2 toBank, float radius) =>
+        SameBanks(a.FromBank, a.ToBank, fromBank, toBank, radius);
+
+    /// <summary>Whether two bank pairs match, either way round, within <paramref name="radius"/>.</summary>
+    public static bool SameBanks(Vector2 aFrom, Vector2 aTo, Vector2 bFrom, Vector2 bTo, float radius)
     {
         float r2 = radius * radius;
-        return ((a.FromBank - fromBank).sqrMagnitude <= r2 && (a.ToBank - toBank).sqrMagnitude <= r2)
-            || ((a.FromBank - toBank).sqrMagnitude <= r2 && (a.ToBank - fromBank).sqrMagnitude <= r2);
+        return ((aFrom - bFrom).sqrMagnitude <= r2 && (aTo - bTo).sqrMagnitude <= r2)
+            || ((aFrom - bTo).sqrMagnitude <= r2 && (aTo - bFrom).sqrMagnitude <= r2);
     }
 
     /// <summary>

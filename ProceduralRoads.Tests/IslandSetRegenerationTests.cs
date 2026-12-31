@@ -1421,7 +1421,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
 
     /// <summary>A location registered or removed while a staged queue holds its run waits (its background islands' workers read
     /// the registered names, RoadNetworkGenerator.DeferWhileGenerating): the set is unchanged until the queue lets go, then
-    /// both apply in order.</summary>
+    /// both apply in order; a removal of a name that is not registered reports false.</summary>
     [Fact]
     public void ARegistrationWhileAStagedQueueHoldsWaitsUntilItLetsGo()
     {
@@ -1431,9 +1431,11 @@ public sealed class IslandSetRegenerationTests : IDisposable
         Assert.True(StagedIslands.Holds);
         try
         {
-            RoadNetworkGenerator.RegisterLocation("StagedHoldProbeA");
-            RoadNetworkGenerator.RegisterLocation("StagedHoldProbeB");
-            RoadNetworkGenerator.UnregisterLocation("StagedHoldProbeB");
+            RoadLocationsApi.RegisterLocation("StagedHoldProbeA");
+            RoadLocationsApi.RegisterLocation("StagedHoldProbeB");
+            Assert.True(RoadLocationsApi.UnregisterLocation("StagedHoldProbeB"));
+            Assert.False(RoadLocationsApi.UnregisterLocation("StagedHoldProbeNever"));
+            Assert.False(RoadLocationsApi.UnregisterRequiredLocation("StagedHoldProbeA"));
             Assert.DoesNotContain("StagedHoldProbeA", RoadNetworkGenerator.GetRegisteredLocations());
             Assert.DoesNotContain("StagedHoldProbeB", RoadNetworkGenerator.GetRegisteredLocations());
             while (StagedIslands.Holds) { StagedIslands.Tick(Array.Empty<(float x, float z)>()); System.Threading.Thread.Yield(); }
@@ -1443,7 +1445,7 @@ public sealed class IslandSetRegenerationTests : IDisposable
         finally
         {
             RoadNetworkGenerator.Reset();
-            RoadNetworkGenerator.UnregisterLocation("StagedHoldProbeA");
+            RoadLocationsApi.UnregisterLocation("StagedHoldProbeA");
         }
     }
 

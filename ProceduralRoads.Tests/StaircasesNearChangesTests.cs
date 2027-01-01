@@ -104,6 +104,30 @@ public sealed class StaircasesNearChangesTests : IDisposable
     private RoadSpatialGrid.PlannedPath Road(float x, float z) =>
         RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(x - 20f, z), new(x, z), new(x + 20f, z) }, 4f, _world, RoadRules.Plain)!;
 
+    /// <summary>What a search dresses among places of its own is not shared with the network's plans being made meanwhile, nor theirs with it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASearchAmongItsOwnPlacesSharesNoDressing(bool searchFirst)
+    {
+        StairRun run = _runs[0];
+        string Dressed() => string.Join(";", StairStructures.Dressing(run, _world, StructureGround.Vertices(_world, RoadRules.OfNetwork), new StairSupport.Shortfall(), false)
+            .Select(p => FormattableString.Invariant($"{p.Kind} {p.Position.x:R},{p.Position.y:R},{p.Position.z:R}")));
+        string Among()
+        {
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 20f), 30f) })) return Dressed();
+        }
+        string alone = Dressed(), among = Among();
+        Assert.NotEqual(alone, among);
+        using (StairStructures.DressedOnce())
+        {
+            if (searchFirst) Assert.Equal(among, Among());
+            Assert.Equal(alone, Dressed());
+            Assert.Equal(among, Among());
+        }
+        using (StairStructures.DressedOnce()) Assert.Equal(alone, Dressed());
+    }
+
     [Theory]
     [InlineData(200f, -1)]
     [InlineData(Apart + 6f, 1)]
@@ -138,6 +162,99 @@ public sealed class StaircasesNearChangesTests : IDisposable
             }));
         OnlyReadAgain(again);
         if (takenBack) Assert.Equal(before, Read());
+    }
+
+    /// <summary>The structures planned beside a road are planned again as it is built, and again as it is undone, and no others: the first zone
+    /// built would save them as they were shaped without it, or round it. The rest are the very plans they were, and all are what planning them all afresh gives.</summary>
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void ARoadBuiltOrUndonePlansOnlyTheStructuresNearItAgain(float x, int near)
+    {
+        RoadNetworkCommitLog.Reset();
+        List<StructurePiece> Planned(StairRun run) =>
+            Enumerable.Range(-2, 24).SelectMany(x => Enumerable.Range(-3, 6).Select(z => new Vector2s(x, z)))
+            .SelectMany(zone => StructurePlans.PlanFor(zone) ?? new()).Where(p => ReferenceEquals(p.Staircase, run)).ToList();
+        static List<string> Said(IEnumerable<StructurePiece> pieces) =>
+            pieces.Select(p => FormattableString.Invariant($"{p.Prefab} {p.Position.x:R},{p.Position.y:R},{p.Position.z:R} {p.YawDegrees:R}")).ToList();
+        List<List<StructurePiece>> before = _runs.Select(Planned).ToList();
+        Assert.All(before, pieces => Assert.NotEmpty(pieces));
+
+        void OnlyNear(string when)
+        {
+            int made = KeptPlans.MadeForTests;
+            List<List<StructurePiece>> now = _runs.Select(Planned).ToList();
+            Assert.Equal((when, near < 0 ? 0 : 1), (when, KeptPlans.MadeForTests - made));
+            for (int i = 0; i < _runs.Count; i++) Assert.Equal(i != near, ReferenceEquals(before[i][0], now[i][0]));
+            StructurePlans.ForgetKept();
+            StructurePlans.InvalidatePlans();
+            Assert.Equal(now.Select(Said), _runs.Select(run => Said(Planned(run))));
+            before = _runs.Select(Planned).ToList();
+        }
+
+        RoadNetworkGenerator.AppendManualRoad(new[] { Road(x, -8f) }, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), new Vector2(x, -8f),
+            RoadSpatialGrid.RoadNetworkVersion, RoadRules.Plain);
+        OnlyNear("built");
+        Assert.True(RoadNetworkCommitLog.TryRevertCommit(RoadNetworkCommitLog.LatestRevertibleManualCommit()!.CommitId, RoadRules.Plain, out _, out string refused), refused);
+        OnlyNear("undone");
+    }
+
+    /// <summary>A player's search reads what the staircases keep it out of once, however many roads are searched for between, and again only by a road
+    /// laid near; what it reads is what a fresh reading gives.</summary>
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void OffTheIslandsOnlyTheStaircasesNearARoadAreReadAgain(float x, int near)
+    {
+        static string Said(StairKeepOut? bodies) => string.Join(";", (bodies?.Boxes ?? Array.Empty<StairKeepOut.Box>())
+            .Select(b => FormattableString.Invariant($"{b.Kind} {b.Centre.x:R},{b.Centre.y:R} {b.HalfU:R} {b.HalfV:R} {b.Low:R} {b.High:R}")));
+        List<string> Kept() => _runs.Select(run => Said(StairKeepOut.OfStaircase(run, _world, RoadRules.OfNetwork))).ToList();
+        List<string> before = Kept();
+        Assert.All(before, said => Assert.NotEmpty(said));
+        _dressed.Clear();
+        ManualRoads.ForgetSearch();
+        Assert.Equal(before, Kept());
+        Assert.Empty(_dressed);
+        RoadSpatialGrid.CommitAppend(new[] { Road(x, -8f) }, RoadSpatialGrid.RoadNetworkVersion);
+        ManualRoads.ForgetSearch();
+        List<string> after = Kept();
+        Assert.Equal(near < 0 ? Array.Empty<StairRun>() : new[] { _runs[near] }, _dressed.Distinct());
+        Assert.Equal(_runs.Select(run => Said(StairKeepOut.StaircaseBodies(run, _world, RoadRules.OfNetwork))), after);
+    }
+
+    /// <summary>A road undone after it stood (RoadSpatialGrid.CommitRevert), or added and undone as a player's game is sent it
+    /// (RoadSpatialGrid.TryApplyDeltaChain), changes the ground beside it as its append did.</summary>
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void ARoadUndoneReadsOnlyTheStaircasesNearItAgain(float x, int near)
+    {
+        List<string> before = Read();
+        StairRun[] again = near < 0 ? Array.Empty<StairRun>() : new[] { _runs[near] };
+        RoadSpatialGrid.CommitAppend(new[] { Road(x, -8f) }, RoadSpatialGrid.RoadNetworkVersion);
+        OnlyReadAgain(again);
+        NetworkDeltaCommit added = RoadNetworkCommitLog.GetCommits().Last();
+        Assert.True(RoadSpatialGrid.CommitRevert(added.AddedCellPoints, added.RaisedPoints, added.AdditionIndex, added.AddedLength, new HashSet<Vector2s>(),
+            out _, out string error), error);
+        OnlyReadAgain(again);
+        Assert.Equal(before, Read());
+    }
+
+    [Theory]
+    [InlineData(200f, -1)]
+    [InlineData(2f * Apart + 24f, 2)]
+    public void ARoadSentToAPlayerReadsOnlyTheStaircasesNearItAgain(float x, int near)
+    {
+        Read();
+        StairRun[] again = near < 0 ? Array.Empty<StairRun>() : new[] { _runs[near] };
+        RoadSpatialGrid.CommitAppend(new[] { Road(x, -8f) }, RoadSpatialGrid.RoadNetworkVersion);
+        NetworkDeltaCommit added = RoadNetworkCommitLog.GetCommits().Last();
+        // The player's game: the network before it, then the road as sent.
+        RoadSpatialGrid.Clear();
+        Read();
+        _dressed.Clear();
+        Assert.True(RoadSpatialGrid.TryApplyDeltaChain(new[] { added }, added.PostVersion, out string? error), error);
+        OnlyReadAgain(again);
     }
 
     /// <summary>A manual road's staircases taken back (StairStructures.Forget): those near them are read again, no other is, and the

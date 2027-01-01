@@ -166,9 +166,9 @@ public class CarryWadeTests : IDisposable
         var world = World();
         float ground = RoadWater.Ground(world, Shallows);
         Assert.InRange(ground, 30.2f, 30.4f);
-        Assert.Equal(RoadWater.Kind.Waded, RoadWater.At(world, Shallows));
-        Assert.False(RoadWater.BuiltDry(world, Shallows));
-        Assert.True(RoadWater.Walked(world, Shallows));
+        Assert.Equal(RoadWater.Kind.Waded, RoadWater.At(world, Shallows, TestRecord.Current));
+        Assert.False(RoadWater.BuiltDry(world, Shallows, TestRecord.Current));
+        Assert.True(RoadWater.Walked(world, Shallows, TestRecord.Current));
     }
 
     /// <summary>Along the carry's line the ground falls from the dry foot into the shallows the road already crosses: read as
@@ -179,9 +179,9 @@ public class CarryWadeTests : IDisposable
         var world = World();
         List<Vector2> line = Line();
         Assert.True(RoadWater.Ground(world, line[0]) > 36.5f, "the foot's end of the line is dry land");
-        Assert.Null(RoadStairRuns.CarryWater(world, line));
+        Assert.Null(RoadStairRuns.CarryWater(world, line, TestRecord.Current));
         // The old reading of the same points: the first refusal at the shallows, seven in all (ground 29.0 to 30.3 m).
-        List<Vector2> notBuiltDry = line.Where(p => !RoadWater.BuiltDry(world, p)).ToList();
+        List<Vector2> notBuiltDry = line.Where(p => !RoadWater.BuiltDry(world, p, TestRecord.Current)).ToList();
         Assert.Equal(7, notBuiltDry.Count);
         Assert.InRange(notBuiltDry.Min(p => RoadWater.Ground(world, p)), 29.0f, 29.1f);
         Assert.True((notBuiltDry[0] - Shallows).magnitude < 0.1f);
@@ -196,14 +196,14 @@ public class CarryWadeTests : IDisposable
         List<Vector2> line = Line();
         world.Sink = 2.5f;
         Assert.True(RoadWater.Ground(world, Shallows) < RoadConstants.DeepWaterHeight);
-        Assert.Equal(RoadWater.Kind.Deep, RoadWater.At(world, Shallows));
-        Assert.StartsWith("water: at (", RoadStairRuns.CarryWater(world, line));
-        Assert.Equal("water: at (4302.3, -3494.1)", RoadStairRuns.CarryWater(world, new[] { Shallows }));
+        Assert.Equal(RoadWater.Kind.Deep, RoadWater.At(world, Shallows, TestRecord.Current));
+        Assert.StartsWith("water: at (", RoadStairRuns.CarryWater(world, line, TestRecord.Current));
+        Assert.Equal("water: at (4302.3, -3494.1)", RoadStairRuns.CarryWater(world, new[] { Shallows }, TestRecord.Current));
 
         world.Sink = 0f;
         world.PointBiome = Heightmap.Biome.BlackForest;
         Assert.True(RoadWater.Ground(world, Shallows) < RoadConstants.ShallowWaterHeight);
-        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Shallows));
-        Assert.Equal("water: at (4302.3, -3494.1)", RoadStairRuns.CarryWater(world, line));
+        Assert.Equal(RoadWater.Kind.Shallow, RoadWater.At(world, Shallows, TestRecord.Current));
+        Assert.Equal("water: at (4302.3, -3494.1)", RoadStairRuns.CarryWater(world, line, TestRecord.Current));
     }
 }

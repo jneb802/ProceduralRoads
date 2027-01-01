@@ -83,6 +83,21 @@ public sealed class ManualRoadConnectTests : IDisposable
         Assert.Equal(forward.OrderBy(p => p.x).ThenBy(p => p.y).ToList(), forward);
     }
 
+    /// <summary>Whether a network has anything to join is known at the first point that will do, not once every point was asked.</summary>
+    [Fact]
+    public void WhetherThereIsANetworkToJoinIsKnownAtItsFirstPoint()
+    {
+        RoadSpatialGrid.Commit(Laid(new Vector2(-150f, 0f), new Vector2(150f, 0f), 40f));
+        RoadSpatialGrid.FinalizeRoadNetwork();
+        int asked = 0;
+        Assert.NotEmpty(RoadNetworkGenerator.JoinTargets(_ => { asked++; return true; }));
+        Assert.True(asked > 300);
+        asked = 0;
+        Assert.True(RoadNetworkGenerator.AnyJoinTarget(_ => { asked++; return true; }));
+        Assert.Equal(1, asked);
+        Assert.False(RoadNetworkGenerator.AnyJoinTarget(_ => false));
+    }
+
     private static RoadSpatialGrid.PlannedPath Laid(Vector2 a, Vector2 b, float h)
     {
         var points = new List<Vector2>();
@@ -268,6 +283,18 @@ public sealed class ManualRoadConnectTests : IDisposable
             done(plan, thrown);
         });
         return queued;
+    }
+
+    /// <summary>road_connect sets off from the end of a road close by, not from its middle with a stub left past it.</summary>
+    [Fact]
+    public void AnEndCloseByIsGoneOnFrom()
+    {
+        RoadSpatialGrid.Commit(Laid(new Vector2(-100f, 0f), new Vector2(20f, 0f), WorldGenerator.instance!.GetHeight(0f, 0f)));
+        RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        Assert.Equal(Connection.Built, Said(Run("road_connect 8 40").Last()));
+        List<Vector2> added = RoadNetworkCommitLog.GetCommits().Last().AddedCellPoints.ConvertAll(p => p.Point.p);
+        Assert.Contains(added, p => Vector2.Distance(p, new Vector2(20f, 0f)) < 3f);
+        Assert.DoesNotContain(added, p => p.x < 10f && p.y < 10f);
     }
 
     [Fact]
@@ -496,6 +523,47 @@ public sealed class ManualRoadConnectTests : IDisposable
             LocationWaysIn.Way way = Assert.Single(LocationWaysIn.There(RuinAt));
             Assert.Null(way.Approach);
             Assert.Same(way, LocationWaysIn.Joining(RuinAt, way, out _, TestRecord.Current));
+        }
+        finally { LocationWaysIn.Reset(); }
+    }
+
+    /// <summary>A road refused as it is built, and one torn up, leave no way into the location they joined: the next road there is
+    /// planned as if none had been, and is a way in itself.</summary>
+    [Fact]
+    public void ARoadRefusedOrTornUpLeavesNoWayIntoTheLocationItJoined()
+    {
+        var rules = RoadRules.Plain with { RoadSnap = 6f, CorridorSnap = 14f };
+        using var config = StaticOverride.Set(() => RoadRules.AmbientForTests, rules);
+        LocationWaysIn.Reset();
+        try
+        {
+            float ground = WorldGenerator.instance!.GetHeight(0f, 0f);
+            RoadSpatialGrid.Commit(Laid(new Vector2(-40f, -16f), new Vector2(40f, -16f), ground));
+            RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+            ARuin();
+            var at = RuinAt + new Vector2(RuinRadius + RoadLocationProtection.Clearance(RoadConstants.RoadWidth) * 0.5f, 0f);
+            string line = FormattableString.Invariant($"road_connect {at.x} {at.y}");
+            Assert.StartsWith("Not built yet: ", Assert.Single(Run(line)));
+            int recorded = 0;
+            RoadNetworkGenerator.ManualRoadRecordedForTests = () =>
+            {
+                recorded = LocationWaysIn.There(RuinAt).Count;
+                throw new InvalidOperationException("the build faulted");
+            };
+            try { Run(line); }
+            finally { RoadNetworkGenerator.ManualRoadRecordedForTests = null; }
+            Assert.Equal(1, recorded);
+            Assert.Empty(LocationWaysIn.There(RuinAt));
+
+            for (int i = 0; i < 2; i++)
+            {
+                if (LocationWaysIn.There(RuinAt).Count == 0 && !Run(line).Any(s => s.StartsWith("Road added: ")))
+                    Assert.Contains(Run(line), s => s.StartsWith("Road added: "));
+                Assert.Single(LocationWaysIn.There(RuinAt));
+                NetworkDeltaCommit commit = RoadNetworkCommitLog.LatestRevertibleManualCommit()!;
+                Assert.True(RoadNetworkCommitLog.TryRevertCommit(commit.CommitId, TestRecord.Current, out _, out string error), error);
+                Assert.Empty(LocationWaysIn.There(RuinAt));
+            }
         }
         finally { LocationWaysIn.Reset(); }
     }

@@ -190,7 +190,7 @@ public class LocationStructureGapTests
         Assert.False(LocationRock.ClearedOnEitherGround("rock4_coast", snaps: true));
         Assert.False(LocationRock.ClearedOnEitherGround("dvergrprops_wood_wall", snaps: true));
         RoadRockHit hit = RoadRockHit.Judged(stakes, 20f, new[] { stakes }, new HashSet<string>(), mist: true, cliffs: false,
-            locationChild: true, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true, owned: true);
+            locationChild: true, inLocationArea: true, keptOnApproach: null, piece: false, hasView: true, validView: true);
         Assert.True(hit.Clears);
         Assert.Equal(RoadRockPolicy.Taking.RemoveWhole, RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, false, hit.Size, true, hit.LocationStakes));
     }

@@ -46,6 +46,20 @@ public sealed record RoadRules
     /// <summary>A road staircase's layout: pieces a leg searches without getting nearer its goal before it gives up
     /// (RoadStairRuns.GenerationStall).</summary>
     public int StairStall { get; init; } = RoadStairRuns.GenerationStall;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadRules, RoadRules> s_butEffort = new();
+
+    /// <summary>Whether <paramref name="other"/> is the same rules but for how far their searches go (the budgets above): what stands
+    /// already is read the same under both.</summary>
+    internal bool SameButEffort(RoadRules other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        static RoadRules ButEffort(RoadRules rules) => s_butEffort.GetValue(rules, static r => r with
+        {
+            PathfindingMaxIterations = 0, ManualPathfindingMaxIterations = 0, StairLegExpansions = 0, StairTotalExpansions = 0, StairStall = 0,
+        });
+        return ButEffort(this).Equals(ButEffort(other));
+    }
     /// <summary>Whether a cell's terrain variance is read as a quadratic fit (RoadTerrainSamples).</summary>
     public bool QuadVariance { get; init; } = true;
     /// <summary>
@@ -237,6 +251,23 @@ public sealed record RoadRules
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
     public bool Allows(Heightmap.Biome biome) => (biome & ExcludedBiomes) == 0;
+
+    /// <summary>Whether a road uses the dry ground in a river's course, at or over the height a crossing lands on (RoadWater.River): a
+    /// manual road, a player's or an admin's (<see cref="OfAManualRoad"/>), never a generated one. Read as the road is planned; not saved,
+    /// for nothing that reads the laid road asks it.</summary>
+    public bool DryRiverBeds { get; init; }
+
+    /// <summary>Whether a road that goes on from another's loose end runs on at its slope there, with no level stretch at the joint
+    /// (RoadSpatialGrid.GoesOn): a manual road (<see cref="OfAManualRoad"/>), never a generated one. Read as the road is planned; not saved.</summary>
+    public bool RunsOnFromLooseEnds { get; init; }
+
+    /// <summary>Whether a bridge over water a ship sails leaves a lane for it (BridgeLayout.NavigationChannel): a generated one. A manual road's
+    /// (<see cref="OfAManualRoad"/>) is whole from bank to bank: whoever laid it chose to cross there. Said by each crossing from then on (RoadCrossing.NoBoatLane).</summary>
+    public bool BoatLanes { get; init; } = true;
+
+    /// <summary>These rules for a road laid by hand, a player's or an admin's: the one place that says what differs.</summary>
+    internal RoadRules OfAManualRoad() => DryRiverBeds && RunsOnFromLooseEnds && !BoatLanes ? this : s_manual.GetValue(this, static r => r with { DryRiverBeds = true, RunsOnFromLooseEnds = true, BoatLanes = false });
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RoadRules, RoadRules> s_manual = new();
 
     // ---- The rest of the settings tests vary: each read through its owner's accessor (Ambient), the
     // game's value here and nowhere else. ----

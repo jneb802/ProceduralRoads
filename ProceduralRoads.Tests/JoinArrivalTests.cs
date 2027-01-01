@@ -229,11 +229,11 @@ public class JoinArrivalTests : System.IDisposable
         RoadSpatialGrid.Clear();
         try
         {
-            // Existing road ending cleanly at (0, 0) and running east to (40, 0).
+            // Existing road ending cleanly at (0, 0) and running east to (100, 0).
             var road = new List<Vector2>();
-            for (int x = 0; x <= 40; x++) road.Add(new Vector2(x, 0f));
+            for (int x = 0; x <= 100; x++) road.Add(new Vector2(x, 0f));
             RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(road, road.Select(_ => 40f).ToList(),
-                4f, 40f, false));
+                4f, 100f, false));
             RoadSpatialGrid.FinalizeRoadNetwork();
 
             // 1. Direct snap check: 5 m back from the dead-end snaps right onto (0, 0); 20 m back does not.
@@ -248,7 +248,19 @@ public class JoinArrivalTests : System.IDisposable
             Vector2 joinedAt = path![path.Count - 1];
             Assert.True(Vector2.Distance(joinedAt, new Vector2(0f, 0f)) < 0.5f, $"expected join snapped to dead-end (0, 0), got {joinedAt}");
 
-            // 3. A dead-end inside a location's footprint (e.g. door arrival) is NEVER snapped onto.
+            // 3. Farther back, the stub a road joining there leaves, and its end.
+            Assert.Equal(new[] { 0f, 8f, 20f, 30f, 0f }, new[] { 0f, 8f, 20f, 30f, 40f }.Select(x => Mathf.Round(RoadSpatialGrid.StubPast(new Vector2(x, 0f), out _))));
+            RoadSpatialGrid.StubPast(new Vector2(20f, 0f), out Vector2 loose);
+            Assert.True(loose.magnitude < 0.5f, $"loose at {loose}");
+            // None where another road joins it.
+            var beside = new List<Vector2>();
+            for (int z = 0; z <= 30; z++) beside.Add(new Vector2(10f, -z));
+            RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(beside, beside.Select(_ => 40f).ToList(),
+                4f, 30f, false));
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            Assert.Equal(0f, RoadSpatialGrid.StubPast(new Vector2(16f, 0f), out _));
+
+            // 4. A dead-end inside a location's footprint (e.g. door arrival) is NEVER snapped onto.
             RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(-4f, 0f), 8f) });
             Assert.False(RoadSpatialGrid.TrySnapNearDeadEnd(new Vector2(5f, 0f), RoadPathfinder.CellSize, 40f, rules.JunctionStep, null, out _));
         }

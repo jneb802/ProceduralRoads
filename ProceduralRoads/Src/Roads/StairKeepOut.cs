@@ -939,12 +939,14 @@ internal sealed class StairKeepOut
     /// <see cref="OfStaircase"/> keeps them).</summary>
     private sealed class NetworkParts
     {
-        public readonly (WorldGenerator world, int me, long version) Key;
+        /// <summary>With what else stands there for the search asking (GoesRound.Standing).</summary>
+        public readonly (WorldGenerator world, int me, long version, object? standing) Key;
         public readonly RoadCrossing[] Laid;
         private readonly (StairKeepOut? bodies, bool solved)[] m_laid;
         private readonly (Vector2 low, Vector2 high)[] m_laidIn;
         private readonly WorldGenerator m_world;
-        private readonly RoadRules m_rules;
+        /// <summary>The rules they are read under: a walk under others, but for how long it searches, reads them again.</summary>
+        public readonly RoadRules Rules;
         public readonly StairRun[] Runs;
         private readonly int[] m_counts;
         private readonly StairKeepOut?[] m_bodies;
@@ -952,14 +954,14 @@ internal sealed class StairKeepOut
         /// by their own structure, end and region, with their road's crossings asked: kept across the sites met while the network stands.</summary>
         public readonly Dictionary<(RoadCrossing?, Vector2?, Vector2?, float?, (float, float, float, float)?), (StairKeepOut? bodies, string parts, RoadCrossing[]? mine)> Walks = new();
 
-        public NetworkParts((WorldGenerator world, int me, long version) key, WorldGenerator world, RoadRules rules)
+        public NetworkParts((WorldGenerator world, int me, long version, object? standing) key, WorldGenerator world, RoadRules rules)
         {
             Key = key;
             Laid = RoadNetworkGenerator.LaidStructures().ToArray();
             m_laid = new (StairKeepOut?, bool)[Laid.Length];
             m_laidIn = Array.ConvertAll(Laid, BridgeStructures.BoxOf);
             m_world = world;
-            m_rules = rules;
+            Rules = rules;
             IReadOnlyList<StairRun> runs = StairStructures.Runs;
             Runs = new StairRun[runs.Count];
             for (int i = 0; i < Runs.Length; i++) Runs[i] = runs[i];
@@ -980,7 +982,7 @@ internal sealed class StairKeepOut
             if (m_laid[i].solved) return m_laid[i].bodies;
             if (!ForUncachedParts && region is var (x0, z0, x1, z1)
                 && (m_laidIn[i].high.x <= x0 || m_laidIn[i].low.x >= x1 || m_laidIn[i].high.y <= z0 || m_laidIn[i].low.y >= z1)) return null;
-            m_laid[i] = (OfStructure(Laid[i], m_world, whole: true, m_rules), true);
+            m_laid[i] = (OfLaid(Laid[i], m_world, Rules), true);
             return m_laid[i].bodies;
         }
 
@@ -1049,9 +1051,9 @@ internal sealed class StairKeepOut
     private static NetworkParts NetworkPartsOf(WorldGenerator world, RoadRules rules)
     {
         int me = CrossIslandReads.Me;
-        var key = (world, me, PartsVersion(me));
+        var key = (world, me, PartsVersion(me), GoesRound.Standing);
         PartsScratch? scratch = t_network;
-        if (!ForUncachedParts && scratch?.Network is NetworkParts had && had.Key.Equals(key)) return had;
+        if (!ForUncachedParts && scratch?.Network is NetworkParts had && had.Key.Equals(key) && had.Rules.SameButEffort(rules)) return had;
         var made = new NetworkParts(key, world, rules);
         if (!ForUncachedParts)
         {
@@ -1069,6 +1071,7 @@ internal sealed class StairKeepOut
         IslandMemos.Reset();
         s_supports.Clear();
         s_staircases.Clear();
+        s_readOnce = new();
         s_unions.Clear();
         RoadStairRuns.ForgetFlightBodies();
         t_keepOutScratch?.Clear();
@@ -1303,7 +1306,11 @@ internal sealed class StairKeepOut
         static int B(float v) => TerrainFingerprint.Bits(v);
         var key = (B(crossing.FromBank.x), B(crossing.FromBank.y), B(crossing.ToBank.x), B(crossing.ToBank.y), B(crossing.Width), B(deck), crossing.RaiseAtMost);
         var models = IslandMemos.For(world, rules).Models;
-        return models.TryGet(key, out StairKeepOut? known) ? known : models.Add(key, BridgeStructures.UnderDeckOf(crossing, world, BridgeStructures.Drawn(crossing, world, rules), rules)?.Bodies);
+        if (models.TryGet(key, out StairKeepOut? known)) return known;
+#if ROADS_TESTS
+        WorkedOutForTests?.Invoke((key, false), rules);
+#endif
+        return models.Add(key, BridgeStructures.UnderDeckOf(crossing, world, BridgeStructures.Drawn(crossing, world, rules), rules)?.Bodies);
     }
 
     /// <summary><see cref="DeckModel"/> of the deck <paramref name="d"/>: its bodies, or null for none.</summary>
@@ -1494,6 +1501,61 @@ internal sealed class StairKeepOut
     /// <summary>How many of <see cref="s_unions"/> are kept before it is emptied: a cache's size, no rule.</summary>
     private const int UnionsKept = 64;
 
+    /// <summary>Reads the bodies of every structure and staircase laid that this thread sees, so the first staircase or bridge planned beside them
+    /// does not wait for all of them (<see cref="NetworkParts"/>).</summary>
+    internal static void ReadStructures(WorldGenerator world, RoadRules rules)
+    {
+        foreach (RoadCrossing laid in RoadNetworkGenerator.LaidStructures())
+        {
+            RoadLifecycleManager.ThrowIfCancellationRequested();
+            OfLaid(laid, world, rules);
+        }
+        foreach (StairRun run in StairStructures.Runs)
+        {
+            RoadLifecycleManager.ThrowIfCancellationRequested();
+            OfStaircase(run, world, rules);
+        }
+    }
+
+    /// <summary>The bodies, whole, of the structure laid at <paramref name="laid"/>: an island's own are its memos' (<see cref="OfStructure"/>).</summary>
+    private static StairKeepOut? OfLaid(RoadCrossing laid, WorldGenerator world, RoadRules rules) =>
+        !BridgeStructures.HasDeck(laid) ? null
+        : ReadOnce(laid, world, rules, BridgeStructures.StandsAsPlanned, static (at, w, r) => Built(at, w, r), out StairKeepOut? bodies) ? bodies
+        : OfStructure(laid, world, whole: true, rules);
+
+    /// <summary>Off the islands, the bodies of what is laid are read once for every search however long it runs, and again only where it or something
+    /// round it changed (<paramref name="standing"/>), other places standing there for the search among it: a player's searches end their memos with every road, and a staircase's search with no corridor
+    /// asks for all there is. False on an island, and while one is generated (its roads are stored uncounted).</summary>
+    private static bool ReadOnce<T>(T laid, WorldGenerator world, RoadRules rules, Func<T, Func<bool>> standing, Func<T, WorldGenerator, RoadRules, StairKeepOut?> read,
+        out StairKeepOut? bodies) where T : class
+    {
+        bodies = null;
+        if (CrossIslandReads.Me != 0 || RoadNetworkGenerator.IsGenerating) return false;
+        // Nothing that reads what is laid asks what a road laid by hand is planned with besides (RoadRules.OfAManualRoad), nor how long a search runs.
+        rules = rules.OfAManualRoad();
+        var slot = s_readOnce.GetValue(laid, static _ => new System.Runtime.CompilerServices.StrongBox<LaidRead?>());
+        LaidRead? had = System.Threading.Volatile.Read(ref slot.Value);
+        if (had == null || !ReferenceEquals(had.World, world) || !had.Rules.SameButEffort(rules) || !had.Stands())
+        {
+#if ROADS_TESTS
+            System.Threading.Interlocked.Increment(ref ReadForTests);
+#endif
+            Func<bool> stands = standing(laid);
+            System.Threading.Volatile.Write(ref slot.Value, had = new LaidRead(world, rules, stands, read(laid, world, rules)));
+        }
+        bodies = had.Bodies;
+        return true;
+    }
+
+    private static volatile System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<LaidRead?>> s_readOnce = new();
+
+#if ROADS_TESTS
+    /// <summary>How many times what is laid was read (<see cref="ReadOnce"/>), not taken as it stood.</summary>
+    internal static int ReadForTests;
+#endif
+
+    private sealed record LaidRead(WorldGenerator World, RoadRules Rules, Func<bool> Stands, StairKeepOut? Bodies);
+
     /// <summary>The bodies of the structure at <paramref name="crossing"/> as its solve builds them now (<see cref="Built"/>), kept
     /// until the island that asked is built (<see cref="IslandMemos"/>); null where it lays nothing.</summary>
     internal static StairKeepOut? OfStructure(RoadCrossing crossing, WorldGenerator world, bool whole, RoadRules rules)
@@ -1503,8 +1565,17 @@ internal sealed class StairKeepOut
         static int B(float v) => TerrainFingerprint.Bits(v);
         var key = (B(crossing.FromBank.x), B(crossing.FromBank.y), B(crossing.ToBank.x), B(crossing.ToBank.y), B(crossing.Width), B(deck), crossing.RaiseAtMost, whole);
         var structures = IslandMemos.For(world, rules).Structures;
-        return structures.TryGet(key, out StairKeepOut? known) ? known : structures.Add(key, Built(crossing, world, rules, whole));
+        if (structures.TryGet(key, out StairKeepOut? known)) return known;
+#if ROADS_TESTS
+        WorkedOutForTests?.Invoke((key, true), rules);
+#endif
+        return structures.Add(key, Built(crossing, world, rules, whole));
     }
+
+#if ROADS_TESTS
+    /// <summary>Told of each structure whose bodies are worked out (<see cref="OfStructure"/>, <see cref="DeckModel"/>), not taken as kept.</summary>
+    internal static Action<object, RoadRules>? WorkedOutForTests;
+#endif
 
     /// <summary>The bodies of the structure at <paramref name="crossing"/> as its solve builds them now, made afresh (the audit's,
     /// on the finished ground, whole; <see cref="OfStructure"/> keeps them for a generation), or null where it lays nothing. A
@@ -1553,10 +1624,11 @@ internal sealed class StairKeepOut
     /// (<see cref="OfSupports"/>); its walk too, every walking box it stores (StairRun.Clearances, the boxes
     /// its own search was judged by: StairLayout.ClearanceOf), and its railings as its kit lays them (StairStructures.Dressing,
     /// the one call of a staircase's kit, on the finished ground as it stands: its posts and rails, StairRailing.Lay). Kept while
-    /// it has as many pieces; null for none. Its own road's staircases are not read here: they are this road's
+    /// it has as many pieces, off the islands while nothing round it changed too (<see cref="ReadOnce"/>); null for none. Its own road's staircases are not read here: they are this road's
     /// (RoadStairRuns.OverStairs).</summary>
     internal static StairKeepOut? OfStaircase(StairRun run, WorldGenerator? world, RoadRules rules)
     {
+        if (world != null && ReadOnce(run, world, rules, StairStructures.StandsAsPlanned, StaircaseBodies, out StairKeepOut? read)) return read;
         int count = run.Pieces.Count;
         if (s_staircases.TryGetValue(run, out var known) && known.count == count) return known.bodies;
         StairKeepOut? bodies = StaircaseBodies(run, world, rules);

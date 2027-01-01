@@ -174,6 +174,64 @@ public static partial class RoadRockProbe
             $"Road rocks: {probed} road points probed within {radius:F0} m{(LastGroundMisses > 0 ? $", {LastGroundMisses} on ground not known yet skipped" : "")}{(otherZone.Count > 0 ? $"; {otherZone.Count} object(s) of other zones passed over" : "")}, {hits.Count} object(s) clip the road surface{outcome}"));
     }
 
+    /// <summary>A rock in the way of a road that is planned, and whether building it takes the rock.</summary>
+    internal readonly record struct Met(GameObject Rock, bool Taken)
+    {
+#if DEBUG
+        /// <summary>What is said of it.</summary>
+        internal string Said { get; init; } = "";
+#endif
+    }
+
+    /// <summary>Looks which rocks some boxes meet of what is loaded now, a box at a time, judged as the pass will once the road is built (<see cref="RunPass"/>) and left as
+    /// they are, whoever owns them now (<see cref="RoadRockPolicy.LeftToItsOwner"/> is the pass's to ask).</summary>
+    internal sealed class Looking
+    {
+        private const bool Mist = RoadRockPolicy.PassClearsMistlandsRocks, Cliffs = RoadRockPolicy.PassClearsMistlandsCliffs;
+        private readonly IReadOnlyList<RockClearance> m_boxes;
+        private readonly HashSet<Vector2s>? m_opened;
+        private readonly Dictionary<GameObject, RoadRockHit> m_hits = new();
+        private readonly HashSet<GameObject> m_otherZone = new(), m_onDeck = new();
+        private HashSet<string>? m_natural;
+        private int m_next;
+
+        /// <summary><paramref name="opened"/>: the zones the road opens to the network.</summary>
+        internal Looking(IReadOnlyList<RockClearance> boxes, HashSet<Vector2s>? opened) => (m_boxes, m_opened) = (boxes, opened);
+
+        /// <summary>Looks in the next box; false where there is none left.</summary>
+        internal bool Next()
+        {
+            if (m_next >= m_boxes.Count || ZoneSystem.instance == null || ZNetScene.instance == null) return false;
+            m_natural ??= NaturalRocks(Mist, Cliffs);
+            RockClearance box = m_boxes[m_next++];
+            foreach (GameObject root in Judge(box, Mist, Cliffs, m_natural, m_hits, m_otherZone, box.KeepsLocationRocks, m_opened))
+                if (box.WholeOnly) m_onDeck.Add(root);
+            return true;
+        }
+
+        /// <summary>The rocks met so far that still stand.</summary>
+        internal List<Met> Found()
+        {
+            var met = new List<Met>();
+            foreach (var kv in m_hits)
+            {
+                RoadRockHit hit = kv.Value;
+                if (kv.Key == null) continue;
+                // Another rock, an ore's or a Location's, is in the way as well; a tree, a piece or a creature is no rock.
+                if (!hit.Listed && !hit.Clears && !LocationRock.OwnRockName(hit.Name) && kv.Key.GetComponentInChildren<MineRock>() == null
+                    && kv.Key.GetComponentInChildren<MineRock5>() == null) continue;
+                bool taken = hit.Decided(m_onDeck.Contains(kv.Key), kv.Key.GetComponent<ZNetView>() != null).taking != RoadRockPolicy.Taking.Keep;
+#if DEBUG
+                Vector3 at = kv.Key.transform.position;
+                met.Add(new Met(kv.Key, taken) { Said = System.FormattableString.Invariant($"{hit.Name} at ({at.x:F1},{at.y:F1},{at.z:F1}) size {hit.Size:F1} m -> {(taken ? hit.Verdict : "stays: " + hit.Verdict)}") });
+#else
+                met.Add(new Met(kv.Key, taken));
+#endif
+            }
+            return met;
+        }
+    }
+
     /// <summary>Whether a rock in a location area is kept on an approach to the location, as planning keeps it
     /// (<see cref="LocationRock.KeptAt"/>, the rock's box as the reader makes it): a large one
     /// (<see cref="LocationRock.LargeRock"/> or more across), any round its mouth (inside its exterior
@@ -218,12 +276,12 @@ public static partial class RoadRockProbe
     private static string? KeptOnApproachWhy(GameObject root) => KeptOnApproach(root, out string why) ? why : null;
     private static readonly System.Func<GameObject, string?> s_keptOnApproachWhy = KeptOnApproachWhy;
 
-    /// <summary>Objects the last run kept because another peer owns them: the zone is not done until they are judged by
-    /// their owner.</summary>
+    /// <summary>Objects the last run kept because another peer owns them, nobody does yet, or their network view is not valid now: the zone is not done
+    /// until they are judged by their owner.</summary>
     internal static int LastNotOwner;
 
-    /// <summary>Objects the last run kept because nobody owns them (owner 0: outside every player's active area,
-    /// RoadRockPolicy.Unowned): the zone waits for the player's zone to change.</summary>
+    /// <summary>Objects the last run kept because nobody owns them outside the active area
+    /// (RoadRockPolicy.OwnedOnlyOnceNearer): the zone waits for the player's zone to change.</summary>
     internal static int LastUnowned;
 
     private static Collider[] s_column = new Collider[64];
@@ -307,7 +365,7 @@ public static partial class RoadRockProbe
     /// (<see cref="SnappedStakesIn"/>).
     /// </summary>
     private static List<GameObject> Judge(RockClearance box, bool mist, bool cliffs,
-        HashSet<string> natural, Dictionary<GameObject, RoadRockHit> hits, HashSet<GameObject> otherZone, bool keepLocationRocks = false)
+        HashSet<string> natural, Dictionary<GameObject, RoadRockHit> hits, HashSet<GameObject> otherZone, bool keepLocationRocks = false, HashSet<Vector2s>? opened = null)
     {
         var touchedHere = new List<GameObject>();
         long t = DevBuild.Began;
@@ -341,7 +399,7 @@ public static partial class RoadRockProbe
             // removed whole, nothing of it taken there (RoadRockPolicy.OldLandOf).
             Bounds body = new Bounds(root.transform.position, Vector3.zero);
             foreach (var part in root.GetComponentsInChildren<Collider>()) body.Encapsulate(part.bounds);
-            RoadRockPolicy.OldLand oldLand = RoadRockPolicy.OldLandOf(root.transform.position, body.min, body.max);
+            RoadRockPolicy.OldLand oldLand = RoadRockPolicy.OldLandOf(root.transform.position, body.min, body.max, opened);
             hits[root] = RoadRockHit.ByOldLand(oldLand, root.name,
                 () => RoadRockPolicy.IsClearableRock(RoadRockCarve.PrefabName(root, view), RoadRockCarve.FracturedFrom()),
                 () => JudgeOne(root, view, mist, cliffs, natural, keepLocationRocks));
@@ -386,7 +444,7 @@ public static partial class RoadRockProbe
         string? keptOnApproach = inLocationArea && keepLocationRocks && !stakes ? KeptOnApproachWhy(root) : null;
         RoadRockHit hit = RoadRockHit.Judged(name, size, policyNames,
             natural, mist, cliffs, locationChild, inLocationArea, keptOnApproach,
-            piece, view != null, view != null && view.IsValid(), view != null && view.IsOwner(), structure);
+            piece, view != null, view != null && view.IsValid(), structure);
         DevBuild.AddTime(ref RoadRockStats.JudgeTicks, judging);
         return hit;
     }
@@ -408,20 +466,21 @@ public static partial class RoadRockProbe
         {
             Vector3 p = kv.Key.transform.position;
             RoadRockHit hit = kv.Value;
-            bool deck = onDeck.Contains(kv.Key) && hit.DeckTakes;
+            ZNetView? view = kv.Key.GetComponent<ZNetView>();
+            var (deck, taking, awaits) = hit.Decided(onDeck.Contains(kv.Key), view != null);
+            bool notOurs = RoadRockPolicy.LeftToItsOwner(taking, view != null, view != null && view.IsOwner());
             // Its line, for a developer: made only in a build that logs it, as every line below.
             string line = !DevBuild.Built ? "" : System.FormattableString.Invariant(
-                $"  {hit.Name} at ({p.x:F1},{p.y:F1},{p.z:F1}) size {hit.Size:F1} m -> {(!deck ? hit.Verdict : hit.FarSideInOldLand ? "through a deck: carve; " + RoadRockPolicy.FarSideNote : "through a deck: remove whole")}");
-            if (hit.Kind == RoadRockHitKind.KeepNotOwner)
+                $"  {hit.Name} at ({p.x:F1},{p.y:F1},{p.z:F1}) size {hit.Size:F1} m -> {(notOurs ? "keep: not owner" : !deck ? hit.Verdict : hit.FarSideInOldLand ? "through a deck: carve; " + RoadRockPolicy.FarSideNote : "through a deck: remove whole")}");
+            if (notOurs)
             {
-                // Nobody's (owner 0, outside the active area) is not another peer's: the zone waits for the player's zone.
-                ZNetView? keptView = kv.Key.GetComponent<ZNetView>();
-                ZDO? zdo = keptView != null && keptView.IsValid() ? keptView.GetZDO() : null;
-                if (zdo != null && RoadRockPolicy.Unowned(zdo.GetOwner())) LastUnowned++;
+                // Nobody's outside the active area is not another peer's: the zone waits for the player's zone.
+                ZDO? zdo = view!.IsValid() ? view.GetZDO() : null;
+                if (zdo != null && RoadRockPolicy.OwnedOnlyOnceNearer(zdo.GetOwner(), !ZNetScene.OutsideActiveArea(p, RoadRockClearing.PlayerZone()))) LastUnowned++;
                 else LastNotOwner++;
             }
-            switch (RoadRockPolicy.HowTaken(hit.Clears, hit.DeckTakes, onDeck.Contains(kv.Key), hit.Size,
-                        kv.Key.GetComponent<ZNetView>() != null, hit.LocationStakes, hit.Structure, hit.FarSideInOldLand))
+            else if (awaits) LastNotOwner++;
+            switch (notOurs ? RoadRockPolicy.Taking.Keep : taking)
             {
                 case RoadRockPolicy.Taking.Carve:
                     if (deferCarves != null)
@@ -506,6 +565,8 @@ public static partial class RoadRockProbe
     {
         // What stands on it goes with it, read while its colliders still hold it up.
         TakeWhatRestsOn(root);
+        if (RoadNetworkCommitLog.HasActiveCommits)
+            RecordRemovedWholeRock(root);
         // ZNetScene.Destroy only schedules destruction: switch the colliders off now, so no
         // carve later in this pass sees a rock that is about to vanish holding the road.
         foreach (var c in root.GetComponentsInChildren<Collider>()) c.enabled = false;
@@ -514,6 +575,29 @@ public static partial class RoadRockProbe
         DevBuild.Add(ref RoadRockStats.Removed);
         Log("Road rocks:" + line + "; removed whole");
         return 1;
+    }
+
+    private static float WholeRockAttachSearchRadius(GameObject root)
+    {
+        float margin = RoadRockCarve.WidestRoadHalfWidth + RoadNetworkCommitLog.UndoRoadClearanceMargin;
+        Collider[] parts = root.GetComponentsInChildren<Collider>();
+        if (parts.Length == 0) return margin;
+        Bounds b = parts[0].bounds;
+        for (int i = 1; i < parts.Length; i++) b.Encapsulate(parts[i].bounds);
+        Vector3 p = root.transform.position;
+        float offset = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(b.center.x, b.center.z));
+        return offset + new Vector2(b.extents.x, b.extents.z).magnitude + margin;
+    }
+
+    private static void RecordRemovedWholeRock(GameObject root)
+    {
+        ZNetView? view = root.GetComponent<ZNetView>();
+        ZDO? zdo = view != null && view.IsValid() ? view.GetZDO() : null;
+        if (zdo == null || PlayerChanges.IsPlayers(zdo) || zdo.GetInt(StructurePlans.MarkerHash) == 1) return;
+        float radius = WholeRockAttachSearchRadius(root);
+        RoadNetworkCommitLog.RecordCarvedRock(RockUndoKind.RemovedWhole, zdo.GetPrefab(),
+            root.transform.position, root.transform.rotation, root.transform.localScale,
+            zdo.m_uid, zdo.GetString(ZDOVars.s_health), searchRadius: radius);
     }
 
     private static HashSet<string>? s_vegetation;
@@ -592,6 +676,11 @@ public static partial class RoadRockProbe
                 LogOnce(Resting(name, at, rock) + " -> keep: " + kept);
                 continue;
             }
+            if (RoadNetworkCommitLog.HasActiveCommits && view.GetZDO() is ZDO vegZdo && !PlayerChanges.IsPlayers(vegZdo))
+                RoadNetworkCommitLog.RecordClearedVegetation(vegZdo.GetPrefab(), veg.transform.position,
+                    veg.transform.rotation, veg.transform.localScale, wasTurnedLog: false,
+                    previousRotation: veg.transform.rotation, originalZdoId: vegZdo.m_uid,
+                    searchRadius: WholeRockAttachSearchRadius(rock));
             foreach (var c in own) c.enabled = false;
             ZNetScene.instance.Destroy(veg);
             DevBuild.Add(ref RoadRockStats.RemovedWithRocks);

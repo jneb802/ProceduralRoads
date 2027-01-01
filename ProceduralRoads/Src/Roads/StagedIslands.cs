@@ -149,9 +149,9 @@ internal static class StagedIslands
             return;
         }
         if (record == null) return;
-        if (record.NetworkVersion != RoadSpatialGrid.RoadNetworkVersion)
+        if (record.NetworkVersion != RoadSpatialGrid.VersionOfPointsAlone())
         {
-            log.LogWarning($"Staged generation not resumed: the saved queue was saved for road network {record.NetworkVersion}, not this one ({RoadSpatialGrid.RoadNetworkVersion}); it is cleared at the next save");
+            log.LogWarning($"Staged generation not resumed: the saved queue was saved for road network {record.NetworkVersion}, not this one ({RoadSpatialGrid.VersionOfPointsAlone()}); it is cleared at the next save");
             s_finished = true;
             DeleteCheckpoints();
             return;
@@ -427,13 +427,14 @@ internal static class StagedIslands
         : null);
 
     /// <summary>
-    /// Pauses any background island(s) currently being built so a manual road on a finished island can run safely without
+    /// Pauses any background island(s) currently being built so a manual road on a finished island, or the undo of one, can run safely without
     /// concurrent writes to shared stores, keeping their checkpoints on the disk so they resume once the manual road finishes.
     /// Returns a player-facing status line when the manual road must wait for background island(s) to finish stopping and
     /// draining, or null when no background island is building and any pending forgets have drained (ready immediately).
     /// Throws if a non-pausable staged state holds (<see cref="ManualRoadNonPausableRefusal"/>). Main thread.
     /// </summary>
-    internal static string? PauseForManualRoad()
+    /// <param name="what">What waits, as the line names it.</param>
+    internal static string? PauseForManualRoad(string what = "your road")
     {
         if (ManualRoadNonPausableRefusal is string blocked) throw new System.InvalidOperationException(blocked);
         ForgetWaiting();
@@ -451,14 +452,14 @@ internal static class StagedIslands
         if (pausing.Count > 0)
         {
             string line = pausing.Count == 1
-                ? $"Pausing background island {pausing[0]} at its checkpoint to plan your manual road..."
-                : $"Pausing background islands {string.Join(", ", pausing)} at their checkpoints to plan your manual road...";
+                ? $"Pausing background island {pausing[0]} at its checkpoint for {what}..."
+                : $"Pausing background islands {string.Join(", ", pausing)} at their checkpoints for {what}...";
             ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Manual road: {line}");
             return line + " road_mark cancel stops it.";
         }
         string waitLine = finishing.Count == 1
-            ? $"Finishing background island {finishing[0]} before planning your manual road..."
-            : $"Finishing background islands {string.Join(", ", finishing)} before planning your manual road...";
+            ? $"Finishing background island {finishing[0]} before {what}..."
+            : $"Finishing background islands {string.Join(", ", finishing)} before {what}...";
         ProceduralRoadsPlugin.ProceduralRoadsLogger.LogInfo($"Manual road: {waitLine}");
         return waitLine + " road_mark cancel stops it.";
     }
@@ -691,7 +692,7 @@ internal static class StagedIslands
             return new StagedQueueRecord.Waiting(place + 1, island.Island.Center, island.Island.CellCount, shares[place],
                 island.Locations, island.Candidates);
         }).ToList();
-        return new StagedQueueRecord(RoadSpatialGrid.RoadNetworkVersion, work.Rules, work.Islands.Count, waiting,
+        return new StagedQueueRecord(RoadSpatialGrid.VersionOfPointsAlone(), work.Rules, work.Islands.Count, waiting,
             // One that failed and is not let go of yet (LetGoOf) waits.
             work.FailedIslands.Select(f => f.number).Where(n => !later.Contains(n - 1)).OrderBy(n => n).ToList(),
             s_explored.OrderBy(z => z.x).ThenBy(z => z.y).ToList());
@@ -1241,6 +1242,11 @@ internal static class StagedIslands
         ForgetAll(folded => !folded || !others);
     }
 
+    private static bool s_forgot;
+    /// <summary>Whether islands were forgotten (<see cref="ForgetAll"/>) since this was last asked: a manual road that waited for
+    /// it is built the frame after, not in the same one.</summary>
+    internal static bool TakeForgot() { bool forgot = s_forgot; s_forgot = false; return forgot; }
+
     /// <summary>Every waiting island <paramref name="now"/> takes (whether its publish had folded) forgotten, in one pass over the network however many they are
     /// (RoadNetworkGenerator.ForgetStagedIslands): a road built while several islands are being built stops them all at once.</summary>
     private static void ForgetAll(System.Func<bool, bool> now)
@@ -1260,6 +1266,7 @@ internal static class StagedIslands
             catch (System.Exception error) when (error is not System.OutOfMemoryException) { Unforgotten(left.Key, error); }
         }
         if (going.Count == 0) return;
+        s_forgot = true;
         try
         {
             RoadNetworkGenerator.ForgetStagedIslands(going);

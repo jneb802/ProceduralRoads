@@ -50,8 +50,9 @@ public static class NetworkCutoff
     /// <summary>The zones the save said were generated when this world was loaded; null until known.</summary>
     private static HashSet<Vector2s>? s_generatedAtLoad;
 
-    /// <summary>The zones automatic writers leave alone, for the network in memory.</summary>
-    private static HashSet<Vector2s> s_excluded = new();
+    /// <summary>The zones automatic writers leave alone, for the network in memory. Replaced whole on every change: workers read it, each
+    /// question from the one set it took.</summary>
+    private static volatile HashSet<Vector2s> s_excluded = new();
 
     /// <summary>Whether this world has had a network in place this session.</summary>
     private static bool s_hadNetwork;
@@ -83,6 +84,13 @@ public static class NetworkCutoff
     }
 
     private static volatile Planning s_planning = Planning.None;
+    /// <summary>Count of active thread-scoped planning overrides (<see cref="AvoidWhilePlanning"/>); 0 on the fast path.</summary>
+    private static volatile int s_threadOverridesActive;
+    /// <summary>Per-thread planning override installed by <see cref="AvoidWhilePlanning"/> so concurrent preview, verify, and staged workers never interfere.</summary>
+    [ThreadStatic] private static Planning? t_planningOverride;
+
+    private static Planning ActivePlanning =>
+        s_threadOverridesActive > 0 && t_planningOverride is { } ov ? ov : s_planning;
 
     /// <summary>
     /// How far, in metres, a road fades in from the edge of a zone left as it is. At that edge the
@@ -106,7 +114,7 @@ public static class NetworkCutoff
     /// </summary>
     public static bool Avoids(Vector2s zone)
     {
-        HashSet<Vector2s> avoided = s_planning.Zones;
+        HashSet<Vector2s> avoided = ActivePlanning.Zones;
         return avoided.Count > 0 && avoided.Contains(zone);
     }
 
@@ -114,10 +122,14 @@ public static class NetworkCutoff
     public static bool Avoids(Vector3 point) => Avoids(ZoneSystem.GetZone(point));
 
     /// <summary>Whether the network being planned goes round any zone (<see cref="Avoids"/>).</summary>
-    public static bool AvoidsAny => s_planning.Zones.Count > 0;
+    public static bool AvoidsAny => ActivePlanning.Zones.Count > 0;
 
-    /// <summary>Identity token for the current planning-zone snapshot (<see cref="s_planning"/>, replaced whole on every change).</summary>
-    internal static object PlanningStamp => s_planning;
+    /// <summary>What the road being planned goes round, as one object: the network's own zones (<see cref="NetworkPlanning"/>, swapped whole on every change), or all a
+    /// road planned outside generation goes round on this thread (<see cref="GoesRound"/>). What is remembered of a search is told apart by it.</summary>
+    internal static object PlanningStamp => GoesRound.Now(s_planning);
+    /// <summary><see cref="PlanningStamp"/> for an answer that holds for itself what it read of the keep-outs (RoadLocationProtection.LineRead).</summary>
+    internal static object PlanningStampButKeepOuts => GoesRound.NowButKeepOuts(s_planning);
+    internal static object NetworkPlanning => s_planning;
 
     /// <summary>
     /// The zones of <paramref name="written"/> (every zone a road's whole footprint writes, ManualRoads.ZonesReached) that the
@@ -129,7 +141,7 @@ public static class NetworkCutoff
     /// </summary>
     public static List<Vector2s> Protected(IEnumerable<Vector2s> written)
     {
-        HashSet<Vector2s> avoided = s_planning.Zones;
+        HashSet<Vector2s> avoided = ActivePlanning.Zones;
         var protectedZones = new List<Vector2s>();
         if (avoided.Count == 0) return protectedZones;
         foreach (Vector2s zone in written)
@@ -151,15 +163,17 @@ public static class NetworkCutoff
 
     /// <summary>Whether automatic writers leave any zone the box from <paramref name="min"/> to <paramref name="max"/> (x, z)
     /// touches as it is (<see cref="Excludes"/>): an object whose body reaches such a zone is left whole. Allocates nothing
-    /// (asked per rock and per chunk by the rock pass): the zones <see cref="ZonesOver"/> lists, walked in place.</summary>
-    public static bool ExcludesAny(Vector2 min, Vector2 max)
+    /// (asked per rock and per chunk by the rock pass): the zones <see cref="ZonesOver"/> lists, walked in place. But for the zones a
+    /// manual road not built yet would open (<paramref name="opened"/>, see <see cref="Admit"/>).</summary>
+    public static bool ExcludesAny(Vector2 min, Vector2 max, HashSet<Vector2s>? opened = null)
     {
-        if (!Current || s_excluded.Count == 0) return false;
+        HashSet<Vector2s> excluded = s_excluded;
+        if (!Current || excluded.Count == 0) return false;
         Vector2s low = ZoneSystem.GetZone(new Vector3(min.x, 0f, min.y));
         Vector2s high = ZoneSystem.GetZone(new Vector3(max.x, 0f, max.y));
         for (int x = low.x; x <= high.x; x++)
             for (int y = low.y; y <= high.y; y++)
-                if (s_excluded.Contains(new Vector2s((short)x, (short)y))) return true;
+                if (excluded.Contains(new Vector2s((short)x, (short)y)) && opened?.Contains(new Vector2s((short)x, (short)y)) != true) return true;
         return false;
     }
 
@@ -174,7 +188,7 @@ public static class NetworkCutoff
     /// </summary>
     public static bool AvoidsSegment(Vector2 a, Vector2 b, Vector2? start, Vector2? end)
     {
-        Planning planning = s_planning;
+        Planning planning = ActivePlanning;
         HashSet<Vector2s> avoided = planning.Zones;
         if (avoided.Count == 0) return false;
         float margin = Mathf.Max(0f, planning.Margin);
@@ -216,15 +230,26 @@ public static class NetworkCutoff
     }
 
     /// <summary>
-    /// For one manual road's planning (main thread, no generation running): its search and straightening go round
-    /// <paramref name="zones"/>, keeping <paramref name="margin"/> metres from them so the road's levelling stays out
-    /// too, except in the zones its own ends are in. Disposing restores what was there.
+    /// Thread-scoped planning override for one manual or player road search: this thread's search and straightening
+    /// go round <paramref name="zones"/>, keeping <paramref name="margin"/> metres from them so the road's levelling
+    /// stays out too, except in the zones its own ends are in. Leaves the shared baseline (<see cref="s_planning"/>)
+    /// and all other threads untouched; disposing restores this thread's previous override.
     /// </summary>
     public static IDisposable AvoidWhilePlanning(HashSet<Vector2s> zones, float margin)
     {
-        Planning restore = s_planning;
-        s_planning = new Planning(new HashSet<Vector2s>(zones), margin, endsExempt: true);
-        return new Restore(() => s_planning = restore);
+        Planning? previous = t_planningOverride;
+        t_planningOverride = new Planning(new HashSet<Vector2s>(zones), margin, endsExempt: true);
+        var its = new List<(float, float)> { (margin, 0f) };
+        foreach (Vector2s zone in zones) its.Add((zone.x, zone.y));
+        its.Sort(1, its.Count - 1, null);
+        IDisposable round = GoesRound.Using(GoesRound.Part.Zones, its);
+        System.Threading.Interlocked.Increment(ref s_threadOverridesActive);
+        return new Restore(() =>
+        {
+            round.Dispose();
+            t_planningOverride = previous;
+            System.Threading.Interlocked.Decrement(ref s_threadOverridesActive);
+        });
     }
 
     private sealed class Restore : IDisposable
@@ -479,7 +504,9 @@ public static class NetworkCutoff
 
     /// <summary>Staged generation: <paramref name="zones"/>, explored while their island waited, are left alone from now on by
     /// every writer and saved as explored (<see cref="Record"/>), the excluded set replaced whole (workers read it). Main thread.</summary>
-    internal static void ExcludeStaged(IEnumerable<Vector2s> zones)
+    internal static void ExcludeStaged(IEnumerable<Vector2s> zones) => Exclude(zones);
+
+    private static void Exclude(IEnumerable<Vector2s> zones)
     {
         if (!Current) return;
         var excluded = new HashSet<Vector2s>(s_excluded);
@@ -503,8 +530,11 @@ public static class NetworkCutoff
     {
         var admitted = new List<Vector2s>();
         if (!Current) return admitted;
+        var excluded = new HashSet<Vector2s>(s_excluded);
         foreach (Vector2s zone in zones)
-            if (s_excluded.Remove(zone)) admitted.Add(zone);
+            if (excluded.Remove(zone)) admitted.Add(zone);
+        if (admitted.Count == 0) return admitted;
+        s_excluded = excluded;
         StructurePlans.ForgetBuildableStaircases();
         admitted.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
         return admitted;
@@ -516,13 +546,8 @@ public static class NetworkCutoff
         "like land explored after it: every road there is built in full, over whatever stands on its line. Zones: " +
         string.Join(", ", System.Linq.Enumerable.Select(zones, z => $"({z.x}, {z.y})")) + ".";
 
-    /// <summary>Undo <see cref="Admit"/> when the road it was for was not added after all.</summary>
-    internal static void Readmit(IEnumerable<Vector2s> zones)
-    {
-        if (!Current) return;
-        foreach (Vector2s zone in zones) s_excluded.Add(zone);
-        StructurePlans.ForgetBuildableStaircases();
-    }
+    /// <summary>Undo <see cref="Admit"/>: the road it was for was not added after all, or is undone (RoadNetworkCommitLog.CloseOpened).</summary>
+    internal static void Readmit(IEnumerable<Vector2s> zones) => Exclude(zones);
 
     /// <summary>
     /// The world is going away. With the world named, only its own state is
@@ -558,7 +583,8 @@ public static class NetworkCutoff
     public static float SeamWeight(Vector2 point, out Vector2s kept)
     {
         kept = default;
-        return Current && s_excluded.Count > 0 ? SeamWeight(point, s_excluded, out kept) : 1f;
+        HashSet<Vector2s> excluded = s_excluded;
+        return Current && excluded.Count > 0 ? SeamWeight(point, excluded, out kept) : 1f;
     }
 
     /// <summary>
@@ -568,12 +594,13 @@ public static class NetworkCutoff
     /// </summary>
     public static bool SeamNear(Vector2s zone)
     {
-        if (!Current || s_excluded.Count == 0) return false;
+        HashSet<Vector2s> excluded = s_excluded;
+        if (!Current || excluded.Count == 0) return false;
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++)
             {
                 var near = new Vector2s((short)(zone.x + dx), (short)(zone.y + dy));
-                if (s_excluded.Contains(near)) return true;
+                if (excluded.Contains(near)) return true;
             }
         return false;
     }

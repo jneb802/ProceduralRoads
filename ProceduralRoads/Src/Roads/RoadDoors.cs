@@ -207,7 +207,7 @@ public static partial class RoadNetworkGenerator
     {
         if (NoLevelDoor(startCenter, startRadius, width, rules) || NoLevelDoor(endCenter, endRadius, width, rules))
         {
-            RoadSpatialGrid.LastRefusal = NoLevelDoorRefusal;
+            RoadSpatialGrid.SetRefusal(NoLevelDoorRefusal, PlannerRefusalKind.TooSteep);
             CountReason(NoLevelDoorRefusal);
             if (label != null) DevBuild.Say($"Road could not be built ({NoLevelDoorRefusal}), destination left unconnected: {label}");
             NoteFailure(startCenter, endCenter, "refused: " + NoLevelDoorRefusal);

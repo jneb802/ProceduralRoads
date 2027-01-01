@@ -299,6 +299,36 @@ public static partial class RoadSpatialGrid
         }
     }
 
+    /// <summary>The road a player asked for whose stored points were <paramref name="points"/> is forgotten, as it is undone (RoadNetworkGenerator.ManualUndo):
+    /// the one with the greatest part of its own among them, more than half, then the one that added <paramref name="length"/> metres, then the last;
+    /// one recorded without points by its length alone. Its label tells it from no other. Returns whether there was one.</summary>
+    internal static bool ForgetLaid(ICollection<Vector2> points, float length)
+    {
+        lock (m_recordGate)
+        {
+            int idx = -1;
+            (float part, bool length) best = default;
+            for (int i = 0; i < s_laid.Count; i++)
+            {
+                if (!s_laid[i].Manual || s_laid[i].Emptied) continue;
+                int own = 0, among = 0;
+                foreach (Vector2[] piece in s_laid[i].Pieces)
+                    foreach (Vector2 p in piece) { own++; if (points.Contains(p)) among++; }
+                (float part, bool length) its = (own == 0 ? 0f : among / (float)own, s_laid[i].Length == length);
+                if ((own > 0 ? its.part <= 0.5f : !its.length) || its.CompareTo(best) < 0) continue;
+                (idx, best) = (i, its);
+            }
+            if (idx < 0) return false;
+            var remaining = new List<LaidRoad>(s_laid);
+            remaining.RemoveAt(idx);
+            s_laid.Clear();
+            s_laidCells.Clear();
+            s_laidCount = 0;
+            foreach (LaidRoad r in remaining) AddLaid(r);
+            return true;
+        }
+    }
+
     /// <summary>A save's record that could not be read (RoadNetworkPersistence.ReadOrKeep): none held, as <see cref="ClearLaid"/>,
     /// and the network's committed length no longer summed from it (<see cref="s_laidCoversLength"/>).</summary>
     internal static void ForgetUnreadLaid()

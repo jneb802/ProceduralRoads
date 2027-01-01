@@ -37,6 +37,6 @@ public static class RoadEndpoint
     {
         if (!RoadWater.OnLand(world, point, natural ? NaturalGround.ForLevelling(point.x, point.y, world) : null))
             return false;
-        return !RoadWater.IsRiver(world, point);
+        return !RoadWater.InCourse(RoadWater.RiverAt(world, point));
     }
 }

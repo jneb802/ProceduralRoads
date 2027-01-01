@@ -11,11 +11,14 @@ internal static class Geometry2D
 {
     /// <summary>The distance from <paramref name="p"/> to the segment <paramref name="a"/>-<paramref name="b"/> (to <paramref name="a"/>
     /// where the segment is shorter than a millimetre).</summary>
-    internal static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+    internal static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b) => Vector2.Distance(p, NearestOnSegment(p, a, b));
+
+    /// <summary>The point of the segment <paramref name="a"/>-<paramref name="b"/> nearest <paramref name="p"/> (<see cref="DistanceToSegment"/>).</summary>
+    internal static Vector2 NearestOnSegment(Vector2 p, Vector2 a, Vector2 b)
     {
         Vector2 ab = b - a;
         float t = ab.sqrMagnitude < 1e-6f ? 0f : Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude);
-        return Vector2.Distance(p, a + ab * t);
+        return a + ab * t;
     }
 
     /// <summary>Whether <see cref="DistanceToSegment"/>(<paramref name="p"/>, <paramref name="a"/>, <paramref name="b"/>) is

@@ -160,6 +160,8 @@ public static partial class RoadLifecycleManager
         StagedIslands.ThrowIfStopped();
         // A manual road's search on its worker, asked to stop (road_mark cancel, ManualRoads.CancelSearch).
         ManualRoads.ThrowIfCancelled();
+        // A player's road planned or checked on its worker, asked to stop (PlayerRoadVerifier.StopsWith).
+        PlayerRoadVerifier.ThrowIfStopped();
     }
     private static void SetProgress(string phase, int completed, int total, string? failure = null)
     {

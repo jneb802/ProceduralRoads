@@ -2,7 +2,7 @@
 
 Build roads from the host or server console while no other players are connected. If someone joins during planning and is still connected when the result returns, the build is refused and your marks are kept. You can edit marks and cancel a search while others are online. `force` does not override this restriction.
 
-Run them on the host or server, with cheats enabled (`devcommands`). These commands add roads to the saved network without regenerating it. A manual road follows the same grade, turn, river-crossing and location rules as a generated one; a request that cannot meet them is refused.
+Run them on the host or server, with cheats enabled (`devcommands`). These commands add roads to the saved network without regenerating it. A manual road follows the same grade, turn, river-crossing and location rules as a generated one, and may also run on dry rock standing in a river; a request that cannot meet them is refused.
 
 Coordinates are world X,Z; the height is taken from the ground.
 

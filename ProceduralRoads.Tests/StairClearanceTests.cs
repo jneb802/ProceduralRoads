@@ -415,6 +415,29 @@ public class StairClearanceTests : IDisposable
                 Assert.Equal(lowWalk - StairLayout.CutBelowSurface, ground(x, z), 3);
     }
 
+    /// <summary>A staircase taken out of the network (StairStructures.Forget) leaves the floor under every other walk as it was
+    /// without it, where they overlapped and beside it, and none where only it stood.</summary>
+    [Fact]
+    public void AStaircaseForgottenLeavesTheOthersCutFloorsAsTheyWereWithoutIt()
+    {
+        FlatNetwork();
+        OnePiece(new Vector2(0f, 0f), Flat, stair: false);
+        OnePiece(new Vector2(3f, 3f), Flat + 1f, stair: true);
+        float[] Floors()
+        {
+            var floors = new List<float>();
+            for (int x = -12; x <= 12; x++)
+                for (int z = -12; z <= 12; z++)
+                    floors.Add(StairStructures.CutFloor(new Vector2(x, z)));
+            return floors.ToArray();
+        }
+        float[] before = Floors();
+        StairRun over = OnePiece(new Vector2(1f, 1f), Flat - 1f, stair: false), aside = OnePiece(new Vector2(-6f, -6f), Flat, stair: true);
+        Assert.NotEqual(before, Floors());
+        StairStructures.Forget(new[] { over, aside });
+        Assert.Equal(before, Floors());
+    }
+
     /// <summary>A buried stair's lower rows do not dig under its own higher treads deeper than its walk needs: the ground
     /// under it follows the walk up, just under it, and still uncovers it.</summary>
     [Fact]

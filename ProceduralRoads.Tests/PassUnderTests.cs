@@ -280,6 +280,45 @@ public sealed class PassUnderTests
         }
     }
 
+    /// <summary>A laid staircase's bodies are worked out once for every search of a road, however far each may search, again under
+    /// rules that build differently, and never for a road far from it.</summary>
+    [Fact]
+    public void ALaidStaircasesBodiesAreReadOnceHoweverHardARoadIsSearched()
+    {
+        StairRun run = StairRun.FromPlan(new Vector2(24f, -2f), new Vector2(24f, 2f), 4f, One(StairPieceKind.Landing, 24f, 60f));
+        RoadRules rules = RoadRules.Plain;
+        RoadRules quick = rules with { PathfindingMaxIterations = 7, StairLegExpansions = 7, StairTotalExpansions = 7, StairStall = 7 };
+        Assert.True(rules.SameButEffort(quick));
+        Assert.False(rules.SameButEffort(quick with { Weathered = !rules.Weathered }));
+
+        int dressed = 0;
+        var dressing = StairStructures.Dressing;
+        StairStructures.Reset();
+        try
+        {
+            StairStructures.Dressing = (_, _, _, _, _) => { dressed++; return new List<StructurePiece>(); };
+            StairStructures.Add(run);
+            var world = new FlatWorld(40f);
+            using var scope = new ValheimWorldScope().WithWorld(world);
+            var far = new List<Vector2> { new(900f, 0f), new(910f, 0f) };
+            RoadStairRuns.OnALaidFlight(far, new List<float> { 40f, 40f }, out _, world, rules);
+            Assert.Equal(0, dressed);
+            foreach (RoadRules asked in new[] { rules, quick, rules, quick })
+                RoadStairRuns.OnALaidFlight(Path, Path.ConvertAll(_ => 40f), out _, world, asked);
+            Assert.Equal(1, dressed);
+            Assert.Same(RoadStairRuns.FlightUnderOf(run, world, rules), RoadStairRuns.FlightUnderOf(run, world, quick));
+            // Again among other places that stand there, once.
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { new RoadLocationProtection.Footprint(new Vector2(24f, 0f), 8f) }))
+                for (int i = 0; i < 2; i++) RoadStairRuns.FlightUnderOf(run, world, rules);
+            Assert.Equal(2, dressed);
+        }
+        finally
+        {
+            StairStructures.Dressing = dressing;
+            StairStructures.Reset();
+        }
+    }
+
     /// <summary>0.10 m flex on the pass-under box top leaves 2.00 m clear above the road or
     /// walk (BridgeStructures.PassUnderTop = RockClearances.Top - BridgeStructures.PassUnderFlex), while rock clearing keeps the
     /// full RockClearances.Top (2.10 m). Passes at 2.00 m clear and is refused below 2.00 m across OverRoad (walked piece and

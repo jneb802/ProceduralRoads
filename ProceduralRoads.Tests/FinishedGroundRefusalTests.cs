@@ -104,7 +104,7 @@ public sealed class FinishedGroundRefusalTests : IDisposable
             Piece(new[] { (9996f, 0f, 50f), (9998f, 0f, 50f) }),
             Piece(new[] { (9998f, 2f, 50f), (10000f, 2f, 50f) })
         };
-        var error = Assert.Throws<InvalidOperationException>(() => RoadNetworkGenerator.AppendManualRoad(
+        var error = Assert.Throws<RoadRefusalException>(() => RoadNetworkGenerator.AppendManualRoad(
             lines, new List<RoadCrossing>(), Array.Empty<RoadStairSpan>(), lines[0].Points[0], version, TestRecord.Current));
         Assert.Contains("outside the world", error.Message);
         Assert.Equal(version, RoadSpatialGrid.RoadNetworkVersion);

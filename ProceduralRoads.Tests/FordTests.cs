@@ -450,7 +450,7 @@ public class FordTests
     {
         Vector2 at = new(x * RoadPathfinder.CellSize, y * RoadPathfinder.CellSize);
         world.GetRiverWeight(at.x, at.y, out float weight, out _);
-        Assert.True(weight > 0f && !RoadWater.River(weight), $"the cell at x={at.x:F0} is a river bank, not its core (weight {weight:F2})");
+        Assert.True(weight > 0f && !RoadWater.InCourse(weight), $"the cell at x={at.x:F0} is a river bank, not its core (weight {weight:F2})");
         return finder.WaterPenalty * weight;
     }
 

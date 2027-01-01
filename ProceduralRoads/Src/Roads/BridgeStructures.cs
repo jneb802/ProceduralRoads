@@ -25,44 +25,19 @@ public sealed partial class BridgeStructures : IStructureSource
     internal static RoadParallel.SideWork<RoadCrossing, List<StructurePiece>> PlanWork(WorldGenerator world, int seed)
     {
         List<RoadCrossing> sites = BridgeLayout.DistinctSites(RoadNetworkGenerator.GetRoadCrossings()).ToList();
-        // A generation stores its roads uncounted: nothing is taken from before it, or kept from within it.
-        if (RoadNetworkGenerator.IsGenerating) return new(sites, c => PlanCrossing(c, world, seed));
-        RoadRules rules = RoadRules.OfNetwork;
-        var before = ReferenceEquals(s_keptIn.world, world) && rules.LaysTheSame(s_keptIn.rules) ? s_kept : null;
-        var kept = new System.Collections.Concurrent.ConcurrentDictionary<RoadCrossing, KeptPlan>();
-        s_keptIn = (world, rules);
-        s_kept = kept;
-        return new(sites, c =>
-        {
-            if (before == null || !before.TryGetValue(c, out KeptPlan? plan) || !plan.Stands(c))
-            {
-                plan = new KeptPlan(c);
-                plan.Pieces = PlanCrossing(c, world, seed);
-            }
-            kept[c] = plan;
-            return plan.Pieces;
-        });
+        return s_kept.Work(sites, world, c => PlanCrossing(c, world, seed), StandsAsPlanned);
     }
 
-    /// <summary>A crossing's planned pieces, with what they were planned from: the crossing as it was, its site as saved, and what is
-    /// round it.</summary>
-    private sealed class KeptPlan
+    /// <summary>The bridges' plans, each kept while its crossing, its site as saved and what is round it are as they were.</summary>
+    private static readonly KeptPlans<RoadCrossing> s_kept = new();
+
+    /// <summary>What a bridge is planned from as it is now: the answer tells later whether all of it still stands so.</summary>
+    internal static Func<bool> StandsAsPlanned(RoadCrossing crossing)
     {
-        private readonly StructureEnds.CrossingFields m_crossing;
-        private readonly BuiltBridge? m_saved;
-        private readonly RoadStairRuns.Surroundings m_near;
-        internal List<StructurePiece> Pieces = null!;
-
-        internal KeptPlan(RoadCrossing crossing)
-        {
-            m_near = new(BoxOf(crossing));
-            m_crossing = StructureEnds.CrossingFields.Of(crossing);
-            m_saved = BuiltBridges.Of(crossing);
-        }
-
-        /// <summary>Whether they are what planning <paramref name="crossing"/> now would give: nothing of it or near it changed.</summary>
-        internal bool Stands(RoadCrossing crossing) =>
-            m_near.Stand && ReferenceEquals(m_saved, BuiltBridges.Of(crossing)) && m_crossing.SameButIsland(StructureEnds.CrossingFields.Of(crossing));
+        var near = new RoadStairRuns.Surroundings(BoxOf(crossing));
+        StructureEnds.CrossingFields was = StructureEnds.CrossingFields.Of(crossing);
+        BuiltBridge? saved = BuiltBridges.Of(crossing);
+        return () => near.Stand && ReferenceEquals(saved, BuiltBridges.Of(crossing)) && was.SameButIsland(StructureEnds.CrossingFields.Of(crossing));
     }
 
     /// <summary>How far past its banks and ends a structure in any kit reaches at most: the bay its deck runs on over a bank
@@ -85,16 +60,8 @@ public sealed partial class BridgeStructures : IStructureSource
         return (low - round, high + round);
     }
 
-    /// <summary>The bridges' plans of the last <see cref="PlanWork"/>, and the world and rules they were made in.</summary>
-    private static volatile System.Collections.Concurrent.ConcurrentDictionary<RoadCrossing, KeptPlan> s_kept = new();
-    private static (WorldGenerator? world, RoadRules? rules) s_keptIn;
-
     /// <summary>No plan is taken again (StructurePlans.ForgetKept).</summary>
-    internal static void ForgetPlans()
-    {
-        s_kept = new();
-        s_keptIn = default;
-    }
+    internal static void ForgetPlans() => s_kept.Forget();
 
     /// <summary>Plans a single crossing site into its held-whole pieces with its <see cref="PlannedSite"/> attached.</summary>
     internal static List<StructurePiece> PlanCrossing(RoadCrossing crossing, WorldGenerator world, int seed) =>
@@ -806,15 +773,22 @@ public sealed partial class BridgeStructures : IStructureSource
     /// The pieces of a crossing site whose first zone is built now: <paramref name="planned"/>, the site's pieces as the plan
     /// being laid solved them, else solved now (<see cref="Solve"/>), in the layout and kits of this build; saved with the
     /// ground they are laid on (<see cref="BuiltBridges.Keep"/>), so every later zone, on this build or a later one, lays the
-    /// same pieces on the same ground. A site saved already keeps its pieces.
+    /// same pieces on the same ground. A site saved already keeps its pieces. <paramref name="ground"/>: that ground, where it
+    /// was measured with <paramref name="planned"/>.
     /// </summary>
-    public static List<StructurePiece> Build(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules, List<StructurePiece>? planned = null)
+    public static List<StructurePiece> Build(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules, List<StructurePiece>? planned = null,
+        List<GroundPin>? ground = null)
     {
         if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
         List<StructurePiece> pieces = planned ?? Solve(crossing, world, seed, rules);
-        if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world, rules));
+        if (pieces.Count > 0) BuiltBridges.Keep(crossing, pieces, StructureGround.Vertices(world, rules), ground);
         return pieces;
     }
+
+    /// <summary>The pieces of one crossing in its kit with nothing missing, the navigation gap filled in: what a player can
+    /// repair it to (<see cref="Solve"/>'s plan, unruined).</summary>
+    internal static List<StructurePiece> SolveComplete(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) =>
+        SolveCompleteIn(KitFor(crossing, world, rules), crossing, world, seed, rules);
 
     /// <summary>The repairable complete layout, shared by the support check and the repair plan.</summary>
     private static List<StructurePiece> SolveCompleteIn(Kit? kit, RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules) => kit switch
@@ -1100,10 +1074,12 @@ public sealed partial class BridgeStructures : IStructureSource
     /// rail, parapet, arch or support: only the deck's walk (an end's steps are its deck flight's, a staircase's, cleared by
     /// StairStructures.AddClearances). The one owner of which rocks a road clears or carves for a deck (docs/OWNERS.md).
     /// </summary>
-    public void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances)
-    {
-        var c = new Vector2(centre.x, centre.z);
-        Walked(StructurePlans.BuildableNear(this, centre, radius + LongestPiece), (piece, walk) =>
+    public void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances) =>
+        AddClearances(StructurePlans.BuildableNear(this, centre, radius + LongestPiece), new Vector2(centre.x, centre.z), radius, clearances, RoadRules.OfNetwork);
+
+    /// <summary>The rock a walker on the bridge pieces <paramref name="pieces"/>, laid or planned, needs cleared within <paramref name="radius"/> of <paramref name="c"/>.</summary>
+    internal static void AddClearances(List<StructurePiece> pieces, Vector2 c, float radius, List<StructureClearance> clearances, RoadRules rules) =>
+        Walked(pieces, (piece, walk) =>
         {
             float highest = walk.Walking(walk.Depth), top = RockClearances.Top(highest);
             float bottom = highest - DeckDepth(piece.Kit ?? Kit.Undecided);
@@ -1112,8 +1088,7 @@ public sealed partial class BridgeStructures : IStructureSource
             if (Vector2.Distance(middle, c) > radius + new Vector2(half.x, half.z).magnitude) return;
             clearances.Add(new StructureClearance(new Vector3(middle.x, (bottom + top) / 2f, middle.y), half, walk.Heading, highest,
                 wholeOnly: true, keepsLocationRocks: false));
-        }, RoadRules.OfNetwork);
-    }
+        }, rules);
 
     /// <summary>The longest walked piece of any kit, the Dvergr plank: how far past a probe's reach a piece's origin may stand
     /// and its walk still reach in.</summary>

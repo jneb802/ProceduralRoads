@@ -2766,7 +2766,7 @@ public static partial class RoadStairRuns
     private static string? RowStairsRefusedCached(RowLay lay, StructureEnds.End deckEnd, StairPlan off, bool climbs,
         StairKit kit, WorldGenerator world, StairKeepOut? bodies, RoadRules rules)
     {
-        if (!RoadSpatialGrid.RemembersPlans)
+        if (!RoadSpatialGrid.RemembersPlans || RoadLocationProtection.LineRead.IsReading)
             return StructureEnds.RowStairsRefused(deckEnd, off, climbs, kit, world, bodies, rules);
         s_rowStairsRefused.Enter(0, roadRules: rules);
         var key = new RowStairsRefusedKey(lay, deckEnd, NetworkCutoff.PlanningStamp);
@@ -3266,6 +3266,7 @@ public static partial class RoadStairRuns
         float? footHeight, StairContinuation? after, bool relayPads, float? facing, float? topFacing, (Vector2 centre, float radius)? apron,
         RoadEndRing? ring, Vector2? intoLocation, StairSupport.Answers? answers = null, PlainLaid? plain = null)
     {
+        using PlayerRoadSearchReport.Way.Doing doing = PlayerRoadSearchReport.Way.At(PlayerRoadStep.Staircase);
         Func<Vector2, float>? onApron = apron is { } kept ? ApronDepth(kept.centre, kept.radius) : null;
         Func<Vector2, bool>? withinLip = onApron == null ? null : p => WithinLip(onApron(p));
         // A staircase's lanes kept at every width, in its search, out of what the road's check refuses after it (Blocked's
@@ -4067,6 +4068,8 @@ public static partial class RoadStairRuns
         private readonly Vector2 m_low, m_high;
         private readonly int m_changes;
         private volatile int m_version;
+        /// <summary>The places standing there for the search that asked (RoadLocationProtection.UseKeepOutOverlay).</summary>
+        private readonly RoadLocationProtection.LineRead m_places;
 
         internal Surroundings(StairRun run) : this(BoxOf(run)) { }
 
@@ -4075,15 +4078,18 @@ public static partial class RoadStairRuns
             var (low, high) = box;
             var reach = new Vector2(Reach, Reach);
             m_low = low - reach; m_high = high + reach;
+            m_places = RoadLocationProtection.LineRead.PlacesWithin(m_low, m_high);
             m_version = StructureGround.Version;
             m_changes = StructureGround.ChangesNear(m_low, m_high);
         }
 
-        /// <summary>Whether nothing changed there since (StructureGround.ChangesNear), however much elsewhere.</summary>
+        /// <summary>Whether nothing changed there since (StructureGround.ChangesNear), however much elsewhere, and the places standing there for
+        /// the search asking are the same.</summary>
         internal bool Stand
         {
             get
             {
+                if (!m_places.Unchanged()) return false;
                 int version = StructureGround.Version;
                 if (m_version == version) return true;
                 if (StructureGround.ChangesNear(m_low, m_high) != m_changes) return false;
@@ -4101,7 +4107,7 @@ public static partial class RoadStairRuns
     private static volatile System.Runtime.CompilerServices.ConditionalWeakTable<StairRun, FlightUnderSlot> s_flightUnder = new();
 
     /// <summary>Cached <see cref="FlightUnder"/> for a laid staircase: built once per run, saved built site, world, dresser,
-    /// rules, and what is near it (StructureGround.ChangesNear: the ground held, roads and staircases joining or taken back) while its
+    /// rules (but for their searches' budgets, which no laid staircase reads), and what is near it (StructureGround.ChangesNear: the ground held, roads and staircases joining or taken back; the places standing there for a search) while its
     /// layout pieces stand; held weakly so temporary candidate runs are GC-eligible, and invalidated on StairStructures.Reset /
     /// Swap / Replace, StairKeepOut.Reset, a generation's settling, and whenever BuiltStairs.Of changes.</summary>
     internal static FlightUnder FlightUnderOf(StairRun run, WorldGenerator? world, RoadRules rules)
@@ -4113,7 +4119,7 @@ public static partial class RoadStairRuns
         FlightUnderEntry? known = slot.Entry;
         if (known != null && known.Count == count && ReferenceEquals(known.Saved, saved)
             && (saved != null || (ReferenceEquals(known.World, world) && ReferenceEquals(known.Dresser, dresser)
-                && (world == null || known.Near.Stand) && (ReferenceEquals(known.Rules, rules) || Equals(known.Rules, rules)))))
+                && (world == null || known.Near.Stand) && known.Rules.SameButEffort(rules))))
             return known.Bodies;
         var near = new Surroundings(run);
         var built = new FlightUnder(run, world, rules, saved);
@@ -4177,6 +4183,9 @@ public static partial class RoadStairRuns
         }
         foreach (StairRun run in runs)
         {
+            // One standing far off is passed over before its bodies are worked out.
+            if (Mathf.Max(run.From.x, run.To.x) + RunReachMost < minX || Mathf.Min(run.From.x, run.To.x) - RunReachMost > maxX
+                || Mathf.Max(run.From.y, run.To.y) + RunReachMost < minZ || Mathf.Min(run.From.y, run.To.y) - RunReachMost > maxZ) continue;
             FlightUnder flight = FlightUnderOf(run, w, r);
             if (flight.MaxX < minX || flight.MinX > maxX || flight.MaxZ < minZ || flight.MinZ > maxZ) continue;
             for (int i = 0; i < points.Count; i++)
@@ -4188,6 +4197,9 @@ public static partial class RoadStairRuns
         }
         return null;
     }
+
+    /// <summary>No piece or support of a staircase stands further than this from the box round its two ends, metres.</summary>
+    internal const float RunReachMost = 192f;
 
     private static Vector2 DirectionAt(IReadOnlyList<Vector2> points, int i)
     {

@@ -470,6 +470,51 @@ public sealed class ShipGapTests : IDisposable
         Assert.True(BridgeLayout.InStoneNavigationGap(c, w, stone.Centre));
     }
 
+    /// <summary>A crossing with no lane for boats (<see cref="RoadCrossing.NoBoatLane"/>) is whole in every kit where it would have one, a deck over all of the lane and what
+    /// carries it standing there.</summary>
+    [Theory]
+    [InlineData(BridgeStructures.Kit.WoodRail)]
+    [InlineData(BridgeStructures.Kit.WoodBraced)]
+    [InlineData(BridgeStructures.Kit.Stone)]
+    [InlineData(BridgeStructures.Kit.DvergrWood)]
+    [InlineData(BridgeStructures.Kit.DvergrViaduct)]
+    public void WithNoBoatLaneEveryKitIsWhole(BridgeStructures.Kit kit)
+    {
+        bool dvergr = kit is BridgeStructures.Kit.DvergrWood or BridgeStructures.Kit.DvergrViaduct, tall = kit == BridgeStructures.Kit.DvergrViaduct;
+        var (c, w) = Make(new Channel { Bank = tall ? 40f : 34f, Bed = _ => tall ? 20f : 26f, Biome = dvergr ? Heightmap.Biome.Mistlands : Heightmap.Biome.BlackForest });
+        if (dvergr) Assert.Equal(kit, BridgeStructures.KitFor(c, w, TestRecord.Current));
+        else c.Kit = kit;
+        RoadRules rules = TestRecord.Current with { Weathered = false };
+        BridgeLayout.ShipWay way = BridgeLayout.NavigationGap(c, w) ?? DvergrViaduct.ShipWayUnder(c, w)!.Value;
+        bool Whole()
+        {
+            var deck = BridgeStructures.Solve(c, w, 3, rules).Where(p => p.Kind is StructurePieceKind.Deck or StructurePieceKind.ViaductDeck).Select(p => Along(c, p)).ToList();
+            for (float a = way.Centre - 8f; a <= way.Centre + 8f; a += 1f)
+                if (!deck.Any(d => Mathf.Abs(d - a) <= 2f)) return false;
+            return true;
+        }
+        Assert.False(Whole());
+        c.NoBoatLane = true;
+        Assert.True(Whole());
+        Assert.Null(BridgeLayout.NavigationGap(c, w));
+        Assert.False(DvergrViaduct.HasNavigationBay(c, w));
+    }
+
+    /// <summary>A road laid by hand leaves no lane in its bridges, a generated one does, whichever was asked first.</summary>
+    [Fact]
+    public void OnlyARoadLaidByHandLeavesNoBoatLane()
+    {
+        var (_, w) = Make(new Channel());
+        var road = new List<Vector2> { new(-60f, 0f), new(-34f, 0f), new(34f, 0f), new(60f, 0f) };
+        foreach (bool byHand in new[] { false, true, false })
+        {
+            RoadRules rules = byHand ? TestRecord.Current.OfAManualRoad() : TestRecord.Current;
+            RoadCrossing bridge = Assert.Single(RoadCrossingDetector.Detect(new List<Vector2>(road), w, rules, bridges: true), x => x.Kind == CrossingKind.Bridge);
+            Assert.Equal(byHand, bridge.NoBoatLane);
+            Assert.Equal(!byHand, BridgeLayout.NavigationGap(bridge, w).HasValue);
+        }
+    }
+
     [Fact]
     public void OverADeepLakeTheDvergrWoodBridgeOpensWholeBays()
     {

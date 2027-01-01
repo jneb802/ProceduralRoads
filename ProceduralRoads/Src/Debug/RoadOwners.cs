@@ -47,7 +47,7 @@ public static class RoadOwners
     }
 
     /// <summary>The points <paramref name="gone"/> of road <paramref name="road"/> are no longer stored (a stretch trimmed back,
-    /// RoadNetworkGenerator.TrimSecondWaysIn): every piece of that road keeps only its other points, a piece left with none goes.</summary>
+    /// RoadNetworkGenerator.TrimSecondWaysIn; a road undone, RoadNetworkGenerator.ManualUndo): every piece of that road keeps only its other points, a piece left with none goes.</summary>
     internal static void Forget(string? road, IReadOnlyCollection<Vector2> gone)
     {
         if (!Enabled || gone.Count == 0) return;

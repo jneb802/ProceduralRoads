@@ -174,6 +174,23 @@ public sealed class IslandsFoundAheadTests : IDisposable
         Assert.Equal(scan, _world.Reads);
     }
 
+    /// <summary>A survey is told there is no answer yet while the scan is out, reading nothing of the world itself, and the island once it is in.</summary>
+    [Fact]
+    public void ASurveyWaitsForTheIslandsWithoutAScanOfItsOwn()
+    {
+        Vector2 at = IslandDetector.DetectRoadIslands(RoadRules.Plain)[0].Center;
+        int scan = Interlocked.Exchange(ref _world.Reads, 0);
+        _world.Gate = new ManualResetEventSlim();
+        Assert.False(PlayerRoadPolicy.TryFindIslandNear(RoadRules.Plain, at, out Island? island));
+        Assert.Null(island);
+        Assert.False(PlayerRoadPolicy.TryFindIslandNear(RoadRules.Plain, at, out _));
+        _world.Gate.Set();
+        Hang.Until(() => ManualRoads.FoundIslandsForTests, "the scan beside the game did not end");
+        Assert.True(PlayerRoadPolicy.TryFindIslandNear(RoadRules.Plain, at, out island));
+        Assert.NotNull(island);
+        Assert.Equal(scan, _world.Reads);
+    }
+
     [Fact]
     public void AScanThatFailedBesideTheGameIsMadeByTheCommand()
     {

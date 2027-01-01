@@ -559,7 +559,7 @@ public static partial class RoadStairRuns
         if ((RoadNetworkGenerator.BuiltRoadRefusal(plans, NoCrossings, out Vector2 at, rules, ridgeCrossings: crossings, atEnds: padLine)
                 ?? RoadNetworkGenerator.SearchedRound(plans, out at, rules, crossings, atEnds)) is string refused)
             return FormattableString.Invariant($"{refused}: at ({at.x:F1}, {at.y:F1})");
-        if (CarryWater(world, road.Points) is string wet) return wet;
+        if (CarryWater(world, road.Points, rules) is string wet) return wet;
         if (OnAFlight(runs.Value, road.Points, road.Heights)) return "on this road's staircase";
         if (ringWhy != null) return ringWhy;
         if (pad == null) return "no start pad: " + padWhy;
@@ -580,7 +580,7 @@ public static partial class RoadStairRuns
     /// </summary>
     private static string? RefusedUnplanned(Vector2 end, float height, List<Vector2> line, WorldGenerator world, RoadRules rules)
     {
-        if (CarryWater(world, new[] { end, line[line.Count - 1] }) is string wet) return wet;
+        if (CarryWater(world, new[] { end, line[line.Count - 1] }, rules) is string wet) return wet;
         if (RoadSpatialGrid.FirstHeight(line, RoadConstants.RoadWidth, height) is float first
             && RoadNetworkGenerator.PastTerrainLimit(end, first, rules.EarthworkLimit))
             return FormattableString.Invariant($"{RoadNetworkGenerator.EarthworkRefusal(rules)}: at ({end.x:F1}, {end.y:F1})");
@@ -595,10 +595,10 @@ public static partial class RoadStairRuns
     /// it is judged by that rule, not as ground a road is moved onto (RoadWater.BuiltDry): read so, a foot whose road runs on
     /// across swamp shallows its own road already crosses kept its floors for water.
     /// </summary>
-    internal static string? CarryWater(WorldGenerator world, IEnumerable<Vector2> points)
+    internal static string? CarryWater(WorldGenerator world, IEnumerable<Vector2> points, RoadRules rules)
     {
         foreach (Vector2 p in points)
-            if (!RoadWater.Walked(world, p)) return Water(p);
+            if (!RoadWater.Walked(world, p, rules)) return Water(p);
         return null;
     }
 

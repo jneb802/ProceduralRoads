@@ -161,7 +161,7 @@ public static partial class DvergrViaduct
         if (float.IsInfinity(root)) return null;
         Vector2 at = fromBank + dir * (along + RockNestAlong * scale) + side * (RockNestAcross * scale);
         float reach = ReachAt(scale);
-        if (RoadLocationProtection.BlocksSegment(at, at, reach, default)) return null;
+        if (RoadLocationProtection.BlocksPlace(at, reach)) return null;
         var rock = new PierRock(pier, new Vector3(at.x, root, at.y), StairLayout.Wrap(BridgeLayout.YawDegrees(dir) + RockTurn), scale, 0f);
         // The footing cross, read every quarter metre: each shaft's footing, its 2 m square.
         float low = float.PositiveInfinity;

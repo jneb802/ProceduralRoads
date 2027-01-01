@@ -57,8 +57,8 @@ public static class RoadRockPolicy
     /// rock is judged by <see cref="OldLandOf"/>.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
-    public static bool MayTouch(UnityEngine.Vector3 min, UnityEngine.Vector3 max) =>
-        !NetworkCutoff.ExcludesAny(new UnityEngine.Vector2(min.x, min.z), new UnityEngine.Vector2(max.x, max.z));
+    public static bool MayTouch(UnityEngine.Vector3 min, UnityEngine.Vector3 max, HashSet<Vector2s>? opened = null) =>
+        !NetworkCutoff.ExcludesAny(new UnityEngine.Vector2(min.x, min.z), new UnityEngine.Vector2(max.x, max.z), opened);
 
     /// <summary>How a rock stands to the land explored before the road network (<see cref="OldLandOf"/>).</summary>
     public enum OldLand
@@ -79,8 +79,9 @@ public static class RoadRockPolicy
     /// The one question every rock pass asks of a rock (the live pass, the server's ghost pass and its saved-rock pass all
     /// judge through RoadRockProbe). The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
-    public static OldLand OldLandOf(UnityEngine.Vector3 root, UnityEngine.Vector3 min, UnityEngine.Vector3 max) =>
-        MayTouch(min, max) ? OldLand.None : MayTouch(root, root) ? OldLand.FarSide : OldLand.Rooted;
+    /// <param name="opened">The zones a manual road not built yet would open (NetworkCutoff.ExcludesAny).</param>
+    public static OldLand OldLandOf(UnityEngine.Vector3 root, UnityEngine.Vector3 min, UnityEngine.Vector3 max, HashSet<Vector2s>? opened = null) =>
+        MayTouch(min, max, opened) ? OldLand.None : MayTouch(root, root, opened) ? OldLand.FarSide : OldLand.Rooted;
 
     /// <summary>The verdict on a rock rooted in an explored zone (<see cref="OldLand.Rooted"/>).</summary>
     public const string KeptRootedInOldLand = "keep: rooted in a zone explored before the road network";
@@ -282,7 +283,7 @@ public static class RoadRockPolicy
     /// <summary>
     /// The verdict on a zone after its pass: <paramref name="holding"/> objects round it the game will still move
     /// (<see cref="HoldsZone"/>), <paramref name="unsimulated"/> that would move but sit outside the game's active area,
-    /// <paramref name="unowned"/> rocks kept because nobody owns them (owner 0: the game gives a ZDO an owner only inside the
+    /// <paramref name="unowned"/> rocks kept because nobody owns them there (<see cref="OwnedOnlyOnceNearer"/>: the game gives a ZDO an owner only inside the
     /// active area round a player, ZDOMan.ReleaseNearbyZDOS). Road points without ground or a rock another peer owns are
     /// retried on the timer, as are simulated movers; a zone with only unsimulated movers or unowned rocks waits for the
     /// player's zone to change rather than being marked done (nothing changes for either until the active area moves), so a
@@ -294,8 +295,12 @@ public static class RoadRockPolicy
         return unsimulated > 0 || unowned > 0 ? ZoneVerdict.WaitForPlayerZone : ZoneVerdict.Done;
     }
 
-    /// <summary>Whether a ZDO owner id is nobody's (owner 0: outside every player's active area), not another peer's.</summary>
+    /// <summary>Whether a ZDO owner id is nobody's (owner 0), not another peer's.</summary>
     public static bool Unowned(long owner) => owner == 0L;
+
+    /// <summary>Whether a rock left to its <paramref name="owner"/> waits for the player's zone to change (<see cref="JudgeZone"/>'s <c>unowned</c>): nobody's, outside the
+    /// active area round the player. Inside that (<paramref name="active"/>) the game gives it an owner within seconds, and it is looked at again on the timer.</summary>
+    public static bool OwnedOnlyOnceNearer(long owner, bool active) => Unowned(owner) && !active;
 
     /// <summary>Whether the zones waiting for the player's zone are looked at again: the player's zone
     /// (ZNet's reference position, the one the game simulates round) or the road network changed since they waited.</summary>
@@ -366,22 +371,29 @@ public static class RoadRockPolicy
     }
 
     /// <summary>
+    /// Whether a rock the pass takes (<paramref name="taking"/>, <see cref="HowTaken"/>) is not this peer's to take now: a networked one it
+    /// does not own (<paramref name="owner"/>), another peer's or nobody's (<see cref="Unowned"/>). It is left as it is, and its zone
+    /// looked at again (<see cref="JudgeZone"/>). Asked by the act of clearing alone: a road clears the rock whoever owns it.
+    /// </summary>
+    public static bool LeftToItsOwner(Taking taking, bool networked, bool owner) => taking != Taking.Keep && networked && !owner;
+
+    /// <summary>
     /// Whether a deck's clearance (a bridge's or a viaduct's, <see cref="RockClearance.WholeOnly"/>) takes a rock it meets:
     /// any rock the clearing knows (a boulder, a copper or silver deposit, a Mistlands rock or cliff, with <paramref name="mist"/> and
     /// <paramref name="cliffs"/>), in any biome, whether or not the world's vegetation lists it -- unless a location holds it (a
     /// part of a location, or a location's own rock on its approach: <paramref name="protectedLocation"/>), a player built it, or
-    /// another peer owns it (<see cref="CanClear"/>'s same holds). The biome rule kept a coastal rock in the Mistlands
+    /// it is not loaded (<see cref="CanClear"/>'s same holds). The biome rule kept a coastal rock in the Mistlands
     /// standing through a bridge's deck.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
     public static bool DeckTakes(string name, bool mist, bool cliffs,
-        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
-        (IsNaturalBoulder(name) || IsMistlandsRock(name, mist, cliffs)) && Free(protectedLocation, playerPiece, hasNetworkView, validView, owned);
+        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView) =>
+        (IsNaturalBoulder(name) || IsMistlandsRock(name, mist, cliffs)) && Free(protectedLocation, playerPiece, hasNetworkView, validView);
 
-    /// <summary>No location holds the rock, no player built it, and this peer may change it (no network view, or a valid
-    /// one it owns): what every clearing asks before taking a rock.</summary>
-    private static bool Free(bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
-        !protectedLocation && !playerPiece && (!hasNetworkView || (validView && owned));
+    /// <summary>No location holds the rock, no player built it, and it is there to be changed (no network view, or a valid
+    /// one): what every clearing asks before taking a rock.</summary>
+    private static bool Free(bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView) =>
+        !protectedLocation && !playerPiece && (!hasNetworkView || validView);
 
     /// <summary>Every rock prefab clearing may touch, the lists above written once.</summary>
     public static readonly string[] KnownRocks = NaturalBoulders.Concat(MistlandsBoulders).Concat(MistlandsCliffs).ToArray();
@@ -686,8 +698,8 @@ public static class RoadRockPolicy
 
     /// <summary>A natural boulder (or copper or silver deposit) the clearing takes: in every biome alike, so a rock at a biome border is judged as its road's.</summary>
     public static bool CanClear(string name, bool registeredVegetation,
-        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
-        IsNaturalBoulder(name) && registeredVegetation && Free(protectedLocation, playerPiece, hasNetworkView, validView, owned);
+        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView) =>
+        IsNaturalBoulder(name) && registeredVegetation && Free(protectedLocation, playerPiece, hasNetworkView, validView);
 
     /// <summary>The automatic pass (RoadRockClearing) clears Mistlands rocks and cliffs as well as boulders.</summary>
     public const bool PassClearsMistlandsRocks = true;
@@ -711,6 +723,6 @@ public static class RoadRockPolicy
     /// <summary>A Mistlands rock (with <paramref name="rocks"/>) or cliff (with <paramref name="cliffs"/>) the clearing takes,
     /// in every biome alike.</summary>
     public static bool CanClearMistlands(string name, bool rocks, bool cliffs, bool registeredVegetation,
-        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView, bool owned) =>
-        IsMistlandsRock(name, rocks, cliffs) && registeredVegetation && Free(protectedLocation, playerPiece, hasNetworkView, validView, owned);
+        bool protectedLocation, bool playerPiece, bool hasNetworkView, bool validView) =>
+        IsMistlandsRock(name, rocks, cliffs) && registeredVegetation && Free(protectedLocation, playerPiece, hasNetworkView, validView);
 }

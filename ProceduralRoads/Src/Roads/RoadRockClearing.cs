@@ -294,7 +294,7 @@ public static class RoadRockClearing
     }
 
     /// <summary>The zone of ZNet's reference position: the one StaticPhysics is simulated round (SlowUpdater).</summary>
-    private static Vector2s PlayerZone() => ZoneSystem.GetZone(ZNet.instance != null ? ZNet.instance.GetReferencePosition() : Vector3.zero);
+    internal static Vector2s PlayerZone() => ZoneSystem.GetZone(ZNet.instance != null ? ZNet.instance.GetReferencePosition() : Vector3.zero);
 
     /// <summary>Lets the zones waiting for the player's zone be looked at again once it or the network changed.</summary>
     private static void ReleaseWaiting(int version)

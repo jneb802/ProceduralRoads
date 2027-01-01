@@ -459,17 +459,18 @@ public sealed class NetworkRoundTripTests : IDisposable
 
     /// <summary>A world saved by a build that speaks the first format (Fixtures/network-format-1), and what that build sent of it: loaded,
     /// it is saved again byte for byte, so either build loads the other's; a peer of that build is sent the very bytes its own server
-    /// would send; and they are read here.</summary>
+    /// would send; and they are read here. So are those of a build that speaks the second (Fixtures/network-format-2).</summary>
     [Fact]
-    public void ABuildOfTheFirstFormatAndThisOneReadEachOthersSavesAndPackages()
+    public void TheBuildsOfTheFirstFormatsAndThisOneReadEachOthersSavesAndPackages()
     {
         var theirs = RecordFixture.Read("network-format-1");
+        var second = RecordFixture.Read("network-format-2");
         SetupWorld();
         // A point with no location mixes the runtime's own hash of NaN into the version: what they wrote says it as this runtime has it.
         byte[] recorded = theirs["ProceduralRoads_ClearedZones"].Skip(4).Take(4).ToArray();
         Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(theirs["ProceduralRoads_GlobalData"]));
         byte[] here = BitConverter.GetBytes(RoadSpatialGrid.RoadNetworkVersion);
-        foreach (byte[] bytes in theirs.Values)
+        foreach (byte[] bytes in theirs.Values.Concat(second.Values))
             for (int i = 0; i + 4 <= bytes.Length; i++)
                 if (bytes.Skip(i).Take(4).SequenceEqual(recorded)) here.CopyTo(bytes, i);
         RoadSpatialGrid.Clear();
@@ -489,6 +490,9 @@ public sealed class NetworkRoundTripTests : IDisposable
         var peer = new PeerFormat(1, ProceduralRoadsPlugin.ModVersion);
         Assert.Equal(theirs["package"], RoadNetworkSync.Package(version, RoadNetworkGenerator.SentRecords(), peer));
         Assert.Equal(theirs["gone"], RoadNetworkSync.Package(0, null, peer));
+        peer = new PeerFormat(2, ProceduralRoadsPlugin.ModVersion);
+        Assert.Equal(second["package"], RoadNetworkSync.Package(version, RoadNetworkGenerator.SentRecords(), peer, order: 1));
+        Assert.Equal(second["gone"], RoadNetworkSync.Package(0, null, peer, order: 2));
         var links = RoadNetworkGenerator.GetRoadCrossings().Select(c => (RoadTopology.SourceLink)(c.FromBank, c.ToBank)).ToList();
         RoadTopology sent = RoadTopology.Deserialize(theirs["topology"])!;
         Assert.Equal(sent.Hash, RoadTopology.Build(sent.NetworkVersion, RoadRide.Reach, RoadSpatialGrid.SnapshotAllRoadPoints().Where(p => !p.cutOnly)
@@ -498,6 +502,10 @@ public sealed class NetworkRoundTripTests : IDisposable
         Assert.True(RoadNetworkSync.Receive(new ZPackage(theirs["package"])));
         Assert.Equal((version, points), (RoadSpatialGrid.RoadNetworkVersion, RoadSpatialGrid.StoredPointRecords));
         Assert.False(RoadNetworkSync.Receive(new ZPackage(theirs["gone"])));
+        Assert.False(RoadLifecycleManager.HasNetwork);
+        Assert.True(RoadNetworkSync.Receive(new ZPackage(second["package"])));
+        Assert.Equal((version, points), (RoadSpatialGrid.RoadNetworkVersion, RoadSpatialGrid.StoredPointRecords));
+        Assert.False(RoadNetworkSync.Receive(new ZPackage(second["gone"])));
         Assert.False(RoadLifecycleManager.HasNetwork);
     }
 
@@ -617,6 +625,49 @@ public sealed class NetworkRoundTripTests : IDisposable
                 Same(before, Saved());
                 Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
             }
+        }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
+    }
+
+    /// <summary>Several hidden islands forgotten together (RoadNetworkGenerator.ForgetStagedIslands, as a road built while they
+    /// are being built stops them) leave every record the network is saved with as it was before any of them, and an island
+    /// not among them as hidden, and as whole, as it was.</summary>
+    [Fact]
+    public void HiddenIslandsForgottenTogetherLeaveTheNetworkAsItWas()
+    {
+        Generate();
+        string[] keys = { "ProceduralRoads_GlobalData", "ProceduralRoads_StartPoints", "ProceduralRoads_Crossings", "ProceduralRoads_StairRuns" };
+        List<byte[]?> Saved() { RoadNetworkGenerator.SaveGlobalRoadData(); return keys.Select(RoadNetworkPersistence.SavedRecord).ToList(); }
+        var before = Saved();
+        Vector2 At(int island) => new(200f + 100f * island, -300f);
+        try
+        {
+            for (int island = 7; island <= 10; island++)
+            {
+                CrossIslandReads.Hide(island);
+                CrossIslandReads.Current = island;
+                try
+                {
+                    var points = new List<Vector2> { At(island), At(island) + new Vector2(40f, 0f) };
+                    RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), 4f, 40f, false));
+                    RoadNetworkGenerator.RecordStart(points[0], $"Road {island}");
+                }
+                finally { CrossIslandReads.Current = 0; }
+            }
+            int[] gone = { 7, 8, 10 };
+            RoadNetworkGenerator.ForgetStagedIslands(gone.Select(t => (t, (Func<Vector2, bool>)(_ => false), false)).ToList());
+            foreach (int island in gone) CrossIslandReads.Discard(island);
+            Assert.Equal(before, Saved());
+            Assert.True(CrossIslandReads.IsHidden(9));
+
+            RoadSpatialGrid.FoldStaged(9);
+            RoadNetworkGenerator.FoldStagedStarts(9);
+            CrossIslandReads.Show(9);
+            Assert.Contains(RoadNetworkGenerator.GetRoadStartPoints(), s => s.label == "Road 9");
+            Assert.DoesNotContain(RoadNetworkGenerator.GetRoadStartPoints(), s => s.label is "Road 7" or "Road 8" or "Road 10");
+            Assert.NotEmpty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(At(9).x, 0f, At(9).y), 5f));
+            foreach (int island in gone)
+                Assert.Empty(RoadSpatialGrid.GetRoadPointsNearPosition(new Vector3(At(island).x, 0f, At(island).y), 5f));
         }
         finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }
     }

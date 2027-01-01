@@ -72,6 +72,61 @@ public class BiomeBlendedHeightTests
         Assert.Equal(expected, BiomeBlendedHeight.GetBlendedHeight(wx, wy, world), 3);
     }
 
+    private sealed class RollingWorld : WorldGenerator
+    {
+        internal int Reads;
+        internal float Lift;
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>
+            wx > 40f ? Heightmap.Biome.BlackForest : Heightmap.Biome.Meadows;
+        public override float GetBiomeHeight(Heightmap.Biome biome, float wx, float wy, out Color mask, bool preGeneration = false, bool riverPreDN = true)
+        {
+            mask = default;
+            System.Threading.Interlocked.Increment(ref Reads);
+            return 40f + Lift + (biome == Heightmap.Biome.BlackForest ? 3f : 0f) + 5f * Mathf.Sin(wx * 0.13f) * Mathf.Cos(wy * 0.07f);
+        }
+        public override float GetHeight(float wx, float wy) => GetBiomeHeight(GetBiome(wx, wy), wx, wy, out _);
+    }
+
+    /// <summary>The ground a survey keeps from one search to the next is the world's, to the bit, in that world alone, on the threads that
+    /// read it alone, and within its bound.</summary>
+    [Fact]
+    public void TheGroundASurveyKeepsIsTheWorldsToTheBit()
+    {
+        var world = new RollingWorld();
+        var points = new List<Vector2>();
+        for (float x = -70f; x <= 110f; x += 2.5f) for (float z = -70f; z <= 70f; z += 5f) points.Add(new Vector2(x, z));
+        float[] Read(WorldGenerator from) => points.Select(p => BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, from)).ToArray();
+        float[] fresh = Read(world);
+        try
+        {
+            BiomeBlendedHeight.KeepGround(world);
+            world.Reads = 0;
+            Assert.Equal(fresh, Read(world)); // this thread keeps none: it reads the world
+            int alone = world.Reads;
+            Assert.True(alone > 0);
+            using (BiomeBlendedHeight.ReadingKeptGround()) Assert.Equal(fresh, Read(world));
+            world.Reads = 0;
+            float[]? other = null;
+            var thread = new System.Threading.Thread(() => { using (BiomeBlendedHeight.ReadingKeptGround()) other = Read(world); });
+            thread.Start();
+            thread.Join();
+            Assert.Equal(fresh, other);
+            Assert.Equal(0, world.Reads); // read by the first, kept for the second
+            var higher = new RollingWorld { Lift = 7f };
+            using (BiomeBlendedHeight.ReadingKeptGround()) Assert.Equal(points.Select(p => BiomeBlendedHeight.GetBlendedHeight(p.x, p.y, higher)), Read(higher));
+            Assert.True(higher.Reads > 0);
+
+            var kept = new BiomeBlendedHeight.KeptGround(world);
+            for (int i = 0; i < BiomeBlendedHeight.KeptGround.MostTiles * 2; i++) kept.At(i * 64, 0, null);
+            Assert.InRange(kept.Tiles, 1, BiomeBlendedHeight.KeptGround.MostTiles);
+            Assert.Equal(fresh[points.IndexOf(new Vector2(-70f, -70f))], kept.At(-70, -70, null));
+        }
+        finally { BiomeBlendedHeight.LetGoOfGround(); }
+        world.Reads = 0;
+        using (BiomeBlendedHeight.ReadingKeptGround()) Assert.Equal(fresh, Read(world));
+        Assert.True(world.Reads > 0);
+    }
+
     private sealed class EastForest : WorldGenerator
     {
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) =>

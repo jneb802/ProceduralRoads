@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
+using Valheim.Testing;
 using Valheim.Testing.Doubles;
 using Xunit;
 
@@ -341,4 +342,47 @@ public sealed class StructurePlanCacheTests : IDisposable
     }
 
     private static int FloatBitsOf(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
+
+    private sealed class RiverGorgeWorld : WorldGenerator
+    {
+        public override float GetHeight(float wx, float wy)
+        {
+            float ax = Mathf.Abs(wx);
+            if (ax < 14f) return 22f;
+            if (ax < 18f) return Mathf.Lerp(22f, 36f, (ax - 14f) / 4f);
+            return 36f;
+        }
+        public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = 0; width = 0; }
+    }
+
+    private static RoadStairSpan MakeSimpleStoneStairSpan(Vector2 from, Vector2 to, float baseY)
+    {
+        var plan = new StairPlan();
+        Vector2 dir = (to - from).normalized;
+        float yaw = Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg;
+        float dist = Vector2.Distance(from, to);
+        int steps = Math.Max(2, Mathf.RoundToInt(dist / StairLayout.PieceRun));
+        for (int i = 0; i < steps; i++)
+        {
+            Vector2 p = from + dir * ((i + 0.5f) * StairLayout.PieceRun);
+            float y = baseY + i * StairLayout.PieceRise;
+            plan.Pieces.Add(new StairPiece
+            {
+                Kind = i == steps - 1 ? StairPieceKind.Landing : StairPieceKind.Stair,
+                Prefab = i == steps - 1 ? "stone_floor_2x2" : "stone_stair",
+                Position = new Vector3(p.x, y, p.y),
+                YawDegrees = yaw,
+            });
+            plan.Clearances.Add(new StairClearance(new Vector3(p.x, y + 1.5f, p.y), new Vector3(1f, 1.5f, 1f), yaw, y));
+        }
+        return new RoadStairSpan
+        {
+            FromPoint = from,
+            ToPoint = to,
+            FromHeight = baseY,
+            ToHeight = baseY + (steps - 1) * StairLayout.PieceRise,
+            Kit = StairKit.Stone,
+            Plan = plan,
+        };
+    }
 }

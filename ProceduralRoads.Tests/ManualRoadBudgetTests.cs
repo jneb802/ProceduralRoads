@@ -267,7 +267,7 @@ public sealed class ManualRoadBudgetTests : IDisposable
     {
         RoadRules none = ManualRoads.SearchRules(RoadRules.Default, null);
         Assert.Equal(RoadRules.Default.ManualPathfindingMaxIterations, none.PathfindingMaxIterations);
-        Assert.Equal(RoadRules.Default with { PathfindingMaxIterations = none.PathfindingMaxIterations }, none);
+        Assert.Equal(RoadRules.Default.OfAManualRoad() with { PathfindingMaxIterations = none.PathfindingMaxIterations }, none);
 
         int twice = 2 * RoadRules.Default.ManualPathfindingMaxIterations;
         RoadRules more = ManualRoads.SearchRules(RoadRules.Default, twice);

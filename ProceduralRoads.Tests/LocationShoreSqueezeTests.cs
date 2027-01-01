@@ -29,6 +29,47 @@ public class LocationShoreSqueezeTests
         finally { RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>()); }
     }
 
+    /// <summary>A host's snapshot tells it of its own locations: they stand there as its own index has them, and only the others are the
+    /// snapshot's places. The road's line is led round both.</summary>
+    [Fact]
+    public void APlaceThisMachineKnowsStandsThereAsItKnowsIt()
+    {
+        var own = new RoadLocationProtection.Footprint(new Vector2(0f, 0f), 10f);
+        var other = new RoadLocationProtection.Footprint(new Vector2(60f, 0f), 10f);
+        // About the same spot, but not the same footprint.
+        var wider = new RoadLocationProtection.Footprint(own.Centre, 14f);
+        With(new Shore(), new[] { own }, () =>
+        {
+            (bool, bool, float, bool, float, bool) Stands(Vector2 p) => (RoadLocationProtection.Admits(p, own.Centre), RoadLocationProtection.ContainsPlace(p),
+                RoadLocationProtection.CutFloor(p), RoadLocationProtection.KeepsGround(p), RoadLocationProtection.PlaceEdgeDistance(p, 12f), RoadLocationProtection.BlocksPlace(p, 1f));
+            var known = new[] { new Vector2(0f, 0f), new Vector2(9f, 0f), new Vector2(10.5f, 0f), new Vector2(15f, 0f), new Vector2(30f, 0f) };
+            var alone = known.Select(Stands).ToArray();
+            Assert.True(alone[0].Item1);
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { own }))
+            {
+                Assert.Null(GoesRound.Standing);
+                Assert.Equal(alone, known.Select(Stands));
+            }
+            object? theOther;
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { other })) theOther = GoesRound.Standing;
+            Assert.NotNull(theOther);
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { own, other }))
+            {
+                Assert.Same(theOther, GoesRound.Standing);
+                Assert.Equal(alone, known.Select(Stands));
+                Assert.True(RoadLocationProtection.ContainsPlace(other.Centre));
+                Assert.True(RoadLocationProtection.BlocksPlace(other.Centre, 0f));
+                foreach (var place in new[] { own, other })
+                    Assert.True(RoadLocationProtection.BlocksSegment(place.Centre + new Vector2(0f, -20f), place.Centre + new Vector2(0f, 20f), 2f, default));
+            }
+            using (RoadLocationProtection.UseKeepOutOverlay(new[] { wider }))
+            {
+                Assert.NotNull(GoesRound.Standing);
+                Assert.True(RoadLocationProtection.ContainsPlace(new Vector2(13f, 0f)));
+            }
+        });
+    }
+
     [Fact]
     public void EdgeDistanceIsMeasuredFromTheFootprintsEdge()
     {
@@ -203,6 +244,19 @@ public class LocationShoreSqueezeTests
             // A road away from any location lays no shoulder.
             var away = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(15f, 80f), 4f, 31f) };
             Assert.Equal(0f, RoadTerrainModifier.FillExtras(away, world, TestRecord.Current)![0], 3);
+        });
+        // Where only a search's line is led round it, the search is squeezed there and the road lays no shoulder; where one stands there it does.
+        With(new Shallows { Depth = 1f }, Array.Empty<RoadLocationProtection.Footprint>(), () =>
+        {
+            var world = WorldGenerator.instance;
+            var road = new List<RoadSpatialGrid.RoadPoint> { new(new Vector2(15f, 0f), 4f, 31f) };
+            using (RoadLocationProtection.UseKeepOutOverlay(location, Array.Empty<RoadLocationProtection.Footprint>()))
+            {
+                Assert.True(RoadShoreFill.Squeezed(world, road[0].p, buildable: false, out _, TestRecord.Current));
+                Assert.Equal(0f, RoadTerrainModifier.FillExtras(road, world, TestRecord.Current)![0], 3);
+            }
+            using (RoadLocationProtection.UseKeepOutOverlay(location))
+                Assert.Equal(RoadEarthworkNoise.FillSpreadMax, RoadTerrainModifier.FillExtras(road, world, TestRecord.Current)![0], 3);
         });
         // Over water too deep to build out the search squeezed, so no road there and no shoulder.
         With(new Shallows { Depth = 2.5f }, location, () =>

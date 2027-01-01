@@ -109,23 +109,29 @@ public static partial class StructureEnds
         internal readonly bool IsRoad;
         internal readonly EndGate[] Near;
         private EndGate[]? m_far;
-        /// <summary>Asks the far end, the first time <see cref="Far"/> is read (null once asked, or where it was given).</summary>
-        private Func<(EndGate[] far, RoadSpatialGrid.CellsRead read)>? m_askFar;
+        /// <summary>Asks the far end, the first time <see cref="Far"/> is read, and off the islands again by a search led round other keep-outs there
+        /// (<see cref="m_farLine"/>); null once asked on an island, or where it was given.</summary>
+        private Func<(EndGate[] far, RoadSpatialGrid.CellsRead read, RoadLocationProtection.LineRead? line)>? m_askFar;
         /// <summary>The stored road cells the end rule read for these gates (the roads its landings would raise), null where none:
         /// the near end's (with the far end's where both were asked together), and the far end's where it was asked later.</summary>
         private readonly RoadSpatialGrid.CellsRead? m_read;
         private RoadSpatialGrid.CellsRead? m_farRead;
-        internal CrossingGates(bool isRoad, EndGate[] near, EndGate[] far, RoadSpatialGrid.CellsRead? read = null)
+        /// <summary>Off the islands, what each end read of the keep-outs its search's line is led round. The far end is asked again by a search
+        /// that goes round others there than the one that asked it.</summary>
+        private readonly RoadLocationProtection.LineRead? m_line;
+        private RoadLocationProtection.LineRead? m_farLine;
+        internal CrossingGates(bool isRoad, EndGate[] near, EndGate[] far, RoadSpatialGrid.CellsRead? read = null, RoadLocationProtection.LineRead? line = null)
         {
-            IsRoad = isRoad; Near = near; m_far = far; m_read = read;
+            IsRoad = isRoad; Near = near; m_far = far; m_read = read; m_line = line;
         }
         /// <summary>Gates whose far end is asked only when first read (<see cref="Far"/>): by the search where a near gate is
         /// reached (RoadPathfinder.Offer), by the build where it plans the ends (<see cref="PlannedAt"/>). A far end nobody reads
         /// is never asked. Its verdict is the one asked at once would give: the end rule on the network as it stands then, its
         /// reads kept with the gates (<see cref="Unchanged"/>).</summary>
-        internal CrossingGates(EndGate[] near, RoadSpatialGrid.CellsRead? read, Func<(EndGate[] far, RoadSpatialGrid.CellsRead read)> askFar)
+        internal CrossingGates(EndGate[] near, RoadSpatialGrid.CellsRead? read, Func<(EndGate[] far, RoadSpatialGrid.CellsRead read, RoadLocationProtection.LineRead? line)> askFar,
+            RoadLocationProtection.LineRead? line = null)
         {
-            IsRoad = false; Near = near; m_read = read; m_askFar = askFar;
+            IsRoad = false; Near = near; m_read = read; m_askFar = askFar; m_line = line;
         }
         /// <summary>The far end's gates, asked the first time they are read where they were not given.</summary>
         internal EndGate[] Far
@@ -133,13 +139,14 @@ public static partial class StructureEnds
             get
             {
                 EndGate[]? far = System.Threading.Volatile.Read(ref m_far);
-                if (far != null) return far;
+                if (far != null && m_farLine == null) return far;
                 lock (this)
                 {
-                    if (m_far != null) return m_far;
-                    var (asked, read) = m_askFar!();
-                    m_askFar = null;
-                    if (read.Count > 0) m_farRead = read;
+                    if (m_far != null && m_farLine?.Unchanged() != false) return m_far;
+                    var (asked, read, line) = m_askFar!();
+                    if (line == null) m_askFar = null;
+                    m_farRead = read.Count > 0 ? read : null;
+                    m_farLine = line;
                     System.Threading.Volatile.Write(ref m_far, asked);
                     return asked;
                 }
@@ -158,7 +165,7 @@ public static partial class StructureEnds
         {
             get
             {
-                if (m_read != null && !m_read.Unchanged()) return false;
+                if (m_read != null && !m_read.Unchanged() || m_line != null && !m_line.Unchanged()) return false;
                 RoadSpatialGrid.CellsRead? farRead;
                 lock (this) farRead = m_farRead;
                 return farRead == null || farRead.Unchanged();
@@ -185,7 +192,7 @@ public static partial class StructureEnds
         int most = MostSteps(crossing, world);
         // The island asking's (CrossIslandReads.Me): the stored roads its end rule reads are those its island sees.
         IslandMemos memos = IslandMemos.For(world, rules);
-        var key = new GateKey(crossing.FromBank, crossing.ToBank, n.Edge, n.Up, n.Height, n.Steps, f.Edge, f.Height, f.Steps, most, cap);
+        var key = new GateKey(crossing.FromBank, crossing.ToBank, n.Edge, n.Up, n.Height, n.Steps, f.Edge, f.Height, f.Steps, most, cap, memos.GoneRound);
         var known = memos.Gates;
         bool again = false;
         while (true)
@@ -213,13 +220,15 @@ public static partial class StructureEnds
                         Func<Vector2, float> G = RoadNetworkGenerator.GroundBeforeRoads(world);
                         // Probed when reached: the far end is asked only when a search reaches a near gate or the build plans the
                         // ends (CrossingGates.Far); its reads kept with the gates as the near end's are.
-                        EndGate[] nearOnly = RoadSpatialGrid.CellsRead.Reading(() => EndGates(crossing, n, crossing.FromBank, crossing.ToBank, G, cap, most, world, rules), out RoadSpatialGrid.CellsRead nearRead);
+                        RoadLocationProtection.LineRead? nearLine = null;
+                        EndGate[] nearOnly = RoadSpatialGrid.CellsRead.Reading(() => RoadLocationProtection.LineRead.Reading(memos.ReadsKeepOuts,
+                            () => EndGates(crossing, n, crossing.FromBank, crossing.ToBank, G, cap, most, world, rules), out nearLine), out RoadSpatialGrid.CellsRead nearRead);
                         // A valley viaduct whose near end has no plain gate may still be entered by a stair gate (OfferFromStair), so keep
                         // its lazy far-end probe attached: it costs nothing unless a stair step reaches the near bank, and returns true far gates.
                         CrossingGates lazy;
                         if (nearOnly.Length == 0 && !BridgeStructures.IsViaduct(crossing, world, rules))
                         {
-                            lazy = new CrossingGates(false, nearOnly, Array.Empty<EndGate>(), nearRead.Count > 0 ? nearRead : null);
+                            lazy = new CrossingGates(false, nearOnly, Array.Empty<EndGate>(), nearRead.Count > 0 ? nearRead : null, nearLine);
                         }
                         else
                         {
@@ -228,13 +237,15 @@ public static partial class StructureEnds
                             lazy = new CrossingGates(nearOnly, nearRead.Count > 0 ? nearRead : null, () =>
                             {
                                 long asked = DevBuild.Began;
-                                EndGate[] farOnly = RoadSpatialGrid.CellsRead.Reading(() => EndGates(farCrossing, f, toBank, fromBank, G, cap, most, world, rules, false), out RoadSpatialGrid.CellsRead farRead);
+                                RoadLocationProtection.LineRead? farLine = null;
+                                EndGate[] farOnly = RoadSpatialGrid.CellsRead.Reading(() => RoadLocationProtection.LineRead.Reading(memos.ReadsKeepOuts,
+                                    () => EndGates(farCrossing, f, toBank, fromBank, G, cap, most, world, rules, false), out farLine), out RoadSpatialGrid.CellsRead farRead);
                                 DevBuild.Count(ref SiteTicks, DevBuild.Began - asked);
                                 DevBuild.Count(ref FarAsked);
                                 if (farOnly.Length == 0) DevBuild.Count(ref SitesUnmet);
                                 DevBuild.Count(ref GatesFar, farOnly.Length);
-                                return (farOnly, farRead);
-                            });
+                                return (farOnly, farRead, farLine);
+                            }, nearLine);
                         }
                         DevBuild.Count(ref SiteTicks, DevBuild.Began - started);
                         DevBuild.Count(ref SitesAsked);
@@ -273,10 +284,13 @@ public static partial class StructureEnds
         internal readonly Vector2 FromBank, ToBank, NearEdge, NearUp, FarEdge;
         internal readonly float NearHeight, FarHeight, Cap;
         internal readonly int NearSteps, FarSteps, Most;
+        /// <summary>Off the islands: all its search goes round (<see cref="IslandMemos.GoneRound"/>).</summary>
+        internal readonly object? Round;
 
         internal GateKey(Vector2 fromBank, Vector2 toBank, Vector2 nearEdge, Vector2 nearUp, float nearHeight, int nearSteps,
-            Vector2 farEdge, float farHeight, int farSteps, int most, float cap)
+            Vector2 farEdge, float farHeight, int farSteps, int most, float cap, object? round = null)
         {
+            Round = round;
             FromBank = fromBank; ToBank = toBank; NearEdge = nearEdge; NearUp = nearUp; FarEdge = farEdge;
             NearHeight = nearHeight; FarHeight = farHeight; Cap = cap;
             NearSteps = nearSteps; FarSteps = farSteps; Most = most;
@@ -286,7 +300,7 @@ public static partial class StructureEnds
             Most == o.Most && NearSteps == o.NearSteps && FarSteps == o.FarSteps
             && FromBank == o.FromBank && ToBank == o.ToBank
             && NearEdge == o.NearEdge && NearUp == o.NearUp && FarEdge == o.FarEdge
-            && NearHeight.Equals(o.NearHeight) && FarHeight.Equals(o.FarHeight) && Cap.Equals(o.Cap);
+            && NearHeight.Equals(o.NearHeight) && FarHeight.Equals(o.FarHeight) && Cap.Equals(o.Cap) && ReferenceEquals(Round, o.Round);
 
         public override bool Equals(object? obj) => obj is GateKey o && Equals(o);
 
@@ -305,6 +319,7 @@ public static partial class StructureEnds
                 h = h * 397 ^ NearSteps;
                 h = h * 397 ^ FarSteps;
                 h = h * 397 ^ Most;
+                if (Round != null) h = h * 397 ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Round);
                 return h;
             }
         }
@@ -325,6 +340,7 @@ public static partial class StructureEnds
         Kind = c.Kind,
         Style = c.Style,
         EndsToWater = c.EndsToWater,
+        NoBoatLane = c.NoBoatLane,
         Island = c.Island,
         FromBank = c.FromBank,
         ToBank = c.ToBank,

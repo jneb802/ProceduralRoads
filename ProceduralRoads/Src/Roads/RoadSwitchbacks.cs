@@ -53,6 +53,9 @@ public static class RoadSwitchbacks
     /// rounded. Read by the planner to tell a seam between two pieces that turns (RoadNetworkGenerator.PlanPieces).</summary>
     internal const float Straight = 0.01f;
 
+    /// <summary>A turn of this (radians) or more is a switchback, level through its turn, where the road climbs (<see cref="Shape"/>).</summary>
+    internal const double Switchback = Math.PI * 0.60;
+
     /// <summary>Whether the line turns at <paramref name="at"/>, coming from <paramref name="from"/> and going on to
     /// <paramref name="to"/>: a bend <see cref="Shape"/> rounds.</summary>
     internal static bool Bends(Vector2 from, Vector2 at, Vector2 to)
@@ -375,7 +378,7 @@ public static class RoadSwitchbacks
                     if (distance>SwitchbackReach(width) || angle[j]*turn<=0) break;
                     turn+=angle[j];
                 }
-                if (Math.Abs(turn)<Math.PI*0.60) continue;
+                if (Math.Abs(turn)<Switchback) continue;
                 if (heightAt != null)
                 {
                     float low = float.PositiveInfinity, high = float.NegativeInfinity;

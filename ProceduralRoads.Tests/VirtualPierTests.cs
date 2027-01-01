@@ -187,14 +187,14 @@ public sealed class VirtualPierTests : IDisposable
     /// <summary>The rock pass on a viaduct pier's rock (one of the network's own structure pieces: StructurePlans.MarkerHash, no
     /// Piece): a box meets it outside the virtual pier, so it is cleared by the one carve, the live pass's and
     /// the bake's alike (RoadRockProbe.RunPass, RoadRockHit.Judged), whatever its size and even through a deck: carved, never
-    /// removed whole; kept where it cannot be carved (no network view) or another peer owns it.</summary>
+    /// removed whole; kept where it cannot be carved (no network view).</summary>
     [Fact]
     public void ThePierRockOutsideItsVirtualPierIsCarvedNeverRemovedWhole()
     {
         string name = BuriedPieces.PierRockPrefab;
         var natural = new List<string> { name };
-        RoadRockHit Judge(bool owned = true, bool valid = true) =>
-            RoadRockHit.Judged(name, 20f, new[] { name }, natural, true, true, false, false, null, false, true, valid, owned, structure: true);
+        RoadRockHit Judge(bool valid = true) =>
+            RoadRockHit.Judged(name, 20f, new[] { name }, natural, true, true, false, false, null, false, true, valid, structure: true);
         RoadRockHit ours = Judge();
         Assert.True(ours.Clears);
         Assert.True(ours.Structure);
@@ -204,9 +204,7 @@ public sealed class VirtualPierTests : IDisposable
             foreach (float size in new[] { 1f, 20f, 60f })
                 Assert.Equal(RoadRockPolicy.Taking.Carve, RoadRockPolicy.HowTaken(ours.Clears, ours.DeckTakes, onDeck, size, networked: true, structure: ours.Structure));
         Assert.Equal(RoadRockPolicy.Taking.Keep, RoadRockPolicy.HowTaken(ours.Clears, ours.DeckTakes, false, 20f, networked: false, structure: ours.Structure));
-        RoadRockHit notOurs = Judge(owned: false);
-        Assert.Equal(RoadRockHitKind.KeepNotOwner, notOurs.Kind);
-        Assert.Equal(RoadRockHitKind.Keep, Judge(valid: false).Kind);
+        Assert.False(Judge(valid: false).Clears);
         // The pier's rock once carved is its fractured copy, the marker carried over (RoadRockCarve.Carve): still the pier's.
         var fracturedFrom = new Dictionary<string, List<string>> { [name + "_frac"] = new() { name } };
         Assert.True(RoadRockPolicy.IsStructureRock(RoadRockPolicy.PolicyNames(name, fracturedFrom), piece: false, marked: true));

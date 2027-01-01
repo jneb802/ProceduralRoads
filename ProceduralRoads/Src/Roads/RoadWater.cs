@@ -3,7 +3,7 @@ using UnityEngine;
 namespace ProceduralRoads;
 
 /// <summary>
-/// The one owner of "is this ground water" for roads: one set of thresholds (a river's core, the deep line, the
+/// The one owner of "is this ground water" for roads: one set of thresholds (a river's course, the deep line, the
 /// shallow line, the bank clearance) and the named cases where a rule intentionally asks a different question of
 /// them. Pure over the world: any thread.
 /// <list type="bullet">
@@ -68,7 +68,7 @@ public static class RoadWater
     /// <summary>What ground is to a road.</summary>
     public enum Kind
     {
-        /// <summary>At or over the shallow line, off a river's core.</summary>
+        /// <summary>At or over the shallow line, off a river (<see cref="River"/>).</summary>
         Dry,
         /// <summary>A swamp's shallows (deep line to shallow line), waded where fords are on.</summary>
         Waded,
@@ -76,15 +76,24 @@ public static class RoadWater
         Shallow,
         /// <summary>Under the deep line.</summary>
         Deep,
-        /// <summary>A river's core.</summary>
+        /// <summary>A river (<see cref="RoadWater.River"/>).</summary>
         River,
     }
 
-    /// <summary>A river's core: the weight past which no road walks.</summary>
-    public static bool River(float riverWeight) => riverWeight > RoadConstants.RiverImpassableThreshold;
+    /// <summary>Whether ground is in a river's course, wet or dry: the weight past the threshold. Named cases that ask it of any road: a
+    /// crossing's jump passes over the whole course (RoadPathfinder's crossing scan), and the shallows beside a Location are never built
+    /// out in one (RoadShoreFill, which the terrain writer reads of a road laid by whichever rules).</summary>
+    public static bool InCourse(float riverWeight) => riverWeight > RoadConstants.RiverImpassableThreshold;
 
-    /// <summary>Whether <paramref name="riverWeight"/> is any river at all (a weight over 0), not only its impassable core
-    /// (<see cref="River"/>): named cases that ask it, a valley viaduct's jump (no river crossing, DvergrViaduct), a search step
+    /// <summary>A river, which no road walks, wades or fills: its whole course (<see cref="InCourse"/>); for a road whose rules use dry
+    /// river beds (<see cref="RoadRules.DryRiverBeds"/>, a manual road's), only the ground there under the height a crossing lands on
+    /// (<see cref="LandingFloor"/>, in every biome). Asked where a road is planned, by its own <paramref name="rules"/>; nothing that reads
+    /// a laid road asks it again. The one owner of is this ground water (docs/OWNERS.md).</summary>
+    public static bool River(float riverWeight, float height, RoadRules rules) =>
+        InCourse(riverWeight) && !(rules.DryRiverBeds && height >= LandingFloor);
+
+    /// <summary>Whether <paramref name="riverWeight"/> is any river at all (a weight over 0), not only its course
+    /// (<see cref="InCourse"/>): named cases that ask it, a valley viaduct's jump (no river crossing, DvergrViaduct), a search step
     /// that may be a staircase (RoadPathfinder), a ford's land past a jump (RoadPathfinder) and the islands joined by a bridge
     /// over a river (RoadIslandDetector).</summary>
     public static bool AnyRiver(float riverWeight) => riverWeight > 0f;
@@ -100,10 +109,10 @@ public static class RoadWater
 
     /// <summary>The one classification: <paramref name="height"/> and <paramref name="riverWeight"/> at
     /// <paramref name="p"/>; the biome is read only for shallows. <paramref name="wade"/>: the search's fords switch
-    /// (always on in a game; the terrain writer has no search and lays what that walks). The one owner of is this ground water (docs/OWNERS.md).</summary>
-    public static Kind Of(float height, float riverWeight, WorldGenerator world, Vector2 p, bool wade = true)
+    /// (always on in a game; the terrain writer has no search and lays what that walks). <paramref name="rules"/>: the road's, for a river. The one owner of is this ground water (docs/OWNERS.md).</summary>
+    public static Kind Of(float height, float riverWeight, WorldGenerator world, Vector2 p, RoadRules rules, bool wade = true)
     {
-        if (River(riverWeight)) return Kind.River;
+        if (River(riverWeight, height, rules)) return Kind.River;
         if (height < DeepLine) return Kind.Deep;
         if (height < ShallowLine)
             return wade && RoadRules.For(RoadBiome.At(world, p)).WadesShallows ? Kind.Waded : Kind.Shallow;
@@ -111,7 +120,7 @@ public static class RoadWater
     }
 
     /// <summary>The world's river weight at <paramref name="p"/> (WorldGenerator.GetRiverWeight, read through RiverWeightReads while a
-    /// generation's workers run): the one read of it (BannedSymbols.txt, RS0030); its verdicts are <see cref="River(float)"/>,
+    /// generation's workers run): the one read of it (BannedSymbols.txt, RS0030); its verdicts are <see cref="River"/>,
     /// <see cref="AnyRiver"/> and the built-dry tests. The one owner of is this ground water (docs/OWNERS.md).</summary>
     public static float RiverAt(WorldGenerator world, Vector2 p)
     {
@@ -121,20 +130,24 @@ public static class RoadWater
         return weight;
     }
 
-    /// <summary>Whether <paramref name="p"/> is in a river's core: <see cref="River(float)"/> of <see cref="RiverAt"/>.</summary>
-    public static bool IsRiver(WorldGenerator world, Vector2 p) => River(RiverAt(world, p));
-
-    /// <summary><see cref="Of(float, float, WorldGenerator, Vector2, bool)"/> on the <see cref="Ground"/> and the world's river.</summary>
-    public static Kind At(WorldGenerator world, Vector2 p, bool wade = true)
+    /// <summary>Whether <paramref name="p"/> is in a river: <see cref="River"/> of <see cref="RiverAt"/> and the <see cref="Ground(WorldGenerator, Vector2)"/>.</summary>
+    public static bool IsRiver(WorldGenerator world, Vector2 p, RoadRules rules)
     {
         float river = RiverAt(world, p);
-        if (River(river)) return Kind.River;
-        return Of(Ground(world, p), river, world, p, wade);
+        return InCourse(river) && River(river, rules.DryRiverBeds ? Ground(world, p) : float.NaN, rules);
+    }
+
+    /// <summary><see cref="Of(float, float, WorldGenerator, Vector2, RoadRules, bool)"/> on the <see cref="Ground"/> and the world's river.</summary>
+    public static Kind At(WorldGenerator world, Vector2 p, RoadRules rules, bool wade = true)
+    {
+        float river = RiverAt(world, p);
+        if (InCourse(river) && !rules.DryRiverBeds) return Kind.River;
+        return Of(Ground(world, p), river, world, p, rules, wade);
     }
 
     /// <summary>Ground the search walks at <paramref name="p"/>: dry, or a swamp's shallows waded.</summary>
-    public static bool Walked(WorldGenerator world, Vector2 p, bool wade = true) =>
-        At(world, p, wade) is Kind.Dry or Kind.Waded;
+    public static bool Walked(WorldGenerator world, Vector2 p, RoadRules rules, bool wade = true) =>
+        At(world, p, rules, wade) is Kind.Dry or Kind.Waded;
 
     /// <summary>Ground under the sea line (named case): water, whatever a road may do on it. The one owner of is this ground water (docs/OWNERS.md).</summary>
     public static bool Wet(float height) => height < Surface;
@@ -166,27 +179,27 @@ public static class RoadWater
     public static bool BuiltDryOrFilled(float height, float ground, float cap, bool fill = true) =>
         BuiltDry(ground) || fill && AtLeastDryFloor(height) - ground <= cap;
 
-    /// <summary><see cref="BuiltDryOrFilled(float, float, float, bool)"/> and off a river's core (<see cref="River"/>): no fill
+    /// <summary><see cref="BuiltDryOrFilled(float, float, float, bool)"/> and off a river (<see cref="River"/>): no fill
     /// stands in a river.</summary>
-    public static bool BuiltDryOrFilled(float height, float ground, float riverWeight, float cap) =>
-        !River(riverWeight) && BuiltDryOrFilled(height, ground, cap);
+    public static bool BuiltDryOrFilled(float height, float ground, float riverWeight, float cap, RoadRules rules) =>
+        !River(riverWeight, ground, rules) && BuiltDryOrFilled(height, ground, cap);
 
-    /// <summary><see cref="BuiltDryOrFilled(float, float, float, float)"/> with the world's river read at <paramref name="p"/>.</summary>
-    public static bool BuiltDryOrFilled(WorldGenerator world, Vector2 p, float height, float ground, float cap)
+    /// <summary><see cref="BuiltDryOrFilled(float, float, float, float, RoadRules)"/> with the world's river read at <paramref name="p"/>.</summary>
+    public static bool BuiltDryOrFilled(WorldGenerator world, Vector2 p, float height, float ground, float cap, RoadRules rules)
     {
         float river = RiverAt(world, p);
-        return BuiltDryOrFilled(height, ground, river, cap);
+        return BuiltDryOrFilled(height, ground, river, cap, rules);
     }
 
-    /// <summary><see cref="BuiltDry(float, float)"/> on the <see cref="Ground"/> and the world's river at <paramref name="p"/>.</summary>
-    public static bool BuiltDry(WorldGenerator world, Vector2 p)
+    /// <summary><see cref="BuiltDry(float, float, RoadRules)"/> on the <see cref="Ground"/> and the world's river at <paramref name="p"/>.</summary>
+    public static bool BuiltDry(WorldGenerator world, Vector2 p, RoadRules rules)
     {
         float river = RiverAt(world, p);
-        return BuiltDry(Ground(world, p), river);
+        return BuiltDry(Ground(world, p), river, rules);
     }
 
-    /// <summary><see cref="BuiltDry(float)"/> and off a river's core.</summary>
-    public static bool BuiltDry(float height, float riverWeight) => !River(riverWeight) && BuiltDry(height);
+    /// <summary><see cref="BuiltDry(float)"/> and off a river.</summary>
+    public static bool BuiltDry(float height, float riverWeight, RoadRules rules) => !River(riverWeight, height, rules) && BuiltDry(height);
 
     /// <summary>Ground a crossing may land on (named case): the shallow line plus the bank clearance.</summary>
     public const float LandingFloor = ShallowLine + RoadConstants.BankClearance;

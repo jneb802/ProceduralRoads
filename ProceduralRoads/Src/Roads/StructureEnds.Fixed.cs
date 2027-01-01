@@ -143,7 +143,8 @@ public static partial class StructureEnds
     internal sealed class CachedPinnedGate
     {
         internal readonly EndGate? Gate;
-        internal CachedPinnedGate(EndGate? gate) => Gate = gate;
+        internal readonly RoadLocationProtection.LineRead? Line;
+        internal CachedPinnedGate(EndGate? gate, RoadLocationProtection.LineRead? line) => (Gate, Line) = (gate, line);
     }
 
     private static int PinnedStateFlags() =>
@@ -173,7 +174,7 @@ public static partial class StructureEnds
             NaturalSteps = natural.Steps; Most = most; RaiseAtMost = c.RaiseAtMost;
             Kind = (int)c.Kind; Style = (int)c.Style; Kit = c.Kit.HasValue ? (int)c.Kit.Value : -1;
             BoolFlags = (near ? 1 : 0) | (c.ValleyJump ? 2 : 0) | (c.OnTops ? 4 : 0) | (c.EndsToWater ? 8 : 0)
-                | (c.Shallow ? 16 : 0) | (c.Shared ? 32 : 0) | (c.Invalid ? 64 : 0);
+                | (c.Shallow ? 16 : 0) | (c.Shared ? 32 : 0) | (c.Invalid ? 64 : 0) | (c.NoBoatLane ? 128 : 0);
             FromX = FloatBits.ToInt(c.FromBank.x); FromY = FloatBits.ToInt(c.FromBank.y);
             ToX = FloatBits.ToInt(c.ToBank.x); ToY = FloatBits.ToInt(c.ToBank.y);
             BankX = FloatBits.ToInt(bank.x); BankY = FloatBits.ToInt(bank.y);
@@ -231,6 +232,10 @@ public static partial class StructureEnds
         }
     }
 
+    /// <summary>The ways of a pinned end (<see cref="AtSite"/>), with what they read of the keep-outs where the memos keep that.</summary>
+    private static Options WaysRead(End natural, Road road, Func<Vector2, float> ground, float cap, int most, WorldGenerator world, RoadRules rules, out RoadLocationProtection.LineRead? line) =>
+        RoadLocationProtection.LineRead.Reading(IslandMemos.For(world, rules).ReadsKeepOuts, () => AtSite(natural, false, road, ground, cap, most, rules), out line);
+
     internal static EndGate? PinnedGate(RoadCrossing crossing, End natural, Vector2 bank, Vector2 pinned, bool near, RoadLocationProtection.Targets locations,
         WorldGenerator world, float cap, int most, RoadRules rules)
     {
@@ -242,11 +247,12 @@ public static partial class StructureEnds
         {
             network = RoadNetworkGenerator.IslandNetworkVersion;
             groundGen = RoadStairRuns.GroundGeneration;
-            cutoffStamp = NetworkCutoff.PlanningStamp;
+            cutoffStamp = NetworkCutoff.PlanningStampButKeepOuts;
             key = new PinnedGateKey(network, groundGen, cutoffStamp, PinnedStateFlags(),
                 crossing, natural, bank, pinned, near, locations, cap, most);
-            if (IslandMemos.For(world, rules).PinnedGates.TryGet(key, out CachedPinnedGate? known))
+            if (IslandMemos.For(world, rules).PinnedGates.TryGet(key, out CachedPinnedGate? known) && known.Line?.Unchanged() != false)
             {
+                RoadLocationProtection.LineRead.Taken(known.Line);
                 t_fixedRefused = 0;
                 return known.Gate;
             }
@@ -261,15 +267,16 @@ public static partial class StructureEnds
         t_fixedRefused = 0;
         bool missedBefore = LocationLevelling.PreparationMissedHere;
         Options ways;
-        try { using (EndSite(crossing, world)) ways = AtSite(natural, false, road, G, cap, most, rules); }
+        RoadLocationProtection.LineRead? line;
+        try { using (EndSite(crossing, world)) ways = WaysRead(natural, road, G, cap, most, world, rules, out line); }
         finally { t_inSiteFixed = false; }
         EndGate? gate = ways.Best is null ? null : new EndGate(EndGate.PinnedHeading, new[] { bank, pinned }, ways);
         if (cacheable && (!LocationLevelling.PreparationMissedHere || missedBefore)
             && RoadNetworkGenerator.IslandNetworkVersion == network
             && RoadStairRuns.GroundGeneration == groundGen
-            && ReferenceEquals(NetworkCutoff.PlanningStamp, cutoffStamp))
+            && ReferenceEquals(NetworkCutoff.PlanningStampButKeepOuts, cutoffStamp))
         {
-            IslandMemos.For(world, rules).PinnedGates.Set(key, new CachedPinnedGate(gate));
+            IslandMemos.For(world, rules).PinnedGates.Set(key, new CachedPinnedGate(gate, line));
         }
         return gate;
     }

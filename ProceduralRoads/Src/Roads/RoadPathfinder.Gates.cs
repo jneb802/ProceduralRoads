@@ -204,7 +204,7 @@ public partial class RoadPathfinder
         closed = closedSet.Contains(landing);
         if (closed && !(closedGoal is Vector2i goal && landing == goal) && !(joinAt != null && JunctionStep > 0f && joinAt(landing) != null))
             return RiverStep.None;
-        moveCost = crossingCost + GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, CellCentre(landing), true);
+        moveCost = crossingCost + GateAwareTurn(cameFrom, byStair, byViaduct, currentPos, i, CentreOf(landing), true);
         return float.IsPositiveInfinity(moveCost) ? RiverStep.None : RiverStep.Landed;
     }
 
@@ -549,7 +549,8 @@ public partial class RoadPathfinder
         // discounted and ends it). A viaduct's own near road is the discount before its jump (ApproachToJump).
         if (!x.Viaduct && OnApproach(gate))
             before -= (1f - ViaductApproachFactor) * BaseCost * Mathf.Min(near.Length, ApproachLeft(stretchLeft, gate));
-        if (x.FarStair && x.Gates.Far.Length == 0)
+        StructureEnds.EndGate[] fars = x.Gates.Far;
+        if (x.FarStair && fars.Length == 0)
         {
             LandStairGate(x, near, gate, before, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound, checkTurn);
             return;
@@ -559,7 +560,7 @@ public partial class RoadPathfinder
         bool jumpsChecked = false, jumpsClear = true;
         bool approachRead = false;
         float approachCost = 0f;
-        foreach (StructureEnds.EndGate far in x.Gates.Far)
+        foreach (StructureEnds.EndGate far in fars)
         {
             Vector2i cell = WorldToGrid(far.Gate);
             float farRoad = FarGateRoadCost(x.Viaduct, far.Length, out float stretch);
@@ -626,7 +627,8 @@ public partial class RoadPathfinder
         float turn = ViaductTurnPrice(cameFrom, at, x.Heading);
         if (float.IsPositiveInfinity(turn)) return;
         float before = atBank + turn;
-        if (x.FarStair && x.Gates.Far.Length == 0)
+        StructureEnds.EndGate[] fars = x.Gates.Far;
+        if (x.FarStair && fars.Length == 0)
         {
             LandStairGate(x, null, at, before, gCosts, cameFrom, closedSet, byStair, byViaduct, stretchLeft, openSet, bound);
             return;
@@ -634,7 +636,7 @@ public partial class RoadPathfinder
         bool jumpsChecked = false, jumpsClear = true;
         bool approachRead = false;
         float approachCost = 0f;
-        foreach (StructureEnds.EndGate far in x.Gates.Far)
+        foreach (StructureEnds.EndGate far in fars)
         {
             Vector2i cell = WorldToGrid(far.Gate);
             float farRoad = FarGateRoadCost(x.Viaduct, far.Length, out float stretch);
@@ -722,7 +724,7 @@ public partial class RoadPathfinder
         {
             DevBuild.Count(ref StairGateNearBought);
             nearBank = gj.Crossing.FromBank;
-            if (nearBank != CellCentre(gj.Crossing.FromCell)) path.Add(nearBank);
+            if (nearBank != CentreOf(gj.Crossing.FromCell)) path.Add(nearBank);
         }
         if (gj.Crossing.Viaduct)
         {
@@ -755,10 +757,10 @@ public partial class RoadPathfinder
         line.Clear();
         Vector2? startGate = null;
         Vector2i s = at;
-        Vector2 atPos = CellCentre(CellOf(at));
+        Vector2 atPos = CentreOf(CellOf(at));
         Vector2 last = atPos;
         line.Add(last);
-        float length = 0f, reach = RoadSwitchbacks.SwitchbackReach(RoadConstants.RoadWidth), longest = DirectionCosts[DirectionCosts.Length - 1] * CellSize + 0.01f;
+        float length = 0f, reach = RoadSwitchbacks.SwitchbackReach(RoadConstants.RoadWidth), longest = DirectionCosts[DirectionCosts.Length - 1] * m_cell + 0.01f;
         Vector2? heading = null;
         bool past = false;
         while (true)
@@ -775,7 +777,7 @@ public partial class RoadPathfinder
             }
             // A staircase's step or a viaduct's jump lands a new piece: the line starts there.
             if (byStair.ContainsKey(s) || byViaduct.Contains(s) || !cameFrom.TryGetValue(s, out Vector2i before)) break;
-            Vector2 p = CellCentre(CellOf(before));
+            Vector2 p = CentreOf(CellOf(before));
             float leg = Vector2.Distance(p, last);
             if (leg > longest) break; // a crossing's jump: a piece of its own
             Vector2 along = (last - p) * (1f / leg);
@@ -853,7 +855,7 @@ public partial class RoadPathfinder
         {
             if (next is not Vector2 step || TurnAngle(cameFrom, at, direction) <= 1e-4f) return false;
             if (ends) return GateLineRefusal(cameFrom, byStair, byViaduct, at, null, step) != null;
-            Vector2 from = CellCentre(CellOf(at));
+            Vector2 from = CentreOf(CellOf(at));
             Vector2 probe = from + (step - from).normalized * RoadSwitchbacks.SwitchbackReach(RoadConstants.RoadWidth);
             return GateLineRefusal(cameFrom, byStair, byViaduct, at, null, probe, step) != null;
         }

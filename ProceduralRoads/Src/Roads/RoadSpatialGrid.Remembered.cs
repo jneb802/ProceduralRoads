@@ -134,6 +134,7 @@ public static partial class RoadSpatialGrid
     {
         public PlannedPath? Plan;
         public string? LastRefusal;
+        public PlannerRefusalKind LastRefusalKind;
         public Vector2? RefusedAt, RefusedPiece;
         public int Filleted;
         /// <summary>Whether it shaped its line (RoadSwitchbacks.Shape, which rewrites the Last* below; a piece that follows the
@@ -196,7 +197,7 @@ public static partial class RoadSpatialGrid
         if (RoadNetworkGenerator.IslandNetworkVersion != network) return plan;
         remembered.Set(asked, new PieceAnswered
         {
-            Plan = plan?.Copy(), LastRefusal = LastRefusal, RefusedAt = RefusedAt, RefusedPiece = t_refusedPiece,
+            Plan = plan?.Copy(), LastRefusal = LastRefusal, LastRefusalKind = LastRefusalKind, RefusedAt = RefusedAt, RefusedPiece = t_refusedPiece,
             Filleted = RoadSwitchbacks.LastFilleted, Shaped = RoadSwitchbacks.Shapes != shapes,
             Restless = !ReferenceEquals(RoadPitches.t_tooSteepForRests, restless), Curve = Copy(RoadSwitchbacks.LastCurve), Widths = Copy(RoadSwitchbacks.LastWidths),
             TurnRefusal = RoadSwitchbacks.LastRefusal, TurnRefusedAt = RoadSwitchbacks.LastRefusalAt,
@@ -212,7 +213,7 @@ public static partial class RoadSpatialGrid
     {
         RoadLifecycleManager.ThrowIfCancellationRequested();
         DevBuild.Count(ref s_recalled);
-        LastRefusal = known.LastRefusal;
+        SetRefusal(known.LastRefusal, known.LastRefusalKind);
         RefusedAt = known.RefusedAt;
         t_refusedPiece = known.RefusedPiece;
         RoadSwitchbacks.LastFilleted = known.Filleted;

@@ -498,7 +498,7 @@ public static class PlacedLocations
     /// finished-ground predictor (<see cref="RoadTerrainModifier.FinishedGround"/>), on any thread. Null outside a footprint
     /// or where the location's ground is not known. The one owner of A location's landing, flat and ground as it will leave it (docs/OWNERS.md).</summary>
     public static float? GroundAt(Vector2 p) =>
-        RoadLocationProtection.NearestFootprint(p, 0f, out RoadLocationProtection.Footprint f) && s_ground.TryGetValue(RoadNetworkGenerator.LocationKey(f.Centre), out Func<float, float, float>? ground)
+        RoadLocationProtection.NearestPlace(p, out RoadLocationProtection.Footprint f) && s_ground.TryGetValue(RoadNetworkGenerator.LocationKey(f.Centre), out Func<float, float, float>? ground)
             ? ground(p.x, p.y) : null;
 
     /// <summary>The ground a placed Location leaves at <paramref name="p"/> (<paramref name="levelled"/>, <see cref="GroundAt(Vector2)"/>)

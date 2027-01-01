@@ -37,7 +37,18 @@ internal sealed class RoadTerrainSamples
     /// <summary>The last heightmap's corner biomes: a search's samples, and a variance ring round one, mostly fall in the
     /// heightmap the one before did (this memo's own, so one thread's).</summary>
     private readonly BiomeBlendedHeight.Corners corners = new();
-    public RoadTerrainSamples(WorldGenerator world, RoadRules rules) { this.world = world; QuadVariance = rules.QuadVariance; }
+    /// <summary>The cells the positions asked are of, metres a side.</summary>
+    private readonly float cell;
+    internal float Cell => cell;
+    /// <summary>Whether they are the network's, which every pathfinder shares its facts of (<see cref="SharedTerrain"/>).</summary>
+    private readonly bool shares;
+    public RoadTerrainSamples(WorldGenerator world, RoadRules rules, float cell = RoadPathfinder.CellSize)
+    {
+        this.world = world;
+        this.cell = cell;
+        shares = cell == RoadPathfinder.CellSize;
+        QuadVariance = rules.QuadVariance;
+    }
     // How the memo is actually behaving, which a wall-clock second cannot say.
     // A memo belongs to one pathfinder and a pathfinder to one thread, so
     // these are plain fields: one add, on a line the caller already owns, and
@@ -120,14 +131,14 @@ internal sealed class RoadTerrainSamples
         if ((sample.Flags & 1) == 0)
         {
             DevBuild.Add(ref Misses);
-            if (!SharedTerrain.TryHeight(world, position, out sample.Height))
+            if (!shares || !SharedTerrain.TryHeight(world, position, out sample.Height))
             {
                 DevBuild.Add(ref TerrainCalls);
-                var p = RoadPathfinder.CellCentre(position);
+                var p = RoadPathfinder.CellCentre(position, cell);
                 long began = DevBuild.TimedFrom;
                 sample.Height = NaturalGround.ForSearch(p.x, p.y, world, corners);
                 DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
-                SharedTerrain.PutHeight(world, position, sample.Height);
+                if (shares) SharedTerrain.PutHeight(world, position, sample.Height);
             }
             sample.Flags |= 1;
         }
@@ -150,14 +161,14 @@ internal sealed class RoadTerrainSamples
         if ((sample.Flags & 2) == 0)
         {
             DevBuild.Add(ref Misses);
-            if (!SharedTerrain.TryRiver(world, position, out sample.River))
+            if (!shares || !SharedTerrain.TryRiver(world, position, out sample.River))
             {
                 DevBuild.Add(ref TerrainCalls);
-                var p = RoadPathfinder.CellCentre(position);
+                var p = RoadPathfinder.CellCentre(position, cell);
                 long began = DevBuild.TimedFrom;
                 sample.River = RoadWater.RiverAt(world, p);
                 DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
-                SharedTerrain.PutRiver(world, position, sample.River);
+                if (shares) SharedTerrain.PutRiver(world, position, sample.River);
             }
             sample.Flags |= 2;
         }
@@ -176,7 +187,7 @@ internal sealed class RoadTerrainSamples
             sample = ref At(position);
             DevBuild.Add(ref Misses);
             long began = DevBuild.TimedFrom;
-            sample.Ground = RoadWater.Ground(RoadPathfinder.CellCentre(position), natural);
+            sample.Ground = RoadWater.Ground(RoadPathfinder.CellCentre(position, cell), natural);
             DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
             sample.Flags |= 16;
         }
@@ -189,14 +200,14 @@ internal sealed class RoadTerrainSamples
         if ((sample.Flags & 4) == 0)
         {
             DevBuild.Add(ref Misses);
-            if (!SharedTerrain.TryBiome(world, position, out sample.Biome))
+            if (!shares || !SharedTerrain.TryBiome(world, position, out sample.Biome))
             {
                 DevBuild.Add(ref TerrainCalls);
-                var p = RoadPathfinder.CellCentre(position);
+                var p = RoadPathfinder.CellCentre(position, cell);
                 long began = DevBuild.TimedFrom;
                 sample.Biome = RoadBiome.At(world, p);
                 DevBuild.Add(ref TerrainTicks, DevBuild.TimedFrom - began);
-                SharedTerrain.PutBiome(world, position, sample.Biome);
+                if (shares) SharedTerrain.PutBiome(world, position, sample.Biome);
             }
             sample.Flags |= 4;
         }
@@ -345,7 +356,7 @@ internal sealed class RoadTerrainSamples
         float centerHeight = Height(position);
         ref Sample sample = ref At(position);
         // Shared with the searches that measure roughness the same way (each measure its own shared value).
-        if ((sample.Flags & 8) == 0 && SharedTerrain.TryVariance(world, position, QuadVariance, out float shared))
+        if ((sample.Flags & 8) == 0 && shares && SharedTerrain.TryVariance(world, position, QuadVariance, out float shared))
         {
             DevBuild.Add(ref Misses);
             sample.Variance = shared;
@@ -354,7 +365,7 @@ internal sealed class RoadTerrainSamples
         else if ((sample.Flags & 8) == 0)
         {
             DevBuild.Add(ref Misses); DevBuild.Add(ref TerrainCalls, RoadConstants.TerrainVarianceSampleCount);
-            var p = RoadPathfinder.CellCentre(position);
+            var p = RoadPathfinder.CellCentre(position, cell);
             int n = RoadConstants.TerrainVarianceSampleCount;
             float radius = RoadConstants.TerrainVarianceSampleRadius;
             float min = centerHeight, max = centerHeight;
@@ -375,7 +386,7 @@ internal sealed class RoadTerrainSamples
             else
                 sample.Variance = max - min;
             sample.Flags |= 8;
-            SharedTerrain.PutVariance(world, position, QuadVariance, sample.Variance);
+            if (shares) SharedTerrain.PutVariance(world, position, QuadVariance, sample.Variance);
         }
         else DevBuild.Add(ref Hits);
         return sample.Variance;

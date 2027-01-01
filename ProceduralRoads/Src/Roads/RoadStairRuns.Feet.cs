@@ -399,7 +399,7 @@ public static partial class RoadStairRuns
             if (RoadNetworkGenerator.PastTerrainLimit(p, foot.y, rules.EarthworkLimit, world)) return false;
             if (RoadLocationProtection.BlocksSegment(last ?? p, p, 0f, locations)) return false;
             if (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.TryGetRoadWithin(p, OnRoad, out _)) return false;
-            if (!RoadWater.BuiltDry(world, p)) return false;
+            if (!RoadWater.BuiltDry(world, p, rules)) return false;
             last = p;
         }
         return true;
@@ -1215,7 +1215,7 @@ public static partial class RoadStairRuns
             {
                 Vector2 q = pad.Points[i];
                 if (RoadLocationProtection.Contains(q)) continue;
-                if (!RoadWater.BuiltDry(world, q)) clash = "in water";
+                if (!RoadWater.BuiltDry(world, q, rules)) clash = "in water";
                 else if (RoadSpatialGrid.TryGetRoadHeightWithin(q, RoadEndRing.PadSpacing, out float road, proposed)
                          && !StairLayout.Walkable(road, pad.Heights[i])) clash = "on another road";
                 points.Add(q);

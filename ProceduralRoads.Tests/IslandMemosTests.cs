@@ -115,4 +115,73 @@ public sealed class IslandMemosTests : IDisposable
         Assert.True(memos.Models.TryGet((1, 0, 0, 0, 0, 0, 0), out StairKeepOut? kept));
         Assert.Same(first, kept);
     }
+
+    /// <summary>A structure's bodies are read of what stands there and not of what else a search leads its line round: an attempt that learned
+    /// where not to go finds what the one before it worked out, a search among other places does not.</summary>
+    [Fact]
+    public void OffTheIslandsWhatALineIsLedRoundLeavesTheBodiesStanding()
+    {
+        IslandMemos.End(0);
+        WorldGenerator world = new World();
+        RoadLocationProtection.Footprint[] At(params float[] xs) => Array.ConvertAll(xs, x => new RoadLocationProtection.Footprint(new Vector2(x, 0f), 5f));
+        IslandMemos Asked(float[] line, float[] places, params Vector2s[] zones)
+        {
+            using IDisposable avoiding = NetworkCutoff.AvoidWhilePlanning(new System.Collections.Generic.HashSet<Vector2s>(zones), 0f);
+            using IDisposable round = RoadLocationProtection.UseKeepOutOverlay(At(line), At(places));
+            Assert.True(RoadLocationProtection.BlocksSegment(new Vector2(line[0], 0f), new Vector2(line[0], 0f), 1f, default));
+            Assert.Equal(Array.IndexOf(places, line[0]) >= 0, RoadLocationProtection.BlocksPlace(new Vector2(line[0], 0f), 1f));
+            return IslandMemos.For(world, RoadRules.Plain);
+        }
+        IslandMemos first = Asked(new[] { 100f, 300f }, new[] { 100f });
+        Assert.Same(first, Asked(new[] { 200f, 100f }, new[] { 100f }));
+        Assert.Same(first, Asked(new[] { 100f }, new[] { 100f }, new Vector2s(3, 4)));
+        Assert.NotSame(first, Asked(new[] { 200f, 100f }, new[] { 200f, 100f }));
+        IslandMemos.End(0);
+    }
+
+    /// <summary>Off the islands a player's searches run side by side, each with its own effort: what one remembers is neither the other's answer nor lost to it.
+    /// All of it goes at once, and before that whatever is kept of crossings starts again at its size.</summary>
+    [Fact]
+    public void OffTheIslandsEachEffortRemembersItsOwn()
+    {
+        IslandMemos.End(0);
+        WorldGenerator world = new World();
+        RoadRules quick = RoadRules.Plain, thorough = quick with { StairTurns = !quick.StairTurns };
+        IslandMemos.For(world, quick).BridgeIsRoad.Set(1L, true);
+        IslandMemos.For(world, thorough).BridgeIsRoad.Set(1L, false);
+        Assert.True(IslandMemos.For(world, quick with { }).BridgeIsRoad.TryGet(1L, out bool mine) && mine);
+        Assert.True(IslandMemos.For(world, thorough).BridgeIsRoad.TryGet(1L, out bool other) && !other);
+        Assert.Equal(2, IslandMemos.Held(0));
+
+        // Whatever fills them, and whichever of them.
+        IslandMemos full = IslandMemos.For(world, quick), bodies = IslandMemos.For(world, thorough);
+        int most = 0, n = 0;
+        while (IslandMemos.Held(0) >= most && n < 100_000)
+        {
+            most = IslandMemos.Held(0);
+            (n % 2 == 0 ? full : bodies).Structures.Add((n++, 0, 0, 0, 0, 0, 0, true), null);
+        }
+        Assert.InRange(most, 100, 10_000);
+        Assert.Equal(0, IslandMemos.Held(0));
+        // Nor are there ever more than so many of them, and what is still read is not the one to go.
+        IslandMemos read = IslandMemos.For(world, thorough);
+        for (int s = 0; s < 3 * IslandMemos.SetsOffTheIslands; s++)
+        {
+            IslandMemos.For(world, quick with { StairStall = s + 1 }).BridgeIsRoad.Set(1L, true);
+            Assert.Same(read, IslandMemos.For(world, thorough));
+        }
+        read.BridgeIsRoad.Set(1L, true);
+        Assert.Equal(IslandMemos.SetsOffTheIslands, IslandMemos.Held(0));
+        full = IslandMemos.For(world, quick);
+        IslandMemos.End(0);
+        Assert.Equal(0, IslandMemos.Held(0));
+        full.BridgeIsRoad.Set(2L, true);
+        Assert.Equal(0, IslandMemos.Held(0));
+        Assert.NotSame(full, IslandMemos.For(world, quick));
+        // Another world's go with the first asking of this one.
+        IslandMemos.For(world, quick).BridgeIsRoad.Set(1L, true);
+        IslandMemos.For(new World(), quick);
+        Assert.Equal(0, IslandMemos.Held(0));
+        IslandMemos.End(0);
+    }
 }

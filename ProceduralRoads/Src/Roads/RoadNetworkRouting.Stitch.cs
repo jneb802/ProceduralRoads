@@ -377,7 +377,7 @@ public static partial class RoadNetworkGenerator
             if (OnStructureSpan(p, structureSpans)) return false;
             if (RoadLocationProtection.Contains(p)) return false;
             if (!RoadWater.OnLand(world, p)) return false;
-            if (RoadWater.IsRiver(world, p)) return false;
+            if (RoadWater.IsRiver(world, p, rules)) return false;
             if (finder.JunctionStep > 0f && FloatBits.Abs(h - RoadSpatialGrid.JunctionGround(p, world)) > finder.JunctionStep) return false;
             return RoadPathfinder.MeetsWithinCap(p, rules);
         }

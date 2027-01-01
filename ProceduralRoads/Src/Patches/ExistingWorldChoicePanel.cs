@@ -128,7 +128,7 @@ internal static class ExistingWorldChoicePanel
         rect.offsetMin = new Vector2(16, bottom); rect.offsetMax = new Vector2(-16, top);
     }
 
-    private static TMP_Text MakeText(string name, Transform parent, TMP_Text template, float size, TextAlignmentOptions alignment)
+    internal static TMP_Text MakeText(string name, Transform parent, TMP_Text template, float size, TextAlignmentOptions alignment)
     {
         var item = new GameObject(name, typeof(RectTransform), typeof(TextMeshProUGUI)); item.transform.SetParent(parent, false);
         var text = item.GetComponent<TextMeshProUGUI>(); text.font = template.font; text.fontSharedMaterial = template.fontSharedMaterial;

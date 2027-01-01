@@ -105,7 +105,7 @@ public static class RoadLocationApproach
                 // location clearance being PlanRoadPath's own final check.
                 if (requireClear && Vector2.Distance(point, centre) < radius - 0.1f) return Reject("line enters footprint");
                 float river = RoadWater.RiverAt(world, point);
-                if (!RoadWater.BuiltDry(Ground(point), river))
+                if (!RoadWater.BuiltDry(Ground(point), river, rules))
                     return Reject("water or river");
                 Vector2 direction = plan.Points[Math.Min(i + 1, plan.Points.Count - 1)]
                     - plan.Points[Math.Max(i - 1, 0)];
@@ -241,7 +241,7 @@ public static class RoadLocationApproach
                         float.IsNaN(middleHeight) || float.IsInfinity(middleHeight) || !RoadWater.BuiltDry(nextHeight)) continue;
                     float slope=Mathf.Max(FloatBits.Abs(nextHeight-middleHeight),FloatBits.Abs(middleHeight-height))*2f/delta.magnitude;
                     if (slope > maxGrade) continue;
-                    if (RoadWater.IsRiver(world, there)) continue;
+                    if (RoadWater.IsRiver(world, there, rules)) continue;
                     float cost=current.cost+delta.magnitude*(1f+slope*4f);
                     if (costs.TryGetValue(next,out float previous) && previous <= cost) continue;
                     costs[next]=cost; parents[next]=key; frontier.Add((cost,next.x,next.y));

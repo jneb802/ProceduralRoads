@@ -332,8 +332,8 @@ public partial class RoadPathfinder
         }
         // A banned crossing is read by one whose bank lies within a cell (a viaduct's within JumpMatch) of either end of the ban,
         // found from a cell its bank lies near.
-        int Cells(float metres) => Mathf.CeilToInt(metres / CellSize) + 1;
-        int bank = Cells(Mathf.Max(CellSize, DvergrViaduct.JumpMatch) + had.BankOff);
+        int Cells(float metres) => Mathf.CeilToInt(metres / m_cell) + 1;
+        int bank = Cells(Mathf.Max(m_cell, DvergrViaduct.JumpMatch) + had.BankOff);
         foreach (var (from, to) in Differ(a.NoJumps, b.NoJumps)) first = Math.Min(first, Math.Min(had.FirstNear(WorldToGrid(from), bank), had.FirstNear(WorldToGrid(to), bank)));
         foreach (var (from, to) in Differ(a.NoViaducts, b.NoViaducts)) first = Math.Min(first, Math.Min(had.FirstNear(WorldToGrid(from), bank), had.FirstNear(WorldToGrid(to), bank)));
         // A site kept to the grid's headings is read by a crossing whose middle lies in it.
@@ -492,7 +492,7 @@ public partial class RoadPathfinder
     private void NoteBank(Vector2i from, Vector2 near, Vector2 far)
     {
         SearchJournal j = m_journal!;
-        float off = Vector2.Distance(CellCentre(from), near), length = Vector2.Distance(near, far);
+        float off = Vector2.Distance(CentreOf(from), near), length = Vector2.Distance(near, far);
         if (off > j.BankOff) j.BankOff = off;
         if (length > j.Longest) j.Longest = length;
     }

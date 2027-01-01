@@ -41,6 +41,7 @@ public static class ServerBakePlanner
         zones.UnionWith(RoadClearAreaManager.ZonesReached());
         zones.UnionWith(StructurePlans.ZonesWithWalks());
         zones.UnionWith(StructurePlans.ZonesWithLaidWalks());
+        zones.UnionWith(RoadTerrainModifier.PendingTerrainRevertZones());
         return zones;
     }
 
@@ -179,13 +180,18 @@ public static class ServerBakePlanner
     /// assessment (docs/OWNERS.md).
     /// </summary>
     public static Clearing AssessClearing(bool stopped, bool generated, bool cleared, bool excluded, Func<bool> work,
-        Func<bool> playerNear)
+        Func<bool> playerNear, bool waitForPlayer = true)
     {
         if (stopped) return Clearing.Stopped;
         if (!VegetationOwed(generated, cleared, excluded))
             return excluded ? Clearing.Protected : !generated ? Clearing.NotGenerated : Clearing.Completed;
-        return work() && playerNear() ? Clearing.WaitingForPlayer : Clearing.Owed;
+        return work() && waitForPlayer && playerNear() ? Clearing.WaitingForPlayer : Clearing.Owed;
     }
+
+    /// <summary>Whether a zone's vegetation and saved-rock pass runs after its terrain pass: always once terrain is done,
+    /// and immediately for freshly appended road zones even while terrain is waiting on an active peer's compiler.</summary>
+    internal static bool RunsClearingAfterTerrain(bool terrainDone, bool terrainWaiting, bool immediateAppend) =>
+        terrainDone || (immediateAppend && terrainWaiting);
 
     /// <summary>
     /// Whether a zone owed its vegetation pass also has its saved rocks

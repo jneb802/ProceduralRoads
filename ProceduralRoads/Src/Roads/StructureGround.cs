@@ -40,7 +40,7 @@ public static class StructureGround
         var at = new Vector2(piece.Position.x, piece.Position.z);
         string location = "a location";
         foreach ((int x, int z) in VerticesUnder(piece.Position))
-            if (RoadLocationProtection.NearestFootprint(new Vector2(x, z), 0f, out RoadLocationProtection.Footprint f))
+            if (RoadLocationProtection.NearestPlace(new Vector2(x, z), out RoadLocationProtection.Footprint f))
             {
                 location = FormattableString.Invariant($"{LocationPrefabLevelling.PrefabAt(f.Centre) ?? "a location"} at ({f.Centre.x:F1}, {f.Centre.y:F1})");
                 break;
@@ -159,7 +159,7 @@ public static class StructureGround
     }
 
     /// <summary>What structures are laid on changed in <paramref name="zones"/>: a road or an island joined the network or was taken
-    /// back (RoadSpatialGrid.CommitAppend, RoadSpatialGrid.AppendIsland), a staircase went (<see cref="StairStructures.Forget"/>).
+    /// back (RoadSpatialGrid.CommitAppend, RoadSpatialGrid.AppendIsland, RoadSpatialGrid.CommitRevert, RoadSpatialGrid.TryApplyDeltaChain), a staircase went (<see cref="StairStructures.Forget"/>).
     /// Called after the change is made. Any thread.</summary>
     internal static void ChangedIn(IEnumerable<Vector2s> zones) => Changed(new HashSet<(int, int)>(System.Linq.Enumerable.Select(zones, z => ((int)z.x, (int)z.y))));
 
@@ -205,6 +205,15 @@ public static class StructureGround
             }
         t_stagedHeld = map.Count > 0 ? map : null;
         return new TemporaryHeldScope(prev);
+    }
+
+    /// <summary>More ground exposed to <see cref="Held"/> on this thread alone, as <see cref="Hold"/> would hold it, until the
+    /// <see cref="WithTemporaryHeld"/> scope this is called in ends.</summary>
+    internal static void HoldTemporarily(IEnumerable<GroundPin> pins)
+    {
+        t_stagedHeld ??= new Dictionary<(int, int), float>();
+        foreach (GroundPin pin in pins)
+            if (!t_stagedHeld.ContainsKey((pin.X, pin.Z))) t_stagedHeld[(pin.X, pin.Z)] = pin.Height;
     }
 
     private sealed class TemporaryHeldScope : IDisposable

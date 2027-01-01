@@ -19,6 +19,24 @@ public abstract class BuiltSite
     public readonly List<StructurePiece> Pieces = new();
     public readonly List<GroundPin> Ground = new();
 
+    private (Vector2 low, Vector2 high)? _box;
+    /// <summary>The box round its pieces' origins, once it is saved: they stay as they are from then on.</summary>
+    internal (Vector2 low, Vector2 high) Box
+    {
+        get
+        {
+            if (_box is { } known) return known;
+            Vector2 low = From, high = From;
+            foreach (StructurePiece p in Pieces)
+            {
+                low = new Vector2(Mathf.Min(low.x, p.Position.x), Mathf.Min(low.y, p.Position.z));
+                high = new Vector2(Mathf.Max(high.x, p.Position.x), Mathf.Max(high.y, p.Position.z));
+            }
+            _box = (low, high);
+            return (low, high);
+        }
+    }
+
     /// <summary>A piece's placement alone, or with the crossing and kit a bridge plan's pieces carry.</summary>
     internal static StructurePiece Copy(StructurePiece p, RoadCrossing? crossing = null, BridgeStructures.Kit? kit = null) => new()
     {
@@ -88,11 +106,13 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
         Changed();
     }
 
-    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next.</summary>
-    public void Forget(ICollection<T> sites)
+    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next. Without
+    /// <paramref name="invalidatePlans"/> the plans and the held ground are the caller's to make again, once everything it
+    /// takes out is gone (RoadNetworkGenerator.ManualUndo).</summary>
+    public void Forget(ICollection<T> sites, bool invalidatePlans = true)
     {
         lock (_sites) _sites.RemoveAll(sites.Contains);
-        Changed();
+        if (invalidatePlans) Changed();
     }
 
     /// <summary>The saved sites a laying older than <paramref name="layout"/> built.</summary>
@@ -392,14 +412,15 @@ public static class BuiltBridges
     /// <summary>Whether sites may be saved (<see cref="StructureSites.Saving"/>).</summary>
     public static bool Saving => StructureSites.Saving;
 
-    /// <summary>A crossing's pieces as solved now saved, with the ground they stand on on <paramref name="vertex"/>, which is
+    /// <summary>A crossing's pieces as solved now saved, with the ground they stand on, <paramref name="ground"/> as measured before
+    /// (StructureGround.Measure) or measured now on <paramref name="vertex"/>, which is
     /// held from now on. A site saved already keeps what it has; null where none may be saved (<see cref="Saving"/>).</summary>
-    internal static BuiltBridge? Keep(RoadCrossing crossing, List<StructurePiece> pieces, Func<int, int, float> vertex)
+    internal static BuiltBridge? Keep(RoadCrossing crossing, List<StructurePiece> pieces, Func<int, int, float> vertex, List<GroundPin>? ground = null)
     {
         if (!Saving) return null;
         BridgeStructures.Kit? kit = pieces.Count > 0 ? pieces[0].Kit : null;
         return Store.Of(crossing.FromBank, crossing.ToBank)
-            ?? Store.Keep(crossing.FromBank, crossing.ToBank, kit is BridgeStructures.Kit k ? (int)k + 1 : 0, pieces, StructureGround.Measure(pieces, vertex));
+            ?? Store.Keep(crossing.FromBank, crossing.ToBank, kit is BridgeStructures.Kit k ? (int)k + 1 : 0, pieces, ground ?? StructureGround.Measure(pieces, vertex));
     }
 
     public static byte[] Serialize() => Store.Serialize();
@@ -426,12 +447,14 @@ public static class BuiltStairs
     public static BuiltStair? Of(StairRun run) => Store.Of(run.From, run.To);
 
     /// <summary>A run's pieces as its kit lays them now saved, with the ground its layout was settled on and the ground under
-    /// any piece the kit adds to the layout (<see cref="StairStructures.Build"/>). Null where none may be saved.</summary>
-    internal static BuiltStair? Keep(StairRun run, StairKit kit, List<StructurePiece> pieces, WorldGenerator? world, RoadRules rules)
+    /// any piece the kit adds to the layout (<see cref="StairStructures.Build"/>), <paramref name="ground"/> as measured before
+    /// (<see cref="GroundOf"/>) or measured now. Null where none may be saved.</summary>
+    internal static BuiltStair? Keep(StairRun run, StairKit kit, List<StructurePiece> pieces, WorldGenerator? world, RoadRules rules,
+        List<GroundPin>? ground = null)
     {
         if (!StructureSites.Saving) return null;
         if (Store.Of(run.From, run.To) is BuiltStair known) return known;
-        return Store.Keep(run.From, run.To, kit.Number, pieces, GroundOf(run, pieces, world != null ? StructureGround.Vertices(world, rules) : null));
+        return Store.Keep(run.From, run.To, kit.Number, pieces, ground ?? GroundOf(run, pieces, world != null ? StructureGround.Vertices(world, rules) : null));
     }
 
     /// <summary>The ground a staircase's record holds (<see cref="Keep"/>): the ground its layout was settled on, and the

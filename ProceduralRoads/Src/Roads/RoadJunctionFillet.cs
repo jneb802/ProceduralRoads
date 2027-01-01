@@ -511,7 +511,7 @@ public static class RoadJunctionFillet
         foreach (Vector2 q in points)
         {
             if (RoadLocationProtection.Contains(q)) return false;
-            if (world != null && !RoadWater.BuiltDry(world, q)) return false;
+            if (world != null && !RoadWater.BuiltDry(world, q, rules)) return false;
         }
         if (world == null || points.Count == 0) return true;
         var fill = new RoadSpatialGrid.PlannedPath(points, heights, width, 0f, false);

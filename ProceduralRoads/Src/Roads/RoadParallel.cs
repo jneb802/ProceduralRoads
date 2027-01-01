@@ -36,7 +36,7 @@ public static class RoadParallel
     /// <summary>What each of <paramref name="islands"/> background islands may use of <paramref name="budget"/>'s workers: an even
     /// share, never below its least (<see cref="BackgroundBudget.Min"/>).</summary>
     private static int BackgroundShare(BackgroundBudget? budget, int islands) =>
-        budget == null ? Half : System.Math.Max(budget.Min, budget.Workers / System.Math.Max(1, islands));
+        budget == null ? Half : System.Math.Max(budget.Min, (budget.Workers - s_behind) / System.Math.Max(1, islands));
 
     private static int All => DevBuild.IslandWorkers > 0 ? DevBuild.IslandWorkers : System.Math.Max(1, System.Environment.ProcessorCount - 1);
     private static int Half => System.Math.Max(1, All / 2);
@@ -98,7 +98,7 @@ public static class RoadParallel
     /// (StagedIslands.Tick, main thread): the budget's call (<see cref="BackgroundBudget.TakesAnotherIsland"/>: spare workers
     /// beyond what the islands built use, not paused), the memory's after (GenerationMemory.OneMoreFits, the first load's island
     /// admission's rule, read by the caller). Shrinking never stops an island being built: it only starts none.</summary>
-    internal static bool AnotherIsland(int running) => Budget.TakesAnotherIsland(running);
+    internal static bool AnotherIsland(int running) => Budget.TakesAnotherIsland(running, s_behind);
 
     /// <summary>Whether the background is paused for a low frame rate (<see cref="BackgroundBudget.Paused"/>): no island starts,
     /// and the islands being built wait at their next pause point (<see cref="WaitWhilePaused"/>).</summary>
@@ -234,8 +234,8 @@ public static class RoadParallel
         internal bool Paused => _paused > 0;
 
         /// <summary>Whether one more island may start with <paramref name="running"/> being built: not paused, and the first, or
-        /// the workers hold <see cref="Min"/> for each island once it starts.</summary>
-        internal bool TakesAnotherIsland(int running) => !Paused && (running == 0 || (running + 1) * Min <= _workers);
+        /// the workers, less those <paramref name="taken"/> by a player's search, hold <see cref="Min"/> for each island once it starts.</summary>
+        internal bool TakesAnotherIsland(int running, int taken = 0) => !Paused && (running == 0 || (running + 1) * Min <= _workers - taken);
 
         /// <summary>One sample: the mean frame time in it (ms), the collections in it, and whether a background island was built
         /// in it. Returns the decision taken, said in the log, or null for none.</summary>
@@ -459,6 +459,43 @@ public static class RoadParallel
     {
         internal NeedsThisThread() : base("a prefab is read on the main thread alone") { }
     }
+
+    /// <summary>One long job a player waits for while the game plays (a road they survey, PlayerRoadClientPlanner), on a thread of
+    /// its own below normal priority, as the background islands' are, and out of the same budget: the islands have that much less
+    /// meanwhile (<see cref="BackgroundShare"/>). Cancelled where it ends by <paramref name="stop"/>.</summary>
+    internal static System.Threading.Tasks.Task<T> BehindTheGame<T>(System.Func<T> job, System.Threading.CancellationToken stop)
+    {
+        var done = new System.Threading.Tasks.TaskCompletionSource<T>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        System.Threading.Interlocked.Increment(ref s_behind);
+        new System.Threading.Thread(() =>
+        {
+            T made = default!;
+            System.Exception? fault = null;
+            try { made = job(); }
+            catch (System.Exception e) { fault = e; }
+            System.Threading.Interlocked.Decrement(ref s_behind);
+            if (fault == null) done.SetResult(made);
+            else if (fault is System.OperationCanceledException && stop.IsCancellationRequested) done.SetCanceled();
+            else done.SetException(fault);
+        }) { IsBackground = true, Priority = System.Threading.ThreadPriority.BelowNormal, Name = "ProceduralRoads player road" }.Start();
+        return done.Task;
+    }
+
+    /// <summary>The threads a player's search has now (<see cref="BehindTheGame"/>).</summary>
+    private static volatile int s_behind;
+
+    /// <summary>Whether a player waits for a search now: its frames are read for the budget as a background island's are (<see cref="Frame"/>).</summary>
+    internal static bool PlayerWaits => s_behind > 0;
+
+    /// <summary>The threads a player's searches have now, and the most a search of theirs may have (<see cref="PlayerWays"/>).</summary>
+    internal static (int Searching, int Allowed) PlayerThreads => (s_behind, System.Math.Max(2, s_budget?.Workers ?? Half));
+
+    /// <summary>How many of <paramref name="ways"/> to a road are searched at once, the asking thread's own among them: what the budget
+    /// grants less what other searches of the player's have, two at least, so a road on stairs and one with none never wait for each other.</summary>
+    internal static int PlayerWays(int ways) => WaysOf(Budget.Workers, System.Math.Max(0, s_behind - 1), ways);
+
+    /// <summary><see cref="PlayerWays"/> of a budget of <paramref name="workers"/> with <paramref name="taken"/> of them in use.</summary>
+    internal static int WaysOf(int workers, int taken, int ways) => System.Math.Min(ways, System.Math.Max(2, workers - taken));
 
     /// <summary>
     /// The threads a background island runs on (<see cref="BeginBackground"/>), below normal priority: its own task and its

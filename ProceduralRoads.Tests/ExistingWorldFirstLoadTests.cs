@@ -524,7 +524,7 @@ public sealed class ExistingWorldFirstLoadTests : IDisposable
         FinishGeneration();
         Assert.True(RoadNetworkGenerator.RoadsGenerated);
         return new Outcome(ZonesOf(NetworkCutoff.Excludes), avoided,
-            string.Join(";", RoadSpatialGrid.SnapshotAllRoadPoints().Select(p => FormattableString.Invariant($"{p.p.x:F2},{p.p.y:F2}"))));
+            string.Join(";", RoadSpatialGrid.SnapshotAllRoadPoints().Select(p => FormattableString.Invariant($"{p.p.x:F2},{p.p.y:F2}")).OrderBy(p => p, StringComparer.Ordinal)));
     }
 
     /// <summary>

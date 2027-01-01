@@ -29,6 +29,8 @@ public static class TerrainComp_Patch
         [HarmonyPrefix]
         public static void Prefix(TerrainComp __instance, List<float> heights, Heightmap hm)
         {
+            RouteGround.Changes(hm.transform.position);
+            RoadSuppliesComponent.GroundChanges(hm.transform.position);
             if (RoadTerrainModifier.ApplyPendingTerrain(__instance, hm, heights, RoadRules.OfNetwork) && ZoneSystem.instance != null &&
                 ZoneSystem.instance.IsZoneLoaded(ZoneSystem.GetZone(hm.transform.position)))
                 RoadTerrainModifier.NoteLoadedZoneWritten();

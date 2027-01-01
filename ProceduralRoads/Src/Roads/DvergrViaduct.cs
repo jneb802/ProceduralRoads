@@ -991,7 +991,7 @@ public static partial class DvergrViaduct
         private readonly RoadTerrainSamples m_terrain;
         public CellValleyScan(Vector2i from, Vector2Int step, RoadTerrainSamples terrain) { m_from = from; m_step = step; m_terrain = terrain; }
         public float Height(int step) => m_terrain.Height(new Vector2i(m_from.x + m_step.x * step, m_from.y + m_step.y * step));
-        public Vector2 Point(int step) => RoadPathfinder.CellCentre(new Vector2i(m_from.x + m_step.x * step, m_from.y + m_step.y * step));
+        public Vector2 Point(int step) => RoadPathfinder.CellCentre(new Vector2i(m_from.x + m_step.x * step, m_from.y + m_step.y * step), m_terrain.Cell);
     }
 
     private readonly struct GateRoadValleyScan : IValleyScan
@@ -1073,6 +1073,7 @@ public static partial class DvergrViaduct
         // The crossing, its riverbed set once the line is sampled: its deck at grade reads no riverbed.
         var crossing = RoadCrossing.Between(from, to, Mathf.Min(hFrom, hTo), (from + to) * 0.5f, 0f, CrossingKind.Bridge);
         crossing.EndsToWater = rules.BridgeEndsToWater;
+        crossing.NoBoatLane = !rules.BoatLanes;
         var atGrade = new GradeDeck(crossing, world, rules);
         float deck = atGrade.Height;
         int samples = Mathf.CeilToInt(length);
@@ -1207,8 +1208,17 @@ public static partial class DvergrViaduct
     /// <see cref="PassUnder"/> allows it (the search's step cost), and the snap, pull and sway never move a road into one.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), (int tag, BridgeStructures.UnderDeck? deck)[]> s_standing = new(CellPairComparer.Instance);
     private static volatile bool s_anyStanding;
+    private static volatile int s_standingOverlayActive;
+    [System.ThreadStatic] private static HashSet<(int, int)>? t_standingOverlay;
+    /// <summary>The viaducts among the overlay's crossings, kept clear of as the network's are (<see cref="IsTooClose"/>).</summary>
+    [System.ThreadStatic] private static List<(Vector2 from, Vector2 to)>? t_laidOverlay;
+    private static HashSet<(int, int)>? ActiveStandingOverlay => s_standingOverlayActive > 0 ? t_standingOverlay : null;
+
     /// <summary>Whether any cell is marked under a deck (<see cref="MarkStanding(RoadCrossing, BridgeStructures.UnderDeck?)"/>).</summary>
-    internal static bool AnyStanding => s_anyStanding;
+    internal static bool AnyStanding => s_anyStanding || (s_standingOverlayActive > 0 && t_standingOverlay is { Count: > 0 });
+    /// <summary>Whether the calling thread's standing-crossing overlay closes this pathfinding cell.</summary>
+    internal static bool OverlayBlocksCell(int cellX, int cellZ) =>
+        ActiveStandingOverlay is { Count: > 0 } ov && ov.Contains((cellX, cellZ));
     /// <summary>Cells within this of a viaduct's line stand under it.</summary>
     public const float StandingReach = 6f;
 
@@ -1259,6 +1269,64 @@ public static partial class DvergrViaduct
         var arr = new float[count];
         Array.Copy(scratch.Piers, arr, count);
         return arr;
+    }
+
+    /// <summary>
+    /// Installs a thread-scoped standing-crossing overlay from a client planning snapshot so client A*, snap, pull, and sway
+    /// keep off existing server bridge/viaduct spans without mutating <see cref="s_standing"/>. Endpoint bank cells remain open
+    /// so roads can join the crossing's ends; interior cells that already carry road points (waded/raised fords) remain walkable.
+    /// </summary>
+    internal static System.IDisposable UseStandingOverlay(IEnumerable<SnapshotSpan> crossings)
+    {
+        var cells = new HashSet<(int, int)>(CellPairComparer.Instance);
+        float cell = RoadPathfinder.CellSize;
+        (int, int) Cell(Vector2 p) => (Mathf.RoundToInt(p.x / cell), Mathf.RoundToInt(p.y / cell));
+        bool hasGrid = RoadSpatialGrid.IsInitialized;
+        var laid = new List<(Vector2 from, Vector2 to)>();
+        foreach (SnapshotSpan span in crossings)
+        {
+            var a = new Vector2(span.FromX, span.FromZ);
+            var b = new Vector2(span.ToX, span.ToZ);
+            if (!RoadCrossing.HasSpan(Vector2.Distance(a, b))) continue;
+            if (IsViaductSpan(a, b)) laid.Add((a, b));
+            var endA = Cell(a);
+            var endB = Cell(b);
+            int x0 = Mathf.FloorToInt((Mathf.Min(a.x, b.x) - StandingReach) / cell);
+            int x1 = Mathf.CeilToInt((Mathf.Max(a.x, b.x) + StandingReach) / cell);
+            int z0 = Mathf.FloorToInt((Mathf.Min(a.y, b.y) - StandingReach) / cell);
+            int z1 = Mathf.CeilToInt((Mathf.Max(a.y, b.y) + StandingReach) / cell);
+            for (int x = x0; x <= x1; x++)
+                for (int z = z0; z <= z1; z++)
+                {
+                    if ((x, z) == endA || (x, z) == endB) continue;
+                    var p = new Vector2(x * cell, z * cell);
+                    if (Geometry2D.DistanceToSegment(p, a, b) > StandingReach) continue;
+                    // Fords (wade/raise) store road points across the span; bridges/viaducts/spans do not.
+                    if (hasGrid && RoadSpatialGrid.AnyRoadAt(p.x, p.y)) continue;
+                    cells.Add((x, z));
+                }
+        }
+        HashSet<(int, int)>? previous = t_standingOverlay;
+        t_standingOverlay = cells;
+        List<(Vector2 from, Vector2 to)>? previousLaid = t_laidOverlay;
+        t_laidOverlay = laid;
+        System.Threading.Interlocked.Increment(ref s_standingOverlayActive);
+        return new Undoing(() =>
+        {
+            t_standingOverlay = previous;
+            t_laidOverlay = previousLaid;
+            System.Threading.Interlocked.Decrement(ref s_standingOverlayActive);
+        });
+    }
+
+    /// <summary>Whether a snapshot's span, known by its banks alone, is a viaduct (BridgeStructures.IsViaduct): none where a road
+    /// runs over its middle, a ford's.</summary>
+    private static bool IsViaductSpan(Vector2 a, Vector2 b)
+    {
+        if (RoadNetworkGenerator.GenerationWorld is not WorldGenerator world || !BridgeStructures.InMistlands(a, b, world)) return false;
+        Vector2 middle = (a + b) * 0.5f;
+        if (RoadSpatialGrid.IsInitialized && RoadSpatialGrid.AnyRoadAt(middle.x, middle.y)) return false;
+        return BridgeStructures.IsViaduct(RoadCrossing.Between(a, b, Ground(middle, world), middle, 0f, CrossingKind.Bridge), world, RoadRules.OfNetwork);
     }
 
     /// <summary>
@@ -1401,7 +1469,9 @@ public static partial class DvergrViaduct
     /// <summary><see cref="TooClose"/> as the search asks it, for each valley jump it looks at: whether, without a reason
     /// (formatting one per refused jump was most of a refusal's cost) and without allocating.</summary>
     internal static bool IsTooClose(Vector2 a, Vector2 b, IReadOnlyList<(Vector2 from, Vector2 to)>? others = null) =>
-        others != null ? Clash(a, b, others, null, out _, out _) >= 0 : Clash(a, b, s_laid, s_laidIslands, out _, out _) >= 0;
+        others != null ? Clash(a, b, others, null, out _, out _) >= 0
+        : Clash(a, b, s_laid, s_laidIslands, out _, out _) >= 0
+            || (s_standingOverlayActive > 0 && t_laidOverlay is { Count: > 0 } laid && Clash(a, b, laid, null, out _, out _) >= 0);
 
     /// <summary>The first viaduct in <paramref name="list"/> a viaduct from <paramref name="a"/> to <paramref name="b"/> stands
     /// too close to (<see cref="TooClose"/>), or -1: back to back (<paramref name="end"/> and <paramref name="theirs"/>, the two
@@ -1537,6 +1607,7 @@ public static partial class DvergrViaduct
     /// island worker, one its own island laid or an untagged one (CrossIslandReads).</summary>
     public static bool Standing(int cellX, int cellZ)
     {
+        if (ActiveStandingOverlay is { Count: > 0 } ov && ov.Contains((cellX, cellZ))) return true;
         if (!s_anyStanding || !s_standing.TryGetValue((cellX, cellZ), out var decks)) return false;
         foreach (var (tag, deck) in decks)
         {
@@ -1551,7 +1622,7 @@ public static partial class DvergrViaduct
     /// null where none. <paramref name="closed"/>: one was marked with no deck, closed to every road.</summary>
     internal static List<BridgeStructures.UnderDeck>? DecksOver(int cellX, int cellZ, out bool closed)
     {
-        closed = false;
+        closed = ActiveStandingOverlay is { Count: > 0 } ov && ov.Contains((cellX, cellZ));
         if (!s_anyStanding || !s_standing.TryGetValue((cellX, cellZ), out var decks)) return null;
         List<BridgeStructures.UnderDeck>? seen = null;
         foreach (var (tag, deck) in decks)
@@ -1958,6 +2029,11 @@ public static partial class DvergrViaduct
     [System.Diagnostics.Conditional(DevBuild.Symbol)]
     internal static void ForgetSaid() => ForgetTheSaid();
     static partial void ForgetTheSaid();
+
+    /// <summary>The reports of the viaducts between these banks unsaid: their road is undone.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    internal static void ForgetSaidOf(IEnumerable<(Vector2 from, Vector2 to)> crossings) => ForgetTheSaidOf(crossings);
+    static partial void ForgetTheSaidOf(IEnumerable<(Vector2 from, Vector2 to)> crossings);
 
     /// <summary>What a viaduct solved so lacks, for a server's owner (BridgeStructures.Lack): all of it (<c>missing</c>), where a piece
     /// that carries the deck would not hold, or the pieces left out; null where it is whole.</summary>

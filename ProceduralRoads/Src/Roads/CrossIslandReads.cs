@@ -64,6 +64,9 @@ internal static partial class CrossIslandReads
         internal bool Sees(int tag) => _me != 0 ? tag == 0 || tag == _me : tag == 0 || Shown(_hidden ?? System.Array.Empty<int>(), tag);
         /// <summary>Off a worker with nothing hidden: the read may skip its filter.</summary>
         internal bool SeesAll => _me == 0 && (_hidden == null || _hidden.Length == 0);
+        /// <summary>Whether <paramref name="other"/> sees the same islands: nothing was hidden, shown or let go of between the two
+        /// (<see cref="s_hidden"/>, a fresh array for each change).</summary>
+        internal bool Same(View other) => _me == other._me && ReferenceEquals(_hidden, other._hidden);
     }
 
     /// <summary>This thread's view, fixed now.</summary>
@@ -143,7 +146,10 @@ internal static partial class CrossIslandReads
     internal static void Discard(int tag) => Unhide(tag);
 
     /// <summary>A staged session's end, its run drained: nothing hidden any more. Not <see cref="Reset"/> (diagnostics).</summary>
-    internal static void EndStaging() => Volatile.Write(ref s_hidden, System.Array.Empty<int>());
+    internal static void EndStaging()
+    {
+        if (AnyHidden) Volatile.Write(ref s_hidden, new int[0]);
+    }
 
     private static void Unhide(int tag)
     {

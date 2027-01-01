@@ -35,6 +35,10 @@ public static partial class ZoneSystem_Patch
             // player's terrain edits in the road. See RoadTerrainModifier.
             if (!__result || !RoadLifecycleManager.WritesTheNetwork)
                 return;
+#if !ROADS_TESTS
+            if (mode != ZoneSystem.SpawnMode.Ghost)
+                RoadRockClearing.NoteBusyFrame();
+#endif
 
             // Bridge pieces (prototype) go in under every mode: as ZDOs only
             // under ghost generation, the way the game places its own
@@ -51,7 +55,7 @@ public static partial class ZoneSystem_Patch
                 {
                     List<RoadSpatialGrid.RoadPoint> roadPoints = RoadSpatialGrid.GetRoadPointsInZone(zoneID);
                     if (RoadTerrainModifier.OwesWrite(zoneID, roadPoints))
-                        RoadTerrainModifier.OnZoneSpawned(zoneID, roadPoints);
+                        RoadTerrainModifier.OnZoneSpawnedFromGrid(zoneID, roadPoints);
                 }
             }
         }

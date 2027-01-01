@@ -15,10 +15,26 @@ namespace ProceduralRoads;
 /// </summary>
 internal static partial class NaturalGround
 {
+    private sealed class WriterCornersScratch : RoadNetworkGenerator.GenerationScratch
+    {
+        internal BiomeBlendedHeight.Corners? Corners;
+        internal override void Clear() => Corners = null;
+    }
+
+    [System.ThreadStatic] private static WriterCornersScratch? t_writerCorners;
+
+    private static BiomeBlendedHeight.Corners WriterCorners()
+    {
+        WriterCornersScratch? s = t_writerCorners;
+        if (s == null || s.Released) t_writerCorners = s = new WriterCornersScratch();
+        return s.Corners ??= new BiomeBlendedHeight.Corners(4, 4);
+    }
+
     /// <summary>A Location's own levelling: the natural ground a placed-first Location is prepared on, its centre's height, and
     /// the ground before roads outside every placed-first footprint (<see cref="PlacedLocations.GroundAt(float, float, WorldGenerator)"/>),
     /// which is built from it.</summary>
-    internal static float ForLevelling(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);
+    internal static float ForLevelling(float x, float z, WorldGenerator world) =>
+        BiomeBlendedHeight.GetBlendedHeight(x, z, world, WriterCorners());
 
     /// <summary>The planners' shared search samples and trial profiles (<see cref="RoadTerrainSamples"/>,
     /// RoadSpatialGrid.PlanRoadPathShaped's trial profiles and sway, a way in's procedural profile): shared, cheap samples that
@@ -32,7 +48,8 @@ internal static partial class NaturalGround
 
     /// <summary>The terrain writer's input: the natural ground the finished ground (<see cref="RoadTerrainModifier.FinishedGround(System.Func{int, int, float}, bool)"/>)
     /// is written over, a placed Location's levelling laid over it by the writer itself, and the writer's fill spread.</summary>
-    internal static float UnderTheWriter(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);
+    internal static float UnderTheWriter(float x, float z, WorldGenerator world) =>
+        BiomeBlendedHeight.GetBlendedHeight(x, z, world, WriterCorners());
 
     /// <summary>Diagnostics: a log line or a console command printing the natural ground. It decides nothing.</summary>
     internal static float ForDiagnostics(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);

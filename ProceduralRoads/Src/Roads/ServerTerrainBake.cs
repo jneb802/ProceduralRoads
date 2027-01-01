@@ -288,6 +288,9 @@ public static partial class ServerTerrainBake
     /// </summary>
     private static int ClearGhostRocks(Vector2s zone, RoadRules rules, bool settle = true)
     {
+        // Nothing to settle and nothing the pass would judge: no scene sync for it.
+        if (!settle && !ServerBakePlanner.AnyRockToJudge(NamesOf(ZoneSystem.instance.m_tempSpawnedObjects), RoadRockCarve.FracturedFrom()))
+            return 0;
         RoadRockCarve.GhostSpawned = ZoneSystem.instance.m_tempSpawnedObjects;
         try
         {
@@ -319,6 +322,13 @@ public static partial class ServerTerrainBake
             });
         }
         finally { RoadRockCarve.GhostSpawned = null; }
+    }
+
+    /// <summary>The objects' prefab names, as the rock pass reads them.</summary>
+    private static IEnumerable<string> NamesOf(IEnumerable<GameObject> objects)
+    {
+        foreach (GameObject go in objects)
+            if (go != null) yield return RoadRockCarve.PrefabName(go, go.GetComponent<ZNetView>());
     }
 
     /// <summary>
@@ -381,15 +391,21 @@ public static partial class ServerTerrainBake
             RoadRockCarve.GhostSpawned = alive;
             Physics.SyncTransforms();
             Vector3 centre = ZoneSystem.GetZonePos(zone);
-            RoadRockProbe.RunPass(centre, RoadRockPolicy.OwnRockReach(centre, alive, RoadRockCarve.FracturedFrom()), later, out cleared, rules);
-            if (s_carves.zone != zone) s_carves = (zone, later.Count);
-            double budget = s_carves.left <= 1 ? double.PositiveInfinity : ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs);
-            int carved = 0, tried = 0;
-            while (tried < later.Count && RoadRockPolicy.CarvesMoreThisFrame(carved, clock.Elapsed.TotalMilliseconds, budget))
-                if (RoadRockProbe.CarveDeferred(later[tried++], rules) is RoadRockProbe.DeferredOutcome.Carved or RoadRockProbe.DeferredOutcome.RemovedWhole)
-                    carved++;
-            cleared += carved;
-            more = tried < later.Count;
+            WorldGenerator? world = WorldGenerator.instance;
+            BiomeBlendedHeight.HeightsWindow? heightsWindow = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
+            try
+            {
+                RoadRockProbe.RunPass(centre, RoadRockPolicy.OwnRockReach(centre, alive, RoadRockCarve.FracturedFrom()), later, out cleared, rules);
+                if (s_carves.zone != zone) s_carves = (zone, later.Count);
+                double budget = s_carves.left <= 1 ? double.PositiveInfinity : ServerBakeLoadScreen.SliceBudgetMs(HoldsFirstSpawn, FrameBudgetMs);
+                int carved = 0, tried = 0;
+                while (tried < later.Count && RoadRockPolicy.CarvesMoreThisFrame(carved, clock.Elapsed.TotalMilliseconds, budget))
+                    if (RoadRockProbe.CarveDeferred(later[tried++], rules) is RoadRockProbe.DeferredOutcome.Carved or RoadRockProbe.DeferredOutcome.RemovedWhole)
+                        carved++;
+                cleared += carved;
+                more = tried < later.Count;
+            }
+            finally { BiomeBlendedHeight.EndHeights(heightsWindow); }
             s_carves = more ? (zone, s_carves.left - 1) : default;
             DevBuild.Lap(ref s_step.RocksProbe, ref mark, clock.Elapsed.TotalMilliseconds);
             DevBuild.Say($"[BAKE] zone {zone} (saved rocks): {RoadRockProbe.LastSaid}");

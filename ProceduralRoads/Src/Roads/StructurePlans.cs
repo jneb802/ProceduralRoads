@@ -279,21 +279,33 @@ public static partial class StructurePlans
     /// </summary>
     public static bool ZoneHasLivePieces(Vector2s zoneID, ICollection<ZDOID>? condemned = null, bool laidByPlan = false)
     {
-        if (ZDOMan.instance == null)
-            return false;
-        var zdos = new List<ZDO>();
-        ZDOMan.instance.FindObjects(zoneID, zdos, new HashSet<ZoneSystem.SectorIndex>());
-        foreach (ZDO zdo in zdos)
-        {
-            if (zdo.GetInt(MarkerHash) != 1)
-                continue;
-            if (condemned != null && condemned.Contains(zdo.m_uid))
-                continue;
-            if (laidByPlan && zdo.GetString(AppendKeyHash, "").Length > 0)
-                continue;
-            return true;
-        }
+        foreach (string appendKey in LivePieces(zoneID, condemned))
+            if (!laidByPlan || appendKey.Length == 0)
+                return true;
         return false;
+    }
+
+    /// <summary>What stands in the zone, in one scan of it: whether its plan does (<see cref="ZoneHasLivePieces"/>, laid by the plan),
+    /// and the keys (<see cref="StructureAppendQueue.Key"/>) of the pieces an append put out there.</summary>
+    internal static (bool plan, HashSet<string> appended) Standing(Vector2s zone, ICollection<ZDOID>? condemned = null)
+    {
+        bool plan = false;
+        var appended = new HashSet<string>();
+        foreach (string appendKey in LivePieces(zone, condemned))
+            if (appendKey.Length == 0) plan = true;
+            else appended.Add(appendKey);
+        return (plan, appended);
+    }
+
+    /// <summary>The bridge pieces staying in the zone (<see cref="ZoneHasLivePieces"/>), each by its append key; empty for one its plan laid.</summary>
+    private static IEnumerable<string> LivePieces(Vector2s zone, ICollection<ZDOID>? condemned)
+    {
+        if (ZDOMan.instance == null) yield break;
+        var zdos = new List<ZDO>();
+        ZDOMan.instance.FindObjects(zone, zdos, new HashSet<ZoneSystem.SectorIndex>());
+        foreach (ZDO zdo in zdos)
+            if (zdo.GetInt(MarkerHash) == 1 && (condemned == null || !condemned.Contains(zdo.m_uid)))
+                yield return zdo.GetString(AppendKeyHash, "");
     }
 
     /// <summary>Whether the zone's structure is started: recorded as spawned, owed pieces by an append

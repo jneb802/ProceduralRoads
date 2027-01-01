@@ -157,14 +157,14 @@ public static class StructurePlacement
         }
         // A zone whose plan's pieces are already standing is recorded as spawned and left alone; pieces condemned moments
         // ago do not count as standing, nor do an append's (its own work, not the zone's plan).
-        if (StructurePlans.ZoneHasLivePieces(zoneID, condemned, laidByPlan: true))
+        (bool planStands, HashSet<string> standing) = StructurePlans.Standing(zoneID, condemned);
+        if (planStands)
         {
             RoadNetworkGenerator.ChooseKitsAsBuilt(pieces, rules);
             StructurePlans.MarkSpawned(zoneID);
             return appended;
         }
         // The plan's pieces an append put out here already stand (the plans read them from then on): the rest is laid.
-        HashSet<string> standing = AppendedKeys(zoneID, condemned);
         if (standing.Count > 0) pieces = pieces.FindAll(p => !standing.Contains(StructureAppendQueue.Key(p)));
         if (pieces.Count == 0)
         {
@@ -174,7 +174,8 @@ public static class StructurePlacement
 
         // A plan goes out whole: a zone waiting on a prefab not registered yet is not recorded as having its pieces,
         // so it gets them on a later spawn once the prefab is there.
-        string? missing = MissingPrefab(pieces);
+        var prefabs = new Dictionary<string, GameObject>(8);
+        string? missing = MissingPrefab(pieces, prefabs);
         if (missing != null)
         {
             if (s_warnedPrefabs.Add(missing))
@@ -186,16 +187,20 @@ public static class StructurePlacement
         if (WorldGenerator.instance is WorldGenerator world) StructureSites.KeepFirstBuilt(pieces, world, condemned);
         RoadNetworkGenerator.ChooseKitsAsBuilt(pieces, rules);
         int spawned = 0;
-        var emitted = new List<StructurePiece>();
         for (int i = 0; i < pieces.Count; i++)
         {
-            try { spawned += SpawnPieces(pieces.GetRange(i, 1), ghost, emitted: emitted); }
+            StructurePiece piece = pieces[i];
+            bool emitted = false;
+            try
+            {
+                spawned += SpawnPiece(piece, prefabs[piece.Prefab], ghost, out emitted);
+            }
             catch
             {
                 // The pieces already out stand, and would make the zone look done (ZoneHasLivePieces): the rest of the
                 // plan is owed as a manual road's pieces are, one by one, and the zone is recorded once they are out.
                 // A piece whose object is out though a step after it failed stands too, and is not owed again.
-                int rest = emitted.Count > 0 && emitted[emitted.Count - 1] == pieces[i] ? i + 1 : i;
+                int rest = emitted ? i + 1 : i;
                 StructureAppendQueue.Enqueue(new Dictionary<Vector2s, List<StructurePiece>> { [zoneID] = pieces.GetRange(rest, pieces.Count - rest) });
                 throw;
             }
@@ -205,22 +210,6 @@ public static class StructurePlacement
         if (spawned > 0)
             DevBuild.Say($"[BRIDGES] zone {zoneID}: spawned {spawned} bridge pieces");
         return appended + spawned;
-    }
-
-    /// <summary>The keys of the pieces an append put out in the zone (StructurePlans.AppendKeyHash), as their ZDOs carry them; a
-    /// piece condemned moments ago (<paramref name="condemned"/>, a respawn's) does not stand.</summary>
-    private static HashSet<string> AppendedKeys(Vector2s zone, ICollection<ZDOID>? condemned = null)
-    {
-        var zdos = new List<ZDO>();
-        ZDOMan.instance.FindObjects(zone, zdos, new HashSet<ZoneSystem.SectorIndex>());
-        var keys = new HashSet<string>();
-        foreach (var zdo in zdos)
-        {
-            if (condemned != null && condemned.Contains(zdo.m_uid)) continue;
-            string key = zdo.GetString(StructurePlans.AppendKeyHash, "");
-            if (key.Length > 0) keys.Add(key);
-        }
-        return keys;
     }
 
     /// <summary>
@@ -234,12 +223,17 @@ public static class StructurePlacement
         StructurePlans.IsSpawned(zone) || StructurePlans.ZoneHasLivePieces(zone, laidByPlan: true) ||
         StructurePlans.BuildablePlanFor(zone) is not { } plan || plan.TrueForAll(p => standing.Contains(StructureAppendQueue.Key(p)));
 
-    /// <summary>The first of these pieces' prefabs the scene does not have, or null when it has them all.</summary>
-    private static string? MissingPrefab(List<StructurePiece> pieces)
+    /// <summary>The first of these pieces' prefabs the scene does not have, or null when it has them all:
+    /// <paramref name="found"/> then holds each by its name.</summary>
+    private static string? MissingPrefab(List<StructurePiece> pieces, Dictionary<string, GameObject> found)
     {
         foreach (StructurePiece piece in pieces)
-            if (ZNetScene.instance.GetPrefab(piece.Prefab) == null)
-                return piece.Prefab;
+        {
+            if (found.ContainsKey(piece.Prefab)) continue;
+            GameObject? prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
+            if (prefab == null) return piece.Prefab;
+            found[piece.Prefab] = prefab;
+        }
         return null;
     }
 
@@ -265,7 +259,8 @@ public static class StructurePlacement
     {
         var pieces = StructureAppendQueue.ForZone(zone);
         if (pieces == null || NetworkCutoff.Excludes(zone)) return 0;
-        HashSet<string> existing = AppendedKeys(zone);
+        HashSet<string> existing = StructurePlans.Standing(zone).appended;
+        Dictionary<string, GameObject>? prefabs = null;
         int count = 0;
         while (pieces.Count > 0 && count < 64)
         {
@@ -273,13 +268,19 @@ public static class StructurePlacement
             string key = StructureAppendQueue.Key(piece);
             if (!existing.Contains(key))
             {
-                if (ZNetScene.instance.GetPrefab(piece.Prefab) == null)
+                prefabs ??= new Dictionary<string, GameObject>(System.StringComparer.Ordinal);
+                if (!prefabs.TryGetValue(piece.Prefab, out GameObject? prefab))
                 {
-                    if (s_warnedPrefabs.Add(piece.Prefab))
-                        Log.LogWarning($"[BRIDGES] append pending in {zone}: missing prefab {piece.Prefab}");
-                    return count;
+                    prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
+                    if (prefab == null)
+                    {
+                        if (s_warnedPrefabs.Add(piece.Prefab))
+                            Log.LogWarning($"[BRIDGES] append pending in {zone}: missing prefab {piece.Prefab}");
+                        return count;
+                    }
+                    prefabs[piece.Prefab] = prefab;
                 }
-                count += SpawnPieces(new List<StructurePiece> { piece }, ghost: true, appendKey: key);
+                count += SpawnPiece(piece, prefab, ghost: true, out _, appendKey: key);
                 existing.Add(key);
             }
             // Once emitted, a piece is no longer owed, even if physics or
@@ -299,70 +300,66 @@ public static class StructurePlacement
     /// (the wooden kits' toppled debris laid one too).</summary>
     internal static Quaternion Rotation(StructurePiece piece) => Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
 
-    /// <summary>Places the pieces; <paramref name="emitted"/>, when given, gets each piece as its object (its ZDO) is out,
-    /// before the steps that follow on it. With <paramref name="loose"/>, a debug gallery's (StairGalleryCommands): not the
-    /// mod's marker (no clearing or respawn of the network's pieces touches them), that string under its key on each instead.</summary>
-    private static int SpawnPieces(List<StructurePiece> pieces, bool ghost, string? appendKey = null, List<StructurePiece>? emitted = null,
+    /// <summary>Places one piece, <paramref name="prefab"/> the scene's for it, and returns how many it placed (none without a prefab,
+    /// said once). <paramref name="emitted"/>: its object (its ZDO) is out, set before the steps that follow on it, so known though
+    /// one of them throws. With <paramref name="loose"/>, a debug gallery's (StairGalleryCommands): not the
+    /// mod's marker (no clearing or respawn of the network's pieces touches them), that string under its key on it instead.</summary>
+    private static int SpawnPiece(StructurePiece piece, GameObject? prefab, bool ghost, out bool emitted, string? appendKey = null,
         (int key, string value)? loose = null)
     {
-        int spawned = 0;
-        foreach (StructurePiece piece in pieces)
+        emitted = false;
+        if (prefab == null)
         {
-            GameObject? prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
-            if (prefab == null)
+            if (s_warnedPrefabs.Add(piece.Prefab))
+                Log.LogWarning($"[BRIDGES] prefab not found: {piece.Prefab}");
+            return 0;
+        }
+
+        if (ghost)
+            ZNetView.StartGhostInit();
+
+        GameObject? go = null;
+        try
+        {
+            Quaternion rotation = Rotation(piece);
+            go = Object.Instantiate(prefab, piece.Position, rotation);
+
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (zdo != null)
             {
-                if (s_warnedPrefabs.Add(piece.Prefab))
-                    Log.LogWarning($"[BRIDGES] prefab not found: {piece.Prefab}");
-                continue;
+                emitted = true;
+                if (loose is var (looseKey, looseValue)) zdo.Set(looseKey, looseValue);
+                else zdo.Set(MarkerHash, 1);
+                if (appendKey != null) zdo.Set(StructurePlans.AppendKeyHash, appendKey);
+                // A viaduct pier's rock at its own scale, as the vanilla viaduct sets its rocks': the
+                // prefab syncs its initial scale (ZNetView.m_syncInitialScale), read back from the ZDO on every load.
+                if (StructurePiece.Scaled(piece.Prefab) && piece.Scale != 1f)
+                {
+                    var scale = new Vector3(piece.Scale, piece.Scale, piece.Scale);
+                    go.transform.localScale = scale;
+                    zdo.Set(ZDOVars.s_scaleHash, scale);
+                }
+                WearNTear wearNTear = go.GetComponent<WearNTear>();
+                if (wearNTear != null)
+                {
+                    zdo.Set("health", wearNTear.m_health * piece.HealthFraction);
+                    ShowHealth(wearNTear, piece.HealthFraction);
+                }
             }
 
+            if (appendKey != null && zdo == null)
+                throw new System.InvalidOperationException($"Bridge append produced no ZDO for {piece.Prefab}");
+            return 1;
+        }
+        finally
+        {
             if (ghost)
-                ZNetView.StartGhostInit();
-
-            GameObject? go = null;
-            try
             {
-                Quaternion rotation = Rotation(piece);
-                go = Object.Instantiate(prefab, piece.Position, rotation);
-
-                ZNetView nview = go.GetComponent<ZNetView>();
-                ZDO? zdo = nview != null ? nview.GetZDO() : null;
-                if (zdo != null)
-                {
-                    emitted?.Add(piece);
-                    if (loose is var (looseKey, looseValue)) zdo.Set(looseKey, looseValue);
-                    else zdo.Set(MarkerHash, 1);
-                    if (appendKey != null) zdo.Set(StructurePlans.AppendKeyHash, appendKey);
-                    // A viaduct pier's rock at its own scale, as the vanilla viaduct sets its rocks': the
-                    // prefab syncs its initial scale (ZNetView.m_syncInitialScale), read back from the ZDO on every load.
-                    if (StructurePiece.Scaled(piece.Prefab) && piece.Scale != 1f)
-                    {
-                        var scale = new Vector3(piece.Scale, piece.Scale, piece.Scale);
-                        go.transform.localScale = scale;
-                        zdo.Set(ZDOVars.s_scaleHash, scale);
-                    }
-                    WearNTear wearNTear = go.GetComponent<WearNTear>();
-                    if (wearNTear != null)
-                    {
-                        zdo.Set("health", wearNTear.m_health * piece.HealthFraction);
-                        ShowHealth(wearNTear, piece.HealthFraction);
-                    }
-                }
-
-                if (appendKey != null && zdo == null)
-                    throw new System.InvalidOperationException($"Bridge append produced no ZDO for {piece.Prefab}");
-                spawned++;
-            }
-            finally
-            {
-                if (ghost)
-                {
-                    if (go != null) Object.Destroy(go);
-                    ZNetView.FinishGhostInit();
-                }
+                if (go != null) Object.Destroy(go);
+                ZNetView.FinishGhostInit();
             }
         }
-        return spawned;
     }
 
     /// <summary>
@@ -449,7 +446,7 @@ public static class StructurePlacement
         if (ZNetScene.instance == null || ZDOMan.instance == null) return 0;
         int spawned = 0;
         foreach (StructurePiece piece in pieces)
-            spawned += SpawnPieces(new List<StructurePiece> { piece }, ghost: ghost(piece.Position), loose: (key, value));
+            spawned += SpawnPiece(piece, ZNetScene.instance.GetPrefab(piece.Prefab), ghost(piece.Position), out _, loose: (key, value));
         return spawned;
     }
 

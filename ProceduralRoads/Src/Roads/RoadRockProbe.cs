@@ -22,9 +22,18 @@ public static partial class RoadRockProbe
     /// both run it. <paramref name="deferCarves"/> and <paramref name="clearedCount"/>: as <see cref="Run"/>.
     /// The one owner of which rocks a road clears or carves (docs/OWNERS.md).
     /// </summary>
-    public static void RunPass(Vector3 centre, float radius, List<PendingCarve>? deferCarves, out int clearedCount, RoadRules rules) =>
-        Run(centre, radius, mist: RoadRockPolicy.PassClearsMistlandsRocks, cliffs: RoadRockPolicy.PassClearsMistlandsCliffs,
-            deferCarves, out clearedCount, rules);
+    public static void RunPass(Vector3 centre, float radius, List<PendingCarve>? deferCarves, out int clearedCount, RoadRules rules)
+    {
+        try
+        {
+            Run(centre, radius, mist: RoadRockPolicy.PassClearsMistlandsRocks, cliffs: RoadRockPolicy.PassClearsMistlandsCliffs,
+                deferCarves, out clearedCount, rules);
+        }
+        finally
+        {
+            RockOverlap.ClearRefs();
+        }
+    }
 
     private static HashSet<string>? s_natural;
     private static (ZoneSystem? zs, int count, bool mist, bool cliffs) s_naturalKey;
@@ -44,8 +53,6 @@ public static partial class RoadRockProbe
         return s_natural = natural;
     }
 
-    /// <summary>Reused by every overlap query: the probe asks one per road point.</summary>
-    private static Collider[] s_overlap = new Collider[256];
     private static int s_candidateMask;
 
     /// <summary>
@@ -81,8 +88,14 @@ public static partial class RoadRockProbe
     {
         clearedCount = 0;
         long passStarted = DevBuild.Began;
+        WorldGenerator? world = WorldGenerator.instance;
+        BiomeBlendedHeight.HeightsWindow? heightsWindow = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
         try { RunTimed(centre, radius, mist, cliffs, deferCarves, out clearedCount, rules); }
-        finally { RoadRockStats.EndPass(passStarted); }
+        finally
+        {
+            BiomeBlendedHeight.EndHeights(heightsWindow);
+            RoadRockStats.EndPass(passStarted);
+        }
     }
 
     /// <summary>A rock a pass judged for carving, carved later (<see cref="CarveDeferred"/>): the rock and the pass's
@@ -226,7 +239,6 @@ public static partial class RoadRockProbe
     /// RoadRockPolicy.Unowned): the zone waits for the player's zone to change.</summary>
     internal static int LastUnowned;
 
-    private static Collider[] s_column = new Collider[64];
     private static readonly List<Collider> s_onEitherGround = new List<Collider>();
     private static int s_stakeMask;
     private static ZNetScene? s_stakeMaskScene;
@@ -257,15 +269,10 @@ public static partial class RoadRockProbe
         s_onEitherGround.Clear();
         int mask = StakeMask;
         if (mask == 0) return s_onEitherGround;
-        int count = Physics.OverlapBoxNonAlloc(column.Centre, column.Half, s_column, column.Turn, mask, QueryTriggerInteraction.Ignore);
-        if (count == s_column.Length)
-        {
-            s_column = Physics.OverlapBox(column.Centre, column.Half, column.Turn, mask, QueryTriggerInteraction.Ignore);
-            count = s_column.Length;
-        }
+        int count = RockOverlap.Box(column.Centre, column.Half, column.Turn, mask, out Collider[] found);
         for (int c = 0; c < count; c++)
         {
-            Collider collider = s_column[c];
+            Collider collider = found[c];
             if (collider == null) continue;
             var view = collider.GetComponentInParent<ZNetView>();
             if (view == null || !LocationRock.ClearedOnEitherGround(RoadRockCarve.PrefabName(view.gameObject, view),
@@ -283,15 +290,9 @@ public static partial class RoadRockProbe
     private static List<Collider> Query(RockClearance box, bool stakesOnly)
     {
         if (stakesOnly) return SnappedStakesIn(box);
-        int count = Physics.OverlapBoxNonAlloc(box.Centre, box.Half, s_overlap, box.Turn, CandidateMask, QueryTriggerInteraction.Ignore);
-        if (count == s_overlap.Length)
-        {
-            // A full buffer may have dropped some: ask again with room for all.
-            s_overlap = Physics.OverlapBox(box.Centre, box.Half, box.Turn, CandidateMask, QueryTriggerInteraction.Ignore);
-            count = s_overlap.Length;
-        }
+        int count = RockOverlap.Box(box.Centre, box.Half, box.Turn, CandidateMask, out Collider[] found);
         s_inBox.Clear();
-        for (int c = 0; c < count; c++) s_inBox.Add(s_overlap[c]);
+        for (int c = 0; c < count; c++) s_inBox.Add(found[c]);
         return s_inBox;
     }
     private static readonly System.Func<RockClearance, bool, List<Collider>> s_query = Query;
@@ -550,8 +551,10 @@ public static partial class RoadRockProbe
         Bounds body = rockParts[0].bounds;
         foreach (var part in rockParts) body.Encapsulate(part.bounds);
         var near = new HashSet<GameObject>();
-        foreach (var collider in Physics.OverlapBox(body.center, body.extents, Quaternion.identity, CandidateMask, QueryTriggerInteraction.Ignore))
+        int hitCount = RockOverlap.Box(body.center, body.extents, Quaternion.identity, CandidateMask, out Collider[] found);
+        for (int i = 0; i < hitCount; i++)
         {
+            Collider collider = found[i];
             if (collider == null || collider.GetComponentInParent<Heightmap>() != null) continue;
             var view = collider.GetComponentInParent<ZNetView>();
             if (view == null || view.gameObject == rock || view.transform.IsChildOf(rock.transform)) continue;

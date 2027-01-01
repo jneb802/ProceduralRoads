@@ -381,6 +381,18 @@ public class ServerBakeTests
     public void TheRockPassBringsAliveOnlyClearableRocksAndALocationsStakesNoPlayerMade(string prefab, bool playerCreated, bool brought) =>
         Assert.Equal(brought, ServerBakePlanner.BringsRockAlive(prefab, playerCreated, new Dictionary<string, List<string>>()));
 
+    /// <summary>A generated zone that owes no terrain is passed over only where nothing it placed is judged: the saved zone's rule, a
+    /// Location's stakes with no rock beside them included.</summary>
+    [Theory]
+    [InlineData(new[] { "Beech1", "rock4_forest" }, true)]
+    [InlineData(new[] { "Beech1", "dvergrprops_wood_stakewall" }, true)]
+    [InlineData(new[] { "rock4_copper_frac" }, true)]
+    [InlineData(new[] { "Beech1", "dvergrprops_wood_fence" }, false)]
+    [InlineData(new string[0], false)]
+    public void AGeneratedZoneIsJudgedWhereItHoldsARockOrALocationsStakes(string[] placed, bool judged) =>
+        Assert.Equal(judged, ServerBakePlanner.AnyRockToJudge(placed,
+            new Dictionary<string, List<string>> { ["rock4_copper_frac"] = new() { "rock4_copper" } }));
+
     /// <summary>A stake wall saved in a Location's staircase (a guard tower's) must be brought alive by the bake's rock pass to be judged
     /// at all; once alive, the one rule (RoadRockHit.Judged) takes it whole, as a generated or live zone's.</summary>
     [Fact]

@@ -200,6 +200,15 @@ public static class ServerBakePlanner
     public static bool BringsRockAlive(string prefab, bool playerCreated, IReadOnlyDictionary<string, List<string>> fracturedFrom) =>
         !playerCreated && (RoadRockPolicy.IsClearableRock(prefab, fracturedFrom) || LocationRock.ClearedForAWay(prefab));
 
+    /// <summary>Whether any object a zone's generation placed (<paramref name="prefabs"/>, none of them a player's) is one the rock
+    /// pass judges (<see cref="BringsRockAlive"/>, the saved zone's rule): with none, a zone that owes no terrain needs no pass.</summary>
+    internal static bool AnyRockToJudge(IEnumerable<string> prefabs, IReadOnlyDictionary<string, List<string>> fracturedFrom)
+    {
+        foreach (string prefab in prefabs)
+            if (BringsRockAlive(prefab, playerCreated: false, fracturedFrom)) return true;
+        return false;
+    }
+
     /// <summary>
     /// Which other saved objects the rock pass brings alive with the rocks: the world's own vegetation (not a clearable rock, which
     /// <see cref="BringsRockAlive"/> brings, never a player's) standing over a rock brought alive, its position inside the rock's

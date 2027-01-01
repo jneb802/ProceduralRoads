@@ -306,13 +306,24 @@ public static class StructureSites
     {
         if (!Saving) return;
         PlannedSite? last = null;
-        foreach (StructurePiece piece in pieces)
+        BiomeBlendedHeight.HeightsWindow? heightsWindow = null;
+        try
         {
-            if (piece.Site == null || piece.Site == last) continue;
-            last = piece.Site;
-            if (piece.Site.Saved() || Started(piece.Site.Zones, condemned)) continue;
-            // The plan's own pieces of the site: laid once, in this zone and saved alike.
-            piece.Site.Keep(world);
+            foreach (StructurePiece piece in pieces)
+            {
+                if (piece.Site == null || piece.Site == last) continue;
+                last = piece.Site;
+                if (piece.Site.Saved() || Started(piece.Site.Zones, condemned)) continue;
+                // Keep() reads StructureGround.Vertices across the entire bridge/staircase; share one height window so
+                // first-approach placement does not recompute uncached WorldGenerator heights on the main thread.
+                heightsWindow ??= BiomeBlendedHeight.BeginHeights(world);
+                // The plan's own pieces of the site: laid once, in this zone and saved alike.
+                piece.Site.Keep(world);
+            }
+        }
+        finally
+        {
+            BiomeBlendedHeight.EndHeights(heightsWindow);
         }
     }
 

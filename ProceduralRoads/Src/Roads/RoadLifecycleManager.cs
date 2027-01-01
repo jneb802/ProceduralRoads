@@ -45,6 +45,8 @@ public static partial class RoadLifecycleManager
         NetworkCutoff.Forget(zoneSystem);
         RoadClearAreaManager.ClearCache();
         RoadTerrainModifier.ResetForWorld();
+        // What the main thread's reads of this world left after the last run: its scratch, which holds the world.
+        RoadNetworkGenerator.ReleaseWorkerSnapshot();
         RoadNetworkSync.Reset();
 
         DevBuild.Say("Road data cleared on world unload");

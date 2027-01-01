@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using Xunit;
 namespace ProceduralRoads.Tests;
@@ -1212,6 +1213,17 @@ public class RoadRockPolicyTests
         n = RoadRockPolicy.ProbeNearestFirst(distances, order, _ => true, i => { probed.Add(i); clock += 5; return false; }, () => clock, 8.0);
         Assert.Equal(new[] { 1, 2 }, probed);
         Assert.Equal(2, n);
+    }
+
+    /// <summary>The live rock pass leaves its work to a quiet frame, but where zones keep arriving and none is quiet it runs all the
+    /// same, after the few ticks one zone's arrival takes; a quiet frame starts the count again.</summary>
+    [Fact]
+    public void TheRockPassRunsThoughNoFrameIsQuiet()
+    {
+        int yielded = 0;
+        string Ticks(string frames) => string.Concat(frames.Select(f => RoadRockPolicy.YieldsToBusyFrame(f == 'b', ref yielded) ? '-' : 'R'));
+        Assert.Equal("---R---R---R", Ticks("bbbbbbbbbbbb"));
+        Assert.Equal("R--R---R", Ticks("qbbqbbbb"));
     }
 
     /// <summary>The server bake's zone queue runs nearest the connected players first (the nearest of the peers' reference

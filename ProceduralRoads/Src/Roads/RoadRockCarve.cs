@@ -209,6 +209,10 @@ public static partial class RoadRockCarve
     /// (<see cref="RoadRockPolicy.WayStrips"/>) of any of these clearances.</summary>
     private static bool InTheWay(Transform whole, List<RockClearance> near)
     {
+        int mask = 0;
+        foreach (Collider col in whole.GetComponentsInChildren<Collider>())
+            if (col != null && col.enabled) mask |= 1 << col.gameObject.layer;
+        if (mask == 0) return false;
         foreach (var box in near)
         {
             var (first, last) = RoadRockPolicy.WayStrips(Strips, 2f * box.Half.x);
@@ -217,8 +221,12 @@ public static partial class RoadRockCarve
             float from = -box.Half.x + 2 * first * strip, to = -box.Half.x + 2 * (last + 1) * strip;
             var at = box.Centre + box.Turn * Vector3.right * ((from + to) * 0.5f);
             var half = new Vector3((to - from) * 0.5f, box.Half.y, box.Half.z);
-            foreach (var c in Physics.OverlapBox(at, half, box.Turn, ~0, QueryTriggerInteraction.Ignore))
+            int count = RockOverlap.Box(at, half, box.Turn, mask, out Collider[] found);
+            for (int k = 0; k < count; k++)
+            {
+                Collider c = found[k];
                 if (c != null && c.transform.IsChildOf(whole)) return true;
+            }
         }
         return false;
     }
@@ -448,31 +456,43 @@ public static partial class RoadRockCarve
         // A box over a rock in a Location's area, or a walk on, opened to the rock's top (RockClearances.OpenedFor).
         float rockTop = RockBounds(rock) is Bounds live ? live.max.y : float.NaN;
         var index = new Dictionary<Collider, int>();
+        int rockMask = 0;
         for (int i = 0; i < rock.m_hitAreas.Count; i++)
         {
             var area = rock.m_hitAreas[i];
-            if (area.m_health > 0f && area.m_collider != null) index[area.m_collider] = i;
+            if (area.m_health > 0f && area.m_collider != null)
+            {
+                index[area.m_collider] = i;
+                rockMask |= 1 << area.m_collider.gameObject.layer;
+            }
         }
         var removed = new HashSet<int>();
+        if (rockMask == 0) return removed;
         foreach (var given in near)
         {
             RockClearance box = RockClearances.OpenedFor(given, inLocationArea, rockTop);
             Vector3 centre = box.Centre, half = box.Half;
             Quaternion turn = box.Turn;
             float width = 2f * half.x;
-            var hits = Physics.OverlapBox(centre, half, turn, ~0, QueryTriggerInteraction.Ignore);
+            int count = RockOverlap.Box(centre, half, turn, rockMask, out Collider[] found);
             bool ours = false;
-            foreach (var c in hits)
+            for (int k = 0; k < count; k++)
+            {
+                Collider c = found[k];
                 if (c != null && index.TryGetValue(c, out int i) && !removed.Contains(i)) { ours = true; break; }
+            }
             if (!ours) continue;
             // A box no wider than the way (a stair's corridor) is the way in full: its strips together are the box.
             if (width <= RoadRockPolicy.MinOpening)
             {
-                foreach (var c in hits)
+                for (int k = 0; k < count; k++)
+                {
+                    Collider c = found[k];
                     if (c != null && index.TryGetValue(c, out int i)) removed.Add(i);
+                }
             }
             else
-                RoadRockPolicy.ChunksInTheWay(StripBlockers(centre, half, turn, width, index, removed), width, removed);
+                RoadRockPolicy.ChunksInTheWay(StripBlockers(centre, half, turn, width, rockMask, index, removed), width, removed);
         }
         return removed;
     }
@@ -480,7 +500,7 @@ public static partial class RoadRockCarve
     /// <summary>Per strip across a box, this rock's chunks in it not yet taken; only the way's strips are asked, the rest
     /// are empty.</summary>
     private static List<IReadOnlyCollection<int>> StripBlockers(Vector3 centre, Vector3 half, Quaternion turn, float width,
-        Dictionary<Collider, int> index, HashSet<int> removed)
+        int rockMask, Dictionary<Collider, int> index, HashSet<int> removed)
     {
         var blockers = new List<IReadOnlyCollection<int>>(Strips);
         var (first, last) = RoadRockPolicy.WayStrips(Strips, width);
@@ -492,8 +512,12 @@ public static partial class RoadRockCarve
             if (s >= first && s <= last)
             {
                 var at = centre + right * (-half.x + (2 * s + 1) * strip.x);
-                foreach (var c in Physics.OverlapBox(at, strip, turn, ~0, QueryTriggerInteraction.Ignore))
+                int count = RockOverlap.Box(at, strip, turn, rockMask, out Collider[] found);
+                for (int k = 0; k < count; k++)
+                {
+                    Collider c = found[k];
                     if (c != null && index.TryGetValue(c, out int i) && !removed.Contains(i)) mine.Add(i);
+                }
             }
             blockers.Add(mine);
         }

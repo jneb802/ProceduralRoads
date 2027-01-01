@@ -19,6 +19,11 @@ namespace ProceduralRoads;
 public static class RoadRockClearing
 {
     private static float s_next;
+    private static int s_busyFrame = -1;
+    /// <summary>A live zone spawned this frame: the pass leaves the frame to it (RoadRockPolicy.YieldsToBusyFrame).</summary>
+    internal static void NoteBusyFrame() => s_busyFrame = Time.frameCount;
+    /// <summary>Ticks in a row left to busy frames with work due.</summary>
+    private static int s_yielded;
     private static readonly List<Heightmap> s_candidates = new List<Heightmap>();
     private static readonly List<float> s_distances = new List<float>();
     private static readonly List<int> s_order = new List<int>();
@@ -72,7 +77,7 @@ public static class RoadRockClearing
         public int Version, Cleared, GroundMisses, NotOwner, Unowned, Skipped;
     }
 
-    public static void Reset() { s_next = 0f; s_done.Clear(); s_retryAt.Clear(); s_waiting.Clear(); s_carves.Clear(); s_carveNext = 0; s_pass = null; }
+    public static void Reset() { s_next = 0f; s_busyFrame = -1; s_yielded = 0; s_done.Clear(); s_retryAt.Clear(); s_waiting.Clear(); s_carves.Clear(); s_carveNext = 0; s_pass = null; RockOverlap.Release(); }
 
     /// <summary>A structure was laid with no change to the network (VegetationClearing.Reached): the loaded zones whose
     /// look reads any of <paramref name="zones"/> are looked at again, as after an append, its new clearances with the rest.</summary>
@@ -87,8 +92,10 @@ public static class RoadRockClearing
     {
         RoadRockStats.MaybeLog();
         if (!RoadLifecycleManager.WritesTheNetwork || ZoneSystem.instance == null || ZNetScene.instance == null) return;
+        if (s_pass == null && Time.unscaledTime < s_next) return;
+        // Work is due: a frame that spawned a zone or wrote road terrain is left to it, a few in a row at most.
+        if (RoadRockPolicy.YieldsToBusyFrame(s_busyFrame == Time.frameCount || RoadTerrainModifier.WroteLoadedZone, ref s_yielded)) return;
         if (s_pass != null) { CarveSome(s_pass, rules); return; }
-        if (Time.unscaledTime < s_next) return;
         s_next = Time.unscaledTime + 0.5f;
         var maps = Heightmap.GetAllHeightmaps();
         if (maps == null || maps.Count == 0) return;
@@ -225,21 +232,27 @@ public static class RoadRockClearing
         float dropRadius = RoadRockProbe.DropRadius(pass.Radius);
         int dropsBefore = RoadRockCarve.DropsNear(centre, dropRadius);
         int done = 0;
-        while (s_carveNext < s_carves.Count &&
-               RoadRockPolicy.CarvesMoreThisFrame(done, RoadRockStats.Ms(RoadRockStats.Now - started), ServerTerrainBake.FrameBudgetMs))
+        WorldGenerator? world = WorldGenerator.instance;
+        BiomeBlendedHeight.HeightsWindow? heightsWindow = world != null ? BiomeBlendedHeight.BeginHeights(world) : null;
+        try
         {
-            switch (RoadRockProbe.CarveDeferred(s_carves[s_carveNext++], rules))
+            while (s_carveNext < s_carves.Count &&
+                   RoadRockPolicy.CarvesMoreThisFrame(done, RoadRockStats.Ms(RoadRockStats.Now - started), ServerTerrainBake.FrameBudgetMs))
             {
-                case RoadRockProbe.DeferredOutcome.Carved:
-                case RoadRockProbe.DeferredOutcome.RemovedWhole:
-                    pass.Cleared++;
-                    break;
-                case RoadRockProbe.DeferredOutcome.Skipped:
-                    pass.Skipped++;
-                    break;
+                switch (RoadRockProbe.CarveDeferred(s_carves[s_carveNext++], rules))
+                {
+                    case RoadRockProbe.DeferredOutcome.Carved:
+                    case RoadRockProbe.DeferredOutcome.RemovedWhole:
+                        pass.Cleared++;
+                        break;
+                    case RoadRockProbe.DeferredOutcome.Skipped:
+                        pass.Skipped++;
+                        break;
+                }
+                done++;
             }
-            done++;
         }
+        finally { BiomeBlendedHeight.EndHeights(heightsWindow); }
         RoadRockProbe.WarnIfDropsRose(centre, dropsBefore, RoadRockCarve.DropsNear(centre, dropRadius));
         RoadRockStats.EndCarveFrame(started);
         if (s_carveNext < s_carves.Count) return;

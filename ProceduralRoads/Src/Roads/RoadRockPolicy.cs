@@ -158,6 +158,22 @@ public static class RoadRockPolicy
         return probed;
     }
 
+    /// <summary>The most ticks in a row the live rock pass leaves to busy frames (<see cref="YieldsToBusyFrame"/>): as many as one
+    /// arriving zone makes, the one it spawns in, the one its terrain is written in and the one after
+    /// (RoadTerrainModifier.WroteLoadedZone).</summary>
+    internal const int MostTicksYielded = 3;
+
+    /// <summary>Whether the live rock pass, with work due, leaves this tick to a zone that spawned or was written
+    /// (<paramref name="busy"/>). Never more than <see cref="MostTicksYielded"/> in a row (<paramref name="yielded"/>, the caller's
+    /// count): where zones keep arriving no frame is quiet, and the pass still has to clear the rocks of the zones there and run
+    /// the carves it decided before their zone unloads.</summary>
+    internal static bool YieldsToBusyFrame(bool busy, ref int yielded)
+    {
+        if (busy && yielded < MostTicksYielded) { yielded++; return true; }
+        yielded = 0;
+        return false;
+    }
+
     /// <summary>Where the players are, flat: each connected peer twice, where its character is now (<see cref="PeerPosition"/>:
     /// the freshest the server has) and its reference position (what the game generates and keeps zones round for it, sent
     /// every few seconds, so it lags), and the host's own player, which the peer list leaves out. Empty when nobody is. What

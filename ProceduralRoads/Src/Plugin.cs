@@ -15,6 +15,7 @@ namespace ProceduralRoads
 {
     [BepInPlugin(ModGUID, ModName, ModVersion)]
     [BepInDependency(Jotunn.Main.ModGuid)]
+    [BepInDependency(FarLandsBridge.FarLandsGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public partial class ProceduralRoadsPlugin : BaseUnityPlugin
     {
         internal const string ModName = "ProceduralRoads";
@@ -83,6 +84,7 @@ namespace ProceduralRoads
 
             // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
             RoadNetworkSync.Register(peer => PeerFormat.Of(peer.m_rpc));
+            FarLandsBridge.Initialize();
 
             Assembly assembly = Assembly.GetExecutingAssembly();
             _harmony.PatchAll(assembly);
@@ -189,6 +191,7 @@ namespace ProceduralRoads
                 RoadNetworkPersistence.SaveAhead(RoadNetworkGenerator.NetworkDirty);
             }
             ManualRoads.Tick();
+            FarLandsBridge.Tick();
             RoadTopologyService.Tick();
             RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
@@ -214,6 +217,7 @@ namespace ProceduralRoads
 
         private void OnDestroy()
         {
+            FarLandsBridge.Disconnect();
             RoadGenerationPanel.Clear();
             ConnectPanel_Patch.Clear();
             RoadGenerationStatusSync.Reset();

@@ -36,4 +36,9 @@ internal static partial class NaturalGround
 
     /// <summary>Diagnostics: a log line or a console command printing the natural ground. It decides nothing.</summary>
     internal static float ForDiagnostics(float x, float z, WorldGenerator world) => BiomeBlendedHeight.GetBlendedHeight(x, z, world);
+
+    /// <summary>The terrain writer's input with memoization disabled when <paramref name="memoized"/> is <c>false</c>,
+    /// for external worker threads outside <c>GenerationScratch.ForWorker</c>.</summary>
+    internal static float UnderTheWriter(float x, float z, WorldGenerator world, bool memoized) =>
+        memoized ? UnderTheWriter(x, z, world) : BiomeBlendedHeight.GetBlendedHeightUnmemoized(x, z, world);
 }

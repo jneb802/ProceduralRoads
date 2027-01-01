@@ -1918,7 +1918,11 @@ public static class RoadTerrainModifier
     /// <summary>How far from a road point's centre its levelling can reach:
     /// the half-width, the blend margin, and the widest batter.</summary>
     internal static float MaxInfluenceRadius(float roadWidth) =>
-        roadWidth * 0.5f + RoadConstants.TerrainBlendMargin + BatterExtra(RoadConstants.TerrainDeltaMax);
+        MaxInfluenceRadius(roadWidth, BatterExtra(RoadConstants.TerrainDeltaMax));
+
+    /// <summary><see cref="MaxInfluenceRadius(float)"/> with a precomputed maximum batter extra.</summary>
+    internal static float MaxInfluenceRadius(float roadWidth, float maxBatterExtra) =>
+        roadWidth * 0.5f + RoadConstants.TerrainBlendMargin + maxBatterExtra;
 
     /// <summary>How far a road point can reach into a zone's terrain, for the
     /// zone gather: <see cref="FitReach(float, float)"/> with the widest fill spread (fill spread + raised-ridge shoulder
@@ -2438,9 +2442,7 @@ public static class RoadTerrainModifier
 
         foreach (RoadSpatialGrid.RoadPoint roadPoint in roadPoints)
         {
-            if (roadPoint.cutOnly) continue; // stone pieces cover a staircase; its cut is not painted
-            // The road a structure stands on past its stairs' foot, and a mound, are levelled, not painted.
-            if (roadPoint.unpainted || roadPoint.mound) continue;
+            if (!roadPoint.Painted) continue;
             Vector3 worldPos = new Vector3(roadPoint.p.x, 0f, roadPoint.p.y);
             Vector3 localPos = worldPos - terrainPos;
             int halfWidth = (terrainComp.m_width + 1) / 2;
@@ -2532,12 +2534,7 @@ public static class RoadTerrainModifier
                         continue;
                     // Inside a footprint only a road into that location paints, where no other location's footprint lies,
                     // and never directly underneath the placed location's own built pieces or kept masonry/rocks.
-                    if (RoadLocationProtection.Contains(paintPosition))
-                    {
-                        if (!(roadPoint.intoLocation && RoadLocationProtection.Admits(paintPosition, roadPoint.location))) continue;
-                        if (PlacedLocations.TryGetReady(roadPoint.location, out PlacedLocation placed)
-                            && RoadNetworkGenerator.UnderLocationBody(placed, paintPosition)) continue;
-                    }
+                    if (!RoadLocationProtection.MayPaint(paintPosition, roadPoint.intoLocation, roadPoint.location)) continue;
                     bool border = vx == 0 || vy == 0 || vx == gridSize - 1 || vy == gridSize - 1;
                     System.Func<int, int, float>? shared = null;
                     float surface = deck;
@@ -2632,7 +2629,7 @@ public static class RoadTerrainModifier
         for (int i = 0; i < roadPoints.Count; i++)
         {
             RoadSpatialGrid.RoadPoint rp = roadPoints[i];
-            if (!rp.cutOnly && !rp.unpainted && !rp.mound) paintedRoads.Add(rp);
+            if (rp.Painted) paintedRoads.Add(rp);
         }
         if (paintedRoads.Count == 0) return;
 
@@ -2786,12 +2783,7 @@ public static class RoadTerrainModifier
                     int index = vy * gridSize + vx;
                     if (blend <= strongest[index]) continue;
                     if (StrictlyUnderWalk(vertex, edgeHeight)) continue;
-                    if (RoadLocationProtection.Contains(vertex))
-                    {
-                        if (!(intoLocation && RoadLocationProtection.Admits(vertex, location))) continue;
-                        if (PlacedLocations.TryGetReady(location, out PlacedLocation placed)
-                            && RoadNetworkGenerator.UnderLocationBody(placed, vertex)) continue;
-                    }
+                    if (!RoadLocationProtection.MayPaint(vertex, intoLocation, location)) continue;
                     float ground = groundAt(vx, vy);
                     if (PaintBelow > 0f && edgeHeight - ground > PaintBelow) continue;
                     if (OnAFace(context, vx, vy, ground, sharedFor(vx, vy))) continue;

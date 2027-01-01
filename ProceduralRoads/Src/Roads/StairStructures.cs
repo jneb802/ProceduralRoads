@@ -243,6 +243,19 @@ public sealed class StairStructures : IStructureSource
         return has && CrossIslandReads.Sees(at.island) ? at.floor : float.NegativeInfinity;
     }
 
+    /// <summary>An immutable snapshot of <see cref="s_walkFloor"/> entries visible to <paramref name="view"/>, taken on the main
+    /// thread so distant-terrain workers (FarLandsSurface.Delta) never read live mutable state across world unload or staged publishes.</summary>
+    internal static Dictionary<(int, int), float>? SnapshotWalkFloors(CrossIslandReads.View view)
+    {
+        Dictionary<(int, int), float>? copy = null;
+        foreach (var kv in s_walkFloor)
+        {
+            if (!view.Sees(kv.Value.island)) continue;
+            (copy ??= new Dictionary<(int, int), float>())[kv.Key] = kv.Value.floor;
+        }
+        return copy;
+    }
+
     /// <summary>The walk floor (<see cref="s_walkFloor"/>) of staircases not stored yet, made as <see cref="Add"/> would add
     /// them (<see cref="AddWalkFloor"/>, on this thread's island): read through <see cref="CutFloor"/> beside the stored one.</summary>
     internal sealed class WalkFloor

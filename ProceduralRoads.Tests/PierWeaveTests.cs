@@ -18,6 +18,14 @@ public sealed class PierWeaveTests : IDisposable
 {
     private readonly ValheimWorldScope _scope = new();
 
+    /// <summary>A row of a 4 m staircase's pieces across its walk (a flight walking -z): one a lane, a metre either side of
+    /// <paramref name="middle"/>.</summary>
+    private static void AddRow(StairRun run, StructurePieceKind kind, string prefab, Vector3 middle)
+    {
+        foreach (float lane in new[] { -1f, 1f })
+            run.Pieces.Add(new StructurePiece { Kind = kind, Prefab = prefab, Position = middle + new Vector3(lane, 0f, 0f) });
+    }
+
     public PierWeaveTests()
     {
         RoadNetworkGenerator.Reset();
@@ -395,14 +403,14 @@ public sealed class PierWeaveTests : IDisposable
         Assert.All(own.Boxes, b => Assert.Contains(deck.Boxes, d => d.Centre == b.Centre && d.Low == b.Low && d.Kind == b.Kind));
         Assert.Contains(own.Boxes, b => b.Kind == StructurePieceKind.Post);
 
-        // A staircase laid before it: its supports are kept out of too, its walking pieces not.
-        var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = 2f };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 135f) });
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "blackmarble_stair", Position = new Vector3(150f, 31f, 135f) });
+        // A staircase laid before it: its supports (a column a lane) are kept out of too, its walking pieces not.
+        var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = StairWidth.TwoStairsMetres };
+        AddRow(run, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(150f, 30f, 135f));
+        AddRow(run, StructurePieceKind.StairStep, "blackmarble_stair", new Vector3(150f, 31f, 135f));
         StairStructures.Add(run);
         StairKeepOut? withRun = StairKeepOut.ForFlight(elsewhere, away, world, TestRecord.Current);
         Assert.NotSame(other, withRun);
-        Assert.Equal(whole.Boxes.Count + 1, withRun!.Boxes.Count);
+        Assert.Equal(whole.Boxes.Count + 2, withRun!.Boxes.Count);
         Assert.Contains(withRun.Boxes, b => b.Kind == StructurePieceKind.StairSupport);
         Assert.DoesNotContain(withRun.Boxes, b => b.Kind == StructurePieceKind.StairStep);
     }
@@ -449,19 +457,19 @@ public sealed class PierWeaveTests : IDisposable
             }
 
             Agree("the bridge laid");
-            var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = 2f };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 135f) });
+            var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = StairWidth.TwoStairsMetres };
+            AddRow(run, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(150f, 30f, 135f));
             StairStructures.Add(run);
             Agree("a staircase added");
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 145f) });
+            AddRow(run, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(150f, 30f, 145f));
             Agree("its pieces changed");
             // An island's thread sees its own staircases and none's; the main thread sees every island's.
             IslandMemos.Begin(2);
             IslandMemos.Begin(3);
             CrossIslandReads.Current = 2;
             Agree("on island 2's thread");
-            var other = new StairRun { From = new Vector2(-150f, 140f), To = new Vector2(-150f, 130f), Width = 2f };
-            other.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(-150f, 30f, 135f) });
+            var other = new StairRun { From = new Vector2(-150f, 140f), To = new Vector2(-150f, 130f), Width = StairWidth.TwoStairsMetres };
+            AddRow(other, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(-150f, 30f, 135f));
             StairStructures.Add(other);
             Agree("island 2's staircase added");
             CrossIslandReads.Current = 3;
@@ -616,8 +624,8 @@ public sealed class PierWeaveTests : IDisposable
 
     private static StairRun Supported(int island)
     {
-        var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = 2f, Island = island };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 135f) });
+        var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = StairWidth.TwoStairsMetres, Island = island };
+        AddRow(run, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(150f, 30f, 135f));
         return run;
     }
 
@@ -769,8 +777,8 @@ public sealed class PierWeaveTests : IDisposable
             var (near, far) = BridgeStructures.Ends(bridge, world, TestRecord.Current);
             var elsewhere = RoadCrossing.Between(new Vector2(150f, 150f), new Vector2(160f, 150f), 0f, new Vector2(155f, 150f), 0f, CrossingKind.Ford);
             var away = new StructureEnds.End(new Vector2(160f, 150f), new Vector2(-1f, 0f), 0f, 0);
-            var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = 2f };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(150f, 30f, 135f) });
+            var run = new StairRun { From = new Vector2(150f, 140f), To = new Vector2(150f, 130f), Width = StairWidth.TwoStairsMetres };
+            AddRow(run, StructurePieceKind.StairSupport, "blackmarble_column_1", new Vector3(150f, 30f, 135f));
             StairStructures.Add(run);
             int walks = 0, met = 0;
             foreach (var (own, at) in new[] { (bridge, near), (bridge, far), (elsewhere, away) })

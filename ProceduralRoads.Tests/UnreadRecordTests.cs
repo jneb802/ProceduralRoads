@@ -35,8 +35,8 @@ public class UnreadRecordTests : System.IDisposable
         RoadNetworkPersistence.EnsureMetadataInstance();
         RoadSpatialGrid.CommitLevelled(new[] { new Vector2(0, 0), new Vector2(8, 0) }, new[] { 40f, 40f }, 4f);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = 2f, Kit = StairKit.Stone };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Stone.Floor, Position = new Vector3(0, 40, 1) });
+        var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = StairWidth.TwoStairsMetres, Kit = StairKit.Stone };
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Stone.Floor, Position = new Vector3(lane, 40, 1) });
         StairStructures.Add(run);
         Assert.NotNull(BuiltStairs.Keep(run, StairKit.Stone, run.Pieces, world: null, TestRecord.Current));
         Save();
@@ -87,8 +87,8 @@ public class UnreadRecordTests : System.IDisposable
         RoadNetworkPersistence.EnsureMetadataInstance();
         RoadSpatialGrid.CommitLevelled(new[] { new Vector2(0, 0), new Vector2(8, 0) }, new[] { 40f, 40f }, 4f);
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = 2f, Kit = kit };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(0, 40, 1) });
+        var run = new StairRun { From = new Vector2(0, 0), To = new Vector2(0, 2), Width = StairWidth.TwoStairsMetres, Kit = kit };
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(lane, 40, 1) });
         StairStructures.Add(run);
         Assert.NotNull(BuiltStairs.Keep(run, kit, run.Pieces, world: null, TestRecord.Current));
         Save();

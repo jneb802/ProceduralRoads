@@ -274,10 +274,6 @@ ProceduralRoads.Tests.RememberedSearchTests	0.334	1.225
 ProceduralRoads.Tests.RequiredLocationsTests	0.000	0.000
 ProceduralRoads.Tests.ReverseLegTests	4.956	9.770
 ProceduralRoads.Tests.ReverseLocationIntegrationTests	0.021	0.061
-ProceduralRoads.Tests.ReviewerFinalCrossingTests	0.005	0.014
-ProceduralRoads.Tests.ReviewerHeadingTests	0.006	0.017
-ProceduralRoads.Tests.ReviewOptionalBankTopTests	0.002	0.006
-ProceduralRoads.Tests.ReviewRegressionTests	0.002	0.006
 ProceduralRoads.Tests.RidgeJoinLowTests	0.003	0.009
 ProceduralRoads.Tests.RidgeReRouteStructureTests	0.018	0.052
 ProceduralRoads.Tests.RidgeRoadRefusalTests	0.227	0.454

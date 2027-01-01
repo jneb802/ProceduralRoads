@@ -550,13 +550,11 @@ public sealed class NetworkRoundTripTests : IDisposable
 
     /// <summary>A hidden island's points, start and crossing change no record the network is saved with and no byte a peer is
     /// sent, while it builds and after it is forgotten: every record, the empty and optional ones too, and the peer's records
-    /// read as before. Shown, its work is in both.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AHiddenIslandChangesNoSavedRecordAndNoPeerByteUntilItsShow(bool show)
+    /// read as before. Shown, its work is in both. One network, one island hidden and forgotten on it, then another hidden and
+    /// shown.</summary>
+    [Fact]
+    public void AHiddenIslandChangesNoSavedRecordAndNoPeerByteUntilItsShow()
     {
-        const int hidden = 9;
         Generate();
         string[] keys =
         {
@@ -581,41 +579,44 @@ public sealed class NetworkRoundTripTests : IDisposable
         int crossings = RoadNetworkGenerator.GetRoadCrossings().Count;
         try
         {
-            CrossIslandReads.Hide(hidden);
-            CrossIslandReads.Current = hidden;
-            try
+            foreach (var (hidden, show) in new[] { (9, false), (10, true) })
             {
-                var points = new List<Vector2> { new(200f, -300f), new(240f, -300f), new(280f, -300f) };
-                RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), 4f, 80f, false));
-                RoadNetworkGenerator.RecordStart(points[0], "Road hidden");
-            }
-            finally { CrossIslandReads.Current = 0; }
-            RoadCrossing ford = RoadCrossing.Between(new Vector2(-170f, -300f), new Vector2(-130f, -300f), 29.5f, new Vector2(-150f, -300f), 20f,
-                CrossingKind.Ford, FordStyle.Wade);
-            ford.Island = hidden;
-            RoadNetworkGenerator.CrossingRegistry.Add(ford);
+                CrossIslandReads.Hide(hidden);
+                CrossIslandReads.Current = hidden;
+                try
+                {
+                    var points = new List<Vector2> { new(200f, -300f), new(240f, -300f), new(280f, -300f) };
+                    RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, points.ConvertAll(_ => 33f), 4f, 80f, false));
+                    RoadNetworkGenerator.RecordStart(points[0], "Road hidden");
+                }
+                finally { CrossIslandReads.Current = 0; }
+                RoadCrossing ford = RoadCrossing.Between(new Vector2(-170f, -300f), new Vector2(-130f, -300f), 29.5f, new Vector2(-150f, -300f), 20f,
+                    CrossingKind.Ford, FordStyle.Wade);
+                ford.Island = hidden;
+                RoadNetworkGenerator.CrossingRegistry.Add(ford);
 
-            Same(before, Saved());
-            Assert.Equal(sentBefore.Select(r => r.name), Sent().Select(r => r.name));
-            Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
-
-            if (show)
-            {
-                RoadSpatialGrid.FoldStaged(hidden);
-                RoadNetworkGenerator.FoldStagedStarts(hidden);
-                CrossIslandReads.Show(hidden);
-                var after = Saved();
-                Assert.False(before["ProceduralRoads_GlobalData"]!.SequenceEqual(after["ProceduralRoads_GlobalData"]!));
-                Assert.False(before["ProceduralRoads_StartPoints"]!.SequenceEqual(after["ProceduralRoads_StartPoints"]!));
-                Assert.Equal(crossings + 1, RoadNetworkGenerator.GetRoadCrossings().Count);
-                Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.NotEqual(p.First.bytes, p.Second.bytes));
-            }
-            else
-            {
-                RoadNetworkGenerator.ForgetStagedIsland(hidden, _ => false);
-                CrossIslandReads.Discard(hidden);
                 Same(before, Saved());
+                Assert.Equal(sentBefore.Select(r => r.name), Sent().Select(r => r.name));
                 Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
+
+                if (show)
+                {
+                    RoadSpatialGrid.FoldStaged(hidden);
+                    RoadNetworkGenerator.FoldStagedStarts(hidden);
+                    CrossIslandReads.Show(hidden);
+                    var after = Saved();
+                    Assert.False(before["ProceduralRoads_GlobalData"]!.SequenceEqual(after["ProceduralRoads_GlobalData"]!));
+                    Assert.False(before["ProceduralRoads_StartPoints"]!.SequenceEqual(after["ProceduralRoads_StartPoints"]!));
+                    Assert.Equal(crossings + 1, RoadNetworkGenerator.GetRoadCrossings().Count);
+                    Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.NotEqual(p.First.bytes, p.Second.bytes));
+                }
+                else
+                {
+                    RoadNetworkGenerator.ForgetStagedIsland(hidden, _ => false);
+                    CrossIslandReads.Discard(hidden);
+                    Same(before, Saved());
+                    Assert.All(sentBefore.Zip(Sent(), (first, second) => (First: first, Second: second)), p => Assert.Equal(p.First.bytes, p.Second.bytes));
+                }
             }
         }
         finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); }

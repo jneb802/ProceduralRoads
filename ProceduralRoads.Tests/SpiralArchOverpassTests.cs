@@ -86,6 +86,21 @@ public sealed class SpiralArchOverpassTests : IDisposable
     private static StructurePiece Stair(StairKit kit, float x, float y, float z, float yaw) =>
         new() { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(x, y, z), YawDegrees = yaw };
 
+    /// <summary>The pieces of a 2 m flight as a 4 m flight: each piece and its lane-mate, a metre either side of it across the walk
+    /// (a piece at yaw 0 walks along z, at yaw 90 along x).</summary>
+    private static StructurePiece[] Rows(params StructurePiece[] single)
+    {
+        var rows = new List<StructurePiece>(single.Length * 2);
+        foreach (StructurePiece p in single)
+        {
+            float radians = p.YawDegrees * Mathf.Deg2Rad;
+            var across = new Vector3(Mathf.Cos(radians), 0f, -Mathf.Sin(radians));
+            foreach (float lane in new[] { -1f, 1f })
+                rows.Add(new StructurePiece { Kind = p.Kind, Prefab = p.Prefab, Position = p.Position + across * lane, YawDegrees = p.YawDegrees });
+        }
+        return rows.ToArray();
+    }
+
     private static void AssertStableAndClearOfLower(List<StructurePiece> dressed, Func<int, int, float> finished,
         IReadOnlyList<StairClearance> lowerWalks, string expectedArchPrefab, ITestOutputHelper output)
     {
@@ -282,9 +297,9 @@ public sealed class SpiralArchOverpassTests : IDisposable
         StairKit kit = StairKit.Stone;
         // Lower walk surface = 20.5 (PassUnderTop = 22.5).
         // Upper floor at y = 23.4 -> surface 23.9, underside 22.9 (2.4 m above lower surface -> arch bottom 21.9 < 22.5!).
-        var lower = RunOf(kit, StairLayout.PieceRun,
+        var lower = RunOf(kit, StairWidth.TwoStairsMetres, Rows(
             Floor(kit, 0f, 20f, -4f, 0f), Floor(kit, 0f, 20f, -2f, 0f), Floor(kit, 0f, 20f, 0f, 0f),
-            Floor(kit, 0f, 20f, 2f, 0f), Floor(kit, 0f, 20f, 4f, 0f));
+            Floor(kit, 0f, 20f, 2f, 0f), Floor(kit, 0f, 20f, 4f, 0f)));
 
         // 1. Search time via StairKeepOut: refuses crossing at y = 23.4 over y = 20.5.
         StairKeepOut? keepOut = StairKeepOut.OfStaircase(lower, world, RoadRules.Plain);
@@ -300,17 +315,17 @@ public sealed class SpiralArchOverpassTests : IDisposable
         Assert.False(searched.Reached, "Search must refuse low-clearance overpass with no room for stone_arch + PassUnderTop");
 
         // 2. Commit time (both own-walk self-spiral and other-walk): refused!
-        var upper = RunOf(kit, StairLayout.PieceRun,
+        var upper = RunOf(kit, StairWidth.TwoStairsMetres, Rows(
             Floor(kit, -4f, 23.4f, 0f, 90f), Floor(kit, -2f, 23.4f, 0f, 90f), Floor(kit, 0f, 23.4f, 0f, 90f),
-            Floor(kit, 2f, 23.4f, 0f, 90f), Floor(kit, 4f, 23.4f, 0f, 90f));
+            Floor(kit, 2f, 23.4f, 0f, 90f), Floor(kit, 4f, 23.4f, 0f, 90f)));
         Assert.Equal(StairStructures.RefusedBySupportInOtherWalk,
             StairStructures.Refusal(upper, world, out _, RoadRules.Plain, besideRuns: new[] { lower }));
 
         // 3. Self-spiral with same 2.4 m underside-to-lower-surface gap: refused!
-        var selfSpiral = RunOf(kit, StairLayout.PieceRun,
+        var selfSpiral = RunOf(kit, StairWidth.TwoStairsMetres, Rows(
             Floor(kit, 0f, 20f, -2f, 0f), Floor(kit, 0f, 20f, 0f, 0f), Floor(kit, 0f, 20f, 2f, 0f),
             Floor(kit, -4f, 23.4f, 0f, 90f), Floor(kit, -2f, 23.4f, 0f, 90f), Floor(kit, 0f, 23.4f, 0f, 90f),
-            Floor(kit, 2f, 23.4f, 0f, 90f), Floor(kit, 4f, 23.4f, 0f, 90f));
+            Floor(kit, 2f, 23.4f, 0f, 90f), Floor(kit, 4f, 23.4f, 0f, 90f)));
         Assert.Equal(StairStructures.RefusedBySupportInWalk,
             StairStructures.Refusal(selfSpiral, world, out _, RoadRules.Plain));
     }
@@ -336,7 +351,7 @@ public sealed class SpiralArchOverpassTests : IDisposable
         var upperPieces = new List<StructurePiece>();
         for (float x = -7f; x <= 7f; x += 2f)
             upperPieces.Add(Floor(kit, x, 24.5f, 0f, 90f));
-        StairRun upper = RunOf(kit, StairLayout.PieceRun, upperPieces.ToArray());
+        StairRun upper = RunOf(kit, StairWidth.TwoStairsMetres, Rows(upperPieces.ToArray()));
 
         Assert.Equal(StairStructures.RefusedBySupportInOtherWalk,
             StairStructures.Refusal(upper, world, out _, RoadRules.Plain, besideRuns: new[] { lower }));
@@ -376,23 +391,23 @@ public sealed class SpiralArchOverpassTests : IDisposable
                 pieces.Add(Floor(kit, x, 20f, z, 0f));
         // Upper flight from x = -6 to x = +6 at y = 24.5 (underside 24.0, 1.5 m clear above PassUnderTop).
         for (float x = -6f; x <= 6f; x += 2f)
-            pieces.Add(Floor(kit, x, 24.5f, 0f, 90f));
+            pieces.AddRange(Rows(Floor(kit, x, 24.5f, 0f, 90f)));
 
-        StairRun run = RunOf(kit, StairLayout.PieceRun, pieces.ToArray());
+        StairRun run = RunOf(kit, StairWidth.TwoStairsMetres, pieces.ToArray());
         var shortfall = new StairSupport.Shortfall();
-        List<StructurePiece> supports = StairSupport.Lay(kit, run.Pieces, Natural, Finished, shortfall, width: StairLayout.PieceRun);
+        List<StructurePiece> supports = StairSupport.Lay(kit, run.Pieces, Natural, Finished, shortfall, width: StairWidth.TwoStairsMetres);
 
         // Must NOT ship an unstable arch gap: reverted to solid walls -> InItsWalk populated (Option 1 refuses it).
         Assert.NotEmpty(shortfall.InItsWalk);
         Assert.DoesNotContain(supports, p => p.Prefab == BridgeLayout.StoneArchPrefab);
     }
 
-    /// <summary>Search == Build parity: StairLayout.Build allows a bridgeable Stone staircase to cross directly over a 2 m or 4 m
+    /// <summary>Search == Build parity: StairLayout.Build allows a bridgeable Stone staircase to cross directly over a 4 m
     /// lower staircase with &gt;= 3 m vertical clearance, and StairStructures.Refusal accepts the resulting arch overpass.</summary>
     [Fact]
     public void SearchAndCommitAgreeOnBridgeableStairOverStairOverpass()
     {
-        // Trench at x in [-2, +2] at y = 20 m carrying a 2 m wide lower staircase, with solid banks at y = 24.5 m outside.
+        // Trench at x in [-2, +2] at y = 20 m carrying a 4 m wide lower staircase, with solid banks at y = 24.5 m outside.
         float Ground(float x, float z) => Mathf.Abs(x) <= 2f ? 20f : 24.5f;
         var world = new FuncWorld(Ground, Heightmap.Biome.Mountain);
         _scope.WithWorld(world);
@@ -401,7 +416,7 @@ public sealed class SpiralArchOverpassTests : IDisposable
         var lowerPieces = new List<StructurePiece>();
         for (float z = -10f; z <= 10f; z += 2f)
             lowerPieces.Add(Floor(kit, 0f, 20f, z, 0f));
-        StairRun lower = RunOf(kit, StairLayout.PieceRun, lowerPieces.ToArray());
+        StairRun lower = RunOf(kit, StairWidth.TwoStairsMetres, Rows(lowerPieces.ToArray()));
 
         StairKeepOut? keepOut = StairKeepOut.OfStaircase(lower, world, RoadRules.Plain);
         Assert.NotNull(keepOut);
@@ -527,12 +542,12 @@ public sealed class SpiralArchOverpassTests : IDisposable
                 // Upper flight extends 4 m past each side of the gap for solid piers.
                 float start = -span / 2f - 3f, end = span / 2f + 3f;
                 for (float x = start; x <= end + 0.01f; x += 2f)
-                    pieces.Add(Floor(kit, x, upperFloorY, 0f, 90f));
+                    pieces.AddRange(Rows(Floor(kit, x, upperFloorY, 0f, 90f)));
 
                 float Natural(float x, float z) => upperFloorY - 0.5f - Mathf.Min(pierH, StairSupport.WallHeight);
                 float Finished(int x, int z) => 20f;
                 var shortfall = new StairSupport.Shortfall();
-                List<StructurePiece> supports = StairSupport.Lay(kit, pieces, Natural, Finished, shortfall, width: StairLayout.PieceRun);
+                List<StructurePiece> supports = StairSupport.Lay(kit, pieces, Natural, Finished, shortfall, width: StairWidth.TwoStairsMetres);
                 int archCount = supports.Count(p => p.Prefab == BridgeLayout.StoneArchPrefab);
                 bool bridged = shortfall.InItsWalk.Count == 0 && archCount > 0;
                 var all = new List<StructurePiece>(pieces);

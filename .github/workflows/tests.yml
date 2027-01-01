@@ -128,10 +128,36 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('ProceduralRoads.Tests/ProceduralRoads.Tests.csproj') }}
           restore-keys: ${{ runner.os }}-nuget-
+      # Mono is Ubuntu's mono-devel (the runner image has no Mono; mono-devel carries the Facades, netstandard.dll
+      # among them, that the xunit assemblies need). Its .debs are cached per Ubuntu release, so a warm shard installs
+      # them without the network. A cold shard downloads them under a time limit and, if the runner's Azure mirror
+      # stalls, downloads them again from archive.ubuntu.com.
+      - id: mono-debs
+        run: echo "key=mono-debs-$ImageOS-v1" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/mono-debs
+          key: ${{ steps.mono-debs.outputs.key }}
       - name: Install Mono
+        timeout-minutes: 8
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mono-devel
+          debs="$HOME/mono-debs"
+          download() {
+            sudo rm -rf "$debs" && mkdir -p "$debs/partial" &&
+              sudo timeout 90 apt-get update -q &&
+              sudo timeout 180 apt-get install -y -q --no-install-recommends --download-only \
+                -o Dir::Cache::Archives="$debs" mono-devel &&
+              sudo rm -rf "$debs/partial" "$debs/lock" && sudo chown -R "$USER" "$debs"
+          }
+          install_debs() { sudo apt-get install -y -q --no-install-recommends "$debs"/*.deb; }
+          if ! compgen -G "$debs/*.deb" >/dev/null || ! install_debs; then
+            if ! download; then
+              echo "::warning::The Azure apt mirror stalled; downloading Mono from archive.ubuntu.com"
+              sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+              download
+            fi
+            install_debs
+          fi
           mono --version
       - uses: actions/download-artifact@v8
         with:

@@ -124,10 +124,8 @@ public partial class LocationsFirstEntranceStairsTests : LocationsFirstTestBase
     /// <summary>A road that ends at a troll cave or a bear cave, whose searched staircase down the scarp ends within the reach of the
     /// cave, gets no staircase: RoadRefusal refuses it as no staircase to the cave (the rule), through GenerateRoad. The same road to a
     /// Location the rule does not name keeps its staircase (no reading of the prefab but the rule's).</summary>
-    [Theory]
-    [InlineData("TrollCave02")]
-    [InlineData("BearCave")]
-    public void ARoadEndingAtACaveGetsNoStaircaseOfItsOwnWithinReachOfIt(string prefab)
+    [Fact]
+    public void ARoadEndingAtACaveGetsNoStaircaseOfItsOwnWithinReachOfIt()
     {
         try
         {
@@ -136,15 +134,18 @@ public partial class LocationsFirstEntranceStairsTests : LocationsFirstTestBase
                 "control, last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
             Assert.NotEmpty(StairStructures.Runs);
 
-            CaveBelowAScarp(prefab);
-            // Every road the planner judges, as it judged it (RoadRefusal's first call), judged again by the one list afterwards.
-            var judged = new List<RoadNetworkGenerator.PlannedRoad>();
-            RoadNetworkGenerator.RefusedFirst = road => { judged.Add(road); return null; };
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, CaveAt, 10f, 4f, TestRecord.Current, "to the cave");
-            RoadNetworkGenerator.RefusedFirst = null;
-            Assert.Empty(StairStructures.Runs);
-            Assert.False(built, "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
-            Assert.Contains($"no staircase to {prefab} (rule)", judged.ToList().Select(r => RoadNetworkGenerator.RoadRefusal(r, out _, TestRecord.Current)?.Reason));
+            foreach (string prefab in new[] { "TrollCave02", "BearCave" })
+            {
+                CaveBelowAScarp(prefab);
+                // Every road the planner judges, as it judged it (RoadRefusal's first call), judged again by the one list afterwards.
+                var judged = new List<RoadNetworkGenerator.PlannedRoad>();
+                RoadNetworkGenerator.RefusedFirst = road => { judged.Add(road); return null; };
+                bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, CaveAt, 10f, 4f, TestRecord.Current, "to the cave");
+                RoadNetworkGenerator.RefusedFirst = null;
+                Assert.Empty(StairStructures.Runs);
+                Assert.False(built, $"{prefab}: last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
+                Assert.Contains($"no staircase to {prefab} (rule)", judged.ToList().Select(r => RoadNetworkGenerator.RoadRefusal(r, out _, TestRecord.Current)?.Reason));
+            }
         }
         finally { RoadNetworkGenerator.RefusedFirst = null; PlacedLocations.Reset(); }
     }

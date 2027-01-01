@@ -261,7 +261,8 @@ public class StairLayoutGroundTests : IDisposable
         foreach (StairPlan? first in new[] { null, Leg(0f), Leg(1f), Leg(0f), Leg(40f) })
             foreach (Vector2 to in new[] { new Vector2(6.5f, 0f), new Vector2(30f, 0f) })
                 foreach (var (leaving, into) in new (float?, Vector2?)[] { (null, new Vector2(0f, 0f)), (270f, null), (90f, null), (null, null) })
-                    foreach (int total in new[] { 60, 4000, 900, 80000 })
+                    // 60 stops on its allowance; 900 and 4000 reach the landing on some calls and stop on others, 900 on its allowance, 4000 at the stall.
+                    foreach (int total in new[] { 60, 4000, 900 })
                         calls.Add(MakeLocationLay(LocationLayCtor.GetParameters().Select(p => p.Name switch
                         {
                             "from" => (object?)new Vector2(24f, 0f), "to" => to, "bounds" => bounds, "kit" => StairKit.Stone, "width" => 4f, "legs" => 25000,

@@ -164,12 +164,16 @@ public class StairEndsRowTests : IDisposable
             Assert.True(StairLayout.AddTopFloor(plan, ground, width).pieces > 0, FormattableString.Invariant($"heading {heading}: no floor laid"));
             Vector2 foot = new(plan.Pieces[0].Position.x, plan.Pieces[0].Position.z);
             StairRun laid = RoadNetworkGenerator.RunOf(foot, new Vector2(plan.End.x, plan.End.z), plan, StairKit.Stone, atLocation: true);
+            // Read where its walker steps off it (StairRun.ToMeet = RoadStairRuns.TopOf, its finish's exit edge), not at its top
+            // stair's edge.
+            Assert.Equal(RoadStairRuns.TopOf(plan), laid.ToMeet);
             StairEnds.End end = ReadInEveryOrder(laid, ground, null, top: true);
             StairEnds.End planned = RoadStairRuns.TopEnd(plan, ground, TestRecord.Current)!;
             string at = FormattableString.Invariant($"{lanes} lane(s), heading {heading}: as laid {StairEnds.Line(end)}; as planned {StairEnds.Line(planned)}");
             Assert.True(StairEnds.Finished(end) && StairEnds.Finished(planned), at);
             Assert.True(end.StairsPast == 0 && end.FloorsPast == lanes, at);
             Assert.Equal(StairEnds.Line(planned), StairEnds.Line(end));
+            Assert.Equal(StairEnds.Line(planned), StairEnds.Line(StairEnds.Read(laid, ground, TestRecord.Current).Single(e => e.Top)));
         }
     }
 }

@@ -32,26 +32,31 @@ public class StairEndsBeyondTests : IDisposable
     private const int Stairs = 6;
     private static float TopWalk => Dry + Stairs * StairLayout.PieceRise;
 
-    /// <summary>A 2 m flight walking +z from its foot at z = 0 (<see cref="Stairs"/> stairs), with a floor laid past its top
-    /// (z 12..14) and, where asked, one laid past its foot (z -2..0).</summary>
+    /// <summary>A 4 m flight (two lanes, x = -1 and +1) walking +z from its foot at z = 0 (<see cref="Stairs"/> rows), with a floor
+    /// laid past its top (z 12..14) and, where asked, one laid past its foot (z -2..0), a floor per lane.</summary>
     private static StairRun Flight(bool footFloor)
     {
-        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, Stairs * StairLayout.PieceRun), Width = 2f };
-        for (int i = 0; i < Stairs; i++)
-            run.Pieces.Add(new StructurePiece
-            {
-                Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", YawDegrees = 180f,
-                Position = new Vector3(0f, Dry + i * StairLayout.PieceRise, (i + 0.5f) * StairLayout.PieceRun),
-            });
-        run.Pieces.Add(Floor(TopWalk, (Stairs + 0.5f) * StairLayout.PieceRun));
-        if (footFloor) run.Pieces.Insert(0, Floor(Dry, -0.5f * StairLayout.PieceRun));
+        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, Stairs * StairLayout.PieceRun), Width = StairWidth.TwoStairsMetres };
+        foreach (float x in Lanes)
+        {
+            if (footFloor) run.Pieces.Add(Floor(x, Dry, -0.5f * StairLayout.PieceRun));
+            for (int i = 0; i < Stairs; i++)
+                run.Pieces.Add(new StructurePiece
+                {
+                    Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", YawDegrees = 180f,
+                    Position = new Vector3(x, Dry + i * StairLayout.PieceRise, (i + 0.5f) * StairLayout.PieceRun),
+                });
+            run.Pieces.Add(Floor(x, TopWalk, (Stairs + 0.5f) * StairLayout.PieceRun));
+        }
         return run;
     }
 
-    private static StructurePiece Floor(float walk, float z) => new()
+    private static readonly float[] Lanes = { -1f, 1f };
+
+    private static StructurePiece Floor(float x, float walk, float z) => new()
     {
         Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", YawDegrees = 180f,
-        Position = new Vector3(0f, walk - StairKit.FloorTopOf("stone_floor_2x2"), z),
+        Position = new Vector3(x, walk - StairKit.FloorTopOf("stone_floor_2x2"), z),
     };
 
     /// <summary>The ground: under the flight a tenth under its walk; past each end level with it for <paramref name="level"/>
@@ -63,7 +68,7 @@ public class StairEndsBeyondTests : IDisposable
         float topEdge = (Stairs + 1) * StairLayout.PieceRun, footEdge = footFloor ? -StairLayout.PieceRun : 0f;
         return (x, z) =>
         {
-            if (Mathf.Abs(x) > 1.05f && (z >= topEdge - StairLayout.PieceRun || footFloor && z <= 0f))
+            if (Mathf.Abs(x) > 2.05f && (z >= topEdge - StairLayout.PieceRun || footFloor && z <= 0f))
                 return (z > 0f ? TopWalk : Dry) - 0.05f + beyond(1000f);
             if (z >= topEdge) { float d = z - topEdge; return TopWalk - 0.05f + (d <= topLevel ? 0f : beyond(d - topLevel)); }
             if (z <= footEdge) { float d = footEdge - z; return Dry - 0.05f + (d <= footLevel ? 0f : beyond(d - footLevel)); }
@@ -218,28 +223,27 @@ public class StairEndsBeyondTests : IDisposable
         Assert.Contains("no room beyond", foot.Why);
     }
 
-    /// <summary>A foot with a floor laid past it, walked off ahead and to either side on level ground: each way off keeps its own
-    /// room beyond; a body in one zone leaves the others (BeyondMet refuses only when every way off is met), and a body in every
-    /// zone refuses.</summary>
+    /// <summary>A 4 m foot with a row of floors laid past it on level ground is walked off straight on: its room beyond is the
+    /// zone ahead of its floors. A body well aside of that zone leaves it (BeyondMet finds nothing); a body in it refuses the end
+    /// as no room beyond.</summary>
     [Fact]
-    public void AnEndKeepsAWayOffWhileAnyOfItsZonesBeyondIsClearOfTheBodies()
+    public void AnEndsWayOffIsRefusedByABodyInItsZoneBeyondAndNotByOneAside()
     {
-        var plan = new StairPlan { Kit = "stone", Width = 2f, Reached = true, StartHeading = 0f, EndHeading = 0f, End = new Vector3(0f, Dry + 4f, 8f) };
-        plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(0f, Dry - StairKit.FloorTopOf("stone_floor_2x2"), -1f), YawDegrees = 180f });
-        for (int r = 0; r < 4; r++)
-            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = "stone_stair", Position = new Vector3(0f, Dry + r, 2f * r + 1f), YawDegrees = 180f });
-        plan.Stairs = 4;
+        var plan = new StairPlan { Kit = "stone", Width = StairWidth.TwoStairsMetres, Reached = true, StartHeading = 0f, EndHeading = 0f, End = new Vector3(0f, Dry + 4f, 8f) };
+        foreach (float x in Lanes)
+        {
+            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(x, Dry - StairKit.FloorTopOf("stone_floor_2x2"), -1f), YawDegrees = 180f });
+            for (int r = 0; r < 4; r++)
+                plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = "stone_stair", Position = new Vector3(x, Dry + r, 2f * r + 1f), YawDegrees = 180f });
+        }
+        plan.Stairs = 4 * Lanes.Length;
         float Ground(float x, float z) => Dry + (z <= 0f ? -0.05f : z >= 8f ? 3.95f : z * 0.5f - 0.1f);
         StairEnds.End? foot = RoadStairRuns.FootEnd(plan, Ground, TestRecord.Current);
         Assert.True(foot is { Verdict: StairEnds.Verdict.Ok }, foot == null ? "no foot" : StairEnds.Line(foot));
-        Assert.True(foot!.Beyond is { Count: > 1 }, $"zones beyond: {foot.Beyond?.Count ?? 0}");
+        Assert.True(foot!.Beyond is { Count: > 0 }, "no zone beyond");
         StairKeepOut.Box Body(float x, float z) => new(new Vector2(x, z), new Vector2(1f, 0f), 0.5f, 0.5f, Dry - 1f, Dry + 3f);
-        Assert.Null(RoadStairRuns.BeyondMet(plan, new StairKeepOut(new[] { Body(0f, -3.5f) }), Ground, TestRecord.Current));
-        var everywhere = new List<StairKeepOut.Box>();
-        foreach (float x in new[] { -3.5f, -2.5f, -1.5f, 0f, 1.5f, 2.5f, 3.5f })
-            foreach (float z in new[] { -4.5f, -3.5f, -2.5f, -1.5f, -0.5f })
-                if (Mathf.Abs(x) > 1.2f || z < -2.2f) everywhere.Add(Body(x, z));
-        Assert.StartsWith(StairEnds.NoRoomBeyond, RoadStairRuns.BeyondMet(plan, new StairKeepOut(everywhere), Ground, TestRecord.Current));
+        Assert.Null(RoadStairRuns.BeyondMet(plan, new StairKeepOut(new[] { Body(8f, -3.5f) }), Ground, TestRecord.Current));
+        Assert.StartsWith(StairEnds.NoRoomBeyond, RoadStairRuns.BeyondMet(plan, new StairKeepOut(new[] { Body(0f, -3.5f) }), Ground, TestRecord.Current));
     }
 
     /// <summary>Pinned as it stands (not yet changed, logged for later): an end is met by a road where any one of its edge's three

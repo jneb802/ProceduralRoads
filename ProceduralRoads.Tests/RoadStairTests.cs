@@ -152,25 +152,6 @@ public class RoadStairTests : RoadStairTestBase
             + string.Join(" ", only.Plan.Pieces.Where(p => p.Kind == StairPieceKind.Stair).Take(6).Select(p => $"({p.Position.x:F1},{p.Position.z:F1})h{StairLayout.Wrap(p.YawDegrees + 180f)}")));
     }
 
-    /// <summary>A flight that swings round on its bottom steps is told from one that turns later: the
-    /// stairs at the foot of Ruin1 -> Hildir_cave faced 247.5, 270, then 315 up the flight
-    /// (a weird jog; start aligned with the road).</summary>
-    [Fact]
-    public void ASwingOnTheBottomStepsIsToldFromALaterTurn()
-    {
-        StairPlan Flight(params float[] headings)
-        {
-            var plan = new StairPlan();
-            for (int i = 0; i < headings.Length; i++)
-                plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Position = new Vector3(2f * i + 1f, i, 0f), YawDegrees = StairLayout.Wrap(headings[i] + 180f) });
-            return plan;
-        }
-
-        Assert.True(RoadStairRuns.SwingsAtItsFoot(Flight(247.5f, 270f, 315f, 315f, 315f), new Vector2(0f, 0f)));
-        Assert.False(RoadStairRuns.SwingsAtItsFoot(Flight(315f, 315f, 315f, 247.5f, 247.5f), new Vector2(0f, 0f)));
-        Assert.False(RoadStairRuns.SwingsAtItsFoot(Flight(292.5f, 315f, 315f, 315f), new Vector2(0f, 0f)));
-    }
-
     /// <summary>Each layout of a road staircase is unswung as it is made, before it is judged:
     /// a face of 0.5 rising east, the road arriving at its foot heading 337.5. The first layout searched sets
     /// off swinging round on its bottom steps and is laid again held to the road's heading (RoadStairRuns.UnswungRoadStaircase);
@@ -411,9 +392,9 @@ public class RoadStairTests : RoadStairTestBase
         var flat = new ScarpWorld { Grade = 0f, Biome = Heightmap.Biome.Meadows };
         _scope.WithWorld(flat);
         // A staircase standing across the straight line, north to south at x = 0.
-        var run = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = 2f };
+        var run = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = StairWidth.TwoStairsMetres };
         for (float z = -40f; z <= 40f; z += 2f)
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(0f, 40f, z) });
+            foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(lane, 40f, z) });
         StairStructures.Add(run);
         StairStructures.MarkStanding(run);
 

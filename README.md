@@ -144,7 +144,9 @@ private static void RegisterRoadLocation(string locationName)
 
 ## Development
 
-Unit tests: `dotnet test ProceduralRoads.Tests`. Speed and looks are checked in the game before a release: [release checks](docs/release-checks.md).
+Unit tests: `dotnet test ProceduralRoads.Tests -f net10.0` runs the whole suite. Before a push, also build the .NET Framework
+leg with `dotnet build ProceduralRoads.Tests -f net48`: it catches an API .NET Framework lacks. CI runs that leg's tests on Mono, the game's runtime
+(`tools/test-runners/run-tests.sh` runs both legs locally). Speed and looks are checked in the game before a release: [release checks](docs/release-checks.md).
 
 ## License
 

@@ -17,6 +17,9 @@
         <DefineConstants Condition="'$(RoadsDiagnostics)' != 'false'">$(DefineConstants);ROADS_DIAGNOSTICS</DefineConstants>
         <RunSettingsFilePath Condition="'$(RoadsDiagnostics)' == 'false'">$(MSBuildThisFileDirectory)released-build.runsettings</RunSettingsFilePath>
         <NoWarn Condition="'$(RoadsDiagnostics)' == 'false'">$(NoWarn);CS0162;CS0649;CS0414;CS0169</NoWarn>
+        <!-- The suite runs the mod's code optimised, as it is released, in every configuration: unoptimised it runs about three
+             times slower. To step through a test in a debugger, build with -p:Optimize=false. -->
+        <Optimize>true</Optimize>
         <IsPackable>false</IsPackable>
         <RootNamespace>ProceduralRoads.Tests</RootNamespace>
         <!-- CS8602/8604 fire only because shim types are null-annotated where the game's aren't -->

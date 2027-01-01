@@ -1721,30 +1721,6 @@ public class BridgeTests
         }
     }
 
-    [Fact]
-    public void RendersTheBridge()
-    {
-        var (crossing, world) = WideCrossing();
-        var path = Pathfinder(world, true).FindPath(new Vector2(-160f, 0f), new Vector2(160f, 0f))!;
-        var plan = BridgeStructures.Solve(crossing, world, 42, TestRecord.Current);
-        var paths = new List<(List<Vector2>, byte, byte, byte)> { (path, 220, 40, 40) };
-        var markers = new List<(Vector2, byte, byte, byte)>();
-        foreach (var piece in plan)
-        {
-            (byte r, byte g, byte b) c = piece.Kind switch
-            {
-                StructurePieceKind.Post => ((byte)230, (byte)180, (byte)60),
-                StructurePieceKind.Deck => ((byte)250, (byte)240, (byte)120),
-                _ => ((byte)200, (byte)80, (byte)80),
-            };
-            markers.Add((new Vector2(piece.Position.x, piece.Position.z), c.r, c.g, c.b));
-        }
-        string output = System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(typeof(BridgeTests).Assembly.Location)!, "debug-bridge.bmp");
-        WorldRenderer.Render(world, paths, markers, output, -120f, 120f, 0.5f);
-        Assert.True(System.IO.File.Exists(output));
-    }
-
     // ---- persistence ----
 
     [Fact]

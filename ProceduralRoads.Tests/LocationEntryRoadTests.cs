@@ -831,7 +831,7 @@ public class LocationEntryRoadTests : IDisposable
         Assert.Equal(saved, RoadSpatialGrid.SerializeAllRoadPoints());
 
         StairStructures.Reset();
-        StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = 2f, KeepsLocationRocks = true });
+        StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = StairWidth.TwoStairsMetres, KeepsLocationRocks = true });
         byte[] stairs = StairStructures.Serialize();
         Assert.True(Assert.Single(StairStructures.Parse(stairs)).KeepsLocationRocks);
         StairStructures.Reset();
@@ -844,7 +844,7 @@ public class LocationEntryRoadTests : IDisposable
     public void StairRecordEightIsWrittenAndTheOnlyOneRead()
     {
         StairStructures.Reset();
-        StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = 2f, KeepsLocationRocks = true, ToMeet = new Vector2(5f, 6f) });
+        StairStructures.Add(new StairRun { From = new Vector2(1f, 2f), To = new Vector2(3f, 4f), Width = StairWidth.TwoStairsMetres, KeepsLocationRocks = true, ToMeet = new Vector2(5f, 6f) });
         byte[] v8 = StairStructures.Serialize();
         StairStructures.Reset();
         Assert.Equal(8, BitConverter.ToInt32(v8, 0));

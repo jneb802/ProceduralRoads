@@ -54,7 +54,7 @@ public sealed class WalkZoneWriteTests : IDisposable
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         StairPlan plan = StairLayout.Build(new Vector2(0f, -24f), new Vector2(0f, 24f), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        _run = StairRun.FromPlan(new Vector2(0f, -24f), new Vector2(0f, 24f), 2f, plan);
+        _run = StairRun.FromPlan(new Vector2(0f, -24f), new Vector2(0f, 24f), StairWidth.TwoStairsMetres, plan);
         StairStructures.Add(_run);
         Assert.Empty(RoadSpatialGrid.GetRoadPointsInZone(Zone));
     }

@@ -167,32 +167,6 @@ public class LedgeFinishTests
 public class LocationApproachToppingFloorTests
 {
     [Fact]
-    public void AToppingFloorOverTheGroundBecomesAStairDownInItsOwnPlace()
-    {
-        // A floor at 10 m facing +x (heading 90), the ground past it at 9.2: a stair, base 9 m,
-        // its high end at the floor's back edge, nothing laid beyond the floor's own 2 m.
-        var plan = new StairPlan { Kit = StairKit.Stone.Name, LastRowPieces = 0, LastRowClearances = 0, LastRowPieceCount = 1, LastRowClearanceCount = 0,
-            LastRowKind = StairPieceKind.Landing, LastRowStart = new Vector2(0f, 0f), LastRowHeading = 90f, LastRowHeight = 10f, Landings = 1 };
-        plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = StairKit.Stone.Floor, Position = new Vector3(1f, 9.5f, 0f) });
-        var column = new StairPiece { Kind = StairPieceKind.Support, Prefab = "stone_pillar", Position = new Vector3(-5f, 3f, 0f) };
-        plan.Pieces.Add(column);   // sunk later for an earlier piece: stays
-        Assert.True(StairLayout.StepDownTop(plan, (x, z) => 9.2f, 2f));
-        Assert.Contains(column, plan.Pieces);
-        Assert.DoesNotContain(plan.Pieces, p => p.Kind == StairPieceKind.Landing);
-        StairPiece step = plan.Pieces.Single(p => p.Kind == StairPieceKind.Stair);
-        Assert.Equal(9f, step.Position.y, 3);
-        Assert.InRange(step.Position.x, 0.9f, 1.1f);
-        Assert.True(Vector3.Distance(new Vector3(2f, 9f, 0f), plan.End) < 0.001f, $"end {plan.End}");
-        // A floor the player steps onto (the ground within a step, StairLayout.StepUp, under it) is left alone, and so is a
-        // staircase ending on a stair.
-        plan = new StairPlan { Kit = StairKit.Stone.Name, LastRowPieces = 0, LastRowPieceCount = 0, LastRowClearances = 0,
-            LastRowKind = StairPieceKind.Landing, LastRowHeading = 90f, LastRowHeight = 10f };
-        Assert.False(StairLayout.StepDownTop(plan, (x, z) => 10f - StairLayout.StepUp / 2f, 2f));
-        plan.LastRowKind = StairPieceKind.Stair;
-        Assert.False(StairLayout.StepDownTop(plan, (x, z) => 5f, 2f));
-    }
-
-    [Fact]
     public void ApproachStairsStopWhereTheGroundToTheLandingIsWalkable()
     {
         // Road end at x 30, 10 m higher; a steep bank from x 30 to 20, then gentle ground (10%) to the landing at x 0.

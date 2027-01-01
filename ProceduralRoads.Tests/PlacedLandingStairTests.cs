@@ -171,10 +171,10 @@ public sealed class PlacedLandingStairTests : IDisposable
     public void AnOvershootUsesAtMostOneReversedStair(float overshoot, bool fitsOne)
     {
         var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, EndHeading = 0f, End = new Vector3(0f, Lip + overshoot, 0f) };
-        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true, TestRecord.Current);
+        StairLayout.TopFinish finish = RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, RoadStairRuns.Width, _ => true, TestRecord.Current);
         // Back to back first: the one stair down straight off the top.
         Assert.Equal(fitsOne, finish == StairLayout.TopFinish.LandingThenDown);
-        Assert.InRange(plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair), fitsOne ? 1 : 0, 1);
+        Assert.InRange(plan.Pieces.Count(p => p.Kind == StairPieceKind.Stair), fitsOne ? 2 : 0, 2);
     }
 
     [Fact]
@@ -182,12 +182,12 @@ public sealed class PlacedLandingStairTests : IDisposable
     {
         var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, EndHeading = 0f, End = new Vector3(0f, Lip + 0.8f, 0f) };
         StairPlan before = plan.Copy();
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false, TestRecord.Current));
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, RoadStairRuns.Width, _ => false, TestRecord.Current));
         Assert.Equal(before.Pieces, plan.Pieces); Assert.Equal(before.Clearances, plan.Clearances); Assert.Equal(before.Cuts, plan.Cuts);
         Assert.Equal(before.Stairs, plan.Stairs); Assert.Equal(before.Landings, plan.Landings);
         Assert.Equal(before.End, plan.End); Assert.Equal(before.Rise, plan.Rise); Assert.Equal(before.WalkedLength, plan.WalkedLength);
-        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => true, TestRecord.Current));
-        Assert.Equal(1, plan.Stairs);
+        Assert.Equal(StairLayout.TopFinish.LandingThenDown, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, RoadStairRuns.Width, _ => true, TestRecord.Current));
+        Assert.Equal(StairLayout.Lanes(RoadStairRuns.Width), plan.Stairs);
     }
 
     [Fact]
@@ -195,14 +195,17 @@ public sealed class PlacedLandingStairTests : IDisposable
     {
         var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, EndHeading = 0f,
             End = new Vector3(0f, Lip + 0.8f, 0f), LastRowPieces = 0, LastRowClearances = 0,
-            LastRowPieceCount = 1, LastRowClearanceCount = 1, LastRowKind = StairPieceKind.Landing,
+            LastRowPieceCount = 2, LastRowClearanceCount = 2, LastRowKind = StairPieceKind.Landing,
             LastRowStart = new Vector2(0f, -2f), LastRowHeading = 0f, LastRowHeight = Lip + 0.8f,
             Stairs = 3, Landings = 1, Rise = 3f, WalkedLength = 8f };
-        plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(0f, Lip + 0.3f, -1f) });
-        plan.Clearances.Add(new StairClearance(new Vector3(0f, Lip + 1f, -1f), new Vector3(1f, 1f, 1f), 0f, Lip + 0.8f));
+        foreach (float lane in new[] { -1f, 1f })
+        {
+            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(lane, Lip + 0.3f, -1f) });
+            plan.Clearances.Add(new StairClearance(new Vector3(lane, Lip + 1f, -1f), new Vector3(1f, 1f, 1f), 0f, Lip + 0.8f));
+        }
         plan.Cuts.Add(new Vector3(0f, Lip - 0.15f, -1f));
         StairPlan before = plan.Copy();
-        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, _ => false, TestRecord.Current));
+        Assert.Equal(StairLayout.TopFinish.None, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, RoadStairRuns.Width, _ => false, TestRecord.Current));
         Assert.Equal(before.Pieces.Select(p => (p.Kind, p.Prefab, p.Position, p.YawDegrees)), plan.Pieces.Select(p => (p.Kind, p.Prefab, p.Position, p.YawDegrees)));
         Assert.Equal(before.Clearances, plan.Clearances); Assert.Equal(before.Cuts, plan.Cuts);
         Assert.Equal((before.Stairs, before.Landings, before.End, before.Rise, before.WalkedLength), (plan.Stairs, plan.Landings, plan.End, plan.Rise, plan.WalkedLength));
@@ -210,7 +213,7 @@ public sealed class PlacedLandingStairTests : IDisposable
             (plan.LastRowPieces, plan.LastRowClearances, plan.LastRowPieceCount, plan.LastRowClearanceCount));
         Assert.Equal((before.LastRowKind, before.LastRowStart, before.LastRowHeading, before.LastRowHeight),
             (plan.LastRowKind, plan.LastRowStart, plan.LastRowHeading, plan.LastRowHeight));
-        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, 2f, p => p.Pieces.All(pc => pc.Position.z <= 0.01f), TestRecord.Current));
+        Assert.Equal(StairLayout.TopFinish.BackToBack, RoadStairRuns.FinishOverLedge(plan, (_, _) => Lip, RoadStairRuns.Width, p => p.Pieces.All(pc => pc.Position.z <= 0.01f), TestRecord.Current));
         Assert.Equal(StairPieceKind.Stair, plan.LastRowKind);
         Assert.Equal(plan.Pieces.Count - plan.LastRowPieces, plan.LastRowPieceCount);
         Assert.Equal(plan.Clearances.Count - plan.LastRowClearances, plan.LastRowClearanceCount);
@@ -221,11 +224,11 @@ public sealed class PlacedLandingStairTests : IDisposable
     {
         var plan=new StairPlan { Kit="stone",Reached=true,EndHeading=0,End=new Vector3(0,Lip+0.8f,0),
             LastRowKind=StairPieceKind.Landing,LastRowStart=new Vector2(0,-2),LastRowHeading=0,LastRowHeight=Lip+0.8f,
-            LastRowPieces=0,LastRowClearances=0,LastRowPieceCount=1,LastRowClearanceCount=0,Landings=1 };
-        plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Landing,Prefab="stone_floor_2x2",Position=new Vector3(0,Lip+0.3f,-1) });
+            LastRowPieces=0,LastRowClearances=0,LastRowPieceCount=2,LastRowClearanceCount=0,Landings=1 };
+        foreach (float lane in new[] { -1f, 1f }) plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Landing,Prefab="stone_floor_2x2",Position=new Vector3(lane,Lip+0.3f,-1) });
         var before=plan.Copy(deepPieces:true);
         int calls=0;
-        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,2,p=>
+        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,RoadStairRuns.Width,p=>
         {
             calls++;p.Pieces[0].Position=new Vector3(999,999,999);p.Pieces[0].YawDegrees=99;
             p.End=new Vector3(888,888,888);p.Stairs=99;p.Landings=99;p.LastRowStart=new Vector2(999,999);p.LastRowHeight=999;
@@ -244,16 +247,16 @@ public sealed class PlacedLandingStairTests : IDisposable
     public void AnExistingTerminalReverseCannotAcquireASecondReverse()
     {
         var plan=new StairPlan { Kit="stone",Reached=true,EndHeading=0,End=new Vector3(0,Lip+1.8f,0) };
-        plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Stair,Prefab="stone_stair",Position=new Vector3(0,Lip+0.8f,1),YawDegrees=0 });
-        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,2,_=>true, TestRecord.Current));
-        Assert.Single(plan.Pieces);Assert.Equal(StairPieceKind.Stair,plan.Pieces[0].Kind);
+        foreach (float lane in new[] { -1f, 1f }) plan.Pieces.Add(new StairPiece { Kind=StairPieceKind.Stair,Prefab="stone_stair",Position=new Vector3(lane,Lip+0.8f,1),YawDegrees=0 });
+        Assert.Equal(StairLayout.TopFinish.None,RoadStairRuns.FinishOverLedge(plan,(_,_)=>Lip,RoadStairRuns.Width,_=>true, TestRecord.Current));
+        Assert.Equal(2,plan.Pieces.Count);Assert.All(plan.Pieces,p=>Assert.Equal(StairPieceKind.Stair,p.Kind));
     }
 
     [Fact]
     public void TheValidWalkSurvivesSettlementFirstBuildReloadAndZoneReplay()
     {
         StairPlan plan = CachedApproach0();
-        var run = StairRun.FromPlan(new Vector2(0f, 26f), new Vector2(plan.End.x, plan.End.z), 2f, plan, StairKit.Stone);
+        var run = StairRun.FromPlan(new Vector2(0f, 26f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.Stone);
         StairStructures.Add(run);
         // The deliberately sunk lead-in is not a critical walking piece; the burial owner may remove it.
         var walking = run.Pieces.Skip(plan.SunkPieces).Where(p => p.Kind != StructurePieceKind.StairSupport)

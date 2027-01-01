@@ -63,39 +63,4 @@ public class RoadPathfinderTests
         for (int i = 0; i < a.Count; i++)
             Assert.Equal(a[i], b[i]);
     }
-
-    [Fact]
-    public void RendersDebugMap()
-    {
-        // Not an assertion-heavy test: produces debug-world.bmp next to the
-        // test assembly so generation quality can be inspected visually.
-        var world = new SyntheticWorld { HasRiver = true, HasMountain = true };
-        var pathfinder = new RoadPathfinder(world, RoadRules.Plain);
-
-        var attempts = new List<(Vector2 from, Vector2 to)>
-        {
-            (new Vector2(-450f, -50f), new Vector2(0f, 300f)),   // around/over the mountain
-            (new Vector2(-300f, -350f), new Vector2(50f, -100f)), // meadows
-            (new Vector2(-300f, 0f), new Vector2(400f, 0f)),      // across the river (fails today)
-        };
-
-        var paths = new List<(List<Vector2>, byte, byte, byte)>();
-        var markers = new List<(Vector2, byte, byte, byte)>();
-
-        foreach (var (from, to) in attempts)
-        {
-            var path = pathfinder.FindPath(from, to);
-            if (path != null)
-                paths.Add((path, 220, 40, 40));
-            markers.Add((from, 255, 255, 255));
-            markers.Add((to, path != null ? (byte)30 : (byte)255, path != null ? (byte)30 : (byte)230, 30));
-        }
-
-        string output = System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(typeof(RoadPathfinderTests).Assembly.Location)!,
-            "debug-world.bmp");
-
-        WorldRenderer.Render(world, paths, markers, output);
-        Assert.True(System.IO.File.Exists(output));
-    }
 }

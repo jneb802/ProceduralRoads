@@ -225,8 +225,8 @@ public class BuriedPiecesTests : IDisposable
     }
 
     /// <summary>
-    /// A column carried down past the ground (as for a road's cut beside it that was never made) loses the pillar
-    /// wholly under the finished ground and keeps the one through the surface; where a staircase's cut does lower
+    /// A column carried down past the ground (as for a road's cut beside it that was never made) loses its pillars
+    /// wholly under the finished ground and keeps those through the surface; where a staircase's cut does lower
     /// the ground there, both stay. A cut never lowers the ground under a walk (StairStructures.CutFloor), so the second
     /// column stands beside its run's floor, not under it.
     /// </summary>
@@ -241,10 +241,13 @@ public class BuriedPiecesTests : IDisposable
         StairStructures.Reset();
         StairRun Column(float x, float floorOff = 0f)
         {
-            var run = new StairRun { From = new Vector2(x, 0f), To = new Vector2(x, 4f), Width = 2f };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(x + floorOff, 30.7f, 0f) });
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "stone_pillar", Position = new Vector3(x, 29.2f, 0f) });
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "stone_pillar", Position = new Vector3(x, 27.2f, 0f) });
+            var run = new StairRun { From = new Vector2(x, 0f), To = new Vector2(x, 4f), Width = StairWidth.TwoStairsMetres };
+            foreach (float lane in new[] { -1f, 1f })
+            {
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(x + floorOff + lane, 30.7f, 0f) });
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "stone_pillar", Position = new Vector3(x + lane, 29.2f, 0f) });
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "stone_pillar", Position = new Vector3(x + lane, 27.2f, 0f) });
+            }
             StairStructures.Add(run);
             return run;
         }
@@ -258,11 +261,11 @@ public class BuriedPiecesTests : IDisposable
         var byPrefab = new Dictionary<string, int>();
         int dropped = StairStructures.SettleOnFinishedGround(RoadTerrainModifier.FinishedGround((x, z) => BiomeBlendedHeight.GetBlendedHeight(x, z, world), TestRecord.Current), byPrefab);
 
-        Assert.Equal(1, dropped);
-        Assert.Equal(1, byPrefab["stone_pillar"]);
-        Assert.Equal(2, open.Pieces.Count);
+        Assert.Equal(2, dropped);
+        Assert.Equal(2, byPrefab["stone_pillar"]);
+        Assert.Equal(4, open.Pieces.Count);
         Assert.DoesNotContain(open.Pieces, p => p.Position.y < 28f);
-        Assert.Equal(3, cut.Pieces.Count);
+        Assert.Equal(6, cut.Pieces.Count);
     }
 
     /// <summary>
@@ -325,15 +328,15 @@ public class BuriedPiecesTests : IDisposable
         Assert.Contains(dressed, p => !Walked(p) && p.Kind != StructurePieceKind.StairSupport && InRow(p) && p.Position.x > 1.6f);
     }
 
-    /// <summary>One stair wide, a row left out buried in a bank across the flight leaves the rows below and above it railed on
+    /// <summary>A 4 m flight's whole row left out buried in a bank across the flight leaves the rows below and above it railed on
     /// both their sides: the edges a buried piece opens are only those it lies beside, at their height.</summary>
     [Fact]
-    public void A2mRowLeftOutBuriedLeavesTheRowsBesideItRailed()
+    public void AWholeRowLeftOutBuriedLeavesTheRowsBesideItRailed()
     {
         StairKit kit = StairKit.Stone;
         static float Slope(float x, float z) => 40f + z / 2f - 0.6f;
-        StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 0f, 0f, 0f, 0f, 0f, 0f }, kit, Slope, width: 2f);
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, kit);
+        StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 40f, new[] { 0f, 0f, 0f, 0f, 0f, 0f }, kit, Slope);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, kit);
         static float Finished(int x, int z) => x >= -3 && x <= 3 && z >= 5 && z <= 9 ? 46f : Slope(x, z);
         List<StructurePiece> dressed = kit.Dress(run, (x, z) => Finished(Mathf.RoundToInt(x), Mathf.RoundToInt(z)), Finished, false);
         static bool Walked(StructurePiece p) => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor;

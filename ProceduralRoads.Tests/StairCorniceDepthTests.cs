@@ -151,7 +151,7 @@ public class StairCorniceDepthTests
         Func<float, float, float> ground = (x, z) => x < -7.5f ? 100f : z < 4f ? 20f : z > 40f ? 40f : -50f;
         StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 44f), ground, kit: Kit);
         if (!plan.Reached) return; // refused outright: nothing laid, nothing falls
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, Kit);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, Kit);
         List<StructurePiece> dressed = Kit.Dress(run, ground, (x, z) => ground(x, z), false);
         List<ViaductSupport.Held> held = StairSupport.Holding(dressed, (x, z) => ground(x, z));
         Assert.True(held.All(h => h.Share >= DvergrViaduct.HoldMargin), Say(held));

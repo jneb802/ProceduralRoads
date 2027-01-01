@@ -224,7 +224,7 @@ public sealed class DressClipTests : IDisposable
     {
         var world = new FlatWorld(10f);
         _scope.WithWorld(world);
-        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 2f), Width = StairLayout.PieceRun, Kit = StairKit.BlackMarble };
+        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 2f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.BlackMarble };
         run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.BlackMarble.Stair, Position = new Vector3(0f, 10f, 1f), YawDegrees = 180f });
         List<StructurePiece> dressed = StairKit.BlackMarble.Dress(run, (x, z) => world.GetHeight(x, z), StructureGround.Vertices(world, TestRecord.Current), weathered: false);
         Assert.Contains(dressed, p => p.Railing && StairRailing.IsParapet(p.Prefab));

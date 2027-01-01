@@ -62,7 +62,7 @@ public sealed class SavedPartsTests : IDisposable
         {
             StairPlan plan = StairLayout.Build(new Vector2(x, 0f), new Vector2(x, 40f), (_, z) => 0.5f * z);
             Assert.True(plan.Reached, plan.Reason);
-            return StairRun.FromPlan(new Vector2(x, 0f), new Vector2(x, 40f), 2f, plan);
+            return StairRun.FromPlan(new Vector2(x, 0f), new Vector2(x, 40f), StairWidth.TwoStairsMetres, plan);
         }
         for (int i = 0; i < 4; i++) StairStructures.Add(Run(50f * i));
         Assert.Equal(4, Written(StairStructures.Serialize));
@@ -88,7 +88,7 @@ public sealed class SavedPartsTests : IDisposable
         StairStructures.Reset();
         void Laid(float z) => RoadSpatialGrid.RecordLaid(new[] { RoadSpatialGrid.PlanRoadPath(new List<Vector2> { new(0f, z), new(60f, z) }, 4f, new SyntheticWorld(), RoadRules.Plain)! }, "road");
         StairPlan plan = StairLayout.Build(new Vector2(0f, 0f), new Vector2(0f, 40f), (_, z) => 0.5f * z);
-        StairRun Run() => StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 40f), 2f, plan);
+        StairRun Run() => StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 40f), StairWidth.TwoStairsMetres, plan);
         long Kept(Action work) { SavedParts.BytesKeptForTests = 0; work(); return SavedParts.BytesKeptForTests; }
         void Ahead(Action add, Action keep, Func<byte[]> save)
         {

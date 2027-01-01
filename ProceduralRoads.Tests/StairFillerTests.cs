@@ -76,43 +76,28 @@ public class StairFillerTests
         return shown;
     }
 
-    private static List<FillerPiece> Fan(float h0, int steps, float width)
-    {
-        float s = Math.Sign(steps);
-        var fan = new List<FillerPiece>();
-        for (int i = 0; i < Math.Abs(steps); i++)
-        {
-            float h = StairLayout.Wrap(h0 + s * i * StairLayout.HeadingStep);
-            for (float offset = 0f; offset < width; offset += 2f)
-                fan.Add(new FillerPiece("stone_wall_2x1", Pivot - R(h) * (s * (offset + 1f)), h, 2f, 1f));
-        }
-        return fan;
-    }
-
+    /// <summary>Every turn a staircase lays at the release's 4 m width, both signs, onto a floor or not, in stone; black marble,
+    /// whose fillers share stone's footprints (2x1, 1x1, 2x2), on representative turns.</summary>
     public static IEnumerable<object[]> Turns()
     {
-        // Stone covers all 2 m turns (both signs) and all 4 m positive turns (negative turns are exact mirrors);
-        // BlackMarble shares identical filler footprints (2x1, 1x1, 2x2) and is checked with representative 2 m and 4 m turns.
         foreach (int steps in new[] { 1, 2, 3, 4, -1, -2, -3, -4 })
             foreach (bool floor in new[] { false, true })
-                yield return new object[] { StairKit.Stone.Name, 22.5f, steps, 2f, floor };
-        foreach (int steps in new[] { 1, 2, 3, 4 })
+                yield return new object[] { StairKit.Stone.Name, 22.5f, steps, floor };
+        foreach (int steps in new[] { 2, -3 })
             foreach (bool floor in new[] { false, true })
-                yield return new object[] { StairKit.Stone.Name, 22.5f, steps, 4f, floor };
-        foreach (bool floor in new[] { false, true })
-        {
-            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, 2, 2f, floor };
-            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, -3, 2f, floor };
-            yield return new object[] { StairKit.BlackMarble.Name, 22.5f, 2, 4f, floor };
-        }
+                yield return new object[] { StairKit.BlackMarble.Name, 22.5f, steps, floor };
     }
 
+    /// <summary>The fillers a staircase lays in a turn's wedge (StairFiller.Choose, read from the filler table that
+    /// StairFillerTableTests.EveryRowIsAFreshSolve holds to the exact search) cover every point of it, on the hammer's grid, in the
+    /// kit's own pieces.</summary>
     [Theory]
     [MemberData(nameof(Turns))]
-    public void EveryWedgeIsCoveredOnTheGridAndShowsNoMoreThanTheFan(string kitName, float h0, int steps, float width, bool belowIsFloor)
+    public void EveryWedgeIsCoveredOnTheGrid(string kitName, float h0, int steps, bool belowIsFloor)
     {
+        const float width = 4f;
         StairKit kit = StairKit.Named(kitName)!;
-        List<FillerPiece> chosen = StairFillerSolver.Solve(Pivot, h0, steps, width, belowIsFloor, kit.Fillers, false);
+        List<FillerPiece> chosen = StairFiller.Choose(Pivot, h0, steps, width, belowIsFloor, kit.Fillers);
 
         Assert.NotEmpty(chosen);
         Assert.All(WedgePoints(h0, steps, width), p =>
@@ -120,33 +105,29 @@ public class StairFillerTests
                 $"wedge point {p} is open under {string.Join(", ", chosen.Select(c => $"{c.Prefab}@{c.Heading} {c.Back}"))}"));
         Assert.All(chosen, f => Assert.True(StairLayout.Wrap(f.Heading) % StairLayout.HeadingStep < 1e-3f, $"filler heading {f.Heading} is off the hammer's grid"));
         Assert.All(chosen, f => Assert.Contains(f.Prefab, kit.Fillers.Select(k => k.Prefab)));
-        // The fan of blocks the layout used before covers a 2 m wedge (not a 4 m one, whose
-        // outer corner reaches past its 1 m blocks); what is chosen never shows more.
-        if (width == 2f)
-            Assert.True(Shows(chosen, h0, steps, width, belowIsFloor) <= Shows(Fan(h0, steps, width), h0, steps, width, belowIsFloor) + 0.02f);
     }
 
-    /// <summary>A turn under the summit: a stair 45 degrees off the stair
-    /// below, where the fan of two blocks stuck out past the new flight. A
-    /// third option fills it: a 2x1 across the old edge and a 1x1 tucked
-    /// behind the new one at its outer end.</summary>
+    /// <summary>A 4 m stair turning 45 degrees off the stair below: its wedge is filled by three 2x2 floors, two on the stair
+    /// below's heading and one on the new flight's, showing about 0.1 m2 past the wedge and the two flights.</summary>
     [Fact]
-    public void AFortyFiveDegreeStairTurnShowsLessThanTheFan()
+    public void AFortyFiveDegreeStairTurnIsThreeFloors()
     {
-        List<FillerPiece> chosen = StairFillerSolver.Solve(Pivot, 157.5f, 2, 2f, false, StairKit.Stone.Fillers, false);
-        float fan = Shows(Fan(157.5f, 2, 2f), 157.5f, 2, 2f, false);
-
-        Assert.True(Shows(chosen, 157.5f, 2, 2f, false) < fan / 2f,
-            $"chose {string.Join(", ", chosen.Select(c => $"{c.Prefab}@{c.Heading}"))} showing {Shows(chosen, 157.5f, 2, 2f, false):F2} m2 against the fan's {fan:F2}");
-        Assert.Equal(new[] { "stone_wall_1x1", "stone_wall_2x1" }, chosen.Select(c => c.Prefab).OrderBy(p => p, StringComparer.Ordinal));
+        List<FillerPiece> chosen = StairFiller.Choose(Pivot, 157.5f, 2, 4f, false, StairKit.Stone.Fillers);
+        Assert.All(chosen, f => Assert.Equal(StairKit.Stone.Floor, f.Prefab));
+        Assert.Equal(new[] { 157.5f, 157.5f, 202.5f }, chosen.Select(c => c.Heading).OrderBy(h => h));
+        Assert.InRange(Shows(chosen, 157.5f, 2, 4f, false), 0f, 0.15f);
     }
 
-    /// <summary>A right-angle turn off a landing: its clean corner is one 2x2 square.</summary>
+    /// <summary>A 4 m right-angle turn off a landing: its clean corner is four 2x2 floors squared to the landing, none of
+    /// them showing past the wedge and the two flights.</summary>
     [Fact]
-    public void ARightAngleTurnIsOneFloor()
+    public void ARightAngleTurnIsFourFloorsSquareToTheLanding()
     {
-        FillerPiece floor = Assert.Single(StairFillerSolver.Solve(Pivot, 0f, 4, 2f, true, StairKit.Stone.Fillers, false));
-        Assert.Equal(StairKit.Stone.Floor, floor.Prefab);
+        List<FillerPiece> chosen = StairFiller.Choose(Pivot, 0f, 4, 4f, true, StairKit.Stone.Fillers);
+        Assert.Equal(4, chosen.Count);
+        Assert.All(chosen, f => Assert.Equal(StairKit.Stone.Floor, f.Prefab));
+        Assert.All(chosen, f => Assert.Equal(0f, f.Heading));
+        Assert.Equal(0f, Shows(chosen, 0f, 4, 4f, true), 3);
     }
 }
 

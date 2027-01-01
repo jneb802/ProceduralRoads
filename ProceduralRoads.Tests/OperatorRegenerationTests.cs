@@ -200,12 +200,11 @@ public class OperatorRegenerationTests : IDisposable
         return RoadSpatialGrid.TotalRoadPoints;
     }
 
-    /// <summary>Cancel on an operator's run stops it and keeps the old roads, a manual one among them, and their staircases
-    /// and crossings; the host stays in the world.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CancellingAnOperatorsRunKeepsTheOldRoadsAndTheWorld(bool oneIsland)
+    /// <summary>Cancel on an operator's run, the whole world's and then one island's, stops it and keeps the old roads, a manual
+    /// one among them, and their staircases and crossings; the host stays in the world. Each run is cancelled on the network
+    /// the one before it kept.</summary>
+    [Fact]
+    public void CancellingAnOperatorsRunKeepsTheOldRoadsAndTheWorld()
     {
         SetupWorld(withStructures: true);
         OldNetwork();
@@ -216,21 +215,24 @@ public class OperatorRegenerationTests : IDisposable
         RoadLifecycleManager.ReturnToMenuForTests = () => menus++;
         try
         {
-            var told = Begin(oneIsland ? Vector3.zero : null);
-            Assert.True(RoadLifecycleManager.OperatorRunActive);
-            RoadLifecycleManager.Tick();
-            Assert.True(RoadLifecycleManager.RequestCancel(RoadLifecycleManager.Progress.RunId));
-            RoadLifecycleManager.RunToEndForTests();
+            foreach (bool oneIsland in new[] { false, true })
+            {
+                var told = Begin(oneIsland ? Vector3.zero : null);
+                Assert.True(RoadLifecycleManager.OperatorRunActive);
+                RoadLifecycleManager.Tick();
+                Assert.True(RoadLifecycleManager.RequestCancel(RoadLifecycleManager.Progress.RunId));
+                RoadLifecycleManager.RunToEndForTests();
 
-            Assert.Equal(0, menus);
-            Assert.Equal("Cancelled", RoadLifecycleManager.Progress.Phase);
-            Assert.Contains(told, l => l.Contains("cancelled"));
-            Assert.True(RoadNetworkGenerator.RoadsAvailable);
-            Assert.Equal(old, RoadSpatialGrid.TotalRoadPoints);
-            Assert.True(PointsNearGone() > 0);
-            Assert.Equal(stairs, StairStructures.Runs.Count);
-            Assert.Equal(crossings, RoadNetworkGenerator.GetRoadCrossings().Count);
-            Assert.Contains(told, l => l.Contains("The roads are as they were."));
+                Assert.Equal(0, menus);
+                Assert.Equal("Cancelled", RoadLifecycleManager.Progress.Phase);
+                Assert.Contains(told, l => l.Contains("cancelled"));
+                Assert.True(RoadNetworkGenerator.RoadsAvailable);
+                Assert.Equal(old, RoadSpatialGrid.TotalRoadPoints);
+                Assert.True(PointsNearGone() > 0);
+                Assert.Equal(stairs, StairStructures.Runs.Count);
+                Assert.Equal(crossings, RoadNetworkGenerator.GetRoadCrossings().Count);
+                Assert.Contains(told, l => l.Contains("The roads are as they were."));
+            }
         }
         finally { RoadLifecycleManager.ReturnToMenuForTests = null; }
     }

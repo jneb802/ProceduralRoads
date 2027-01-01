@@ -154,11 +154,9 @@ public sealed class PlannedGroundKeepClearTests : IDisposable
     /// <see cref="ARoadFillingUnderABridgesSteppedEndIsRefusedForIt"/>).
     /// </summary>
     [Theory]
-    [InlineData("bridge", false)]
-    [InlineData("bridge", true)]
-    [InlineData("staircase", false)]
-    [InlineData("staircase", true)]
-    public void AMarkedRoadIsKeptOffTheGroundUnderAnEarlierRoadsStructure(string structure, bool reload)
+    [InlineData("bridge")]
+    [InlineData("staircase")]
+    public void AMarkedRoadIsKeptOffTheGroundUnderAnEarlierRoadsStructure(string structure)
     {
         Case c = Of(structure);
         Begin(c);
@@ -166,21 +164,25 @@ public sealed class PlannedGroundKeepClearTests : IDisposable
         if (structure == "bridge") Assert.Contains(RoadNetworkGenerator.GetRoadCrossings(), BridgeStructures.HasDeck);
         else Assert.Single(StairStructures.Runs);
         var (under, besideMarks) = MarksFor(c, structure);
-        if (reload) Reload();
-        // A 4 m staircase closes its mark's cell to every road (the staircase's case, below).
-        Assert.Equal(structure == "staircase", RoadPathfinder.ClosedToARoad(under[under.Length - 1]));
-        int appended = RoadSpatialGrid.AppendCount;
-
-        if (structure == "bridge")
-            Assert.NotEmpty(ManualRoads.Prepare(RoadRules.Plain, under, false, new[] { Everywhere() }).Paths);
-        else
+        // In the session that laid the structure, then after a save and reload: the later roads are planned, never committed.
+        foreach (bool reload in new[] { false, true })
         {
-            Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, under, false, new[] { Everywhere() }));
-            Assert.Equal(appended, RoadSpatialGrid.AppendCount);
-        }
+            if (reload) Reload();
+            // A 4 m staircase closes its mark's cell to every road (the staircase's case, below).
+            Assert.Equal(structure == "staircase", RoadPathfinder.ClosedToARoad(under[under.Length - 1]));
+            int appended = RoadSpatialGrid.AppendCount;
 
-        var beside = ManualRoads.Prepare(RoadRules.Plain, besideMarks, false, new[] { Everywhere() });
-        Assert.NotEmpty(beside.Paths);
+            if (structure == "bridge")
+                Assert.NotEmpty(ManualRoads.Prepare(RoadRules.Plain, under, false, new[] { Everywhere() }).Paths);
+            else
+            {
+                Assert.Throws<InvalidOperationException>(() => ManualRoads.Prepare(RoadRules.Plain, under, false, new[] { Everywhere() }));
+                Assert.Equal(appended, RoadSpatialGrid.AppendCount);
+            }
+
+            var beside = ManualRoads.Prepare(RoadRules.Plain, besideMarks, false, new[] { Everywhere() });
+            Assert.NotEmpty(beside.Paths);
+        }
     }
 
     /// <summary>

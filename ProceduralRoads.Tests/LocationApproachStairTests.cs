@@ -170,37 +170,29 @@ public class LocationApproachStairTests : IDisposable
         Assert.Equal(root + 3f, RoadNetworkGenerator.LocationGround(new Vector2(4.9f, 0f), centre, 32f)!.Value, 3);
     }
 
+    /// <summary>A generated road to a location in the Mountains (made ready from its predicted ground there) reaches it and
+    /// climbs its last stretch on stairs, up to the apron, from where the road stops. Where the approach starts at the road's
+    /// end, the road is levelled under its start (RoadEndRing.PadUnder, laid with the road by RoadStairRuns.StartPads):
+    /// unpainted road points at its foot's height round the road's end and under its first stair. Elsewhere no approach
+    /// staircase is laid (<see cref="AnApproachStaircaseIsLaidOnlyAtALocationInTheMountains"/>).</summary>
     [Fact]
     public void AGeneratedRoadToTheLocationClimbsTheLastStretchOnStairs()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
+        Assert.True(PlacedLocations.Predictable(new Vector2(0f, 0f), "MountainWell1", 52f, Apron, TestRecord.Current));
         ReadyAtOrigin(Apron);
         SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
 
         Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
 
+        Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), "not reached");
         StairRun run = Assert.Single(StairStructures.Runs);
         float top = run.Pieces.Where(p => p.Kind != StructurePieceKind.StairSupport).Max(p => p.Position.y);
         Assert.InRange(top, 51f, 52.5f);
         // It starts where the road stops: road points within a couple of metres of its foot, at its height.
         var foot = new Vector3(run.From.x, 0f, run.From.y);
         Assert.Contains(RoadSpatialGrid.GetRoadPointsNearPosition(foot, 2f), p => p.IsRoad && Mathf.Abs(p.h - 40f) < 0.6f);
-    }
-
-    /// <summary>Where the approach starts at the road's end, the road is levelled under its start (RoadEndRing.PadUnder, laid
-    /// with the road by RoadStairRuns.StartPads): unpainted road points at its foot's height round the road's end and under
-    /// its first stair.</summary>
-    [Fact]
-    public void AGeneratedRoadsApproachStartsOnALevelPad()
-    {
-        LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        ReadyAtOrigin(Apron);
-        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron"));
-
-        StairRun run = Assert.Single(StairStructures.Runs);
-        var foot = new Vector3(run.From.x, 0f, run.From.y);
+        // On a level pad.
         var pad = RoadSpatialGrid.GetRoadPointsNearPosition(foot, 4f).FindAll(p => p.IsRoad && p.unpainted);
         Assert.True(pad.Count > 20, $"{pad.Count} pad point(s) at the foot");
         Assert.All(pad, p => Assert.InRange(p.h, pad[0].h - 0.01f, pad[0].h + 0.01f));
@@ -613,37 +605,24 @@ public class LocationApproachStairTests : IDisposable
         Assert.Equal(reached, RoadSpatialGrid.GetRoadPointsNearPosition(Vector3.zero, 40f).Any(p => p.IsRoad));
     }
 
-    /// <summary>An approach staircase is laid onto a location in the Mountains only: the same road to the same apron climbs its
-    /// last stretch on stairs there; elsewhere it would end at the foot of the face, 12 m under the location, and is refused
-    /// (not reached).</summary>
+    /// <summary>An approach staircase is laid onto a location in the Mountains only: there the same road to the same apron
+    /// climbs its last stretch on stairs (<see cref="AGeneratedRoadToTheLocationClimbsTheLastStretchOnStairs"/>); elsewhere it
+    /// would end at the foot of the face, 12 m under the location, and is refused (not reached).</summary>
     [Fact]
     public void AnApproachStaircaseIsLaidOnlyAtALocationInTheMountains()
     {
         LocationLevelling.Source = c => c.magnitude < 0.5f ? Apron : null;
-        float? Top(Heightmap.Biome biome)
-        {
-            _world.Biome = biome;
-            RoadNetworkGenerator.Reset();
-            RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
-            PlacedLocations.Reset();
-            // Made ready from its predicted ground only where it is predictable: approach stairs are laid onto it (the Mountains).
-            if (PlacedLocations.Predictable(new Vector2(0f, 0f), "MountainWell1", 52f, Apron, TestRecord.Current)) ReadyAtOrigin(Apron);
-            SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron");
-            if (biome != Heightmap.Biome.Mountain)
-            {
-                Assert.False(built, $"{biome}: a road ending under the location was kept");
-                Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), $"{biome}: reached");
-                return null;
-            }
-            Assert.True(built, $"{biome}: last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
-            Assert.True(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), $"{biome}: not reached");
-            return StairStructures.Runs.Count == 0 ? null
-                : StairStructures.Runs.SelectMany(r => r.Pieces).Where(p => p.Kind != StructurePieceKind.StairSupport).Max(p => p.Position.y);
-        }
-
-        Assert.InRange(Top(Heightmap.Biome.Mountain) ?? 0f, 51f, 52.5f);
-        Assert.Null(Top(Heightmap.Biome.Meadows));
+        _world.Biome = Heightmap.Biome.Meadows;
+        RoadNetworkGenerator.Reset();
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 0f), Footprint) });
+        PlacedLocations.Reset();
+        // Made ready from its predicted ground only where it is predictable: approach stairs are laid onto it (the Mountains).
+        if (PlacedLocations.Predictable(new Vector2(0f, 0f), "MountainWell1", 52f, Apron, TestRecord.Current)) ReadyAtOrigin(Apron);
+        SetPathfinder(new RoadPathfinder(_world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-120f, 0f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the apron");
+        Assert.False(built, "a road ending under the location was kept");
+        Assert.False(RoadNetworkGenerator.Reached(new Vector3(0f, 0f, 0f), 10f, TestRecord.Current), "reached");
+        Assert.Empty(StairStructures.Runs);
     }
 
     /// <summary>Only network level with a location (<see cref="RoadNetworkGenerator.ReachRise"/>) within its reach serves it:

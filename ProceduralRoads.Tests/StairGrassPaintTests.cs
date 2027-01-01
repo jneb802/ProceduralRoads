@@ -70,7 +70,7 @@ public sealed class StairGrassPaintTests : IDisposable
         _scope.WithWorld(new FlightWorld());
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan);
         StairStructures.Add(run);
 
         var zone = new Vector2s(0, 0);
@@ -182,7 +182,7 @@ public sealed class StairGrassPaintTests : IDisposable
         _scope.WithWorld(new FlightWorld());
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan);
         Func<int, int, float> buried = (x, z) => Ground(x, z) + 1.5f;
         int walking = run.Pieces.Count(p => p.Kind != StructurePieceKind.StairSupport);
         StairStructures.Settle(run, buried);

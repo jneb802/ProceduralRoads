@@ -81,7 +81,7 @@ public sealed class NaturalPaintTests : IDisposable
     {
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        StairStructures.Add(StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan));
+        StairStructures.Add(StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan));
         return plan;
     }
 
@@ -202,7 +202,7 @@ public sealed class NaturalPaintTests : IDisposable
         List<RoadSpatialGrid.RoadPoint> road = RoadAcross(12f);
         // The road alone first, then the same write with the flight laid.
         TerrainComp alone = Write(plan.Cuts, road);
-        StairStructures.Add(StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan));
+        StairStructures.Add(StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan));
         TerrainComp both = Write(plan.Cuts, road);
         var (under, _) = Texels(both, StructurePlans.LaidWalksNear(new Vector2s(0, 0)));
 

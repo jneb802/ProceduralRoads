@@ -164,4 +164,109 @@ public static class RoadBiome
 
     /// <summary>The share rule itself: <paramref name="count"/> of <paramref name="places"/> are enough.</summary>
     private static bool Leans(int count, int places) => places > 0 && count >= Share * places;
+
+    /// <summary>How many of a segment's places (<see cref="LeansAlong(Vector2, Vector2, WorldGenerator, Func{Heightmap.Biome, bool})"/>'s)
+    /// stand in each biome, read once: a crossing asked of several biome sets walks its line once.</summary>
+    internal sealed class Tally
+    {
+        private readonly List<Heightmap.Biome> m_biomes = new(4);
+        private readonly List<int> m_counts = new(4);
+
+        /// <summary>How many places were read.</summary>
+        public int Places { get; private set; }
+
+        internal void Add(Heightmap.Biome biome)
+        {
+            Places++;
+            int i = m_biomes.IndexOf(biome);
+            if (i >= 0) m_counts[i]++;
+            else { m_biomes.Add(biome); m_counts.Add(1); }
+        }
+
+        /// <summary>How many places stand in a biome of <paramref name="mask"/>.</summary>
+        public int Count(Heightmap.Biome mask)
+        {
+            int count = 0;
+            for (int i = 0; i < m_biomes.Count; i++)
+                if ((m_biomes[i] & mask) != 0) count += m_counts[i];
+            return count;
+        }
+
+        /// <summary>The share rule over the biomes of <paramref name="mask"/> (<see cref="LeansAlong(Vector2, Vector2, WorldGenerator, Func{Heightmap.Biome, bool})"/>).</summary>
+        public bool LeansTo(Heightmap.Biome mask) => Leans(Count(mask), Places);
+
+        /// <summary>The biome of <paramref name="mask"/> the most places stand in, a tie to the later in <see cref="LandBiomes"/>
+        /// (the more advanced); <see cref="Heightmap.Biome.None"/> where none does.</summary>
+        public Heightmap.Biome Most(Heightmap.Biome mask)
+        {
+            Heightmap.Biome best = Heightmap.Biome.None;
+            int bestCount = 0;
+            for (int i = 0; i < LandBiomes.Count; i++)
+            {
+                Heightmap.Biome b = LandBiomes[i];
+                if ((mask & b) == 0) continue;
+                int c = Count(b);
+                if (c > 0 && c >= bestCount) { best = b; bestCount = c; }
+            }
+            return best;
+        }
+    }
+
+    /// <summary>The <see cref="Tally"/> of the segment from <paramref name="a"/> to <paramref name="b"/>: the places
+    /// <see cref="LeansAlong(Vector2, Vector2, WorldGenerator, Func{Heightmap.Biome, bool})"/> reads.</summary>
+    internal static Tally TallyAlong(Vector2 a, Vector2 b, WorldGenerator world)
+    {
+        var tally = new Tally();
+        int n = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a, b) / 2f));
+        for (int k = 0; k < n; k++)
+        {
+            Vector2 p = Vector2.Lerp(a, b, k / (float)n);
+            tally.Add(At(world, p.x, p.y));
+        }
+        tally.Add(At(world, b.x, b.y));
+        return tally;
+    }
+
+    /// <summary>Bitmask of every Valheim land biome.</summary>
+    public const Heightmap.Biome AllLandBiomes =
+        Heightmap.Biome.Meadows | Heightmap.Biome.BlackForest | Heightmap.Biome.Swamp | Heightmap.Biome.Mountain
+        | Heightmap.Biome.Plains | Heightmap.Biome.Mistlands | Heightmap.Biome.AshLands | Heightmap.Biome.DeepNorth;
+
+    /// <summary>Every Valheim land biome in canonical progression order.</summary>
+    public static readonly IReadOnlyList<Heightmap.Biome> LandBiomes = new[]
+    {
+        Heightmap.Biome.Meadows, Heightmap.Biome.BlackForest, Heightmap.Biome.Swamp, Heightmap.Biome.Mountain,
+        Heightmap.Biome.Plains, Heightmap.Biome.Mistlands, Heightmap.Biome.AshLands, Heightmap.Biome.DeepNorth,
+    };
+
+    /// <summary>Parses a single biome token (<c>"Meadows"</c>, <c>"BlackForest"</c>, ..., <c>"All"</c>) into its <see cref="Heightmap.Biome"/> mask.</summary>
+    public static bool TryParseName(string raw, out Heightmap.Biome biome)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant().Replace(" ", "").Replace("_", "").Replace("-", "");
+        Heightmap.Biome? parsed = s switch
+        {
+            "all" or "any" => AllLandBiomes,
+            "meadows" or "meadow" => Heightmap.Biome.Meadows,
+            "blackforest" => Heightmap.Biome.BlackForest,
+            "swamp" or "swamps" => Heightmap.Biome.Swamp,
+            "mountain" or "mountains" => Heightmap.Biome.Mountain,
+            "plains" or "plain" => Heightmap.Biome.Plains,
+            "mistlands" or "mistland" => Heightmap.Biome.Mistlands,
+            "ashlands" or "ashland" => Heightmap.Biome.AshLands,
+            "deepnorth" => Heightmap.Biome.DeepNorth,
+            _ => null,
+        };
+        if (parsed.HasValue) { biome = parsed.Value; return true; }
+        biome = Heightmap.Biome.None;
+        return false;
+    }
+
+    /// <summary>Returns the first canonical land biome present in <paramref name="mask"/> (or Meadows when <see cref="Heightmap.Biome.None"/>).</summary>
+    public static Heightmap.Biome FirstLandBiome(Heightmap.Biome mask)
+    {
+        if (mask == Heightmap.Biome.None) return Heightmap.Biome.Meadows;
+        for (int i = 0; i < LandBiomes.Count; i++)
+            if ((mask & LandBiomes[i]) != 0) return LandBiomes[i];
+        return Heightmap.Biome.Meadows;
+    }
 }

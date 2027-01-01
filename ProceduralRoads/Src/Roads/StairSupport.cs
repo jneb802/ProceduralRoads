@@ -3131,7 +3131,7 @@ public static partial class StairSupport
     /// (<see cref="ViaductSupport.Held.ThroughUnread"/>).
     /// </summary>
     internal static List<ViaductSupport.Held> Holding(IReadOnlyList<StructurePiece> pieces,
-        Func<StructurePiece, SupportGraph.Piece, bool> grounded)
+        Func<StructurePiece, SupportGraph.Piece, bool> grounded, bool ornamentsCarryNothing = false)
     {
         // The thread's list, taken while this works and given back after: a rule piece is large, and every layout tried is asked.
         List<SupportGraph.Piece> graph = t_graph ?? new List<SupportGraph.Piece>();
@@ -3145,8 +3145,11 @@ public static partial class StairSupport
                 continue;
             if (data.Material is not SupportGraph.Material material)
             {
-                // Its box round its colliders, for what it touches only (the material is no part of that).
-                unread.Add(new SupportGraph.Piece(p.Position, data.ComOffset, p.YawDegrees, data.Min, data.Max, SupportGraph.Wood, false, data.MeshCollider));
+                // Its box round its colliders, for what it touches only (the material is no part of that). Read as the game
+                // reads it where asked (ornamentsCarryNothing): a piece that supports nothing (WearNTear.m_supports false: a torch,
+                // a lantern) carries no neighbour, so it never excuses one falling.
+                if (data.Supports || !ornamentsCarryNothing)
+                    unread.Add(new SupportGraph.Piece(p.Position, data.ComOffset, p.YawDegrees, data.Min, data.Max, SupportGraph.Wood, false, data.MeshCollider));
                 continue;
             }
             if (data.Pitched != null)

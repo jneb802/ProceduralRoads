@@ -11,5 +11,6 @@ internal static partial class DevBuild
         ViaductCommands.Register();
         StairGalleryCommands.Register();
         LaidDumpCommands.Register();
+        BridgeKitCommands.Register();
     }
 }

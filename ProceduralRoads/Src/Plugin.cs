@@ -43,6 +43,7 @@ namespace ProceduralRoads
 
         // Configuration entries
         public static ConfigEntry<ExistingWorldRoads> ExistingWorldFirstLoadRoads = null!;
+        public static ConfigEntry<bool> IncludeBuiltInBridgeKits = null!;
 
         public void Awake()
         {
@@ -79,6 +80,19 @@ namespace ProceduralRoads
             ExistingWorldFirstLoad.SaveNow = WorldBackup.SaveNow;
             ExistingWorldFirstLoad.Tell = text => MessageHud.instance?.ShowMessage(MessageHud.MessageType.TopLeft, text);
 
+            IncludeBuiltInBridgeKits = Config.Bind("Bridges", "IncludeBuiltInBridgeKits",
+                BridgeKits.BuiltInCustomBridgeKits.DefaultEnabled,
+                "Opt-in: enable ProceduralRoads' 26 built-in parametric bridge & viaduct kits (17 Nordic Biome Bridge kits + " +
+                "9 Community Bridge kits inspired by Val-Con 2026 Showcase, NineByte Adventure Map / RPGWorld, and Vanillaheim 2026). " +
+                "Disabled by default so existing worlds use only classic built-in bridges and viaducts." + ServerValue);
+            BridgeKits.BuiltInCustomBridgeKits.Enabled = IncludeBuiltInBridgeKits.Value;
+            // A change during a generation is applied at the next one's start or the world's reset (BuiltInCustomBridgeKits.Apply).
+            IncludeBuiltInBridgeKits.SettingChanged += (_, _) =>
+            {
+                BridgeKits.BuiltInCustomBridgeKits.Enabled = IncludeBuiltInBridgeKits.Value;
+                if (!RoadNetworkGenerator.IsGenerating) BridgeKits.BuiltInCustomBridgeKits.Apply();
+            };
+
             DevBuild.ReadSwitches();
 
             // The road network's points to the clients that read them (RoadNetworkSync): registered before Game.Start.
@@ -98,6 +112,12 @@ namespace ProceduralRoads
                 Config.SaveOnConfigSet = saveOnSet;
                 Config.Save();
             }
+        }
+
+        private void Start()
+        {
+            // The built-in parametric bridge & viaduct kits as the setting says, on the main thread before road generation starts.
+            BridgeKits.BuiltInCustomBridgeKits.Apply();
         }
 
         /// <summary>

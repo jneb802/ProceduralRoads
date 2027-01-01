@@ -500,7 +500,8 @@ public static partial class ConsoleCommands
         }
         BridgeStructures.Kit? kit = BridgeStructures.KitFor(site, WorldGenerator.instance, RoadRules.OfNetwork);
         BridgeLayout.RailedKit? railed = BridgeStructures.RailedKitOf(kit);
-        if (railed == null && kit != BridgeStructures.Kit.Stone)
+        bool isCustom = kit is BridgeStructures.Kit.Custom or BridgeStructures.Kit.CustomViaduct;
+        if (railed == null && kit != BridgeStructures.Kit.Stone && !isCustom)
         {
             args.Context.AddString($"The nearest crossing is a {site.Kind}{(site.Style != FordStyle.None ? " " + site.Style : "")} laid as road: no pieces to repair.");
             return;
@@ -530,6 +531,13 @@ public static partial class ConsoleCommands
                 "so the crossing kept the bearing the router priced. The pieces below are NOT hand-replaceable at this site.");
         int gap = 0, ruined = 0;
         List<string> lines = new();
+        // A custom kit's gap: the ship's way its matched kit was solved over (ParametricBridgeKits.ShipWayFor).
+        BridgeLayout.ShipWay? customWay = isCustom
+            && ParametricBridgeKits.TryMatch(site, WorldGenerator.instance, RoadRules.OfNetwork, kit == BridgeStructures.Kit.CustomViaduct,
+                out ParametricBridgeKits.RegisteredKit? matchedKit) && matchedKit != null
+            ? ParametricBridgeKits.ShipWayFor(matchedKit, site, WorldGenerator.instance,
+                kit != BridgeStructures.Kit.CustomViaduct && BridgeLayout.IsFreeSpan(site, WorldGenerator.instance))
+            : null;
         foreach (StructurePiece piece in complete)
         {
             if (shipped.Any(b => b.Prefab == piece.Prefab && Vector3.Distance(b.Position, piece.Position) < 0.05f))
@@ -537,7 +545,9 @@ public static partial class ConsoleCommands
             // Two reasons a piece is missing, reported apart: the navigation
             // gap is left open on purpose for boats, the rest is ruin.
             // The stone kit's complete plan leaves its river opening open too (BridgeLayout.StoneNavigationBays).
-            bool inGap = railed != null && BridgeLayout.InRailedNavigationGap(site, WorldGenerator.instance, railed, site.Along(new Vector2(piece.Position.x, piece.Position.z)));
+            bool inGap = railed != null
+                ? BridgeLayout.InRailedNavigationGap(site, WorldGenerator.instance, railed, site.Along(new Vector2(piece.Position.x, piece.Position.z)))
+                : isCustom && BridgeLayout.InNavigationGap(customWay, site.Along(new Vector2(piece.Position.x, piece.Position.z)));
             if (inGap) gap++; else ruined++;
             lines.Add(string.Format(CultureInfo.InvariantCulture,
                 "REPAIR {0} {1} {2:F3} {3:F3} {4:F3} yaw={5:F2} pitch={6:F2} why={7}",

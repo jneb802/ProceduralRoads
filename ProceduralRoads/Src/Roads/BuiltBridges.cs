@@ -224,7 +224,7 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
                 if (prefab.Length > RoadNetworkPersistence.MaxSavedPrefabName || !Enum.IsDefined(typeof(StructurePieceKind), kind) ||
                     !ManualRoadDraft.IsFinite(pos.y) ||
                     !ManualRoadDraft.IsFinite(pitch) || !ManualRoadDraft.IsFinite(yaw) || !ManualRoadDraft.IsFinite(roll) ||
-                    !ManualRoadDraft.IsFinite(health) || health < 0f || health > 1f || !(scale > 0f && scale <= 1f))
+                    !ManualRoadDraft.IsFinite(health) || health < 0f || health > 1f || !(scale > 0f && scale <= ParametricBridgeKits.MaxPieceScale))
                     throw new InvalidDataException($"Invalid {_what} piece.");
                 site.Pieces.Add(new StructurePiece
                 {

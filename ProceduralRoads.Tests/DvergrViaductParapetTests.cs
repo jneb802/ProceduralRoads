@@ -234,24 +234,25 @@ public sealed class DvergrViaductParapetTests : IDisposable
         Assert.DoesNotContain(woodRailing, p => p.Prefab == StairRailing.ParapetPrefab);
     }
 
-    /// <summary>A 90-degree outer floor corner closes the 1 m corner notch with ParapetCapPrefab blocks down to the ground,
+    /// <summary>A 90-degree outer corner of a 4 m floor row closes the 1 m corner notch with ParapetCapPrefab blocks down to the ground,
     /// with no wooden posts.</summary>
     [Fact]
     public void ParapetOuterFloorCornerClosesNotchWithCapBlocksAndNoPosts()
     {
         float Ground(int x, int z) => 38f;
-        // Single 2x2 floor at (0, 40.5, 1) (surface = 41, ground = 38), all four edges open so all four outer corners are closed.
+        // A row of two 2x2 floors at (-1 and 1, 40.5, 1) (surface = 41, ground = 38), the row's four outer edges open so all four outer corners are closed.
         var walking = new List<StructurePiece>
         {
-            new() { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.BlackMarble.Floor, Position = new Vector3(0f, 40.5f, 1f), YawDegrees = 0f },
+            new() { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.BlackMarble.Floor, Position = new Vector3(-1f, 40.5f, 1f), YawDegrees = 0f },
+            new() { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.BlackMarble.Floor, Position = new Vector3(1f, 40.5f, 1f), YawDegrees = 0f },
         };
-        List<StructurePiece> laid = StairRailing.Lay(StairKit.BlackMarble, walking, Array.Empty<StairEnd>(), Ground, width: StairLayout.PieceRun);
+        List<StructurePiece> laid = StairRailing.Lay(StairKit.BlackMarble, walking, Array.Empty<StairEnd>(), Ground, width: StairWidth.TwoStairsMetres);
         Assert.DoesNotContain(laid, p => p.Kind == StructurePieceKind.Post || p.Prefab.StartsWith("wood_", StringComparison.Ordinal));
-        // Four 2x1x1 parapet blocks along the 4 edges at surface + 0.5 = 41.5 and four beside-floor blocks at 40.5.
-        Assert.Equal(4, laid.Count(p => p.Prefab == StairRailing.ParapetHalfCoursePrefab && Mathf.Abs(p.Position.y - 41.5f) < 0.01f));
-        Assert.Equal(4, laid.Count(p => p.Prefab == StairRailing.ParapetHalfCoursePrefab && Mathf.Abs(p.Position.y - 40.5f) < 0.01f));
-        // Four 1x1 corner caps at (+-1.5, 41.5, 1 +- 1.5) plus one beside-floor cap at 40.5 (never extending below floor underside 40.0).
-        foreach (float sx in new[] { -1.5f, 1.5f })
+        // Six 2x1x1 parapet blocks along the 4 outer edges (a block each side, two each end) at surface + 0.5 = 41.5 and six beside-floor blocks at 40.5.
+        Assert.Equal(6, laid.Count(p => p.Prefab == StairRailing.ParapetHalfCoursePrefab && Mathf.Abs(p.Position.y - 41.5f) < 0.01f));
+        Assert.Equal(6, laid.Count(p => p.Prefab == StairRailing.ParapetHalfCoursePrefab && Mathf.Abs(p.Position.y - 40.5f) < 0.01f));
+        // Four 1x1 corner caps at (+-2.5, 41.5, 1 +- 1.5) plus one beside-floor cap at 40.5 (never extending below floor underside 40.0).
+        foreach (float sx in new[] { -2.5f, 2.5f })
             foreach (float sz in new[] { -0.5f, 2.5f })
             {
                 Assert.Contains(laid, p => p.Prefab == StairRailing.ParapetCapPrefab
@@ -286,7 +287,7 @@ public sealed class DvergrViaductParapetTests : IDisposable
         Assert.Same(StairKit.BlackMarble, StairKit.Named(StairKit.BlackMarble.Name));
         Assert.Same(StairKit.BlackMarble, StairKit.Numbered(StairKit.BlackMarble.Number));
         var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 4f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.BlackMarble };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.BlackMarble.Stair, Position = new Vector3(0f, 40f, 1f), YawDegrees = 0f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.BlackMarble.Stair, Position = new Vector3(lane, 40f, 1f), YawDegrees = 0f });
         StairStructures.Reset();
         StairStructures.Add(run);
         List<StairRun> parsed = StairStructures.Parse(StairStructures.Serialize());

@@ -14,6 +14,13 @@ namespace ProceduralRoads.Tests;
 [Collection("RoadStatics")]
 public sealed class PassUnderTests
 {
+    /// <summary>A row of a 4 m flight's floors at <paramref name="y"/>, <paramref name="z"/>: one a lane, at x = -1 and +1.</summary>
+    private static void AddFloorRow(StairRun run, string prefab, float y, float z)
+    {
+        foreach (float x in new[] { -1f, 1f })
+            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = prefab, Position = new Vector3(x, y, z) });
+    }
+
     private static float Ground(float x, float z) => 0.5f * Mathf.Max(0f, x);
 
     private static readonly List<Vector2> Path = new() { new(-16f, 0f), new(-8f, 0f), new(0f, 0f), new(8f, 0f), new(16f, 0f), new(24f, 0f), new(32f, 0f) };
@@ -74,9 +81,9 @@ public sealed class PassUnderTests
     [Fact]
     public void ARoadUnderALaidFlightPassesOnlyWithAPlayersHeadroomOverIt()
     {
-        var run = new StairRun();
+        var run = new StairRun { Width = StairWidth.TwoStairsMetres };
         foreach (var (z, y) in new[] { (-6f, 6f), (0f, 10f), (6f, 14f) })
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Position = new Vector3(0f, y, z) });
+            AddFloorRow(run, "", y, z);
         // A flight's foot and top rows are where a road meets it: read past them, crossing the middle row.
         bool On(float h)
         {
@@ -103,10 +110,10 @@ public sealed class PassUnderTests
         {
             StairRun HighRun()
             {
-                var r = new StairRun { From = new Vector2(0f, -24f), To = new Vector2(0f, 24f), Width = 2f, Kit = StairKit.Stone };
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 42f, -24f) });
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 46f, 0f) });
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 50f, 24f) });
+                var r = new StairRun { From = new Vector2(0f, -24f), To = new Vector2(0f, 24f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.Stone };
+                AddFloorRow(r, "stone_floor_2x2", 42f, -24f);
+                AddFloorRow(r, "stone_floor_2x2", 46f, 0f);
+                AddFloorRow(r, "stone_floor_2x2", 50f, 24f);
                 return r;
             }
             var points = new List<Vector2> { new(-8f, 0f), new(-4f, 0f), new(0f, 0f), new(4f, 0f), new(8f, 0f) };
@@ -161,12 +168,12 @@ public sealed class PassUnderTests
         {
             StairRun MakeFlight(float midY)
             {
-                var r = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = 2f, Kit = StairKit.Stone };
+                var r = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.Stone };
                 // Two ends below/above the middle span (within stone wall support for real dressing) so z = -32..32 is strictly mid-flight.
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 40f, -40f) });
+                AddFloorRow(r, "stone_floor_2x2", 40f, -40f);
                 for (float z = -32f; z <= 32f; z += 2f)
-                    r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, midY, z) });
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, midY + 1f, 40f) });
+                    AddFloorRow(r, "stone_floor_2x2", midY, z);
+                AddFloorRow(r, "stone_floor_2x2", midY + 1f, 40f);
                 return r;
             }
 
@@ -244,11 +251,11 @@ public sealed class PassUnderTests
         StairStructures.Reset();
         try
         {
-            var run = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = 2f, Kit = StairKit.Stone };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 40f, -40f) });
+            var run = new StairRun { From = new Vector2(0f, -40f), To = new Vector2(0f, 40f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.Stone };
+            AddFloorRow(run, "stone_floor_2x2", 40f, -40f);
             for (float z = -32f; z <= 32f; z += 2f)
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 46f, z) });
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 47f, 40f) });
+                AddFloorRow(run, "stone_floor_2x2", 46f, z);
+            AddFloorRow(run, "stone_floor_2x2", 47f, 40f);
 
             var savedPieces = new List<StructurePiece>(run.Pieces);
             for (float z = -32f; z <= 32f; z += 2f)
@@ -328,10 +335,10 @@ public sealed class PassUnderTests
             bool CheckFlight(float midFloorY, float? archLow)
             {
                 StairStructures.Reset();
-                var r = new StairRun { From = new Vector2(0f, -24f), To = new Vector2(0f, 24f), Width = 2f, Kit = StairKit.Stone };
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 40f, -24f) });
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, midFloorY, 0f) });
-                r.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(0f, 50f, 24f) });
+                var r = new StairRun { From = new Vector2(0f, -24f), To = new Vector2(0f, 24f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.Stone };
+                AddFloorRow(r, "stone_floor_2x2", 40f, -24f);
+                AddFloorRow(r, "stone_floor_2x2", midFloorY, 0f);
+                AddFloorRow(r, "stone_floor_2x2", 50f, 24f);
                 StairStructures.Add(r);
                 StairStructures.Dressing = (_, _, _, _, _) => archLow is float low
                     ? new List<StructurePiece> { new() { Kind = StructurePieceKind.StairSupport, Prefab = "stone_arch", Position = new Vector3(0f, low + archUnder, 0f) } }
@@ -362,8 +369,10 @@ public sealed class PassUnderTests
                 Kit = StairKit.BlackMarble.Name, Reached = true,
                 Pieces =
                 {
-                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(0f, lowerY, 0f) },
-                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(0f, upperY, 0f) },
+                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(-1f, lowerY, 0f) },
+                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(1f, lowerY, 0f) },
+                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(-1f, upperY, 0f) },
+                    new StairPiece { Kind = StairPieceKind.Landing, Prefab = "blackmarble_floor", Position = new Vector3(1f, upperY, 0f) },
                 },
             };
         }

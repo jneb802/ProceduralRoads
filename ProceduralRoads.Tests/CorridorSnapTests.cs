@@ -159,11 +159,11 @@ public class CorridorSnapTests
     {
         With(new Terrace(), () =>
         {
-            // A flight at ground level along z 40, well away from the road along z 0; the road's waypoints 2 m beside it
+            // A flight at ground level along z 40, well away from the road along z 0; the road's waypoints a metre beside its nearer lane
             // (within the road snap) and every 8 m along it.
-            var run = new StairRun { From = new Vector2(-79f, 40f), To = new Vector2(79f, 40f), Width = 2f };
+            var run = new StairRun { From = new Vector2(-79f, 40f), To = new Vector2(79f, 40f), Width = StairWidth.TwoStairsMetres };
             for (float x = -79f; x <= 79f; x += 2f)
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 31f - StairLayout.StepMiddle, 40f) });
+                foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 31f - StairLayout.StepMiddle, 40f + lane) });
             StairStructures.Reset();
             try
             {
@@ -190,19 +190,19 @@ public class CorridorSnapTests
         StairStructures.Reset();
         try
         {
-            var run = new StairRun { From = new Vector2(-79f, 0f), To = new Vector2(79f, 0f), Width = 2f };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(3.5f, 0f, 0f) });
+            var run = new StairRun { From = new Vector2(-79f, 0f), To = new Vector2(79f, 0f), Width = StairWidth.TwoStairsMetres };
+            foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(3.5f, 0f, lane) });
             StairStructures.Add(run);
             StairStructures.MarkStanding(run);
             Assert.True(StairStructures.Standing(0, 0), "under the piece");
             Assert.True(StairStructures.Standing(1, 0), "0.5 m from the cell");
             Assert.False(StairStructures.Standing(-1, 0), "7.5 m from the cell");
-            Assert.False(StairStructures.Standing(1, 1), "4 m from the cell");
+            Assert.False(StairStructures.Standing(1, 1), "3 m from the cell");
 
             // An end cell stays open however near a piece stands.
             StairStructures.Reset();
-            var atAnEnd = new StairRun { From = new Vector2(8f, 0f), To = new Vector2(79f, 0f), Width = 2f };
-            atAnEnd.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(3.5f, 0f, 0f) });
+            var atAnEnd = new StairRun { From = new Vector2(8f, 0f), To = new Vector2(79f, 0f), Width = StairWidth.TwoStairsMetres };
+            foreach (float lane in new[] { -1f, 1f }) atAnEnd.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(3.5f, 0f, lane) });
             StairStructures.Add(atAnEnd);
             StairStructures.MarkStanding(atAnEnd);
             Assert.True(StairStructures.Standing(0, 0));
@@ -219,8 +219,8 @@ public class CorridorSnapTests
     {
         StairRun Run(int island, float x)
         {
-            var run = new StairRun { From = new Vector2(-79f, 40f), To = new Vector2(-79f, -40f), Width = 2f, Island = island };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 0f, 0f) });
+            var run = new StairRun { From = new Vector2(-79f, 40f), To = new Vector2(-79f, -40f), Width = StairWidth.TwoStairsMetres, Island = island };
+            foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x + lane, 0f, 0f) });
             return run;
         }
         foreach (bool oneFirst in new[] { true, false })
@@ -228,7 +228,7 @@ public class CorridorSnapTests
             StairStructures.Reset();
             try
             {
-                // Pieces 1 m either side of the edge between cells 0 and 1: each closes both cells.
+                // Each flight's lanes 2 m or less from the edge between cells 0 and 1: each closes both cells.
                 StairRun one = Run(1, 3f), two = Run(2, 5f);
                 foreach (StairRun run in oneFirst ? new[] { one, two } : new[] { two, one }) { StairStructures.Add(run); StairStructures.MarkStanding(run); }
                 foreach (int island in new[] { 1, 2 })
@@ -264,8 +264,8 @@ public class CorridorSnapTests
             StairStructures.Reset();
             if (flight)
             {
-                var run = new StairRun { From = new Vector2(-3144f, -56f), To = new Vector2(-3128f, -136f), Width = 2f };
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(-3128f, (ground ?? world).GetHeight(-3128f, -127f), -127f) });
+                var run = new StairRun { From = new Vector2(-3144f, -56f), To = new Vector2(-3128f, -136f), Width = StairWidth.TwoStairsMetres };
+                foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(-3128f + lane, (ground ?? world).GetHeight(-3128f + lane, -127f), -127f) });
                 StairStructures.Add(run);
                 StairStructures.MarkStanding(run);
                 Assert.True(StairStructures.Standing(over.x, over.y));
@@ -314,10 +314,10 @@ public class CorridorSnapTests
         void Close(params (int x, int z)[] cells)
         {
             StairStructures.Reset();
-            // A piece at a cell's centre closes that cell alone (4 m to its edges, past RoadStairRuns.OnRoad).
-            var run = new StairRun { From = new Vector2(-800f, -800f), To = new Vector2(-900f, -800f), Width = 2f };
+            // A row at a cell's centre closes that cell alone (its lanes 3 m from the cell's edges across the walk, 4 m along it: not within RoadStairRuns.OnRoad).
+            var run = new StairRun { From = new Vector2(-800f, -800f), To = new Vector2(-900f, -800f), Width = StairWidth.TwoStairsMetres };
             foreach (var (x, z) in cells)
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x * s, 40f, z * s) });
+                foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x * s, 40f, z * s + lane) });
             StairStructures.Add(run);
             StairStructures.MarkStanding(run);
         }
@@ -364,8 +364,8 @@ public class CorridorSnapTests
             List<Vector2> Pulled() => RoadPathPull.Pull(new List<Vector2>(round), 4f, _ => 40f, _ => false, 0.45f, RoadRules.Plain.PullTolerance, maxPull: 256f);
             Assert.Equal(2, Pulled().Count);
 
-            var run = new StairRun { From = new Vector2(-79f, 0f), To = new Vector2(79f, 0f), Width = 2f };
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(16f, 40f, 0f) });
+            var run = new StairRun { From = new Vector2(-79f, 0f), To = new Vector2(79f, 0f), Width = StairWidth.TwoStairsMetres };
+            foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(16f, 40f, lane) });
             StairStructures.Add(run);
             StairStructures.MarkStanding(run);
             Assert.True(RoadPathfinder.ClosedToARoad(new Vector2(16f, 0f)));
@@ -400,9 +400,9 @@ public class CorridorSnapTests
             Assert.Contains(free, q => q.y * side > half);
 
             // A flight along z 10 on that side: the cells beside the line closed, the line's own open.
-            var run = new StairRun { From = new Vector2(-300f, 10f * side), To = new Vector2(300f, 10f * side), Width = 2f };
+            var run = new StairRun { From = new Vector2(-300f, 10f * side), To = new Vector2(300f, 10f * side), Width = StairWidth.TwoStairsMetres };
             for (float x = -170f; x <= 170f; x += 2f)
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 40f, 10f * side) });
+                foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(x, 40f, 10f * side + lane) });
             StairStructures.Add(run);
             StairStructures.MarkStanding(run);
             Assert.True(RoadPathfinder.ClosedToARoad(new Vector2(0f, 8f * side)));

@@ -37,8 +37,8 @@ public sealed class BridgeLifecycleTests : IDisposable
     [Fact]
     public void AManualRoadSearchedAndNotBuiltLeavesNothingRemembered()
     {
-        var run = new StairRun { From = new Vector2(60f, 60f), To = new Vector2(60f, 50f), Width = 2f };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(60f, 30f, 55f) });
+        var run = new StairRun { From = new Vector2(60f, 60f), To = new Vector2(60f, 50f), Width = StairWidth.TwoStairsMetres };
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairSupport, Prefab = "blackmarble_column_1", Position = new Vector3(60f + lane, 30f, 55f) });
         StairStructures.Add(run);
         StairKeepOut? bodies = StairKeepOut.OfStaircase(run, WorldGenerator.instance, TestRecord.Current);
         Assert.NotNull(bodies);

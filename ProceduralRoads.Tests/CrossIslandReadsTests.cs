@@ -87,9 +87,9 @@ public sealed class CrossIslandReadsTests : IDisposable
     [InlineData(int.MaxValue, 1)]
     public void AnotherIslandsStaircaseIsNotSeen(int writer, int reader)
     {
-        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(8f, 0f), Width = 2f };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Position = new Vector3(2f, 30f, 0f) });
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Position = new Vector3(6f, 31f, 0f) });
+        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(8f, 0f), Width = StairWidth.TwoStairsMetres };
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Position = new Vector3(2f, 30f, lane) });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Position = new Vector3(6f, 31f, lane) });
         CrossIslandReads.Current = writer;
         StairStructures.Add(run);
         StairStructures.MarkLaid(new[] { new Vector2(2f, 0f) });
@@ -104,7 +104,7 @@ public sealed class CrossIslandReadsTests : IDisposable
         Assert.False(StairStructures.OnLaidStair(cellX, 0));
 
         CrossIslandReads.Current = writer;
-        Assert.Equal(2, StairStructures.PiecesNear(new Vector3(3f, 0f, 0f), 5f).Count);
+        Assert.Equal(4, StairStructures.PiecesNear(new Vector3(3f, 0f, 0f), 5f).Count);
         Assert.True(StairStructures.OnLaidStair(cellX, 0));
         CrossIslandReads.Current = 0;
         Assert.Single(StairStructures.Runs);
@@ -256,8 +256,8 @@ public sealed class CrossIslandReadsTests : IDisposable
             if (decks) DvergrViaduct.MarkStanding(RoadCrossing.Between(new Vector2(x, 0f), new Vector2(x, 60f), 0f, new Vector2(x, 30f), 0f), (BridgeStructures.UnderDeck?)null);
             else
             {
-                var run = new StairRun { From = new Vector2(x, 0f), To = new Vector2(x, 60f), Width = 2f };
-                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.Stair, Prefab = "wood_stair", Position = new Vector3(x, 30f, 30f) });
+                var run = new StairRun { From = new Vector2(x, 0f), To = new Vector2(x, 60f), Width = StairWidth.TwoStairsMetres };
+                foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.Stair, Prefab = "wood_stair", Position = new Vector3(x + lane, 30f, 30f) });
                 StairStructures.Add(run);
                 StairStructures.MarkStanding(run);
             }

@@ -72,14 +72,14 @@ public class KitTrustTests
                         {
                             Func<float, float, float> g0 = Ground(terrain, slope, side);
                             StairPlan first = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, headings, kit, g0, kinds);
-                            StairRun run0 = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(first.End.x, first.End.z), 2f, first, kit);
+                            StairRun run0 = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(first.End.x, first.End.z), StairWidth.TwoStairsMetres, first, kit);
                             float gap0 = StairSupport.InsideGap(StairSupport.WalkOf(run0.Pieces.First(p => StairSupport.WalkOf(p, kit) != null), kit)!.Value, g0);
                             for (float d = 0f; d <= most + 1e-3f; d += step)
                             {
                                 float shift = d - gap0;
                                 Func<float, float, float> ground = (x, z) => g0(x, z) - shift;
                                 StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, headings, kit, ground, kinds);
-                                StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, kit);
+                                StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, kit);
                                 var shortfall = new StairSupport.Shortfall();
                                 kit.Dress(run, ground, (x, z) => ground(x, z), false, shortfall);
                                 var walks = run.Pieces.Select(p => (p, w: StairSupport.WalkOf(p, kit))).Where(t => t.w != null).Select(t => (t.p, w: t.w!.Value)).ToList();

@@ -61,7 +61,7 @@ public sealed class StaircasesNearChangesTests : IDisposable
     {
         StairPlan plan = StairLayout.Build(new Vector2(x, 0f), new Vector2(x, 40f), (_, z) => Slope.Height(z));
         Assert.True(plan.Reached, plan.Reason);
-        return StairRun.FromPlan(new Vector2(x, 0f), new Vector2(x, 40f), 2f, plan);
+        return StairRun.FromPlan(new Vector2(x, 0f), new Vector2(x, 40f), StairWidth.TwoStairsMetres, plan);
     }
 
     private static StairRun Added(float x)
@@ -326,7 +326,7 @@ public sealed class StaircasesNearChangesTests : IDisposable
         // One more, carrying on from the first where it ends.
         StairPlan on = StairLayout.Build(new Vector2(0f, 40f), new Vector2(0f, 80f), (_, z) => 60f + 0.5f * (z - 40f));
         Assert.True(on.Reached, on.Reason);
-        StairRun next = StairRun.FromPlan(new Vector2(0f, 40f), new Vector2(0f, 80f), 2f, on);
+        StairRun next = StairRun.FromPlan(new Vector2(0f, 40f), new Vector2(0f, 80f), StairWidth.TwoStairsMetres, on);
         StairStructures.Add(next);
         StairStructures.Dressing = _dressing;
         string[] alone = Said(StairStructures.Runs.SelectMany(run => StairStructures.PlanRun(run, _world)));

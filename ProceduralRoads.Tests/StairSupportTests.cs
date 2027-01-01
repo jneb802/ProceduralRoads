@@ -7,7 +7,7 @@ using Xunit;
 namespace ProceduralRoads.Tests;
 
 /// <summary>
-/// What holds a staircase up (StairSupport, one owner), against hand-built 2x2 prototypes: a wall in
+/// What holds a staircase up (StairSupport, one owner), against hand-built prototypes of 2x2 pieces laid as 4 m rows: a wall in
 /// running bond under the downhill half up to 4.5 m, an arch off the slope above that, corbels out to about 6 m, refused
 /// past it, and black marble's stepped cornices down to the ground. The search prices a piece by the same choice the kit
 /// lays at first build.
@@ -16,8 +16,15 @@ public class StairSupportTests
 {
     private static readonly StairKit Stone = StairKit.Stone, Marble = StairKit.BlackMarble;
 
-    /// <summary>A stair climbing +z (heading 0) from (0, 0) with its underside at <paramref name="base_"/>.</summary>
-    private static StairSupport.Walk Stair(float base_, float z = 0f) => new(new Vector2(0f, z), 0f, 2f, 2f, base_, true, 0f);
+    /// <summary>A 4 m row of stairs (two 2 m lanes, x -2..2) climbing +z (heading 0) from (0, 0) with its underside at <paramref name="base_"/>.</summary>
+    private static StairSupport.Walk Stair(float base_, float z = 0f) => new(new Vector2(0f, z), 0f, 2f, 4f, base_, true, 0f);
+
+    /// <summary>A row of two stairs, a 4 m staircase's two 2 m lanes (x -1 and +1), climbing +z with their feet at <paramref name="y"/>, their middles at <paramref name="z"/>.</summary>
+    private static List<StructurePiece> Row(StairKit kit, float y, float z = 1f) => new()
+    {
+        new() { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(-1f, y, z), YawDegrees = 180f },
+        new() { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(1f, y, z), YawDegrees = 180f },
+    };
 
     /// <summary>Ground rising to the west (-x, the left of a stair climbing +z): flat at <paramref name="low"/> east of
     /// <paramref name="wallAt"/>, a face rising <paramref name="grade"/> a metre westward from it.</summary>
@@ -72,38 +79,45 @@ public class StairSupportTests
     [Fact]
     public void AStairTooHighForAWallIsHeldByAnArchOrCorbelsOutToTheirLastCourseThenRefused()
     {
-        // 20 m of air under the east edge; the cliff further and further west. The arch's tall end is 1 m out from the
-        // stair's centre line, each corbel course's 2 m further: 3, 5 and 7 m (StairSupport.StoneCourses, four courses).
-        StairSupport.Choice arch = StairSupport.Choose(Stone, Stair(30f), Cliff(-0.9f));
+        // 20 m of air under the east edge of a 4 m row; the cliff further and further west. The row is held by its east (downhill)
+        // lane, the west lane standing in the slope: the arch's tall end is 1 m out from that lane's centre line (x = 1), each
+        // corbel course's 2 m further, at x = 0, -2, -4 and -6 (StairSupport.StoneCourses, four courses).
+        StairSupport.Choice arch = StairSupport.Choose(Stone, Stair(30f), Cliff(0.1f));
         Assert.Equal(StairSupport.Style.Arch, arch.Style);
         Assert.Equal(-1, arch.Side);
         Assert.Equal(1, arch.Courses);
-        StairSupport.Choice corbel = StairSupport.Choose(Stone, Stair(30f), Cliff(-2.9f));
+        StairSupport.Choice corbel = StairSupport.Choose(Stone, Stair(30f), Cliff(-1.9f));
         Assert.Equal(2, corbel.Courses);
         Assert.True(corbel.Price > arch.Price);
-        StairSupport.Choice far = StairSupport.Choose(Stone, Stair(30f), Cliff(-4.9f));
+        StairSupport.Choice far = StairSupport.Choose(Stone, Stair(30f), Cliff(-3.9f));
         Assert.Equal(3, far.Courses);
         Assert.False(far.Refused);
-        StairSupport.Choice last = StairSupport.Choose(Stone, Stair(30f), Cliff(-6.9f));
+        StairSupport.Choice last = StairSupport.Choose(Stone, Stair(30f), Cliff(-5.9f));
         Assert.Equal(StairSupport.StoneCourses, last.Courses);
         Assert.False(last.Refused);
-        StairSupport.Choice refused = StairSupport.Choose(Stone, Stair(30f), Cliff(-8.9f));
+        StairSupport.Choice refused = StairSupport.Choose(Stone, Stair(30f), Cliff(-7.9f));
         Assert.True(refused.Refused);
     }
 
     [Fact]
     public void ABlockAndAnArchAreLaidUnderBothHalvesOfTheStairWithTheirTallEndsInTheSlope()
     {
-        var stair = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 30f, 1f), YawDegrees = 180f };
-        Func<float, float, float> ground = Cliff(-0.9f);
-        List<StructurePiece> laid = StairSupport.Lay(Stone, new List<StructurePiece> { stair }, ground, (x, z) => ground(x, z));
-        // The hand-built stone prototype: a 2x1 block 0.5 m under the stair and an arch under it; under both
-        // halves (z 0..1 and 1..2 of a stair climbing +z from z 0), so the whole 2 x 2 stair is held. The stair's
+        // A 4 m row, its west lane (x -2..0) in the slope, its east lane's west edge (x 0) on the cliff's foot: the east lane
+        // is held, the west needs nothing.
+        var stairs = new List<StructurePiece>
+        {
+            new() { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(-1f, 30f, 1f), YawDegrees = 180f },
+            new() { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(1f, 30f, 1f), YawDegrees = 180f },
+        };
+        Func<float, float, float> ground = Cliff(0.1f);
+        List<StructurePiece> laid = StairSupport.Lay(Stone, stairs, ground, (x, z) => ground(x, z), width: 4f);
+        // The hand-built stone prototype: a 2x1 block 0.5 m under the lane and an arch under it; under both
+        // halves (z 0..1 and 1..2 of a stair climbing +z from z 0), so the whole 2 x 2 lane is held. The stair's
         // underside is flat (its bottom snap points are at its foot's height at both ends), so both blocks meet it.
         var blocks = laid.Where(p => p.Prefab == "stone_wall_2x1").OrderBy(p => p.Position.z).ToList();
         var arches = laid.Where(p => p.Prefab == "stone_arch").OrderBy(p => p.Position.z).ToList();
-        Assert.Equal(new[] { new Vector3(0f, 29.5f, 0.5f), new Vector3(0f, 29.5f, 1.5f) }, blocks.Select(p => p.Position));
-        Assert.Equal(new[] { new Vector3(0f, 28.5f, 0.5f), new Vector3(0f, 28.5f, 1.5f) }, arches.Select(p => p.Position));
+        Assert.Equal(new[] { new Vector3(1f, 29.5f, 0.5f), new Vector3(1f, 29.5f, 1.5f) }, blocks.Select(p => p.Position));
+        Assert.Equal(new[] { new Vector3(1f, 28.5f, 0.5f), new Vector3(1f, 28.5f, 1.5f) }, arches.Select(p => p.Position));
         Assert.Equal(4, laid.Count);
         // Their tall ends (local +x) toward the slope (-x).
         Assert.All(arches, arch => Assert.True(StairLayout.Right(arch.YawDegrees).x < -0.99f, $"arch yaw {arch.YawDegrees}"));
@@ -114,12 +128,12 @@ public class StairSupportTests
     {
         // The slope a metre off beside the stair's lower half (z 0..1), past the corbels' reach (their last course 7 m out)
         // beside its upper half: the search prices both halves as the kit lays them, so it refuses the stair.
-        Func<float, float, float> near = Cliff(-0.9f), far = Cliff(-8.9f);
+        Func<float, float, float> near = Cliff(0.1f), far = Cliff(-7.9f);
         Func<float, float, float> ground = (x, z) => z < 1f ? near(x, z) : far(x, z);
         Assert.False(StairSupport.Choose(Stone, Stair(30f), near).Refused);
         Assert.True(StairSupport.Choose(Stone, Stair(30f), ground).Refused);
         // The upper half's own reach sets the courses: corbels out beside it, the arch alone beside the lower half.
-        Func<float, float, float> corbel = Cliff(-2.9f);
+        Func<float, float, float> corbel = Cliff(-1.9f);
         StairSupport.Choice c = StairSupport.Choose(Stone, Stair(30f), (x, z) => z < 1f ? near(x, z) : corbel(x, z));
         Assert.Equal(2, c.Courses);
     }
@@ -157,10 +171,14 @@ public class StairSupportTests
         // arch's first course hanging in the air, nor black marble's every cornice course down to the support ceiling.
         StairKit kit = StairKit.Named(kitName)!;
         Func<float, float, float> ground = (x, z) => 10f;
-        var stair = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(0f, 40f, 1f), YawDegrees = 180f };
-        Assert.True(StairSupport.Choose(kit, StairSupport.WalkOf(stair, kit)!.Value, ground).Refused);
+        var row = new List<StructurePiece>
+        {
+            new() { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(-1f, 40f, 1f), YawDegrees = 180f },
+            new() { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(1f, 40f, 1f), YawDegrees = 180f },
+        };
+        Assert.True(StairSupport.Choose(kit, StairLanes.Joined(row.Select(p => StairSupport.WalkOf(p, kit)!.Value).ToList(), new List<int> { 0, 1 }), ground).Refused);
         int before = StairSupport.Unheld;
-        List<StructurePiece> laid = StairSupport.Lay(kit, new List<StructurePiece> { stair }, ground, (x, z) => 10f);
+        List<StructurePiece> laid = StairSupport.Lay(kit, row, ground, (x, z) => 10f, width: 4f);
         Assert.Empty(laid);
         Assert.True(StairSupport.Unheld > before);
     }
@@ -184,7 +202,7 @@ public class StairSupportTests
         {
             StairSupport.Choose(Stone, Stair(20f), cliff);
             StairSupport.Choose(Marble, Stair(20f), cliff);
-            StairSupport.Choose(Marble, new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 2f, 20f, false, Marble.FloorThickness), cliff);
+            StairSupport.Choose(Marble, new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 4f, 20f, false, Marble.FloorThickness), cliff);
             foreach (FillerPiece f in StairFiller.Around(0f, 2, StairWidth.TwoStairsMetres, false, Stone.Fillers)) StairFiller.At(f, new Vector2(i, 0f));
         }
         Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
@@ -197,8 +215,8 @@ public class StairSupportTests
     [Fact]
     public void AWalksSurfaceIsOneFormulaByTheThicknessAsked()
     {
-        var floor = new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 2f, 10f, false, Stone.FloorThickness);
-        var stair = new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 2f, 10f, true, 0f);
+        var floor = new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 4f, 10f, false, Stone.FloorThickness);
+        var stair = new StairSupport.Walk(new Vector2(0f, 0f), 0f, 2f, 4f, 10f, true, 0f);
         Assert.Equal(10f + Stone.FloorThickness, floor.Walking(1f));
         Assert.Equal(floor.Walking(1f), floor.Surface(1f, Stone));
         Assert.Equal(10f + Marble.FloorThickness, floor.Surface(1f, Marble));
@@ -213,10 +231,10 @@ public class StairSupportTests
         // drop with nothing within reach, not laid, as no finish lays a row the kit cannot hold up.
         Func<float, float, float> flat = (x, z) => 10f;
         var onGround = new StairPlan { Kit = Stone.Name };
-        Assert.True(StairLayout.AddFloorRow(onGround, new Vector2(0f, 0f), 0f, 10.5f, flat, 2f));
+        Assert.True(StairLayout.AddFloorRow(onGround, new Vector2(0f, 0f), 0f, 10.5f, flat, 4f));
         Assert.NotEmpty(onGround.Pieces);
         var overDrop = new StairPlan { Kit = Stone.Name };
-        Assert.False(StairLayout.AddFloorRow(overDrop, new Vector2(0f, 0f), 0f, 40f, flat, 2f));
+        Assert.False(StairLayout.AddFloorRow(overDrop, new Vector2(0f, 0f), 0f, 40f, flat, 4f));
         Assert.Empty(overDrop.Pieces);
         Assert.Equal(0, overDrop.Landings);
     }
@@ -224,16 +242,13 @@ public class StairSupportTests
     [Fact]
     public void WhatTheKitCannotHoldUpIsSaidWhereItIsAndCountedUntilTheNextGeneration()
     {
-        // A stair 30 m over the ground, nothing within reach: left unheld, said at the middle of its underside.
+        // A 4 m row 30 m over the ground, nothing within reach: each lane left unheld, said at the middle of its underside.
         var shortfall = new StairSupport.Shortfall();
-        var floating = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 40f, 1f), YawDegrees = 180f };
-        StairSupport.Lay(Stone, new List<StructurePiece> { floating }, (x, z) => 10f, (x, z) => 10f, shortfall);
-        Vector3 unheld = Assert.Single(shortfall.Unheld);
-        Assert.Equal(new Vector3(0f, 40f, 1f), unheld);
-        // A stair 4 m over the ground beside a face, walled, over a cut 34 m deep: its wall stops at the most courses, said at
+        StairSupport.Lay(Stone, Row(Stone, 40f), (x, z) => 10f, (x, z) => 10f, shortfall, width: 4f);
+        Assert.Equal(new[] { new Vector3(-1f, 40f, 1f), new Vector3(1f, 40f, 1f) }, shortfall.Unheld.OrderBy(p => p.x));
+        // A row 4 m over the ground beside a face, walled, over a cut 34 m deep: its wall stops at the most courses, said at
         // each short cell's lowest course.
-        var walled = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 14f, 1f), YawDegrees = 180f };
-        StairSupport.Lay(Stone, new List<StructurePiece> { walled }, (x, z) => x < -1.2f ? 50f : 10f, (x, z) => -20f, shortfall);
+        StairSupport.Lay(Stone, Row(Stone, 14f), (x, z) => x < -2.2f ? 50f : 10f, (x, z) => -20f, shortfall, width: 4f);
         Assert.NotEmpty(shortfall.ShortWalls);
         Assert.All(shortfall.ShortWalls, p => Assert.Equal(14f - StairSupport.MostCourses, p.y, 3));
         Assert.True(StairSupport.Unheld > 0 && StairSupport.ShortWalls > 0);
@@ -256,8 +271,8 @@ public class StairSupportTests
         var world = new LevelGround();
         using var scope = new Valheim.Testing.Doubles.ValheimWorldScope();
         scope.WithWorld(world);
-        var run = new StairRun { From = new Vector2(0f, -4f), To = new Vector2(0f, 2f), Width = 2f, Kit = Stone };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 40f, 1f), YawDegrees = 180f });
+        var run = new StairRun { From = new Vector2(0f, -4f), To = new Vector2(0f, 2f), Width = StairWidth.TwoStairsMetres, Kit = Stone };
+        run.Pieces.AddRange(Row(Stone, 40f));
         var log = new List<string>();
         BepInEx.Logging.ManualLogSource.Captured = log;
         try
@@ -268,7 +283,7 @@ public class StairSupportTests
         finally { BepInEx.Logging.ManualLogSource.Captured = null; }
         string said = Assert.Single(log, w => w.StartsWith("[STAIRS] staircase"));
         Assert.Contains("stone (0.0, -4.0) -> (0.0, 2.0)", said);
-        Assert.Contains("1 walking piece(s) with nothing within reach to hold them up, left unheld at (0.0, 40.0, 1.0)", said);
+        Assert.Contains("2 walking piece(s) with nothing within reach to hold them up, left unheld at (-1.0, 40.0, 1.0)", said);
     }
 
     [Fact]
@@ -302,40 +317,42 @@ public class StairSupportTests
     [Fact]
     public void AStraightRunIsWalledUnderItsDownhillHalfInRunningBond()
     {
-        // Four stairs climbing +z, a metre a stair, over flat ground at 0 with a face rising west: walls 1-4 m tall.
-        var stairs = new List<StructurePiece>();
-        for (int i = 0; i < 4; i++)
-            stairs.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 1f + i, 1f + 2f * i), YawDegrees = 180f });
-        Func<float, float, float> ground = (x, z) => x < -1.2f ? 50f : 0.3f;
-        List<StructurePiece> laid = StairSupport.Lay(Stone, stairs, ground, (x, z) => ground(x, z));
+        // Four rows climbing +z, a metre a row, over flat ground at 0 with a face rising west: walls 1-4 m tall under each lane.
+        List<StructurePiece> stairs = FourRows();
+        Func<float, float, float> ground = (x, z) => x < -2.2f ? 50f : 0.3f;
+        List<StructurePiece> laid = StairSupport.Lay(Stone, stairs, ground, (x, z) => ground(x, z), width: 4f);
         Assert.NotEmpty(laid);
-        // All under the downhill (east) half: x 0..1, centred 0.5.
-        Assert.All(laid, p => Assert.Equal(0.5f, p.Position.x, 3));
+        // Each lane walled under its downhill (east) half: x -1..0 and 1..2, centred -0.5 and 1.5.
+        Assert.All(laid, p => Assert.True(Mathf.Abs(p.Position.x + 0.5f) < 1e-3f || Mathf.Abs(p.Position.x - 1.5f) < 1e-3f, $"{p.Prefab} at {p.Position}"));
         Assert.All(laid, p => Assert.StartsWith("stone_wall_", p.Prefab));
-        // Every metre along is walled from its stair's underside down into the ground, and no course is wholly under it.
-        for (int cell = 0; cell < 8; cell++)
+        foreach (float lane in new[] { -0.5f, 1.5f })
         {
-            float top = 1f + cell / 2;
-            var column = laid.Where(p => Covers(p, cell + 0.5f)).ToList();
-            Assert.Equal(top - 0.5f, column.Max(p => p.Position.y), 3);
-            Assert.True(column.Min(p => p.Position.y) - 0.5f <= 0.3f - StairSupport.Bury + 1e-3f, $"cell {cell} ends at {column.Min(p => p.Position.y) - 0.5f}");
-            Assert.True(column.Min(p => p.Position.y) + 0.5f > 0.3f);
-        }
-        // Courses alternate where their stretchers' joints fall (running bond): no joint lines up with the one below.
-        foreach (var course in laid.GroupBy(p => Mathf.RoundToInt(p.Position.y * 2f)))
-        {
-            var below = laid.Where(p => Mathf.RoundToInt(p.Position.y * 2f) == course.Key - 2).ToList();
-            foreach (float joint in Joints(course))
-                Assert.DoesNotContain(joint, Joints(below).Where(j => j > 0.01f && j < 7.99f));
+            List<StructurePiece> wall = laid.Where(p => Mathf.Abs(p.Position.x - lane) < 1e-3f).ToList();
+            // Every metre along is walled from its stair's underside down into the ground, and no course is wholly under it.
+            for (int cell = 0; cell < 8; cell++)
+            {
+                float top = 1f + cell / 2;
+                var column = wall.Where(p => Covers(p, cell + 0.5f)).ToList();
+                Assert.Equal(top - 0.5f, column.Max(p => p.Position.y), 3);
+                Assert.True(column.Min(p => p.Position.y) - 0.5f <= 0.3f - StairSupport.Bury + 1e-3f, $"lane {lane} cell {cell} ends at {column.Min(p => p.Position.y) - 0.5f}");
+                Assert.True(column.Min(p => p.Position.y) + 0.5f > 0.3f);
+            }
+            // Courses alternate where their stretchers' joints fall (running bond): no joint lines up with the one below.
+            foreach (var course in wall.GroupBy(p => Mathf.RoundToInt(p.Position.y * 2f)))
+            {
+                var below = wall.Where(p => Mathf.RoundToInt(p.Position.y * 2f) == course.Key - 2).ToList();
+                foreach (float joint in Joints(course))
+                    Assert.DoesNotContain(joint, Joints(below).Where(j => j > 0.01f && j < 7.99f));
+            }
         }
     }
 
-    /// <summary>Four stairs climbing +z a metre a stair from z 0, their underside 1-4 m, at x -1..1.</summary>
-    private static List<StructurePiece> FourStairs()
+    /// <summary>Four rows of two stairs (a 4 m staircase's lanes, x -1 and +1) climbing +z a metre a row from z 0, their underside 1-4 m, at x -2..2.</summary>
+    private static List<StructurePiece> FourRows()
     {
         var stairs = new List<StructurePiece>();
         for (int i = 0; i < 4; i++)
-            stairs.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 1f + i, 1f + 2f * i), YawDegrees = 180f });
+            stairs.AddRange(Row(Stone, 1f + i, 1f + 2f * i));
         return stairs;
     }
 
@@ -345,8 +362,8 @@ public class StairSupportTests
         // The finished ground is not known at the terrain's vertices along z 3 (inside a location's footprint whose levelling
         // is not known, as RoadTerrainModifier.FinishedGround answers there), so under z 2..4: those metres are left
         // unwalled, not walled 8 m down through whatever the location leaves; the rest walled as ever.
-        Func<float, float, float> ground = (x, z) => x < -1.2f ? 50f : 0.3f;
-        List<StructurePiece> laid = StairSupport.Lay(Stone, FourStairs(), ground, (x, z) => z == 3 ? float.NaN : ground(x, z));
+        Func<float, float, float> ground = (x, z) => x < -2.2f ? 50f : 0.3f;
+        List<StructurePiece> laid = StairSupport.Lay(Stone, FourRows(), ground, (x, z) => z == 3 ? float.NaN : ground(x, z), width: 4f);
         for (int cell = 0; cell < 8; cell++)
         {
             var column = laid.Where(p => Covers(p, cell + 0.5f)).ToList();
@@ -362,35 +379,37 @@ public class StairSupportTests
     [Fact]
     public void AWallReachesTheFinishedGroundBelowARoadsCut()
     {
-        // 3.7 m of air over the natural ground under the stair's downhill edge, walled; a road's cut beside it lowers the
-        // finished ground 5 m (earthwork cuts up to 8 m): the wall stands down to that, 9 courses under the underside.
-        Func<float, float, float> natural = (x, z) => x < -1.2f ? 50f : 10f - 3.7f;
-        Func<float, float, float> finished = (x, z) => natural(x, z) - (x > -1.2f ? 5f : 0f);
-        var stair = new List<StructurePiece> { new() { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 10f, 1f), YawDegrees = 180f } };
-        Assert.Equal(StairSupport.Style.Wall, StairSupport.Choose(Stone, StairSupport.WalkOf(stair[0], Stone)!.Value, natural).Style);
-        List<StructurePiece> laid = StairSupport.Lay(Stone, stair, natural, (x, z) => finished(x, z));
-        for (int cell = 0; cell < 2; cell++)
-        {
-            var column = laid.Where(p => Covers(p, cell + 0.5f)).ToList();
-            Assert.Equal(9.5f, column.Max(p => p.Position.y), 3);
-            float bottom = column.Min(p => p.Position.y) - 0.5f;
-            Assert.True(bottom <= 1.3f - StairSupport.Bury + 1e-3f, $"cell {cell} ends at {bottom}, the finished ground at 1.3");
-            Assert.True(bottom + 1f > 1.3f, $"cell {cell} has a course wholly under the ground");
-        }
+        // 3.7 m of air over the natural ground under the row's downhill edge, each lane walled; a road's cut beside it lowers the
+        // finished ground 5 m (earthwork cuts up to 8 m): the walls stand down to that, 9 courses under the underside.
+        Func<float, float, float> natural = (x, z) => x < -2.2f ? 50f : 10f - 3.7f;
+        Func<float, float, float> finished = (x, z) => natural(x, z) - (x > -2.2f ? 5f : 0f);
+        List<StructurePiece> row = Row(Stone, 10f);
+        Assert.Equal(StairSupport.Style.Wall, StairSupport.Choose(Stone, Stair(10f), natural).Style);
+        List<StructurePiece> laid = StairSupport.Lay(Stone, row, natural, (x, z) => finished(x, z), width: 4f);
+        foreach (float lane in new[] { -0.5f, 1.5f })
+            for (int cell = 0; cell < 2; cell++)
+            {
+                var column = laid.Where(p => Mathf.Abs(p.Position.x - lane) < 1e-3f && Covers(p, cell + 0.5f)).ToList();
+                Assert.Equal(9.5f, column.Max(p => p.Position.y), 3);
+                float bottom = column.Min(p => p.Position.y) - 0.5f;
+                Assert.True(bottom <= 1.3f - StairSupport.Bury + 1e-3f, $"lane {lane} cell {cell} ends at {bottom}, the finished ground at 1.3");
+                Assert.True(bottom + 1f > 1.3f, $"lane {lane} cell {cell} has a course wholly under the ground");
+            }
     }
 
     /// <summary>
-    /// The style a piece is held by is chosen on the ground its layout was searched on (the cliff 0.9 m off its edge: an
+    /// The style a row is held by is chosen on the ground its layout was searched on (the cliff at its downhill lane's edge: an
     /// arch), but what is laid reaches the finished ground: a road's cut takes the cliff 2 m back, and the arch is carried
     /// out on a corbel course to it, both halves, where on the planning ground it stopped with its tall end over the cut.
     /// </summary>
     [Fact]
     public void AnArchIsCarriedOutToTheFinishedGroundPastARoadsCut()
     {
-        Func<float, float, float> natural = Cliff(-0.9f), finished = Cliff(-2.9f);
-        var stair = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 30f, 1f), YawDegrees = 180f };
-        Assert.Equal(1, StairSupport.Choose(Stone, StairSupport.WalkOf(stair, Stone)!.Value, natural).Courses);
-        List<StructurePiece> laid = Stone.Dress(new StairRun { Pieces = { stair } }, natural, (x, z) => finished(x, z), false);
+        Func<float, float, float> natural = Cliff(0.1f), finished = Cliff(-1.9f);
+        var run = new StairRun { Width = StairWidth.TwoStairsMetres };
+        run.Pieces.AddRange(Row(Stone, 30f));
+        Assert.Equal(1, StairSupport.Choose(Stone, Stair(30f), natural).Courses);
+        List<StructurePiece> laid = Stone.Dress(run, natural, (x, z) => finished(x, z), false);
         var arches = laid.Where(p => p.Prefab == "stone_arch").ToList();
         Assert.Equal(4, arches.Count);
         Assert.Equal(2, arches.Count(p => Mathf.Abs(p.Position.y - 27.5f) < 1e-3f));
@@ -411,23 +430,24 @@ public class StairSupportTests
     [Fact]
     public void BlackMarbleStepsItsCornicesIntoTheSlopeDownToTheGround()
     {
-        // 6 m of air under the stair's east edge; west of x = -1 a bank 2 m under the stair, rising west two metres a metre, which
+        // 6 m of air under the row's east edge; west of x = -2 a bank 2 m under the stair, rising west two metres a metre, which
         // the column backs onto from its top course (a column standing free of the slope is straight: StairStraightColumnTests).
-        Func<float, float, float> ground = (x, z) => x > -1f ? 4f : 8f + 2f * (-1f - x);
+        Func<float, float, float> ground = (x, z) => x > -2f ? 4f : 8f + 2f * (-2f - x);
         StairSupport.Choice c = StairSupport.Choose(Marble, Stair(10f), ground);
         Assert.Equal(StairSupport.Style.Cornice, c.Style);
         Assert.Equal(-1, c.Side);
-        var stair = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Marble.Stair, Position = new Vector3(0f, 10f, 1f), YawDegrees = 180f };
-        List<StructurePiece> laid = StairSupport.Lay(Marble, new List<StructurePiece> { stair }, ground, (x, z) => ground(x, z));
-        // The hand-built black marble prototype: a 2x1x1 under the stair's lower half 0.5 m down, and cornice columns under both halves,
-        // each course 2 m lower and 1 m further west.
-        Assert.Contains(laid, p => p.Prefab == "blackmarble_2x1x1" && Vector3.Distance(p.Position, new Vector3(0f, 9.5f, 0.5f)) < 0.001f);
+        List<StructurePiece> row = Row(Marble, 10f);
+        List<StructurePiece> laid = StairSupport.Lay(Marble, row, ground, (x, z) => ground(x, z), width: 4f);
+        // The hand-built black marble prototype: under the downhill (east) lane a 2x1x1 under the stair's lower half 0.5 m down, and cornice columns under both halves,
+        // each course 2 m lower and 1 m further west; the inside (west) lane is walled under its uphill half, down onto them.
+        Assert.Contains(laid, p => p.Prefab == "blackmarble_2x1x1" && Vector3.Distance(p.Position, new Vector3(1f, 9.5f, 0.5f)) < 0.001f);
+        Assert.Contains(laid, p => p.Prefab == "blackmarble_2x1x1" && Vector3.Distance(p.Position, new Vector3(-1.5f, 9.5f, 1f)) < 0.001f);
         var upper = laid.Where(p => p.Prefab == "blackmarble_out_1" && Math.Abs(p.Position.z - 1.5f) < 0.01f).OrderByDescending(p => p.Position.y).ToList();
         Assert.True(upper.Count >= 2);
         for (int i = 0; i < upper.Count; i++)
         {
             Assert.Equal(9f - 2f * i, upper[i].Position.y, 3);
-            Assert.Equal(-i, upper[i].Position.x, 3);
+            Assert.Equal(1f - i, upper[i].Position.x, 3);
         }
         // The lowest course's 1 m block (on its wall side) is in the ground.
         StructurePiece lowest = upper[upper.Count - 1];
@@ -438,13 +458,26 @@ public class StairSupportTests
     public void TheSearchPricesAPieceByTheChoiceTheKitLays()
     {
         // Search and first build call the one Choose on the natural ground: a stair the search refused is never laid, and
-        // one it priced as an arch is laid with arches.
-        Func<float, float, float> ground = Cliff(-2.9f);
+        // one it priced as an arch is laid with arches. The row as laid (two 2 m lanes) is the row the search prices.
+        var stairs = new List<StructurePiece>
+        {
+            new() { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(-1f, 30f, 1f), YawDegrees = 180f },
+            new() { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(1f, 30f, 1f), YawDegrees = 180f },
+        };
+        var walks = stairs.Select(s => StairSupport.WalkOf(s, Stone)!.Value).ToList();
+        StairSupport.Walk w = StairLanes.Joined(walks, new List<int> { 0, 1 });
+        Assert.Equal(Stair(30f), w);
+        Func<float, float, float> ground = Cliff(-1.9f);
         StairSupport.Choice c = StairSupport.Choose(Stone, Stair(30f), ground);
-        var stair = new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = Stone.Stair, Position = new Vector3(0f, 30f, 1f), YawDegrees = 180f };
-        StairSupport.Walk w = StairSupport.WalkOf(stair, Stone)!.Value;
+        Assert.Equal(StairSupport.Style.Arch, c.Style);
         Assert.Equal(c.Style, StairSupport.Choose(Stone, w, ground).Style);
         Assert.Equal(c.Price, StairSupport.Choose(Stone, w, ground).Price);
+        List<StructurePiece> laid = StairSupport.Lay(Stone, stairs, ground, (x, z) => ground(x, z), width: 4f);
+        Assert.Contains(laid, p => p.Prefab == "stone_arch");
+        // A row the search refuses has nothing laid under its refused (east) lane.
+        Func<float, float, float> tooFar = Cliff(-7.9f);
+        Assert.True(StairSupport.Choose(Stone, w, tooFar).Refused);
+        Assert.DoesNotContain(StairSupport.Lay(Stone, stairs, tooFar, (x, z) => tooFar(x, z), width: 4f), p => p.Position.x > 0f);
     }
 
     [Fact]
@@ -452,7 +485,7 @@ public class StairSupportTests
     {
         var (plan, ground) = StairLayoutTests.Face.Value;
         Assert.True(plan.Reached, plan.Reason);
-        StairRun run = StairRun.FromPlan(new Vector2(-2061.41f, 1504.82f), new Vector2(-2125f, 1460f), 2f, plan, Stone);
+        StairRun run = StairRun.FromPlan(new Vector2(-2061.41f, 1504.82f), new Vector2(-2125f, 1460f), StairWidth.TwoStairsMetres, plan, Stone);
         List<StructurePiece> dressed = Stone.Dress(run, ground, (x, z) => ground(x, z));
         List<StructurePiece> supports = dressed.Where(p => p.Kind == StructurePieceKind.StairSupport).ToList();
         Assert.NotEmpty(supports);
@@ -605,17 +638,24 @@ public class StoneArchTurnTests
     {
         kit ??= Stone;
         float t = StairLayout.Wrap(180f + turn), inside = Math.Sign(turn);
-        Vector2 pivot = new Vector2(0f, -6f) + StairLayout.Right(180f) * inside;
+        Vector2 pivot = new Vector2(0f, -6f) + StairLayout.Right(180f) * inside * (StairWidth.TwoStairsMetres / 2f);
         Func<float, float, float> before = Face(pivot, StairLayout.Right(180f) * inside, 0.6f, 10f), after = Face(pivot, StairLayout.Right(t) * inside, 0.6f, 10f);
         Func<float, float, float> ground = (x, z) => Mathf.Min(before(x, z), after(x, z));
         StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 30f, new[] { 180f, 180f, 180f, t, t, t }, kit, ground);
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, kit);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, kit);
         return (run, kit.Dress(run, ground, (x, z) => ground(x, z), false), ground);
+    }
+
+    /// <summary>The rows of <paramref name="run"/>'s stairs, each as one walk across its lanes.</summary>
+    private static List<StairSupport.Walk> Rows(StairRun run, StairKit kit)
+    {
+        List<StairSupport.Walk> steps = run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).Select(p => StairSupport.WalkOf(p, kit)!.Value).ToList();
+        return StairLanes.Rows(steps, run.Width).Select(row => StairLanes.Joined(steps, row)).ToList();
     }
 
     /// <summary>Black marble through a turn (the staircase from 1768,6960 to 1712,6920): the 2x1x1 block under
     /// the first stair past the turn shares the turn's 2 x 1 filler's corner just as stone's does, and was left out by the
-    /// same test (<see cref="StairSupport.Lay"/>); every stair has its block and the top course of both cornice columns.</summary>
+    /// same test (<see cref="StairSupport.Lay"/>); every 4 m row has its block and the top course of both cornice columns under its outside lane.</summary>
     [Theory]
     [InlineData(22.5f)]
     [InlineData(45f)]
@@ -627,15 +667,18 @@ public class StoneArchTurnTests
         var (run, dressed, ground) = Flight(turn, kit);
         var supports = dressed.Where(p => p.Kind == StructurePieceKind.StairSupport).ToList();
         bool Has(string prefab, Vector2 at, float y) => supports.Any(b => b.Prefab == prefab && Vector3.Distance(b.Position, new Vector3(at.x, y, at.y)) < 0.01f);
-        foreach (StructurePiece stair in run.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep))
+        List<StairSupport.Walk> rows = Rows(run, kit);
+        Assert.Equal(6, rows.Count);
+        foreach (StairSupport.Walk w in rows)
         {
-            StairSupport.Walk w = StairSupport.WalkOf(stair, kit)!.Value;
             StairSupport.Choice c = StairSupport.Choose(kit, w, ground);
             Assert.Equal(StairSupport.Style.Cornice, c.Style);
-            Assert.False(c.Refused, $"stair at {stair.Position}");
-            Assert.True(Has("blackmarble_2x1x1", w.At(0.5f, 0f), w.Underside - 0.5f), $"stair at {stair.Position} yaw {stair.YawDegrees}: no block under its lower half");
-            Assert.True(Has("blackmarble_out_1", w.At(1.5f, 0f), w.Underside - 1f), $"stair at {stair.Position} yaw {stair.YawDegrees}: no cornice under its upper half");
-            Assert.True(Has("blackmarble_out_1", w.At(0.5f, 0f), w.Underside - 2f), $"stair at {stair.Position} yaw {stair.YawDegrees}: no cornice under its block");
+            Assert.False(c.Refused, $"row at {w.Back}");
+            // The cornice columns stand under the row's outside (downhill) lane, the side off the wall.
+            float outside = -c.Side * StairLayout.PieceRun / 2f;
+            Assert.True(Has("blackmarble_2x1x1", w.At(0.5f, outside), w.Underside - 0.5f), $"row at {w.Back} heading {w.Heading}: no block under its lower half");
+            Assert.True(Has("blackmarble_out_1", w.At(1.5f, outside), w.Underside - 1f), $"row at {w.Back} heading {w.Heading}: no cornice under its upper half");
+            Assert.True(Has("blackmarble_out_1", w.At(0.5f, outside), w.Underside - 2f), $"row at {w.Back} heading {w.Heading}: no cornice under its block");
         }
         AssertNoSupportStandsInAWalkedPiece(kit, dressed);
     }
@@ -758,7 +801,7 @@ public class CorniceUnderFillerTests
         Func<float, float, float> ground = (x, z) => 16f + 2f * x;
         StairSupport.Walk w = StairSupport.WalkOf(filler, kit)!.Value;
         Assert.Equal(1f, w.Across, 3);
-        List<StructurePiece> laid = StairSupport.Lay(kit, new List<StructurePiece> { filler }, ground, (x, z) => ground(x, z));
+        List<StructurePiece> laid = StairSupport.Lay(kit, new List<StructurePiece> { filler }, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
         StructurePiece top = laid.Where(p => p.Prefab == "blackmarble_out_1").OrderByDescending(p => p.Position.y).First();
         // Its top (origin + 1 m) meets the block's bottom.
         Assert.Equal(w.Underside, top.Position.y + 1f, 3);
@@ -780,7 +823,7 @@ public class CorniceUnderFillerTests
         StairSupport.Walk w = StairSupport.WalkOf(filler, kit)!.Value;
         Assert.Equal(1f, w.Across, 3);
         Assert.Equal(StairSupport.Style.Arch, StairSupport.Choose(kit, w, ground).Style);
-        List<StructurePiece> laid = StairSupport.Lay(kit, new List<StructurePiece> { filler }, ground, (x, z) => ground(x, z));
+        List<StructurePiece> laid = StairSupport.Lay(kit, new List<StructurePiece> { filler }, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
         float wallSide = 0.5f * Math.Sign(Vector2.Dot(new Vector2(1f, 0f), w.Right));
         foreach (string prefab in new[] { "stone_wall_2x1", "stone_arch" })
         {
@@ -814,113 +857,146 @@ public class BlackMarbleCornerTests
         }).ToList();
 
     /// <summary>
-    /// A staircase at -9323,-790, as laid in game: a stair west, one turned to 292.5, the switchback's landing two floors
-    /// across (the outer corner floor where the stair arrives, the other on its wall side), and the flight back down
-    /// south-east. The slope rises to the south-south-west, the floors' left (wall) side. The kit held the corner floor on
-    /// two straight cornices a course, two courses down; by hand the top course was replaced with one blackmarble_outcorner,
-    /// centred under the floor, its top at the floor's underside, turned 292.5 so its overhangs face the floor's open
-    /// downhill side and its open far end. The floor beside it keeps its straight cornices as the kit laid them.
+    /// A 4 m staircase as the layout lays it: walked down from its top (heading <paramref name="topHeading"/>) by
+    /// <paramref name="moves"/> as the search makes them (StairLayout.LayDownForTests: "s" a stair row, "s±N" one turned N heading
+    /// steps, "f" a floor row, "q±1" a floor row off the square's side, "o±1,0" a stair row off it) and emitted turned round
+    /// into the climb, placed so that the far floor on the <paramref name="downhill"/> side (+1 right, -1 left, of
+    /// <paramref name="heading"/>, the way the staircase climbs onto it) of the first square it climbs onto stands at
+    /// <paramref name="corner"/>; over <paramref name="ground"/>.
+    /// </summary>
+    internal static List<StructurePiece> Laid(StairKit kit, float topHeading, string[] moves, float heading, int downhill, Vector3 corner,
+        Func<float, float, float> ground)
+    {
+        StairPlan Plan(Vector2 top, float height, Func<float, float, float> g) =>
+            StairLayout.LayDownForTests(new StairContinuation(top, topHeading, height, StairPieceKind.Stair, 1), moves, StairWidth.TwoStairsMetres, kit, g);
+        StairPlan probe = Plan(new Vector2(0f, 0f), 0f, (x, z) => -1000f);
+        Vector2 toCorner = StairLayout.Forward(heading) + downhill * StairLayout.Right(heading);
+        Vector3 at = probe.Pieces.Where(p => p.Kind == StairPieceKind.Landing).Take(4)
+            .OrderBy(p => Vector2.Dot(new Vector2(p.Position.x, p.Position.z), toCorner)).Last().Position;
+        Vector3 off = corner - at;
+        StairPlan plan = Plan(new Vector2(off.x, off.z), off.y, ground);
+        return StairRun.FromPlan(new Vector2(off.x, off.z), new Vector2(corner.x, corner.z), StairWidth.TwoStairsMetres, plan, kit).Pieces;
+    }
+
+    /// <summary>The floor of <paramref name="walking"/> centred at (<paramref name="x"/>, <paramref name="z"/>).</summary>
+    internal static StructurePiece FloorAt(IEnumerable<StructurePiece> walking, float x, float z) =>
+        walking.Single(p => p.Kind is StructurePieceKind.StairFloor or StructurePieceKind.StairFiller
+            && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(x, z)) < 0.01f);
+
+    /// <summary>
+    /// A staircase at -9323,-790 (in game: a stair west, one turned to 292.5, the switchback's landing two floors across, the
+    /// corner floor at -9322.984,105.775,-789.888 where the stair arrives, the other at -9323.750,-791.735 on its wall side,
+    /// and the flight back down south-east), laid as the layout lays its 180 at 4 m: the stair west and the stair row turned
+    /// to 292.5 onto a square of four floors, a second square beside it on its wall side, the flight back off that one's side.
+    /// The first square's far row is the landing's two floors in game. The slope rises to the south-south-west, the floors'
+    /// left (wall) side: a 2:1 face, 101 m under the corner floor's middle. The corner floor, open on its downhill side and
+    /// its far end, is held by a column of two blackmarble_outcorners, the top one centred under it with its top at the
+    /// floor's underside, turned 292.5 so its overhangs face those open sides (where in game one was laid by hand, at
+    /// -9322.984,104.275,-789.888), and no straight cornice; the floor beside it on its wall side keeps its straight cornices.
     /// </summary>
     [Fact]
     public void ASquareTurnsCornerFloorIsHeldByAnOutcornerAsLaidByHand()
     {
-        var walking = new List<StructurePiece>
-        {
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9318.830f, 104.275f, -791.112f, 90f),
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9321.137f, 105.275f, -790.653f, 112.5f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -9322.984f, 105.775f, -789.888f, 292.5f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -9323.750f, 105.775f, -791.735f, 292.5f),
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9321.795f, 106.275f, -793.042f, 315f),
-        };
-        // A 2:1 face rising to the floors' left, 101 m under the corner floor's middle: two cornice courses under it, one
-        // under the floor beside it, as in game.
         Vector2 corner = new(-9322.984f, -789.888f), uphill = -StairLayout.Right(292.5f);
         Func<float, float, float> ground = (x, z) => 101f + 2f * Vector2.Dot(new Vector2(x, z) - corner, uphill);
-        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
-        StairSupport.Walk floor = StairSupport.WalkOf(walking[2], Kit)!.Value;
-        StairSupport.Choice c = StairSupport.Choose(Kit, floor, ground);
-        Assert.Equal(StairSupport.Style.Cornice, c.Style);
-        Assert.Equal(2, c.Courses);
-        // The hand-laid outcorner.
+        List<StructurePiece> walking = Laid(Kit, 292.5f, new[] { "s", "f", "f", "q+1", "f", "o+1,0", "s-1" }, 292.5f, 1,
+            new Vector3(-9322.984f, 105.775f, -789.888f), ground);
+        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
+        StairSupport.Walk floor = StairSupport.WalkOf(FloorAt(walking, -9322.984f, -789.888f), Kit)!.Value;
+        // Two courses, as in game.
+        Assert.Equal(2, laid.Count(p => p.Prefab == "blackmarble_outcorner"));
         Assert.True(Has(laid, "blackmarble_outcorner", new Vector3(-9322.984f, 104.275f, -789.888f), 292.5f),
-            "no blackmarble_outcorner at (-9322.984, 104.275, -789.888) yaw 292.5");
+            "no blackmarble_outcorner at (-9322.984, 104.275, -789.888) yaw 292.5: " +
+            string.Join(", ", laid.Where(p => p.Prefab == "blackmarble_outcorner").Select(p => $"{p.Position} {p.YawDegrees}")));
         // No straight cornice under the corner floor.
         Assert.Empty(StraightUnder(laid, floor));
-        // The floor beside it keeps the kit's straight cornices.
-        Assert.True(Has(laid, "blackmarble_out_1", new Vector3(-9323.288f, 104.275f, -791.927f), 292.5f));
-        Assert.True(Has(laid, "blackmarble_out_1", new Vector3(-9324.212f, 104.275f, -791.544f), 292.5f));
+        // The floor beside it on its wall side keeps the kit's straight cornices: two on its top course.
+        StairSupport.Walk beside = StairSupport.WalkOf(FloorAt(walking, -9323.750f, -791.735f), Kit)!.Value;
+        Assert.Equal(2, StraightUnder(laid, beside).Count(p => Mathf.Abs(p.Position.y + 1f - beside.Underside) < 0.01f));
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Kit, walking.Concat(laid).ToList());
     }
 
     /// <summary>
-    /// The layout's own 90 degree turn (at -9253,-804, laid as in game): a stair north-west onto a floor, the
-    /// turn's wedge a 2 x 2 floor past it, the flight off south-west from its left side. The slope rising to the south-west
-    /// (the flight climbs into it), the wedge floor is the outer corner: held by an outcorner turned as the floors, the
-    /// landing between the stair and it by straight cornices.
+    /// The layout's own 90 degree turn at -9253,-804 (in game: a stair north-west onto a floor at -9251.654,-805.152, the
+    /// turn's wedge a floor past it at -9253.068,77.775,-803.738, the flight off south-west from its left side), laid as the
+    /// layout lays it at 4 m: the stair row north-west onto a square of four floors, the flight off its left side. The slope
+    /// rising to the south-west (the flight climbs into it), the square's far floor on its downhill side (the wedge in game)
+    /// is the outer corner: held by a column of two outcorners, the top one under it turned as the floors, at
+    /// -9253.068,76.275,-803.738. The floor between the stair and it (the landing in game) is held straight: no outcorner
+    /// and no cornice under it, its columns standing free of the slope walled straight down in stacked blocks from its
+    /// underside (StairSupport.StandsFree).
     /// </summary>
     [Fact]
     public void TheWedgeFloorOfALayoutsSquareTurnIsHeldByAnOutcorner()
     {
-        var walking = new List<StructurePiece>
-        {
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9250.240f, 77.275f, -806.567f, 135f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -9251.654f, 77.775f, -805.152f, 315f),
-            Walked(StructurePieceKind.StairFiller, "blackmarble_floor", -9253.068f, 77.775f, -803.738f, 315f),
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9254.482f, 78.275f, -805.152f, 45f),
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -9255.896f, 79.275f, -806.566f, 45f),
-        };
         Vector2 corner = new(-9253.068f, -803.738f), uphill = -StairLayout.Right(315f);
         Func<float, float, float> ground = (x, z) => 73f + 2f * Vector2.Dot(new Vector2(x, z) - corner, uphill);
-        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
-        StairSupport.Walk wedge = StairSupport.WalkOf(walking[2], Kit)!.Value, landing = StairSupport.WalkOf(walking[1], Kit)!.Value;
-        Assert.Equal(2, StairSupport.Choose(Kit, wedge, ground).Courses);
+        List<StructurePiece> walking = Laid(Kit, 45f, new[] { "s", "s", "f", "f", "o+1,0" }, 315f, 1, new Vector3(-9253.068f, 77.775f, -803.738f), ground);
+        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
+        StairSupport.Walk wedge = StairSupport.WalkOf(FloorAt(walking, -9253.068f, -803.738f), Kit)!.Value;
+        StairSupport.Walk landing = StairSupport.WalkOf(FloorAt(walking, -9251.654f, -805.152f), Kit)!.Value;
+        Assert.Equal(2, laid.Count(p => p.Prefab == "blackmarble_outcorner"));
         Assert.True(Has(laid, "blackmarble_outcorner", new Vector3(-9253.068f, 76.275f, -803.738f), 315f),
-            "no blackmarble_outcorner under the wedge floor");
+            "no blackmarble_outcorner under the wedge floor: " +
+            string.Join(", ", laid.Where(p => p.Prefab == "blackmarble_outcorner").Select(p => $"{p.Position} {p.YawDegrees}")));
         Assert.Empty(StraightUnder(laid, wedge));
-        Assert.DoesNotContain(laid, p => p.Prefab == "blackmarble_outcorner" && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), landing.At(1f, 0f)) < 0.01f);
-        Assert.Equal(2, StraightUnder(laid, landing).Count(p => Mathf.Abs(p.Position.y + 1f - landing.Underside) < 0.01f));
+        Assert.DoesNotContain(laid, p => p.Prefab == "blackmarble_outcorner" && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), landing.At(1f, 0f)) < 0.01f
+            && p.Position.y + 1f > landing.Underside - 0.01f);
+        Assert.Empty(StraightUnder(laid, landing));
+        Assert.Contains(laid, p => p.Prefab is "blackmarble_2x1x1" or "blackmarble_1x1" && Mathf.Abs(p.Position.y + 0.5f - landing.Underside) < 0.01f
+            && Mathf.Abs(Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - landing.At(1f, 0f), landing.Dir)) < 1f
+            && Mathf.Abs(Vector2.Dot(new Vector2(p.Position.x, p.Position.z) - landing.At(1f, 0f), landing.Right)) < 1f);
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Kit, walking.Concat(laid).ToList());
     }
-
     /// <summary>
     /// Held high, the corner's column goes down course by course: each outcorner 2 m lower and a metre in on both its faces,
     /// into the slope and back from the open end, its top's outer edges flush under the block of the one above,
-    /// down to its own block in the ground. A floor turned off north from a stair, the next floor on its west (wall) side,
-    /// the slope rising west a metre a metre: four courses, stepping south-west.
+    /// down to its own block in the ground. A 4 m row of stairs from the south onto a square of floors, the slope rising
+    /// west a metre a metre: the square's north-east floor, open to the east (downhill) and the north, is held by four
+    /// courses stepping south-west, the floors and stairs beside it by straight walls.
     /// </summary>
     [Fact]
     public void ACornerHeldHighIsAColumnOfOutcornersSteppingIntoTheSlope()
     {
         var walking = new List<StructurePiece>
         {
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", 0f, 19.5f, -2f, 180f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 0f, 20f, 0f, 0f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -2f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -1f, 19.5f, -2f, 180f),
+            Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1f, 19.5f, -2f, 180f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 2f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 2f, 0f),
         };
-        Func<float, float, float> ground = (x, z) => 11f - x;
-        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
-        StairSupport.Walk floor = StairSupport.WalkOf(walking[1], Kit)!.Value;
+        Func<float, float, float> ground = (x, z) => 12f - x;
+        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: 4f);
+        StairSupport.Walk floor = StairSupport.WalkOf(walking[5], Kit)!.Value;
         StairSupport.Choice c = StairSupport.Choose(Kit, floor, ground);
         Assert.Equal(-1, c.Side);
         Assert.Equal(4, c.Courses);
         // Its overhangs face east (the open downhill side) and north (the open far end): turned 0.
         for (int course = 0; course < c.Courses; course++)
-            Assert.True(Has(laid, "blackmarble_outcorner", new Vector3(-course, floor.Underside - 1f - 2f * course, -course), 0f),
+            Assert.True(Has(laid, "blackmarble_outcorner", new Vector3(1f - course, floor.Underside - 1f - 2f * course, 2f - course), 0f),
                 $"no outcorner in course {course}");
         Assert.Equal(c.Courses, laid.Count(p => p.Prefab == "blackmarble_outcorner"));
         Assert.Empty(StraightUnder(laid, floor));
         AssertEachOutcornerStandsFlushUnderTheBlockAbove(laid, 1);
-        // The floor beside it, whose downhill side the corner floor closes, and the stair stand free of the 1:1 slope (their
+        // The floors beside it, whose downhill side the corner floor closes, and the stairs stand free of the 1:1 slope (their
         // columns' top courses clear of it, StairSupport.StandsFree): walled straight down in stacked black marble blocks, no
         // cornice, no column piece (StairStraightColumnTests).
-        StairSupport.Walk beside = StairSupport.WalkOf(walking[2], Kit)!.Value;
-        StairSupport.Walk stair = StairSupport.WalkOf(walking[0], Kit)!.Value;
-        Assert.Empty(StraightUnder(laid, beside));
         Assert.DoesNotContain(laid, p => p.Prefab == "blackmarble_column_1");
-        Assert.Contains(laid, p => p.Prefab is "blackmarble_2x1x1" or "blackmarble_1x1" && Mathf.Abs(p.Position.y + 0.5f - beside.Underside) < 0.01f
-            && Mathf.Abs(p.Position.x - beside.At(0f, 0f).x) < 1f && p.Position.z > beside.Back.y - 0.01f && p.Position.z < beside.Back.y + beside.Depth + 0.01f);
-        Assert.Contains(laid, p => p.Prefab is "blackmarble_2x1x1" or "blackmarble_1x1" && Mathf.Abs(p.Position.y + 0.5f - stair.Underside) < 0.01f
-            && Mathf.Abs(p.Position.x) < 1f && p.Position.z < -0.99f && p.Position.z > -3.01f);
+        foreach (int i in new[] { 2, 3, 4 })
+        {
+            StairSupport.Walk beside = StairSupport.WalkOf(walking[i], Kit)!.Value;
+            Assert.Empty(StraightUnder(laid, beside));
+            Assert.Contains(laid, p => p.Prefab is "blackmarble_2x1x1" or "blackmarble_1x1" && Mathf.Abs(p.Position.y + 0.5f - beside.Underside) < 0.01f
+                && Mathf.Abs(p.Position.x - beside.At(0f, 0f).x) < 1f && p.Position.z > beside.Back.y - 0.01f && p.Position.z < beside.Back.y + beside.Depth + 0.01f);
+        }
+        foreach (int i in new[] { 0, 1 })
+        {
+            StairSupport.Walk stair = StairSupport.WalkOf(walking[i], Kit)!.Value;
+            Assert.Contains(laid, p => p.Prefab is "blackmarble_2x1x1" or "blackmarble_1x1" && Mathf.Abs(p.Position.y + 0.5f - stair.Underside) < 0.01f
+                && Mathf.Abs(p.Position.x - stair.At(0f, 0f).x) < 1f && p.Position.z < -0.99f && p.Position.z > -3.01f);
+        }
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Kit, walking.Concat(laid).ToList());
     }
 
@@ -965,13 +1041,17 @@ public class BlackMarbleCornerTests
     }
 
     /// <summary>
-    /// In game, a black marble staircase from 1576,-6160 to 1600,-6184: the lower outcorner half a block
-    /// or so too far out, not lined up with the bottom of the one above it. Its two switchbacks as laid in
-    /// game, the corner floor held on two courses: the lower outcorner stood a metre into the slope from the upper only,
-    /// its top a metre out past the upper's block on the open end's face (1585.376,45.861,-6167.365 under
-    /// 1584.452,47.861,-6167.748; 1581.845,38.861,-6184.135 under 1580.921,40.861,-6183.752). It steps back from the open
-    /// end too, its top flush under the upper's block on both faces, and the arriving stair's cornice that course, wholly
-    /// in it, is not laid twice. A 2:1 face rising to the wall side (where the switchback's other floor is), two courses as
+    /// In game, a black marble staircase from 1576,-6160 to 1600,-6184: the lower outcorner half a block or so too far
+    /// out, not lined up with the bottom of the one above it. Its two switchbacks, each in game a stair, a stair turned onto
+    /// the landing's two floors (the corner floor at 1584.452,49.361,-6167.748, the other at 1586.300,-6166.982; the corner
+    /// floor at 1580.921,42.361,-6183.752, the other at 1582.769,-6184.517) and the flight back, laid as the layout lays its
+    /// 180 at 4 m: the stair row and the turned row onto a square of four floors whose far row is those two floors, a second
+    /// square beside it on its wall side (where the other floor is), the flight back off that one's side. The corner floor is
+    /// held on two courses: the lower outcorner a metre into the slope and a metre back from the open end from the upper
+    /// (in game it stood a metre into the slope only, its top a metre out past the upper's block on the open end's face:
+    /// 1585.376,45.861,-6167.365 under 1584.452,47.861,-6167.748; 1581.845,38.861,-6184.135 under 1580.921,40.861,-6183.752),
+    /// its top flush under the upper's block on both faces; no straight cornice of that course lies in it, laid twice; the
+    /// arriving stair row keeps its top course of cornices and its block. A 2:1 face rising to the wall side, two courses as
     /// in game.
     /// </summary>
     [Theory]
@@ -979,30 +1059,21 @@ public class BlackMarbleCornerTests
     [InlineData(1)]
     public void ASwitchbacksLowerOutcornerStandsFlushUnderTheBlockAbove(int turn)
     {
-        List<StructurePiece> walking = turn == 0
-            ? new List<StructurePiece>
-            {
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1585.676f, 47.861f, -6171.902f, 180f),
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1585.217f, 48.861f, -6169.595f, 157.5f),
-                Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1584.452f, 49.361f, -6167.748f, 337.5f),
-                Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1586.300f, 49.361f, -6166.982f, 337.5f),
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1587.065f, 49.861f, -6168.830f, 337.5f),
-            }
-            : new List<StructurePiece>
-            {
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1581.686f, 40.861f, -6179.291f, 337.5f),
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1581.686f, 41.861f, -6181.904f, 22.5f),
-                Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1580.921f, 42.361f, -6183.752f, 202.5f),
-                Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1582.769f, 42.361f, -6184.517f, 202.5f),
-                Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1583.534f, 42.861f, -6182.669f, 202.5f),
-            };
-        StructurePiece cornerFloor = walking[2], other = walking[3];
-        Vector2 corner = new(cornerFloor.Position.x, cornerFloor.Position.z);
-        Vector2 uphill = (new Vector2(other.Position.x, other.Position.z) - corner).normalized;
-        StairSupport.Walk floor = StairSupport.WalkOf(cornerFloor, Kit)!.Value;
-        Func<float, float, float> ground = (x, z) => floor.Underside - 4.275f + 2f * Vector2.Dot(new Vector2(x, z) - corner, uphill);
-        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
-        Assert.Equal(2, StairSupport.Choose(Kit, floor, ground).Courses);
+        var (cornerFloor, other, heading, downhill, foot) = turn == 0
+            ? (new Vector3(1584.452f, 49.361f, -6167.748f), new Vector2(1586.300f, -6166.982f), 337.5f, -1, "s+1")
+            : (new Vector3(1580.921f, 42.361f, -6183.752f), new Vector2(1582.769f, -6184.517f), 202.5f, 1, "s-2");
+        Vector2 corner = new(cornerFloor.x, cornerFloor.z);
+        // The face rises square to the way onto the landing, toward its wall side.
+        Vector2 uphill = -downhill * StairLayout.Right(heading);
+        StairSupport.Walk recorded = StairSupport.WalkOf(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", cornerFloor.x, cornerFloor.y, cornerFloor.z, heading), Kit)!.Value;
+        Func<float, float, float> ground = (x, z) => recorded.Underside - 4.275f + 2f * Vector2.Dot(new Vector2(x, z) - corner, uphill);
+        string q = downhill > 0 ? "q+1" : "q-1", o = downhill > 0 ? "o+1,0" : "o-1,0";
+        List<StructurePiece> walking = Laid(Kit, heading, new[] { "s", "f", "f", q, "f", o, foot }, heading, downhill, cornerFloor, ground);
+        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
+        StairSupport.Walk floor = StairSupport.WalkOf(FloorAt(walking, corner.x, corner.y), Kit)!.Value;
+        Assert.Equal(recorded.Underside, floor.Underside, 3);
+        // The first square's far row is the landing's two floors in game.
+        FloorAt(walking, other.x, other.y);
         var (upperAt, lowerAt, yaw) = turn == 0
             ? (new Vector3(1584.452f, 47.861f, -6167.748f), new Vector3(1585.759f, 45.861f, -6168.289f), 247.5f)
             : (new Vector3(1580.921f, 40.861f, -6183.752f), new Vector3(1582.228f, 38.861f, -6183.211f), 202.5f);
@@ -1012,10 +1083,14 @@ public class BlackMarbleCornerTests
         Assert.Equal(2, laid.Count(p => p.Prefab == "blackmarble_outcorner"));
         AssertEachOutcornerStandsFlushUnderTheBlockAbove(laid, 1);
         AssertNoCorniceInAnOutcorner(laid);
-        // The arriving stair keeps its top course of cornices and its block.
-        StairSupport.Walk arriving = StairSupport.WalkOf(walking[1], Kit)!.Value;
+        // The arriving row's stair on the downhill side keeps its top course of cornices and its block.
+        StructurePiece top = walking.Where(p => p.Kind == StructurePieceKind.StairStep && p.Position.y < cornerFloor.y)
+            .OrderByDescending(p => p.Position.y).ThenBy(p => downhill * Vector2.Dot(new Vector2(p.Position.x, p.Position.z), StairLayout.Right(heading))).Last();
+        StairSupport.Walk arriving = StairSupport.WalkOf(top, Kit)!.Value;
         Assert.Contains(laid, p => p.Prefab == "blackmarble_out_1" && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), arriving.At(1.5f, 0f)) < 0.01f
             && Mathf.Abs(p.Position.y - (arriving.Underside - 1f)) < 0.01f);
+        Assert.Contains(laid, p => p.Prefab == "blackmarble_2x1x1" && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), arriving.At(0.5f, 0f)) < 0.01f
+            && Mathf.Abs(p.Position.y - (arriving.Underside - 0.5f)) < 0.01f);
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Kit, walking.Concat(laid).ToList());
     }
 
@@ -1034,16 +1109,19 @@ public class BlackMarbleCornerTests
     {
         var walking = new List<StructurePiece>
         {
-            Walked(StructurePieceKind.StairStep, "blackmarble_stair", 0f, 19.5f, -2f, 180f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 0f, 20f, 0f, 0f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -2f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairStep, "blackmarble_stair", -1f, 19.5f, -2f, 180f),
+            Walked(StructurePieceKind.StairStep, "blackmarble_stair", 1f, 19.5f, -2f, 180f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 0f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 2f, 0f),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 2f, 0f),
         };
-        Func<float, float, float> ground = (x, z) => x < -6.5f ? 100f : -50f - x;
-        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
+        Func<float, float, float> ground = (x, z) => x < -5.5f ? 100f : -49f - x;
+        List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: 4f);
         var corners = laid.Where(p => p.Prefab == "blackmarble_outcorner").OrderByDescending(p => p.Position.y).ToList();
         Assert.Equal(8, corners.Count);
         AssertEachOutcornerStandsFlushUnderTheBlockAbove(laid, 1);
-        List<ViaductSupport.Held> alone = StairSupport.Holding(corners.Prepend(walking[1]).ToList(), (x, z) => ground(x, z));
+        List<ViaductSupport.Held> alone = StairSupport.Holding(corners.Prepend(walking[5]).ToList(), (x, z) => ground(x, z));
         float[] support = corners.Select(c => alone.Single(h => h.Piece == c).Support).ToArray();
         Assert.Equal(new[] { false, false, false, false, false, false, true, true },
             support.Select(s => s >= SupportGraph.Marble.Max - 0.01f).ToArray());
@@ -1054,9 +1132,9 @@ public class BlackMarbleCornerTests
         foreach (ViaductSupport.Held h in StairSupport.Holding(walking.Concat(laid).ToList(), (x, z) => ground(x, z)))
             Assert.True(h.Share >= DvergrViaduct.HoldMargin, $"{h.Piece.Prefab} at {h.Piece.Position}: support {h.Support:F1} under the margin");
 
-        Func<float, float, float> deeper = (x, z) => x < -7.5f ? 100f : -50f - x;
-        Assert.True(StairSupport.Choose(Kit, StairSupport.WalkOf(walking[1], Kit)!.Value, deeper).Refused);
-        Assert.Empty(StairSupport.Lay(Kit, walking, deeper, (x, z) => deeper(x, z)).Where(p => p.Prefab == "blackmarble_outcorner"));
+        Func<float, float, float> deeper = (x, z) => x < -6.5f ? 100f : -49f - x;
+        Assert.True(StairSupport.Choose(Kit, StairSupport.WalkOf(walking[5], Kit)!.Value, deeper).Refused);
+        Assert.Empty(StairSupport.Lay(Kit, walking, deeper, (x, z) => deeper(x, z), width: 4f).Where(p => p.Prefab == "blackmarble_outcorner"));
     }
 
     /// <summary>
@@ -1083,20 +1161,24 @@ public class BlackMarbleCornerTests
                 Vector2 p = Turn(x, z);
                 return Walked(kind, prefab, p.x, y, p.y, StairLayout.Wrap(yaw + r));
             }
-            // The base: a stair from the south onto a floor at the origin heading north, the next floor west; mirrored, the
-            // floors keep their heading (a 2 x 2 floor turned 180 is the same floor).
+            // The base: a 4 m row of stairs from the south onto a square of four floors, the corner floor the far one on the
+            // downhill side, the wall on the other; mirrored, the floors keep their heading (a 2 x 2 floor turned 180 is the
+            // same floor).
             var walking = new List<StructurePiece>
             {
-                At(StructurePieceKind.StairStep, "blackmarble_stair", 0f, 19.5f, -2f * sz, sz > 0 ? 180f : 0f),
-                At(StructurePieceKind.StairFloor, "blackmarble_floor", 0f, 20f, 0f, 0f),
-                At(StructurePieceKind.StairFloor, "blackmarble_floor", -2f * sx, 20f, 0f, 0f),
+                At(StructurePieceKind.StairStep, "blackmarble_stair", -1f, 19.5f, -2f * sz, sz > 0 ? 180f : 0f),
+                At(StructurePieceKind.StairStep, "blackmarble_stair", 1f, 19.5f, -2f * sz, sz > 0 ? 180f : 0f),
+                At(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 0f, 0f),
+                At(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 0f, 0f),
+                At(StructurePieceKind.StairFloor, "blackmarble_floor", -1f, 20f, 2f * sz, 0f),
+                At(StructurePieceKind.StairFloor, "blackmarble_floor", 1f, 20f, 2f * sz, 0f),
             };
-            Func<float, float, float> ground = (x, z) => 11f - sx * Back(x, z).x;
-            List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z));
+            Func<float, float, float> ground = (x, z) => 12f - sx * Back(x, z).x;
+            List<StructurePiece> laid = StairSupport.Lay(Kit, walking, ground, (x, z) => ground(x, z), width: 4f);
             var corners = laid.Where(p => p.Prefab == "blackmarble_outcorner").ToList();
             Assert.True(corners.Count == 4, $"turned {r}, wall east {wallEast}, stair at the far end {stairAtFarEnd}: {corners.Count} outcorners");
             StructurePiece top = corners.OrderByDescending(p => p.Position.y).First();
-            Assert.True(Vector2.Distance(new Vector2(top.Position.x, top.Position.z), Turn(0f, 0f)) < 0.01f, $"turned {r}: the top outcorner is off the floor's middle");
+            Assert.True(Vector2.Distance(new Vector2(top.Position.x, top.Position.z), Turn(sx, 2f * sz)) < 0.01f, $"turned {r}: the top outcorner is off the corner floor's middle");
             Vector2 overhang = StairLayout.Right(top.YawDegrees) + StairLayout.Forward(top.YawDegrees);
             Assert.True(Vector2.Dot(overhang, Turn(sx, 0f)) > 0.5f && Vector2.Dot(overhang, Turn(0f, sz)) > 0.5f,
                 $"turned {r}, wall east {wallEast}, stair at the far end {stairAtFarEnd}: the outcorner turned {top.YawDegrees} faces its overhangs in");
@@ -1118,9 +1200,6 @@ public class StoneWallCornerTests
     private static StructurePiece Walked(StructurePieceKind kind, string prefab, float x, float y, float z, float yaw) =>
         new() { Kind = kind, Prefab = prefab, Position = new Vector3(x, y, z), YawDegrees = yaw };
 
-    private static bool Has(IEnumerable<StructurePiece> laid, string prefab, float x, float y, float z, float yaw) =>
-        laid.Any(p => p.Prefab == prefab && Vector3.Distance(p.Position, new Vector3(x, y, z)) < 0.05f && SameYaw(p, yaw));
-
     /// <summary>A wall block's yaw, either way round (each is the same turned half round).</summary>
     private static bool SameYaw(StructurePiece p, float yaw) => Mathf.Abs(StairLayout.Wrap(p.YawDegrees - yaw + 90f) % 180f - 90f) < 1f;
 
@@ -1135,28 +1214,22 @@ public class StoneWallCornerTests
     }).ToList();
 
     /// <summary>
-    /// A switchback as laid in game (the corner at -1902,6630): a stair turned 292.5 onto the landing's first
-    /// floor, the second floor beside it on its right (uphill) side, and the flight back off it. Walls stand under the
-    /// first floor's and flight's left (downhill) half and the second floor's left half, all running 202.5; under the
-    /// first floor's right half at the landing's open end there was nothing. By hand the corner's 1x1 closure was taken out,
-    /// stone_wall_1x1 (-1902.590, 209.397, 6629.921), and the 2x1 under the second floor's left half,
-    /// stone_wall_2x1 (-1901.363, 210.397, 6631.577) turned 202.5, and laid two 2x1s turned 292.5 across the landing's
-    /// end instead: (-1902.399, 209.397, 6630.383) and (-1902.016, 210.397, 6631.307), "replaced the 1x1 with a 1x2 going
-    /// the perpendicular direction". The ground: 3.5 m under the landing's downhill edge at its end, rising 1.5 m a metre
-    /// to the uphill side and a metre a metre back along the flight (as the in-game courses show: four under the corner, two
-    /// under the first floor's uphill half, one under the second floor's wall, none under its uphill half).
+    /// A switchback at -1902,6630 (in game: a stair turned 292.5 onto the landing's first floor at -1901.937,211.397,6630.191,
+    /// the second floor beside it on its right (uphill) side at -1901.172,6632.039, and the flight back off it; the corner
+    /// where the landing's open end met the wall along the flight had its 1x1 closure replaced by hand with a 2x1 "going the
+    /// perpendicular direction"), laid as the layout lays its 180 at 4 m: the stair row onto a square of four floors whose far
+    /// row is those two floors, a second square beside it on its uphill side, the flight back off that one's side. Walls stand
+    /// under the downhill (left) half of the stairs and floors along the flight, and the landing's open end is walled across:
+    /// at its corner with the wall along the flight each course has one 2x1 over the corner, never a 1x1, the two walls taking
+    /// turns to run through it where both go down; each metre across the end, every course down to the ground under it, has
+    /// one block over it; each metre along the downhill half, one on the top course. The ground: 3.5 m under the landing's
+    /// downhill edge at its end, rising 1.5 m a metre to the uphill side and a metre a metre back along the flight (as the
+    /// in-game courses show: four under the corner, two under the first floor's uphill half); past that the ground stands over
+    /// the top course.
     /// </summary>
     [Fact]
     public void ALandingsEndIsWalledAcrossAndBondedAtItsCornerAsLaidByHand()
     {
-        var walking = new List<StructurePiece>
-        {
-            Walked(StructurePieceKind.StairStep, "stone_stair", -1900.089f, 210.897f, 6629.426f, 112.5f),
-            Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1901.937f, 211.397f, 6630.191f, 292.5f),
-            Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1901.172f, 211.397f, 6632.039f, 292.5f),
-            Walked(StructurePieceKind.StairStep, "stone_stair", -1899.324f, 211.897f, 6631.273f, 292.5f),
-            Walked(StructurePieceKind.StairStep, "stone_stair", -1897.476f, 212.897f, 6630.508f, 292.5f),
-        };
         Vector2 landing = new(-1901.937f, 6630.191f), along = StairLayout.Forward(292.5f), across = StairLayout.Right(292.5f);
         Func<float, float, float> ground = (x, z) =>
         {
@@ -1164,53 +1237,70 @@ public class StoneWallCornerTests
             float a = Vector2.Dot(d, along), c = Vector2.Dot(d, across);
             return 208.9f + 1.5f * (c - 0.05f) + Mathf.Max(0f, -0.05f - a);
         };
-        List<StructurePiece> laid = StairSupport.Lay(Stone, walking, ground, (x, z) => ground(x, z));
-        // The walls along the flight as in game.
-        Assert.True(Has(laid, "stone_wall_2x1", -1902.128f, 210.397f, 6629.729f, 202.5f));
-        Assert.True(Has(laid, "stone_wall_2x1", -1901.204f, 209.397f, 6629.347f, 202.5f));
-        Assert.True(Has(laid, "stone_wall_2x1", -1902.128f, 208.397f, 6629.729f, 202.5f));
-        Assert.True(Has(laid, "stone_wall_1x1", -1902.590f, 207.397f, 6629.921f, 292.5f));
-        Assert.True(Has(laid, "stone_wall_1x1", -1901.666f, 207.397f, 6629.538f, 292.5f));
-        Assert.True(Has(laid, "stone_wall_2x1", -1900.281f, 210.397f, 6628.964f, 202.5f));
-        // The two 2x1s laid by hand across the landing's end, and what was taken out.
-        Assert.True(Has(laid, "stone_wall_2x1", -1902.399f, 209.397f, 6630.383f, 292.5f), "no 2x1 at (-1902.399, 209.397, 6630.383) turned 292.5");
-        Assert.True(Has(laid, "stone_wall_2x1", -1902.016f, 210.397f, 6631.307f, 292.5f), "no 2x1 at (-1902.016, 210.397, 6631.307) turned 292.5");
-        Assert.False(Has(laid, "stone_wall_1x1", -1902.590f, 209.397f, 6629.921f, 292.5f), "the corner's 1x1 closure is still laid");
-        Assert.False(Has(laid, "stone_wall_2x1", -1901.363f, 210.397f, 6631.577f, 202.5f), "the second floor's 2x1 is still laid");
+        List<StructurePiece> walking = BlackMarbleCornerTests.Laid(Stone, 292.5f, new[] { "s", "s", "f", "f", "q-1", "f", "o-1,0" }, 292.5f, -1,
+            new Vector3(-1901.937f, 211.397f, 6630.191f), ground);
+        BlackMarbleCornerTests.FloorAt(walking, -1901.172f, 6632.039f);
+        List<StructurePiece> laid = StairSupport.Lay(Stone, walking, ground, (x, z) => ground(x, z), width: StairWidth.TwoStairsMetres);
+        // The top course, under the floors' undersides.
+        float top = BlackMarbleCornerTests.FloorAt(walking, landing.x, landing.y).Position.y - 1f;
+        // The corner: each course one 2x1 over it, along the flight or across the end, taking turns while the end's wall goes down.
+        Vector2 cornerCell = landing + along * 0.5f - across * 0.5f, endCell = landing + along * 0.5f + across * 0.5f;
+        int courses = 0;
+        bool? before = null;
+        for (; Over(laid, cornerCell, top - courses).Count > 0; courses++)
+        {
+            StructurePiece block = Assert.Single(Over(laid, cornerCell, top - courses));
+            Assert.Equal("stone_wall_2x1", block.Prefab);
+            Assert.True(SameYaw(block, 202.5f) || SameYaw(block, 292.5f), $"block at {block.Position} turned {block.YawDegrees}");
+            bool through = SameYaw(block, 202.5f);
+            if (before.HasValue && Over(laid, endCell, top - courses).Count > 0)
+                Assert.True(through != before.Value, $"courses {courses - 1} and {courses} both {(through ? "along the flight" : "across the end")}");
+            before = through;
+        }
+        Assert.Equal(4, courses);
+        Assert.DoesNotContain(laid, p => p.Prefab == "stone_wall_1x1" && Over(new[] { p }, cornerCell, p.Position.y).Count > 0);
         // The landing's end: each metre across it, every course down to the ground under it, has one block over it.
-        foreach (var (c, courses) in new[] { (-0.5f, 4), (0.5f, 2), (1.5f, 1) })
+        foreach (var (c, down) in new[] { (-0.5f, 4), (0.5f, 2), (1.5f, 0), (2.5f, 0) })
         {
             Vector2 q = landing + along * 0.5f + across * c;
-            for (int k = 0; k < courses; k++)
-                Assert.True(Over(laid, q, 210.397f - k).Count == 1, $"{Over(laid, q, 210.397f - k).Count} blocks at {c} across, course {k}");
-            Assert.True(Over(laid, q, 210.397f - courses).Count == 0, $"a block under the {courses} courses at {c} across: {string.Join(", ", Over(laid, q, 210.397f - courses).Select(p => $"{p.Prefab} {p.Position} {p.YawDegrees}"))}");
+            for (int k = 0; k < down; k++)
+                Assert.True(Over(laid, q, top - k).Count == 1, $"{Over(laid, q, top - k).Count} blocks at {c} across, course {k}");
+            Assert.True(Over(laid, q, top - down).Count == 0, $"a block under the {down} courses at {c} across: {string.Join(", ", Over(laid, q, top - down).Select(p => $"{p.Prefab} {p.Position} {p.YawDegrees}"))}");
         }
+        // Along the flight: each metre of the downhill half, from the stair row to the landing's end, has one block on the top course.
+        for (float a = -3.5f; a < 1f; a += 1f)
+            Assert.True(Over(laid, landing + along * a - across * 0.5f, top).Count == 1, $"{Over(laid, landing + along * a - across * 0.5f, top).Count} blocks at {a} along");
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Stone, walking.Concat(laid).ToList());
     }
 
     /// <summary>
-    /// A wall's corner over several courses: three stairs climbing north onto a floor whose far end is open, the ground
-    /// 1.2 m under all of it, falling a little to the east (the downhill side): the wall under the east half and the wall
-    /// across the floor's far end meet at its north-east corner, five courses deep. Each course has one block over the
-    /// corner, never a 1x1: the wall along the flight runs through it on one course, the wall across the end, turned, the
-    /// next, and so on down.
+    /// A wall's corner over several courses: three rows of stairs climbing north onto a 4 m floor row whose far end is open, the
+    /// ground 1.2 m under all of it, falling a little to the east (the downhill side): the wall under each lane's east half and
+    /// the wall across the floor row's far end meet at the north-east corner, five courses deep. Each course has one block
+    /// over the corner, never a 1x1: the wall along the flight runs through it on one course, the wall across the end,
+    /// turned, the next, and so on down. Across the end one block stands over each of the row's other joints and its far
+    /// end too.
     /// </summary>
     [Fact]
     public void AWallsCornerIsBondedCourseByCourseWithNoGapAndNoOneByOne()
     {
         var walking = new List<StructurePiece>();
-        for (int i = 0; i < 3; i++)
-            walking.Add(Walked(StructurePieceKind.StairStep, "stone_stair", 0f, 1f + i, 1f + 2f * i, 180f));
-        walking.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 0f, 3.5f, 7f, 0f));
+        foreach (float x in new[] { -1f, 1f })
+        {
+            for (int i = 0; i < 3; i++)
+                walking.Add(Walked(StructurePieceKind.StairStep, "stone_stair", x, 1f + i, 1f + 2f * i, 180f));
+            walking.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", x, 3.5f, 7f, 0f));
+        }
         Func<float, float, float> ground = (x, z) => -1.2f - 0.01f * x;
-        List<StructurePiece> laid = StairSupport.Lay(Stone, walking, ground, (x, z) => ground(x, z));
-        Vector2 corner = new(0.5f, 7.5f), mouth = new(-0.5f, 7.5f);
+        List<StructurePiece> laid = StairSupport.Lay(Stone, walking, ground, (x, z) => ground(x, z), width: 4f);
+        Vector2 corner = new(1.5f, 7.5f), joint = new(-0.5f, 7.5f), mouth = new(-1.5f, 7.5f);
         var through = new List<bool>();
         for (int k = 0; k < 5; k++)
         {
             float y = 2.5f - k;
             StructurePiece block = Assert.Single(Over(laid, corner, y));
             Assert.Equal("stone_wall_2x1", block.Prefab);
+            Assert.Single(Over(laid, joint, y));
             Assert.Single(Over(laid, mouth, y));
             // Along the flight (turned 270) or across the end (turned 0).
             Assert.True(SameYaw(block, 270f) || SameYaw(block, 0f), $"block at {block.Position} turned {block.YawDegrees}");
@@ -1219,13 +1309,14 @@ public class StoneWallCornerTests
         Assert.Empty(Over(laid, corner, -2.5f));
         for (int k = 1; k < through.Count; k++)
             Assert.True(through[k] != through[k - 1], $"courses {k - 1} and {k} both {(through[k] ? "along the flight" : "across the end")}");
-        // Every metre along the flight's wall, every course, has one block over it.
-        for (int cell = 0; cell < 8; cell++)
-        {
-            float top = Mathf.Min(3f, 1f + cell / 2);
-            for (float y = top - 0.5f; y > -2f; y -= 1f)
-                Assert.True(Over(laid, new Vector2(0.5f, cell + 0.5f), y).Count == 1, $"cell {cell}, course at {y}");
-        }
+        // Every metre along each lane's flight wall, every course, has one block over it.
+        foreach (float lane in new[] { -0.5f, 1.5f })
+            for (int cell = 0; cell < 8; cell++)
+            {
+                float top = Mathf.Min(3f, 1f + cell / 2);
+                for (float y = top - 0.5f; y > -2f; y -= 1f)
+                    Assert.True(Over(laid, new Vector2(lane, cell + 0.5f), y).Count == 1, $"lane {lane} cell {cell}, course at {y}");
+            }
         StoneArchTurnTests.AssertNoSupportStandsInAWalkedPiece(Stone, walking.Concat(laid).ToList());
     }
 }
@@ -1240,7 +1331,7 @@ public class StairWearTests
         Func<float, float, float> slope = (x, z) => 0.5f * z - 1f;
         StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, new[] { 0f, 0f, 0f, 0f, 22.5f, 22.5f, 22.5f, 22.5f, 22.5f, 22.5f },
             StairKit.Stone, slope);
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 2f, plan, StairKit.Stone);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.Stone);
         return StairKit.Stone.Dress(run, slope, (x, z) => slope(x, z), weathered);
     }
 
@@ -1285,7 +1376,7 @@ public class StairWearTests
         };
         float[] headings = Enumerable.Repeat(0f, kinds.Length).ToArray();
         StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, headings, StairKit.BlackMarble, slope, kinds);
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, StairKit.BlackMarble);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.BlackMarble);
 
         List<StructurePiece> whole = StairKit.BlackMarble.Dress(run, slope, (x, z) => slope(x, z), weathered: false);
         List<StructurePiece> worn = StairKit.BlackMarble.Dress(run, slope, (x, z) => slope(x, z), weathered: true);
@@ -1324,7 +1415,7 @@ public class StairWearTests
         {
             StairPieceKind[] kinds = Enumerable.Repeat(StairPieceKind.Stair, rises).ToArray();
             StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, new float[rises], StairKit.BlackMarble, slope, kinds);
-            StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, StairKit.BlackMarble);
+            StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.BlackMarble);
             // Its top on the deck's edge, the deck's surface there.
             if (deck) run.DeckTop = (new Vector2(plan.End.x, plan.End.z), new Vector2(0f, 1f), plan.End.y);
             return (StairKit.BlackMarble.Dress(run, slope, (x, z) => slope(x, z), weathered: false),
@@ -1351,9 +1442,9 @@ public class StairWearTests
         Func<float, float, float> slope = (x, z) => 0.5f * z - 2f;
         StairPlan plan = StairLayout.LayFlight(new Vector2(0f, 0f), 0f, new float[2], StairKit.Stone, slope,
             new[] { StairPieceKind.Stair, StairPieceKind.Stair });
-        StairRun deckRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, StairKit.Stone);
+        StairRun deckRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.Stone);
         deckRun.DeckTop = (new Vector2(plan.End.x, plan.End.z), new Vector2(0f, 1f), plan.End.y);
-        StairRun plainRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), 4f, plan, StairKit.Stone);
+        StairRun plainRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(plan.End.x, plan.End.z), StairWidth.TwoStairsMetres, plan, StairKit.Stone);
 
         var weathered = RoadRules.Default with { Weathered = true };
         var unweathered = RoadRules.Default with { Weathered = false };
@@ -1506,105 +1597,84 @@ public class StairRailingTests
     [Fact]
     public void AWalkwayJoggedFortyFiveDegreesIsRailedOnTheInsideOfEachJog()
     {
-        // A cave's approach at 1578,6933: three stairs up east-south-east onto a walkway of floors, jogged south-south-east
-        // and back, each jog's floors pivoting on their shared outer corner and overlapping on the inside; then a stair up
-        // south onto a top floor and a stair down off it, as laid in game.
-        var run = new StairRun { From = new Vector2(1578.08f, 6933.43f), To = new Vector2(1598.44f, 6918.11f), Width = 2f };
-        StructurePiece Floor(float x, float z, float yaw) => Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", x, 155.726f, z, yaw);
-        run.Pieces.AddRange(new[]
-        {
-            Step(1577.996f, 153.226f, 6934.286f, 247.5f), Step(1579.844f, 154.226f, 6935.051f, 247.5f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 1581.230f, 154.726f, 6935.625f, 247.5f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 1581.263f, 154.726f, 6936.087f, 292.5f),
-            Step(1582.457f, 155.226f, 6935.051f, 292.5f),
-            Floor(1584.305f, 6934.286f, 112.5f), Floor(1586.153f, 6933.521f, 112.5f), Floor(1588.001f, 6932.755f, 112.5f),
-            Floor(1589.542f, 6932.449f, 90f), Floor(1591.083f, 6932.143f, 112.5f), Floor(1592.931f, 6931.377f, 112.5f),
-            Floor(1593.696f, 6930.612f, 157.5f), Floor(1594.462f, 6928.765f, 157.5f), Floor(1595.227f, 6926.917f, 157.5f),
-            Floor(1595.992f, 6925.069f, 157.5f), Floor(1596.758f, 6924.304f, 112.5f), Floor(1598.606f, 6923.539f, 112.5f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 1599.991f, 155.726f, 6922.965f, 292.5f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 1600.147f, 155.726f, 6922.732f, 0f),
-            Step(1600.147f, 156.226f, 6921.232f, 0f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 1600.147f, 156.726f, 6919.732f, 0f),
-            Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 1600.561f, 156.726f, 6919.525f, 45f),
-            Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 1599.147f, 156.726f, 6918.818f, 225f),
-            Step(1597.733f, 156.226f, 6917.404f, 225f),
-        });
+        // In game: a cave's approach at 1578,6933 (-> 1598.44,6918.11): three stairs up east-south-east from
+        // 1577.996,153.226,6934.286 onto a walkway of floors, kinked east and back, then jogged south-south-east and back, each
+        // jog's floors pivoting on their shared outer corner and overlapping on the inside; then a stair up south onto a top
+        // floor. Its jogs stood open on their insides, railed there by hand. Laid here as the layout lays it at 4 m from that
+        // first stair's foot.
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun run = Laid(new Vector2(1578.08f, 6933.43f), new Vector2(1598.44f, 6918.11f), StairFoot(1577.996f, 6934.286f, 247.5f), 153.226f,
+            new[] { 67.5f, 67.5f, 112.5f, 112.5f, 112.5f, 112.5f, 90f, 112.5f, 112.5f, 157.5f, 157.5f, 157.5f, 157.5f, 112.5f, 112.5f, 180f, 225f },
+            new[] { s, s, s, f, f, f, f, f, f, f, f, f, f, f, f, s, f });
         List<StructurePiece> rails = Railing(run);
-        // Laid by hand on the inside of each jog: from each floor's clear corner a metre on along its inner edge, a lower rail
-        // and a handrail to a post, the two posts a third of a metre apart where the edges run on into each other.
-        foreach (float y in new[] { 156.226f, 157.226f })
+        List<StairSupport.Walk> rows = RowWalks(run);
+        // The jog south-south-east (turned right, its inside the right) and the jog back (turned left, its inside the left):
+        // the inside of each railed without a break at both heights, from the first row's inner back corner along its edge to
+        // where the next row's edge runs on out of it and along that to its inner far corner, rail to rail and post to post.
+        foreach (var (before, side) in new[] { (8, 1f), (12, -1f) })
         {
-            AssertHas(rails, StairRailing.ShortRailPrefab, 1592.964f, y, 6929.768f, 67.5f, 180f);
-            AssertHas(rails, StairRailing.ShortRailPrefab, 1592.086f, y, 6930.645f, 22.5f, 180f);
-            AssertHas(rails, StairRailing.ShortRailPrefab, 1596.725f, y, 6925.914f, 67.5f, 180f);
-            AssertHas(rails, StairRailing.ShortRailPrefab, 1597.603f, y, 6925.037f, 22.5f, 180f);
+            StairSupport.Walk a = rows[before], b = rows[before + 1];
+            float surface = a.Surface(0f, StairKit.Stone);
+            foreach (float y in new[] { surface, surface + 1f })
+                AssertRailedBetween(rails, y, a.At(0f, side * a.Across / 2f), b.At(b.Depth, side * b.Across / 2f));
         }
-        foreach (var (x, z) in new[] { (1592.548f, 6930.453f), (1592.773f, 6930.229f), (1596.916f, 6925.452f), (1597.141f, 6925.228f) })
-            Assert.Single(rails, p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.Position, new Vector3(x, 156.726f, z)) < 0.05f);
-        // Nothing else on the walkway changes: no rail over a floor's walk, only along its edges and those two runs; the 22.5
-        // degree kinks either side of the turned floor, which overlap less, keep their railing as laid.
-        foreach (Vector2 jog in new[] { new Vector2(1592.7f, 6930.4f), new Vector2(1597.0f, 6925.3f) })
-            Assert.Equal(4, rails.Count(p => p.Prefab == StairRailing.ShortRailPrefab && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), jog) < 3f));
     }
 
     [Fact]
     public void ABlackMarbleTurnFloorJoggedFortyFiveDegreesIsRailedOnTheInsideOfTheJog()
     {
-        // A black marble staircase's foot at 8872,-88: two stairs down south onto a floor, a second floor jogged 45 degrees
-        // south-west overlapping it, its turn's filler floor, and the next flight turned square up north-west, as laid in game.
-        var run = new StairRun { From = new Vector2(8872f, -88f), To = new Vector2(8856f, -112f), Width = 2f };
-        run.Pieces.AddRange(new[]
-        {
-            Step(8872.574f, 35.073f, -88.386f, 0f, "blackmarble_stair"), Step(8872.574f, 36.073f, -90.386f, 0f, "blackmarble_stair"),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 8872.574f, 36.573f, -92.386f, 180f),
-            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 8872.160f, 36.573f, -93.386f, 225f),
-            Walked(StructurePieceKind.StairFiller, "blackmarble_floor", 8870.746f, 36.573f, -94.800f, 225f),
-            Step(8869.332f, 37.073f, -93.386f, 135f, "blackmarble_stair"),
-            Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", 8868.271f, 37.573f, -92.325f, 135f),
-            Step(8868.025f, 38.073f, -91.430f, 157.5f, "blackmarble_stair"), Step(8867.260f, 39.073f, -89.583f, 157.5f, "blackmarble_stair"),
-        });
+        // In game: a black marble staircase's foot at 8872,-88 (-> 8856,-112): two stairs down south onto a floor, a second
+        // floor jogged 45 degrees south-west overlapping it, its turn's filler floor, and the next flight turned square up
+        // north-west, its top stair's top at 8866.877,40.073,-88.659; the jog stood open on its inside, railed there by hand.
+        // Laid here as the layout lays it at 4 m, walked down from that top: the flight, the square of floors off whose side
+        // the jogged floor row lies, turned on the second of two floor rows (the row a floor row turns on), and the two stairs.
+        StairRun run = LaidDown(new Vector2(8872f, -88f), new Vector2(8856f, -112f), new Vector2(8866.877f, -88.659f), 40.073f, 157.5f,
+            StairPieceKind.Stair, new[] { "s", "s", "s-1", "f", "f", "q-1", "f-2", "f", "s", "s" }, StairKit.BlackMarble);
+        run.Kit = StairKit.BlackMarble;
         List<StructurePiece> rails = Railing(run, StairKit.Stone);
-        // As laid by hand in game: from each floor's clear corner on the inside of the jog a metre on, a lower rail and a
-        // handrail to a post.
-        foreach (float y in new[] { 37.073f, 38.073f })
-        {
-            AssertHas(rails, StairRailing.ShortRailPrefab, 8871.574f, y, -91.886f, 90f, 180f);
-            AssertHas(rails, StairRailing.ShortRailPrefab, 8871.100f, y, -93.033f, 135f, 180f);
-        }
-        foreach (var (x, z) in new[] { (8871.453f, -92.679f), (8871.574f, -92.386f) })
-            Assert.Single(rails, p => p.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(p.Position, new Vector3(x, 37.573f, z)) < 0.05f);
+        List<StairSupport.Walk> rows = RowWalks(run, StairKit.BlackMarble);
+        // The floor row heading south and the row jogged south-west on it (turned right, its inside the right): the inside
+        // railed without a break at both heights, from the first's inner back corner to the jogged row's inner far corner.
+        StairSupport.Walk a = rows[3], b = rows[4];
+        Assert.Equal(45f, Mathf.DeltaAngle(a.Heading, b.Heading), 3);
+        float surface = a.Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
+            AssertRailedBetween(rails, y, a.At(0f, a.Across / 2f), b.At(b.Depth, b.Across / 2f));
     }
 
     [Fact]
-    public void AnEndFloorOnItsLandingIsRailedAsARoadsEndFloorOnlyOverADrop()
+    public void AnEndRowOfFloorsIsRailedOnItsSidesUnlessItIsFlushWithTheGroundAllRound()
     {
         // In game, one rule at both kinds of end: a black marble staircase's top floor at -5381.3,5362.0 where the road carries
-        // on, bare; and a cave's approach's last floor at 5046.8,-5892.6 on the cave's landing, the ground round it 0.4-0.7 m
-        // under it, railed on both sides though it stands on the flat landing. The pieces as laid; the ground beside each end
-        // floor 0.76 m under it, far below elsewhere.
-        var road = new StairRun { From = new Vector2(-5392f, 5352f), To = new Vector2(-5380.9f, 5364.4f), Width = 2f, Kit = StairKit.BlackMarble };
-        road.Pieces.Add(Step(-5382.020f, 62.596f, 5360.114f, 202.5f, "blackmarble_stair"));
-        road.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -5381.254f, 63.096f, 5361.962f, 22.5f));
-        var cave = new StairRun { From = new Vector2(5056.35f, -5918.65f), To = new Vector2(5047.49f, -5893.35f), Width = 2f, KeepsLocationRocks = true };
-        cave.Pieces.Add(Step(5042.954f, 253.759f, -5890.229f, 270f));
-        cave.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 5044.454f, 254.259f, -5890.229f, 270f));
-        cave.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 5044.661f, 254.259f, -5889.815f, 315f));
-        cave.Pieces.Add(Step(5045.368f, 254.759f, -5891.229f, 315f));
-        cave.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 5046.782f, 255.259f, -5892.643f, 135f));
-        foreach (var (run, kit) in new[] { (road, StairKit.BlackMarble), (cave, StairKit.Stone) })
+        // on; and a cave's approach's last floor at 5046.8,-5892.6 on the cave's landing, the ground round it 0.4-0.7 m under it.
+        // Laid here as the layout lays each at 4 m from its first recorded stair. A 4 m staircase's end row is left straight on
+        // alone (StairRailing.EndRows): with the ground round it 0.76 m under its walk, both its sides are railed; flush with
+        // the ground all round (StairRailing.FlushAllRound), both are open.
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun road = Laid(new Vector2(-5392f, 5352f), new Vector2(-5380.9f, 5364.4f), StairFoot(-5382.020f, 5360.114f, 202.5f), 62.596f,
+            new[] { 22.5f, 22.5f }, new[] { s, f }, StairKit.BlackMarble);
+        road.Kit = StairKit.BlackMarble;
+        StairRun cave = Laid(new Vector2(5056.35f, -5918.65f), new Vector2(5047.49f, -5893.35f), StairFoot(5042.954f, -5890.229f, 270f), 253.759f,
+            new[] { 90f, 135f, 135f }, new[] { s, s, f });
+        cave.KeepsLocationRocks = true;
+        foreach (var (run, name) in new[] { (road, "road's end"), (cave, "cave's landing") })
         {
-            StructurePiece top = run.Pieces[run.Pieces.Count - 1];
-            Vector2 at = new(top.Position.x, top.Position.z);
-            float level = top.Position.y + 0.5f - 0.76f;
-            List<StructurePiece> rails = Railing(run, kit, (x, z) => Vector2.Distance(new Vector2(x, z), at) <= 4f ? level : level - 20f);
-            bool isParapet = kit.Railing == StairKit.RailingKind.Parapet;
-            string edgePrefab = isParapet ? StairRailing.ParapetHalfCoursePrefab : StairRailing.LevelRailPrefab;
-            float reach = isParapet ? 1.7f : 1.2f;
-            Assert.DoesNotContain(rails, r => (r.Prefab == edgePrefab || r.Prefab == StairRailing.ShortRailPrefab)
-                && Vector2.Distance(new Vector2(r.Position.x, r.Position.z), at) < reach && r.Position.y >= top.Position.y + 0.4f);
-            // Over a drop of more than a metre beside it, the same floor is railed there.
-            List<StructurePiece> over = Railing(run, kit, (x, z) => Vector2.Distance(new Vector2(x, z), at) <= 4f ? level - 0.5f : level - 20f);
-            Assert.Contains(over, r => r.Prefab == edgePrefab && Vector2.Distance(new Vector2(r.Position.x, r.Position.z), at) < reach && r.Position.y >= top.Position.y + 0.4f);
+            StairKit kit = run.Kit ?? StairKit.Stone;
+            StairSupport.Walk end = RowWalks(run, kit).Last();
+            float surface = end.Surface(0f, StairKit.Stone);
+            Vector2 at = end.At(end.Depth / 2f, 0f);
+            Func<int, int, float> Round(float under) => (x, z) => Vector2.Distance(new Vector2(x, z), at) <= 6f ? surface - under : surface - 20f;
+            List<StructurePiece> under = Railing(run, StairKit.Stone, Round(0.76f));
+            foreach (float y in new[] { surface, surface + 1f })
+                foreach (float side in new[] { -1f, 1f })
+                    AssertSideRailed(under, end, side, y);
+            List<StructurePiece> flush = Railing(run, StairKit.Stone, Round(0f));
+            foreach (float side in new[] { -1f, 1f })
+            {
+                Vector2 mid = end.At(end.Depth / 2f, side * end.Across / 2f);
+                Assert.DoesNotContain(flush, r => r.Prefab is StairRailing.LevelRailPrefab or StairRailing.ShortRailPrefab
+                    && Vector2.Distance(new Vector2(r.Position.x, r.Position.z), mid) < 0.6f && r.Position.y >= surface - 0.05f);
+            }
         }
     }
 
@@ -1624,6 +1694,60 @@ public class StairRailingTests
         Vector2 on = StairLayout.Forward(StairLayout.Wrap(yaw + 180f)) * StairLayout.PieceRun;
         for (int i = 0; i < count; i++) yield return Step(x + on.x * i, y + i * StairLayout.PieceRise, z + on.y * i, yaw, prefab);
     }
+
+    /// <summary>A 4 m staircase's row for each of <paramref name="pieces"/>, laid on one centre line: its two 2 m lanes a metre either side of the piece's
+    /// middle, across its heading (<paramref name="yaw"/> the stairs' yaw).</summary>
+    private static IEnumerable<StructurePiece> Lanes(IEnumerable<StructurePiece> pieces, float yaw)
+    {
+        Vector2 across = StairLayout.Right(StairLayout.Wrap(yaw + 180f));
+        foreach (StructurePiece p in pieces)
+            foreach (float side in new[] { -1f, 1f })
+                yield return Walked(p.Kind, p.Prefab, p.Position.x + across.x * side, p.Position.y, p.Position.z + across.y * side, p.YawDegrees);
+    }
+
+    /// <summary>A 4 m staircase from <paramref name="from"/> to <paramref name="to"/> as the layout lays it (StairLayout.LayFlight at
+    /// StairWidth.TwoStairsMetres): its first row's back edge's middle at <paramref name="foot"/> and
+    /// <paramref name="height"/>, a row on each of <paramref name="headings"/> (a stair, or the kind <paramref name="kinds"/>
+    /// gives), each turn's wedge filled as the layout fills it.</summary>
+    private static StairRun Laid(Vector2 from, Vector2 to, Vector2 foot, float height, float[] headings, StairPieceKind[]? kinds = null,
+        StairKit? kit = null)
+    {
+        StairKit k = kit ?? StairKit.Stone;
+        StairPlan plan = StairLayout.LayFlight(foot, height, headings, k, (x, z) => -50f, kinds);
+        return StairRun.FromPlan(from, to, StairWidth.TwoStairsMetres, plan, k);
+    }
+
+    /// <summary>A 4 m staircase walked down from its top row (StairLayout.LayDownForTests at StairWidth.TwoStairsMetres): the top
+    /// row's far edge's middle at <paramref name="top"/> and <paramref name="height"/> (its underside), walked down
+    /// <paramref name="heading"/>, then <paramref name="moves"/> as the search makes them (a square turn off a square floor's
+    /// side, the 180 as two), the run laid foot first.</summary>
+    private static StairRun LaidDown(Vector2 from, Vector2 to, Vector2 top, float height, float heading, StairPieceKind kind,
+        IReadOnlyList<string> moves, StairKit? kit = null)
+    {
+        StairKit k = kit ?? StairKit.Stone;
+        var start = new StairContinuation(top, heading, height, kind, 1);
+        StairPlan plan = StairLayout.LayDownForTests(start, moves, StairWidth.TwoStairsMetres, k, (x, z) => -50f);
+        return StairRun.FromPlan(from, to, StairWidth.TwoStairsMetres, plan, k);
+    }
+
+    /// <summary>The back edge's middle of a stair recorded at (<paramref name="x"/>, <paramref name="z"/>) turned
+    /// <paramref name="yaw"/>: where a flight laid up from it starts.</summary>
+    private static Vector2 StairFoot(float x, float z, float yaw) =>
+        new Vector2(x, z) - StairLayout.Forward(StairLayout.Wrap(yaw + 180f)) * (StairLayout.PieceRun / 2f);
+
+    /// <summary>Each row of <paramref name="run"/>'s stairs and floors walked as one walk across its lanes (StairLanes.Rows,
+    /// StairLanes.Joined), in the order laid.</summary>
+    private static List<StairSupport.Walk> RowWalks(StairRun run, StairKit? kit = null)
+    {
+        List<StructurePiece> walked = run.Pieces.FindAll(p => p.Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor);
+        List<StairSupport.Walk> walks = walked.ConvertAll(p => StairSupport.WalkOf(p, kit ?? StairKit.Stone)!.Value);
+        return StairLanes.Rows(walks, run.Width).ConvertAll(r => StairLanes.Joined(walks, r));
+    }
+
+    /// <summary>Whether <paramref name="rails"/> hold <paramref name="prefab"/> at <paramref name="at"/> and height
+    /// <paramref name="y"/>, as <see cref="AssertHas"/>.</summary>
+    private static void AssertHas(List<StructurePiece> rails, string prefab, Vector2 at, float y, float yaw, float symmetry = 360f) =>
+        AssertHas(rails, prefab, at.x, y, at.y, yaw, symmetry);
 
     /// <summary>The railing <paramref name="kit"/> lays over <paramref name="run"/>, on finished ground
     /// <paramref name="ground"/> (far below by default), round the supports it lays (StairKit.Dress's railing, read whether
@@ -1762,56 +1886,60 @@ public class StairRailingTests
     [Fact]
     public void ATopStairUnderTheLipIsRailedBesideTheBank()
     {
-        // A mountain cave's approach (MountainCave02, foot -799.1,7489.1, top -781.6,7486.0), its top as laid in game (from
-        // the snap points of its pieces): a flight climbing south-east, a turn's 2 x 1 filler, one stair east-south-east and the
-        // top 2 x 2 floor. The bank rises beside the stairs' north-east side under the lip, the ground falls away on the other.
-        // The top stair stood open on its bank side, the flight's rail stopping a stair short of the top floor: "the railing on
-        // the stairs near the top could use 1 more leg ... it isn't level, we have a 2x2 block landing at the end".
-        var run = new StairRun { From = new Vector2(-799.1f, 7489.1f), To = new Vector2(-781.6f, 7486.0f), Width = 2f, KeepsLocationRocks = true };
-        run.Pieces.Add(Step(-785.8725f, 162.769f, 7489.0675f, 315f));
-        run.Pieces.Add(Step(-784.4575f, 163.769f, 7487.6525f, 315f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", -783.3975f, 164.269f, 7486.5925f, 315f));
-        run.Pieces.Add(Step(-782.5025f, 164.769f, 7486.3475f, 292.5f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -780.6550f, 165.269f, 7485.5825f, 112.5f));
-        Vector2 stair = new(-782.5025f, 7486.3475f), bank = -StairLayout.Right(112.5f);
-        // The bank: level with the top stair's middle a metre out on its north-east side, rising on past it; far under elsewhere.
+        // In game: a mountain cave's approach (MountainCave02, foot -799.1,7489.1, top -781.6,7486.0), its top: a flight
+        // climbing south-east from -785.873,162.769,7489.068, a turn's filler, one stair east-south-east and the top floor.
+        // The bank rises beside the stairs' north-east side under the lip, the ground falls away on the other. The top stair
+        // stood open on its bank side, the flight's rail stopping a stair short of the top floor: "the railing on the stairs
+        // near the top could use 1 more leg ... it isn't level, we have a 2x2 block landing at the end". Laid here as the
+        // layout lays it at 4 m from that first stair's foot.
+        StairRun run = Laid(new Vector2(-799.1f, 7489.1f), new Vector2(-781.6f, 7486.0f), StairFoot(-785.8725f, 7489.0675f, 315f), 162.769f,
+            new[] { 135f, 135f, 112.5f, 112.5f }, new[] { StairPieceKind.Stair, StairPieceKind.Stair, StairPieceKind.Stair, StairPieceKind.Landing });
+        run.KeepsLocationRocks = true;
+        StairSupport.Walk stair = RowWalks(run)[2];
+        Vector2 middle = stair.At(stair.Depth / 2f, 0f), bank = -StairLayout.Right(112.5f);
+        float edge = stair.Across / 2f;
+        // The bank: level with the top stair's middle out to its row's north-east edge, rising on past it; far under elsewhere.
         float Ground(int x, int z)
         {
-            float off = Vector2.Dot(new Vector2(x, z) - stair, bank);
-            return off > 1f ? 165.2f + (off - 1f) * 0.8f : off < -1f ? 150f : 164.8f;
+            float off = Vector2.Dot(new Vector2(x, z) - middle, bank);
+            return off > edge ? 165.2f + (off - edge) * 0.8f : off < -edge ? 150f : 164.8f;
         }
         List<StructurePiece> rails = Railing(run, ground: Ground);
-        Vector2 side = stair + bank;
-        foreach (float y in new[] { 164.769f, 165.769f })
-            AssertHas(rails, BridgeLayout.StairRailPrefab, side.x, y, side.y, 22.5f, 180f);
+        // The top stair railed on its bank side, on its row's outer edge, at both heights.
+        foreach (float y in new[] { stair.Underside, stair.Underside + 1f })
+            AssertHas(rails, BridgeLayout.StairRailPrefab, middle + bank * edge, y, 22.5f, 180f);
         // Its post at the top floor's corner.
-        Vector2 corner = stair + bank + StairLayout.Forward(112.5f);
+        Vector2 corner = stair.At(stair.Depth, -edge);
         Assert.Contains(rails, p => p.Prefab == BridgeLayout.RailPostPrefab
-            && Vector3.Distance(p.Position, new Vector3(corner.x, 166.269f, corner.y)) < 0.05f);
+            && Vector3.Distance(p.Position, new Vector3(corner.x, stair.Underside + 1.5f, corner.y)) < 0.05f);
     }
 
     [Fact]
     public void ARestBetweenTwoFlightsIsRailedOnLevelSidesAsTheFlightsAre()
     {
-        // A black marble road staircase (1520,-6072 -> 1536,-6072) as laid in game: the flight climbing east-south-east onto a
-        // floor at its recorded end, then on past it, a stair and its top floor (the end read in game at 1539.0,41.00,-6073.2).
+        // A black marble road staircase (1520,-6072 -> 1536,-6072) as laid in game, on that centre line as a 4 m staircase: the
+        // flight climbing east-south-east onto a floor at its recorded end, then on past it, a stair and its top floor (the end
+        // read in game at 1539.0,41.00,-6073.2).
         // The floor is a rest between two flights, not an end: in game it stood open along both its sides with the flights
         // either side railed. Railed as the flights are, whatever the drop: here the ground level with it on both sides.
-        var run = new StairRun { From = new Vector2(1520f, -6072f), To = new Vector2(1536f, -6072f), Width = 2f,
+        var run = new StairRun { From = new Vector2(1520f, -6072f), To = new Vector2(1536f, -6072f), Width = StairWidth.TwoStairsMetres,
             FromMeet = new Vector2(1520f, -6072f), ToMeet = new Vector2(1538.5251f, -6072.971f) };
-        run.Pieces.Add(Step(1532.5198f, 38f, -6070.4844f, 292.5f, "blackmarble_stair"));
-        run.Pieces.Add(Step(1534.3676f, 39f, -6071.2495f, 292.5f, "blackmarble_stair"));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1536.2153f, 39.5f, -6072.0146f, 112.5f));
-        run.Pieces.Add(Step(1538.0630f, 40f, -6072.7800f, 292.5f, "blackmarble_stair"));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1539.9108f, 40.5f, -6073.5454f, 112.5f));
+        run.Pieces.AddRange(Lanes(new[]
+        {
+            Step(1532.5198f, 38f, -6070.4844f, 292.5f, "blackmarble_stair"),
+            Step(1534.3676f, 39f, -6071.2495f, 292.5f, "blackmarble_stair"),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1536.2153f, 39.5f, -6072.0146f, 112.5f),
+            Step(1538.0630f, 40f, -6072.7800f, 292.5f, "blackmarble_stair"),
+            Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1539.9108f, 40.5f, -6073.5454f, 112.5f),
+        }, 292.5f));
         Vector2 rest = new(1536.2153f, -6072.0146f), across = StairLayout.Right(112.5f);
         // Level with the rest (its top 40.0) beside both its sides, else far under.
-        float Ground(int x, int z) => Vector2.Distance(new Vector2(x, z), rest + across * 1.5f) < 1.6f
-            || Vector2.Distance(new Vector2(x, z), rest - across * 1.5f) < 1.6f ? 39.9f : 20f;
+        float Ground(int x, int z) => Vector2.Distance(new Vector2(x, z), rest + across * 2.5f) < 1.6f
+            || Vector2.Distance(new Vector2(x, z), rest - across * 2.5f) < 1.6f ? 39.9f : 20f;
         List<StructurePiece> rails = Railing(run, StairKit.Stone, Ground);
         foreach (float side in new[] { 1f, -1f })
         {
-            Vector2 middle = rest + across * side;
+            Vector2 middle = rest + across * 2f * side;
             foreach (float y in new[] { 40f, 41f })
                 AssertHas(rails, StairRailing.LevelRailPrefab, middle.x, y, middle.y, 22.5f, 180f);
         }
@@ -1820,20 +1948,25 @@ public class StairRailingTests
     [Fact]
     public void EveryFlightRailHasALowerRailAMetreUnderIt()
     {
-        // The tower 2 approach (StoneTowerRuins05_leet, -1917,6724): stairs 40007 and 40008 at yaw 112.5, one more either side.
-        var run = new StairRun { From = new Vector2(-1925f, 6707f), To = new Vector2(-1938f, 6713f), Width = 2f };
-        run.Pieces.AddRange(Flight(-1928.983f, 260.813f, 6709.169f, 112.5f, 4));
+        // The tower 2 approach (StoneTowerRuins05_leet, -1917,6724): the flight's centre line through stairs 40007 and 40008 at
+        // yaw 112.5, one more either side, as a 4 m staircase: a lane a metre either side of that line.
+        var run = new StairRun { From = new Vector2(-1925f, 6707f), To = new Vector2(-1938f, 6713f), Width = StairWidth.TwoStairsMetres };
+        run.Pieces.AddRange(Lanes(Flight(-1928.983f, 260.813f, 6709.169f, 112.5f, 4), 112.5f));
         List<StructurePiece> rails = Railing(run);
-        // The kit's handrails, as in game, and the lower rails laid by hand a metre under each, both sides (ids 168477..168489).
-        foreach (var (x, y, z) in new[] { (-1931.214f, 262.813f, 6709.010f), (-1933.061f, 263.813f, 6709.775f),
-                     (-1930.448f, 262.813f, 6710.858f), (-1932.296f, 263.813f, 6711.623f) })
+        // The kit's handrails on the row's two outer edges, a metre further out than a single lane's, and the lower rails a metre
+        // under each, both sides.
+        Vector2 across = StairLayout.Right(292.5f);
+        foreach (var (x, y, z, side) in new[] { (-1931.214f, 262.813f, 6709.010f, -1f), (-1933.061f, 263.813f, 6709.775f, -1f),
+                     (-1930.448f, 262.813f, 6710.858f, 1f), (-1932.296f, 263.813f, 6711.623f, 1f) })
         {
-            AssertHas(rails, BridgeLayout.StairRailPrefab, x, y, z, 202.5f);
-            AssertHas(rails, BridgeLayout.StairRailPrefab, x, y - 1f, z, 202.5f);
+            Vector2 at = new Vector2(x, z) + across * side;
+            AssertHas(rails, BridgeLayout.StairRailPrefab, at.x, y, at.y, 202.5f);
+            AssertHas(rails, BridgeLayout.StairRailPrefab, at.x, y - 1f, at.y, 202.5f);
         }
-        // Every sloped rail has its twin, a metre under or over it.
+        // Every sloped rail has its twin, a metre under or over it, and none stands on the line between the lanes (2 m off the centre line).
         var sloped = rails.Where(p => p.Prefab == BridgeLayout.StairRailPrefab).ToList();
         Assert.Equal(16, sloped.Count);
+        Assert.All(sloped, r => Assert.True(Mathf.Abs(Vector2.Dot(new Vector2(r.Position.x + 1928.983f, r.Position.z - 6709.169f), across)) > 1.9f, $"rail at {r.Position} is on the line between the lanes"));
         Assert.All(sloped, r => Assert.Contains(sloped, t => Vector2.Distance(new Vector2(t.Position.x, t.Position.z), new Vector2(r.Position.x, r.Position.z)) < 0.01f
             && Mathf.Abs(Mathf.Abs(t.Position.y - r.Position.y) - BridgeLayout.RailHeight) < 0.01f));
     }
@@ -1841,25 +1974,36 @@ public class StairRailingTests
     [Fact]
     public void AnEndStepInTheGroundHasNoRailingWhichStartsAtTheFirstStepStandingClear()
     {
-        // The foot of the MountainCave02 approach (-3008,-1792; staircase -3006.11,-1748.94 -> -3010.32,-1782.8): its first
-        // stair's underside at 110.468, the finished ground 111.44 over it and beside it on both sides (its rails lay in the
-        // snow); the ground falls away under the next.
-        var run = new StairRun { From = new Vector2(-3006.11f, -1748.94f), To = new Vector2(-3020f, -1755f), Width = 2f };
-        run.Pieces.AddRange(Flight(-3005.183f, 110.468f, -1748.560f, 67.5f, 4));
+        // The foot of the MountainCave02 approach (-3008,-1792; staircase -3006.11,-1748.94 -> -3010.32,-1782.8) as a 4 m
+        // staircase on that centre line: its first row's underside at 110.468, the finished ground 111.44 over it and beside it on
+        // both sides (its rails lay in the snow); the ground falls away under the next.
+        var run = new StairRun { From = new Vector2(-3006.11f, -1748.94f), To = new Vector2(-3020f, -1755f), Width = StairWidth.TwoStairsMetres };
+        run.Pieces.AddRange(Lanes(Flight(-3005.183f, 110.468f, -1748.560f, 67.5f, 4), 67.5f));
         var first = new Vector2(-3005.183f, -1748.560f);
-        List<StructurePiece> rails = Railing(run, ground: (x, z) => Vector2.Distance(new Vector2(x, z), first) < 2f ? 111.44f : 100f);
+        List<StructurePiece> rails = Railing(run, ground: (x, z) => Vector2.Distance(new Vector2(x, z), first) < 5f ? 111.44f : 100f);
+        // The rails stand on the row's outer edges, a metre further out than a single lane's.
+        Vector2 across = StairLayout.Right(247.5f);
+        Vector2 Out(float x, float z)
+        {
+            var p = new Vector2(x, z);
+            return p + across * Math.Sign(Vector2.Dot(p - first, across));
+        }
         // Its rails lay in the snow, at the ground (111.468 and their posts); none now, nor any under them.
-        AssertHasNone(rails, -3004.801f, 111.468f, -1749.484f);
-        AssertHasNone(rails, -3005.566f, 111.468f, -1747.636f);
-        AssertHasNone(rails, -3004.801f, 110.468f, -1749.484f);
-        AssertHasNone(rails, -3005.566f, 110.468f, -1747.636f);
+        foreach (float y in new[] { 111.468f, 110.468f })
+        {
+            Vector2 a = Out(-3004.801f, -1749.484f), b = Out(-3005.566f, -1747.636f);
+            AssertHasNone(rails, a.x, y, a.y);
+            AssertHasNone(rails, b.x, y, b.y);
+        }
         Assert.DoesNotContain(rails, p => p.Position.y < 111.468f);
         // The second stair is railed both sides from its foot, where the first stair's top was, posts and all.
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3006.649f, 112.468f, -1750.249f, 157.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3007.414f, 112.468f, -1748.401f, 157.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3006.649f, 111.468f, -1750.249f, 157.5f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -3005.725f, 111.968f, -1749.866f, 67.5f, 90f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -3006.490f, 111.968f, -1748.019f, 67.5f, 90f);
+        Vector2 left = Out(-3006.649f, -1750.249f), right = Out(-3007.414f, -1748.401f);
+        AssertHas(rails, BridgeLayout.StairRailPrefab, left.x, 112.468f, left.y, 157.5f);
+        AssertHas(rails, BridgeLayout.StairRailPrefab, right.x, 112.468f, right.y, 157.5f);
+        AssertHas(rails, BridgeLayout.StairRailPrefab, left.x, 111.468f, left.y, 157.5f);
+        Vector2 postA = Out(-3005.725f, -1749.866f), postB = Out(-3006.490f, -1748.019f);
+        AssertHas(rails, BridgeLayout.RailPostPrefab, postA.x, 111.968f, postA.y, 67.5f, 90f);
+        AssertHas(rails, BridgeLayout.RailPostPrefab, postB.x, 111.968f, postB.y, 67.5f, 90f);
     }
 
     [Theory]
@@ -1867,35 +2011,24 @@ public class StairRailingTests
     [InlineData(3f)]
     public void AStaircaseEndingOnALocationsLandingIsRailedButOnTheSideFacingTheLocation(float pastTheEdge)
     {
-        // The top of the tower 2 approach: the last stair heading east, a 2x1 and a 1x1 in the turn's wedge, and the top floor
-        // turned 45 degrees toward the location, its far edge's middle at -1923.403,6715.182 (the location's ground there, or on past
-        // the landing's lip).
+        // The top of the tower 2 approach (-1934,6713): two stairs heading east from -1928.524,274.813,6713.475, then the top floor
+        // turned 45 degrees toward the location. Laid here as the layout lays it at 4 m; its end recorded as generation records a
+        // climbing approach's (RoadNetworkGenerator.RunOf: the meet on the top row's exit edge, RoadStairRuns.TopOf), the span's
+        // end on that edge or on past the landing's lip. Its two sides railed at both heights; its far edge, the way onto the
+        // location, open across the whole row; nothing across the walk onto it and on to the location.
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun run = Laid(new Vector2(-1934f, 6713f), default, StairFoot(-1928.524f, 6713.475f, 270f), 274.813f,
+            new[] { 90f, 90f, 45f }, new[] { s, s, f });
+        run.KeepsLocationRocks = true;
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk stair = rows[1], floor = rows[2];
         Vector2 toLocation = StairLayout.Forward(45f);
-        Vector2 meet = new Vector2(-1923.403f, 6715.182f) + toLocation * pastTheEdge;
-        var run = new StairRun { From = new Vector2(-1934f, 6713f), To = meet, Width = 2f, KeepsLocationRocks = true };
-        run.Pieces.AddRange(Flight(-1928.524f, 274.813f, 6713.475f, 270f, 2));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", -1925.024f, 276.313f, 6713.475f, 270f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", -1924.817f, 276.313f, 6713.061f, 225f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1924.110f, 276.313f, 6714.475f, 45f));
-        List<StructurePiece> rails = Railing(run, ground: LandingAhead(run.Pieces[run.Pieces.Count - 1]));
-        // Its two sides railed at both heights, posts at its far corners; its far edge, the way onto the location, open.
-        foreach (float y in new[] { 276.813f, 277.813f })
-        {
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1924.817f, y, 6715.182f, 135f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1923.403f, y, 6713.768f, 135f, 180f);
-        }
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -1924.110f, 277.313f, 6715.889f, 45f, 90f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -1922.696f, 277.313f, 6714.475f, 45f, 90f);
-        Assert.DoesNotContain(rails, p => p.Prefab is StairRailing.LevelRailPrefab or StairRailing.ShortRailPrefab
-            && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(-1923.403f, 6715.182f)) < 0.6f);
-        // Nothing across the way from the last stair onto the floor and on to the location.
-        Vector2 floor = new(-1924.110f, 6714.475f);
-        foreach (StructurePiece rail in rails.Where(p => p.Prefab is StairRailing.LevelRailPrefab or StairRailing.ShortRailPrefab))
-        {
-            Vector2 c = new(rail.Position.x, rail.Position.z), d = StairLayout.Right(rail.YawDegrees) * (rail.Prefab == StairRailing.ShortRailPrefab ? 0.5f : 1f);
-            Assert.False(Crosses(new Vector2(-1926.524f, 6713.475f), floor, c - d, c + d), $"rail at {rail.Position} crosses the way onto the floor");
-            Assert.False(Crosses(floor, meet + toLocation, c - d, c + d), $"rail at {rail.Position} crosses the way onto the location");
-        }
+        run.ToMeet = floor.At(floor.Depth, 0f);
+        run.To = floor.At(floor.Depth, 0f) + toLocation * pastTheEdge;
+        List<StructurePiece> rails = Railing(run, ground: LandingAhead(RowOf(run, run.Pieces.Last(p => p.Kind == StructurePieceKind.StairFloor))));
+        AssertTopFloorOpenOnItsWayOff(rails, stair, floor);
+        Vector2 middle = floor.At(floor.Depth / 2f, 0f);
+        Assert.Null(RailAcross(rails, middle, run.To + toLocation));
     }
 
     /// <summary>Whether a level rail of <paramref name="rails"/> crosses the walked line <paramref name="a"/> to <paramref name="b"/>.</summary>
@@ -1949,56 +2082,65 @@ public class StairRailingTests
     [Fact]
     public void AnApproachsTopFloorLaidOnPastItsRecordedEndIsOpenWhereTheWalkLeavesIt()
     {
-        // In game: the top of an approach staircase onto a stone tower (StoneTowerRuins05_leet,
-        // -1916.81,6724.33), recorded to the last stair's top (-1930.73,6719.25), the top floor laid on past it turned 45
-        // degrees; railed on three sides, across the way off it onto the landing too (a railing across the stairs, not
-        // just on the side, which should never happen). The pieces as laid (ids 58508..58512).
-        var run = new StairRun { From = new Vector2(-1926.95f, 6699.84f), To = new Vector2(-1930.73f, 6719.25f), Width = 2f, KeepsLocationRocks = true };
-        run.Pieces.AddRange(Flight(-1932.441f, 273.845f, 6714.124f, 180f, 2));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", -1932.441f, 275.345f, 6717.624f, 180f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", -1932.855f, 275.345f, 6717.831f, 225f));
-        run.Pieces.Add(Step(-1931.441f, 275.845f, 6718.538f, 225f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1930.026f, 276.345f, 6719.952f, 45f));
-        List<StructurePiece> rails = Railing(run, ground: LandingAhead(run.Pieces[run.Pieces.Count - 1]));
-        // Its two sides railed at both heights, as in game.
-        foreach (float y in new[] { 276.845f, 277.845f })
-        {
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1930.734f, y, 6720.659f, 135f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1929.319f, y, 6719.245f, 135f, 180f);
-        }
-        // Its far edge, the way off it onto the landing, open (in game rails at -1929.319,276.845/277.845,6720.659 yaw 225).
-        AssertHasNone(rails, -1929.319f, 276.845f, 6720.659f);
-        AssertHasNone(rails, -1929.319f, 277.845f, 6720.659f);
-        Vector2 stair = new(-1931.441f, 6718.538f), floor = new(-1930.026f, 6719.952f), on = StairLayout.Forward(45f);
-        Assert.Null(RailAcross(rails, stair, floor));
-        Assert.Null(RailAcross(rails, floor, floor + on * 2f));
+        // In game: the top of an approach staircase onto a stone tower (StoneTowerRuins05_leet, -1916.81,6724.33; staircase
+        // -1926.95,6699.84), recorded to the last stair's top (-1930.73,6719.25), the top floor laid on past it turned 45
+        // degrees; railed on three sides, across the way off it onto the landing too (a railing across the stairs, not just on
+        // the side, which should never happen). Laid here as the layout lays it at 4 m from the recorded flight's foot (two
+        // stairs north from -1932.441,273.845,6714.124, one turned north-east, the floor), its end recorded at the last
+        // stair's top.
+        StairRun run = ApproachTop();
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk stair = rows[2], floor = rows[3];
+        run.To = stair.At(stair.Depth, 0f);
+        List<StructurePiece> rails = Railing(run, ground: LandingAhead(RowOf(run, run.Pieces.Last(p => p.Kind == StructurePieceKind.StairFloor))));
+        AssertTopFloorOpenOnItsWayOff(rails, stair, floor);
     }
 
-    /// <summary>The same top floor, its end recorded back on the last stair (so the floor is the walk's end, StairRailing's
-    /// WalkOut, not the end's), where the finished ground past it is not known (NaN: a location placed after the staircase, a
-    /// run with no expected location): the way off it is left open, as at a road's end (StairRailing's TakenOver, one rule), and
-    /// its sides railed.</summary>
+    /// <summary>The same top floor row, the span's end back on an earlier stair and its meet on the top row's exit edge (as
+    /// generation records a climbing approach's, RoadNetworkGenerator.RunOf), where the finished ground past it is not known
+    /// (NaN: a location placed after the staircase, a run with no expected location): the way off it is left open across the
+    /// whole row, as at a road's end (StairRailing's TakenOver, one rule), and its sides railed.</summary>
     [Fact]
     public void AnApproachsTopFloorIsOpenWhereTheWalkLeavesItOntoGroundNotKnown()
     {
-        var run = new StairRun { From = new Vector2(-1926.95f, 6699.84f), To = new Vector2(-1932.441f, 6716.124f), Width = 2f, KeepsLocationRocks = true };
-        run.Pieces.AddRange(Flight(-1932.441f, 273.845f, 6714.124f, 180f, 2));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", -1932.441f, 275.345f, 6717.624f, 180f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", -1932.855f, 275.345f, 6717.831f, 225f));
-        run.Pieces.Add(Step(-1931.441f, 275.845f, 6718.538f, 225f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1930.026f, 276.345f, 6719.952f, 45f));
-        Func<int, int, float> landing = LandingAhead(run.Pieces[run.Pieces.Count - 1]);
-        Func<int, int, float> unknown = (x, z) => landing(x, z) > -50f ? float.NaN : -50f;
-        List<StructurePiece> rails = Railing(run, ground: unknown);
-        foreach (float y in new[] { 276.845f, 277.845f })
+        StairRun run = ApproachTop();
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk stair = rows[2], floor = rows[3];
+        run.To = rows[1].At(1f, 0f);
+        run.ToMeet = floor.At(floor.Depth, 0f);
+        Func<int, int, float> landing = LandingAhead(RowOf(run, run.Pieces.Last(p => p.Kind == StructurePieceKind.StairFloor)));
+        List<StructurePiece> rails = Railing(run, ground: (x, z) => landing(x, z) > -50f ? float.NaN : -50f);
+        AssertTopFloorOpenOnItsWayOff(rails, stair, floor);
+    }
+
+    /// <summary>The approach's top of <see cref="AnApproachsTopFloorLaidOnPastItsRecordedEndIsOpenWhereTheWalkLeavesIt"/> as the
+    /// layout lays it at 4 m, its end not yet recorded.</summary>
+    private static StairRun ApproachTop()
+    {
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun run = Laid(new Vector2(-1926.95f, 6699.84f), default, StairFoot(-1932.441f, 6714.124f, 180f), 273.845f,
+            new[] { 0f, 0f, 45f, 45f }, new[] { s, s, s, f });
+        run.KeepsLocationRocks = true;
+        return run;
+    }
+
+    /// <summary>A top floor row's two sides railed at both heights on its outer edges, its far edge (the way off it) open and
+    /// nothing across the walk from the last stair onto it and on off it.</summary>
+    private static void AssertTopFloorOpenOnItsWayOff(List<StructurePiece> rails, StairSupport.Walk stair, StairSupport.Walk floor)
+    {
+        float surface = floor.Surface(0f, StairKit.Stone), half = floor.Across / 2f;
+        foreach (float side in new[] { -1f, 1f })
+            foreach (float y in new[] { surface, surface + 1f })
+                AssertHas(rails, StairRailing.LevelRailPrefab, floor.At(floor.Depth / 2f, side * half), y, 135f, 180f);
+        foreach (float across in new[] { -half / 2f, half / 2f })
         {
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1930.734f, y, 6720.659f, 135f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -1929.319f, y, 6719.245f, 135f, 180f);
+            Vector2 far = floor.At(floor.Depth, across);
+            AssertHasNone(rails, far.x, surface, far.y);
+            AssertHasNone(rails, far.x, surface + 1f, far.y);
         }
-        AssertHasNone(rails, -1929.319f, 276.845f, 6720.659f);
-        AssertHasNone(rails, -1929.319f, 277.845f, 6720.659f);
-        Vector2 floor = new(-1930.026f, 6719.952f);
-        Assert.Null(RailAcross(rails, floor, floor + StairLayout.Forward(45f) * 2f));
+        Vector2 middle = floor.At(floor.Depth / 2f, 0f);
+        Assert.Null(RailAcross(rails, stair.At(stair.Depth / 2f, 0f), middle));
+        Assert.Null(RailAcross(rails, middle, middle + floor.Dir * 2f));
     }
 
     [Fact]
@@ -2008,38 +2150,16 @@ public class StairRailingTests
         // -6920.993,-3653.766 (yaw 292.5), and the next (-6920,-3656 -> -6928,-3640) goes on down from its far edge (the 2x2
         // connector with the stairs on each side looked right); its railing was missing on one side: railed on its downhill side, its
         // uphill side bare, the road's end the two share (-6920,-3656) judged to come onto it there, over ground a step or so
-        // under it. The pieces as laid; the ground assumed: 1.25 m under the floor on its uphill side, 3.5 m on the other.
-        var six = new StairRun { From = new Vector2(-6880f, -3672f), To = new Vector2(-6920f, -3656f), Width = 2f, Kit = StairKit.BlackMarble };
-        six.Pieces.Add(Step(-6916.838f, 55.547f, -3654.990f, 90f, "blackmarble_stair"));
-        six.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", -6918.338f, 56.047f, -3654.990f, 90f));
-        six.Pieces.Add(Step(-6919.145f, 56.547f, -3654.531f, 112.5f, "blackmarble_stair"));
-        six.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", -6920.993f, 57.047f, -3653.766f, 292.5f));
-        var five = new StairRun { From = new Vector2(-6920f, -3656f), To = new Vector2(-6928f, -3640f), Width = 2f, Kit = StairKit.BlackMarble };
-        five.Pieces.Add(Step(-6922.840f, 56.547f, -3653.000f, 292.5f, "blackmarble_stair"));
-        five.Pieces.Add(Step(-6924.688f, 55.547f, -3651.153f, 337.5f, "blackmarble_stair"));
-        Vector2 centre = new(-6920.993f, -3653.766f), right = StairLayout.Right(292.5f);
-        Func<int, int, float> ground = (x, z) => Vector2.Dot(new Vector2(x, z) - centre, right) > 0f ? 54.047f : 56.297f;
-        List<StructurePiece> beside;
-        StairStructures.Reset();
-        try
-        {
-            StairStructures.Add(six);
-            StairStructures.Add(five);
-            beside = StairStructures.MetAtEnds(six);
-        }
-        finally { StairStructures.Reset(); }
-        Assert.Contains(beside, p => Vector3.Distance(p.Position, new Vector3(-6922.840f, 56.547f, -3653.000f)) < 0.01f);
-        List<StructurePiece> rails = Railing(six, StairKit.Stone, ground, beside);
-        // Both sides railed at both heights: the downhill side as in game, the uphill side too.
-        foreach (float y in new[] { 57.547f, 58.547f })
-        {
-            AssertHas(rails, StairRailing.LevelRailPrefab, -6920.610f, y, -3652.842f, 202.5f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -6921.376f, y, -3654.690f, 202.5f, 180f);
-        }
-        // Nothing across the walk: up the upper staircase's top stair onto the floor and on down the next one's.
-        Vector2 up = new(-6919.145f, -3654.531f), down = new(-6922.840f, -3653.000f);
-        Assert.Null(RailAcross(rails, up, centre));
-        Assert.Null(RailAcross(rails, centre, down));
+        // under it. Laid here as the layout lays both at 4 m (EndToEnd: the upper from its recorded stair's foot at
+        // -6916.838,55.547,-3654.990, the lower walked down from the floor row's far edge); the ground assumed: 1.25 m under the
+        // floor on its uphill side, 3.5 m on the other.
+        var (six, five) = EndToEnd(new Vector2(-6880f, -3672f), new Vector2(-6920f, -3656f), new Vector2(-6928f, -3640f),
+            StairFoot(-6916.838f, -3654.990f, 90f), 55.547f);
+        StairSupport.Walk floor = RowWalks(six, StairKit.BlackMarble).Last();
+        Vector2 centre = floor.At(floor.Depth / 2f, 0f);
+        float surface = floor.Surface(0f, StairKit.Stone);
+        Func<int, int, float> ground = (x, z) => Vector2.Dot(new Vector2(x, z) - centre, floor.Right) > 0f ? surface - 3.5f : surface - 1.25f;
+        AssertConnectorRailedOnBothSides(six, five, ground);
     }
 
     [Theory]
@@ -2051,36 +2171,46 @@ public class StairRailingTests
         // the floor the road comes onto (yaw 202.5) across a 2 x 2 filler; the road's last point at 5769.646,5655.557 off the
         // floor's far edge. The floor stood on ground at walking height, bare as the road's end leaves it; the filler stood
         // bare round its outer corner over a 6 m drop. Railed by hand: a post at the corner (5767.766,5650.859) and one at
-        // the floor's corner (5768.532,5652.707), rails from the stair's corner post round to it. The pieces as laid; the
-        // ground: the road's beside the floor, 6 m under the walk elsewhere; with level, the road's all round.
-        var run = new StairRun { From = new Vector2(5784f, 5632f), To = new Vector2(5768f, 5656f), ToMeet = new Vector2(5769.646f, 5655.557f),
-            Width = 2f, Kit = StairKit.Stone };
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 5769.838f, 54.028f, 5653.248f, 202.5f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_floor_2x2", 5769.073f, 54.028f, 5651.400f, 202.5f));
-        run.Pieces.Add(Step(5770.920f, 54.528f, 5650.634f, 292.5f, "stone_stair"));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 5772.306f, 55.028f, 5650.061f, 292.5f));
-        run.Pieces.Add(Step(5772.875f, 55.528f, 5649.328f, 315f, "stone_stair"));
-        Vector2 filler = new(5769.073f, 5651.400f), floor = new(5769.838f, 5653.248f), stair = new(5770.920f, 5650.634f);
-        Func<int, int, float> ground = (x, z) => level || Vector2.Dot(new Vector2(x, z) - filler, StairLayout.Forward(22.5f)) > 0.5f ? 54.4f : 48.4f;
-        List<StructurePiece> rails = Railing(run, StairKit.Stone, ground);
-        // Round the outer corner at both heights, as the floor's edges are railed, from the stair's corner post to the
-        // corner's and on to the floor's.
-        foreach (float y in new[] { 54.528f, 55.528f })
+        // the floor's corner (5768.532,5652.707), rails from the stair's corner post round to it. Laid here in stone as the
+        // layout lays the turn at 4 m, walked down from the top stair's top (5773.582,56.528,5648.621): two stairs, the square
+        // of floors and the floor row off its side the road comes onto, the road's last point 1.5 m off that row's far edge.
+        // The ground: the road's (painted, level with the floor) beside and past the floor row, 6 m under the walk elsewhere;
+        // with level, the road's all round.
+        StairRun run = LaidDown(new Vector2(5784f, 5632f), new Vector2(5768f, 5656f), new Vector2(5773.582f, 5648.621f), 56.528f, 315f,
+            StairPieceKind.Stair, new[] { "s", "s-1", "f", "f", "q1" });
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk floor = rows[0], back = rows[1], front = rows[2], stair = rows[3];
+        Vector2 toRoad = -floor.Dir, meet = floor.At(-1.5f, 0f);
+        run.ToMeet = meet;
+        bool Road(float x, float z) => level || Vector2.Dot(new Vector2(x, z) - floor.At(floor.Depth, 0f), toRoad) > -0.5f;
+        List<StructurePiece> rails;
+        RoadSpatialGrid.Clear();
+        RoadWhere(Road, 54.4f, 5755f, 5785f, 5640f, 5670f);
+        try { rails = Railing(run, StairKit.Stone, (x, z) => Road(x, z) ? 54.4f : 48.4f); }
+        finally { RoadSpatialGrid.Clear(); }
+        // The walk comes off the floor row onto the square across its north-north-east side and leaves it up the stair across
+        // its east-south-east side: round its outer corner at both heights, as the floors' edges are railed, from the stair's
+        // corner post to the corner's and on to the floor row's.
+        float surface = back.Surface(0f, StairKit.Stone), half = back.Across / 2f;
+        Vector2 stairCorner = front.At(front.Depth, half), outer = back.At(0f, half), floorCorner = back.At(0f, -half);
+        foreach (float y in new[] { surface, surface + 1f })
         {
-            AssertHas(rails, StairRailing.LevelRailPrefab, 5768.690f, y, 5650.476f, 22.5f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 5768.149f, y, 5651.783f, 112.5f, 180f);
+            AssertRailedBetween(rails, y, stairCorner, outer);
+            AssertRailedBetween(rails, y, outer, floorCorner);
         }
-        foreach (var (x, z) in new[] { (5769.614f, 5650.093f), (5767.766f, 5650.859f), (5768.532f, 5652.707f) })
-            Assert.Single(rails, r => r.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(r.Position, new Vector3(x, 55.028f, z)) < 0.05f);
-        // Open along the walk: off the stair onto the filler, on to the floor and off it to the road; the floor's sides bare.
-        Assert.Null(RailAcross(rails, stair, filler));
-        Assert.Null(RailAcross(rails, filler, floor));
-        Assert.Null(RailAcross(rails, floor, new Vector2(5769.646f, 5655.557f)));
-        foreach (float y in new[] { 54.528f, 55.528f })
-        {
-            AssertHasNone(rails, 5768.914f, y, 5653.630f);
-            AssertHasNone(rails, 5770.762f, y, 5652.864f);
-        }
+        foreach (Vector2 p in new[] { stairCorner, outer, floorCorner })
+            Assert.Single(rails, r => r.Prefab == BridgeLayout.RailPostPrefab && Vector3.Distance(r.Position, new Vector3(p.x, surface + 0.5f, p.y)) < 0.05f);
+        // Open along the walk: off the stair onto the square, on to the floor row and off it to the road; the floor row's sides bare.
+        Vector2 square = (back.At(back.Depth / 2f, 0f) + front.At(front.Depth / 2f, 0f)) * 0.5f, middle = floor.At(floor.Depth / 2f, 0f);
+        Assert.Null(RailAcross(rails, stair.At(stair.Depth / 2f, 0f), square));
+        Assert.Null(RailAcross(rails, square, middle));
+        Assert.Null(RailAcross(rails, middle, meet));
+        foreach (float y in new[] { surface, surface + 1f })
+            foreach (float side in new[] { -1f, 1f })
+            {
+                Vector2 at = floor.At(floor.Depth / 2f, side * half);
+                AssertHasNone(rails, at.x, y, at.y);
+            }
     }
 
     // In game: a stone staircase (-1869.46,6734.31 -> -1903,6718) down from its road onto a stone tower's landing
@@ -2088,22 +2218,10 @@ public class StairRailingTests
     // filler onto its foot floor (yaw 202.5), walked on north-north-east to the end recorded on its far edge (-1903,6718),
     // where a bank rises over it; the tower's level ground lies west-north-west, past a dip off the floor's side. Laid: that
     // side railed, the bank side open. Fixed by hand: the side rails taken away, a stone_floor_2x2 laid on that side level
-    // with the floor, joining it to the tower's ground, a rail across the bank side. The pieces as laid, in the layout's
-    // order from its foot; the ground the saved staircase holds, the tower's level past it.
+    // with the floor, joining it to the tower's ground, a rail across the bank side. Laid here as the layout lays it at 4
+    // m (LandingFoot), walked down from its top stair's top; the ground the saved staircase holds, the tower's level past it.
     private static readonly Vector2 Tower = new(-1916.81f, 6724.33f);
     private static readonly Vector2 LandingEnd = new(-1903f, 6718f);
-
-    private static (StairPieceKind kind, string prefab, Vector3 at, float yaw)[] LandingPieces() => new[]
-    {
-        (StairPieceKind.Landing, "stone_floor_2x2", new Vector3(-1903.383f, 276.457f, 6717.076f), 202.5f),
-        (StairPieceKind.Filler, "stone_floor_2x2", new Vector3(-1904.148f, 276.457f, 6715.229f), 202.5f),
-        (StairPieceKind.Stair, "stone_stair", new Vector3(-1902.300f, 276.957f, 6714.463f), 292.5f),
-        (StairPieceKind.Filler, "stone_wall_2x1", new Vector3(-1900.915f, 277.457f, 6713.889f), 292.5f),
-        (StairPieceKind.Filler, "stone_wall_1x1", new Vector3(-1900.882f, 277.457f, 6713.427f), 247.5f),
-        (StairPieceKind.Stair, "stone_stair", new Vector3(-1899.687f, 277.957f, 6714.463f), 247.5f),
-        (StairPieceKind.Filler, "stone_wall_2x1", new Vector3(-1898.301f, 278.457f, 6715.037f), 247.5f),
-        (StairPieceKind.Stair, "stone_stair", new Vector3(-1897.381f, 278.957f, 6714.922f), 270f),
-    };
 
     /// <summary>The ground the saved staircase holds round the landing; the tower's level ground (276.85) on west of it, a
     /// slope falling away east. <paramref name="sunk"/> lowers the tower's side of the landing (west of -1903.5 m).</summary>
@@ -2133,67 +2251,58 @@ public class StairRailingTests
         return (x, z) => (held.TryGetValue((x, z), out float h) ? h : x <= -1905 ? 276.85f : 270f) - (x <= -1904 ? sunk : 0f);
     }
 
-    /// <summary>The landing's layout as its search laid it (its foot first), on <paramref name="ground"/>, then finished at the
-    /// location (RoadStairRuns.FinishLocationFoot, the one foot owner, as an approach's foot on a location's landing is): where
-    /// the location meets a finish laid, if any.</summary>
-    private static (StairPlan plan, Vector2? meet) LandingPlan(Func<int, int, float> ground)
-    {
-        var plan = new StairPlan { Kit = StairKit.Stone.Name, Reached = true, Reversed = true, StartsOnFloor = true, Width = 2f, StartHeading = 202.5f };
-        foreach (var (kind, prefab, at, yaw) in LandingPieces())
-            plan.Pieces.Add(new StairPiece { Kind = kind, Prefab = prefab, Position = at, YawDegrees = yaw });
-        Vector2? meet = RoadStairRuns.FinishLocationFoot(plan, (x, z) => BuriedPieces.MeshHeight(x, z, ground), _ => true, out _, TestRecord.Current);
-        plan.LocationMeet = meet;
-        return (plan, meet);
-    }
-
-    /// <summary>The staircase run the layout's plan makes at a location (RoadNetworkGenerator.JoinNetwork): its end at the location
-    /// met where the location's ground meets a floor laid out onto it.</summary>
-    private static StairRun LandingRun(StairPlan plan)
-    {
-        StairRun run = StairRun.FromPlan(new Vector2(-1869.46f, 6734.31f), LandingEnd, 2f, plan, StairKit.Stone);
-        run.KeepsLocationRocks = true;
-        run.ToMeet = plan.LocationMeet;
-        return run;
-    }
-
     [Fact]
     public void ALocationsLandingWhoseFootStepsOffStraightOnGetsNoFloorOffItsSide()
     {
-        // The foot finished by the one foot owner (RoadStairRuns.FinishLocationFoot: StairLayout.FinishFoot, judged by the end
-        // reader straight on): its floor already steps off straight on onto the bank, so nothing is laid. The floor a twin
-        // finisher laid off its side facing the tower (in game by hand at -1905.230,276.457,6717.842) is gone with that twin.
+        // The staircase laid at 4 m (LandingFoot) on the ground the saved staircase holds, the foot finished by the one foot
+        // owner (RoadStairRuns.FinishLocationFoot: StairLayout.FinishFoot, judged by the end reader straight on): its foot row
+        // already steps off straight on onto the bank, so nothing is laid (in game a twin finisher laid a floor off its side
+        // facing the tower, by hand at -1905.230,276.457,6717.842). The walk out straight on across its far edge, the end
+        // recorded (the bank side), open.
         Func<int, int, float> ground = LandingGround();
-        var (plan, meet) = LandingPlan(ground);
+        StairRun run = LandingFoot(ground, out Vector2? meet, out int laid, out int finished);
         Assert.Null(meet);
-        Assert.Equal(LandingPieces().Length, plan.Pieces.Count);
-        Assert.Empty(plan.Clearances);
-        StairRun run = LandingRun(plan);
-        bool At(StructurePiece p, float x, float y, float z) => Vector3.Distance(p.Position, new Vector3(x, y, z)) < 0.05f;
-        Assert.DoesNotContain(run.Pieces, p => p.Kind == StructurePieceKind.StairFloor && At(p, -1905.230f, 276.457f, 6717.842f));
-        // The walk out straight on across the end recorded (the bank side) open.
+        Assert.Equal(laid, finished);
         List<StructurePiece> rails = StairKit.Stone.Dress(run, (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z)), ground, false)
             .Where(p => p.Kind == StructurePieceKind.Beam).ToList();
-        Vector2 floor = new(-1903.383f, 6717.076f);
-        Assert.Null(RailAcross(rails, floor, LandingEnd + (LandingEnd - floor).normalized));
+        AssertFootOpenStraightOn(rails, RowWalks(run)[0]);
     }
 
     [Fact]
     public void ALocationsLandingOverADeeperDipGetsNoFloorAndIsRailedAsBefore()
     {
-        // The same landing with the tower's side of it a metre and a half lower, the dip and the level ground past it both
-        // more than a step (StairLayout.StepUp) under the floor: the foot steps off straight on onto the bank, so
-        // nothing is laid (RoadStairRuns.FinishLocationFoot), and the side facing the tower is over the ledge: railed there, as
-        // a road's end floor over a drop, and the walk out straight on across the end recorded (the bank side) open.
-        Func<int, int, float> ground = LandingGround(sunk: 1.5f);
-        var (plan, meet) = LandingPlan(ground);
+        // The same landing, the staircase laid at 4 m (LandingFoot), with the ground on from the foot row's side facing the
+        // tower a metre and a half lower, the dip and the level ground past it both more than a step (StairLayout.StepUp) under
+        // the floor: the foot steps off straight on onto the bank, so nothing is laid (RoadStairRuns.FinishLocationFoot), and
+        // the side facing the tower is over the ledge: railed there, as a road's end floor over a drop, and the walk out
+        // straight on across its far edge (the bank side) open.
+        StairSupport.Walk laidOut = RowWalks(LandingFoot(LandingGround(), out _, out _, out _))[0];
+        Vector2 toward = laidOut.Right, sideOf = laidOut.At(laidOut.Depth / 2f, laidOut.Across / 2f);
+        Func<int, int, float> held = LandingGround();
+        Func<int, int, float> ground = (x, z) => held(x, z) - (Vector2.Dot(new Vector2(x, z) - sideOf, toward) >= 0f ? 1.5f : 0f);
+        StairRun run = LandingFoot(ground, out Vector2? meet, out int laid, out int finished);
         Assert.Null(meet);
-        Assert.Equal(LandingPieces().Length, plan.Pieces.Count);
-        Assert.Empty(plan.Clearances);
-        StairRun run = LandingRun(plan);
-        Func<float, float, float> natural = (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z));
-        List<StructurePiece> rails = StairKit.Stone.Dress(run, natural, ground, false).Where(p => p.Kind == StructurePieceKind.Beam).ToList();
-        Assert.Contains(rails, p => p.Prefab == StairRailing.LevelRailPrefab && Vector3.Distance(p.Position, new Vector3(-1904.307f, 277.957f, 6717.459f)) < 0.05f);
-        Assert.Null(RailAcross(rails, new Vector2(-1903.383f, 6717.076f), LandingEnd + (LandingEnd - new Vector2(-1903.383f, 6717.076f)).normalized));
+        Assert.Equal(laid, finished);
+        List<StructurePiece> rails = StairKit.Stone.Dress(run, (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z)), ground, false)
+            .Where(p => p.Kind == StructurePieceKind.Beam).ToList();
+        StairSupport.Walk foot = RowWalks(run)[0];
+        AssertHas(rails, StairRailing.LevelRailPrefab, sideOf, foot.Surface(0f, StairKit.Stone) + 1f, foot.Heading + 90f, 180f);
+        AssertFootOpenStraightOn(rails, foot);
+    }
+
+    /// <summary>A location's landing's foot row <paramref name="foot"/> (its far edge the way out, at along 0 as laid up from
+    /// it) open straight on across both its lanes' far edges at both heights, nothing across the walk out.</summary>
+    private static void AssertFootOpenStraightOn(List<StructurePiece> rails, StairSupport.Walk foot)
+    {
+        float surface = foot.Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
+            foreach (float across in new[] { -foot.Across / 4f, foot.Across / 4f })
+            {
+                Vector2 out_ = foot.At(0f, across);
+                AssertHasNone(rails, out_.x, y, out_.y);
+            }
+        Vector2 middle = foot.At(foot.Depth / 2f, 0f);
+        Assert.Null(RailAcross(rails.Where(p => p.Kind == StructurePieceKind.Beam).ToList(), middle, middle - foot.Dir * 2f));
     }
 
     /// <summary>Ground level with the landing's foot floor all round (276.85, a tenth under its walking surface), but rising by
@@ -2204,49 +2313,87 @@ public class StairRailingTests
         return (x, z) => 276.85f + (Vector2.Dot(new Vector2(x, z) - floor, toward) >= 1f ? rise : 0f);
     }
 
-    private static List<StructurePiece> LandingRails(Func<int, int, float> ground)
-    {
-        var (plan, _) = LandingPlan(ground);
-        StairRun run = LandingRun(plan);
-        Func<float, float, float> natural = (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z));
-        return StairKit.Stone.Dress(run, natural, ground, false)
-            .Where(p => p.Kind is StructurePieceKind.Beam or StructurePieceKind.Post).ToList();
-    }
-
     [Fact]
     public void ALocationsLandingWhoseSideFacingTheLocationAbutsARiseIsOpenThereAndStraightOn()
     {
         // The landing on level ground but for a rise 0.8 m over its floor on from its side facing the tower (a mound or a
-        // cave's mouth). Nothing is laid (the foot steps off straight on). Railed as a road's end floor, only over a drop
-        // (StairRailing.LedgeDrop), the side abutting the rise is open (railed there before), as is the walk straight on
-        // across the end recorded (the bank side).
-        Func<int, int, float> ground = GroundRisingTowardTheTower(0.8f);
-        var (plan, meet) = LandingPlan(ground);
+        // cave's mouth, from the foot row's side on), the staircase laid at 4 m (LandingFoot). Nothing is laid (the foot steps off straight on). Railed as a
+        // road's end floor, only over a drop (StairRailing.LedgeDrop), the foot row's side abutting the rise is open, as is the
+        // walk straight on across its far edge.
+        StairSupport.Walk laidOut = RowWalks(LandingFoot(GroundRisingTowardTheTower(0f), out _, out _, out _))[0];
+        Vector2 toward = laidOut.Right, sideOf = laidOut.At(laidOut.Depth / 2f, laidOut.Across / 2f);
+        Func<int, int, float> ground = (x, z) => 276.85f + (Vector2.Dot(new Vector2(x, z) - sideOf, toward) >= 0f ? 0.8f : 0f);
+        StairRun run = LandingFoot(ground, out Vector2? meet, out int laid, out int finished);
         Assert.Null(meet);
-        Assert.Equal(LandingPieces().Length, plan.Pieces.Count);
-        List<StructurePiece> rails = LandingRails(ground);
-        AssertHasNone(rails, -1904.307f, 276.957f, 6717.459f);
-        AssertHasNone(rails, -1904.307f, 277.957f, 6717.459f);
-        Vector2 floor = new(-1903.383f, 6717.076f);
-        Assert.Null(RailAcross(rails.Where(p => p.Kind == StructurePieceKind.Beam).ToList(), floor, LandingEnd + (LandingEnd - floor).normalized));
+        Assert.Equal(laid, finished);
+        List<StructurePiece> rails = StairKit.Stone.Dress(run, (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z)), ground, false)
+            .Where(p => p.Kind is StructurePieceKind.Beam or StructurePieceKind.Post).ToList();
+        StairSupport.Walk foot = RowWalks(run)[0];
+        float surface = foot.Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
+        {
+            Vector2 facing = foot.At(foot.Depth / 2f, foot.Across / 2f);
+            AssertHasNone(rails, facing.x, y, facing.y);
+            foreach (float across in new[] { -foot.Across / 4f, foot.Across / 4f })
+            {
+                Vector2 out_ = foot.At(0f, across);
+                AssertHasNone(rails, out_.x, y, out_.y);
+            }
+        }
     }
 
     [Fact]
     public void ALocationsLandingOnLevelGroundIsOpenIntoTheLocationAndStraightOn()
     {
-        // The landing on level ground all round: open on its side facing the tower, straight on off the walk across the end
-        // recorded (the bank side), and on its other side too (railed before): a location's end floor is railed as a road's,
+        // The landing on level ground all round, the staircase laid at 4 m (LandingFoot): the foot row open on its side facing
+        // the tower, straight on across its far edge, and on its other side too: a location's end floor is railed as a road's,
         // only over a drop (StairRailing.LedgeDrop). The foot steps off straight on level with the ground: finished as it is by
         // the one foot owner (RoadStairRuns.FinishLocationFoot), nothing laid.
         Func<int, int, float> ground = GroundRisingTowardTheTower(0f);
-        var (_, meet) = LandingPlan(ground);
+        StairRun run = LandingFoot(ground, out Vector2? meet, out int laid, out int finished);
         Assert.Null(meet);
-        List<StructurePiece> rails = LandingRails(ground).Where(p => p.Kind == StructurePieceKind.Beam).ToList();
-        Vector2 floor = new(-1903.383f, 6717.076f), facing = new(-1904.307f, 6717.459f);
-        AssertHasNone(rails, facing.x, 276.957f, facing.y);
-        AssertHasNone(rails, facing.x, 277.957f, facing.y);
-        Assert.Null(RailAcross(rails, floor, LandingEnd + (LandingEnd - floor).normalized));
-        AssertHasNone(rails, -1902.461f, 277.957f, 6716.693f);
+        Assert.Equal(laid, finished);
+        List<StructurePiece> rails = StairKit.Stone.Dress(run, (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z)), ground, false)
+            .Where(p => p.Kind == StructurePieceKind.Beam).ToList();
+        StairSupport.Walk foot = RowWalks(run)[0];
+        float surface = foot.Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
+        {
+            foreach (float side in new[] { -1f, 1f })
+            {
+                Vector2 at = foot.At(foot.Depth / 2f, side * foot.Across / 2f);
+                AssertHasNone(rails, at.x, y, at.y);
+            }
+            foreach (float across in new[] { -foot.Across / 4f, foot.Across / 4f })
+            {
+                Vector2 out_ = foot.At(0f, across);
+                AssertHasNone(rails, out_.x, y, out_.y);
+            }
+        }
+    }
+
+    /// <summary>The staircase of the stone tower's landing as the layout lays it at 4 m, walked down from its top stair's top
+    /// (-1896.381,279.957,6714.922): the stair, one turned west-south-west, one turned west-north-west, the square of floors
+    /// and the foot row off its side heading north-north-east (its walk on toward the end recorded, its side facing the
+    /// tower's level ground on the west-north-west), on <paramref name="ground"/>; then finished at the location
+    /// (RoadStairRuns.FinishLocationFoot, the one foot owner): <paramref name="meet"/> where the location meets a finish laid,
+    /// if any, <paramref name="laid"/> and <paramref name="finished"/> its pieces before and after.</summary>
+    private static StairRun LandingFoot(Func<int, int, float> ground, out Vector2? meet, out int laid, out int finished)
+    {
+        StairPlan plan = StairLayout.LayDownForTests(new StairContinuation(new Vector2(-1896.381f, 6714.922f), 270f, 279.957f, StairPieceKind.Stair),
+            new[] { "s", "s-1", "s+2", "f", "f", "q1" }, StairWidth.TwoStairsMetres, StairKit.Stone, (x, z) => -50f);
+        plan.StartsOnFloor = true;
+        plan.Width = StairWidth.TwoStairsMetres;
+        plan.StartHeading = 202.5f;
+        laid = plan.Pieces.Count;
+        meet = RoadStairRuns.FinishLocationFoot(plan, (x, z) => BuriedPieces.MeshHeight(x, z, ground), _ => true, out _, TestRecord.Current);
+        finished = plan.Pieces.Count;
+        plan.LocationMeet = meet;
+        StairRun run = StairRun.FromPlan(new Vector2(-1869.46f, 6734.31f), LandingEnd, StairWidth.TwoStairsMetres, plan, StairKit.Stone);
+        run.KeepsLocationRocks = true;
+        run.ToMeet = meet;
+        run.To = RowWalks(run)[0].At(0f, 0f);
+        return run;
     }
 
     [Fact]
@@ -2254,90 +2401,68 @@ public class StairRailingTests
     {
         // In game: a black marble staircase (5808,5648 -> 5784,5632) climbs onto its top floor at 5784.552,5635.472
         // (yaw 292.5) and the next (5784,5632 -> 5768,5656) goes on down straight from its far edge, its top stair at
-        // 5782.705,5636.237; the floor railed on both sides, over a drop, nothing across the walk. The pieces as laid.
-        var up = new StairRun { From = new Vector2(5808f, 5648f), To = new Vector2(5784f, 5632f), Width = 2f, Kit = StairKit.BlackMarble };
-        up.Pieces.Add(Step(5788.707f, 60.528f, 5634.248f, 90f, "blackmarble_stair"));
-        up.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", 5787.207f, 61.028f, 5634.248f, 90f));
-        up.Pieces.Add(Step(5786.400f, 61.528f, 5634.707f, 112.5f, "blackmarble_stair"));
-        up.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 5784.552f, 62.028f, 5635.472f, 292.5f));
-        var down = new StairRun { From = new Vector2(5784f, 5632f), To = new Vector2(5768f, 5656f), Width = 2f, Kit = StairKit.BlackMarble };
-        down.Pieces.Add(Step(5782.705f, 61.528f, 5636.237f, 292.5f, "blackmarble_stair"));
-        down.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_1x1", 5781.127f, 61.028f, 5636.349f, 292.5f));
-        down.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", 5781.431f, 61.028f, 5636.699f, 337.5f));
-        down.Pieces.Add(Step(5780.857f, 60.528f, 5638.084f, 337.5f, "blackmarble_stair"));
+        // 5782.705,5636.237; the floor railed on both sides, over a drop, nothing across the walk. Laid here as the layout lays
+        // both at 4 m (EndToEnd: the upper from its recorded stair's foot at 5788.707,60.528,5634.248).
+        var (up, down) = EndToEnd(new Vector2(5808f, 5648f), new Vector2(5784f, 5632f), new Vector2(5768f, 5656f),
+            StairFoot(5788.707f, 5634.248f, 90f), 60.528f);
+        AssertConnectorRailedOnBothSides(up, down, (x, z) => 35f);
+    }
+
+    /// <summary>Two black marble staircases met end to end on a floor row as the layout lays them at 4 m: the upper from
+    /// <paramref name="from"/> to <paramref name="meet"/>, a stair climbing west from <paramref name="foot"/> at
+    /// <paramref name="height"/>, one turned west-north-west and the floor row; the lower from <paramref name="meet"/> to
+    /// <paramref name="to"/>, walked down from the floor row's far edge: a stair on west-north-west, one turned north-north-west.</summary>
+    private static (StairRun upper, StairRun lower) EndToEnd(Vector2 from, Vector2 meet, Vector2 to, Vector2 foot, float height)
+    {
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun upper = Laid(from, meet, foot, height, new[] { 270f, 292.5f, 292.5f }, new[] { s, s, f }, StairKit.BlackMarble);
+        upper.Kit = StairKit.BlackMarble;
+        StairSupport.Walk floor = RowWalks(upper, StairKit.BlackMarble).Last();
+        StairRun lower = LaidDown(meet, to, floor.At(floor.Depth, 0f), floor.Surface(0f, StairKit.BlackMarble), 292.5f, StairPieceKind.Landing,
+            new[] { "s", "s+2" }, StairKit.BlackMarble);
+        lower.Kit = StairKit.BlackMarble;
+        return (upper, lower);
+    }
+
+    /// <summary>The floor row <paramref name="upper"/> ends on, <paramref name="lower"/> met at its far edge, railed (in wood) on
+    /// both its sides at both heights, nothing across the walk up onto it and on down.</summary>
+    private static void AssertConnectorRailedOnBothSides(StairRun upper, StairRun lower, Func<int, int, float> ground)
+    {
         List<StructurePiece> beside;
         StairStructures.Reset();
         try
         {
-            StairStructures.Add(up);
-            StairStructures.Add(down);
-            beside = StairStructures.MetAtEnds(up);
+            StairStructures.Add(upper);
+            StairStructures.Add(lower);
+            beside = StairStructures.MetAtEnds(upper);
         }
         finally { StairStructures.Reset(); }
-        Func<int, int, float> ground = (x, z) => 35f;
-        List<StructurePiece> rails = Railing(up, StairKit.Stone, ground, beside);
-        foreach (float y in new[] { 62.528f, 63.528f })
-        {
-            AssertHas(rails, StairRailing.LevelRailPrefab, 5784.935f, y, 5636.396f, 202.5f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 5784.169f, y, 5634.548f, 202.5f, 180f);
-        }
-        Vector2 centre = new(5784.552f, 5635.472f);
-        Assert.Null(RailAcross(rails, new Vector2(5786.400f, 5634.707f), centre));
-        Assert.Null(RailAcross(rails, centre, new Vector2(5782.705f, 5636.237f)));
+        List<StairSupport.Walk> rows = RowWalks(upper, StairKit.BlackMarble);
+        StairSupport.Walk stair = rows[rows.Count - 2], floor = rows[rows.Count - 1], next = RowWalks(lower, StairKit.BlackMarble).Last();
+        Assert.Contains(beside, p => Vector2.Distance(new Vector2(p.Position.x, p.Position.z), next.At(next.Depth / 2f, next.Across / 4f)) < 0.01f);
+        List<StructurePiece> rails = Railing(upper, StairKit.Stone, ground, beside);
+        float surface = floor.Surface(0f, StairKit.Stone);
+        foreach (float side in new[] { -1f, 1f })
+            foreach (float y in new[] { surface, surface + 1f })
+                AssertHas(rails, StairRailing.LevelRailPrefab, floor.At(floor.Depth / 2f, side * floor.Across / 2f), y, 202.5f, 180f);
+        Vector2 centre = floor.At(floor.Depth / 2f, 0f);
+        Assert.Null(RailAcross(rails, stair.At(stair.Depth / 2f, 0f), centre));
+        Assert.Null(RailAcross(rails, centre, next.At(next.Depth / 2f, 0f)));
     }
 
     [Fact]
     public void TwoStaircasesMeetingAtTheTopAreRailedRoundTheirLandingButNotAcrossTheWalk()
     {
-        // In game: a black marble staircase (3944,-6144 -> 3912,-6144) climbs from the
-        // south-east onto two floors at 3913.549,-6146.429 and 3913.549,-6144.429 (yaw 0); the next (3912,-6144 ->
+        // In game: a black marble staircase (3944,-6144 -> 3912,-6144) climbs from the south-east (its stairs from
+        // 3916.938,66.5,-6150.583) onto two floors at 3913.549,-6146.429 and 3913.549,-6144.429 (yaw 0); the next (3912,-6144 ->
         // 3880,-6160) leaves from the north floor's west edge, its top stair at 3911.549,-6144.429. The first one's railing
         // railed that edge, across the walk onto the next, and left the landing's north and east edges bare over ground a
-        // step or so under them; by hand the one was removed and the others added. The pieces as laid; the
-        // ground assumed: 1 m under the landing to its north and east, 8 m under it to its west.
-        var top = new StairRun { From = new Vector2(3944f, -6144f), To = new Vector2(3912f, -6144f), Width = 2f, Kit = StairKit.Stone };
-        top.Pieces.Add(Step(3916.938f, 66.5f, -6150.583f, 157.5f, "stone_stair"));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 3915.552f, 67.0f, -6148.926f, 292.5f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 3916.667f, 67.0f, -6148.847f, 112.5f));
-        top.Pieces.Add(Step(3915.090f, 67.5f, -6148.735f, 112.5f, "stone_stair"));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 3913.705f, 68.0f, -6148.161f, 112.5f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 3913.049f, 68.0f, -6147.929f, 180f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 3913.549f, 68.0f, -6146.429f, 0f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 3913.549f, 68.0f, -6144.429f, 0f));
-        var down = new StairRun { From = new Vector2(3912f, -6144f), To = new Vector2(3880f, -6160f), Width = 2f, Kit = StairKit.Stone };
-        down.Pieces.Add(Step(3911.549f, 67.5f, -6144.429f, 270f, "stone_stair"));
-        down.Pieces.Add(Step(3909.135f, 66.5f, -6143.429f, 315f, "stone_stair"));
-        Func<int, int, float> ground = (x, z) => x <= 3912 ? 60.5f : 67.5f;
-        List<StructurePiece> beside;
-        StairStructures.Reset();
-        try
-        {
-            StairStructures.Add(top);
-            StairStructures.Add(down);
-            beside = StairStructures.MetAtEnds(top);
-        }
-        finally { StairStructures.Reset(); }
-        List<StructurePiece> rails = Railing(top, StairKit.Stone, ground, beside);
-        // BlackMarble parapet also leaves the walk onto the next staircase open and lays zero wood pieces.
-        List<StructurePiece> bmRails = Railing(AsKit(top, StairKit.BlackMarble), StairKit.BlackMarble, ground, AsKitPieces(beside, StairKit.BlackMarble));
-        Assert.DoesNotContain(bmRails, p => p.Kind == StructurePieceKind.Post || p.Prefab.StartsWith("wood_", StringComparison.Ordinal));
-        Assert.Null(RailAcross(bmRails, new Vector2(3913.549f, -6144.429f), new Vector2(3911.549f, -6144.429f)));
-        foreach (float y in new[] { 68.5f, 69.5f })
-        {
-            // What was removed by hand: across the walk off the north floor onto the next staircase's top stair.
-            AssertHasNone(rails, 3912.549f, y, -6144.429f);
-            // What was added by hand: the north floor's north and east edges, the south floor's east edge; its west edge as in game.
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3913.549f, y, -6143.429f, 0f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3914.549f, y, -6144.429f, 90f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3914.549f, y, -6146.429f, 90f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3912.549f, y, -6146.429f, 90f, 180f);
-        }
-        AssertHas(rails, BridgeLayout.RailPostPrefab, 3914.549f, 69.0f, -6145.429f, 0f, 90f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, 3914.549f, 69.0f, -6143.429f, 0f, 90f);
-        // Nothing across the walk: up the first staircase's top flight onto the landing, across it and down the next.
-        Vector2 north = new(3913.549f, -6144.429f), south = new(3913.549f, -6146.429f);
-        Assert.Null(RailAcross(rails, south, north));
-        Assert.Null(RailAcross(rails, north, new Vector2(3911.549f, -6144.429f)));
+        // step or so under them; by hand the one was removed and the others added. Laid here in stone as the layout lays both
+        // at 4 m (MetAtTheTop: the landing a square of floors, the next staircase walked down off its west side); the ground
+        // assumed: 1 m under the landing to its north and east, 8 m under it to its west.
+        var (top, down, square) = MetAtTheTop();
+        float west = square.At(0f, -square.Across / 2f).x;
+        AssertRailedRoundTheLandingTheyMeetOn(top, down, square, (x, z) => x <= west ? 60.5f : 67.5f);
     }
 
     [Fact]
@@ -2347,24 +2472,38 @@ public class StairRailingTests
         // (3912,-6144 -> 3880,-6160) on a later build. The landing's north floor stood bare on its north and east edges, the south
         // floor's east edge railed; both edges' rails and the corner post were added by hand. The finished ground
         // there stands over the landing, not under it: 68.914 at 3913.5,-6142.4, 68.926 at 3915.6,-6144.4 and 69.538 at
-        // 3915.6,-6142.4 (cli_ground_height), the landing's walking surface at 68.5. The pieces as laid; the ground: the plane
-        // through those three north of the south floor, as the test before (1 m under the landing) south of it, 8 m under it
-        // to its west.
-        var top = new StairRun { From = new Vector2(3944f, -6144f), To = new Vector2(3912f, -6144f), Width = 2f, Kit = StairKit.Stone };
-        top.Pieces.Add(Step(3916.938f, 66.5f, -6150.583f, 157.5f, "stone_stair"));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 3915.552f, 67.0f, -6148.926f, 292.5f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 3916.667f, 67.0f, -6148.847f, 112.5f));
-        top.Pieces.Add(Step(3915.090f, 67.5f, -6148.735f, 112.5f, "stone_stair"));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", 3913.705f, 68.0f, -6148.161f, 112.5f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_1x1", 3913.049f, 68.0f, -6147.929f, 180f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 3913.549f, 68.0f, -6146.429f, 0f));
-        top.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", 3913.549f, 68.0f, -6144.429f, 0f));
-        var down = new StairRun { From = new Vector2(3912f, -6144f), To = new Vector2(3880f, -6160f), Width = 2f, Kit = StairKit.Stone };
-        down.Pieces.Add(Step(3911.549f, 67.5f, -6144.429f, 270f, "stone_stair"));
-        down.Pieces.Add(Step(3909.135f, 66.5f, -6143.429f, 315f, "stone_stair"));
+        // 3915.6,-6142.4 (cli_ground_height), the landing's walking surface at 68.5. Laid here as the test before lays it;
+        // the ground: the plane through those three over the landing's north half, as the test before (1 m under the
+        // landing) south of it, 8 m under it to its west.
+        var (top, down, square) = MetAtTheTop();
+        float west = square.At(0f, -square.Across / 2f).x, middle = square.At(square.Depth, 0f).y;
         // The plane through the three heights: 0.297 m a metre east, 0.306 m a metre north.
-        Func<int, int, float> ground = (x, z) => x <= 3912 ? 60.5f : z < -6145 ? 67.5f
-            : 68.914f + 0.297f * (x - 3913.5f) + 0.306f * (z + 6142.4f);
+        AssertRailedRoundTheLandingTheyMeetOn(top, down, square, (x, z) => x <= west ? 60.5f : z < middle ? 67.5f
+            : 68.914f + 0.297f * (x - 3913.5f) + 0.306f * (z + 6142.4f));
+    }
+
+    /// <summary>The two staircases of <see cref="TwoStaircasesMeetingAtTheTopAreRailedRoundTheirLandingButNotAcrossTheWalk"/> as
+    /// the layout lays them at 4 m: the upper from its recorded stairs' foot, a stair north-north-west, one turned
+    /// west-north-west and two floor rows turned north onto it (the landing, a square); the lower walked down west off the
+    /// square's west side, a stair and one turned north-west. The landing is returned as one walk (its two rows).</summary>
+    private static (StairRun top, StairRun down, StairSupport.Walk square) MetAtTheTop()
+    {
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun top = Laid(new Vector2(3944f, -6144f), new Vector2(3912f, -6144f), StairFoot(3916.938f, -6150.583f, 157.5f), 66.5f,
+            new[] { 337.5f, 292.5f, 0f, 0f }, new[] { s, s, f, f });
+        List<StairSupport.Walk> rows = RowWalks(top);
+        StairSupport.Walk a = rows[2];
+        var square = new StairSupport.Walk(a.Back, a.Heading, a.Depth * 2f, a.Across, a.Underside, false, a.Thickness);
+        StairRun down = LaidDown(new Vector2(3912f, -6144f), new Vector2(3880f, -6160f), square.At(square.Depth / 2f, -square.Across / 2f),
+            a.Surface(0f, StairKit.Stone), 270f, StairPieceKind.Landing, new[] { "s", "s+2" });
+        return (top, down, square);
+    }
+
+    /// <summary>The landing <paramref name="top"/> ends on (<paramref name="square"/>), <paramref name="down"/> leaving across its
+    /// west side: railed along its north and east sides at both heights with their posts, nothing across its west side, the
+    /// walk on, nor across the walk up onto it; in black marble, no wood and nothing across the walk on either.</summary>
+    private static void AssertRailedRoundTheLandingTheyMeetOn(StairRun top, StairRun down, StairSupport.Walk square, Func<int, int, float> ground)
+    {
         List<StructurePiece> beside;
         StairStructures.Reset();
         try
@@ -2375,54 +2514,55 @@ public class StairRailingTests
         }
         finally { StairStructures.Reset(); }
         List<StructurePiece> rails = Railing(top, StairKit.Stone, ground, beside);
+        StairSupport.Walk stair = RowWalks(top)[1], next = RowWalks(down).Last();
+        Vector2 centre = square.At(square.Depth / 2f, 0f), on = next.At(next.Depth / 2f, 0f);
         // BlackMarble parapet also leaves the walk onto the next staircase open and lays zero wood pieces.
         List<StructurePiece> bmRails = Railing(AsKit(top, StairKit.BlackMarble), StairKit.BlackMarble, ground, AsKitPieces(beside, StairKit.BlackMarble));
         Assert.DoesNotContain(bmRails, p => p.Kind == StructurePieceKind.Post || p.Prefab.StartsWith("wood_", StringComparison.Ordinal));
-        Assert.Null(RailAcross(bmRails, new Vector2(3913.549f, -6144.429f), new Vector2(3911.549f, -6144.429f)));
-        foreach (float y in new[] { 68.5f, 69.5f })
+        Assert.Null(RailAcross(bmRails, centre, on));
+        float surface = square.Surface(0f, StairKit.Stone), half = square.Across / 2f;
+        Vector2 northWest = square.At(square.Depth, -half), northEast = square.At(square.Depth, half), southEast = square.At(0f, half);
+        foreach (float y in new[] { surface, surface + 1f })
         {
-            // What was added by hand: the north floor's north and east edges.
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3913.549f, y, -6143.429f, 0f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3914.549f, y, -6144.429f, 90f, 180f);
-            // As in game: the south floor's east and west edges.
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3914.549f, y, -6146.429f, 90f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 3912.549f, y, -6146.429f, 90f, 180f);
-            // Never across the walk off the north floor onto the lower staircase's top stair.
-            AssertHasNone(rails, 3912.549f, y, -6144.429f);
+            // Its north and east sides, round its outer corner.
+            AssertRailedBetween(rails, y, northWest, northEast);
+            AssertRailedBetween(rails, y, northEast, southEast);
+            // Never across the walk off its west side onto the next staircase's top stairs.
+            foreach (float along in new[] { square.Depth / 4f, square.Depth * 3f / 4f })
+            {
+                Vector2 w = square.At(along, -half);
+                AssertHasNone(rails, w.x, y, w.y);
+            }
         }
-        AssertHas(rails, BridgeLayout.RailPostPrefab, 3914.549f, 69.0f, -6143.429f, 0f, 90f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, 3914.549f, 69.0f, -6145.429f, 0f, 90f);
-        // Nothing across the walk: up the upper staircase's top flight onto the landing, across it and down the lower.
-        Vector2 north = new(3913.549f, -6144.429f), south = new(3913.549f, -6146.429f);
-        Assert.Null(RailAcross(rails, south, north));
-        Assert.Null(RailAcross(rails, north, new Vector2(3911.549f, -6144.429f)));
+        AssertHas(rails, BridgeLayout.RailPostPrefab, northEast, surface + 0.5f, 0f, 90f);
+        AssertHas(rails, BridgeLayout.RailPostPrefab, southEast, surface + 0.5f, 0f, 90f);
+        // Nothing across the walk: up the upper staircase's top stair onto the landing, across it and down the next.
+        Assert.Null(RailAcross(rails, stair.At(stair.Depth / 2f, 0f), centre));
+        Assert.Null(RailAcross(rails, centre, on));
     }
 
     [Fact]
     public void TwoStaircasesMeetingOnARidgeAreRailedAlongItWhereTheGroundStandsLevelBesideIt()
     {
-        // In game: black marble staircases (1576,-6160 -> 1600,-6184) and (1600,-6184 ->
-        // 1624,-6200) meet on a ridge, three floors in a row turned 45 degrees at 59.361 (walking surface 59.861): the first's top
-        // stair onto the first floor's one side, the second's off the third floor's other side. No floor edge railed; standing beside
-        // the first floor at 1601.0,59.8,-6187.5 (0.1 m over the ground), the ridge
-        // joining two staircases wants railings. The pieces as laid; the ground: 59.7 along the ridge, 0.16 m under the floors, falling 2 m
-        // a metre past 1.6 m off its line to either side (a step out from the floors level with them).
-        var up = new StairRun { From = new Vector2(1576f, -6160f), To = new Vector2(1600f, -6184f), Width = 2f, Kit = StairKit.BlackMarble };
-        up.Pieces.Add(Step(1597.625f, 57.861f, -6183.500f, 315f, "blackmarble_stair"));
-        up.Pieces.Add(Step(1599.039f, 58.861f, -6184.914f, 315f, "blackmarble_stair"));
-        up.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1600.453f, 59.361f, -6186.328f, 135f));
-        up.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1601.867f, 59.361f, -6184.914f, 225f));
-        up.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1603.282f, 59.361f, -6183.500f, 315f));
-        var down = new StairRun { From = new Vector2(1600f, -6184f), To = new Vector2(1624f, -6200f), Width = 2f, Kit = StairKit.BlackMarble };
-        down.Pieces.Add(Step(1604.696f, 58.861f, -6184.914f, 135f, "blackmarble_stair"));
-        down.Pieces.Add(Step(1605.696f, 57.861f, -6187.328f, 180f, "blackmarble_stair"));
-        // The ridge's frame: u along the row of floors (north-east), v across it (south-east), from the middle floor.
+        // In game: black marble staircases (1576,-6160 -> 1600,-6184) and (1600,-6184 -> 1624,-6200) meet on a ridge, floors in
+        // a row turned 45 degrees (walking surface 59.861): the first's top stair onto the row's one side, the second's off its
+        // other side. No floor edge railed; standing beside the floors 0.1 m over the ground, the ridge joining two staircases
+        // wants railings. Laid here as the layout lays them at 4 m: the first walked down from the row's north-east end (a 4 m
+        // landing 8 m along the ridge, the stair onto it off its side), the second down from the landing's other side; the two
+        // met end to end where generation records a ridge's meet (RoadStairRuns: the second's top row's edge). The ground: 59.7
+        // along the ridge, 0.16 m under the floors, falling 2 m a metre past 2.6 m off its line to either side.
         Vector2 centre = new(1601.867f, -6184.914f), u = new Vector2(1f, 1f).normalized, v = new Vector2(1f, -1f).normalized;
         Vector2 At(float a, float b) => centre + u * a + v * b;
+        StairPieceKind landing = StairPieceKind.Landing;
+        StairRun up = LaidDown(new Vector2(1576f, -6160f), At(2f, 2f), At(4f, 0f), 59.861f, 225f, landing,
+            new[] { "f", "f", "f", "f", "o1,0", "s" }, StairKit.BlackMarble);
+        StairRun down = LaidDown(At(2f, 2f), new Vector2(1624f, -6200f), At(2f, 2f), 59.861f, 135f, landing,
+            new[] { "s", "s+2" }, StairKit.BlackMarble);
+        up.Kit = down.Kit = StairKit.BlackMarble;
         Func<int, int, float> ground = (x, z) =>
         {
             float off = Mathf.Abs(Vector2.Dot(new Vector2(x, z) - centre, v));
-            return off <= 1.6f ? 59.7f : 59.7f - 2f * (off - 1.6f);
+            return off <= 2.6f ? 59.7f : 59.7f - 2f * (off - 2.6f);
         };
         List<StructurePiece> beside;
         StairStructures.Reset();
@@ -2438,25 +2578,22 @@ public class StairRailingTests
         List<StructurePiece> bmRails = StairKit.BlackMarble.Dress(up, (x, z) => ground(Mathf.FloorToInt(x), Mathf.FloorToInt(z)), ground, false, beside: beside)
             .Where(p => p.Kind is StructurePieceKind.Beam or StructurePieceKind.Post).ToList();
         Assert.DoesNotContain(bmRails, p => p.Kind == StructurePieceKind.Post || p.Prefab.StartsWith("wood_", StringComparison.Ordinal));
-        Assert.Null(RailAcross(bmRails, At(-2f, 0f), At(2f, 0f)));
+        Assert.Null(RailAcross(bmRails, At(-3f, 0f), At(3f, 0f)));
         foreach (float y in new[] { 59.861f, 60.861f })
         {
-            // Every edge not walked across: both long sides of the middle floor, the first floor's other side and far end, the
-            // third floor's other side and far end. Along the row a rail turns 135 (or 315), across it 45 (or 225).
-            foreach (Vector2 p in new[] { At(-2f, 1f), At(0f, 1f), At(0f, -1f), At(2f, -1f) })
+            // Every edge not walked across: the landing's long sides where no staircase comes on or goes off, and both its ends.
+            foreach (Vector2 p in new[] { At(-3f, 2f), At(-1f, 2f), At(1f, -2f), At(3f, -2f) })
                 AssertHas(rails, StairRailing.LevelRailPrefab, p.x, y, p.y, 135f, 180f);
-            foreach (Vector2 p in new[] { At(-3f, 0f), At(3f, 0f) })
+            foreach (Vector2 p in new[] { At(-4f, -1f), At(-4f, 1f), At(4f, -1f), At(4f, 1f) })
                 AssertHas(rails, StairRailing.LevelRailPrefab, p.x, y, p.y, 45f, 180f);
             // Never where the walk comes on from the first staircase or goes off onto the second.
-            foreach (Vector2 p in new[] { At(-2f, -1f), At(2f, 1f) })
+            foreach (Vector2 p in new[] { At(-3f, -2f), At(-1f, -2f), At(1f, 2f), At(3f, 2f) })
                 AssertHasNone(rails, p.x, y, p.y);
         }
-        foreach (Vector2 p in new[] { At(-3f, 1f), At(3f, -1f) })
-            AssertHas(rails, BridgeLayout.RailPostPrefab, p.x, 60.361f, p.y, 45f, 90f);
-        // Nothing across the walk: up 34's top stair, along the three floors and down 35's.
-        Assert.Null(RailAcross(rails, At(-2f, -2f), At(-2f, 0f)));
-        Assert.Null(RailAcross(rails, At(-2f, 0f), At(2f, 0f)));
-        Assert.Null(RailAcross(rails, At(2f, 0f), At(2f, 2f)));
+        // Nothing across the walk: up the first's top stair onto the landing, along it and down the second's.
+        Assert.Null(RailAcross(rails, At(-2f, -3f), At(-2f, 0f)));
+        Assert.Null(RailAcross(rails, At(-3f, 0f), At(3f, 0f)));
+        Assert.Null(RailAcross(rails, At(2f, 0f), At(2f, 3f)));
     }
 
     [Theory]
@@ -2464,45 +2601,40 @@ public class StairRailingTests
     [InlineData(0.25f)]
     public void TheFlatFloorsFromARoadsEndToTheFirstStairAreRailedOnBothSides(float eastUnder)
     {
-        // In game: a black marble staircase's foot, the road's end at 1808,-6616 (92.6), six flat floors laid
-        // on north from it to the first stair, at 92.187 (walking surface 92.687). Railed on their west side only, over a drop
-        // of about 3 m (the ground at 89.8 to 89.9 a few metres west); the east side, the hillside, bare. The road's end meets
-        // only the first floor (within its ring's reach); the five on past it were taken as the road's too, railed only over
-        // a 1.5 m ledge. The pieces as laid; the ground: the road's, 92.6, round its end; 89.8 west of the floors' line; east of
-        // it eastUnder under their walking surface (its height there not read in game; railed either way).
-        var run = new StairRun { From = new Vector2(1808f, -6616f), To = new Vector2(1776f, -6552f), Width = 2f, Kit = StairKit.BlackMarble };
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1807.894f, 92.187f, -6613.504f, 0f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1808.200f, 92.187f, -6611.963f, 22.5f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1808.966f, 92.187f, -6610.115f, 22.5f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1809.272f, 92.187f, -6608.574f, 0f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1809.272f, 92.187f, -6606.574f, 0f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1809.272f, 92.187f, -6604.574f, 0f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", 1809.272f, 92.187f, -6603.074f, 180f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "blackmarble_2x1x1", 1809.005f, 92.187f, -6602.729f, 337.5f));
-        run.Pieces.Add(Step(1808.813f, 92.687f, -6602.268f, 157.5f, "blackmarble_stair"));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "blackmarble_floor", 1808.048f, 93.187f, -6600.420f, 337.5f));
+        // In game: a black marble staircase's foot, the road's end at 1808,-6616 (92.6), six flat floors laid on north from it
+        // to the first stair (the first at 1807.894,92.187,-6613.504), at 92.187 (walking surface 92.687), the second and third
+        // jogged 22.5 degrees east. Railed on their west side only, over a drop of about 3 m (the ground at 89.8 to 89.9 a few
+        // metres west); the east side, the hillside, bare. The road's end meets only the first floor (within its ring's reach);
+        // the five on past it were taken as the road's too, railed only over a 1.5 m ledge. Laid here as the layout lays it at
+        // 4 m from the first floor's back edge; the ground: the road's, 92.6 and painted, round its end; 89.8 west of the
+        // floors' line; east of it eastUnder under their walking surface (its height there not read in game; railed either way).
+        var s = StairPieceKind.Stair; var f = StairPieceKind.Landing;
+        StairRun run = Laid(new Vector2(1808f, -6616f), new Vector2(1776f, -6552f), new Vector2(1807.894f, -6614.504f), 92.687f,
+            new[] { 0f, 22.5f, 22.5f, 0f, 0f, 0f, 337.5f, 337.5f }, new[] { f, f, f, f, f, f, s, f }, StairKit.BlackMarble);
+        run.Kit = StairKit.BlackMarble;
         float east = 92.687f - eastUnder;
-        List<StructurePiece> rails = Railing(run, StairKit.Stone, (x, z) => z <= -6613 ? 92.6f : x <= 1809 ? 89.8f : east);
-        foreach (float y in new[] { 92.687f, 93.687f })
+        List<StructurePiece> rails;
+        RoadSpatialGrid.Clear();
+        RoadWhere((x, z) => z <= -6613f, 92.6f, 1795f, 1820f, -6630f, -6613f);
+        try { rails = Railing(run, StairKit.Stone, (x, z) => z <= -6613 ? 92.6f : x <= 1809 ? 89.8f : east); }
+        finally { RoadSpatialGrid.Clear(); }
+        List<StairSupport.Walk> rows = RowWalks(run, StairKit.BlackMarble);
+        float surface = rows[0].Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
         {
-            // West, as in game: the second to sixth floors' edges; the third's and fourth's, on the inside of the jog back
-            // between them, each railed to where it meets the other's edge.
-            AssertHas(rails, StairRailing.LevelRailPrefab, 1807.276f, y, -6611.580f, 112.5f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 1807.966f, y, -6609.917f, 112.5f, 180f);
-            foreach (float z in new[] { -6608.376f, -6606.574f, -6604.574f })
-                AssertHas(rails, StairRailing.LevelRailPrefab, 1808.272f, y, z, 90f, 180f);
-            // East, the side that stood bare: the same five, however level the ground beside them; the second's, on the
-            // inside of its jog off the first, from where it meets the first's edge.
-            AssertHas(rails, StairRailing.LevelRailPrefab, 1809.200f, y, -6612.161f, 112.5f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, 1809.890f, y, -6610.498f, 112.5f, 180f);
-            foreach (float z in new[] { -6608.574f, -6606.574f, -6604.574f })
-                AssertHas(rails, StairRailing.LevelRailPrefab, 1810.272f, y, z, 90f, 180f);
-            // The floor the road's end meets stays open to it: across its south edge and on its east.
-            AssertHasNone(rails, 1807.894f, y, -6614.504f);
-            AssertHasNone(rails, 1808.894f, y, -6613.504f);
+            // The second to sixth floor rows: railed on both sides, west as in game and east, however level the ground beside them.
+            foreach (StairSupport.Walk row in rows.Skip(1).Take(5))
+                foreach (float side in new[] { -1f, 1f })
+                    AssertSideRailed(rails, row, side, y);
+            // The floor row the road's end meets stays open to it: across its back edge and on its east.
+            StairSupport.Walk first = rows[0];
+            foreach (Vector2 at in new[] { first.At(0f, -first.Across / 4f), first.At(0f, first.Across / 4f), first.At(first.Depth / 2f, first.Across / 2f) })
+                AssertHasNone(rails, at.x, y, at.y);
         }
         // Nothing across the walk up the floors to the first stair.
-        Assert.Null(RailAcross(rails, new Vector2(1807.894f, -6615f), new Vector2(1809.272f, -6603.574f)));
+        Assert.Null(RailAcross(rails, rows[0].At(-0.5f, 0f), rows[0].At(rows[0].Depth / 2f, 0f)));
+        for (int i = 1; i < 7; i++)
+            Assert.Null(RailAcross(rails, rows[i - 1].At(rows[i - 1].Depth / 2f, 0f), rows[i].At(rows[i].Depth / 2f, 0f)));
     }
 
     [Fact]
@@ -2541,6 +2673,23 @@ public class StairRailingTests
             AssertHasNone(rails, 1775.727f, y, -6553.701f);
         }
         Assert.Null(RailAcross(rails, new Vector2(1781.5f, -6558.5f), new Vector2(1775.0f, -6552.6f)));
+    }
+
+    /// <summary>Whether the side <paramref name="side"/> (-1 left, 1 right) of floor row <paramref name="row"/> is railed at
+    /// <paramref name="y"/>: a level or short rail along its outer edge, square to the row, its middle within the row's depth
+    /// (a jog's inside railed to where it meets the other row's edge).</summary>
+    private static void AssertSideRailed(List<StructurePiece> rails, StairSupport.Walk row, float side, float y)
+    {
+        bool On(StructurePiece p)
+        {
+            Vector2 d = new Vector2(p.Position.x, p.Position.z) - row.Back;
+            float along = Vector2.Dot(d, row.Dir), across = Vector2.Dot(d, row.Right);
+            float turn = Mathf.Abs(Mathf.DeltaAngle(p.YawDegrees, row.Heading + 90f));
+            return p.Prefab is StairRailing.LevelRailPrefab or StairRailing.ShortRailPrefab && Mathf.Abs(p.Position.y - y) < 0.05f
+                && Mathf.Abs(across - side * row.Across / 2f) < 0.05f && along > 0f && along < row.Depth && (turn < 1f || turn > 179f);
+        }
+        Vector2 mid = row.At(row.Depth / 2f, side * row.Across / 2f);
+        Assert.True(rails.Any(On), FormattableString.Invariant($"no rail along the side of the row at ({mid.x:F3}, {y:F3}, {mid.y:F3})"));
     }
 
     /// <summary>
@@ -2635,83 +2784,91 @@ public class StairRailingTests
     [Fact]
     public void ASwitchbacksLegsAreRailedAlongTheLineTheyShareTheirCrossedRailsOneRoofTop()
     {
-        // A switchback at -1904,6608: the lower leg climbing east-south-east onto two floors, the upper leg back
-        // west-north-west beside it.
-        var run = new StairRun { From = new Vector2(-1912f, 6611f), To = new Vector2(-1912f, 6613f), Width = 2f };
-        run.Pieces.AddRange(Flight(-1907.776f, 184.897f, 6608.940f, 292.5f, 2));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1903.315f, 186.397f, 6609.258f, 112.5f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -1904.080f, 186.397f, 6607.410f, 112.5f));
-        run.Pieces.AddRange(Flight(-1905.162f, 186.897f, 6610.023f, 112.5f, 2));
+        // In game: a switchback at -1904,6608 (-1912,6611 -> -1912,6613): the lower leg climbing east-south-east onto two
+        // floors, the upper leg back west-north-west beside it, its top stair's top at -1907.934,188.897,6611.171; the legs'
+        // rails on the line they share added by hand (ids 1724xx-1725xx). Laid here as the layout lays the switchback at 4 m,
+        // walked down from that top: the upper leg, the 180 as two squares (a square, a floor row off its side and one on) and
+        // the lower leg off the second's side, on the upper leg's left as in game.
+        StairRun run = LaidDown(new Vector2(-1912f, 6611f), new Vector2(-1912f, 6613f), new Vector2(-1907.934f, 6611.171f), 188.897f, 112.5f,
+            StairPieceKind.Stair, new[] { "s", "s", "f", "f", "q1", "f", "o1,0", "s" });
         List<StructurePiece> rails = Railing(run);
-        // What was added by hand (ids 1724xx-1725xx): the lower leg's rails on the shared line and its lower rails ...
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1905.545f, 185.897f, 6609.099f, 22.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1906.311f, 185.897f, 6607.252f, 22.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1907.393f, 184.897f, 6609.864f, 22.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1908.158f, 184.897f, 6608.018f, 22.5f);
-        // ... the upper leg's ...
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1905.545f, 187.897f, 6609.099f, 202.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1907.393f, 187.897f, 6609.864f, 202.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1906.628f, 187.897f, 6611.712f, 202.5f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -1904.780f, 186.897f, 6610.947f, 202.5f);
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk low0 = rows[0], low1 = rows[1], up0 = rows[6], up1 = rows[7];
+        // The line the legs share: each leg's left side.
+        Vector2 cross = up0.At(up0.Depth / 2f, -up0.Across / 2f);
+        Assert.True(Vector2.Distance(cross, low1.At(low1.Depth / 2f, -low1.Across / 2f)) < 0.01f);
+        // Both legs railed on both sides, handrail and lower rail, on the shared line too ...
+        foreach (var (row, yaw) in new[] { (low0, 22.5f), (low1, 22.5f), (up0, 202.5f), (up1, 202.5f) })
+            foreach (float side in new[] { -1f, 1f })
+                foreach (float y in new[] { row.Underside, row.Underside + 1f })
+                {
+                    Vector2 at = row.At(row.Depth / 2f, side * row.Across / 2f);
+                    if (Vector2.Distance(at, cross) < 0.01f && Mathf.Abs(y - up0.Underside) < 0.01f) continue;
+                    AssertHas(rails, BridgeLayout.StairRailPrefab, at, y, yaw);
+                }
         // ... a post where the shared line meets the landing, and one roof top where the lower leg's handrail and the upper
         // leg's lower rail cross, in place of the two.
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -1904.621f, 187.397f, 6608.717f, 22.5f, 90f);
-        AssertHas(rails, StairRailing.CrossedRailPrefab, -1905.545f, 186.897f, 6609.099f, 202.5f);
-        Assert.Single(rails, p => Vector3.Distance(p.Position, new Vector3(-1905.545f, 186.897f, 6609.099f)) < 0.05f);
-        // The landing's two floors are walked across: no rail between them, nor across either leg's way onto them.
-        Assert.DoesNotContain(rails, p => p.Prefab == StairRailing.LevelRailPrefab
-            && Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(-1903.698f, 6608.334f)) < 0.05f);
-        Assert.DoesNotContain(rails, p => p.Prefab == StairRailing.LevelRailPrefab
-            && (Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(-1905.004f, 6607.792f)) < 0.05f
-                || Vector2.Distance(new Vector2(p.Position.x, p.Position.z), new Vector2(-1904.239f, 6609.641f)) < 0.05f));
+        AssertHas(rails, BridgeLayout.RailPostPrefab, low1.At(low1.Depth, -low1.Across / 2f), low1.Underside + 1.5f, 22.5f, 90f);
+        AssertHas(rails, StairRailing.CrossedRailPrefab, cross, up0.Underside, 202.5f);
+        Assert.Single(rails, p => Vector3.Distance(p.Position, new Vector3(cross.x, up0.Underside, cross.y)) < 0.05f);
+        // The landing's floors are walked across: no rail between them, nor across either leg's way onto them.
+        for (int i = 2; i < rows.Count; i++)
+            Assert.Null(RailAcross(rails, rows[i - 1].At(rows[i - 1].Depth / 2f, 0f), rows[i].At(rows[i].Depth / 2f, 0f)));
     }
 
     [Fact]
     public void ASwitchbacksLowerLegIsRailedAllAlongTheUpperLegBesideIt()
     {
-        // The MountainCave02 approach's switchback: the lower leg turns west along the line z = -1770.816 it shares with the
-        // upper leg coming back east, where neither had a rail beside -3012.752.
-        var run = new StairRun { From = new Vector2(-3006f, -1767f), To = new Vector2(-3004f, -1772f), Width = 2f };
-        run.Pieces.Add(Step(-3010.338f, 119.468f, -1768.816f, 45f));
-        run.Pieces.Add(Step(-3012.752f, 120.468f, -1769.816f, 90f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -3014.752f, 120.968f, -1769.816f, 270f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -3014.752f, 120.968f, -1771.816f, 270f));
-        run.Pieces.AddRange(Flight(-3012.752f, 121.468f, -1771.816f, 270f, 3));
+        // In game: the MountainCave02 approach's switchback (-3006,-1767 -> -3004,-1772): the lower leg turns west along the
+        // line z = -1770.816 it shares with the upper leg coming back east (its top stair's top at -3007.752,124.468,-1771.816),
+        // where neither had a rail beside -3012.752. Laid here as the layout lays the switchback at 4 m, walked down from that
+        // top: the upper leg's three stairs, the 180 as two squares and the lower leg off the second's side, turned south-west
+        // at its foot, on the upper leg's left as in game.
+        StairRun run = LaidDown(new Vector2(-3006f, -1767f), new Vector2(-3004f, -1772f), new Vector2(-3007.752f, -1771.816f), 124.468f, 270f,
+            StairPieceKind.Stair, new[] { "s", "s", "s", "f", "f", "q1", "f", "o1,0", "s-2" });
         List<StructurePiece> rails = Railing(run);
-        // Beside -3012.752 on the shared line: the lower leg's lower rail, the crossed pair as one roof top, the upper leg's
+        List<StairSupport.Walk> rows = RowWalks(run);
+        StairSupport.Walk low = rows[1], up0 = rows[6], up1 = rows[7];
+        // The line the legs share: each leg's left side.
+        Vector2 beside = up0.At(up0.Depth / 2f, -up0.Across / 2f);
+        Assert.True(Vector2.Distance(beside, low.At(low.Depth / 2f, -low.Across / 2f)) < 0.01f);
+        // Beside the lower leg's top stair on the shared line: its lower rail, the crossed pair as one roof top, the upper leg's
         // handrail; a post where the line meets the landing.
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3012.752f, 120.468f, -1770.816f, 180f);
-        AssertHas(rails, StairRailing.CrossedRailPrefab, -3012.752f, 121.468f, -1770.816f, 0f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3012.752f, 122.468f, -1770.816f, 0f);
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -3013.752f, 121.968f, -1770.816f, 0f, 90f);
-        // And on up the upper leg, as before.
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -3010.752f, 123.468f, -1770.816f, 0f);
+        AssertHas(rails, BridgeLayout.StairRailPrefab, beside, low.Underside, 180f);
+        AssertHas(rails, StairRailing.CrossedRailPrefab, beside, up0.Underside, 0f);
+        AssertHas(rails, BridgeLayout.StairRailPrefab, beside, up0.Underside + 1f, 0f);
+        AssertHas(rails, BridgeLayout.RailPostPrefab, low.At(low.Depth, -low.Across / 2f), low.Underside + 1.5f, 0f, 90f);
+        // And on up the upper leg.
+        AssertHas(rails, BridgeLayout.StairRailPrefab, up1.At(up1.Depth / 2f, -up1.Across / 2f), up1.Underside + 1f, 0f);
     }
 
     [Fact]
     public void ASquareTurnsCornerFloorIsRailedOnItsOutsideToo()
     {
-        // A black marble staircase at -9253,-804: a stair north-west onto a floor, the 90 degree turn's wedge a 2 x 2 floor
-        // filled on past it, and the flight off to the south-west from the floor's left edge.
-        var run = new StairRun { From = new Vector2(-9240f, -815f), To = new Vector2(-9265f, -800f), Width = 2f, Kit = StairKit.Stone };
-        run.Pieces.Add(Step(-9250.240f, 77.275f, -806.567f, 135f, "stone_stair"));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFloor, "stone_floor_2x2", -9251.654f, 77.775f, -805.152f, 315f));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_floor_2x2", -9253.068f, 77.775f, -803.738f, 315f));
-        run.Pieces.AddRange(Flight(-9254.482f, 78.275f, -805.152f, 45f, 2, "stone_stair"));
+        // In game: a black marble staircase at -9253,-804 (-9240,-815 -> -9265,-800): a stair north-west onto a floor, the 90
+        // degree turn's wedge a 2 x 2 floor filled on past it, and the flight off to the south-west (its top stair's top at
+        // -9256.603,80.275,-807.273); the corner floor's outside railed by hand (ids 1950xx-1951xx) with its corner post.
+        // Laid here in stone as the layout lays the turn at 4 m, walked down from that top: the flight, the square of floors
+        // and the stair off its side.
+        StairRun run = LaidDown(new Vector2(-9240f, -815f), new Vector2(-9265f, -800f), new Vector2(-9256.603f, -807.273f), 80.275f, 45f,
+            StairPieceKind.Stair, new[] { "s", "s", "f", "f", "o1,0" });
         List<StructurePiece> rails = Railing(run, StairKit.Stone);
-        // The kit's floor rails on the floor's two sides, as in game ...
-        foreach (float y in new[] { 78.275f, 79.275f })
+        List<StairSupport.Walk> rows = RowWalks(run);
+        // The stair comes onto the square across its south-east side, the flight leaves across its south-west side: its two
+        // outer sides railed at both heights, from the stair's corner round the outer corner to the flight's, its corner post.
+        StairSupport.Walk near = rows[1], far = rows[2];
+        Vector2 east = near.At(0f, -near.Across / 2f), north = near.At(0f, near.Across / 2f), west = far.At(far.Depth, far.Across / 2f);
+        float surface = near.Surface(0f, StairKit.Stone);
+        foreach (float y in new[] { surface, surface + 1f })
         {
-            AssertHas(rails, StairRailing.LevelRailPrefab, -9250.947f, y, -804.445f, 45f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -9252.361f, y, -805.859f, 45f, 180f);
-            // ... and those laid by hand (ids 1950xx-1951xx) round the corner floor's outside, with its corner post.
-            AssertHas(rails, StairRailing.LevelRailPrefab, -9252.361f, y, -803.031f, 225f, 180f);
-            AssertHas(rails, StairRailing.LevelRailPrefab, -9253.775f, y, -803.031f, 135f, 180f);
+            AssertRailedBetween(rails, y, east, north);
+            AssertRailedBetween(rails, y, north, west);
         }
-        AssertHas(rails, BridgeLayout.RailPostPrefab, -9253.068f, 78.775f, -802.324f, 315f, 90f);
-        // The next stair's lower rails.
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -9253.775f, 78.275f, -805.859f, 135f);
-        AssertHas(rails, BridgeLayout.StairRailPrefab, -9255.189f, 78.275f, -804.445f, 135f);
+        AssertHas(rails, BridgeLayout.RailPostPrefab, north, surface + 0.5f, 315f, 90f);
+        // The flight's first stair's lower rails, both sides.
+        StairSupport.Walk next = rows[3];
+        foreach (float side in new[] { -1f, 1f })
+            AssertHas(rails, BridgeLayout.StairRailPrefab, next.At(next.Depth / 2f, side * next.Across / 2f), next.Underside, 135f);
     }
 
     private static StructurePiece Support(string prefab, float x, float y, float z, float yaw) =>
@@ -2834,26 +2991,23 @@ public class StairRailingTests
     [Fact]
     public void AFlightRestingOnTheSlopeDownToTheRoadIsRailedRightDown()
     {
-        // A staircase's foot: three stairs climbing south-south-west from the road, each resting on the
-        // slope (no supports under them), then a 22.5 degree turn west-south-west. The flight stood bare both sides.
-        var run = new StairRun { From = new Vector2(-9220f, -789f), To = new Vector2(-9240f, -800f), Width = 2f };
-        run.Pieces.AddRange(Flight(-9223.617f, 61.275f, -791.076f, 22.5f, 3));
-        run.Pieces.Add(Walked(StructurePieceKind.StairFiller, "stone_wall_2x1", -9225.723f, 63.775f, -796.158f, 22.5f));
-        run.Pieces.AddRange(Flight(-9226.996f, 64.275f, -796.619f, 67.5f, 2));
+        // In game at -9220,-789: a staircase's foot, three stairs climbing south-south-west from the road, each resting on
+        // the slope (no supports under them), then a 22.5 degree turn west-south-west; the flight stood bare both sides. Laid
+        // here as the layout lays it at 4 m from the recorded first stair's foot (-9223.234,61.275,-790.152).
+        Vector2 foot = StairFoot(-9223.617f, -791.076f, 22.5f), up = StairLayout.Forward(202.5f);
+        StairRun run = Laid(new Vector2(-9220f, -789f), new Vector2(-9240f, -800f), foot, 61.275f, new[] { 202.5f, 202.5f, 202.5f, 247.5f, 247.5f });
         // The ground rising 1 m every 2 m up the flight, at each step's underside under its middle, the road at its foot.
-        Vector2 foot = new(-9223.234f, -790.152f), up = StairLayout.Forward(202.5f);
         float Ground(int x, int z) => 61.275f + Mathf.Clamp(Vector2.Dot(new Vector2(x, z) - foot, up), 0f, 6f) / 2f - 0.5f;
         List<StructurePiece> rails = Railing(run, ground: Ground);
-        // What was added by hand: both sides' handrails and lower rails down all three, and their posts.
-        foreach (var (x, y, z) in new[] { (-9225.307f, 62.275f, -792.541f), (-9224.541f, 61.275f, -790.693f), (-9224.225f, 63.275f, -795.154f),
-                     (-9223.459f, 62.275f, -793.307f), (-9222.693f, 61.275f, -791.459f) })
-        {
-            AssertHas(rails, BridgeLayout.StairRailPrefab, x, y, z, 112.5f);
-            AssertHas(rails, BridgeLayout.StairRailPrefab, x, y + 1f, z, 112.5f);
-        }
-        foreach (var (x, y, z) in new[] { (-9225.689f, 63.775f, -793.465f), (-9224.924f, 62.775f, -791.617f), (-9224.158f, 61.775f, -789.770f),
-                     (-9223.842f, 63.775f, -794.231f), (-9223.076f, 62.775f, -792.383f), (-9222.311f, 61.775f, -790.535f) })
-            AssertHas(rails, BridgeLayout.RailPostPrefab, x, y, z, 22.5f, 90f);
+        // Both sides' handrails and lower rails down all three, on the rows' outer edges, and their posts at each row's foot.
+        List<StairSupport.Walk> rows = RowWalks(run);
+        foreach (StairSupport.Walk row in rows.Take(3))
+            foreach (float side in new[] { -1f, 1f })
+            {
+                AssertHas(rails, BridgeLayout.StairRailPrefab, row.At(row.Depth / 2f, side * row.Across / 2f), row.Underside, 112.5f);
+                AssertHas(rails, BridgeLayout.StairRailPrefab, row.At(row.Depth / 2f, side * row.Across / 2f), row.Underside + 1f, 112.5f);
+                AssertHas(rails, BridgeLayout.RailPostPrefab, row.At(0f, side * row.Across / 2f), row.Underside + 0.5f, 22.5f, 90f);
+            }
     }
 
     [Theory]
@@ -2883,6 +3037,36 @@ public class StairRailingTests
         }
     }
 
+
+    /// <summary>Whether <paramref name="rails"/> close the way from <paramref name="from"/> to <paramref name="to"/> at
+    /// <paramref name="y"/> without a break a player passes: level and short rails at that height joined end to end (or one
+    /// reaching the next's end, or a post standing on it), and the posts between (standing half a rail's height from it), each within 0.45 m of the last (a post is 0.4 m square, a player 0.49 m across).</summary>
+    private static void AssertRailedBetween(List<StructurePiece> rails, float y, Vector2 from, Vector2 to)
+    {
+        var level = rails.Where(r => r.Prefab is StairRailing.ShortRailPrefab or StairRailing.LevelRailPrefab && Mathf.Abs(r.Position.y - y) < 0.01f).ToList();
+        var posts = rails.Where(r => r.Prefab == BridgeLayout.RailPostPrefab && Mathf.Abs(r.Position.y - y) < 0.6f).Select(r => new Vector2(r.Position.x, r.Position.z)).ToList();
+        var reached = new List<Vector2> { from };
+        for (int grew = 1; grew > 0;)
+        {
+            grew = 0;
+            foreach (StructurePiece r in level.ToList())
+            {
+                if (!reached.Any(x => Spans(r, x) || RailEnds(r).Any(e => Vector2.Distance(e, x) < 0.45f))) continue;
+                level.Remove(r);
+                grew++;
+                reached.AddRange(RailEnds(r));
+            }
+            foreach (Vector2 p in posts.ToList())
+            {
+                if (!reached.Any(x => Vector2.Distance(x, p) < 0.45f)) continue;
+                posts.Remove(p);
+                grew++;
+                reached.Add(p);
+            }
+        }
+        Assert.True(reached.Any(x => Vector2.Distance(x, to) < 0.45f),
+            FormattableString.Invariant($"no railing at {y:F3} from {from} to {to}; reached {string.Join(" ", reached)}"));
+    }
     private static Vector2[] RailEnds(StructurePiece r)
     {
         Vector2 c = new(r.Position.x, r.Position.z), d = StairLayout.Right(r.YawDegrees) * (r.Prefab == StairRailing.ShortRailPrefab ? 0.5f : 1f);

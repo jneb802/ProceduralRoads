@@ -50,7 +50,11 @@ public class StairExcludedZoneTests : IDisposable
         var plan = new StairPlan
         {
             Reached = true,
-            Pieces = { new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, 0f) } },
+            Pieces =
+            {
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, -1f) },
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, 1f) },
+            },
         };
         var path = new List<Vector2> { new(0f, 0f), new(8f, 0f) };
         Assert.NotNull(NetworkGround.StructureRefusal(plan.Pieces.Select(StairRun.LaidPiece), Array.Empty<RoadLocationProtection.Targets>(), out _));
@@ -121,7 +125,11 @@ public class StairExcludedZoneTests : IDisposable
         NetworkCutoff.BeginNewNetwork(NetworkCutoff.Next.Nothing); NetworkCutoff.UseNewNetwork();
         var plan = new StairPlan
         {
-            Pieces = { new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, 0f) } },
+            Pieces =
+            {
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, -1f) },
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(40f, 60f, 1f) },
+            },
             Cuts = { new Vector3(40f, 60f, 0f) },
         };
         using (NetworkCutoff.AvoidWhilePlanning(new HashSet<Vector2s> { explored }, 0f))
@@ -135,7 +143,7 @@ public class StairExcludedZoneTests : IDisposable
             Assert.False(RoadStairRuns.OnKeptGround(plan));
             Assert.Null(NetworkGround.StructureRefusal(plan.Pieces.Select(StairRun.LaidPiece), Array.Empty<RoadLocationProtection.Targets>(), out _));
             Assert.True(NetworkCutoff.Excludes(explored));
-            StairRun run = StairRun.FromPlan(new Vector2(40f, 0f), new Vector2(44f, 0f), 2f, plan);
+            StairRun run = StairRun.FromPlan(new Vector2(40f, 0f), new Vector2(44f, 0f), StairWidth.TwoStairsMetres, plan);
             StructurePlans.HoldWhole(run.Pieces);
             Assert.Null(StructurePlans.Buildable(run.Pieces));
         }
@@ -162,13 +170,13 @@ public class StairExcludedZoneTests : IDisposable
             foreach ((float back, float yaw, bool held) in new[] { (0.5f, 0f, true), (1.2f, 45f, true), (1.5f, 45f, false) })
             {
                 StairStructures.Reset();
-                var floor = new StructurePiece
+                var floors = new[] { -1f, 1f }.Select(lane => new StructurePiece
                 {
-                    Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(RoadConstants.HalfZoneSize - back, 40f, 0f), YawDegrees = yaw,
-                };
-                var run = new StairRun { From = new Vector2(20f, 0f), To = new Vector2(30f, 0f), Width = 2f };
-                run.Pieces.Add(floor);
-                StairStructures.Dresser = (_, _) => new System.Collections.Generic.List<StructurePiece> { floor };
+                    Kind = StructurePieceKind.StairFloor, Prefab = "stone_floor_2x2", Position = new Vector3(RoadConstants.HalfZoneSize - back, 40f, lane), YawDegrees = yaw,
+                }).ToList();
+                var run = new StairRun { From = new Vector2(20f, 0f), To = new Vector2(30f, 0f), Width = StairWidth.TwoStairsMetres };
+                run.Pieces.AddRange(floors);
+                StairStructures.Dresser = (_, _) => new System.Collections.Generic.List<StructurePiece>(floors);
                 StairStructures.Add(run);
                 StructurePlans.InvalidatePlans();
                 Assert.Equal(held, StructurePlans.BuildablePlanFor(home) == null);
@@ -200,12 +208,13 @@ public class StairExcludedZoneTests : IDisposable
             foreach ((float back, float yaw, bool held) in new[] { (0.5f, 0f, true), (1.2f, 45f, true), (1.5f, 45f, false) })
             {
                 var plan = new StairPlan();
-                plan.Pieces.Add(new StairPiece
-                {
-                    Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(RoadConstants.HalfZoneSize - back, 40f, 0f), YawDegrees = yaw,
-                });
+                foreach (float lane in new[] { -1f, 1f })
+                    plan.Pieces.Add(new StairPiece
+                    {
+                        Kind = StairPieceKind.Landing, Prefab = "stone_floor_2x2", Position = new Vector3(RoadConstants.HalfZoneSize - back, 40f, lane), YawDegrees = yaw,
+                    });
                 StairStructures.Reset();
-                StairRun run = StairRun.FromPlan(new Vector2(20f, 0f), new Vector2(30f, 0f), 2f, plan);
+                StairRun run = StairRun.FromPlan(new Vector2(20f, 0f), new Vector2(30f, 0f), StairWidth.TwoStairsMetres, plan);
                 StairStructures.Dresser = (r, _) => new System.Collections.Generic.List<StructurePiece>(r.Pieces);
                 StairStructures.Add(run);
                 StructurePlans.InvalidatePlans();

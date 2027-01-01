@@ -223,9 +223,10 @@ public class IslandRouteTests
     /// (0: never) and resumed with a row of its own, as an attempt claims one; and that row as the resumed routing is about to store its
     /// first road (null: it stored none), with how many of its destinations the network it goes on from reaches.
     /// </summary>
-    private static (List<Row> rows, (RoadIslandProgress row, int reached)? first) Rows(Island island, int stopAt) => WithWorld(island, world =>
+    private static (List<Row> rows, (RoadIslandProgress row, int reached)? first, List<RoadNetworkGenerator.IslandRoute.Phase> phases) Rows(Island island, int stopAt) => WithWorld(island, world =>
     {
         var rows = new List<Row>();
+        var phases = new List<RoadNetworkGenerator.IslandRoute.Phase>();
         (RoadIslandProgress row, int reached)? first = null;
         (byte[] route, byte[] image)? kept = null;
         RoadIslandActivity activity = null!;
@@ -237,6 +238,7 @@ public class IslandRouteTests
         RoadNetworkGenerator.RouteCheckpoint = route =>
         {
             rows.Add(Built(activity));
+            phases.Add(route.At);
             if (rows.Count != stopAt) return;
             kept = (route.Encode(), IslandImage.Capture(Tag));
             throw new OperationCanceledException("stopped at a checkpoint");
@@ -260,26 +262,31 @@ public class IslandRouteTests
         }
         finally { RoadNetworkGenerator.BeforeRoadStorage = null; RoadNetworkGenerator.IslandActivity = null; CrossIslandReads.Current = 0; }
         rows.Add(Built(activity));
-        return (rows, first);
+        return (rows, first, phases);
     });
 
     /// <summary>An island that builds on from a checkpoint shows what that checkpoint holds before its next road is stored, and counts on
-    /// from there: at every later checkpoint, and at its end, its row says what it says without a stop.</summary>
+    /// from there: at every later checkpoint, and at its end, its row says what it says without a stop. The island without
+    /// structures is stopped at every checkpoint; each stop builds the rest of the island again, so the island with staircases and
+    /// bridges is stopped at the first and the last checkpoint of each kind of step.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void AnIslandBuiltOnFromACheckpointShowsWhatItHoldsAndCountsOnFromThere(bool structures)
     {
         Island island = structures ? WithStructures : Plain;
-        var (whole, _) = Rows(island, 0);
+        var (whole, _, phases) = Rows(island, 0);
         Row end = whole[whole.Count - 1];
         Assert.Equal(end.Destinations, end.Processed);
         Assert.True(end.Metres > 0);
         if (structures) Assert.True(end.Bridges > 0 && end.Staircases > 0, $"{end}");
+        IEnumerable<int> stops = Enumerable.Range(1, phases.Count);
+        if (structures)
+            stops = stops.GroupBy(n => phases[n - 1]).SelectMany(kind => new[] { kind.First(), kind.Last() }).Distinct().OrderBy(n => n);
         int went = 0;
-        for (int stop = 1; stop < whole.Count; stop++)
+        foreach (int stop in stops)
         {
-            var (rows, first) = Rows(island, stop);
+            var (rows, first, _) = Rows(island, stop);
             Assert.Equal(whole.Skip(stop), rows.Skip(stop));
             if (first is not var (row, reached)) continue;
             went++;
@@ -525,7 +532,9 @@ public class IslandRouteTests
             var (checkpoints, whole) = Route(WithStructures, 0);
             Assert.Equal(0, s_resumed);
             RoadPathfinder.t_leastResumed = 1;
-            foreach (int stop in new[] { 0, 1, (checkpoints.Count + 1) / 2, checkpoints.Count })
+            // Without a stop, and stopped half way. The first and the last checkpoint of each kind of step are stopped at in
+            // AnIslandWithStaircasesAndBridgesStoppedAtAnyKindOfCheckpointResumesInANewProcessToTheNetworkBuiltWithoutAStop.
+            foreach (int stop in new[] { 0, (checkpoints.Count + 1) / 2 })
             {
                 var (after, ended) = Route(WithStructures, stop);
                 resumed += s_resumed;

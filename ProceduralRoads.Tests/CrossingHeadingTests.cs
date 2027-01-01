@@ -85,6 +85,7 @@ public class CrossingHeadingTests
         var router = new RoadPathfinder(world, RoadRules.Plain) { Bridges = true, Fords = false };
         var path = router.FindPath(new Vector2(0f, 0f), new Vector2(32f, 0f));
         Assert.NotNull(path);
+        Assert.True(path!.Count >= 2);
 
         var crossing = Assert.Single(RoadCrossingDetector.Detect(path!, world, RoadRules.Plain, bridges: true, fords: false));
         Assert.Equal(CrossingKind.Bridge, crossing.Kind);
@@ -238,7 +239,7 @@ public class CrossingHeadingTests
     /// A crossing whose accepted line is ALREADY on the grid is left exactly
     /// as the router priced it. Re-finding its banks to satisfy a constraint
     /// that is already satisfied is how a 32 m jump between two 33 m banks
-    /// became a 52 m one onto a 50 m cliff (ReviewerFinalCrossingTests).
+    /// became a 52 m one onto a 50 m cliff (ACrossingIsBuiltOnBanksWithinTheBankDeltaTheRouterAccepted).
     /// </summary>
     [Fact]
     public void AnAlreadyPlaceableCrossingKeepsTheExactBanksTheRouterPriced()
@@ -265,9 +266,8 @@ public class CrossingHeadingTests
     /// The bank-top climb walks the ROAD, so a bent approach can hand back an
     /// unplaceable heading for a crossing whose own water line was fine. When
     /// that happens the accepted water-edge line is taken, UNCHANGED -- these
-    /// are the banks routing priced, and nothing is re-found. (The reviewer's
-    /// ReviewOptionalBankTopTests asserts the heading; this asserts that the
-    /// banks are the accepted ones, which is why the heading is right.)
+    /// are the banks routing priced, and nothing is re-found. (BentApproachesKeepABuildableWaterEdgeCrossingBuildable
+    /// asserts the heading; this asserts that the banks are the accepted ones, which is why the heading is right.)
     /// </summary>
     [Fact]
     public void ABentApproachFallsBackToTheAcceptedWaterEdgeBanks()
@@ -492,5 +492,60 @@ public class CrossingHeadingTests
         // kept so a change that moves bridgeheads much further is noticed.
         Assert.True(worst < BridgeLayout.DeckHalfWidth * 4f,
             $"a bridgehead sits {worst:F2} m off the accepted road on this fixture");
+    }
+
+    /// <summary>A causeway: a bank at 33 m (x -20..-12), a 12 m bank at 33 m round the goal (x 10..22: the least where the search
+    /// can meet a river bridge's far end at its gates, StructureEnds.Gates), a cliff at 50 m further on (x 40..60), water
+    /// between. The cliff is the wrong far bank a re-found crossing could take.</summary>
+    private sealed class ShoreThenCliff : WorldGenerator
+    {
+        public override float GetHeight(float x, float z) => Mathf.Abs(z) > 4 ? 26 : x >= -20 && x <= -12 ? 33 : Mathf.Abs(x - 16) < 6f ? 33 : x >= 40 && x <= 60 ? 50 : 26;
+        public override Heightmap.Biome GetBiome(float x, float z, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Meadows;
+        public override void GetRiverWeight(float x, float z, out float weight, out float width) { weight = GetHeight(x, z) < 30 ? 1 : 0; width = 52; }
+    }
+
+    /// <summary>The banks the detector builds a crossing on stay within the bank height difference the router accepted when it
+    /// priced the jump: a 32 m jump between two 33 m banks is not built onto the 50 m cliff beyond.</summary>
+    [Fact]
+    public void ACrossingIsBuiltOnBanksWithinTheBankDeltaTheRouterAccepted()
+    {
+        var w = new ShoreThenCliff();
+        var path = new RoadPathfinder(w, RoadRules.Plain) { Bridges = true, Fords = false }.FindPath(new Vector2(-16, 0), new Vector2(16, 0));
+        Assert.NotNull(path);
+        var c = Assert.Single(RoadCrossingDetector.Detect(path!, w, RoadRules.Plain, bridges: true, fords: false));
+        float delta = Mathf.Abs(w.GetHeight(c.ToBank.x, c.ToBank.y) - w.GetHeight(c.FromBank.x, c.FromBank.y));
+        Assert.True(delta <= RoadConstants.MaxBridgeBankDelta,
+            $"priced jump: (-16,0)->(16,0), heights 33/33; built banks ({c.FromBank.x},{c.FromBank.y})->({c.ToBank.x},{c.ToBank.y}), delta {delta}, cap {RoadConstants.MaxBridgeBankDelta}");
+    }
+
+    /// <summary>A crossing whose water-edge line can be built on keeps a buildable heading when its approaches bend toward
+    /// equal-height bank tops: the water-edge line is tried before an unbuildable bank-top bridge is kept.</summary>
+    [Fact]
+    public void BentApproachesKeepABuildableWaterEdgeCrossingBuildable()
+    {
+        var world = new BentHighBanks();
+        // Make the bounded control choose the crossing promptly; geometry
+        // limits remain the production defaults.
+        var edgePath = new RoadPathfinder(world, RoadRules.Plain)
+            { Bridges = true, Fords = false, BridgeCostFixed = 0f, BridgeCostPerMeter = 0f }
+            .FindPath(new Vector2(-16f, 0f), new Vector2(16f, 0f));
+        Assert.NotNull(edgePath);
+        var edge = Assert.Single(RoadCrossingDetector.Detect(edgePath!, world, RoadRules.Plain, bridges: true, fords: false));
+        Assert.True(BridgeLayout.HeadingIsPlaceable(BridgeLayout.YawDegrees(edge.Direction)),
+            "Control: the original water-edge crossing must be repairable.");
+
+        // The crossing itself is the same horizontal jump. Grid-aligned
+        // approaches bend toward equal-height bank tops within HighBankReach.
+        var fullPath = new List<Vector2>
+        {
+            new(-16f, -16f), new(-16f, -8f), new(-16f, 0f),
+            new(16f, 0f), new(16f, 8f), new(16f, 16f)
+        };
+        var actual = Assert.Single(RoadCrossingDetector.Detect(fullPath, world, RoadRules.Plain, bridges: true, fords: false));
+        float heading = BridgeLayout.YawDegrees(actual.Direction);
+        Assert.True(BridgeLayout.HeadingIsPlaceable(heading),
+            $"Optional bank tops changed a repairable {BridgeLayout.YawDegrees(edge.Direction):F3}-degree crossing " +
+            $"into {heading:F3} degrees, banks ({actual.FromBank.x:F3},{actual.FromBank.y:F3}) -> " +
+            $"({actual.ToBank.x:F3},{actual.ToBank.y:F3}). The water-edge fallback exists and should be tried before retaining an unrepairable bridge.");
     }
 }

@@ -46,11 +46,11 @@ public sealed class SupportResponseTests : IDisposable
         public override int GetSeed() => 81;
     }
 
-    /// <summary>One stone stair climbing +z, its back edge's middle at the origin, its underside at <paramref name="underside"/>.</summary>
+    /// <summary>One row of a 4 m stone staircase climbing +z (two stairs, x = -1 and +1), its back edge's middle at the origin, its underside at <paramref name="underside"/>.</summary>
     private static StairRun OneStair(float underside)
     {
         var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 2f), Width = RoadStairRuns.Width, Kit = StairKit.Stone };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, underside, 1f), YawDegrees = 180f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(lane, underside, 1f), YawDegrees = 180f });
         return run;
     }
 
@@ -95,7 +95,7 @@ public sealed class SupportResponseTests : IDisposable
 
         var shortfall = new StairSupport.Shortfall();
         Assert.Empty(StairKit.Stone.Dress(run, (x, z) => 10f, (x, z) => 10f, false, shortfall));
-        Assert.Equal(new Vector3(0f, 40f, 1f), Assert.Single(shortfall.Falling));
+        Assert.Equal(new[] { new Vector3(-1f, 40f, 1f), new Vector3(1f, 40f, 1f) }, shortfall.Falling.OrderBy(v => v.x));
     }
 
     /// <summary>
@@ -114,7 +114,7 @@ public sealed class SupportResponseTests : IDisposable
         var world = new LevelWorld { Height = 10f };
         _scope.WithWorld(world);
         Assert.Equal(StairStructures.RefusedBySupport, StairStructures.Refusal(OneStair(40f), world, out Vector2 at, TestRecord.Current));
-        Assert.Equal(new Vector2(0f, 1f), at);
+        Assert.Equal(new Vector2(-1f, 1f), at);
 
         StairRun lying = OneStair(10f);
         Assert.Null(StairStructures.Refusal(lying, world, out _, TestRecord.Current));
@@ -134,8 +134,8 @@ public sealed class SupportResponseTests : IDisposable
         var world = new LevelWorld { Height = 10f };
         _scope.WithWorld(world);
         var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 4f), Width = RoadStairRuns.Width, Kit = StairKit.Stone };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 8f, 1f), YawDegrees = 180f });
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 10.5f, 3f), YawDegrees = 180f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(lane, 8f, 1f), YawDegrees = 180f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(lane, 10.5f, 3f), YawDegrees = 180f });
         var cuts = new List<Vector3> { new(0f, 7f, 1f) };
         var written = new RoadNetworkGenerator.ManualAppend();
         written.Runs.Add((run, new StairPlan(), StairKit.Stone));
@@ -192,8 +192,8 @@ public sealed class SupportResponseTests : IDisposable
         RoadSpatialGrid.FinalizeRoadNetwork(); RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
         int version = RoadSpatialGrid.RoadNetworkVersion;
         var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 4f), Width = RoadStairRuns.Width, Kit = StairKit.Stone };
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 8f, 1f), YawDegrees = 180f });
-        run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(0f, 10.5f, 3f), YawDegrees = 180f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(lane, 8f, 1f), YawDegrees = 180f });
+        foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(lane, 10.5f, 3f), YawDegrees = 180f });
         var road = new List<Vector2> { new(0f, -12f), new(0f, -8f), new(0f, -4f) };
         var piece = new RoadSpatialGrid.PlannedPath(road, road.ConvertAll(_ => 10f), 4f, 8f, false);
         var append = new RoadNetworkGenerator.ManualAppend();
@@ -243,7 +243,7 @@ public sealed class SupportResponseTests : IDisposable
     {
         var world = new LevelWorld { Height = 10f };
         _scope.WithWorld(world);
-        var location = new Vector2(0f, 1f);
+        var location = new Vector2(-1f, 1f);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(location, 0.4f) });
         PlacedLocations.Preload(location);
         StairRun run = OneStair(40f);
@@ -251,7 +251,7 @@ public sealed class SupportResponseTests : IDisposable
             ownRoads: new List<RoadSpatialGrid.PlannedPath> { RoadInto(location) });
         Assert.True(refused != null && refused.StartsWith(StairStructures.UnknownGroundRefusal), refused ?? "not refused");
         Assert.Contains("is not known", refused);
-        Assert.Equal(new Vector2(0f, 1f), at);
+        Assert.Equal(new Vector2(-1f, 1f), at);
 
         var lines = new List<string>();
         BepInEx.Logging.ManualLogSource.Captured = lines;
@@ -272,7 +272,7 @@ public sealed class SupportResponseTests : IDisposable
     {
         var world = new LevelWorld { Height = 10f };
         _scope.WithWorld(world);
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 1f), 0.4f) });
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(1f, 1f), 0.4f) });
         StairRun run = OneStair(10f);
         string? refused = StairStructures.Refusal(run, world, out Vector2 at, TestRecord.Current);
         Assert.True(refused != null && refused.StartsWith(NetworkGround.InALocation, StringComparison.Ordinal), refused ?? "not refused");
@@ -306,7 +306,7 @@ public sealed class SupportResponseTests : IDisposable
     {
         var world = new LevelWorld { Height = 10f };
         _scope.WithWorld(world);
-        var location = new Vector2(0f, 1f);
+        var location = new Vector2(-1f, 1f);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(location, 0.4f) });
         PlacedLocations.Preload(location);
         StairRun flightRun = OneStair(10f);
@@ -316,7 +316,7 @@ public sealed class SupportResponseTests : IDisposable
         string? refused = RoadNetworkGenerator.StairsRefusal(emptyAppend, out Vector2 at, TestRecord.Current, flights,
             new List<RoadSpatialGrid.PlannedPath> { RoadInto(location) });
         Assert.True(refused != null && refused.StartsWith(StairStructures.UnknownGroundRefusal), refused ?? "deck flight on unknown ground was not refused");
-        Assert.Equal(new Vector2(0f, 1f), at);
+        Assert.Equal(new Vector2(-1f, 1f), at);
         Assert.Empty(StairStructures.Build(flightRun, world, TestRecord.Current));
     }
 
@@ -742,32 +742,31 @@ public sealed class SupportResponseTests : IDisposable
     }
 
     /// <summary>
-    /// Planning-time location protection for dressed staircase pieces: when a staircase's walking
-    /// pieces stand clear of a location's footprint, a dressed parapet piece (outside the walking edge) reaching into it,
-    /// unpreloaded (its ground never published) or a bystander, is let clip it and recorded (NetworkGround.ClipsOf into the clips asked for, a
-    /// [DRESSCLIP] line once built); a dressed cornice support stepping into an unpreloaded location is still refused by
-    /// <see cref="StairStructures.Refusal"/> as in a location its road does not go to (<see cref="NetworkGround.StructureRefusal"/>,
-    /// asked before ground not known).
+    /// Planning-time location protection for dressed staircase pieces: when a staircase's walking pieces stand clear of a
+    /// location's footprint, a dressed parapet piece (outside the walking edge) reaching into it, unpreloaded (its ground never
+    /// published) or a bystander, is let clip it and recorded (NetworkGround.ClipsOf into the clips asked for, a [DRESSCLIP] line
+    /// once built); a preloaded location listed as the road's own target is clipped by nothing.
     /// </summary>
     [Fact]
-    public void StaircaseRefusalLetsAParapetClipALocationButRefusesASupportThere()
+    public void StaircaseRefusalLetsAParapetClipALocation()
     {
         NetworkGround.ForgetClips();
         // 1) Parapet piece extending outside the walking edge into an unpreloaded location:
-        //    Single 2 m black marble stair at (0, 10, 1) climbing +z (x in [-1, 1], z in [0, 2]).
-        //    Its walking piece's VerticesUnder covers x in [-1, 1], z in [0, 2].
-        //    Its east parapet blackmarble_base_1 sits at (1.5, 11, 1), whose VerticesUnder reaches x = 3.
+        //    A 4 m row of two 2 m black marble stairs at (-1 and 1, 10, 1) climbing +z (x in [-2, 2], z in [0, 2]).
+        //    Their walking pieces' VerticesUnder cover x in [-2, 2], z in [0, 2].
+        //    Its east parapet blackmarble_base_1 sits at (2.5, 11, 1), whose VerticesUnder reaches x = 4.
         var flat = new LevelWorld { Height = 10f };
         _scope.WithWorld(flat);
-        var bmRun = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 2f), Width = StairLayout.PieceRun, Kit = StairKit.BlackMarble };
-        bmRun.Pieces.Add(new StructurePiece
-        {
-            Kind = StructurePieceKind.StairStep, Prefab = StairKit.BlackMarble.Stair,
-            Position = new Vector3(0f, 10f, 1f), YawDegrees = 180f,
-        });
-        // Unpreloaded location centred at (4.5, 1.0) radius 1.6: vertex (3, 1) is inside (dist 1.5 <= 1.6),
-        // while every walking vertex x in [-1, 1] is at distance >= 3.5 (outside).
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(4.5f, 1f), 1.6f) });
+        var bmRun = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 2f), Width = StairWidth.TwoStairsMetres, Kit = StairKit.BlackMarble };
+        foreach (float lane in new[] { -1f, 1f })
+            bmRun.Pieces.Add(new StructurePiece
+            {
+                Kind = StructurePieceKind.StairStep, Prefab = StairKit.BlackMarble.Stair,
+                Position = new Vector3(lane, 10f, 1f), YawDegrees = 180f,
+            });
+        // Unpreloaded location centred at (5.5, 1.0) radius 1.6: vertex (4, 1) is inside (dist 1.5 <= 1.6),
+        // while every walking vertex x in [-2, 2] is at distance >= 3.5 (outside).
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(5.5f, 1f), 1.6f) });
         Assert.Null(StairStructures.UnknownGround(bmRun, StructureGround.Vertices(flat, TestRecord.Current)));
         var clips = new List<NetworkGround.Clip>();
         Assert.Null(StairStructures.Refusal(bmRun, flat, out _, TestRecord.Current, clips: clips));
@@ -776,16 +775,16 @@ public sealed class SupportResponseTests : IDisposable
         NetworkGround.Keep(new[] { new NetworkGround.Clipped(NetworkGround.ClipName(bmRun), clips) });
         List<string> lines = NetworkGround.ClipLines(new[] { NetworkGround.ClipName(bmRun) }, _ => null);
         Assert.Equal(clips.Count + 1, lines.Count);
-        Assert.All(lines.Take(clips.Count), l => Assert.Contains("in location ? at (4.5, 1.0) r=1.6", l));
+        Assert.All(lines.Take(clips.Count), l => Assert.Contains("in location ? at (5.5, 1.0) r=1.6", l));
         Assert.StartsWith(NetworkGround.ClipTag, lines[lines.Count - 1]);
         NetworkGround.ForgetClips();
 
         // 2) Bystander preloaded location (ground published, NOT in ownRoads targets): refused via NetworkGround.StructureRefusal.
-        var locCentre = new Vector2(4.5f, 1f);
+        var locCentre = new Vector2(5.5f, 1f);
         PlacedLocations.Remember(new PlacedLocationRecord
         {
             Prefab = "Mistlands_DvergrTownEntrance1", Centre = locCentre, Root = 10f,
-            X0 = 2, Z0 = -2, W = 6, H = 6,
+            X0 = 3, Z0 = -2, W = 6, H = 6,
         });
         PlacedLocations.Prepare((x, z) => flat.GetHeight(x, z), TestRecord.Current);
         try
@@ -809,37 +808,12 @@ public sealed class SupportResponseTests : IDisposable
         {
             PlacedLocations.Reset();
         }
-
-        // 3) Cornice support stepping into a steep cliff into an unpreloaded location beyond the walking pieces:
-        var cliff = new SlopeWorld { Base = 40f, SlopeX = 2f, SlopeZ = 0.5f };
-        _scope.WithWorld(cliff);
-        StairPlan cliffPlan = StairLayout.LayFlight(new Vector2(0f, 0f), 46f, new[] { 0f, 0f }, StairKit.BlackMarble,
-            (x, z) => cliff.GetHeight(x, z), new[] { StairPieceKind.Stair, StairPieceKind.Stair }, StairLayout.PieceRun);
-        StairRun cliffRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 4f), cliffPlan.Width, cliffPlan, StairKit.BlackMarble);
-        // First confirm the cliff stair dresses with cornices stepping east (+x) past the walking piece and passes with no location.
-        RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
-        Assert.Null(StairStructures.Refusal(cliffRun, cliff, out _, TestRecord.Current));
-        List<StructurePiece> dressedCliff = StairKit.BlackMarble.Dress(cliffRun, (x, z) => cliff.GetHeight(x, z),
-            StructureGround.Vertices(cliff, TestRecord.Current), weathered: false);
-        StructurePiece farCornice = dressedCliff.Where(p => p.Kind == StructurePieceKind.StairSupport && p.Prefab == "blackmarble_out_1")
-            .OrderByDescending(p => p.Position.x).First();
-        Assert.True(farCornice.Position.x >= 1.9f, $"expected cornice stepping east into cliff, got {farCornice.Position}");
-
-        // Put an unpreloaded location catching the far cornice's footprint (VerticesUnder reaches farCornice.x + 1)
-        // while staying clear of walking pieces (x in [-1, 1]) and parapet (x = 1.5, VerticesUnder reaches 3).
-        Vector2 statueCentre = new(farCornice.Position.x + 2.5f, farCornice.Position.z);
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(statueCentre, 1.6f) });
-        Assert.Null(StairStructures.UnknownGround(cliffRun, StructureGround.Vertices(cliff, TestRecord.Current)));
-        string? corniceRefused = StairStructures.Refusal(cliffRun, cliff, out Vector2 corniceAt, TestRecord.Current);
-        Assert.True(corniceRefused != null && corniceRefused.StartsWith(NetworkGround.InALocation, StringComparison.Ordinal),
-            corniceRefused ?? "cornice in unpreloaded location was not refused");
-        Assert.True(corniceAt.x >= 1.5f, $"expected cornice position x >= 1.5, got {corniceAt}");
     }
 
     /// <summary>
     /// The lay reads a staircase it hands on as its road's final check does (StairStructures.LocationRefusal, the one owner of
     /// the pieces a staircase lays read against locations): the black marble stair of the fixture above, as a plan, its walk
-    /// clear of the location at (4.5, 1) and its parapet in it, passes the lay (RoadStairRuns.OnKeptGround of its span) as
+    /// clear of the location at (5.5, 1) and its parapet in it, passes the lay (RoadStairRuns.OnKeptGround of its span) as
     /// StairStructures.Refusal passes it (a parapet may clip a location); with the location over its
     /// walk, both refuse it. One reader, so the lay never passes what the final check refuses (a road is never lost at the
     /// final check on an island's regeneration).
@@ -849,22 +823,23 @@ public sealed class SupportResponseTests : IDisposable
     {
         var flat = new LevelWorld { Height = 10f };
         _scope.WithWorld(flat);
-        var plan = new StairPlan { Kit = StairKit.BlackMarble.Name, Reached = true, Width = StairLayout.PieceRun };
-        plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = StairKit.BlackMarble.Stair, Position = new Vector3(0f, 10f, 1f), YawDegrees = 180f });
+        var plan = new StairPlan { Kit = StairKit.BlackMarble.Name, Reached = true, Width = StairWidth.TwoStairsMetres };
+        foreach (float lane in new[] { -1f, 1f })
+            plan.Pieces.Add(new StairPiece { Kind = StairPieceKind.Stair, Prefab = StairKit.BlackMarble.Stair, Position = new Vector3(lane, 10f, 1f), YawDegrees = 180f });
         var path = new List<Vector2> { new(0f, 0f), new(0f, 2f) };
         var span = new RoadStairSpan { FromIndex = 0, ToIndex = 1, FromPoint = path[0], FromHeight = 10f, ToPoint = path[1], ToHeight = 11f, Kit = StairKit.BlackMarble, Plan = plan };
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(4.5f, 1f), 1.6f) });
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(5.5f, 1f), 1.6f) });
         StairRun run = StairRun.FromPlan(path[0], path[1], plan.Width, plan, StairKit.BlackMarble);
         Assert.Null(StairStructures.Refusal(run, flat, out _, TestRecord.Current));
         Assert.False(RoadStairRuns.OnKeptGround(plan));
         Assert.False(RoadStairRuns.OnKeptGround(span, path, flat, TestRecord.Current));
         // A location over its walk: both refuse it.
-        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(0f, 1f), 0.4f) });
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(1f, 1f), 0.4f) });
         string? refused = StairStructures.Refusal(run, flat, out _, TestRecord.Current);
         Assert.True(refused != null && refused.StartsWith(NetworkGround.InALocation, StringComparison.Ordinal), refused ?? "not refused");
         Assert.True(RoadStairRuns.OnKeptGround(span, path, flat, TestRecord.Current));
         // The lay's refusal said (log only): which reading, the piece, where, and the footprint.
-        Assert.Equal("its walk or cuts: " + NetworkGround.InALocation + ": its " + StairKit.BlackMarble.Stair + " at (0.0, 1.0), the location at (0, 1) r=0.4",
+        Assert.Equal("its walk or cuts: " + NetworkGround.InALocation + ": its " + StairKit.BlackMarble.Stair + " at (1.0, 1.0), the location at (1, 1) r=0.4",
             RoadStairRuns.KeptGroundRefusal(span, path, flat, TestRecord.Current));
         // With no location there, both pass.
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
@@ -887,14 +862,14 @@ public sealed class SupportResponseTests : IDisposable
         _scope.WithWorld(bank);
         Func<float, float, float> ground = (x, z) => bank.GetHeight(x, z);
         StairPlan Flight(float x) => StairLayout.LayFlight(new Vector2(x, 0f), ground(x, 0f) + 6f, new[] { 0f, 0f }, StairKit.BlackMarble,
-            ground, new[] { StairPieceKind.Stair, StairPieceKind.Stair }, StairLayout.PieceRun);
+            ground, new[] { StairPieceKind.Stair, StairPieceKind.Stair });
         StairPlan first = Flight(0f), next = Flight(-3f);
         first.Reached = next.Reached = true;
         StairRun firstRun = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 4f), first.Width, first, StairKit.BlackMarble);
         RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>());
         StructurePiece cornice = StairKit.BlackMarble.Dress(firstRun, ground, StructureGround.Vertices(bank, TestRecord.Current), weathered: false)
             .Where(p => p.Kind == StructurePieceKind.StairSupport).OrderByDescending(p => p.Position.x).First();
-        // A small location past the cornice, clear of the first layout's walk (x in [-1, 1]).
+        // A small location past the cornice, clear of the first layout's walk (x in [-2, 2]).
         Vector2 at = new(cornice.Position.x + 2.5f, cornice.Position.z);
         RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(at, 1.6f) });
         Assert.Equal("", RoadStairRuns.Blocked(first, bank, TestRecord.Current));

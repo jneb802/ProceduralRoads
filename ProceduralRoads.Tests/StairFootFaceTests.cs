@@ -227,8 +227,9 @@ public sealed class StairFootFaceTests : IDisposable
         Assert.Equal(2, read);
     }
 
-    /// <summary>A swing at a foot is read in rows (RoadStairRuns.SettledHeading over StairLayout.LaneRows): a 4 m staircase's
-    /// third stair row from its foot, as at 2 m its third stair.</summary>
+    /// <summary>A swing on a flight's bottom steps is told from a turn later up it, read in rows (RoadStairRuns.SettledHeading
+    /// over StairLayout.LaneRows): a 4 m staircase's third stair row from its foot. The first flight is the foot of
+    /// Ruin1 -> Hildir_cave: 247.5, 270, then 315 up the flight, its start aligned with the road.</summary>
     [Fact]
     public void ASwingIsReadInRows()
     {

@@ -5,7 +5,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// A staircase's width read in one place: whether it is wider than one stair (StairLayout.IsRow) and how many lanes a row
-/// takes (StairLayout.Lanes), and a laid staircase's pieces read at the width they were laid at, not at this generation's.
+/// takes (StairLayout.Lanes), and the width a staircase's search keeps its lanes and retries at.
 /// </summary>
 public class StairWidthTests
 {
@@ -21,29 +21,9 @@ public class StairWidthTests
         Assert.Equal(row, StairLayout.IsRow(width));
     }
 
-    /// <summary>A 4 m staircase's top row is found from its row's middle when read at its own width; read as one stair
-    /// wide, the middle is a lane's half aside of each lane's edge and no row ends there.</summary>
-    [Fact]
-    public void AWideStaircasesTopIsReadAtItsOwnWidth()
-    {
-        float Slope(float x, float z) => 40f + 0.5f * z;
-        Vector2 foot = new(100f, 0f);
-        float wide = 2f * StairLayout.PieceRun;
-        StairPlan plan = StairLayout.Build(foot, foot + new Vector2(0f, 20f), Slope, width: wide);
-        Assert.True(plan.Reached, plan.Reason);
-        StairRun run = StairRun.FromPlan(foot, new Vector2(plan.End.x, plan.End.z), wide, plan);
-        var end = new Vector2(plan.End.x, plan.End.z);
-
-        StairContinuation? top = RoadStairRuns.TopAt(end, plan.End.y, run.Pieces, run.Width);
-
-        Assert.True(top.HasValue);
-        Assert.True(Vector2.Distance(top!.Value.Edge, end) < 0.05f, $"edge {top.Value.Edge}, end {end}");
-        Assert.Null(RoadStairRuns.TopAt(end, plan.End.y, run.Pieces, StairLayout.PieceRun));
-    }
-
     /// <summary>The keep-outs the road's check makes after the search (StairLayout.LaneKeep: water, another location, its own
     /// road) are kept in the search at every width: a climb whose straight way crosses a
-    /// kept-out band goes round it, every walked piece's lane centre outside, one stair wide as two.</summary>
+    /// kept-out band goes round it, every walked piece's lane centre outside.</summary>
     [Fact]
     public void ASearchKeepsItsLanesOutAtEveryWidth()
     {
@@ -72,7 +52,7 @@ public class StairWidthTests
     }
 
     /// <summary>A staircase that finds no layout is searched again relaxed (its corridor, stall and heuristic: StairLayout.Retry*) at
-    /// every width, one stair wide as two: a climb up a wall too high for any layout
+    /// its width: a climb up a wall too high for any layout
     /// spends the relaxed search's steps too.</summary>
     [Fact]
     public void AStaircaseThatFindsNothingIsRetriedRelaxedAtEveryWidth()

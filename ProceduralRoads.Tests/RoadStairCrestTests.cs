@@ -42,7 +42,7 @@ public class RoadStairCrestTests : RoadStairTestBase
     }
 
     /// <summary>Two ridges along z across one road, each a <see cref="RidgeWorld"/> ridge about its own centre: the west one's
-    /// 10 m top, whose road over between staircases laid to their rims cannot be laid
+    /// 12 m top, 16 m high, whose road over between staircases laid to their rims cannot be laid
     /// (<see cref="AWideRidgeTopWhoseRoadOverCannotBeLaidKeepsItsStaircasesMetOnTheCrest"/>), and the east one's 16 m top, met top
     /// to top within the rules and crossed by road over it when asked
     /// (<see cref="ARidgeWithATopWiderThanARestIsCrossedAsStaircaseRoadStaircase"/>).</summary>
@@ -54,7 +54,7 @@ public class RoadStairCrestTests : RoadStairTestBase
         public override float GetHeight(float wx, float wy)
         {
             if (Mathf.Abs(wx) > 200f || Mathf.Abs(wy) > 200f) return 0f;
-            return 40f + Bump(wx, West, 5f, 12f, 1.6f) + Bump(wx, East, 8f, 12f, 1.6f);
+            return 40f + Bump(wx, West, 6f, 16f, 1.6f) + Bump(wx, East, 8f, 12f, 1.6f);
         }
         public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.Mountain;
         public override int GetSeed() => 77;
@@ -63,29 +63,41 @@ public class RoadStairCrestTests : RoadStairTestBase
     /// <summary>One road over two ridges whose staircases each met top to top on a lay that passed, over tops wider than a rest:
     /// the road over each top is asked on its own (RoadStairRuns.Lay). The west one's cannot be laid, and that pair stays met on
     /// its crest as it was laid; the east one's is laid and kept, its staircases laid to their rims and the road across its top.
-    /// Sent back to met together, the east top was floored across too though its road over it could be laid. The west top was
-    /// the 2 m kit's 20 m top; at 4 m that top's road over lays, so the west ridge is one whose road over the 4 m staircases
-    /// cannot lay (a 10 m top, still wider than a rest).</summary>
+    /// The west top is 10 m across on the road's line, wider than a rest, so its road over is asked, and it cannot lay. Laid on the
+    /// line the road's search found over the two ridges (a diagonal round their faces), with the stair steps it bought.</summary>
     [Fact]
     public void OneRidgePairWhoseRoadOverCannotBeLaidLeavesTheOtherPairsRoadOverItsTop()
     {
         var world = new TwoRidgesWorld();
         _scope.WithWorld(world);
-        SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
+        float[] xz = { -160, 0, -152, -8, -144, -24, -136, -40, -128, -56, -120, -72, -112, -88, -104, -104, -88, -112, -72, -120,
+            -56, -112, -40, -104, -24, -96, -8, -88, 8, -80, 24, -72, 40, -64, 48, -56, 56, -48, 64, -40, 80, -32, 96, -24, 112, -16,
+            128, -8, 136, -8, 144, -8, 160, 0 };
+        var path = new List<Vector2>();
+        for (int i = 0; i < xz.Length; i += 2) path.Add(new Vector2(xz[i], xz[i + 1]));
+        // Up and down each ridge's faces.
+        var steps = new[] { 7, 9, 19, 20 }.Select(i => (path[i], path[i + 1])).ToList();
+        // Both tops are wider than a rest, so the road over each is asked: the west one's first, then the east one's.
+        Func<Vector2, float> ground = p => world.GetHeight(p.x, p.y);
+        Assert.True(RoadStairRuns.TopWiderThanARest(path, (7, 8), (9, 10), ground), "the west top is within a rest");
+        Assert.True(RoadStairRuns.TopWiderThanARest(path, (19, 20), (20, 21), ground), "the east top is within a rest");
+        int asked = RoadStairRuns.RidgeTopsRoaded;
 
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(-160f, 0f), 0f, new Vector2(160f, 0f), 0f, 4f, TestRecord.Current, "ridges"), RoadSpatialGrid.LastRefusal);
+        List<RoadStairSpan>? spans = RoadStairRuns.Lay(path, steps, new List<RoadCrossing>(), world, TestRecord.Current, out RoadStairRuns.LayRefusal refused);
 
-        Assert.Equal(4, StairStructures.Runs.Count);
-        var walked = StairStructures.Runs.Select(r => r.Pieces.Where(p => p.Kind != StructurePieceKind.StairSupport).ToList())
-            .OrderBy(w => w.Average(p => p.Position.x)).ToList();
+        string laid = spans == null ? $"not laid ({refused.Why})" : string.Join(" | ", spans.Select(s => FormattableString.Invariant(
+            $"{s.FromIndex}..{s.ToIndex} {s.FromPoint}->{s.ToPoint}")));
+        Assert.True(spans != null && spans.Count == 4, laid);
+        Assert.Equal(2, RoadStairRuns.RidgeTopsRoaded - asked);
+        var walked = spans!.Select(s => s.Plan.Pieces.Where(p => p.Walked).ToList()).ToList();
         // Actual 2D gap between the two staircases' closest walked pieces (a road crossing the east ridge on a slant
         // narrows its X projection while keeping > RestFloors * PieceRun of road between the two tops).
         float Gap(int a) => walked[a].Min(u => walked[a + 1].Min(d => Vector2.Distance(new Vector2(u.Position.x, u.Position.z), new Vector2(d.Position.x, d.Position.z))));
-        Assert.True(Gap(0) <= StairLayout.PieceRun, $"the west tops {Gap(0):F1} m apart: not met on the crest");
-        Assert.True(Gap(2) > StairLayout.RestFloors * StairLayout.PieceRun, $"the east tops {Gap(2):F1} m apart: floored across");
-        bool road = false;
-        for (float z = -60f; z <= 60f && !road; z += 1f) road = RoadSpatialGrid.TryGetRoadWithin(new Vector2(TwoRidgesWorld.East, z), 1f, out _);
-        Assert.True(road, "no road across the east top");
+        Assert.True(Gap(0) <= StairLayout.PieceRun, $"the west tops {Gap(0):F1} m apart: not met on the crest: {laid}");
+        Assert.True(Gap(2) > StairLayout.RestFloors * StairLayout.PieceRun, $"the east tops {Gap(2):F1} m apart: floored across: {laid}");
+        // The road across the east top: the east pair's ends are the road's, not each other's.
+        Assert.False(spans[2].TopMet, laid);
+        Assert.True(Vector2.Distance(spans[2].ToPoint, spans[3].FromPoint) > StairLayout.RestFloors * StairLayout.PieceRun, laid);
     }
 
     /// <summary>A sharp ridge along z: faces of 1.2 up to a crest line at x = 0, 24 m over the flats either side.</summary>
@@ -103,36 +115,35 @@ public class RoadStairCrestTests : RoadStairTestBase
 
     /// <summary>Over a sharp ridge the two staircases meet top to top: the first's top stair, a floor across, the second's
     /// top stair, with no road on the crest (at 3377,6425 the two should snap together, with no road spur at
-    /// the top). Laid as before (each top on its own way, then floors only where the two lined up) the road was not built.</summary>
+    /// the top). Laid on the line the road's search found over the ridge (a diagonal across it), with the stair steps it bought.</summary>
     [Fact]
     public void TwoStaircasesOverASharpRidgeMeetTopToTopWithNoRoadOnTheCrest()
     {
-        bool Lay(out string what)
-        {
-            RoadNetworkGenerator.Reset();
-            var world = new SharpRidgeWorld();
-            _scope.WithWorld(world);
-            SetPathfinder(new RoadPathfinder(world, RoadRules.Plain) { Stairs = true, TerrainVarianceThreshold = 1000f, Meander = 0f });
-            bool built = RoadNetworkGenerator.GenerateRoad(new Vector2(-80f, 0f), 0f, new Vector2(80f, 0f), 0f, 4f, TestRecord.Current, "ridge");
-            var crestRoad = new List<Vector2>();
-            for (float x = -12f; x <= 12f; x += 1f) for (float z = -30f; z <= 30f; z += 1f)
-                if (world.GetHeight(x, z) > 46f && RoadSpatialGrid.TryGetRoadWithin(new Vector2(x, z), 0.5f, out Vector2 at)) crestRoad.Add(at);
-            what = $"built {built}, {StairStructures.Runs.Count} staircase(s), road on the crest at {string.Join(" ", crestRoad.Distinct().Take(6))}";
-            if (!built || StairStructures.Runs.Count != 2 || crestRoad.Count > 0) return false;
-            // The two tops at one height, joined: the second's highest floors reach the first's top stair's edge.
-            StairRun up = StairStructures.Runs[0], down = StairStructures.Runs[1];
-            float top = up.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).Max(p => p.Position.y);
-            return down.Pieces.Exists(p => p.Kind == StructurePieceKind.StairStep && Mathf.Abs(p.Position.y - top) < 0.05f);
-        }
-        Assert.True(Lay(out string laid), laid);
+        var world = new SharpRidgeWorld();
+        _scope.WithWorld(world);
+        float[] xz = { -80, 0, -72, 0, -64, 0, -56, 0, -40, -8, -24, -16, -8, -24, 0, -24, 16, -32, 32, -24, 48, -16, 64, -8, 80, 0 };
+        var path = new List<Vector2>();
+        for (int i = 0; i < xz.Length; i += 2) path.Add(new Vector2(xz[i], xz[i + 1]));
+        // Up the west face, over the crest and down the east face.
+        var steps = new[] { 5, 6, 7 }.Select(i => (path[i], path[i + 1])).ToList();
+
+        List<RoadStairSpan>? spans = RoadStairRuns.Lay(path, steps, new List<RoadCrossing>(), world, TestRecord.Current, out RoadStairRuns.LayRefusal refused);
+
+        string laid = spans == null ? $"not laid ({refused.Why})" : string.Join(" | ", spans.Select(s => FormattableString.Invariant(
+            $"{s.FromIndex}..{s.ToIndex} {s.FromPoint}->{s.ToPoint} {s.FromHeight:F2}->{s.ToHeight:F2}")));
+        Assert.True(spans != null && spans.Count == 2, laid);
+        // No road on the crest: the first's top is the second's start.
+        Assert.True(spans![0].TopMet && Vector2.Distance(spans[0].ToPoint, spans[1].FromPoint) < 0.05f, laid);
         // The second searched down from the far edge of a 2x2 on from the first's top stair (a ridge has at least one 2x2 between the up and down stairs).
         Assert.True(RoadStairRuns.RidgesSnapped >= 1, $"not snapped ({RoadStairRuns.RidgesBridged} bridged): {laid}");
-        StairRun first = StairStructures.Runs[0];
-        float crest = first.Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).Max(p => p.Position.y) + StairLayout.PieceRise;
+        var runs = spans.Select(s => StairRun.FromPlan(s.FromPoint, s.ToPoint, RoadStairRuns.Width, s.Plan, s.Kit)).ToList();
+        // The two tops at one height, joined: the second's highest floors reach the first's top stair's edge.
+        float top = runs[0].Pieces.Where(p => p.Kind == StructurePieceKind.StairStep).Max(p => p.Position.y);
+        Assert.True(runs[1].Pieces.Exists(p => p.Kind == StructurePieceKind.StairStep && Mathf.Abs(p.Position.y - top) < 0.05f), laid);
         // A 2x2 at the crest, level with the first's top stair: carried on from the first (CarryTopTo), or snapped off as the
         // second's (SnapOffCrest) where the first's top set off from its road's ring leaves no room to carry it.
-        Assert.Contains(StairStructures.Runs.SelectMany(r => r.Pieces), p => p.Kind == StructurePieceKind.StairFloor && Mathf.Abs(p.Position.y + StairKit.Stone.FloorTop - crest) < 0.05f);
-        // Still no road on the crest (at 6678,2440 a 2x2 at the ridge top and stairs snapping the whole way up and down are preferred), which Lay checked.
+        float crest = top + StairLayout.PieceRise;
+        Assert.Contains(runs.SelectMany(r => r.Pieces), p => p.Kind == StructurePieceKind.StairFloor && Mathf.Abs(p.Position.y + StairKit.Stone.FloorTop - crest) < 0.05f);
     }
 
     /// <summary>The sharp ridge with its east flats half a metre higher: two staircases laid each up from its own foot end

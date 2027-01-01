@@ -56,7 +56,7 @@ public class FootRoundingTests : IDisposable
         StairPlan plan = OnTheMound();
         float foot = plan.Foot!.Value.y;
         var asked = new List<(Vector3 foot, float fill)>();
-        Vector3? low = StairLayout.LowerFoot(plan, Mound, 2f, foot - over, 5f, 0f, TestRecord.Current, (f, fill) => { asked.Add((f, fill)); return raises; });
+        Vector3? low = StairLayout.LowerFoot(plan, Mound, StairWidth.TwoStairsMetres, foot - over, 5f, 0f, TestRecord.Current, (f, fill) => { asked.Add((f, fill)); return raises; });
         Assert.Equal(stairs, plan.FootLowered);
         Assert.Equal(stairs > 0, low.HasValue);
         Assert.Equal(raised, plan.FootRaised, 3);
@@ -95,7 +95,7 @@ public class FootRoundingTests : IDisposable
     public void AFootWithNoEarthworkToRaiseItsRoadAddsTheStair()
     {
         StairPlan plan = OnTheMound();
-        StairLayout.LowerFoot(plan, Mound, 2f, plan.Foot!.Value.y - 1.3f, 5f, 0f, TestRecord.Current);
+        StairLayout.LowerFoot(plan, Mound, StairWidth.TwoStairsMetres, plan.Foot!.Value.y - 1.3f, 5f, 0f, TestRecord.Current);
         Assert.Equal(2, plan.FootLowered);
         Assert.Equal(0f, plan.FootRaised);
     }

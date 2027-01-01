@@ -45,9 +45,10 @@ public sealed class SavedGroundTests : IDisposable
         for (float x = -20f; x <= 20f; x += 1f) { points.Add(new Vector2(x, 0f)); heights.Add(27f); }
         RoadSpatialGrid.Commit(new RoadSpatialGrid.PlannedPath(points, heights, 4f, 40f, false));
         RoadSpatialGrid.FinalizeRoadNetwork();
-        var run = new StairRun { From = new Vector2(-6f, 3f), To = new Vector2(6f, 10f), Width = 2f };
+        var run = new StairRun { From = new Vector2(-6f, 3f), To = new Vector2(6f, 10f), Width = StairWidth.TwoStairsMetres };
         for (int i = 0; i < 8; i++)
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(-6f + i * 1.7f, 30f, 3f + i), YawDegrees = 0f });
+            foreach (float lane in new[] { -1f, 1f })
+                run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(-6f + i * 1.7f - lane * 0.5f, 30f, 3f + i + lane * 0.86f), YawDegrees = 0f });
         StairStructures.Add(run);
         StairStructures.Settle(run, StructureGround.Vertices(WorldGenerator.instance!, TestRecord.Current));
         return run;

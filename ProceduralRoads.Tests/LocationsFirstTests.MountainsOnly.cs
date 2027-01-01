@@ -31,21 +31,13 @@ public partial class LocationsFirstPlateauTests : LocationsFirstTestBase
         Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
     }
 
-    /// <summary>A placed location whose landing only a staircase climbs to: in the Mountains the staircase is laid onto it; elsewhere
-    /// none is, and the road, which would end at the location's ring 16 m under its landing, is refused: not level with the
-    /// location, it does not reach it.</summary>
+    /// <summary>A placed location in the Mountains whose landing only a staircase climbs to: the staircase is laid onto it, and the
+    /// location is landed and reached. Outside the Mountains (RoadNetworkGenerator.ApproachStairsAt, onto an arrival target) it is pinned by
+    /// LocationsFirstPlateauTests.APlateauNoRoadClimbsIsReachedByAStaircaseInEveryBiome.</summary>
     [Fact]
-    public void APlacedLocationNoRoadClimbsGetsAStaircaseOntoItsLandingInEveryBiome()
+    public void APlacedLocationNoRoadClimbsGetsAStaircaseOntoItsLandingInTheMountains()
     {
         PlacedLocation cave = OnAPlateau();
-        Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the cave"),
-            "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
-        Assert.True(PlacedLocations.Landed(cave.Centre));
-        Assert.Single(StairStructures.Runs);
-
-        // Outside the Mountains too: a staircase onto a placed Location's landing is tried in every biome (ApproachStairsAt).
-        _world.Biome = Heightmap.Biome.Plains;
-        cave = OnAPlateau();
         Assert.True(RoadNetworkGenerator.GenerateRoad(new Vector2(0f, 120f), 0f, new Vector2(0f, 0f), 10f, 4f, TestRecord.Current, "to the cave"),
             "last refusal: " + (RoadSpatialGrid.LastRefusal ?? "none"));
         Assert.True(PlacedLocations.Landed(cave.Centre));

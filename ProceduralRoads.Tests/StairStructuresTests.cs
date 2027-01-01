@@ -56,7 +56,7 @@ public class StairStructuresTests : IDisposable
     {
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        return StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+        return StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan);
     }
 
     /// <summary>Asking once for every point finds exactly the pieces asking point by point finds
@@ -67,7 +67,7 @@ public class StairStructuresTests : IDisposable
         StairStructures.Add(Flight());
         StairPlan plan = StairLayout.Build(new Vector2(30, 0), new Vector2(30, 40), (x, z) => 0.5f * z);
         Assert.True(plan.Reached, plan.Reason);
-        StairStructures.Add(StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, plan));
+        StairStructures.Add(StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), StairWidth.TwoStairsMetres, plan));
         var points = new List<Vector2> { new(0, 5), new(1, 20), new(29, 33), new(15, 15), new(500, 500) };
 
         var together = StairStructures.PiecesNearAny(points, 1.5f);
@@ -205,7 +205,7 @@ public class StairStructuresTests : IDisposable
 
         StairPlan trimmedPlan = StairLayout.Build(new Vector2(0f, 20f), new Vector2(0f, 40f), Ground);
         Assert.True(trimmedPlan.Reached, trimmedPlan.Reason);
-        StairRun trimmed = StairRun.FromPlan(new Vector2(0f, 20f), new Vector2(0f, 40f), 2f, trimmedPlan);
+        StairRun trimmed = StairRun.FromPlan(new Vector2(0f, 20f), new Vector2(0f, 40f), StairWidth.TwoStairsMetres, trimmedPlan);
 
         Assert.True(StairStructures.Swap(first, trimmed, RoadRules.Default));
 
@@ -231,7 +231,7 @@ public class StairStructuresTests : IDisposable
         {
             StairPlan plan = StairLayout.Build(new Vector2(x, z), new Vector2(x, z + 40f), (px, pz) => Ground(px, pz - z));
             Assert.True(plan.Reached, plan.Reason);
-            StairRun run = StairRun.FromPlan(new Vector2(x, z), new Vector2(x, z + 40f), 2f, plan);
+            StairRun run = StairRun.FromPlan(new Vector2(x, z), new Vector2(x, z + 40f), StairWidth.TwoStairsMetres, plan);
             if (pieces < run.Pieces.Count) run.Pieces.RemoveRange(pieces, run.Pieces.Count - pieces);
             return run;
         }
@@ -307,7 +307,7 @@ public class StairStructuresTests : IDisposable
             CrossIslandReads.Hide(hidden);
             StairPlan plan = StairLayout.Build(new Vector2(30, 0), new Vector2(30, 40), (x, z) => 0.5f * z);
             Assert.True(plan.Reached, plan.Reason);
-            StairRun b = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, plan);
+            StairRun b = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), StairWidth.TwoStairsMetres, plan);
             CrossIslandReads.Current = hidden;
             try { StairStructures.Add(b); }
             finally { CrossIslandReads.Current = 0; }
@@ -409,7 +409,7 @@ public class StairStructuresTests : IDisposable
             StairRun runA = Flight();
             StairPlan planB = StairLayout.Build(new Vector2(30, 0), new Vector2(30, 40), (x, z) => 0.5f * z);
             Assert.True(planB.Reached, planB.Reason);
-            StairRun runB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, planB);
+            StairRun runB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), StairWidth.TwoStairsMetres, planB);
             CrossIslandReads.On(a, () => { StairStructures.Add(runA); return 0; });
             CrossIslandReads.On(b, () => { StairStructures.Add(runB); return 0; });
             Vector3 stepA = runA.Pieces.First(p => p.Kind == StructurePieceKind.StairStep).Position;
@@ -422,7 +422,7 @@ public class StairStructuresTests : IDisposable
 
             StairStructures.FoldStaged(a);
             // Island b's worker swaps its own staircase between a's fold and a's show.
-            StairRun trimmedB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, planB);
+            StairRun trimmedB = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), StairWidth.TwoStairsMetres, planB);
             Assert.True(CrossIslandReads.On(b, () => StairStructures.Swap(runB, trimmedB)));
             CrossIslandReads.Show(a);
 
@@ -452,13 +452,13 @@ public class StairStructuresTests : IDisposable
                 using (var w = new BinaryWriter(stream))
                 {
                     w.Write(2);
-                    StairRun first = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+                    StairRun first = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan);
                     first.Island = tag;
                     CheckpointCodec.WriteFields(w, first);
                     w.Write(true);
                     CheckpointCodec.WriteFields(w, plan);
                     CheckpointCodec.WriteFields(w, StairKit.Stone);
-                    StairRun second = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), 2f, plan);
+                    StairRun second = StairRun.FromPlan(new Vector2(30, 0), new Vector2(30, 40), StairWidth.TwoStairsMetres, plan);
                     second.Island = secondIsland;
                     CheckpointCodec.WriteFields(w, second);
                     w.Write(false);

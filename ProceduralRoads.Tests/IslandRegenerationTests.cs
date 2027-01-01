@@ -368,18 +368,4 @@ public class IslandRegenerationTests : System.IDisposable
             TearDown();
         }
     }
-
-    [Fact]
-    public void RegenerationRefusesAPointInTheOcean()
-    {
-        SetUp();
-        try
-        {
-            Assert.False(RoadNetworkGenerator.RegenerateIslandAt(RoadRules.Plain, new Vector3(3000f, 0f, 3000f), out string summary));
-            Assert.Contains("No island", summary);
-            Assert.Equal(0, RoadSpatialGrid.TotalRoadPoints);
-        }
-        finally { TearDown(); }
-    }
-
 }

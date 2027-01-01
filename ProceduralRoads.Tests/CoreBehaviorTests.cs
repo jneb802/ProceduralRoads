@@ -72,6 +72,31 @@ public class CoreBehaviorTests
         });
     }
 
+    /// <summary>A saved network of one road of two points, at the given heights.</summary>
+    private static byte[] TwoPointNetwork(float h1, float h2)
+    {
+        using var ms = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(ms);
+        writer.Write(1); writer.Write(1); writer.Write(0); writer.Write(0); writer.Write(2);
+        writer.Write(0f); writer.Write(0f); writer.Write(4f); writer.Write(h1);
+        writer.Write(8f); writer.Write(0f); writer.Write(4f); writer.Write(h2);
+        writer.Flush();
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void ARegradedRoadChangesTheNetworksVersion()
+    {
+        // Height changes that cancel in a sum (+1 here, -1 there) still change the version.
+        WithWorld(new SyntheticWorld(), () =>
+        {
+            Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(TwoPointNetwork(40, 40)));
+            int old = RoadSpatialGrid.RoadNetworkVersion;
+            Assert.True(RoadSpatialGrid.DeserializeAllRoadPoints(TwoPointNetwork(41, 39)));
+            Assert.NotEqual(old, RoadSpatialGrid.RoadNetworkVersion);
+        });
+    }
+
     [Fact]
     public void SerializedRoadDataRejectsGarbageWithoutThrowing()
     {

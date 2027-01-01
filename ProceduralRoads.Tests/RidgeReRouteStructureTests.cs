@@ -93,9 +93,10 @@ public sealed class RidgeReRouteStructureTests : IDisposable
     private void AStaircaseFootOnTheRamp()
     {
         var world = WorldGenerator.instance!;
-        float ground = StructureGround.Vertices(world, TestRecord.Current)((int)Foot.x, (int)Foot.y);
-        var run = new StairRun { From = Foot, To = Foot + new Vector2(0f, 2f), Width = 2f };
-        run.Pieces.Add(new StructurePiece { Prefab = "StairFoot", Kind = StructurePieceKind.StairStep, Position = new Vector3(Foot.x, ground, Foot.y) });
+        Func<int, int, float> vertex = StructureGround.Vertices(world, TestRecord.Current);
+        var run = new StairRun { From = Foot, To = Foot + new Vector2(0f, 2f), Width = StairWidth.TwoStairsMetres };
+        foreach (float lane in new[] { -1f, 1f })
+            run.Pieces.Add(new StructurePiece { Prefab = "StairFoot", Kind = StructurePieceKind.StairStep, Position = new Vector3(Foot.x + lane, vertex((int)(Foot.x + lane), (int)Foot.y), Foot.y) });
         StairStructures.Add(run);
     }
 

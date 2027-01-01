@@ -25,15 +25,15 @@ public sealed class StairRoadEndPriceTests
         Assert.Equal(StairLayout.FootOffRoadWeight, StairLayout.OffRoadPrice(10f, 337.5f));
     }
 
-    /// <summary>A staircase of stair rows climbing north, one a rise above the other; from row <paramref name="turn"/> on they
+    /// <summary>A 4 m staircase of stair rows (two lanes each) climbing north, one a rise above the other; from row <paramref name="turn"/> on they
     /// climb south (a switchback).</summary>
     private static StairRun Run(int rows, int turn)
     {
-        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 10f), Width = 2f };
+        var run = new StairRun { From = new Vector2(0f, 0f), To = new Vector2(0f, 10f), Width = StairWidth.TwoStairsMetres };
         for (int i = 0; i < rows; i++)
         {
             float heading = i < turn ? 0f : 180f;
-            run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(0f, i, i < turn ? 2f * i : 2f * (2 * turn - i)), YawDegrees = StairLayout.Wrap(heading + 180f) });
+            foreach (float lane in new[] { -1f, 1f }) run.Pieces.Add(new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = "stone_stair", Position = new Vector3(lane, i, i < turn ? 2f * i : 2f * (2 * turn - i)), YawDegrees = StairLayout.Wrap(heading + 180f) });
         }
         return run;
     }

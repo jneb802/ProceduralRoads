@@ -198,9 +198,8 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
 
     /// <summary>A plateau ten metres over its ring: where no road climbs onto its landing a staircase does, in every biome (the arrival
     /// ladder's stairs before an end kept at its ring, RoadNetworkGenerator.ApproachStairsAt), and the Location is landed and reached
-    /// level, never off level. Out of the Mountains every biome takes the one branch (ApproachStairsAt): the Mistlands row here,
-    /// the Plains in APlacedLocationNoRoadClimbsGetsAStaircaseOntoItsLandingInEveryBiome; the Black Forest row was a third generation
-    /// of that branch and is gone.</summary>
+    /// level, never off level. Out of the Mountains every biome takes the one branch (ApproachStairsAt), the Mistlands row here; the
+    /// Mountains in APlacedLocationNoRoadClimbsGetsAStaircaseOntoItsLandingInTheMountains.</summary>
     [Theory]
     [InlineData(Heightmap.Biome.Mistlands)]
     public void APlateauNoRoadClimbsIsReachedByAStaircaseInEveryBiome(Heightmap.Biome biome)

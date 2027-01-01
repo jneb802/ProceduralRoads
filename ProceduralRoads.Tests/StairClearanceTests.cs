@@ -77,7 +77,7 @@ public class StairClearanceTests : IDisposable
         _scope.WithWorld(new FlightWorld());
         StairPlan plan = StairLayout.Build(new Vector2(0, 0), new Vector2(0, 40), Ground);
         Assert.True(plan.Reached, plan.Reason);
-        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), 2f, plan);
+        var run = StairRun.FromPlan(new Vector2(0, 0), new Vector2(0, 40), StairWidth.TwoStairsMetres, plan);
         StairStructures.Add(run);
         List<StructurePiece> laid = StairStructures.PiecesOf(run, WorldGenerator.instance!);
         List<StructurePiece> supports = laid.Where(p => p.Kind == StructurePieceKind.StairSupport).ToList();
@@ -355,15 +355,16 @@ public class StairClearanceTests : IDisposable
         RoadSpatialGrid.FinalizeRoadNetwork();
     }
 
-    /// <summary>A one-piece run walking +z with its back edge's middle at <paramref name="back"/>, walked at
-    /// <paramref name="walk"/> there (a floor's top, a stair's low edge).</summary>
-    private static StairRun OnePiece(Vector2 back, float walk, bool stair)
+    /// <summary>A one-row 4 m run walking +z with its back edge's middle at <paramref name="back"/>, its two lanes a metre either
+    /// side of it, walked at <paramref name="walk"/> there (a floor's top, a stair's low edge).</summary>
+    private static StairRun OneRow(Vector2 back, float walk, bool stair)
     {
-        var run = new StairRun { From = back, To = back + new Vector2(0f, StairLayout.PieceRun), Width = StairLayout.PieceRun };
+        var run = new StairRun { From = back, To = back + new Vector2(0f, StairLayout.PieceRun), Width = StairWidth.TwoStairsMetres };
         Vector2 centre = back + new Vector2(0f, StairLayout.PieceRun / 2f);
-        run.Pieces.Add(stair
-            ? new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(centre.x, walk, centre.y), YawDegrees = 180f }
-            : new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Stone.Floor, Position = new Vector3(centre.x, walk - StairKit.Stone.FloorTop, centre.y) });
+        foreach (float lane in new[] { -1f, 1f })
+            run.Pieces.Add(stair
+                ? new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = StairKit.Stone.Stair, Position = new Vector3(centre.x + lane, walk, centre.y), YawDegrees = 180f }
+                : new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Stone.Floor, Position = new Vector3(centre.x + lane, walk - StairKit.Stone.FloorTop, centre.y) });
         StairStructures.Add(run);
         return run;
     }
@@ -374,7 +375,7 @@ public class StairClearanceTests : IDisposable
     {
         var cuts = new List<Vector3>();
         for (float along = StairLayout.CutSpacing / 2f; along < StairLayout.PieceRun; along += StairLayout.CutSpacing)
-            for (float side = -StairLayout.PieceRun / 2f + StairLayout.CutSpacing / 2f; side < StairLayout.PieceRun / 2f; side += StairLayout.CutSpacing)
+            for (float side = -StairWidth.TwoStairsMetres / 2f + StairLayout.CutSpacing / 2f; side < StairWidth.TwoStairsMetres / 2f; side += StairLayout.CutSpacing)
                 cuts.Add(new Vector3(back.x + side, walk + (stair ? StairLayout.PieceRise * along / StairLayout.PieceRun : 0f) - StairLayout.CutBelowSurface, back.y + along));
         return cuts;
     }
@@ -397,20 +398,20 @@ public class StairClearanceTests : IDisposable
         FlatNetwork();
         float lowWalk = Flat - 1f, highWalk = Flat + StairLayout.PieceRise / 2f;
         var low = new Vector2(0f, 0f);
-        // Beside it, a piece's width and a metre over: within the cut's reach and batter.
-        var high = new Vector2(StairLayout.PieceRun + 1f, 0f);
-        OnePiece(low, lowWalk, stair: false);
-        OnePiece(high, highWalk, stair: false);
+        // Beside it, a row's width and a metre over: within the cut's reach and batter.
+        var high = new Vector2(StairWidth.TwoStairsMetres + 1f, 0f);
+        OneRow(low, lowWalk, stair: false);
+        OneRow(high, highWalk, stair: false);
         RoadSpatialGrid.CommitAppendCuts(CutsUnder(low, lowWalk, stair: false), StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
         // The batter does reach under the higher floor: without the floor the ground there went lower than the natural.
-        float batterAtHigh = lowWalk - StairLayout.CutBelowSurface + (high.x - StairLayout.PieceRun / 2f - (StairLayout.PieceRun / 2f - StairLayout.CutSpacing / 2f) - StairLayout.CutRadius) * RoadTerrainModifier.CutBatterSlope;
+        float batterAtHigh = lowWalk - StairLayout.CutBelowSurface + (high.x - StairWidth.TwoStairsMetres / 2f - (StairWidth.TwoStairsMetres / 2f - StairLayout.CutSpacing / 2f) - StairLayout.CutRadius) * RoadTerrainModifier.CutBatterSlope;
         Assert.True(batterAtHigh < Flat, $"the batter reaches {batterAtHigh:F2} under the higher floor");
 
         Func<int, int, float> ground = Written();
-        for (int x = Mathf.CeilToInt(high.x - StairLayout.PieceRun / 2f); x <= Mathf.FloorToInt(high.x + StairLayout.PieceRun / 2f); x++)
+        for (int x = Mathf.CeilToInt(high.x - StairWidth.TwoStairsMetres / 2f); x <= Mathf.FloorToInt(high.x + StairWidth.TwoStairsMetres / 2f); x++)
             for (int z = 0; z <= (int)StairLayout.PieceRun; z++)
                 Assert.Equal(Flat, ground(x, z), 3);
-        for (int x = -1; x <= 1; x++)
+        for (int x = -2; x <= 2; x++)
             for (int z = 0; z <= (int)StairLayout.PieceRun; z++)
                 Assert.Equal(lowWalk - StairLayout.CutBelowSurface, ground(x, z), 3);
     }
@@ -423,11 +424,11 @@ public class StairClearanceTests : IDisposable
         FlatNetwork();
         var back = new Vector2(0f, 0f);
         float walk = Flat - 1f;
-        OnePiece(back, walk, stair: true);
+        OneRow(back, walk, stair: true);
         RoadSpatialGrid.CommitAppendCuts(CutsUnder(back, walk, stair: true), StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
 
         Func<int, int, float> ground = Written();
-        for (int x = -1; x <= 1; x++)
+        for (int x = -2; x <= 2; x++)
             for (int z = 0; z <= (int)StairLayout.PieceRun; z++)
             {
                 float line = walk + StairLayout.PieceRise * z / StairLayout.PieceRun;
@@ -448,13 +449,13 @@ public class StairClearanceTests : IDisposable
         FlatNetwork();
         float walk = Flat - 1f, deep = Flat - 3f;
         var back = new Vector2(0.5f, 0.5f);
-        OnePiece(back, walk, stair: false);
-        RoadSpatialGrid.CommitAppendCuts(new List<Vector3> { new(2.5f, deep, 0f) }, StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
+        OneRow(back, walk, stair: false);
+        RoadSpatialGrid.CommitAppendCuts(new List<Vector3> { new(3.5f, deep, 0f) }, StairLayout.CutRadius * 2f, RoadSpatialGrid.RoadNetworkVersion);
 
         Func<int, int, float> ground = Written();
-        foreach (var (x, z) in new[] { (1, 0), (2, 0), (2, 1), (1, 1) })
+        foreach (var (x, z) in new[] { (2, 0), (3, 0), (3, 1), (2, 1) })
             Assert.True(ground(x, z) >= walk - StairLayout.CutBelowSurface - 1e-3f, $"({x}, {z}): the ground {ground(x, z):F2} is dug under the floor's corner, walk {walk:F2}");
-        Assert.True(ground(3, 0) < walk - StairLayout.CutBelowSurface - 0.5f, $"(3, 0): the cut past the floor's cells digs, {ground(3, 0):F2}");
+        Assert.True(ground(4, 0) < walk - StairLayout.CutBelowSurface - 0.5f, $"(4, 0): the cut past the floor's cells digs, {ground(4, 0):F2}");
     }
 
     /// <summary>A vertex's cells (the square a metre to each side of it) against a 2 m piece walking +z from its back middle at
@@ -496,7 +497,7 @@ public class StairClearanceTests : IDisposable
             }
             StairStructures.Add(run);
             // A different, built staircase in the same zone must not make the refused run clear its boxes.
-            OnePiece(new Vector2(20f, 0f), 0f, stair: false);
+            OneRow(new Vector2(20f, 0f), 0f, stair: false);
             StairClearance box = run.Clearances[0];
             Vector2s zone = ZoneSystem.GetZone(box.Centre);
             Assert.DoesNotContain(StructurePlans.BuildablePlanFor(zone) ?? new(), p => p.Position.Equals(run.Pieces[0].Position));

@@ -199,4 +199,34 @@ public class TerrainCompilerLifecycleTests : System.IDisposable
         }
         finally { RoadTerrainModifier.ResetForWorld(); TearDown(); }
     }
+
+    [Fact]
+    public void ApplyingToLoadedZonesCreatesNoSecondCompilerForASavedOneNotAliveYet()
+    {
+        var (_, _) = SetUp();
+        try
+        {
+            RoadSpatialGrid.Clear();
+            RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(-8, 0), new(8, 0) }, 4, WorldGenerator.instance, RoadRules.Plain);
+            RoadSpatialGrid.FinalizeRoadNetwork();
+            ZDOMan.instance!.CreateNewZDO(ZoneSystem.GetZonePos(Zone), TerrainComp.PrefabName.GetStableHashCode());
+            Heightmap hm = _world.RegisterHeightmap(Zone, 64, withCompiler: false);
+            Assert.True(RoadTerrainModifier.HasSavedTerrainCompiler(Zone));
+
+            RoadTerrainModifier.ApplyToLoadedZones();
+            Assert.Equal(1, Compilers());
+            Assert.Null(hm.m_terrainComp);
+
+            // The saved compiler comes alive already stamped with the current
+            // version (as after a reload with an unchanged network): the
+            // explicit request made above is still honoured, once.
+            TerrainComp saved = hm.GetAndCreateTerrainCompiler();
+            saved.m_nview.GetZDO().Set("ProceduralRoads_AppliedVersion".GetStableHashCode(), RoadSpatialGrid.RoadNetworkVersion);
+            RoadTerrainModifier.OnTerrainCompilerReady(saved);
+            Assert.Equal(1, saved.SaveCount);
+            RoadTerrainModifier.OnTerrainCompilerReady(saved);
+            Assert.Equal(1, saved.SaveCount);
+        }
+        finally { RoadTerrainModifier.ResetForWorld(); TearDown(); }
+    }
 }

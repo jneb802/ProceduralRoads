@@ -9,7 +9,7 @@ namespace ProceduralRoads.Tests;
 
 /// <summary>
 /// One keep-out for every staircase's walk, whichever is laid first
-/// (StairKeepOut.ForWalk, the one source of bodies). A road staircase, 2 m or 4 m, searched up or down, keeps its walk out of every
+/// (StairKeepOut.ForWalk, the one source of bodies). A road staircase searched up or down, keeps its walk out of every
 /// structure body as a deck flight does (StairLayout.KeptOut, read by Route.LanesAllowed and WedgeAllowed); a staircase laid before
 /// is a body by its supports, walk and railings (StairKeepOut.OfStaircase); a structure laid after a staircase may not stand in its
 /// walk (StairKeepOut.StructureRefusal). Railings may still cross bodies.
@@ -77,7 +77,7 @@ public sealed class KeepOutAllTests : IDisposable
     private static List<string> Laid(StairPlan plan) =>
         plan.Pieces.Select(p => FormattableString.Invariant($"{p.Kind} {p.Prefab} {p.Position.x:R} {p.Position.y:R} {p.Position.z:R} {p.YawDegrees:R}")).ToList();
 
-    /// <summary>(a) A road staircase beside a bridge's beam, 2 m and 4 m, climbed up and searched down: laid with no keep-out its walk
+    /// <summary>(a) A road staircase beside a bridge's beam, climbed up and searched down: laid with no keep-out its walk
     /// runs through the beam; kept out, the search weaves round it, every walking box clear, or reaches nothing (refused): never through it.</summary>
     [Theory]
     [InlineData(4f, false)]
@@ -102,8 +102,7 @@ public sealed class KeepOutAllTests : IDisposable
 
     /// <summary>(c) Two staircases never share walk space: a staircase laid before (in the network) is a body by its walk
     /// (StairKeepOut.OfStaircase, its stored walking boxes); a second laid over the same ground keeps out of it,
-    /// and the road's check (RoadStairRuns.Blocked, which reads ForWalk itself) refuses the one that shares it.
-    /// 2 m and 4 m.</summary>
+    /// and the road's check (RoadStairRuns.Blocked, which reads ForWalk itself) refuses the one that shares it.</summary>
     [Fact]
     public void TwoStaircasesNeverShareWalkSpace()
     {
@@ -143,8 +142,8 @@ public sealed class KeepOutAllTests : IDisposable
         StairKeepOut whole = StairKeepOut.Built(bridge, world, TestRecord.Current)!;
         StairKeepOut.Box deck = whole.Boxes.First(b => b.Kind == StructurePieceKind.Deck);
         // A staircase whose walk crosses the deck's middle, laid before the bridge.
-        var run = new StairRun { From = deck.Centre + new Vector2(0f, -6f), To = deck.Centre + new Vector2(0f, 6f), Width = 2f };
-        run.Clearances.Add(StairLayout.ClearanceOf(false, deck.Centre + new Vector2(0f, -1f), new Vector2(0f, 1f), 0f, deck.Low - 0.5f, 2f, 2f, 0));
+        var run = new StairRun { From = deck.Centre + new Vector2(0f, -6f), To = deck.Centre + new Vector2(0f, 6f), Width = StairWidth.TwoStairsMetres };
+        run.Clearances.Add(StairLayout.ClearanceOf(false, deck.Centre + new Vector2(0f, -1f), new Vector2(0f, 1f), 0f, deck.Low - 0.5f, StairWidth.TwoStairsMetres, 2f, 0));
         StairStructures.Add(run);
         string? refused = StairKeepOut.StructureRefusal(new[] { bridge }, world, out Vector2 at, TestRecord.Current);
         Assert.NotNull(refused);
@@ -152,14 +151,14 @@ public sealed class KeepOutAllTests : IDisposable
         Assert.True(Vector2.Distance(at, deck.Centre) < 40f);
         // The staircase away from it: the bridge stands.
         RoadNetworkGenerator.Reset();
-        var away = new StairRun { From = new Vector2(200f, 200f), To = new Vector2(200f, 212f), Width = 2f };
-        away.Clearances.Add(StairLayout.ClearanceOf(false, new Vector2(200f, 205f), new Vector2(0f, 1f), 0f, 33f, 2f, 2f, 0));
+        var away = new StairRun { From = new Vector2(200f, 200f), To = new Vector2(200f, 212f), Width = StairWidth.TwoStairsMetres };
+        away.Clearances.Add(StairLayout.ClearanceOf(false, new Vector2(200f, 205f), new Vector2(0f, 1f), 0f, 33f, StairWidth.TwoStairsMetres, 2f, 0));
         StairStructures.Add(away);
         Assert.Null(StairKeepOut.StructureRefusal(new[] { bridge }, world, out _, TestRecord.Current));
     }
 
     /// <summary>Only the walk is kept out: bodies where a road staircase's railing and supports stand, clear of its walking boxes,
-    /// refuse nothing, and its search lays the same staircase as without them (its own railings may cross bodies). 2 m and 4 m.</summary>
+    /// refuse nothing, and its search lays the same staircase as without them (its own railings may cross bodies).</summary>
     [Fact]
     public void RailingsMayStillCrossBodies()
     {
@@ -236,7 +235,7 @@ public sealed class KeepOutAllTests : IDisposable
     /// <summary>A search held to a corridor reads only the parts reaching into its region (StairKeepOut.SearchRegion: the
     /// corridor's bounds and ends grown by its half width, the staircase's width and a piece's run), verdict-neutral: a staircase
     /// laid far off is left out of its parts (so a layout kept by them is not laid again), one beside it is in, and the
-    /// layout searched with the parts left in is the one searched with every part. 2 m and 4 m.</summary>
+    /// layout searched with the parts left in is the one searched with every part.</summary>
     [Fact]
     public void ACorridorSearchReadsOnlyTheBodiesItCanMeet()
     {
@@ -277,7 +276,7 @@ public sealed class KeepOutAllTests : IDisposable
     /// <summary>A search with no corridor, kept by what it read (StairKeepOut.Reading, SameWhereRead; RoadStairRuns.AmongBodies):
     /// its read box covers every walking box it asked about. Among bodies that add a staircase far off (outside it), the sets
     /// reaching into it are the same, and searched again there the search lays the same layout, piece for piece; a staircase whose
-    /// walk stands on its climb reaches into it, so it is searched again (and weaves round it or is refused). 2 m and 4 m, up and
+    /// walk stands on its climb reaches into it, so it is searched again (and weaves round it or is refused). Up and
     /// searched down.</summary>
     [Theory]
     [InlineData(4f, false)]
@@ -343,8 +342,8 @@ public sealed class KeepOutAllTests : IDisposable
             : RoadStairRuns.DeckFlight(new StairContinuation(Top, 180f, Ramp(Top.x, Top.y), StairPieceKind.Landing, 1), Foot, false, StairKit.BlackMarble, world, RoadRules.Default, keepOut: bodies);
         StairKeepOut Run(Vector2 at, float y)
         {
-            var run = new StairRun { From = at, To = at + new Vector2(0f, 20f), Width = 2f };
-            run.Clearances.Add(StairLayout.ClearanceOf(false, at, new Vector2(0f, 1f), 0f, y, 2f, 2f, 0));
+            var run = new StairRun { From = at, To = at + new Vector2(0f, 20f), Width = StairWidth.TwoStairsMetres };
+            run.Clearances.Add(StairLayout.ClearanceOf(false, at, new Vector2(0f, 1f), 0f, y, StairWidth.TwoStairsMetres, 2f, 0));
             return StairKeepOut.StaircaseBodies(run, world, TestRecord.Current)!;
         }
         StairKeepOut side = Run(new Vector2(40f, 10f), 40f), far = Run(new Vector2(400f, 405f), 40f);
@@ -354,7 +353,7 @@ public sealed class KeepOutAllTests : IDisposable
         Assert.Equal(Laid(first), Laid(Lay(StairKeepOut.Union(new[] { side, far }))));
         Assert.Equal(found + 1, RoadStairRuns.FoundAmongBodies.rows);
         // One on its walk: searched again.
-        var onIt = new StairRun { From = Foot, To = Top, Width = 2f };
+        var onIt = new StairRun { From = Foot, To = Top, Width = StairWidth.TwoStairsMetres };
         onIt.Clearances.Add(Middle(first));
         Lay(StairKeepOut.Union(new[] { side, StairKeepOut.StaircaseBodies(onIt, world, TestRecord.Current)! }));
         Assert.Equal(found + 1, RoadStairRuns.FoundAmongBodies.rows);

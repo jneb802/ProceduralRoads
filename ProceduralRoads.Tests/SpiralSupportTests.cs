@@ -52,6 +52,21 @@ public sealed class SpiralSupportTests : IDisposable
         public override int GetSeed() => 110;
     }
 
+    /// <summary>The pieces of a 2 m flight as a 4 m flight: each piece and its lane-mate, a metre either side of it across the walk
+    /// (a piece at yaw 0 walks along z, at yaw 90 along x).</summary>
+    private static StructurePiece[] Rows(params StructurePiece[] single)
+    {
+        var rows = new List<StructurePiece>(single.Length * 2);
+        foreach (StructurePiece p in single)
+        {
+            float radians = p.YawDegrees * Mathf.Deg2Rad;
+            var across = new Vector3(Mathf.Cos(radians), 0f, -Mathf.Sin(radians));
+            foreach (float lane in new[] { -1f, 1f })
+                rows.Add(new StructurePiece { Kind = p.Kind, Prefab = p.Prefab, Position = p.Position + across * lane, YawDegrees = p.YawDegrees });
+        }
+        return rows.ToArray();
+    }
+
     private static StairRun RunOf(StairKit kit, float width, params StructurePiece[] walking)
     {
         var first = walking[0].Position;
@@ -96,20 +111,24 @@ public sealed class SpiralSupportTests : IDisposable
         {
             Kit = kit.Name,
             Reached = true,
-            Width = StairLayout.PieceRun,
+            Width = StairWidth.TwoStairsMetres,
             Pieces =
             {
-                new StairPiece { Kind = StairPieceKind.Landing, Prefab = kit.Floor, Position = new Vector3(0f, 175.5f, 0f), YawDegrees = 0f },
-                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(0f, 176.0f, 2f), YawDegrees = 180f },
-                new StairPiece { Kind = StairPieceKind.Filler, Prefab = kit.Floor, Position = new Vector3(0f, 180.5f, 0f), YawDegrees = 0f },
-                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(0f, 180.5f, 2f), YawDegrees = 180f },
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = kit.Floor, Position = new Vector3(-1f, 175.5f, 0f), YawDegrees = 0f },
+                new StairPiece { Kind = StairPieceKind.Landing, Prefab = kit.Floor, Position = new Vector3(1f, 175.5f, 0f), YawDegrees = 0f },
+                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(-1f, 176.0f, 2f), YawDegrees = 180f },
+                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(1f, 176.0f, 2f), YawDegrees = 180f },
+                new StairPiece { Kind = StairPieceKind.Filler, Prefab = kit.Floor, Position = new Vector3(-1f, 180.5f, 0f), YawDegrees = 0f },
+                new StairPiece { Kind = StairPieceKind.Filler, Prefab = kit.Floor, Position = new Vector3(1f, 180.5f, 0f), YawDegrees = 0f },
+                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(-1f, 180.5f, 2f), YawDegrees = 180f },
+                new StairPiece { Kind = StairPieceKind.Stair, Prefab = kit.Stair, Position = new Vector3(1f, 180.5f, 2f), YawDegrees = 180f },
             },
         };
 
         // Headroom alone (> 4 m vertical separation) does not catch this: the support box does.
         Assert.Null(StairLayout.OverItsOwnWalk(plan));
 
-        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 2f), StairLayout.PieceRun, plan, kit);
+        StairRun run = StairRun.FromPlan(new Vector2(0f, 0f), new Vector2(0f, 2f), StairWidth.TwoStairsMetres, plan, kit);
         var shortfall = new StairSupport.Shortfall();
         List<StructurePiece> dressed = StairStructures.Dressing(run, world, StructureGround.Vertices(world, RoadRules.Plain), shortfall, false);
 
@@ -155,9 +174,11 @@ public sealed class SpiralSupportTests : IDisposable
         // 1. Wood post column dropping 5 m through its own lower landing (flat ground y = 20 m).
         var flatWorld = new FuncWorld((_, _) => 20f, Heightmap.Biome.Meadows);
         _scope.WithWorld(flatWorld);
-        StairRun woodRun = RunOf(StairKit.Wood, StairLayout.PieceRun,
-            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(0f, 20f, 0f), YawDegrees = 0f },
-            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(0f, 25f, 0f), YawDegrees = 0f });
+        StairRun woodRun = RunOf(StairKit.Wood, StairWidth.TwoStairsMetres,
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(-1f, 20f, 0f), YawDegrees = 0f },
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(1f, 20f, 0f), YawDegrees = 0f },
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(-1f, 25f, 0f), YawDegrees = 0f },
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = StairKit.Wood.Floor, Position = new Vector3(1f, 25f, 0f), YawDegrees = 0f });
         var woodShortfall = new StairSupport.Shortfall();
         StairStructures.Dressing(woodRun, flatWorld, StructureGround.Vertices(flatWorld, RoadRules.Plain), woodShortfall, false);
         Assert.NotEmpty(woodShortfall.InItsWalk);
@@ -185,12 +206,14 @@ public sealed class SpiralSupportTests : IDisposable
     [Fact]
     public void HangingArchClearOfOwnLowerWalkRemainsAllowed()
     {
-        var world = new FuncWorld((x, _) => x >= 1f ? 100f : 20f, Heightmap.Biome.Mountain);
+        var world = new FuncWorld((x, _) => x >= 2f ? 100f : 20f, Heightmap.Biome.Mountain);
         _scope.WithWorld(world);
         StairKit kit = StairKit.Stone;
-        StairRun run = RunOf(kit, StairLayout.PieceRun,
+        StairRun run = RunOf(kit, StairWidth.TwoStairsMetres,
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-3f, 20f - kit.FloorTop, 0f), YawDegrees = 0f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-1f, 20f - kit.FloorTop, 0f), YawDegrees = 0f },
-            new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(0f, 24.5f, 0f), YawDegrees = 0f });
+            new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(-1f, 24.5f, 0f), YawDegrees = 0f },
+            new StructurePiece { Kind = StructurePieceKind.StairStep, Prefab = kit.Stair, Position = new Vector3(1f, 24.5f, 0f), YawDegrees = 0f });
 
         var shortfall = new StairSupport.Shortfall();
         List<StructurePiece> dressed = StairStructures.Dressing(run, world, StructureGround.Vertices(world, RoadRules.Plain), shortfall, false);
@@ -216,7 +239,7 @@ public sealed class SpiralSupportTests : IDisposable
         var lowerPieces = new List<StructurePiece>();
         for (float z = -10f; z <= 10f; z += StairLayout.PieceRun)
             lowerPieces.Add(new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(0f, 20f, z), YawDegrees = 0f });
-        StairRun lower = RunOf(kit, StairLayout.PieceRun, lowerPieces.ToArray());
+        StairRun lower = RunOf(kit, StairWidth.TwoStairsMetres, Rows(lowerPieces.ToArray()));
 
         // 1. StairKeepOut.OfStaircase exposes Source.Walk boxes (HasWalks == true) and detects footprints overhead.
         StairKeepOut? keepOut = StairKeepOut.OfStaircase(lower, world, RoadRules.Plain);
@@ -241,12 +264,12 @@ public sealed class SpiralSupportTests : IDisposable
 
         // 3. Commit time (network StairStructures.Runs): an upper StairRun passing at surface y = 24.0 m (Position.y = 23.5,
         //    underside 23.0 -> only 2.5 m over lower surface 20.5, no room for a 1 m stone_arch above 22.5 PassUnderTop) is refused.
-        StairRun upper = RunOf(kit, StairLayout.PieceRun,
+        StairRun upper = RunOf(kit, StairWidth.TwoStairsMetres, Rows(
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-4f, 23.5f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-2f, 23.5f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(0f, 23.5f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(2f, 23.5f, 0f), YawDegrees = 90f },
-            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(4f, 23.5f, 0f), YawDegrees = 90f });
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(4f, 23.5f, 0f), YawDegrees = 90f }));
 
         // First check via sibling besideRuns (before lower is added to StairStructures.Runs).
         Assert.Equal(StairStructures.RefusedBySupportInOtherWalk,
@@ -271,12 +294,12 @@ public sealed class SpiralSupportTests : IDisposable
         _scope.WithWorld(world);
 
         StairKit kit = StairKit.Stone;
-        StairRun upper = RunOf(kit, StairLayout.PieceRun,
+        StairRun upper = RunOf(kit, StairWidth.TwoStairsMetres, Rows(
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-12f, 24f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(-6f, 24f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(0f, 24f, 0f), YawDegrees = 90f },
             new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(6f, 24f, 0f), YawDegrees = 90f },
-            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(12f, 24f, 0f), YawDegrees = 90f });
+            new StructurePiece { Kind = StructurePieceKind.StairFloor, Prefab = kit.Floor, Position = new Vector3(12f, 24f, 0f), YawDegrees = 90f }));
 
         // 1. No road yet -> allowed.
         Assert.Null(StairStructures.Refusal(upper, world, out _, RoadRules.Plain));

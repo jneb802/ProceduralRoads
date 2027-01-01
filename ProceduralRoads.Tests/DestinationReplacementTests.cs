@@ -133,7 +133,7 @@ public partial class DestinationReplacementTests
     private static RoadConnectionPlanner.Location P(string name, float x) => new(name, new Vector3(x, 0, 0), 0);
 
     [Fact]
-    public void DropAfterFailuresIsRemovedAndEveryUnpricedEdgeIsTried()
+    public void ALocationWhoseJoinFailsHasEveryUnpricedEdgeTried()
     {
         // "boss" has no priced edge: its join fails, then every unpriced edge is built for it, nearest first ("a", then "start").
         var locations = new[] { P("start", 0), P("a", 50), P("boss", 100) };
@@ -143,7 +143,5 @@ public partial class DestinationReplacementTests
             (_, _) => { }, attempted: (i, ok) => attempts.Add((i, ok)));
         Assert.Equal(new[] { "start-a", "a-boss", "start-boss" }, built);
         Assert.Equal(3, attempts.Count(a => a == (2, false)));
-        Assert.Null(typeof(RoadNetworkGenerator).GetField("DropAfterFailures", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
-        Assert.DoesNotContain(typeof(RoadConnectionPlanner).GetMethod("Connect")!.GetParameters(), p => p.Name == "dropAfter" || p.Name == "dropped");
     }
 }

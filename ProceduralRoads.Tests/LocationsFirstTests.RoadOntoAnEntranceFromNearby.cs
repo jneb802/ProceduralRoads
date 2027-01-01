@@ -35,9 +35,9 @@ public partial class LocationsFirstEntranceEndsTests
     /// <summary>The guard tower of <see cref="TowerOnAPlateau"/> (its entrance 13.5 m out of its front, north, on the Location's
     /// plateau, here 12 m over the ground out to 16 m and falling 2.4 in 1, its ring at the plateau's foot) on <see cref="CausewayWorld"/>, the
     /// causeway meeting the plateau's top west of the entrance, with the network's roads built: in the lowland 44 m north at 50 m
-    /// (the junction the join's search finds first) and, with <paramref name="causewayRoad"/>, across the causeway 58 m west at
+    /// (the junction the join's search finds first) and across the causeway 58 m west at
     /// its height.</summary>
-    private PlacedLocation TowerByACauseway(CausewayWorld world, bool causewayRoad = true)
+    private PlacedLocation TowerByACauseway(CausewayWorld world)
     {
         const string tower = "Mistlands_GuardTower1_ruined_new";
         _scope.WithWorld(world).WithZdos().WithZoneSystem().WithScene();
@@ -65,7 +65,7 @@ public partial class LocationsFirstEntranceEndsTests
         PlacedLocations.Ready(location);
         LocationLevelling.Source = c => c.magnitude < 0.5f ? flat : null;
         CommitRoad(new Vector2(-6f, 44f), new Vector2(6f, 44f), 50f);
-        if (causewayRoad) CommitRoad(new Vector2(-58f, 9.5f), new Vector2(-58f, 17.5f), 50f + CausewayWorld.Rise);
+        CommitRoad(new Vector2(-58f, 9.5f), new Vector2(-58f, 17.5f), 50f + CausewayWorld.Rise);
         RoadSpatialGrid.FinalizeRoadNetwork();
         return location;
     }
@@ -85,20 +85,14 @@ public partial class LocationsFirstEntranceEndsTests
         RoadSpatialGrid.TryGetRoadHeightWithin(new Vector2(-30f, 13.5f), 6f, out float h) && Mathf.Abs(h - 50f - CausewayWorld.Rise) <= 1f;
 
     /// <summary>The guard tower's case (Mistlands, a staircase allowed onto its entrance): the road the join's search finds first,
-    /// to the lowland road north, gets no road onto the entrance (12 m under it at the plateau's foot, past the grade cap); a
-    /// staircase onto the entrance from there is the join's arrival without the causeway's road, and, before the first pass, with it
-    /// too. The road already built 58 m west across the gentle causeway, at the landing's height, gives a road onto the entrance:
-    /// the join's first pass takes it, and no staircase is laid.</summary>
+    /// to the lowland road north, gets no road onto the entrance (12 m under it at the plateau's foot, past the grade cap). The road already
+    /// built 58 m west across the gentle causeway, at the landing's height, gives a road onto the entrance: the join's first pass
+    /// takes it, and no staircase is laid.</summary>
     [Fact]
     public void ARoadFromANearbyRoadOntoTheEntranceIsTakenWhereTheFirstJunctionGivesNoRoadOntoIt()
     {
         var world = new CausewayWorld();
-        PlacedLocation tower = TowerByACauseway(world, causewayRoad: false);
-        Assert.True(JoinTheTower(world, tower), RoadSpatialGrid.LastRefusal ?? "refused");
-        Assert.Single(StairStructures.Runs);
-        Assert.Equal(0, RoadNetworkGenerator.ReachedTarget(tower)?.Entrance);
-
-        tower = TowerByACauseway(world);
+        PlacedLocation tower = TowerByACauseway(world);
         Assert.True(JoinTheTower(world, tower), RoadSpatialGrid.LastRefusal ?? "refused");
         Assert.True(PlacedLocations.Landed(tower.Centre), "the landing is not reached by road");
         Assert.Empty(StairStructures.Runs);

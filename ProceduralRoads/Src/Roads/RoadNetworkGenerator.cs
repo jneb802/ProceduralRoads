@@ -2344,6 +2344,7 @@ public static partial class RoadNetworkGenerator
     internal static RoadPreparation BeginPreparation(bool force, RoadRules rules, NetworkCutoff.Next cutoff, IslandSet? islands = null,
         bool staged = false)
     {
+        ParametricBridgeKits.PrepareForGeneration();
         var world=WorldGenerator.instance;
         var zones=ZoneSystem.instance;
         var start=DateTime.Now;
@@ -2365,6 +2366,7 @@ public static partial class RoadNetworkGenerator
     /// </summary>
     internal static RoadPreparation BeginStagedResume(StagedQueueRecord record)
     {
+        ParametricBridgeKits.PrepareForGeneration();
         var world = WorldGenerator.instance;
         var start = DateTime.Now;
         return new RoadPreparation(p => StagedResumeSteps(record, world, start, p));
@@ -11631,6 +11633,7 @@ public static partial class RoadNetworkGenerator
         RoadLifecycleManager.AllowInitialRetry();
         if (!cancelled) ResetData();
         RoadNetworkPersistence.Reset();
+        ParametricBridgeKits.ResetWorldState();
     }
 
     /// <summary>

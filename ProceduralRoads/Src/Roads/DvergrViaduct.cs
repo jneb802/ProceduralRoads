@@ -668,10 +668,15 @@ public static partial class DvergrViaduct
     /// surface down to the iron floors, <see cref="FloorDrop"/>), or null off a river. The deck is measured as
     /// laid without a bay: the bay hangs the module grid, and so the deck's ends, on the way it is deciding; and at grade,
     /// so a raise (<see cref="RaisedSteps"/>) never moves a pier or opens or closes the gap.</summary>
-    public static BridgeLayout.ShipWay? ShipWayUnder(RoadCrossing crossing, WorldGenerator world)
+    public static BridgeLayout.ShipWay? ShipWayUnder(RoadCrossing crossing, WorldGenerator world) =>
+        ShipWayUnder(crossing, world, FloorDrop, TopOverDeck);
+
+    /// <summary><see cref="ShipWayUnder(RoadCrossing, WorldGenerator)"/> for a viaduct of its own depth under the walking surface
+    /// (<paramref name="floorDrop"/>) and its own top over it (<paramref name="topOverDeck"/>): a custom viaduct kit's.</summary>
+    public static BridgeLayout.ShipWay? ShipWayUnder(RoadCrossing crossing, WorldGenerator world, float floorDrop, float topOverDeck)
     {
         float deck = AtGrade(crossing, world, GridEdges(crossing, null));
-        return BridgeLayout.NavigationChannel(crossing, world, deck - FloorDrop, deck, BridgeStructures.Kit.DvergrViaduct);
+        return BridgeLayout.NavigationChannel(crossing, world, deck - floorDrop, deck, topOverDeck);
     }
 
     /// <summary>The middle of the ship's way along the crossing, else null.</summary>
@@ -2339,7 +2344,7 @@ public static partial class DvergrViaduct
     /// piece where the deck's first row off the edge stands, level with the deck within a step: a flight off the deck
     /// (StructureEnds.Flight or a stair-gate flight), read from the saved staircases through the one deck-end test
     /// (<see cref="StairStructures.MeetsDeckEnd"/>) where the end was read back without it (End.Flight is not saved).</summary>
-    private static bool FlightAt(StructureEnds.End end)
+    internal static bool FlightAt(StructureEnds.End end)
     {
         if (end.Steps != 0) return false;
         foreach (StairRun run in StairStructures.Runs)

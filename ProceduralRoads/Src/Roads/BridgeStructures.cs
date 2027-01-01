@@ -140,12 +140,16 @@ public sealed partial class BridgeStructures : IStructureSource
         /// <summary>The stone kit (<see cref="BridgeLayout.SolveStone"/>): a bridge or a ford's span from the Black Forest on,
         /// where it fits (<see cref="BridgeLayout.StoneFits"/>).</summary>
         Stone = 5,
+        /// <summary>Custom parametric C# bridge kit registered via <see cref="ParametricBridgeKits"/>.</summary>
+        Custom = 6,
+        /// <summary>Custom parametric C# viaduct kit registered via <see cref="ParametricBridgeKits"/>.</summary>
+        CustomViaduct = 7,
     }
 
     /// <summary>The material kits this build has, in their fixed order, a new kit last: those a crossing not yet built may
     /// be built in (<see cref="KitsThatFit"/>). The viaduct is not among them: it is a kind of crossing the network
     /// decides.</summary>
-    public static readonly IReadOnlyList<Kit> Installed = new[] { Kit.DvergrWood, Kit.WoodRail, Kit.WoodBraced, Kit.Stone };
+    public static readonly IReadOnlyList<Kit> Installed = new[] { Kit.DvergrWood, Kit.WoodRail, Kit.WoodBraced, Kit.Stone, Kit.Custom };
 
     /// <summary>
     /// A crossing's kind decided as it is stored with the network, once: a viaduct (<see cref="DvergrViaduct.Applies"/>),
@@ -195,10 +199,10 @@ public sealed partial class BridgeStructures : IStructureSource
     /// (<see cref="DvergrWoodBridge.TopOverDeck"/>), the viaduct's parapet arches (<see cref="DvergrViaduct.TopOverDeck"/>).</summary>
     public static float TopOverDeck(Kit kit) => kit switch
     {
-        Kit.WoodRail or Kit.WoodBraced => BridgeLayout.RailHeight + BridgeLayout.BeamTop,
+        Kit.WoodRail or Kit.WoodBraced or Kit.Custom => BridgeLayout.RailHeight + BridgeLayout.BeamTop,
         Kit.Stone => BridgeLayout.StoneRailOverDeck,
         Kit.DvergrWood => DvergrWoodBridge.TopOverDeck,
-        Kit.DvergrViaduct => DvergrViaduct.TopOverDeck,
+        Kit.DvergrViaduct or Kit.CustomViaduct => DvergrViaduct.TopOverDeck,
         _ => 0f,
     };
 
@@ -209,10 +213,10 @@ public sealed partial class BridgeStructures : IStructureSource
     /// (<see cref="DvergrViaduct.FloorDrop"/>). The one owner of the ground under a deck (docs/OWNERS.md).</summary>
     public static float DeckDepth(Kit kit) => kit switch
     {
-        Kit.WoodRail or Kit.WoodBraced => BridgeLayout.DeckDepth,
+        Kit.WoodRail or Kit.WoodBraced or Kit.Custom => BridgeLayout.DeckDepth,
         Kit.Stone => BridgeLayout.StoneDeckDepth,
         Kit.DvergrWood => DvergrWoodBridge.DeckDepth,
-        Kit.DvergrViaduct => DvergrViaduct.FloorDrop,
+        Kit.DvergrViaduct or Kit.CustomViaduct => DvergrViaduct.FloorDrop,
         _ => 0f,
     };
 
@@ -221,11 +225,21 @@ public sealed partial class BridgeStructures : IStructureSource
     /// that fit it (<see cref="KitsThatFit"/>). 0 where none does. The one owner of the ground under a deck (docs/OWNERS.md).</summary>
     public static float DeckDepth(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
-        if (Chosen(crossing.Kit)) return DeckDepth(crossing.Kit!.Value);
-        if (IsViaduct(crossing, world, rules)) return DeckDepth(Kit.DvergrViaduct);
+        if (Chosen(crossing.Kit)) return DeckDepth(crossing.Kit!.Value, crossing, world, rules);
+        if (IsViaduct(crossing, world, rules))
+            return Mathf.Max(DeckDepth(Kit.DvergrViaduct), ParametricBridgeKits.DeepestDeck(crossing, world, rules, isViaduct: true));
         float depth = 0f;
-        foreach (Kit kit in KitsThatFit(crossing, world, rules)) depth = Mathf.Max(depth, DeckDepth(kit));
+        foreach (Kit kit in KitsThatFit(crossing, world, rules)) depth = Mathf.Max(depth, DeckDepth(kit, crossing, world, rules));
         return depth;
+    }
+
+    /// <summary><see cref="DeckDepth(Kit)"/> over <paramref name="crossing"/>: a custom kit's, the deepest deck of the custom kits
+    /// that match it (ParametricBridgeKits.DeepestDeck: each kit's own depth, as it registered), its family's where none does.</summary>
+    public static float DeckDepth(Kit kit, RoadCrossing crossing, WorldGenerator world, RoadRules rules)
+    {
+        if (kit is not (Kit.Custom or Kit.CustomViaduct)) return DeckDepth(kit);
+        float deepest = ParametricBridgeKits.DeepestDeck(crossing, world, rules, isViaduct: kit == Kit.CustomViaduct);
+        return deepest > 0f ? deepest : DeckDepth(kit);
     }
 
     /// <summary>
@@ -320,15 +334,53 @@ public sealed partial class BridgeStructures : IStructureSource
         if (crossing == null) return null;
         if (crossing.Kit is Kit stored && stored != Kit.Undecided)
         {
-            if (stored == Kit.DvergrViaduct || world == null) return stored;
+            if (world == null) return stored;
             if (BuiltBridges.Of(crossing) != null) return stored;
+            if (stored is Kit.DvergrViaduct or Kit.CustomViaduct)
+                return ChooseViaductKit(crossing, world, rules, stored, say);
             return Respond(crossing, world, stored, KitsThatFit(crossing, world, installed, rules), rules, saved: true, say);
         }
         if (!HasDeck(crossing)) return null;
-        if (IsViaduct(crossing, world, rules)) return Kit.DvergrViaduct;
+        if (IsViaduct(crossing, world, rules)) return world == null ? Kit.DvergrViaduct : ChooseViaductKit(crossing, world, rules, null, say);
         if (world == null) return null;
         if (Draw(crossing, world, installed, rules) is not (Kit pick, var fit)) return null;
         return Respond(crossing, world, pick, fit, rules, say: say);
+    }
+
+    private static List<Kit> ViaductCandidates(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
+    {
+        var list = new List<Kit>(2) { Kit.DvergrViaduct };
+        if (ParametricBridgeKits.FitsViaduct(crossing, world, rules)) list.Add(Kit.CustomViaduct);
+        return list;
+    }
+
+    /// <summary>Chooses between <see cref="Kit.DvergrViaduct"/> and <see cref="Kit.CustomViaduct"/>
+    /// for a viaduct not yet built, falling back cleanly to <see cref="Kit.DvergrViaduct"/> if none fits or support fails.</summary>
+    private static Kit ChooseViaductKit(RoadCrossing crossing, WorldGenerator world, RoadRules rules, Kit? stored, bool say)
+    {
+        List<Kit> candidates = ViaductCandidates(crossing, world, rules);
+        if (candidates.Count == 1) return Kit.DvergrViaduct;
+
+        Kit pick = stored is Kit s && s != Kit.DvergrViaduct && candidates.Contains(s)
+            ? s
+            : BridgeLayout.PickKit(crossing, world.GetSeed(), candidates);
+        if (pick == Kit.DvergrViaduct) return Kit.DvergrViaduct;
+
+        var rest = new List<Kit>(candidates);
+        while (pick != Kit.DvergrViaduct)
+        {
+            SupportCheck check = CheckSupport(crossing, world, pick, rules);
+            if (!check.Breaks)
+            {
+                if (say) SaySupport(crossing, check, "built", stored != null);
+                return pick;
+            }
+            rest.Remove(pick);
+            Kit next = rest.Count <= 1 ? Kit.DvergrViaduct : BridgeLayout.PickKit(crossing, world.GetSeed(), rest);
+            if (say) SaySupport(crossing, check, $"refused, built in {next}", stored != null);
+            pick = next;
+        }
+        return Kit.DvergrViaduct;
     }
 
     /// <summary>The draw among the kits that fit a crossing not built yet (<see cref="KitsThatFit"/>, <see cref="BridgeLayout.PickKit"/>),
@@ -373,7 +425,7 @@ public sealed partial class BridgeStructures : IStructureSource
     {
         Kit.WoodRail or Kit.WoodBraced => StairKit.Wood,
         Kit.DvergrWood => StairKit.DvergrWood,
-        Kit.DvergrViaduct => StairKit.BlackMarble,
+        Kit.DvergrViaduct or Kit.CustomViaduct => StairKit.BlackMarble,
         _ => null,
     };
 
@@ -569,6 +621,26 @@ public sealed partial class BridgeStructures : IStructureSource
         bool fits;
         float spare;
         string unit;
+        if (kit is Kit.Custom or Kit.CustomViaduct)
+        {
+            ParametricBridgeKits.CheckSupport(crossing, world, rules, kit == Kit.CustomViaduct, out fits, out spare, out unit,
+                out List<StructurePiece> cWhole, out List<StructurePiece> cBuilt, out List<ViaductSupport.Held>? preEvaluated);
+            if (!fits || cWhole.Count == 0 || cBuilt.Count == 0)
+                return new SupportCheck(kit, false, spare, unit, null, false, cBuilt.Count, 1, 0f, "");
+            if (preEvaluated != null)
+                return Read(kit, fits, spare, unit, preEvaluated);
+            var cLaid = new List<StructurePiece>(cWhole.Count + cBuilt.Count);
+            cLaid.AddRange(cWhole);
+            cLaid.AddRange(cBuilt);
+            Func<int, int, float> cVertices = StructureGround.Vertices(world, rules);
+            if (StructureGround.FirstOnUnknownGround(cLaid, cVertices) is StructurePiece cUnknown)
+                return new SupportCheck(kit, fits, spare, unit, System.FormattableString.Invariant(
+                    $"ground not known under its piece at ({cUnknown.Position.x:F1}, {cUnknown.Position.z:F1})"), true, 0, 0, float.NaN, "");
+            var cCheck = new List<ViaductSupport.Held>();
+            cCheck.AddRange(ParametricBridgeKits.EvaluatePiecesSupport(cWhole, cVertices));
+            cCheck.AddRange(ParametricBridgeKits.EvaluatePiecesSupport(cBuilt, cVertices));
+            return Read(kit, fits, spare, unit, cCheck);
+        }
         if (kit == Kit.Stone)
         {
             int? courses = BridgeLayout.StoneFitMargin(crossing, world, rules);
@@ -619,7 +691,7 @@ public sealed partial class BridgeStructures : IStructureSource
     public static bool IsViaduct(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (crossing == null) return false;
-        if (crossing.Kit is Kit stored) return stored == Kit.DvergrViaduct;
+        if (crossing.Kit is Kit stored) return stored is Kit.DvergrViaduct or Kit.CustomViaduct;
         return HasDeck(crossing) && DvergrViaduct.Applies(crossing, world, rules);
     }
 
@@ -652,6 +724,7 @@ public sealed partial class BridgeStructures : IStructureSource
             Kit.DvergrWood => mistlands,
             Kit.WoodRail or Kit.WoodBraced => !mistlands,
             Kit.Stone => StoneBelongs(crossing, world) && BridgeLayout.StoneFits(crossing, world, rules),
+            Kit.Custom => ParametricBridgeKits.Fits(crossing, world, rules),
             _ => false,
         };
     }
@@ -703,6 +776,13 @@ public sealed partial class BridgeStructures : IStructureSource
     /// <param name="lack">What the bridge lacks, for a server's owner; null for a whole one, and for one refused with an error or a
     /// warning of its own (ground not known, not in the world).</param>
     private static List<StructurePiece> Solve(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules, out Lack? lack)
+    {
+        // A custom kit's matches and the candidate its support check finds holding are read once for the choice and the pieces.
+        using (ParametricBridgeKits.Remember(crossing, world, rules))
+            return SolveChosen(crossing, world, seed, weathered, rules, out lack);
+    }
+
+    private static List<StructurePiece> SolveChosen(RoadCrossing crossing, WorldGenerator world, int seed, bool weathered, RoadRules rules, out Lack? lack)
     {
         DevBuild.Count(ref s_solves);
         long started = DevBuild.TimedFrom;
@@ -760,6 +840,8 @@ public sealed partial class BridgeStructures : IStructureSource
             Kit.WoodBraced => weathered ? BridgeLayout.SolveRailed(crossing, world, seed, BridgeLayout.Braced, rules)
                 : BridgeLayout.SolveRailedWhole(crossing, world, seed, BridgeLayout.Braced, rules),
             Kit.Stone => weathered ? BridgeLayout.SolveStone(crossing, world, seed, rules) : BridgeLayout.SolveStoneComplete(crossing, world, seed, rules),
+            Kit.Custom => ParametricBridgeKits.Solve(crossing, world, seed, weathered, openGap: true, rules),
+            Kit.CustomViaduct => ParametricBridgeKits.SolveViaduct(crossing, world, seed, weathered, openGap: true, rules),
             _ => new List<StructurePiece>(),
         };
     }
@@ -783,8 +865,13 @@ public sealed partial class BridgeStructures : IStructureSource
     internal static IEnumerable<(Kit kit, bool weathered, List<StructurePiece> pieces)> EveryLayItMay(RoadCrossing crossing, WorldGenerator world, RoadRules rules)
     {
         if (!HasDeck(crossing)) yield break;
-        IReadOnlyList<Kit> kits = Chosen(crossing.Kit) ? new[] { crossing.Kit!.Value }
-            : IsViaduct(crossing, world, rules) ? new[] { Kit.DvergrViaduct } : KitsThatFit(crossing, world, rules);
+        IReadOnlyList<Kit> kits = Chosen(crossing.Kit)
+            ? (crossing.Kit == Kit.DvergrViaduct && BuiltBridges.Of(crossing) == null
+                ? ViaductCandidates(crossing, world, rules)
+                : new[] { crossing.Kit!.Value })
+            : IsViaduct(crossing, world, rules)
+                ? ViaductCandidates(crossing, world, rules)
+                : KitsThatFit(crossing, world, rules);
         int seed = world.GetSeed();
         foreach (Kit kit in kits)
             foreach (bool weathered in new[] { true, false })
@@ -824,6 +911,8 @@ public sealed partial class BridgeStructures : IStructureSource
         Kit.WoodRail => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Rail, rules),
         Kit.WoodBraced => BridgeLayout.SolveRailedComplete(crossing, world, seed, BridgeLayout.Braced, rules),
         Kit.Stone => BridgeLayout.SolveStoneComplete(crossing, world, seed, rules),
+        Kit.Custom => ParametricBridgeKits.Solve(crossing, world, seed, weathered: false, openGap: false, rules),
+        Kit.CustomViaduct => ParametricBridgeKits.SolveViaduct(crossing, world, seed, weathered: false, openGap: false, rules),
         _ => new List<StructurePiece>(),
     };
 
@@ -877,10 +966,11 @@ public sealed partial class BridgeStructures : IStructureSource
         private readonly StairKeepOut? m_solved;
         private StairKeepOut? m_model;
         public UnderDeck(Kit? kit, StructureEnds.End near, StructureEnds.End far, float deck, float half, Vector2 dir, IEnumerable<KeptOut> supports,
-            bool closedOffEnds, StairKeepOut? solved = null, bool isSolved = false, float[]? viaductPierAlongs = null, Vector2 viaductFromBank = default)
+            bool closedOffEnds, StairKeepOut? solved = null, bool isSolved = false, float[]? viaductPierAlongs = null, Vector2 viaductFromBank = default,
+            float? floor = null)
         {
             Kit = kit; Near = near; Far = far; Deck = deck; Half = half; Dir = dir; Side = new Vector2(-dir.y, dir.x);
-            Floor = kit is Kit k ? DeckDepth(k) : 0f;
+            Floor = floor ?? (kit is Kit k ? DeckDepth(k) : 0f);
             Supports = supports as KeptOut[] ?? supports.ToArray();
             ViaductPierAlongs = viaductPierAlongs;
             ViaductFromBank = viaductFromBank;
@@ -918,10 +1008,10 @@ public sealed partial class BridgeStructures : IStructureSource
         if (!near.IsSet) return null;
         float[]? viaductPiers = null;
         IEnumerable<KeptOut> supports;
-        if (kit == Kit.DvergrViaduct)
+        if (kit is Kit.DvergrViaduct or Kit.CustomViaduct)
         {
             supports = System.Array.Empty<KeptOut>();
-            if (!solved) viaductPiers = DvergrViaduct.PierAlongsArray(crossing, world, rules);
+            if (!solved && kit == Kit.DvergrViaduct) viaductPiers = DvergrViaduct.PierAlongsArray(crossing, world, rules);
         }
         else if (kit == Kit.Stone)
         {
@@ -932,7 +1022,8 @@ public sealed partial class BridgeStructures : IStructureSource
             supports = System.Array.Empty<KeptOut>();
         }
         return new UnderDeck(kit, near, far, DeckHeight(crossing, world, rules), DeckHalfWidth(crossing, world, rules), crossing.Direction, supports,
-            closedOffEnds: kit == Kit.DvergrViaduct && crossing.ValleyJump, bodies, solved, viaductPiers, crossing.FromBank);
+            closedOffEnds: kit is Kit.DvergrViaduct or Kit.CustomViaduct && crossing.ValleyJump, bodies, solved, viaductPiers, crossing.FromBank,
+            kit is Kit k ? DeckDepth(k, crossing, world, rules) : 0f);
     }
 
     /// <summary>Flex shaved off the top of the player headroom box when passing
@@ -1074,7 +1165,7 @@ public sealed partial class BridgeStructures : IStructureSource
         switch (piece.Kind)
         {
             case StructurePieceKind.Deck:
-            case StructurePieceKind.ViaductDeck when DvergrViaduct.Walked(piece, viaductDeck):
+            case StructurePieceKind.ViaductDeck when piece.Kit == Kit.CustomViaduct || DvergrViaduct.Walked(piece, viaductDeck):
                 return BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max) ? DeckWalk(piece, min, max) : null;
             default:
                 return null;

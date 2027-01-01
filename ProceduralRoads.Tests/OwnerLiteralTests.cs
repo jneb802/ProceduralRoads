@@ -118,11 +118,17 @@ public class OwnerLiteralTests
         new("Mistlands ridge depth 4 m", "Roads/RoadRidges.cs", "TrenchMinDepth = 4f", Why.Unrelated, "the global depth at which a trench's worst point makes it one at any length, a different rule"),
         new("Mistlands ridge depth 4 m", "Roads/RoadStairRuns.Feet.cs", "FootRidgeLength = 4f", Why.Unrelated, "a length of a stair foot's approach, not a depth"),
         new("support growth 0.15 m", "Roads/RoadEarthworkNoise.cs", "FlatGround = 0.15f", Why.Unrelated, "a natural slope (rise over run) that counts as flat for the fill spread"),
+        new("deep water 28", "Roads/BridgeKits/Community/RpgWorldIronLatticeFootbridge.cs", "maxSpan: 28f", Why.Unrelated, "the kit's longest span in metres, not a water height"),
 
         // ---- Known duplicates: the number is written again; fold each onto its owner and delete its entry ----
     };
 
-    private static readonly Regex NotCode = new(@"/\*.*?\*/|//[^\n]*|@""(?:[^""]|"""")*""|""(?:[^""\\\n]|\\.)*""|'(?:[^'\\\n]|\\.)*'",
+    /// <summary>The rules a bridge kit's geometry (Roads/BridgeKits) is not read against: its pieces stand at offsets of 2 m
+    /// (a floor's, a stair's or a wall's module), 0.25 m and 0.85 m (a slab's or a beam's half depth and reach) from the deck,
+    /// the prefabs' own sizes, not a stair's run, the deck clip or the road's paint. Every other rule reads them.</summary>
+    private static readonly HashSet<string> KitGeometry = new(StringComparer.Ordinal) { "run 2 m", "deck clip 0.25 m", "paint edge ratio 0.85" };
+
+    private static readonly Regex NotCode =new(@"/\*.*?\*/|//[^\n]*|@""(?:[^""]|"""")*""|""(?:[^""\\\n]|\\.)*""|'(?:[^'\\\n]|\\.)*'",
         RegexOptions.Compiled | RegexOptions.Singleline);
 
     internal static string Code(string text) => NotCode.Replace(text, m => new string('\n', m.Value.Count(c => c == '\n')));
@@ -138,10 +144,12 @@ public class OwnerLiteralTests
             string rel = file.Substring(root.Length).TrimStart('/', '\\').Replace('\\', '/');
             // A learnt table (flextable's bins, generated from logged evaluations): its numbers are data, not decisions.
             if (rel == "Roads/FlexTableData.cs") continue;
+            // A bridge kit's own geometry (Roads/BridgeKits): its pieces' offsets in whole and half modules of their prefabs.
+            bool kit = rel.StartsWith("Roads/BridgeKits/", StringComparison.Ordinal);
             string[] lines = Code(File.ReadAllText(file)).Split('\n');
             for (int i = 0; i < lines.Length; i++)
                 foreach (Rule rule in Rules)
-                    if (rule.Literal.IsMatch(lines[i]) && (rule.Context == null || rule.Context.IsMatch(lines[i]))
+                    if (!(kit && KitGeometry.Contains(rule.Name)) && rule.Literal.IsMatch(lines[i]) && (rule.Context == null || rule.Context.IsMatch(lines[i]))
                         && (rule.Skip == null || !rule.Skip.IsMatch(lines[i])))
                         hits.Add((rule, rel, i + 1, lines[i].Trim()));
         }

@@ -250,7 +250,7 @@ public static class StairGallery
     }
 
     /// <summary>From <paramref name="from"/> to <paramref name="to"/> every <paramref name="step"/>, <paramref name="to"/> last.</summary>
-    private static List<float> Steps(float from, float to, float step)
+    internal static List<float> Steps(float from, float to, float step)
     {
         var at = new List<float>();
         for (float v = from; v < to - 0.01f; v += step) at.Add(v);

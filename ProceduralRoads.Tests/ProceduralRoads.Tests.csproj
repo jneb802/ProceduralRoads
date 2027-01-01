@@ -179,6 +179,8 @@
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.cs" Link="ModSrc/BridgeLayout.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.RailedKits.cs" Link="ModSrc/BridgeLayout.RailedKits.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeLayout.StoneKit.cs" Link="ModSrc/BridgeLayout.StoneKit.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/ParametricBridgeKits.cs" Link="ModSrc/ParametricBridgeKits.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BridgeKits/**/*.cs" LinkBase="ModSrc/BridgeKits"/>
         <Compile Include="../ProceduralRoads/Src/Roads/Ships.cs" Link="ModSrc/Ships.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/DvergrViaduct.cs" Link="ModSrc/DvergrViaduct.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/DvergrViaduct.Rock.cs" Link="ModSrc/DvergrViaduct.Rock.cs"/>
@@ -191,6 +193,7 @@
         <Compile Include="../ProceduralRoads/Src/Roads/BuiltBridges.cs" Link="ModSrc/BuiltBridges.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StairStructures.cs" Link="ModSrc/StairStructures.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BuriedPieces.cs" Link="ModSrc/BuriedPieces.cs"/>
+        <Compile Include="../ProceduralRoads/Src/Roads/BuriedPieces.Vanilla.cs" Link="ModSrc/BuriedPieces.Vanilla.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/StructureGround.cs" Link="ModSrc/StructureGround.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/BridgeSupport.cs" Link="ModSrc/BridgeSupport.cs"/>
         <Compile Include="../ProceduralRoads/Src/Roads/SupportGraph.cs" Link="ModSrc/SupportGraph.cs"/>

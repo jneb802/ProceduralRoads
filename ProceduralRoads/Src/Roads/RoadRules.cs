@@ -1,6 +1,8 @@
 using System;
 using UnityEngine;
 using System.Collections.Generic;
+using N = ProceduralRoads.BridgeKits.Nordic;
+using C = ProceduralRoads.BridgeKits.Community;
 
 namespace ProceduralRoads;
 
@@ -646,6 +648,32 @@ public sealed record RoadRules
     /// override says yes (the Mistlands only). Read at the pier's own centre.</summary>
     public const bool PierRock = false;
 
+    /// <summary>A custom bridge kit that belongs in a biome (ParametricBridgeKits' match): its id, and the least distance
+    /// from the world's centre, metres, a crossing's near bank stands at for it (0: anywhere in the biome).</summary>
+    public readonly struct CustomBridgeKit
+    {
+        public readonly string Id;
+        public readonly float MinWorldRadius;
+
+        public CustomBridgeKit(string id, float minWorldRadius = 0f)
+        {
+            Id = id;
+            MinWorldRadius = minWorldRadius;
+        }
+    }
+
+    /// <summary>The custom bridge kits that belong in a biome (ParametricBridgeKits' match reads them, a kit is asked for only
+    /// where at least <see cref="RoadBiome.Share"/> of its crossing stands in the biomes that list it): none.</summary>
+    public static readonly IReadOnlyList<CustomBridgeKit> CustomBridgeKits = Array.Empty<CustomBridgeKit>();
+
+    /// <summary>The least distance from the world's centre a core-wood custom kit stands at in the Meadows, metres: the ring the
+    /// Black Forest's core wood is reached from, so the starting Meadows keep plain wood.</summary>
+    public const float CustomKitCoreWoodRing = 600f;
+
+    /// <summary>The least distance from the world's centre an iron-cored custom high arch stands at in the Meadows and the
+    /// Black Forest, metres: past the Swamp's ring, where iron is reached.</summary>
+    public const float CustomKitIronRing = 3000f;
+
     /// <summary>One biome's values. Each parameter's default is its global value above; an override names only what it changes.</summary>
     public sealed class Rules
     {
@@ -701,6 +729,8 @@ public sealed record RoadRules
         public readonly bool MidRoadStairs;
         /// <summary><see cref="RoadRules.PierRock"/> here.</summary>
         public readonly bool PierRock;
+        /// <summary><see cref="RoadRules.CustomBridgeKits"/> here.</summary>
+        public readonly IReadOnlyList<CustomBridgeKit> CustomBridgeKits;
         /// <summary>Its own ridge and trench values (RoadRidges.Find), null for the global ones.</summary>
         public readonly RoadRidges.Override? Ridge;
 
@@ -713,8 +743,10 @@ public sealed record RoadRules
             bool mistlandsKits = RoadRules.MistlandsKits, bool stoneOverWood = RoadRules.StoneOverWood, bool vines = RoadRules.Vines,
             float faceDetailCoarse = RoadRules.FaceDetailCoarse, float faceDetailFine = RoadRules.FaceDetailFine,
             bool shapedFirst = RoadRules.ShapedFirst, bool startsIslandFirst = RoadRules.StartsIslandFirst, RoadRidges.Override? ridge = null,
-            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs)
+            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs,
+            IReadOnlyList<CustomBridgeKit>? customBridgeKits = null)
         {
+            CustomBridgeKits = customBridgeKits ?? RoadRules.CustomBridgeKits;
             MidRoadStairs = midRoadStairs;
             PierRock = pierRock;
             StairPrice = stairPrice;
@@ -750,22 +782,50 @@ public sealed record RoadRules
 
     // ---- Biome overrides: every one, here, beside the globals ----
 
-    /// <summary>Meadows: a wooden bridge over a stone one; vines grow here.</summary>
-    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true);
-    public static readonly Rules Plains = new();
-    public static readonly Rules BlackForest = new(meander: 0.7f);
+    /// <summary>Meadows: a wooden bridge over a stone one; vines grow here; the Nordic core-wood kit past the core-wood ring,
+    /// its iron high arch past the iron ring.</summary>
+    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true, customBridgeKits: new CustomBridgeKit[]
+    {
+        new(N.NordicMeadowsBridge.KitId, CustomKitCoreWoodRing), new(N.NordicMeadowsHighArch.KitId, CustomKitIronRing),
+    });
+    public static readonly Rules Plains = new(customBridgeKits: new CustomBridgeKit[]
+    {
+        new(N.NordicPlainsBridge.KitId), new(N.NordicPlainsHighArch.KitId), new(C.RpgWorldCoveredStonePierBridge.KitId),
+        new(C.RpgWorldPlainsSuspensionBridge.KitId), new(C.RpgWorldStoneViaduct.KitId), new(C.ValconRainbowArchBridge.KitId),
+        new(C.ValconStoneArchFootbridge.KitId),
+    });
+    /// <summary>Black Forest: its iron high arch past the iron ring.</summary>
+    public static readonly Rules BlackForest = new(meander: 0.7f, customBridgeKits: new CustomBridgeKit[]
+    {
+        new(N.NordicBlackForestBridge.KitId), new(N.NordicBlackForestHighArch.KitId, CustomKitIronRing), new(C.VanillaheimCorewoodFootbridge.KitId),
+    });
     /// <summary>Swamps: waded down to the deep line, a ford's bed too (with a pothole), at any depth; a bridge's banks walked
     /// out over the shelf, not moved off the land.</summary>
     public static readonly Rules Swamp = new(meander: 0.5f, wadesShallows: true, walkedFloor: RoadWater.DeepLine,
-        landingFloor: RoadWater.DeepLine, fordsDeepBed: true, wadesAnyDepth: true, shelfReach: SwampShelfReach, bridgesOffLand: false);
+        landingFloor: RoadWater.DeepLine, fordsDeepBed: true, wadesAnyDepth: true, shelfReach: SwampShelfReach, bridgesOffLand: false,
+        customBridgeKits: new CustomBridgeKit[]
+        {
+            new(N.NordicSwampBridge.KitId), new(N.NordicSwampHighArch.KitId), new(C.RpgWorldIronLatticeFootbridge.KitId),
+            new(C.RpgWorldStoneViaduct.KitId), new(C.ValconStoneArchFootbridge.KitId), new(C.ValconSwampBoardwalk.KitId),
+        });
     /// <summary>Mountains: stairs cheaper (they are wanted there most), no wander, steep ground refused over 0.4; a location is
     /// placed first and reached at its height or not at all (its approach staircase or its landing, no off-level fallback); its
     /// staircases hug the slope (HugsSlope); its roads may take a staircase partway along
     /// them for its style (MidRoadStairs).</summary>
     public static readonly Rules Mountain = new(stairPrice: 0.5f, meander: 0f, steepGround: 0.4f, approachStairs: true, keepsOffLevel: false,
-        alwaysPlacedFirst: true, hugsSlope: true, midRoadStairs: true);
-    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f);
-    public static readonly Rules AshLands = new(meander: 0.5f);
+        alwaysPlacedFirst: true, hugsSlope: true, midRoadStairs: true, customBridgeKits: new CustomBridgeKit[]
+        {
+            new(N.NordicMountainBridge.KitId), new(N.NordicMountainHighArch.KitId), new(C.RpgWorldIronLatticeFootbridge.KitId),
+            new(C.RpgWorldStoneViaduct.KitId), new(C.ValconStoneArchFootbridge.KitId),
+        });
+    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f, customBridgeKits: new CustomBridgeKit[]
+    {
+        new(N.NordicDeepNorthBridge.KitId), new(N.NordicDeepNorthHighArch.KitId),
+    });
+    public static readonly Rules AshLands = new(meander: 0.5f, customBridgeKits: new CustomBridgeKit[]
+    {
+        new(N.NordicAshlandsBridge.KitId), new(N.NordicAshlandsHighArch.KitId), new(C.ValconGraustenViaduct.KitId),
+    });
     /// <summary>Mistlands: the cliffs get short stair runs; no wander (its ground bends its roads on its own); a location's ring
     /// is reached at any height, every location is placed to aim at, one turned at random read for placing by its levelling;
     /// the black-marble and Dvergr kits belong here, vines grow, the earthwork faces carry
@@ -787,7 +847,10 @@ public sealed record RoadRules
         shapedFirst: false, startsIslandFirst: true, ridge: new RoadRidges.Override(
             trench: new RoadRidges.Limits(depth: MistlandsTrenchDepth, deepFor: 0f, longLength: RoadRidges.TrenchMinLength),
             ridge: new RoadRidges.Limits(depth: MistlandsRidgeDepth, deepFor: RoadRidges.MinLength, longLength: RoadRidges.TrenchMinLength,
-                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true);
+                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true, customBridgeKits: new CustomBridgeKit[]
+        {
+            new(N.NordicMistlandsBridge.KitId), new(N.NordicMistlandsHighArch.KitId), new(N.NordicMistlandsViaduct.KitId),
+        });
     public static readonly Rules Ocean = new(meander: 0f);
     /// <summary>No biome (no world, or a value that is not one biome): no wander.</summary>
     public static readonly Rules Unlisted = new(meander: 0f);

@@ -158,4 +158,16 @@ public class VineOwnerPinTests
         }
         Assert.Equal(new[] { "Roads/DvergrViaduct.cs", "Roads/StairSupport.cs" }, callers);
     }
+
+    /// <summary>A vine is dressing: its structure is held back by the zone its origin hangs in, never by a zone its box reaches
+    /// across a border (its bounds are not measured, <see cref="BuriedPieces.BoundsOf"/>).</summary>
+    [Fact]
+    public void AVineHoldsItsStructureBackByItsOriginsZoneAlone()
+    {
+        StructurePiece vine = Vines.OnFace(new Vector2(RoadConstants.HalfZoneSize - 0.2f, 0f), 40f, 0f);
+        Assert.False(BuriedPieces.BoundsOf(vine.Prefab, out _, out _));
+        var zones = new HashSet<Vector2s>();
+        StructurePlans.HeldZones(vine, zones);
+        Assert.Equal(new[] { ZoneSystem.GetZone(vine.Position) }, zones);
+    }
 }

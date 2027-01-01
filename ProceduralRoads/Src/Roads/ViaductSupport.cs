@@ -185,4 +185,9 @@ public static class ViaductSupport
     /// piece put to the support rule as a staircase's is, from its measured data at its own position and turn
     /// (<see cref="StairSupport.Holding(IReadOnlyList{StructurePiece}, Func{StructurePiece, SupportGraph.Piece, bool})"/>).</summary>
     public static List<Held> Of(Grounding ground, IReadOnlyList<StructurePiece> pieces) => StairSupport.Holding(pieces, ground.OfDelegate);
+
+    /// <summary><see cref="Of(Grounding, IReadOnlyList{StructurePiece})"/>, a piece that supports nothing (a torch, a lantern)
+    /// carrying no neighbour where <paramref name="ornamentsCarryNothing"/> says so, as the game reads it (the custom kits).</summary>
+    internal static List<Held> Of(Grounding ground, IReadOnlyList<StructurePiece> pieces, bool ornamentsCarryNothing) =>
+        StairSupport.Holding(pieces, ground.OfDelegate, ornamentsCarryNothing);
 }

@@ -28,6 +28,7 @@ public class WalkOntoKindTests
     {
         "DvergrWood end up", "DvergrWood end down", "DvergrViaduct end up", "DvergrViaduct end down", "WoodRail end up", "WoodRail end down",
         "WoodBraced end up", "WoodBraced end down", "Stone end up", "Stone end down",
+        "Custom end up", "Custom end down", "CustomViaduct end up", "CustomViaduct end down",
     };
 
     private static readonly Covered[] Reaches = new Covered[]

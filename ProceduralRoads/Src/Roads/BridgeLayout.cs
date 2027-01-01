@@ -559,11 +559,16 @@ public static partial class BridgeLayout
     /// (<see cref="RoadCrossingDetector.Ground"/>, the ground before roads). A run narrower than the ship's way centres the gap on
     /// it. Read from the world, which is fixed per seed, so a saved crossing needs nothing new.</para>
     /// </summary>
-    public static ShipWay? NavigationChannel(RoadCrossing crossing, WorldGenerator world, float underside, float surface, BridgeStructures.Kit kit)
+    public static ShipWay? NavigationChannel(RoadCrossing crossing, WorldGenerator world, float underside, float surface, BridgeStructures.Kit kit) =>
+        NavigationChannel(crossing, world, underside, surface, BridgeStructures.TopOverDeck(kit));
+
+    /// <summary><see cref="NavigationChannel(RoadCrossing, WorldGenerator, float, float, BridgeStructures.Kit)"/> for a structure
+    /// <paramref name="topOverDeck"/> over its surface: a custom kit's own (ParametricBridgeKits.RegisteredKit.TopOverDeck).</summary>
+    public static ShipWay? NavigationChannel(RoadCrossing crossing, WorldGenerator world, float underside, float surface, float topOverDeck)
     {
         if (crossing == null || world == null || crossing.Kind != CrossingKind.Bridge || crossing.Width <= 0f)
             return null;
-        float structureTop = surface + BridgeStructures.TopOverDeck(kit);
+        float structureTop = surface + topOverDeck;
         var (deckWidth, shipWay) = Ships.NavigationGapWidth(underside - crossing.WaterLevel, structureTop - crossing.WaterLevel);
         // The same crossing is asked for its ship's way by its deck's height, raise, piers, ends and keep-out, many times each.
         var asked = (crossing.FromBank, crossing.Direction, crossing.Width, crossing.WaterLevel, deckWidth, shipWay, DeepWaterLanes);
@@ -820,6 +825,10 @@ public static partial class BridgeLayout
         private readonly int m_seed;
         public Ruin(int worldSeed, RoadCrossing crossing) => m_seed = worldSeed ^ StableSeed(crossing);
 
+        /// <summary>The ruin of a crossing whose seed is read already (<paramref name="ruinSeed"/>: the world seed and the
+        /// crossing's, as the other constructor folds them; a custom kit's context carries it, ParametricBridgeKits.BridgeKitContext.RuinSeed).</summary>
+        internal Ruin(int ruinSeed) => m_seed = ruinSeed;
+
         public const int RoleStation = 1, RoleDeck = 2, RoleStub = 4, RoleDebris = 5,
             RolePostHealth = 6, RoleBeamHealth = 7, RoleDeckHealth = 8, RoleStairHealth = 9, RoleColumnHealth = 10;
         public const int Left = -1, Centre = 0, Right = 1;
@@ -855,7 +864,7 @@ public static partial class BridgeLayout
             RuinHealthMin + Roll(bay, side, role, extra) * (RuinHealthMax - RuinHealthMin);
 
         /// <summary>Its own role, apart from every kit's (wood 1-10, Dvergr wood 11-14, railed 15-19 and 32-34, viaduct 21-28 and its raise 36,
-        /// stone 29-31).</summary>
+        /// stone 29-31, the custom kits' draw 37, weathering 38 and survival 39).</summary>
         private const int RoleLocationHealth = 35;
 
         /// <summary>

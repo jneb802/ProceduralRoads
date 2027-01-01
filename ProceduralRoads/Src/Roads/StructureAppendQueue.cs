@@ -142,7 +142,7 @@ public static class StructureAppendQueue
                     float scale = StructurePiece.Scaled(prefab) ? reader.ReadSingle() : 1f;
                     if (prefab.Length > RoadNetworkPersistence.MaxSavedPrefabName || !RoadConstants.InWorld(new Vector2(pos.x, pos.z)) ||
                         !ManualRoadDraft.IsFinite(pos.y) || !ManualRoadDraft.IsFinite(pitch) || !ManualRoadDraft.IsFinite(yaw) ||
-                        !ManualRoadDraft.IsFinite(roll) || !ManualRoadDraft.IsFinite(health) || health < 0 || health > 1 || !(scale > 0f && scale <= 1f))
+                        !ManualRoadDraft.IsFinite(roll) || !ManualRoadDraft.IsFinite(health) || health < 0 || health > 1 || !(scale > 0f && scale <= ParametricBridgeKits.MaxPieceScale))
                         throw new InvalidDataException("Invalid pending bridge piece.");
                     pieces.Add(new StructurePiece { Prefab = prefab, Position = pos, PitchDegrees = pitch, YawDegrees = yaw, RollDegrees = roll, HealthFraction = health, Scale = scale });
                 }

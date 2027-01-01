@@ -59,14 +59,15 @@ public sealed class VineOwnerViaductTests : IDisposable
     }
 
     /// <summary>The viaduct's pieces on a river and over a valley, twelve seeds, ruined and whole, as pinned:
-    /// every vine and every other piece the same, in the same order.</summary>
+    /// every vine and every other piece the same, in the same order, and the ruin's fallen pieces on the ground under it (BridgeLayout.EmitFallen) apart.</summary>
     [Fact]
     public void TheViaductLaysItsPinnedPieces()
     {
         List<StructurePiece> all = All();
         var vines = all.Where(p => p.Prefab == "vines").ToList();
-        var rest = all.Where(p => p.Prefab != "vines").ToList();
-        string got = FormattableString.Invariant($"{vines.Count} vines {Fnv(Sig(vines)):X16}, {rest.Count} others {Fnv(Sig(rest)):X16}");
+        var rest = all.Where(p => p.Prefab != "vines" && p.Kind != StructurePieceKind.Debris).ToList();
+        var fallen = all.Where(p => p.Kind == StructurePieceKind.Debris).ToList();
+        string got = FormattableString.Invariant($"{vines.Count} vines {Fnv(Sig(vines)):X16}, {rest.Count} others {Fnv(Sig(rest)):X16}, {fallen.Count} fallen {Fnv(Sig(fallen)):X16}");
         Assert.True(got == PinnedViaduct, "pinned " + PinnedViaduct + ", got " + got);
     }
 
@@ -74,9 +75,9 @@ public sealed class VineOwnerViaductTests : IDisposable
     /// held to <see cref="DvergrViaduct.OrnamentMargin"/> rather than <see cref="DvergrViaduct.HoldMargin"/>: every
     /// ornament the stricter margin would leave out is laid (75 parapet arches on the river's deck near its ends, 7 to 11 m out, and one
     /// corbel out_1 in a valley ruin). The river's 32 m bay is laid, its bay piers on rocks
-    /// on the bare bed (DvergrViaduct.RocksFor; their mounds are its road's, not stored here). The signature is quantised
+    /// on the bare bed (DvergrViaduct.RocksFor; their mounds are its road's, not stored here). Its ruin's fallen pieces (BridgeLayout.EmitFallen) are pinned apart. The signature is quantised
     /// (<see cref="Sig"/>), so .NET Framework reads it as net10 does.</summary>
-    private const string PinnedViaduct = "1945 vines 80D9B5182F32F00F, 15359 others ED01201088F0E6B4";
+    private const string PinnedViaduct = "1945 vines 80D9B5182F32F00F, 15359 others ED01201088F0E6B4, 253 fallen 59FE5D5BF71B5432";
 }
 
 /// <summary>A black marble staircase held by its cornice columns hangs its pinned vines, its supports the

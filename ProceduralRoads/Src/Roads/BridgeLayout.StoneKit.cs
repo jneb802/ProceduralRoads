@@ -632,9 +632,53 @@ public static partial class BridgeLayout
         LeaveOutBuried(pieces, f.Ground, world, p => f.Laid.Contains(p), rules);
         // What stood on its end steps, judged on the end flights that lay them now (the one support owner).
         HeldOnTheEndFlights(pieces, crossing, world, rules);
+        // Of the floors and railing the ruin left out, those that lie fallen on the ground under it (the one ruin owner), after
+        // the support rule has read the bridge: they lie apart from it.
+        if (ruin)
+        {
+            var missing = new List<Missing>();
+            for (int l = 0; l < 2; l++)
+                for (int j = 0; j < bays; j++)
+                    if (!Opened(j) && !floor[j, l])
+                        missing.Add(new Missing(StoneFloorPrefab, j * DeckSpan + DeckSpan * 0.5f, (l == 0 ? Ruin.Left : Ruin.Right) * LaneOffset,
+                            deckH - StoneFloorDepth * 0.5f, StoneFallenFloor + l, j, 0));
+            for (int k = 0; k < 2; k++)
+            {
+                int s = k == 0 ? Ruin.Left : Ruin.Right;
+                for (int j = 0; j < bays; j++)
+                    if (CanEdge(j) && !edge[j, k])
+                        missing.Add(new Missing(layout[j] == StoneBay.Pier ? StonePierBlock : StoneArchPrefab, j * DeckSpan + DeckSpan * 0.5f,
+                            s * DeckHalfWidth, deckH - 0.5f, StoneFallenEdge + k, j, s));
+                for (int i = 0; i <= bays; i++)
+                    if (Laid(i) && !top[i, k])
+                        missing.Add(new Missing(StonePierBlock, i * DeckSpan, s * DeckHalfWidth, deckH + 0.5f, StoneFallenTop + k, i, s));
+            }
+            // The railing's course stands on the deck's edge, its block's half depth out past it: the bridge's side.
+            BuriedPieces.BoundsOf(StonePierBlock, out _, out Vector3 block);
+            var room = new FallenRoom
+            {
+                AlongMin = DeckSpan, AlongMax = (bays - 1) * DeckSpan, HalfWidth = DeckHalfWidth, Face = DeckHalfWidth + block.z,
+                // Under the arches' feet, under the railing's course, and past the side lower than the railing's top.
+                Under = underside - StoneFloorDepth, Beside = underside, Past = deckH + StoneRailOverDeck,
+                // A pier bay that stands: its 2 x 4 m down to the ground.
+                Clear = (along, reach) =>
+                {
+                    for (int j = 0; j < bays; j++)
+                        if (layout[j] == StoneBay.Pier && !Opened(j) && along + reach > j * DeckSpan && along - reach < (j + 1) * DeckSpan)
+                            return DeckHalfWidth + reach;
+                    return 0f;
+                },
+            };
+            if (opened > 0) room.Open.Add((open * DeckSpan - FairwayClearance, (open + opened) * DeckSpan + FairwayClearance));
+            EmitFallen(pieces, crossing, missing, f.Ground, r, shares, room);
+        }
         if (ruin) r.ApplyLocationDamage(pieces);   // vanilla's Location.m_applyRandomDamage, as the viaduct's
         return pieces;
     }
+
+    /// <summary>The stone kit's courses its fallen pieces are keyed by (<see cref="Missing.Course"/>): each lane's floors, each
+    /// side's edge course and top course.</summary>
+    private const int StoneFallenFloor = 1, StoneFallenEdge = 3, StoneFallenTop = 5;
 
     /// <summary>A crossing in the stone kit's frame: its deck, its ends as met, and the ground its piers and footings stand
     /// on (<see cref="RailedGround"/>).</summary>

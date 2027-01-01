@@ -461,17 +461,18 @@ public sealed partial class BridgeStructures : IStructureSource
     }
 
     /// <summary>The pieces a crossing of the network is planned with (<see cref="PiecesOf"/>), what they lack kept to be told once the
-    /// crossing is in the published network (<see cref="TellLacks"/>). A crossing only tried by a search is never planned.</summary>
+    /// crossing is in the published network (<see cref="TellLacks"/>). A crossing only tried by a search is never planned. Its ruin's debris
+    /// lies out of the walkers' way and the Locations (BridgeLayout.DebrisOutOfTheWay), read here, on the thread that plans it; a saved bridge's is only left out, never moved.</summary>
     internal static List<StructurePiece> PlannedPieces(RoadCrossing crossing, WorldGenerator world, int seed, RoadRules rules)
     {
-        if (BuiltBridges.Of(crossing) is BuiltBridge built) return built.PiecesFor(crossing);
+        if (BuiltBridges.Of(crossing) is BuiltBridge built) return BridgeLayout.DebrisOutOfTheWay(built.PiecesFor(crossing), world, rules, saved: true);
         List<StructurePiece> pieces = Solve(crossing, world, seed, StructureWear.Enabled(rules), rules, out Lack? lack);
         lock (s_told)
         {
             s_lacks.Remove(crossing);
             if (lack != null) s_lacks.Add(crossing, lack);
         }
-        return pieces;
+        return BridgeLayout.DebrisOutOfTheWay(pieces, world, rules, saved: false);
     }
 
     /// <summary>Tells what the bridges of <paramref name="network"/> lack, one line a bridge, as they were last planned. The one place it
@@ -584,6 +585,9 @@ public sealed partial class BridgeStructures : IStructureSource
         }
         List<StructurePiece> whole = SolveCompleteIn(kit, crossing, world, seed, rules);
         List<StructurePiece> built = SolveIn(kit, crossing, world, seed, kit == Kit.Stone || StructureWear.Enabled(rules), rules, out _);
+        // A stone bridge's fallen pieces lie on the ground apart from it, laid after the rule has read it (BridgeLayout.EmitFallen):
+        // not read.
+        if (kit == Kit.Stone) built = built.FindAll(p => p.Kind != StructurePieceKind.Debris);
         var laid = new List<StructurePiece>(whole);
         laid.AddRange(built);
         if (StructureGround.FirstOnUnknownGround(laid, StructureGround.Vertices(world, rules)) is StructurePiece unknown)

@@ -1844,11 +1844,30 @@ public sealed class StairStructures : IStructureSource
         return new StairSupport.Walk(back, box.YawDegrees, 2f * box.Half.z, 2f * box.Half.x, lowest, false, highest - lowest);
     }
 
-    public void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances)
+    public void AddClearances(Vector3 centre, float radius, List<StructureClearance> clearances) =>
+        AddClearances(StructurePlans.StairWalks(), centre, radius, clearances);
+
+    /// <summary>The clearances near <paramref name="centre"/> (<see cref="AddClearances(Vector3, float, List{StructureClearance})"/>) of
+    /// every staircase of the network (<see cref="Runs"/>), laid or not, the plans never read: for a reader while they are made
+    /// (RockClearances.Near, planned false).</summary>
+    internal static void AddEveryClearance(Vector3 centre, float radius, List<StructureClearance> clearances)
+    {
+        var walks = new StairWalkIndex();
+        var c = new Vector2(centre.x, centre.z);
+        foreach (StairRun run in Runs)
+        {
+            var (low, high) = RoadStairRuns.BoxOf(run);
+            var nearest = new Vector2(Mathf.Clamp(c.x, low.x, high.x), Mathf.Clamp(c.y, low.y, high.y));
+            if (Vector2.Distance(nearest, c) <= radius + StairLayout.PieceRun + run.Width) walks.Add(run);
+        }
+        AddClearances(walks, centre, radius, clearances);
+    }
+
+    private static void AddClearances(StairWalkIndex walks, Vector3 centre, float radius, List<StructureClearance> clearances)
     {
         var c = new Vector2(centre.x, centre.z);
         float reach = radius + StairLayout.PieceRun;
-        foreach (var (run, boxes) in StructurePlans.StairWalks().Near(c, reach))
+        foreach (var (run, boxes) in walks.Near(c, reach))
         {
             // A row's lanes as one row box with one walker's corridor through its middle (RowsOf, RoadRockPolicy.MinOpening):
             // rock is cleared for a player to get through, and may overlap the rest of the stair over its tread layer.

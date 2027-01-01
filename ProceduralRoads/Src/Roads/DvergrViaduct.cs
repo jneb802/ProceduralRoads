@@ -279,6 +279,14 @@ public static partial class DvergrViaduct
     private const int RoleFloor = 21, RoleCourse = 22, RoleArch = 23, RoleOrnament = 24, RoleHead = 26, RoleHole = 27,
         RoleVine = 28;
 
+    /// <summary>The courses its fallen pieces are keyed by (BridgeLayout.Missing.Course): each lane's floors, the course's three
+    /// lines (over a pier, its outer two), each side's heads and each side's arches.</summary>
+    private const int FallenFloor = 1, FallenCourse = 3, FallenHead = 6, FallenArch = 8;
+    /// <summary>Where its fallen pieces may lie (BridgeLayout.FallenRoom): the structure's half-width across (its heads' line),
+    /// how far under its floors a fallen piece's top stays, and round each pier, along from its middle and across, the corbel
+    /// band's and shafts' reach a fallen piece lies beyond.</summary>
+    private const float FallenHalfWidth = 3f, FallenUnderFloors = 1f, FallenPierAlong = 6f, FallenPierAcross = 2.5f;
+
     /// <summary>One piece of the pier pattern: offsets from the pier's centre on the deck line
     /// (du along, v across), its centre's height under D, its turn from the deck's heading, and
     /// whether it is the pier's core (never ruined).</summary>
@@ -1849,6 +1857,7 @@ public static partial class DvergrViaduct
                 return new List<StructurePiece>();
             }
             layout.HangVines(crossing);
+            if (ruin) layout.LayFallen(crossing);
             if (ruin) layout.Ruin.ApplyLocationDamage(layout.Pieces); // vanilla's Location.m_applyRandomDamage (BridgeLayout.LocationDamageMin)
             if (say) SayTheChange(crossing, ruin, report);
             return layout.Pieces;
@@ -2009,6 +2018,15 @@ public static partial class DvergrViaduct
         public Func<Vector2, float> Ground = null!;
         public float First, Deck, Yaw;
         public int Modules;
+        /// <summary>The floors, course and parapet the ruin left out, and where those fallen may lie (<see cref="LayFallen"/>).</summary>
+        public readonly List<BridgeLayout.Missing> Missing = new();
+        public BridgeLayout.FallenRoom Room = new();
+
+        /// <summary>Of the floors, course and parapet the ruin left out, those that lie fallen on the ground under the viaduct
+        /// (BridgeLayout.EmitFallen, the one ruin owner), after the support rule has read it and its vines are hung: they lie
+        /// apart from it.</summary>
+        public void LayFallen(RoadCrossing crossing) =>
+            BridgeLayout.EmitFallen(Pieces, crossing, Missing, Ground, Ruin, BridgeLayout.BridgeRuin, Room);
 
         /// <summary>The vines, as the vanilla viaduct's: each pier's curtains at <see cref="Vines.CurtainChance"/>, every vine on a stone face the viaduct
         /// still has (after <see cref="Hold"/>), none in the ground.</summary>
@@ -2094,6 +2112,11 @@ public static partial class DvergrViaduct
                 // Its arches and heads along the deck's edge are its railing (StructurePiece.Railing).
                 Railing = kind == StructurePieceKind.ViaductParapet,
             });
+        }
+        // A piece of the deck or the parapet the ruin leaves out, for those that lie fallen under it (Layout.LayFallen).
+        void Fall(string prefab, float along, float v, float y, int fallenCourse, int place, int outward)
+        {
+            if (ruin) layout.Missing.Add(new BridgeLayout.Missing(prefab, along, v, y, fallenCourse, place, outward));
         }
 
         // ----- piers
@@ -2252,8 +2275,8 @@ public static partial class DvergrViaduct
             bool overPier = pierTops.Exists(p => FloatBits.Abs(c - p) < 0.01f);
             for (int lane = 0; lane < 2; lane++)
             {
-                if (!carried[m, lane]) continue;
                 int sideKey = lane == 0 ? -1 : 1;
+                if (!carried[m, lane]) { if (!gap[m]) Fall(Floor, c, sideKey * 1f, deck - FloorDrop, FallenFloor + lane, m, 0); continue; }
                 Add(StructurePieceKind.ViaductDeck, Floor, c, sideKey * 1f, deck - FloorDrop, 0f, 1f);
             }
             if (overPier)
@@ -2261,14 +2284,20 @@ public static partial class DvergrViaduct
                 // Over a pier: two blocks on the floors, a head either side (vanilla's).
                 for (int lane = 0; lane < 2; lane++)
                 {
-                    if (!carried[m, lane]) continue;
                     int sideKey = lane == 0 ? -1 : 1;
-                    if (ruin && !joining && r.Roll(m, sideKey, RoleCourse) >= Survives(c, Shares.CourseShare)) continue;
+                    string head = sideKey > 0 ? HeadLeft : HeadRight;
+                    if (!carried[m, lane] || (ruin && !joining && r.Roll(m, sideKey, RoleCourse) >= Survives(c, Shares.CourseShare)))
+                    {
+                        Fall(Block, c, sideKey * 1f, deck - CourseDrop, FallenCourse + 2 * lane, m, 0);
+                        Fall(head, c, sideKey * 3f, deck - CourseDrop, FallenHead + lane, m, sideKey);
+                        continue;
+                    }
                     course[m, lane == 0 ? 0 : 2] = true;
                     Add(StructurePieceKind.ViaductDeck, Block, c, sideKey * 1f, deck - CourseDrop, 90f, 1f);
                     if (!ruin || r.Roll(m, sideKey, RoleHead) < BridgeLayout.PierSurvival(Survives(c, Shares.SupportShare)))
-                        Add(StructurePieceKind.ViaductParapet, sideKey > 0 ? HeadLeft : HeadRight, c, sideKey * 3f, deck - CourseDrop,
+                        Add(StructurePieceKind.ViaductParapet, head, c, sideKey * 3f, deck - CourseDrop,
                             sideKey > 0 ? 270f : 90f, 1f);
+                    else Fall(head, c, sideKey * 3f, deck - CourseDrop, FallenHead + lane, m, sideKey);
                 }
                 continue;
             }
@@ -2276,8 +2305,11 @@ public static partial class DvergrViaduct
             {
                 int v = (slot - 1) * 2;
                 bool under = v < 0 ? carried[m, 0] : v > 0 ? carried[m, 1] : carried[m, 0] || carried[m, 1];
-                if (!under) continue;
-                if (ruin && !joining && r.Roll(m, v, RoleCourse) >= Survives(c, Shares.CourseShare)) continue;
+                if (!under || (ruin && !joining && r.Roll(m, v, RoleCourse) >= Survives(c, Shares.CourseShare)))
+                {
+                    if (!gap[m]) Fall(Block, c, v, deck - CourseDrop, FallenCourse + slot, m, 0);
+                    continue;
+                }
                 course[m, slot] = true;
                 Add(StructurePieceKind.ViaductDeck, Block, c, v, deck - CourseDrop, 90f, 1f);
             }
@@ -2299,11 +2331,42 @@ public static partial class DvergrViaduct
             {
                 int slot = sideKey < 0 ? 0 : 2;
                 // Over a pier the course is at v +-1: its outer face carries the arch there.
-                if (!course[m, slot] && !course[m + 1, slot]) continue;
-                if (ruin && r.Roll(m, sideKey, RoleArch) >= Survives(a, Shares.SupportShare)) continue;
+                if ((!course[m, slot] && !course[m + 1, slot]) || (ruin && r.Roll(m, sideKey, RoleArch) >= Survives(a, Shares.SupportShare)))
+                {
+                    if (!gap[m] || !gap[m + 1]) Fall(Arch, a, sideKey * 2.5f, deck + ArchRise, FallenArch + slot / 2, m, sideKey);
+                    continue;
+                }
                 Add(StructurePieceKind.ViaductParapet, Arch, a, sideKey * 2.5f, deck + ArchRise, ArchTurn(a), 1f);
             }
         }
+
+        // Where its fallen pieces may lie (BridgeLayout.FallenRoom): between its end modules, out of the ship's way's modules,
+        // a metre under its floors, beside its piers and their rocks.
+        int gapFirst = System.Array.IndexOf(gap, true), gapLast = System.Array.LastIndexOf(gap, true);
+        var rockAt = new List<(float along, float across, float reach)>();
+        foreach (PierRock rock in rocks.All)
+        {
+            Vector2 rel = new Vector2(rock.Root.x, rock.Root.z) - crossing.FromBank;
+            rockAt.Add((Vector2.Dot(rel, dir), Vector2.Dot(rel, side), rock.Reach));
+        }
+        layout.Room = new BridgeLayout.FallenRoom
+        {
+            AlongMin = first + Module, AlongMax = first + (modules - 2) * Module, HalfWidth = FallenHalfWidth, Face = FallenHalfWidth,
+            Under = deck - FloorDrop - FallenUnderFloors, Beside = deck - FloorDrop - FallenUnderFloors,
+            Past = deck - FloorDrop - FallenUnderFloors,
+            Clear = (along, reach) =>
+            {
+                float clear = 0f;
+                foreach (float pier in pierTops)
+                    if (FloatBits.Abs(along - pier) < FallenPierAlong + reach) clear = FallenPierAcross + reach;
+                foreach (var (at, across, rockReach) in rockAt)
+                    if (FloatBits.Abs(along - at) < rockReach + reach) clear = Mathf.Max(clear, FloatBits.Abs(across) + rockReach + reach);
+                return clear;
+            },
+        };
+        if (gapFirst >= 0)
+            layout.Room.Open.Add((first + gapFirst * Module - Module * 0.5f - BridgeLayout.FairwayClearance,
+                first + gapLast * Module + Module * 0.5f + BridgeLayout.FairwayClearance));
 
         // ----- ends: a short end's steps are the deck flight's (StructureEnds.ShortFlight, a staircase in its own railing).
         foreach (StructureEnds.End end in new[] { nearEnd, farEnd })

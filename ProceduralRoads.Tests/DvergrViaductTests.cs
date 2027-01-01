@@ -492,6 +492,8 @@ public sealed class DvergrViaductTests : IDisposable
         foreach (bool ruined in new[] { true, false })
         {
             List<StructurePiece> pieces = ruined ? DvergrViaduct.Solve(c, world, seed, TestRecord.Current) : DvergrViaduct.SolveComplete(c, world, seed, TestRecord.Current);
+            // Its fallen pieces lie on the ground apart from it (BridgeLayout.EmitFallen; their grounding is StoneBridgeTests').
+            pieces = pieces.Where(p => p.Kind != StructurePieceKind.Debris).ToList();
             Assert.NotEmpty(pieces);
             var boxes = pieces.Select(p => new Box(p, c)).ToList();
             var supported = new bool[boxes.Count];
@@ -874,10 +876,10 @@ public sealed class DvergrViaductTests : IDisposable
         // Another world seed, other ruins.
         var other = DvergrViaduct.Solve(c, world, 98765, TestRecord.Current).Select(Key).ToList();
         Assert.NotEqual(a, other);
-        // Ruin only takes away: every piece standing is one the complete viaduct has.
+        // Ruin only takes away: every piece standing is one the complete viaduct has (its fallen pieces lie on the ground apart from it).
         string Place(StructurePiece p) => FormattableString.Invariant($"{p.Prefab} {p.Position.x:F3} {p.Position.y:F3} {p.Position.z:F3}");
         var complete = new HashSet<string>(DvergrViaduct.SolveComplete(c, world, 1234, TestRecord.Current).Select(Place));
-        Assert.All(DvergrViaduct.Solve(c, world, 1234, TestRecord.Current), p => Assert.Contains(Place(p), complete));
+        Assert.All(DvergrViaduct.Solve(c, world, 1234, TestRecord.Current).Where(p => p.Kind != StructurePieceKind.Debris), p => Assert.Contains(Place(p), complete));
         // Like vanilla, mostly standing: some floors and more arches gone, the piers' cores never.
         int floors = DvergrViaduct.Solve(c, world, 1234, TestRecord.Current).Count(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor);
         int allFloors = DvergrViaduct.SolveComplete(c, world, 1234, TestRecord.Current).Count(p => p.Kind == StructurePieceKind.ViaductDeck && p.Prefab == DvergrViaduct.Floor);

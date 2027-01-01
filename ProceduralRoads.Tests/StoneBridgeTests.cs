@@ -312,6 +312,7 @@ public sealed class StoneBridgeTests : IDisposable
     /// <summary>Every piece on another's snap point (within 2 cm), as a player's hammer puts it.</summary>
     private static void AssertEverySnaps(List<StructurePiece> plan, string what)
     {
+        plan = plan.Where(Standing).ToList();
         var snaps = plan.Select(BridgeLayout.SnapPoints).ToList();
         var loose = new List<string>();
         for (int i = 0; i < plan.Count; i++)
@@ -326,8 +327,12 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.True(loose.Count == 0, $"{what}: pieces on no neighbour's snap point:\n" + string.Join("\n", loose));
     }
 
-    private static bool IsPierBlock(StructurePiece p) => p.Prefab == BridgeLayout.StonePierBlock && p.Position.y < Deck - 1f;
-    private static bool IsUnderArch(StructurePiece p) => p.Prefab == BridgeLayout.StoneArchPrefab && p.Position.y < Deck - 1f;
+    /// <summary>A piece of the bridge as it stands: not one of its ruin's fallen pieces on the ground under it
+    /// (BridgeLayout.EmitFallen), which lie apart from it.</summary>
+    private static bool Standing(StructurePiece p) => p.Kind != StructurePieceKind.Debris;
+
+    private static bool IsPierBlock(StructurePiece p) => Standing(p) && p.Prefab == BridgeLayout.StonePierBlock && p.Position.y < Deck - 1f;
+    private static bool IsUnderArch(StructurePiece p) => Standing(p) && p.Prefab == BridgeLayout.StoneArchPrefab && p.Position.y < Deck - 1f;
     /// <summary>A deck end's strip: a block laid across a lane, level with the floors.</summary>
     private static bool IsStrip(StructurePiece p) => IsStrip(p, Deck);
     private static bool IsStrip(StructurePiece p, float deck) =>
@@ -809,11 +814,11 @@ public sealed class StoneBridgeTests : IDisposable
     /// <summary>The joint between bays (0 at the near end) a floor or a top course block is centred on.</summary>
     private static int JointOf(ValleyWorld w, StructurePiece p) => Mathf.RoundToInt((p.Position.x + w.Half) / BridgeLayout.DeckSpan);
 
-    private static bool IsFloor(StructurePiece p) => p.Prefab == BridgeLayout.StoneFloorPrefab;
+    private static bool IsFloor(StructurePiece p) => Standing(p) && p.Prefab == BridgeLayout.StoneFloorPrefab;
     /// <summary>The railing's course beside the deck (a block or an arch a bay, level with the deck) and its top course, on
     /// the deck (not the railing beside the steps).</summary>
     private static bool IsRailing(ValleyWorld w, StructurePiece p) =>
-        Mathf.Abs(Mathf.Abs(p.Position.z) - BridgeLayout.DeckHalfWidth) < 0.01f && p.Position.y > Deck - 1f
+        Standing(p) && Mathf.Abs(Mathf.Abs(p.Position.z) - BridgeLayout.DeckHalfWidth) < 0.01f && p.Position.y > Deck - 1f
         && Mathf.Abs(p.Position.x) <= w.Half + 0.01f;
     private static bool IsEdgeCourse(ValleyWorld w, StructurePiece p) => IsRailing(w, p) && p.Position.y < Deck;
     private static bool IsTopCourse(ValleyWorld w, StructurePiece p) => IsRailing(w, p) && p.Position.y > Deck;
@@ -846,7 +851,7 @@ public sealed class StoneBridgeTests : IDisposable
             Assert.Equal(ruined.Select(p => p.HealthFraction), BridgeLayout.SolveStone(c, w, seed, TestRecord.Current).Select(p => p.HealthFraction));
             foreach (StructurePiece p in ruined)
             {
-                Assert.Contains(Key(p), keys);
+                if (Standing(p)) Assert.Contains(Key(p), keys);
                 Assert.InRange(p.HealthFraction, BridgeLayout.LocationDamageMin, BridgeLayout.LocationDamageMax);
             }
             Assert.Equal(complete.Count(Kept), ruined.Count(Kept));
@@ -1422,5 +1427,436 @@ public sealed class StoneBridgeTests : IDisposable
         Assert.NotNull(BridgeLayout.StoneShipWay(n, narrow));
         Assert.Equal(7, BridgeLayout.StoneBays(BridgeLayout.Bays(n.Width))!.Length);
         Assert.False(BridgeLayout.StoneFits(n, narrow, TestRecord.Current));
+    }
+
+    // ------------------------------------------------------------- fallen pieces
+
+    /// <summary>A valley as <see cref="ValleyWorld"/>'s with its bed rising toward both banks and falling across the deck,
+    /// so a fallen piece lies on a slope.</summary>
+    private sealed class SlopedValleyWorld : WorldGenerator
+    {
+        public float Half = 38f, Bed = 28f, Bank = 33.7f, Rise = 2.5f, Across = 0.3f;
+        public override float GetHeight(float wx, float wy) => Mathf.Abs(wx) < Half ? Bed + Rise * Mathf.Abs(wx) / Half + Across * wy : Bank;
+        public override Heightmap.Biome GetBiome(float wx, float wy, float oceanLevel = 0.02f, bool waterAlwaysOcean = false) => Heightmap.Biome.BlackForest;
+        public override int GetSeed() => 76;
+    }
+
+    private static bool IsFallen(StructurePiece p) => p.Kind == StructurePieceKind.Debris;
+
+    /// <summary>A piece's eight corners, turned as it is laid (BridgeLayout.Rotate, Unity's Euler order).</summary>
+    private static List<Vector3> Corners(StructurePiece p)
+    {
+        Assert.True(BuriedPieces.BoundsOf(p.Prefab, out Vector3 min, out Vector3 max), p.Prefab);
+        var corners = new List<Vector3>();
+        for (int k = 0; k < 8; k++)
+            corners.Add(p.Position + BridgeLayout.Rotate(new Vector3((k & 1) == 0 ? min.x : max.x, (k & 2) == 0 ? min.y : max.y,
+                (k & 4) == 0 ? min.z : max.z), p.PitchDegrees, p.YawDegrees, p.RollDegrees));
+        return corners;
+    }
+
+    /// <summary>A fallen piece lies on the ground as a fallen block does: its lowest corner sunk a share of its height as it lies
+    /// into the ground under that corner (BridgeLayout.FallenSinkLeast to FallenSinkMost), and tilted off level
+    /// (BridgeLayout.FallenTiltLeast at least), never as the hammer lays a piece.</summary>
+    private static void AssertLiesFallen(StructurePiece p, Func<Vector2, float> ground, string what)
+    {
+        List<Vector3> corners = Corners(p);
+        Vector3 low = corners.OrderBy(q => q.y).First();
+        float height = corners.Max(q => q.y) - low.y;
+        float g = ground(new Vector2(low.x, low.z));
+        Assert.InRange(low.y, g - BridgeLayout.FallenSinkMost * height - 1e-3f, g - BridgeLayout.FallenSinkLeast * height + 1e-3f);
+        float up = BridgeLayout.Rotate(Vector3.up, p.PitchDegrees, p.YawDegrees, p.RollDegrees).y;
+        Assert.True(up <= Mathf.Cos(BridgeLayout.FallenTiltLeast * Mathf.Deg2Rad) + 1e-4f,
+            $"{what}: {p.Prefab} at {p.Position} lies {(float)Math.Acos(Mathf.Clamp(up, -1f, 1f)) * Mathf.Rad2Deg:F1} deg off level");
+    }
+
+    /// <summary>
+    /// A stone bridge's ruin: of the floors and railing it leaves out, some lie fallen on the ground under it
+    /// (BridgeLayout.EmitFallen), each the prefab of a piece left out, on the deck's inner length (off the banks' bays and their
+    /// steps), under the deck, out of every pier that stands and out of the opening over a river, lying as a fallen block does on
+    /// the ground under it, flat or sloped. The bridge itself is the ruin it was: no fallen piece is read as part of it.
+    /// </summary>
+    [Fact]
+    public void AStoneRuinsFallenPiecesLieOnTheGroundUnderItOutOfItsPiersAndOpening()
+    {
+        var sites = new List<(string name, RoadCrossing c, WorldGenerator w)>();
+        foreach (bool river in new[] { false, true })
+        {
+            var w = new ValleyWorld { Half = 38f, River = river };
+            sites.Add((river ? "river" : "valley", Valley(w), w));
+        }
+        var sloped = new SlopedValleyWorld();
+        _scope.WithWorld(sloped);
+        var sc = RoadCrossing.Between(new Vector2(-sloped.Half, 0f), new Vector2(sloped.Half, 0f), sloped.Bed, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        sc.WaterLevel = Deck - BridgeLayout.DeckFreeboard;
+        sites.Add(("sloped", sc, sloped));
+        int fallen = 0, sideways = 0;
+        foreach (var (name, c, w) in sites)
+        {
+            _scope.WithWorld(w);
+            Func<Vector2, float> ground = StructureGround.At(w, TestRecord.Current);
+            float deck = BridgeLayout.WoodDeckHeight(c, w);
+            int bays = BridgeLayout.Bays(c.Width);
+            float half = c.Width * 0.5f;
+            float Along(Vector3 q) => q.x + half;
+            var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
+            var piers = complete.Where(IsPierBlock).Select(p => Mathf.FloorToInt(Along(p.Position) / BridgeLayout.DeckSpan)).Distinct().ToList();
+            var decked = complete.Where(IsFloor).Select(p => Mathf.FloorToInt(Along(p.Position) / BridgeLayout.DeckSpan)).ToHashSet();
+            var opened = Enumerable.Range(1, bays - 2).Where(j => !decked.Contains(j)).ToList();
+            Assert.Equal(name == "river", opened.Count > 0);
+            for (int seed = 1; seed <= 40; seed++)
+            {
+                var ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
+                foreach (string prefab in new[] { BridgeLayout.StoneFloorPrefab, BridgeLayout.StonePierBlock, BridgeLayout.StoneArchPrefab })
+                    Assert.True(ruined.Count(p => IsFallen(p) && p.Prefab == prefab)
+                        <= complete.Count(p => p.Prefab == prefab) - ruined.Count(p => Standing(p) && p.Prefab == prefab),
+                        $"{name} seed {seed}: more {prefab} fallen than the ruin left out");
+                foreach (StructurePiece p in ruined.Where(IsFallen))
+                {
+                    fallen++;
+                    string what = $"{name} seed {seed}";
+                    Assert.Contains(p.Prefab, new[] { BridgeLayout.StoneFloorPrefab, BridgeLayout.StonePierBlock, BridgeLayout.StoneArchPrefab });
+                    AssertLiesFallen(p, ground, what);
+                    if (Mathf.Abs(p.Position.z) > BridgeLayout.DeckHalfWidth) sideways++;
+                    foreach (Vector3 q in Corners(p).Append(p.Position))
+                    {
+                        // Under the deck's floors, never on its walk, and on its inner length: off the banks' bays and steps.
+                        Assert.True(q.y <= deck - BridgeLayout.StoneFloorDepth + 1e-3f, $"{what}: {p.Prefab} at {p.Position} reaches {q.y:F2}, over the deck's underside");
+                        Assert.InRange(Along(q), BridgeLayout.DeckSpan - 1e-3f, (bays - 1) * BridgeLayout.DeckSpan + 1e-3f);
+                        // Out of every pier that stands, its 2 x 4 m.
+                        int bay = Mathf.FloorToInt(Along(q) / BridgeLayout.DeckSpan);
+                        Assert.False(piers.Any(j => Along(q) > j * BridgeLayout.DeckSpan + 0.01f && Along(q) < (j + 1) * BridgeLayout.DeckSpan - 0.01f)
+                            && Mathf.Abs(q.z) < BridgeLayout.DeckHalfWidth - 0.01f, $"{what}: {p.Prefab} at {p.Position} is in a pier");
+                        // Out of the opening over the river, and the fairway's clearance beside it.
+                        if (opened.Count > 0)
+                            Assert.False(Along(q) > opened.Min() * BridgeLayout.DeckSpan - BridgeLayout.FairwayClearance + 1e-3f
+                                && Along(q) < (opened.Max() + 1) * BridgeLayout.DeckSpan + BridgeLayout.FairwayClearance - 1e-3f,
+                                $"{what}: {p.Prefab} at {p.Position} is in the opening over the river");
+                    }
+                }
+            }
+        }
+        Assert.True(fallen > 0, "no piece fell");
+        Assert.True(sideways > 0, "no railing piece fell out past the deck's edge");
+    }
+
+    /// <summary>
+    /// A low stone bridge's ruin, its deck a metre or so over the ground (flat, over a river, sloped): no room under its deck,
+    /// yet some of the railing and parapet it leaves out lie fallen on the ground beside it (BridgeLayout.EmitFallen), tipped out
+    /// past its side. Each lies as a fallen block does, on the deck's inner length (off the banks' bays and steps), out of every
+    /// pier that stands and the opening over a river; where it reaches under the deck, under the arches' feet, under the
+    /// railing's course, under its underside, and nowhere over the railing's top; a floor only where it fits under its place,
+    /// never higher than the deck's underside.
+    /// </summary>
+    [Fact]
+    public void ALowStoneRuinsFallenPiecesLieOnTheGroundBesideIt()
+    {
+        var sites = new List<(string name, RoadCrossing c, WorldGenerator w)>();
+        foreach (var (name, over, river) in new[] { ("a metre", 1f, false), ("a metre and a half", 1.5f, false), ("a metre over a river", 1f, true) })
+        {
+            var w = new ValleyWorld { Half = 38f, Bed = Deck - over, River = river };
+            sites.Add((name, Valley(w), w));
+        }
+        var sloped = new SlopedValleyWorld { Bed = Deck - 1.5f, Rise = 0.5f, Across = 0.2f };
+        _scope.WithWorld(sloped);
+        var sc = RoadCrossing.Between(new Vector2(-sloped.Half, 0f), new Vector2(sloped.Half, 0f), sloped.Bed, new Vector2(0f, 0f), 0f, CrossingKind.Bridge);
+        sc.WaterLevel = Deck - BridgeLayout.DeckFreeboard;
+        sites.Add(("sloped", sc, sloped));
+        Assert.True(BuriedPieces.BoundsOf(BridgeLayout.StonePierBlock, out _, out Vector3 block));
+        float face = BridgeLayout.DeckHalfWidth + block.z;
+        foreach (var (name, c, w) in sites)
+        {
+            _scope.WithWorld(w);
+            Func<Vector2, float> ground = StructureGround.At(w, TestRecord.Current);
+            float deck = BridgeLayout.WoodDeckHeight(c, w);
+            Assert.InRange(deck - ground(new Vector2(0f, 0f)), 0.5f, 2f);
+            int bays = BridgeLayout.Bays(c.Width);
+            float half = c.Width * 0.5f;
+            float Along(Vector3 q) => q.x + half;
+            var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
+            var piers = complete.Where(IsPierBlock).Select(p => Mathf.FloorToInt(Along(p.Position) / BridgeLayout.DeckSpan)).Distinct().ToList();
+            var decked = complete.Where(IsFloor).Select(p => Mathf.FloorToInt(Along(p.Position) / BridgeLayout.DeckSpan)).ToHashSet();
+            var opened = Enumerable.Range(1, bays - 2).Where(j => !decked.Contains(j)).ToList();
+            int fallen = 0, beside = 0;
+            for (int seed = 1; seed <= 40; seed++)
+            {
+                foreach (StructurePiece p in BridgeLayout.SolveStone(c, w, seed, TestRecord.Current).Where(IsFallen))
+                {
+                    fallen++;
+                    string what = $"{name} seed {seed}: {p.Prefab} at {p.Position}";
+                    Assert.Contains(p.Prefab, new[] { BridgeLayout.StoneFloorPrefab, BridgeLayout.StonePierBlock, BridgeLayout.StoneArchPrefab });
+                    AssertLiesFallen(p, ground, what);
+                    List<Vector3> corners = Corners(p);
+                    // The nearest it reaches to the crossing's line (0 across it), and its top.
+                    float nearest = corners.Min(q => q.z) > 0f ? corners.Min(q => q.z) : corners.Max(q => q.z) < 0f ? -corners.Max(q => q.z) : 0f;
+                    float top = corners.Max(q => q.y);
+                    if (nearest >= face) beside++;
+                    if (nearest < BridgeLayout.DeckHalfWidth)
+                        Assert.True(top <= deck - BridgeLayout.StoneDeckDepth + 1e-3f, $"{what} reaches {top:F2} under the deck, over the arches' feet");
+                    else if (nearest < face)
+                        Assert.True(top <= deck - BridgeLayout.StoneFloorDepth + 1e-3f, $"{what} reaches {top:F2} under the railing, over the deck's underside");
+                    Assert.True(top <= deck + BridgeLayout.StoneRailOverDeck + 1e-3f, $"{what} reaches {top:F2}, over the railing's top");
+                    if (p.Prefab == BridgeLayout.StoneFloorPrefab)
+                        Assert.True(top <= deck - BridgeLayout.StoneFloorDepth + 1e-3f, $"{what}: a floor reaches {top:F2}, over the deck's underside");
+                    foreach (Vector3 q in corners.Append(p.Position))
+                    {
+                        Assert.InRange(Along(q), BridgeLayout.DeckSpan - 1e-3f, (bays - 1) * BridgeLayout.DeckSpan + 1e-3f);
+                        Assert.False(piers.Any(j => Along(q) > j * BridgeLayout.DeckSpan + 0.01f && Along(q) < (j + 1) * BridgeLayout.DeckSpan - 0.01f)
+                            && Mathf.Abs(q.z) < BridgeLayout.DeckHalfWidth - 0.01f, $"{what} is in a pier");
+                        if (opened.Count > 0)
+                            Assert.False(Along(q) > opened.Min() * BridgeLayout.DeckSpan - BridgeLayout.FairwayClearance + 1e-3f
+                                && Along(q) < (opened.Max() + 1) * BridgeLayout.DeckSpan + BridgeLayout.FairwayClearance - 1e-3f,
+                                $"{what} is in the opening over the river");
+                    }
+                }
+            }
+            Assert.True(fallen > 0, $"{name}: no piece of a low bridge fell");
+            Assert.True(beside > 0, $"{name}: no piece of a low bridge fell beside it");
+        }
+    }
+
+    /// <summary>
+    /// A stone bridge's fallen pieces are its ruin's: fixed by the seed and the crossing (the same twice, other seeds other
+    /// ones), their health worn as every piece of the ruin's. Over a long span, some of the pieces left out fall
+    /// (BridgeLayout.FallenChance), never none and never every one.
+    /// </summary>
+    [Fact]
+    public void AStoneRuinsFallenPiecesAreSeededAndSomeOfThoseLeftOut()
+    {
+        var w = new ValleyWorld { Half = 38f };
+        var c = Valley(w);
+        var complete = BridgeLayout.SolveStoneComplete(c, w, 1, TestRecord.Current);
+        bool Rolled(StructurePiece p) => IsFloor(p) || IsRailing(w, p);
+        int lost = 0, fell = 0, seedsAllFell = 0;
+        var signatures = new HashSet<string>();
+        for (int seed = 1; seed <= 100; seed++)
+        {
+            var ruined = Ruined(c, w, seed);
+            var all = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
+            Assert.Equal(VineOwnerViaductTests.Sig(all), VineOwnerViaductTests.Sig(BridgeLayout.SolveStone(c, w, seed, TestRecord.Current)));
+            var fallen = all.Where(IsFallen).ToList();
+            Assert.All(fallen, p => Assert.InRange(p.HealthFraction, BridgeLayout.LocationDamageMin, BridgeLayout.LocationDamageMax));
+            signatures.Add(VineOwnerViaductTests.Sig(fallen));
+            int left = complete.Count(Rolled) - ruined.Count(Rolled);
+            lost += left;
+            fell += fallen.Count;
+            if (left > 0 && fallen.Count == left) seedsAllFell++;
+        }
+        Assert.True(signatures.Count > 90, $"only {signatures.Count} ways the pieces fell in 100 seeds");
+        float share = fell / (float)lost;
+        Assert.InRange(share, 0.5f * BridgeLayout.FallenChance, BridgeLayout.FallenChance * 1.2f);
+        Assert.True(seedsAllFell < 5, $"every piece left out fell in {seedsAllFell} seeds");
+    }
+
+    /// <summary>The wooden kits lay no fallen pieces: a wooden railed bridge's only debris is a fallen column's pole, and the
+    /// Dvergr wood kit's none.</summary>
+    [Fact]
+    public void AWoodenRuinLaysNoFallenPieces()
+    {
+        var w = new ValleyWorld { Half = 38f };
+        var c = Valley(w);
+        foreach (var kit in new[] { BridgeLayout.Rail, BridgeLayout.Braced })
+            for (int seed = 1; seed <= 40; seed++)
+                Assert.All(BridgeLayout.SolveRailed(c, w, seed, kit, TestRecord.Current).Where(IsFallen), p => Assert.Equal(BridgeLayout.DebrisPrefab, p.Prefab));
+        var mist = new ValleyWorld { Half = 38f, Biome = Heightmap.Biome.Mistlands };
+        var m = Valley(mist);
+        for (int seed = 1; seed <= 40; seed++)
+            Assert.DoesNotContain(DvergrWoodBridge.Solve(m, mist, seed, TestRecord.Current), IsFallen);
+    }
+
+    /// <summary>
+    /// A Dvergr viaduct's ruin: of the iron floors, black marble course, heads and arches it leaves out, some lie fallen on the
+    /// ground under it (BridgeLayout.EmitFallen, the stone kit's rule), each a prefab the ruin left out, lying as a fallen block
+    /// does, under its floors and out of its piers' footings.
+    /// </summary>
+    [Fact]
+    public void AViaductsRuinsFallenPiecesLieOnTheGroundUnderIt()
+    {
+        var valley = new DvergrViaductTests.MistValley();
+        _scope.WithWorld(valley);
+        RoadCrossing v = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), valley, out _, TestRecord.Current)!;
+        Func<Vector2, float> ground = StructureGround.At(valley, TestRecord.Current);
+        var complete = DvergrViaduct.SolveComplete(v, valley, 1, TestRecord.Current);
+        float floors = complete.Where(p => p.Prefab == DvergrViaduct.Floor && p.Kind == StructurePieceKind.ViaductDeck).Max(p => p.Position.y);
+        var footings = complete.Where(p => p.Prefab == DvergrViaduct.Footing).Select(p => new Vector2(p.Position.x, p.Position.z)).ToList();
+        Assert.NotEmpty(footings);
+        var prefabs = new[] { DvergrViaduct.Floor, DvergrViaduct.Block, DvergrViaduct.Arch, DvergrViaduct.HeadLeft, DvergrViaduct.HeadRight };
+        int fallen = 0;
+        for (int seed = 1; seed <= 12; seed++)
+        {
+            var ruined = DvergrViaduct.Solve(v, valley, seed, TestRecord.Current);
+            foreach (StructurePiece p in ruined.Where(IsFallen))
+            {
+                fallen++;
+                Assert.Contains(p.Prefab, prefabs);
+                AssertLiesFallen(p, ground, $"viaduct seed {seed}");
+                foreach (Vector3 q in Corners(p))
+                {
+                    Assert.True(q.y <= floors, $"seed {seed}: {p.Prefab} at {p.Position} reaches {q.y:F2}, over the floors' underside");
+                    Assert.All(footings, f => Assert.True(Vector2.Distance(f, new Vector2(q.x, q.z)) > 0.5f, $"seed {seed}: {p.Prefab} at {p.Position} is in a pier"));
+                }
+            }
+            foreach (string prefab in prefabs)
+                Assert.True(ruined.Count(p => IsFallen(p) && p.Prefab == prefab)
+                    <= complete.Count(p => p.Prefab == prefab) - ruined.Count(p => !IsFallen(p) && p.Prefab == prefab), $"seed {seed}: more {prefab} fallen than left out");
+        }
+        Assert.True(fallen > 0, "no piece of the viaduct fell");
+    }
+
+    /// <summary>
+    /// A bridge's <paramref name="pieces"/> as it is planned (BridgeLayout.DebrisOutOfTheWay): no piece of its debris is in a walker's
+    /// box (RockClearances.Near, the boxes the rock carve keeps open), nor in a Location's footprint
+    /// (RoadLocationProtection.StructureEnters); only debris is moved or left out, every other piece as it was.
+    /// </summary>
+    private static List<StructurePiece> AssertDebrisOutOfTheWay(List<StructurePiece> pieces, WorldGenerator w, string what)
+    {
+        List<StructurePiece> laid = BridgeLayout.DebrisOutOfTheWay(pieces, w, RoadRules.OfNetwork, saved: false);
+        Assert.Equal(pieces.Where(p => !IsFallen(p)), laid.Where(p => !IsFallen(p)));
+        Func<Vector2, float> finished = StructureGround.At(w, RoadRules.OfNetwork);
+        bool Ground(Vector3 at, out float h) { h = finished(new Vector2(at.x, at.z)); return !float.IsNaN(h); }
+        foreach (StructurePiece p in laid.Where(IsFallen))
+        {
+            Assert.Null(RoadLocationProtection.StructureEnters(new[] { p }, Array.Empty<RoadLocationProtection.Targets>(), out _));
+            List<Vector3> corners = Corners(p);
+            foreach (RockClearance box in RockClearances.Near(p.Position, 8f, Ground, out _))
+            {
+                Quaternion back = Quaternion.Inverse(box.Turn);
+                var local = corners.Select(q => back * (q - box.Centre)).ToList();
+                bool apart = local.Max(q => q.x) <= -box.Half.x || local.Min(q => q.x) >= box.Half.x
+                    || local.Max(q => q.y) <= -box.Half.y || local.Min(q => q.y) >= box.Half.y
+                    || local.Max(q => q.z) <= -box.Half.z || local.Min(q => q.z) >= box.Half.z;
+                Assert.True(apart, $"{what}: {p.Prefab} at {p.Position} is in the walker's box at {box.Centre}");
+            }
+        }
+        return laid;
+    }
+
+    /// <summary>A road along z at <paramref name="x"/> under a crossing along x (RoadSpatialGrid), 4 m wide.</summary>
+    private static void RoadUnder(float x, WorldGenerator w)
+    {
+        RoadSpatialGrid.Clear();
+        RoadSpatialGrid.AddRoadPath(new List<Vector2> { new(x, -40f), new(x, 40f) }, 4f, w, RoadRules.Plain);
+    }
+
+    /// <summary>
+    /// A road passing under a stone bridge and under a viaduct: their ruins' fallen pieces (and a fallen column's pole) may lie
+    /// on the road and its verge, but never in the corridor the rock carve keeps open over it (RockClearances); one in it is
+    /// moved out across the road to the corridor's nearer side, not left out, where there is room.
+    /// </summary>
+    [Fact]
+    public void ARuinsDebrisLiesBesideTheCorridorOfARoadUnderItNeverInIt()
+    {
+        var w = new ValleyWorld { Half = 38f };
+        RoadCrossing c = Valley(w);
+        var valley = new DvergrViaductTests.MistValley();
+        _scope.WithWorld(valley);
+        RoadCrossing v = DvergrViaduct.ValleyCrossing(new Vector2(-24f, 0f), new Vector2(24f, 0f), valley, out _, TestRecord.Current)!;
+        var sites = new List<(string name, Func<int, List<StructurePiece>> solve, WorldGenerator w)>
+        {
+            ("stone", seed => BridgeLayout.SolveStone(c, w, seed, TestRecord.Current), w),
+            ("viaduct", seed => DvergrViaduct.Solve(v, valley, seed, TestRecord.Current), valley),
+        };
+        foreach (var (name, solve, world) in sites)
+        {
+            _scope.WithWorld(world);
+            int moved = 0, beside = 0;
+            for (int seed = 1; seed <= 12; seed++)
+            {
+                List<StructurePiece> ruined = solve(seed);
+                StructurePiece? first = ruined.FirstOrDefault(IsFallen);
+                if (first == null) continue;
+                float x = first.Position.x;
+                RoadUnder(x, world);
+                var was = ruined.Where(IsFallen).Select(p => p.Position).ToHashSet();
+                foreach (StructurePiece p in AssertDebrisOutOfTheWay(ruined, world, $"{name} seed {seed}").Where(IsFallen))
+                {
+                    if (!was.Contains(p.Position)) moved++;
+                    // On the road or its verge, 2 m past its 4 m.
+                    if (Mathf.Abs(p.Position.x - x) < 4f) beside++;
+                }
+            }
+            RoadSpatialGrid.Clear();
+            Assert.True(moved > 0, $"{name}: no piece was moved out of the road's corridor");
+            Assert.True(beside > 0, $"{name}: no piece lies on the road beside its corridor");
+        }
+    }
+
+    /// <summary>A Location's footprint keeps a ruin's fallen pieces out (RoadLocationProtection.StructureEnters, every footprint
+    /// kept whole): a piece in it is left out, the bridge and the debris outside it lie as they were.</summary>
+    [Fact]
+    public void ARuinsDebrisIsKeptOutOfALocationsFootprint()
+    {
+        var w = new ValleyWorld { Half = 38f };
+        RoadCrossing c = Valley(w);
+        int kept = 0, left = 0;
+        try
+        {
+            for (int seed = 1; seed <= 12; seed++)
+            {
+                List<StructurePiece> ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
+                StructurePiece? first = ruined.FirstOrDefault(IsFallen);
+                if (first == null) continue;
+                RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(first.Position.x, first.Position.z), 3f) });
+                List<StructurePiece> laid = AssertDebrisOutOfTheWay(ruined, w, $"seed {seed}");
+                Assert.DoesNotContain(first, laid);
+                var was = ruined.Where(IsFallen).ToHashSet();
+                foreach (StructurePiece p in laid.Where(IsFallen))
+                {
+                    Assert.Contains(p, was);
+                    kept++;
+                }
+                left += was.Count - laid.Count(IsFallen);
+            }
+        }
+        finally { RoadLocationProtection.Set(Array.Empty<RoadLocationProtection.Footprint>()); }
+        Assert.True(left > 0, "no piece was left out of the footprint");
+        Assert.True(kept > 0, "no piece outside the footprint was kept");
+    }
+
+    /// <summary>
+    /// A saved bridge (BuiltBridges, laid as its first zone was built) with a road laid under it later: as it is planned again
+    /// (BridgeStructures.PlannedPieces), debris in the road's corridor that an unsaved bridge would move out is left out, and no
+    /// piece moves, so none is carried into another zone than the one it was saved in. Every other piece is as saved.
+    /// </summary>
+    [Fact]
+    public void ASavedRuinsDebrisIsLeftOutOfACorridorNeverMoved()
+    {
+        var w = new ValleyWorld { Half = 38f };
+        RoadCrossing c = Valley(w);
+        _scope.WithWorld(w);
+        int moved = 0;
+        try
+        {
+            for (int seed = 1; seed <= 12; seed++)
+            {
+                BuiltBridges.Reset();
+                RoadSpatialGrid.Clear();
+                List<StructurePiece> ruined = BridgeLayout.SolveStone(c, w, seed, TestRecord.Current);
+                StructurePiece? first = ruined.FirstOrDefault(IsFallen);
+                if (first == null) continue;
+                BuiltBridge built = Assert.IsType<BuiltBridge>(BuiltBridges.Keep(c, ruined, StructureGround.Vertices(w, RoadRules.OfNetwork)));
+                List<StructurePiece> saved = built.PiecesFor(c);
+                RoadUnder(first.Position.x, w);
+                var savedKeys = saved.Select(StructureAppendQueue.Key).ToHashSet();
+                var savedZones = saved.Select(p => ZoneSystem.GetZone(p.Position)).ToHashSet();
+                // What an unsaved bridge's pieces would do: some moved out of the corridor.
+                List<StructurePiece> unsaved = BridgeLayout.DebrisOutOfTheWay(saved, w, RoadRules.OfNetwork, saved: false);
+                moved += unsaved.Count(p => IsFallen(p) && !savedKeys.Contains(StructureAppendQueue.Key(p)));
+
+                List<StructurePiece> planned = BridgeStructures.PlannedPieces(c, w, seed, RoadRules.OfNetwork);
+                string what = $"seed {seed}";
+                Assert.All(planned, p => Assert.True(savedKeys.Contains(StructureAppendQueue.Key(p)), $"{what}: {p.Prefab} moved to {p.Position}"));
+                Assert.All(planned, p => Assert.Contains(ZoneSystem.GetZone(p.Position), savedZones));
+                Assert.Equal(saved.Where(p => !IsFallen(p)).Select(StructureAppendQueue.Key), planned.Where(p => !IsFallen(p)).Select(StructureAppendQueue.Key));
+                // The debris left is the unsaved pass's that stayed where it was saved; the rest is left out.
+                Assert.Equal(unsaved.Where(p => IsFallen(p) && savedKeys.Contains(StructureAppendQueue.Key(p))).Select(StructureAppendQueue.Key),
+                    planned.Where(IsFallen).Select(StructureAppendQueue.Key));
+            }
+        }
+        finally
+        {
+            BuiltBridges.Reset();
+            RoadSpatialGrid.Clear();
+        }
+        Assert.True(moved > 0, "no piece of debris would have moved out of the road's corridor");
     }
 }

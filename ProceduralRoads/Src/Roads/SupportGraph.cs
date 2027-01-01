@@ -37,14 +37,24 @@ public static class SupportGraph
         }
     }
 
-    /// <summary>MaterialType.Wood: the railed bridge kits' posts and decks.</summary>
+    /// <summary>MaterialType.Wood: standard wood build pieces.</summary>
     public static readonly Material Wood = new(100f, 10f, 0.2f, 0.125f);
-    /// <summary>MaterialType.Marble: the black marble pieces.</summary>
-    public static readonly Material Marble = new(1500f, 100f, 0.5f, 0.125f);
-    /// <summary>MaterialType.Stone: a staircase's stone pieces (stone_stair, stone_floor_2x2, stone_wall_2x1, stone_arch).</summary>
+    /// <summary>MaterialType.HardWood: core wood log beams, poles and walls.</summary>
+    public static readonly Material HardWood = new(140f, 10f, 1f / 6f, 0.1f);
+    /// <summary>MaterialType.Stone: stone blocks, slabs, arches and stairs.</summary>
     public static readonly Material Stone = new(1000f, 100f, 1f, 0.125f);
-    /// <summary>MaterialType.Iron: iron_floor_2x2, iron_wall_2x2.</summary>
+    /// <summary>MaterialType.Iron: iron grates, wood-iron beams/poles, and Dvergr iron-core pieces.</summary>
     public static readonly Material Iron = new(1500f, 20f, 1f / 13f, 1f / 13f);
+    /// <summary>MaterialType.Marble: black marble pieces.</summary>
+    public static readonly Material Marble = new(1500f, 100f, 0.5f, 0.125f);
+    /// <summary>MaterialType.Ashstone: Ashlands grausten masonry pieces.</summary>
+    public static readonly Material Ashstone = new(2000f, 100f, 1f / 3f, 0.1f);
+    /// <summary>MaterialType.Ancient: flametal and ancient fortress pieces.</summary>
+    public static readonly Material Ancient = new(5000f, 100f, 0.25f, 1f / 15f);
+    /// <summary>MaterialType.Ice: Deep North ice block pieces.</summary>
+    public static readonly Material Ice = new(1000f, 100f, 1f / 3f, 0.125f);
+    /// <summary>MaterialType.Timberwood: Deep North stave/timberwood pieces.</summary>
+    public static readonly Material Timberwood = new(200f, 10f, 0.2f, 1f / 13f);
 
     /// <summary>The 0.1 m WearNTear adds to every distance it charges.</summary>
     public const float DistanceMargin = 0.1f;

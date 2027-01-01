@@ -118,6 +118,22 @@ public class OwnerLiteralTests
         new("Mistlands ridge depth 4 m", "Roads/RoadRidges.cs", "TrenchMinDepth = 4f", Why.Unrelated, "the global depth at which a trench's worst point makes it one at any length, a different rule"),
         new("Mistlands ridge depth 4 m", "Roads/RoadStairRuns.Feet.cs", "FootRidgeLength = 4f", Why.Unrelated, "a length of a stair foot's approach, not a depth"),
         new("support growth 0.15 m", "Roads/RoadEarthworkNoise.cs", "FlatGround = 0.15f", Why.Unrelated, "a natural slope (rise over run) that counts as flat for the fill spread"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "LitChance = 0.85f", Why.Unrelated, "clutter light-source lit probability, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "MaxHealth = 0.85f", Why.Unrelated, "clutter weathered piece max health share, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "OptionalChance = 0.85f", Why.Unrelated, "clutter optional prop spawn chance, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "Y = 0.85f", Why.Unrelated, "clutter pole or torch local vertical offset in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "Along = -0.85f", Why.Unrelated, "clutter piece along-road offset in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "Across = 0.85f", Why.Unrelated, "clutter piece across-road offset in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "(0.85f, false)", Why.Unrelated, "clutter prefab fallback horizontal clearance radius in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "EdgeOffset = 0.85f", Why.Unrelated, "clutter roadside setback outside the travel corridor in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "Radius = 0.85f", Why.Unrelated, "clutter explicit piece clearance radius in metres, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterCatalog.cs", "Weight = 0.85f", Why.Unrelated, "clutter rule selection weight, not a road paint ratio"),
+        new("paint edge ratio 0.85", "Roads/RoadClutterConfig.cs", "ClutterDensity.Normal => 0.85f", Why.Unrelated, "Normal density clutter spacing multiplier, not a road paint ratio"),
+        new("step 0.2 m", "Roads/RoadClutterCatalog.cs", "MaxCrossSlope = 0.20f", Why.Unrelated, "clutter maximum shoulder cross-slope grade, not a stair step height"),
+        new("sea level 30", "Roads/RoadClutterCatalog.cs", "Yaw = 30f", Why.Unrelated, "clutter prop rotation angle in degrees, not sea level"),
+        new("sea level 30", "Roads/RoadClutterCatalog.cs", "Yaw = -30f", Why.Unrelated, "clutter prop rotation angle in degrees, not sea level"),
+        new("deep water 28", "Roads/RoadClutterCatalog.cs", "Any = 28f", Why.Unrelated, "clutter minimum spacing in metres from any other clutter, not deep water"),
+        new("paint edge ratio 0.85", "Debug/RoadClutterGallery.Debug.cs", "groundY + 0.85f", Why.Unrelated, "vertical offset of a 2 m gallery lane header pole, not a road paint ratio"),
 
         // ---- Known duplicates: the number is written again; fold each onto its owner and delete its entry ----
     };

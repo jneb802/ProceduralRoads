@@ -1326,17 +1326,19 @@ public static partial class RoadNetworkGenerator
         }
         // Its bridges are in the network only once all of it is: what they lack is told then.
         BridgeStructures.HoldTelling = true;
+        HashSet<Vector2s> reached;
         try
         {
             RoadNetworkPersistence.EnsureMetadataInstance();
             // Published with the zones it owes work, its structures' included (ManualRoads.ZonesReached): the bake and the
             // clearing record take its scope from there (RoadSpatialGrid.ZonesChangedSince).
+            reached = ManualRoads.ZonesReached(append, crossings, rules);
             RoadSpatialGrid.CommitAppend(append.WithFills, expectedVersion, intoLocationPlans: append.IntoLocation,
                 cuts: new (IReadOnlyList<Vector3>, float)[]
                 {
                     (append.StairCuts, StairLayout.CutWidth), (append.Ground.Cuts, CrossingGround.CutWidth),
                 },
-                raised: append.Ground.Raised, reached: ManualRoads.ZonesReached(append, crossings, rules), built: BuildAndRecord);
+                raised: append.Ground.Raised, reached: reached, built: BuildAndRecord);
         }
         catch
         {
@@ -1346,6 +1348,10 @@ public static partial class RoadNetworkGenerator
         }
         finally { BridgeStructures.HoldTelling = false; }
         m_networkDirty = true; // In the network, saved in full; a loaded network stays loaded.
+        // The clutter the road or its structures now stand on: every zone it reaches and its structures' walks reach.
+        var clutterScope = new HashSet<Vector2s>(reached);
+        if (walkedZones != null) clutterScope.UnionWith(walkedZones);
+        RoadClutterManager.ReconcileAfterNetworkChange(rules, clutterScope);
         if (explored.Count > 0)
             Log.LogWarning(ManualRoads.ExploredZonesWarning(explored));
         if (walkedZones != null) VegetationClearing.Reached(walkedZones);
@@ -1427,6 +1433,7 @@ public static partial class RoadNetworkGenerator
             StructureGround.Rebuild();
             StructurePlans.InvalidatePlans();
             RoadClearAreaManager.ClearCache();
+            RoadClutterManager.InvalidateIndex();
             IslandNetworkChanged();
         }
     }

@@ -144,9 +144,9 @@ public class VineOwnerPinTests
         Assert.True(hits.Count == 0, "Vines are made by their one owner (Vines.Hang, docs/OWNERS.md ornaments):\n" + string.Join("\n", hits));
     }
 
-    /// <summary>The owner's callers: the viaduct's piers and black marble's supports, and no other.</summary>
+    /// <summary>The owner's callers: the viaduct's piers, black marble's supports and roadside clutter (its packs' vine pieces and the planner's flush ornament), and no other.</summary>
     [Fact]
-    public void TheOwnersCallersAreTheViaductAndTheStaircasesSupports()
+    public void TheOwnersCallersAreTheViaductTheStaircasesSupportsAndRoadsideClutter()
     {
         string root = System.IO.Path.Combine(OwnersDocTests.RepoRoot(), "ProceduralRoads", "Src");
         var callers = new SortedSet<string>(StringComparer.Ordinal);
@@ -156,6 +156,18 @@ public class VineOwnerPinTests
             string rel = Rel(root, file);
             if (rel != "Roads/Vines.cs" && call.IsMatch(OwnerLiteralTests.Code(System.IO.File.ReadAllText(file)))) callers.Add(rel);
         }
-        Assert.Equal(new[] { "Roads/DvergrViaduct.cs", "Roads/StairSupport.cs" }, callers);
+        Assert.Equal(new[] { "Roads/DvergrViaduct.cs", "Roads/RoadClutterCatalog.cs", "Roads/RoadClutterPlanner.cs", "Roads/StairSupport.cs" }, callers);
+    }
+
+    /// <summary>A vine is dressing: its structure is held back by the zone its origin hangs in, never by a zone its box reaches
+    /// across a border (its bounds are not measured, <see cref="BuriedPieces.BoundsOf"/>).</summary>
+    [Fact]
+    public void AVineHoldsItsStructureBackByItsOriginsZoneAlone()
+    {
+        StructurePiece vine = Vines.OnFace(new Vector2(RoadConstants.HalfZoneSize - 0.2f, 0f), 40f, 0f);
+        Assert.False(BuriedPieces.BoundsOf(vine.Prefab, out _, out _));
+        var zones = new HashSet<Vector2s>();
+        StructurePlans.HeldZones(vine, zones);
+        Assert.Equal(new[] { ZoneSystem.GetZone(vine.Position) }, zones);
     }
 }

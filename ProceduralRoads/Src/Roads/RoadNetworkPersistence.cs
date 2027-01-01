@@ -64,6 +64,9 @@ public static class RoadNetworkPersistence
     /// <summary>The crossing sites whose first zone was built: their pieces and the ground they stand on (BuiltBridges).</summary>
     private static readonly int BuiltBridgesHash = "ProceduralRoads_BuiltBridges".GetStableHashCode();
 
+    /// <summary>The opt-in road clutter's zone decisions and groups (RoadClutterState): saved on the server, never sent.</summary>
+    private static readonly int ClutterHash = "ProceduralRoads_Clutter".GetStableHashCode();
+
     /// <summary>The staircases whose first zone was built: the pieces their kit laid and the ground they stand on (BuiltStairs).</summary>
     private static readonly int BuiltStairsHash = "ProceduralRoads_BuiltStairs".GetStableHashCode();
 
@@ -365,9 +368,18 @@ public static class RoadNetworkPersistence
         {
             WriteRecord(metadataZdo, BuiltBridgesHash, BuiltBridges.Serialize);
             WriteRecord(metadataZdo, BuiltStairsHash, BuiltStairs.Serialize);
+            // Written once it holds anything: a world that never had clutter saves no clutter record, and one that had
+            // it saves its state each time, an emptied one included.
+            if (RoadClutterState.Dirty || s_kept.ContainsKey(ClutterHash) || metadataZdo.GetByteArray(ClutterHash, null) != null)
+                WriteRecord(metadataZdo, ClutterHash, RoadClutterState.Serialize);
         }
         WriteRecord(metadataZdo, PlacedLocationsHash, PlacedLocations.Serialize);
     }
+
+    /// <summary>Whether road clutter may be planned into zones this session: not on a network a released build saved
+    /// (<see cref="AllowsNetworkChanges"/>), nor while the saved clutter record could not be read (kept as it was,
+    /// <see cref="ReadOrKeep"/>): what is planned then would never be saved.</summary>
+    internal static bool ClutterMayBeAdded => AllowsNetworkChanges && !s_kept.ContainsKey(ClutterHash);
 
     /// <summary>
     /// Save only the zones that have their bridge pieces, and the crossings when
@@ -564,6 +576,7 @@ public static class RoadNetworkPersistence
                 // Unread, no walk on is kept clear (a client is sent none: only the server clears rock).
                 ReadOrKeep(source, WalkOnHash, "walk-on corridors", WalkOn.Load, WalkOn.Reset);
                 ReadOrKeep(source, BuiltBridgesHash, "built bridges", BuiltBridges.Load, BuiltBridges.Reset);
+                ReadOrKeep(source, ClutterHash, "road clutter", RoadClutterState.Load, RoadClutterState.Reset);
                 // After the staircases, whose reset forgets them.
                 ReadOrKeep(source, BuiltStairsHash, "built staircases", BuiltStairs.Load, BuiltStairs.Reset);
                 // Re-index dressed support standing cells now that BuiltStairs is loaded.
@@ -593,6 +606,7 @@ public static class RoadNetworkPersistence
                 PlacedLocations.Reset();
                 StairStructures.Reset();
                 BuiltBridges.Reset();
+                RoadClutterState.Reset();
                 BuiltStairs.Reset();
                 RoadNetworkGenerator.RestoreReachedLocations();
                 LastLoadUnreadable = true;
@@ -1174,7 +1188,7 @@ public static class RoadNetworkPersistence
 /// The staged queue's saved record (ProceduralRoads_StagedQueue; RoadNetworkPersistence.SaveStagedQueue and
 /// LoadStagedQueue): what a save holds of a first load's islands left for later, so a reload finishes them as the run began
 /// them. Never sent to peers. Format 1, little-endian (BinaryWriter): the format; the saved network's version
-/// (RoadSpatialGrid.RoadNetworkVersion, another one at load = a stale record); every RoadRules setting by name, its value as
+/// (RoadSpatialGrid.RoadNetworkVersion, another one at load = a stale record); every RoadRules setting by name (road clutter only when on), its value as
 /// invariant text (<see cref="WriteRules"/>); the chosen list's length; each waiting island (its number in the chosen order,
 /// its centre and cell count to find it again, its pitch share, its destinations and its replacements' pool); the numbers
 /// of the islands that failed; the zones players explored while islands waited (StagedIslands' explored set). An empty array
@@ -1228,6 +1242,13 @@ internal sealed class StagedQueueRecord
         Enum e => Convert.ToInt64(e, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture),
         LocationNames names => string.Join(",", System.Linq.Enumerable.OrderBy(names.Names, n => n, StringComparer.Ordinal)),
         RoadNetworkGenerator.ArrivalRung[] rungs => string.Join(",", System.Linq.Enumerable.Select(rungs, r => ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        RoadClutterConfig clutter => string.Join("|",
+            clutter.Enabled ? "true" : "false",
+            ((int)clutter.Density).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            clutter.AllowArches ? "true" : "false",
+            clutter.AllowLights ? "true" : "false",
+            clutter.AllowSigns ? "true" : "false",
+            clutter.DisabledIds ?? ""),
         _ => throw new InvalidOperationException($"a road setting of type {value.GetType().Name} has no saved text"),
     };
 
@@ -1243,6 +1264,23 @@ internal sealed class StagedQueueRecord
         if (type == typeof(RoadNetworkGenerator.ArrivalRung[]))
             return text.Length == 0 ? Array.Empty<RoadNetworkGenerator.ArrivalRung>()
                 : System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(text.Split(','), r => (RoadNetworkGenerator.ArrivalRung)int.Parse(r, invariant)));
+        if (type == typeof(RoadClutterConfig))
+        {
+            string[] parts = text.Split(new[] { '|' }, 6);
+            if (parts.Length != 6) throw new InvalidDataException($"a road clutter setting of \"{text}\"");
+            bool ParseBool(string s) => s == "true" ? true : s == "false" ? false : throw new InvalidDataException($"a setting of \"{s}\"");
+            int densityRaw = int.Parse(parts[1], System.Globalization.NumberStyles.Integer, invariant);
+            if (!Enum.IsDefined(typeof(ClutterDensity), densityRaw)) throw new InvalidDataException($"a clutter density of \"{parts[1]}\"");
+            return new RoadClutterConfig
+            {
+                Enabled = ParseBool(parts[0]),
+                Density = (ClutterDensity)densityRaw,
+                AllowArches = ParseBool(parts[2]),
+                AllowLights = ParseBool(parts[3]),
+                AllowSigns = ParseBool(parts[4]),
+                DisabledIds = parts[5],
+            };
+        }
         throw new InvalidDataException($"a road setting of type {type.Name} has no saved text");
     }
 
@@ -1275,13 +1313,21 @@ internal sealed class StagedQueueRecord
     /// saves them, the one canonical form of a run's rules (<see cref="RulesHash"/>).</summary>
     private static void WriteRules(BinaryWriter w, RoadRules rules)
     {
-        w.Write(Settings.Length);
-        foreach (var setting in Settings)
+        var written = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Where(Settings,
+            s => OmittedDefault(s) is not object omitted || !Equals(s.GetValue(rules), omitted)));
+        w.Write(written.Count);
+        foreach (var setting in written)
         {
             w.Write(setting.Name);
             w.Write(Text(setting.GetValue(rules)!));
         }
     }
+
+    /// <summary>The value at which a setting is left out of the record (null: always written): road clutter off, as it lays
+    /// no road (RoadRules.LaysTheSame leaves it out too). With clutter off the record holds exactly the settings that lay
+    /// roads, and a record without it reads as clutter off.</summary>
+    private static object? OmittedDefault(System.Reflection.PropertyInfo setting) =>
+        setting.PropertyType == typeof(RoadClutterConfig) ? RoadClutterConfig.Default : null;
 
     /// <summary>The hash of <paramref name="rules"/> in their saved form (<see cref="WriteRules"/>, FNV-1a): equal for runs whose
     /// saved settings are equal. A staged island's checkpoint is stamped with it (CheckpointStore) and read back only under the same.</summary>
@@ -1333,7 +1379,12 @@ internal sealed class StagedQueueRecord
         object rules = RoadRules.Default with { };
         foreach (var setting in Settings)
         {
-            if (!values.TryGetValue(setting.Name, out string? text)) throw new RulesMismatch($"the saved run has no {setting.Name} setting");
+            if (!values.TryGetValue(setting.Name, out string? text))
+            {
+                if (OmittedDefault(setting) is not object omitted) throw new RulesMismatch($"the saved run has no {setting.Name} setting");
+                setting.SetValue(rules, omitted);
+                continue;
+            }
             values.Remove(setting.Name);
             object value;
             try { value = Value(setting.PropertyType, text); }

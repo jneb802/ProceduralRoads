@@ -146,7 +146,8 @@ public sealed class BiomeRulesSnapshotTests : IDisposable
         return $"line={StairKit.ForLine(line, (x, z) => flat.GetBiome(x, z)).Name}"
             + $" mistKit={StairKit.MistlandsKitBelongs(b)} stoneOverWood={StairKit.StoneOverWoodBelongs(b)}"
             + $" dvergr={BridgeStructures.Fits(BridgeStructures.Kit.DvergrWood, bridge, flat, TestRecord.Current)} rail={BridgeStructures.Fits(BridgeStructures.Kit.WoodRail, bridge, flat, TestRecord.Current)}"
-            + $" stoneBelongs={BridgeStructures.StoneBelongs(bridge, flat)} vines={RoadRules.For(b).Vines}";
+            + $" stoneBelongs={BridgeStructures.StoneBelongs(bridge, flat)} vines={RoadRules.For(b).Vines}"
+            + $" clutter={RoadRules.For(b).ClutterSets} worn={RoadRules.For(b).ClutterWorn}";
     }
 
     private static string Looks(Heightmap.Biome b) =>

@@ -11,8 +11,9 @@ namespace ProceduralRoads;
 /// (<see cref="Hang"/>). Each caller keeps its own pattern (the viaduct's piers, a staircase's supports) and its own values
 /// where they differ (the ground clearance: <see cref="ViaductGroundClear"/>, <see cref="StairGroundClear"/>); a vine is
 /// dressing: rolled from the caller's keyed rolls, hung after the support rule has read the structure, never read by it.
-/// Hung today by the Dvergr viaduct (<see cref="DvergrViaduct"/>) and black marble staircases (<see cref="StairSupport"/>: its
-/// cornice columns and its walls); stone staircases and the other bridge kits hang none (<see cref="StairKit.Vines"/>).
+/// Hung today by the Dvergr viaduct (<see cref="DvergrViaduct"/>), black marble staircases (<see cref="StairSupport"/>: its
+/// cornice columns and its walls) and roadside clutter (<see cref="RoadClutterCatalog"/>'s vine pieces and the planner's flush
+/// ornament, <see cref="RoadClutterPlanner"/>); stone staircases and the other bridge kits hang none (<see cref="StairKit.Vines"/>).
 /// </summary>
 internal static class Vines
 {
@@ -20,6 +21,10 @@ internal static class Vines
     /// about its origin, its leaves 2.3 x 2.4 m on its local -z side. Hung with its origin on a stone face, local +z into the
     /// stone, as vanilla's are, so its box reaches into the stone it hangs from.</summary>
     public const string Prefab = "vines";
+
+    /// <summary>Whether <paramref name="prefab"/> names the vine: how a caller that holds a piece by its prefab (roadside
+    /// clutter) tells a vine it hung from the stone it hangs on.</summary>
+    public static bool Is(string prefab) => string.Equals(prefab, Prefab, System.StringComparison.Ordinal);
 
     /// <summary>A curtain is there at the vanilla viaduct's 40 % (Mistlands_Viaduct1 GameObject/pillar/vines .. vines (7),
     /// RandomSpawn 40 each; Mistlands_Viaduct2's the same): each of a pier's eight, and each of a staircase's.</summary>

@@ -361,4 +361,70 @@ public class BuriedPiecesTests : IDisposable
         Assert.True(left == railed, FormattableString.Invariant($"its side beside the buried floor at z {buriedZ} {(left ? "railed" : "open")}"));
         Assert.Contains(railing, p => Mathf.Abs(p.Position.x - 2f) < 0.3f);
     }
+
+    [Fact]
+    public void VanillaCatalogCoversAllNineMaterialsStructuralAndDecorationPieces()
+    {
+        Assert.True(BuriedPieces.MeasuredCount >= 800, $"Expected >= 800 measured vanilla prefabs, got {BuriedPieces.MeasuredCount}");
+
+        // Verify exact Valheim 1.0.32 WearNTear.GetMaterialProperties for all 9 materials
+        Assert.Equal((100f, 10f, 0.2f, 0.125f), (SupportGraph.Wood.Max, SupportGraph.Wood.Min, SupportGraph.Wood.HorizontalLoss, SupportGraph.Wood.VerticalLoss));
+        Assert.Equal((140f, 10f, 1f / 6f, 0.1f), (SupportGraph.HardWood.Max, SupportGraph.HardWood.Min, SupportGraph.HardWood.HorizontalLoss, SupportGraph.HardWood.VerticalLoss));
+        Assert.Equal((1000f, 100f, 1f, 0.125f), (SupportGraph.Stone.Max, SupportGraph.Stone.Min, SupportGraph.Stone.HorizontalLoss, SupportGraph.Stone.VerticalLoss));
+        Assert.Equal((1500f, 20f, 1f / 13f, 1f / 13f), (SupportGraph.Iron.Max, SupportGraph.Iron.Min, SupportGraph.Iron.HorizontalLoss, SupportGraph.Iron.VerticalLoss));
+        Assert.Equal((1500f, 100f, 0.5f, 0.125f), (SupportGraph.Marble.Max, SupportGraph.Marble.Min, SupportGraph.Marble.HorizontalLoss, SupportGraph.Marble.VerticalLoss));
+        Assert.Equal((2000f, 100f, 1f / 3f, 0.1f), (SupportGraph.Ashstone.Max, SupportGraph.Ashstone.Min, SupportGraph.Ashstone.HorizontalLoss, SupportGraph.Ashstone.VerticalLoss));
+        Assert.Equal((5000f, 100f, 0.25f, 1f / 15f), (SupportGraph.Ancient.Max, SupportGraph.Ancient.Min, SupportGraph.Ancient.HorizontalLoss, SupportGraph.Ancient.VerticalLoss));
+        Assert.Equal((1000f, 100f, 1f / 3f, 0.125f), (SupportGraph.Ice.Max, SupportGraph.Ice.Min, SupportGraph.Ice.HorizontalLoss, SupportGraph.Ice.VerticalLoss));
+        Assert.Equal((200f, 10f, 0.2f, 1f / 13f), (SupportGraph.Timberwood.Max, SupportGraph.Timberwood.Min, SupportGraph.Timberwood.HorizontalLoss, SupportGraph.Timberwood.VerticalLoss));
+
+        // Verify representative structural prefabs across all 8 biomes and materials
+        var expectedStructural = new (string Prefab, float MaxSupport)[]
+        {
+            ("wood_pole_log_4", SupportGraph.HardWood.Max),
+            ("wood_log_26", SupportGraph.HardWood.Max),
+            ("wood_log_45", SupportGraph.HardWood.Max),
+            ("woodiron_pole", SupportGraph.Iron.Max),
+            ("woodiron_beam", SupportGraph.Iron.Max),
+            ("darkwood_beam", SupportGraph.Wood.Max),
+            ("darkwood_beam_45", SupportGraph.Wood.Max),
+            ("stone_wall_4x2", SupportGraph.Stone.Max),
+            ("Piece_grausten_floor_2x2", SupportGraph.Ashstone.Max),
+            ("Piece_grausten_pillarbase_tapered", SupportGraph.Ashstone.Max),
+            ("Piece_grausten_pillar_arch", SupportGraph.Ashstone.Max),
+            ("stave_pole_4m", SupportGraph.Timberwood.Max),
+            ("stave_beam_67", SupportGraph.Timberwood.Max),
+            ("piece_icecube", SupportGraph.Ice.Max),
+            ("Ashlands_Pillar4", SupportGraph.Ancient.Max),
+        };
+        foreach (var (prefab, expectedMax) in expectedStructural)
+        {
+            Assert.True(BuriedPieces.DataOf(prefab, out BuriedPieces.Measured m), $"Missing {prefab}");
+            Assert.True(m.Material.HasValue, $"Expected structural material on {prefab}");
+            Assert.Equal(expectedMax, m.Material!.Value.Max);
+            Assert.True(m.Min.x <= m.Max.x && m.Min.y <= m.Max.y && m.Min.z <= m.Max.z, $"Invalid bounds on {prefab}");
+        }
+
+        // Verify pitched beams have valid PitchedBox[] arrays
+        foreach (string pitchedPrefab in new[] { "wood_log_26", "wood_log_45", "darkwood_beam_26", "darkwood_beam_45", "wood_beam_45", "stave_beam_67" })
+        {
+            Assert.True(BuriedPieces.DataOf(pitchedPrefab, out BuriedPieces.Measured pm) && pm.Pitched != null && pm.Pitched.Length > 0,
+                $"Expected PitchedBox[] on {pitchedPrefab}");
+        }
+
+        // Non-supporting decorations have measured bounds for burial/GetPrefabBounds, but null Material
+        foreach (string decor in new[] { "piece_groundtorch_mist", "piece_dvergr_lantern", "crystal_wall_1x1", "dverger_demister" })
+        {
+            Assert.True(BuriedPieces.Known(decor), $"Expected {decor} in BuriedPieces");
+            Assert.True(BuriedPieces.BoundsOf(decor, out Vector3 min, out Vector3 max));
+            Assert.True(min.x < max.x && min.y < max.y && min.z < max.z);
+            Assert.True(BuriedPieces.DataOf(decor, out BuriedPieces.Measured dm) && !dm.Material.HasValue,
+                $"Decoration {decor} must have null Material");
+        }
+
+        // Verify existing s_measured overrides remain bit-exact (e.g. blackmarble_2x2_enforced stays Marble as in built-in viaduct)
+        Assert.True(BuriedPieces.DataOf("blackmarble_2x2_enforced", out BuriedPieces.Measured bmEnf));
+        Assert.Equal(SupportGraph.Marble.Max, bmEnf.Material!.Value.Max);
+        Assert.True(BuriedPieces.DataOf("wood_stair", out BuriedPieces.Measured ws) && !ws.Material.HasValue);
+    }
 }

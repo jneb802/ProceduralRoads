@@ -17,7 +17,23 @@ public class GenerationConfigurationTests
     {
         using var config = new TestConfig();
         var keys = config.File.Keys.Select(k => k.Section + "." + k.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        Assert.Equal(new[] { "Locations.CustomLocations", "Locations.ExcludedDestinationBiomes", "Locations.RequiredLocations", "Roads.GenerateAllRoadsFirst", "Roads.IslandRoadPercentage", "Roads.IslandSelectionMode", "Roads.WorldDestinationBudget", "Structures.Weathered" }, keys);
+        Assert.Equal(new[]
+        {
+            "Locations.CustomLocations",
+            "Locations.ExcludedDestinationBiomes",
+            "Locations.RequiredLocations",
+            "RoadClutter.ClutterAllowArches",
+            "RoadClutter.ClutterAllowLights",
+            "RoadClutter.ClutterAllowSigns",
+            "RoadClutter.ClutterDensity",
+            "RoadClutter.ClutterDisabledIds",
+            "RoadClutter.RoadClutter",
+            "Roads.GenerateAllRoadsFirst",
+            "Roads.IslandRoadPercentage",
+            "Roads.IslandSelectionMode",
+            "Roads.WorldDestinationBudget",
+            "Structures.Weathered",
+        }, keys);
     }
 
     /// <summary>The settings decided away before release are not bound (an old config's entry is an ignored orphan): the search
@@ -52,6 +68,12 @@ public class GenerationConfigurationTests
         ProceduralRoadsPlugin.WeatheredStructures.Value = false;
         Assert.False(RoadRules.Default.GenerateAllRoadsFirst);
         ProceduralRoadsPlugin.GenerateAllRoadsFirst.Value = ProceduralRoadsPlugin.Toggle.On;
+        ProceduralRoadsPlugin.RoadClutter.Value = true;
+        ProceduralRoadsPlugin.ClutterDensity.Value = ClutterDensity.Sparse;
+        ProceduralRoadsPlugin.ClutterAllowArches.Value = true;
+        ProceduralRoadsPlugin.ClutterAllowLights.Value = true;
+        ProceduralRoadsPlugin.ClutterAllowSigns.Value = false;
+        ProceduralRoadsPlugin.ClutterDisabledIds.Value = "vanilla.milepost_wood,vanilla.stone_cairn";
         var rules = ProceduralRoadsPlugin.Configured(RoadRules.Default);
         Assert.Equal(LocationNames.Parse("Port,port"), rules.RequiredLocations);
         Assert.Equal(71, rules.IslandRoadPercentage);
@@ -59,6 +81,12 @@ public class GenerationConfigurationTests
         Assert.Equal(IslandSelectionMode.LargestFirst, rules.IslandSelection);
         Assert.False(rules.Weathered);
         Assert.True(rules.GenerateAllRoadsFirst);
+        Assert.True(rules.Clutter.Enabled);
+        Assert.Equal(ClutterDensity.Sparse, rules.Clutter.Density);
+        Assert.True(rules.Clutter.AllowArches);
+        Assert.True(rules.Clutter.AllowLights);
+        Assert.False(rules.Clutter.AllowSigns);
+        Assert.Equal("vanilla.milepost_wood,vanilla.stone_cairn", rules.Clutter.DisabledIds);
         Assert.Equal(Heightmap.Biome.Swamp, rules.ExcludedBiomes);
         Assert.False(rules.Allows(Heightmap.Biome.Swamp));
         Assert.True(rules.Allows(Heightmap.Biome.AshLands));
@@ -71,6 +99,7 @@ public class GenerationConfigurationTests
             ExcludedBiomes = RoadRules.Default.ExcludedBiomes, CustomLocations = RoadRules.Default.CustomLocations,
             RequiredLocations = RoadRules.Default.RequiredLocations, Weathered = RoadRules.Default.Weathered,
             GenerateAllRoadsFirst = RoadRules.Default.GenerateAllRoadsFirst,
+            Clutter = RoadRules.Default.Clutter,
         });
         // An island alone takes the whole budget it is given.
         Assert.Equal(600, RoadNetworkSelection.Quota(10_000_000, RoadNetworkSelection.Weight(10_000_000), 1,

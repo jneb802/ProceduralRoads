@@ -28,5 +28,11 @@ internal sealed class TestConfig : IDisposable
         ProceduralRoadsPlugin.RequiredLocations = null!;
         ProceduralRoadsPlugin.WeatheredStructures = null!;
         ProceduralRoadsPlugin.GenerateAllRoadsFirst = null!;
+        ProceduralRoadsPlugin.RoadClutter = null!;
+        ProceduralRoadsPlugin.ClutterDensity = null!;
+        ProceduralRoadsPlugin.ClutterAllowArches = null!;
+        ProceduralRoadsPlugin.ClutterAllowLights = null!;
+        ProceduralRoadsPlugin.ClutterAllowSigns = null!;
+        ProceduralRoadsPlugin.ClutterDisabledIds = null!;
     }
 }

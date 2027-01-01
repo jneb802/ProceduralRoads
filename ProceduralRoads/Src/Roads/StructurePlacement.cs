@@ -32,9 +32,15 @@ public static class StructurePlacement
     /// live objects.
     /// The one owner of placing pieces into zones, and whether a zone's structure is started (docs/OWNERS.md).
     /// </summary>
-    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules) =>
-        SpawnInZone(zoneID, mode == ZoneSystem.SpawnMode.Ghost, rules,
-            regenerating: mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost);
+    public static int OnZoneSpawned(Vector2s zoneID, ZoneSystem.SpawnMode mode, RoadRules rules)
+    {
+        bool ghost = mode == ZoneSystem.SpawnMode.Ghost;
+        bool regenerating = mode == ZoneSystem.SpawnMode.Full || mode == ZoneSystem.SpawnMode.Ghost;
+        int structures = SpawnInZone(zoneID, ghost, rules, regenerating: regenerating);
+        // Separate clutter batch: a road-only zone with no bridge/stair plan still emits its reserved clutter.
+        int clutter = RoadClutterPlacement.OnZoneSpawned(zoneID, mode, rules);
+        return structures + clutter;
+    }
 
     /// <summary>
     /// Spawn a zone's plans as ZDOs only, for a zone the server has generated
@@ -316,53 +322,67 @@ public static class StructurePlacement
                 continue;
             }
 
-            if (ghost)
-                ZNetView.StartGhostInit();
-
-            GameObject? go = null;
-            try
+            bool withZdo = Emit(prefab, piece.Position, Rotation(piece), piece.HealthFraction, ghost, dropWithoutZdo: false, (go, zdo) =>
             {
-                Quaternion rotation = Rotation(piece);
-                go = Object.Instantiate(prefab, piece.Position, rotation);
-
-                ZNetView nview = go.GetComponent<ZNetView>();
-                ZDO? zdo = nview != null ? nview.GetZDO() : null;
-                if (zdo != null)
+                emitted?.Add(piece);
+                if (loose is var (looseKey, looseValue)) zdo.Set(looseKey, looseValue);
+                else zdo.Set(MarkerHash, 1);
+                if (appendKey != null) zdo.Set(StructurePlans.AppendKeyHash, appendKey);
+                // A viaduct pier's rock at its own scale, as the vanilla viaduct sets its rocks': the
+                // prefab syncs its initial scale (ZNetView.m_syncInitialScale), read back from the ZDO on every load.
+                if (StructurePiece.Scaled(piece.Prefab) && piece.Scale != 1f)
                 {
-                    emitted?.Add(piece);
-                    if (loose is var (looseKey, looseValue)) zdo.Set(looseKey, looseValue);
-                    else zdo.Set(MarkerHash, 1);
-                    if (appendKey != null) zdo.Set(StructurePlans.AppendKeyHash, appendKey);
-                    // A viaduct pier's rock at its own scale, as the vanilla viaduct sets its rocks': the
-                    // prefab syncs its initial scale (ZNetView.m_syncInitialScale), read back from the ZDO on every load.
-                    if (StructurePiece.Scaled(piece.Prefab) && piece.Scale != 1f)
-                    {
-                        var scale = new Vector3(piece.Scale, piece.Scale, piece.Scale);
-                        go.transform.localScale = scale;
-                        zdo.Set(ZDOVars.s_scaleHash, scale);
-                    }
-                    WearNTear wearNTear = go.GetComponent<WearNTear>();
-                    if (wearNTear != null)
-                    {
-                        zdo.Set("health", wearNTear.m_health * piece.HealthFraction);
-                        ShowHealth(wearNTear, piece.HealthFraction);
-                    }
+                    var scale = new Vector3(piece.Scale, piece.Scale, piece.Scale);
+                    go.transform.localScale = scale;
+                    zdo.Set(ZDOVars.s_scaleHash, scale);
                 }
-
-                if (appendKey != null && zdo == null)
-                    throw new System.InvalidOperationException($"Bridge append produced no ZDO for {piece.Prefab}");
-                spawned++;
-            }
-            finally
-            {
-                if (ghost)
-                {
-                    if (go != null) Object.Destroy(go);
-                    ZNetView.FinishGhostInit();
-                }
-            }
+            });
+            if (appendKey != null && !withZdo)
+                throw new System.InvalidOperationException($"Bridge append produced no ZDO for {piece.Prefab}");
+            spawned++;
         }
         return spawned;
+    }
+
+    /// <summary>
+    /// The one step that puts a piece's object out, for the network's structures and its roadside clutter alike: the
+    /// prefab instantiated at its place and turn, live or, under <paramref name="ghost"/>, as its ZDO only (the way the game
+    /// generates its own zones: the object made under ghost init and destroyed, its ZDO kept); <paramref name="tag"/> writes
+    /// the owner's data on the ZDO, then the piece's health is set and shown. Whether the object has its ZDO; one that has none
+    /// is destroyed where <paramref name="dropWithoutZdo"/>, and so is one whose tagging throws.
+    /// </summary>
+    private static bool Emit(GameObject prefab, Vector3 position, Quaternion rotation, float healthFraction, bool ghost,
+        bool dropWithoutZdo, System.Action<GameObject, ZDO> tag)
+    {
+        if (ghost)
+            ZNetView.StartGhostInit();
+
+        GameObject? go = null;
+        bool kept = false;
+        try
+        {
+            go = Object.Instantiate(prefab, position, rotation);
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (zdo == null)
+                return false;
+            tag(go, zdo);
+            WearNTear wearNTear = go.GetComponent<WearNTear>();
+            if (wearNTear != null)
+            {
+                zdo.Set(ZDOVars.s_health, wearNTear.m_health * healthFraction);
+                ShowHealth(wearNTear, healthFraction);
+            }
+            kept = true;
+            return true;
+        }
+        finally
+        {
+            if (go != null && (ghost || (dropWithoutZdo && !kept)))
+                Object.Destroy(go);
+            if (ghost)
+                ZNetView.FinishGhostInit();
+        }
     }
 
     /// <summary>
@@ -453,13 +473,64 @@ public static class StructurePlacement
         return spawned;
     }
 
-    /// <summary>Clear-areas round a zone's planned structure pieces, so vegetation
-    /// does not spawn through them (each source decides its own; see StructurePlans).</summary>
+    /// <summary>
+    /// Emits one RoadClutter piece through the one emit step (<see cref="Emit"/>) with the clutter's own ownership keys
+    /// (<see cref="RoadClutterState.ClutterMarkerHash"/>, never <see cref="MarkerHash"/>), so clutter is never taken for a
+    /// bridge's or staircase's piece. A light goes out cold (no fuel); a sign blank and authorless, as a location's sign
+    /// the game generates.
+    /// </summary>
+    internal static bool SpawnClutterPiece(ClutterGroupPlan group, ClutterPiecePlan piece, bool ghost)
+    {
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null)
+            return false;
+        GameObject? prefab = ZNetScene.instance.GetPrefab(piece.Prefab);
+        if (prefab == null)
+        {
+            if (s_warnedPrefabs.Add(piece.Prefab))
+                Log.LogWarning($"[CLUTTER] prefab not found: {piece.Prefab}");
+            return false;
+        }
+
+        Quaternion rotation = Quaternion.Euler(piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
+        return Emit(prefab, piece.Position, rotation, piece.HealthFraction, ghost, dropWithoutZdo: true, (go, zdo) =>
+        {
+            zdo.Set(RoadClutterState.ClutterMarkerHash, 1);
+            zdo.Set(RoadClutterState.ClutterGroupHash, group.GroupId);
+            zdo.Set(RoadClutterState.ClutterPieceHash, piece.PieceKey);
+            zdo.Set(RoadClutterState.ClutterPackHash, group.PackGuid);
+#if !ROADS_TESTS
+            if (!ghost)
+                Piece_Patch.ApplyClutterAggroGuard(go.GetComponent<Piece>());
+#endif
+            if (piece.InitialFuel > 0f)
+                zdo.Set(ZDOVars.s_fuel, piece.InitialFuel);
+            else if (RoadClutterCatalog.IsLightPrefab(piece.Prefab))
+                zdo.Set(ZDOVars.s_fuel, 0f);
+#if !ROADS_TESTS
+            if (!ghost)
+                RefreshClutterFireplace(go, piece.InitialFuel);
+#endif
+            if (piece.Role == ClutterPieceRole.SignArm || !string.IsNullOrEmpty(piece.SignText) || string.Equals(piece.Prefab, "sign", System.StringComparison.Ordinal))
+            {
+                // The text on the ZDO alone: Sign.SetText would stamp this peer's player as its author (and asks the
+                // player's ward access), which no generated sign carries.
+                zdo.Set(ZDOVars.s_text, piece.SignText ?? "");
+#if !ROADS_TESTS
+                if (!ghost)
+                    RefreshClutterSign(go);
+#endif
+            }
+        });
+    }
+
+    /// <summary>Clear-areas round a zone's planned structure pieces and reserved/committed clutter (read-only; see StructurePlans &amp; RoadClutterState).</summary>
     public static List<ZoneSystem.ClearArea> GetClearAreas(Vector2s zoneID)
     {
         if (RoadLifecycleManager.WorkersOwnWorld) return new List<ZoneSystem.ClearArea>();
         List<ZoneSystem.ClearArea> areas = new();
         foreach (var (centre, radius) in StructurePlans.ClearAreas(zoneID))
+            areas.Add(new ZoneSystem.ClearArea(centre, radius));
+        foreach (var (centre, radius) in RoadClutterState.GetClearAreas(zoneID))
             areas.Add(new ZoneSystem.ClearArea(centre, radius));
         return areas;
     }
@@ -472,6 +543,34 @@ public static class StructurePlacement
         typeof(WearNTear).GetField("m_healthPercentage", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
     private static readonly System.Reflection.MethodInfo? s_updateVisual =
         typeof(WearNTear).GetMethod("UpdateVisual", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
+#if !ROADS_TESTS
+    private static readonly System.Reflection.MethodInfo? s_updateFireplace =
+        typeof(Fireplace).GetMethod("UpdateFireplace", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+
+    /// <summary>Immediately synchronizes a live clutter Fireplace visual state with its ZDO fuel so unlit/burnt-out fires do not flash flame for 2 s on spawn.</summary>
+    internal static void RefreshClutterFireplace(GameObject go, float initialFuel)
+    {
+        Fireplace fireplace = go.GetComponent<Fireplace>();
+        if (fireplace == null) return;
+        if (!fireplace.m_infiniteFuel && fireplace.m_maxFuel > 0f)
+        {
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null ? nview.GetZDO() : null;
+            if (zdo != null) zdo.Set(ZDOVars.s_fuel, initialFuel);
+        }
+        s_updateFireplace?.Invoke(fireplace, null);
+    }
+
+    private static readonly System.Reflection.MethodInfo? s_updateSignText =
+        typeof(Sign).GetMethod("UpdateText", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    /// <summary>Shows a live clutter sign's ZDO text at once (the game's own Sign.UpdateText, which it runs every 2 s).</summary>
+    private static void RefreshClutterSign(GameObject go)
+    {
+        Sign sign = go.GetComponent<Sign>();
+        if (sign != null) s_updateSignText?.Invoke(sign, null);
+    }
+#endif
 
     /// <summary>
     /// The health a piece was just given, shown at once. WearNTear.Awake reads the ZDO's health as the piece is

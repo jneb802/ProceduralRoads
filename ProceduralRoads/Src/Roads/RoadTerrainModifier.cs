@@ -2587,12 +2587,24 @@ public static class RoadTerrainModifier
         float[]? cleared = walks.Count > 0 ? new float[strongest.Length] : null;
         // The ground under a texel as the road's paint reads it: a shared border row's the network's finished ground.
         PaintUnderWalks(walks, strongest, cleared, context, seamNear, groundAt);
+        // Pure grass-clearing dirt patches under camps, benches, gardens, and shelters (zero height edits, zero extra Regenerate).
+        float[]? clutterDirt = null;
+        if (rules.Clutter.IsActive && RoadClutterState.HasAnyGroups && !RoadLifecycleManager.WorkersOwnWorld)
+        {
+            List<(Vector2 center, float radius)> dirtPatches = RoadClutterState.GetDirtPatchesNearZone(ZoneSystem.GetZone(terrainPos));
+            if (dirtPatches.Count > 0)
+            {
+                clutterDirt = new float[strongest.Length];
+                PaintUnderClutter(dirtPatches, strongest, clutterDirt, context, seamNear);
+            }
+        }
         int painted = 0;
         for (int index = 0; index < strongest.Length; index++)
         {
             float blendFactor = strongest[index];
             float clear = cleared != null ? cleared[index] : 0f;
-            if (!(blendFactor > 0f) && !(clear > 0f)) continue;
+            float dirt = clutterDirt != null ? clutterDirt[index] : 0f;
+            if (!(blendFactor > 0f) && !(clear > 0f) && !(dirt > 0f)) continue;
             Color currentColor = terrainComp.m_paintMask[index];
             float alpha = currentColor.a;
             Color newColor = currentColor;
@@ -2600,6 +2612,10 @@ public static class RoadTerrainModifier
             {
                 newColor = Color.Lerp(currentColor, Heightmap.m_paintMaskPaved, blendFactor);
                 newColor.a = alpha;
+            }
+            else if (dirt > 0f)
+            {
+                newColor = Color.Lerp(currentColor, Heightmap.m_paintMaskDirt, dirt);
             }
             if (clear > 0f)
             {
@@ -2614,6 +2630,61 @@ public static class RoadTerrainModifier
             painted++;
         }
         return painted;
+    }
+
+    /// <summary>How far past a clutter dirt patch's radius its paint feathers out (metres).</summary>
+    private const float ClutterDirtFeatherOut = 0.75f;
+    /// <summary>The share of a clutter dirt patch's radius painted at full strength.</summary>
+    private const float ClutterDirtSolidShare = 0.65f;
+    /// <summary>The narrowest feather a clutter dirt patch's paint fades over (metres).</summary>
+    private const float ClutterDirtMinFeather = 0.25f;
+
+    /// <summary>
+    /// Paints soft feathered dirt discs (<see cref="Heightmap.m_paintMaskDirt"/>) under dirt-patched roadside clutter
+    /// groups inside the normal road terrain write pass, strictly skipping paved road vertices (<c>strongest &gt; 0</c>)
+    /// and protected location footprints, and respecting <see cref="NetworkCutoff.SeamWeight"/>.
+    /// </summary>
+    private static void PaintUnderClutter(List<(Vector2 center, float radius)> patches, float[] strongest, float[] dirt,
+        TerrainContext context, bool seamNear)
+    {
+        int gridSize = context.GridSize;
+        Vector3 terrainPos = context.HeightmapPosition;
+        float scale = context.VertexSpacing;
+        int halfWidth = gridSize / 2;
+        for (int i = 0; i < patches.Count; i++)
+        {
+            var (center, radius) = patches[i];
+            float outer = radius + ClutterDirtFeatherOut;
+            float inner = radius * ClutterDirtSolidShare;
+            float feather = Mathf.Max(ClutterDirtMinFeather, outer - inner);
+            int x0 = Mathf.Max(0, Mathf.FloorToInt((center.x - outer - terrainPos.x) / scale) + halfWidth);
+            int x1 = Mathf.Min(gridSize - 1, Mathf.CeilToInt((center.x + outer - terrainPos.x) / scale) + halfWidth);
+            int y0 = Mathf.Max(0, Mathf.FloorToInt((center.y - outer - terrainPos.z) / scale) + halfWidth);
+            int y1 = Mathf.Min(gridSize - 1, Mathf.CeilToInt((center.y + outer - terrainPos.z) / scale) + halfWidth);
+            for (int vy = y0; vy <= y1; vy++)
+            {
+                float wz = terrainPos.z + (vy - halfWidth) * scale;
+                float dz = wz - center.y;
+                for (int vx = x0; vx <= x1; vx++)
+                {
+                    int index = vy * gridSize + vx;
+                    if (strongest[index] > 0f) continue;
+                    float wx = terrainPos.x + (vx - halfWidth) * scale;
+                    float dx = wx - center.x;
+                    float dist = Mathf.Sqrt(dx * dx + dz * dz);
+                    // Also check grass-cell middle (+0.5 cell) so grass doesn't poke on the -x/-z rim.
+                    float gdx = dx + 0.5f * scale, gdz = dz + 0.5f * scale;
+                    float gDist = Mathf.Sqrt(gdx * gdx + gdz * gdz);
+                    float dMin = Mathf.Min(dist, gDist);
+                    if (dMin > outer) continue;
+                    var vertex = new Vector2(wx, wz);
+                    if (RoadLocationProtection.Contains(vertex)) continue;
+                    float blend = dMin <= inner ? 1f : Mathf.Clamp01(1f - (dMin - inner) / feather);
+                    if (seamNear) blend *= NetworkCutoff.SeamWeight(vertex);
+                    if (blend > dirt[index]) dirt[index] = blend;
+                }
+            }
+        }
     }
 
     /// <summary>

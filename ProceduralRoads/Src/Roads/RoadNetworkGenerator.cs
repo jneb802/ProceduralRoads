@@ -3193,6 +3193,7 @@ public static partial class RoadNetworkGenerator
         m_roadsGenerated = true;
         m_networkDirty = true;
         work.Published = true;
+        RoadClutterManager.ReconcileAfterNetworkChange(work.Rules);
         // A staged queue that took the prepared session (StagedIslands.Take) keeps its searches for the islands left for later,
         // and the fills' record, which those islands' stitches read (RoadJunctionFillet.LetGo). Otherwise neither outlives the stitches.
         if (!StagedIslands.Holds)
@@ -3343,6 +3344,7 @@ public static partial class RoadNetworkGenerator
             appended = RoadSpatialGrid.AppendIsland(tag, reach);
             joined = true;
             m_networkDirty = true;
+            if (appended) RoadClutterManager.ReconcileAfterNetworkChange(rules, reach);
             work.TakeRouted(tag - 1);
             if (appended) RoadNetworkSync.Publish();
             sent = true;
@@ -11474,7 +11476,7 @@ public static partial class RoadNetworkGenerator
 
     /// <summary>Whether a road may go to <paramref name="locationName"/>: never to one LocationRules says is never a destination (Hildir's quest
     /// Locations, left for a player as the game leaves them), else a listed priority or a custom Location.</summary>
-    private static bool IsRoadLocation(string locationName, RoadRules rules)
+    internal static bool IsRoadLocation(string locationName, RoadRules rules)
     {
         if (LocationRules.For(locationName).NeverADestination) return false;
         return LocationPriorities.ContainsKey(locationName) ||
@@ -11781,6 +11783,7 @@ public static partial class RoadNetworkGenerator
         RoadJunctionFillet.Reset();
         LocationWaysIn.Reset();
         BuiltBridges.Reset();
+        RoadClutterManager.Reset();
         ForgetViaducts();
         RoadStairRuns.ResetCache();
         StructurePlans.Reset();

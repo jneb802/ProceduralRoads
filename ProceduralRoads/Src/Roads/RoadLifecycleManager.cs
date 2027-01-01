@@ -178,6 +178,7 @@ public static partial class RoadLifecycleManager
     private static void NetworkLoaded()
     {
         RoadNetworkGenerator.MarkRoadsLoadedFromZDO();
+        RoadClutterManager.PrewarmIndex(RoadRules.OfNetwork);
         DevBuild.Say("Loaded roads from global persistence");
         // A network an older version made loads as it is, with no question and nothing upgraded: the host and the log are
         // told so once, here (a load runs once per world: HasNetwork from now on).

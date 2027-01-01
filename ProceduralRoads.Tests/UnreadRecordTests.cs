@@ -110,6 +110,7 @@ public class UnreadRecordTests : System.IDisposable
     [InlineData("ProceduralRoads_ReachedLocations")]
     [InlineData("ProceduralRoads_LaidRoads")]
     [InlineData("ProceduralRoads_StairRuns", true)]
+    [InlineData("ProceduralRoads_Clutter")]
     public void ARecordThatCannotBeReadIsWrittenBackAsItWas(string key, bool legacy = false)
     {
         _world.WithZdos();

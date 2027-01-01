@@ -190,6 +190,7 @@ namespace ProceduralRoads
             }
             ManualRoads.Tick();
             RoadTopologyService.Tick();
+            RoadClutterManager.Tick();
             RoadGenerationStatusSync.Tick();
             RoadGenerationPanel.Synchronize();
             if (DevBuild.Built && Time.unscaledTime >= m_nextWriteLine)

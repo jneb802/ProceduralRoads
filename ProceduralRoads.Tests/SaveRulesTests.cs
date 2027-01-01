@@ -42,6 +42,32 @@ public sealed class SaveRulesTests : IDisposable
         Assert.Equal(RoadRules.Default.TurnWeight, RoadRules.ReadWriter(RoadRules.SerializeWriter(RoadRules.Default with { TurnWeight = 9f }))!.TurnWeight);
     }
 
+    /// <summary>The clutter settings are saved with the network only while clutter is on. Off, whatever the other clutter
+    /// settings are, the record is byte for byte the one a network saves with clutter at its defaults, and reads back with
+    /// clutter off; on, every clutter setting reads back as saved. Clutter never changes how a network is laid.</summary>
+    [Fact]
+    public void TheClutterSettingsAreSavedOnlyWhileClutterIsOn()
+    {
+        RoadRules offButSet = Changed with
+        {
+            Clutter = RoadClutterConfig.Default with
+            {
+                Density = ClutterDensity.Rich, AllowArches = true, AllowLights = true, AllowSigns = false, DisabledIds = "vanilla.milepost_wood",
+            },
+        };
+        Assert.Equal(RoadRules.SerializeWriter(Changed), RoadRules.SerializeWriter(offButSet));
+        Assert.Equal(RoadClutterConfig.Default, RoadRules.ReadWriter(RoadRules.SerializeWriter(offButSet))!.Clutter);
+
+        RoadRules on = offButSet with { Clutter = offButSet.Clutter with { Enabled = true } };
+        Assert.Equal(on, RoadRules.ReadWriter(RoadRules.SerializeWriter(on)));
+        Assert.True(Changed.LaysTheSame(on));
+        byte[] saved = RoadRules.SerializeWriter(on);
+        Assert.ThrowsAny<Exception>(() => RoadRules.ReadWriter(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Take(saved, saved.Length - 1))));
+        byte[] density = (byte[])saved.Clone();
+        BitConverter.GetBytes(99).CopyTo(density, RoadRules.SerializeWriter(Changed).Length + 1);
+        Assert.Throws<InvalidDataException>(() => RoadRules.ReadWriter(density));
+    }
+
     [Fact]
     public void NoRecordIsReadAsNoneAndARecordOfAnotherFormatOrLengthIsRefused()
     {

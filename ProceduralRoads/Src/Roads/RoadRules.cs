@@ -234,6 +234,9 @@ public sealed record RoadRules
     public bool Weathered { get; init; } = StructureWear.DefaultWeathered;
     /// <summary>Build every chosen island before play on the first load (Roads.GenerateAllRoadsFirst).</summary>
     public bool GenerateAllRoadsFirst { get; init; }
+    /// <summary>Opt-in roadside clutter &amp; props settings. Off by default; purely post-generation
+    /// and never alters pathfinding, stairs, or crossing geometry. Saved with the network (<see cref="SerializeWriter"/>).</summary>
+    public RoadClutterConfig Clutter { get; init; } = RoadClutterConfig.Default;
 
     /// <summary>Whether a destination may be chosen in <paramref name="biome"/> (<see cref="ExcludedBiomes"/>).</summary>
     public bool Allows(Heightmap.Biome biome) => (biome & ExcludedBiomes) == 0;
@@ -343,8 +346,12 @@ public sealed record RoadRules
     internal const int WriterFormat = 1;
 
     /// <summary>The load-time settings of <paramref name="rules"/> (<see cref="OfNetwork"/>) as the network's record saves them: the format, then
-    /// each value in a fixed order (<see cref="ReadWriter"/> reads them back onto <see cref="Default"/>).</summary>
-    internal static byte[] SerializeWriter(RoadRules rules)
+    /// each value in a fixed order (<see cref="ReadWriter"/> reads them back onto <see cref="Default"/>). The clutter settings
+    /// follow only while clutter is on (<see cref="RoadClutterConfig.Enabled"/>): with it off the record is the same, byte for
+    /// byte, whatever the other clutter settings are.</summary>
+    internal static byte[] SerializeWriter(RoadRules rules) => SerializeWriterCore(rules, includeClutter: rules.Clutter.Enabled);
+
+    private static byte[] SerializeWriterCore(RoadRules rules, bool includeClutter)
     {
         using var ms = new System.IO.MemoryStream();
         using (var w = new System.IO.BinaryWriter(ms))
@@ -354,14 +361,20 @@ public sealed record RoadRules
             w.Write(rules.SqueezeCorridor); w.Write(rules.ShoreFillDepth); w.Write(rules.CullFarPoints); w.Write(rules.PaintBelow);
             w.Write(rules.PaintFace); w.Write(rules.BatterPerMetre); w.Write(rules.BatterThreshold); w.Write(rules.BatterMaxExtra);
             w.Write(rules.ViaductRaiseShare); w.Write(rules.MinViaductPier); w.Write(rules.DeepWaterLanes); w.Write(rules.Weathered);
+            if (includeClutter)
+            {
+                RoadClutterConfig clutter = rules.Clutter;
+                w.Write(clutter.Enabled); w.Write((int)clutter.Density); w.Write(clutter.AllowArches); w.Write(clutter.AllowLights);
+                w.Write(clutter.AllowSigns); w.Write(clutter.DisabledIds ?? "");
+            }
         }
         return ms.ToArray();
     }
 
-    /// <summary>Whether a network is laid in the world the same under <paramref name="other"/>: the settings a load lays it with
-    /// (<see cref="SerializeWriter"/>) are the same, however its roads are searched.</summary>
+    /// <summary>Whether a network is laid in the world the same under <paramref name="other"/>: the road/terrain writer settings
+    /// (<see cref="SerializeWriter"/>, excluding opt-in clutter) are the same, however its roads are searched.</summary>
     internal bool LaysTheSame(RoadRules? other) =>
-        other != null && (ReferenceEquals(this, other) || System.Linq.Enumerable.SequenceEqual(SerializeWriter(this), SerializeWriter(other)));
+        other != null && (ReferenceEquals(this, other) || System.Linq.Enumerable.SequenceEqual(SerializeWriterCore(this, includeClutter: false), SerializeWriterCore(other, includeClutter: false)));
 
     /// <summary>The record <see cref="SerializeWriter"/> wrote, as <see cref="Default"/> with its values; null for no record
     /// (a network saved without one is laid with the ambient record's). A record of another format, or one whose length or values
@@ -385,6 +398,28 @@ public sealed record RoadRules
             ViaductRaiseShare = F(), MinViaductPier = F(), DeepWaterLanes = r.ReadBoolean(), Weathered = r.ReadBoolean(),
         };
         if (rules.ViaductRaiseShare > 1f) throw new System.IO.InvalidDataException($"a viaduct raise share of {rules.ViaductRaiseShare}");
+        // The clutter settings, saved only while clutter is on (SerializeWriter): a record without them has clutter off.
+        if (r.BaseStream.Position < r.BaseStream.Length)
+        {
+            try
+            {
+                bool enabled = r.ReadBoolean();
+                int density = r.ReadInt32();
+                if (!Enum.IsDefined(typeof(ClutterDensity), density)) throw new System.IO.InvalidDataException($"a clutter density of {density}");
+                rules = rules with
+                {
+                    Clutter = new RoadClutterConfig
+                    {
+                        Enabled = enabled, Density = (ClutterDensity)density, AllowArches = r.ReadBoolean(), AllowLights = r.ReadBoolean(),
+                        AllowSigns = r.ReadBoolean(), DisabledIds = r.ReadString(),
+                    },
+                };
+            }
+            catch (System.IO.EndOfStreamException e)
+            {
+                throw new System.IO.InvalidDataException("terrain writer settings run past their values", e);
+            }
+        }
         if (r.BaseStream.Position != r.BaseStream.Length) throw new System.IO.InvalidDataException("terrain writer settings run past their values");
         return rules;
     }
@@ -509,6 +544,32 @@ public sealed record RoadRules
     /// <summary>Whether vanilla's vines grow here (StairSupport's vines; every location that hangs one stands in the Meadows or
     /// the Mistlands): no.</summary>
     public const bool Vines = false;
+
+    /// <summary>The roadside clutter sets a biome's scenery is drawn from (RoadClutterCatalog, each rule's biomes): its own
+    /// biome's, and the wider eras it shares. One biome's set, the eras: <see cref="ClutterSet.Temperate"/> (the Meadows, the
+    /// Black Forest, the Plains: timber, torches, mileposts) and <see cref="ClutterSet.StoneEra"/> (the Black Forest, the
+    /// Swamp, the Mountains, the Plains: stone ruins).</summary>
+    [Flags]
+    public enum ClutterSet
+    {
+        None = 0,
+        Meadows = 1 << 0,
+        BlackForest = 1 << 1,
+        Swamp = 1 << 2,
+        Mountain = 1 << 3,
+        Plains = 1 << 4,
+        Mistlands = 1 << 5,
+        AshLands = 1 << 6,
+        DeepNorth = 1 << 7,
+        Temperate = 1 << 8,
+        StoneEra = 1 << 9,
+    }
+
+    /// <summary>The roadside clutter sets a biome hosts (<see cref="ClutterSet"/>): none.</summary>
+    public const ClutterSet ClutterSets = ClutterSet.None;
+
+    /// <summary>Whether roadside clutter stands more worn here, a harsh and abandoned wilderness (RoadClutterPlanner's wear): no.</summary>
+    public const bool ClutterWorn = false;
 
     /// <summary>The earthwork faces' coarse and fine detail, metres (RoadEarthworkNoise.Detail: vanilla's own).</summary>
     public const float FaceDetailCoarse = 2f, FaceDetailFine = 0.6f;
@@ -687,6 +748,10 @@ public sealed record RoadRules
         public readonly bool StoneOverWood;
         /// <summary><see cref="RoadRules.Vines"/> here.</summary>
         public readonly bool Vines;
+        /// <summary><see cref="RoadRules.ClutterSets"/> here.</summary>
+        public readonly ClutterSet ClutterSets;
+        /// <summary><see cref="RoadRules.ClutterWorn"/> here.</summary>
+        public readonly bool ClutterWorn;
         /// <summary><see cref="RoadRules.FaceDetailCoarse"/> here.</summary>
         public readonly float FaceDetailCoarse;
         /// <summary><see cref="RoadRules.FaceDetailFine"/> here.</summary>
@@ -713,8 +778,11 @@ public sealed record RoadRules
             bool mistlandsKits = RoadRules.MistlandsKits, bool stoneOverWood = RoadRules.StoneOverWood, bool vines = RoadRules.Vines,
             float faceDetailCoarse = RoadRules.FaceDetailCoarse, float faceDetailFine = RoadRules.FaceDetailFine,
             bool shapedFirst = RoadRules.ShapedFirst, bool startsIslandFirst = RoadRules.StartsIslandFirst, RoadRidges.Override? ridge = null,
-            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs)
+            bool hugsSlope = RoadRules.HugsSlope, bool pierRock = RoadRules.PierRock, bool midRoadStairs = RoadRules.MidRoadStairs,
+            ClutterSet clutterSets = RoadRules.ClutterSets, bool clutterWorn = RoadRules.ClutterWorn)
         {
+            ClutterSets = clutterSets;
+            ClutterWorn = clutterWorn;
             MidRoadStairs = midRoadStairs;
             PierRock = pierRock;
             StairPrice = stairPrice;
@@ -751,21 +819,23 @@ public sealed record RoadRules
     // ---- Biome overrides: every one, here, beside the globals ----
 
     /// <summary>Meadows: a wooden bridge over a stone one; vines grow here.</summary>
-    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true);
-    public static readonly Rules Plains = new();
-    public static readonly Rules BlackForest = new(meander: 0.7f);
+    public static readonly Rules Meadows = new(stoneOverWood: false, vines: true, clutterSets: ClutterSet.Meadows | ClutterSet.Temperate);
+    public static readonly Rules Plains = new(clutterSets: ClutterSet.Plains | ClutterSet.Temperate | ClutterSet.StoneEra);
+    public static readonly Rules BlackForest = new(meander: 0.7f, clutterSets: ClutterSet.BlackForest | ClutterSet.Temperate | ClutterSet.StoneEra);
     /// <summary>Swamps: waded down to the deep line, a ford's bed too (with a pothole), at any depth; a bridge's banks walked
     /// out over the shelf, not moved off the land.</summary>
     public static readonly Rules Swamp = new(meander: 0.5f, wadesShallows: true, walkedFloor: RoadWater.DeepLine,
-        landingFloor: RoadWater.DeepLine, fordsDeepBed: true, wadesAnyDepth: true, shelfReach: SwampShelfReach, bridgesOffLand: false);
+        landingFloor: RoadWater.DeepLine, fordsDeepBed: true, wadesAnyDepth: true, shelfReach: SwampShelfReach, bridgesOffLand: false,
+        clutterSets: ClutterSet.Swamp | ClutterSet.StoneEra, clutterWorn: true);
     /// <summary>Mountains: stairs cheaper (they are wanted there most), no wander, steep ground refused over 0.4; a location is
     /// placed first and reached at its height or not at all (its approach staircase or its landing, no off-level fallback); its
     /// staircases hug the slope (HugsSlope); its roads may take a staircase partway along
     /// them for its style (MidRoadStairs).</summary>
     public static readonly Rules Mountain = new(stairPrice: 0.5f, meander: 0f, steepGround: 0.4f, approachStairs: true, keepsOffLevel: false,
-        alwaysPlacedFirst: true, hugsSlope: true, midRoadStairs: true);
-    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f);
-    public static readonly Rules AshLands = new(meander: 0.5f);
+        alwaysPlacedFirst: true, hugsSlope: true, midRoadStairs: true,
+        clutterSets: ClutterSet.Mountain | ClutterSet.StoneEra, clutterWorn: true);
+    public static readonly Rules DeepNorth = new(stairPrice: 0.5f, meander: 0.5f, clutterSets: ClutterSet.DeepNorth, clutterWorn: true);
+    public static readonly Rules AshLands = new(meander: 0.5f, clutterSets: ClutterSet.AshLands, clutterWorn: true);
     /// <summary>Mistlands: the cliffs get short stair runs; no wander (its ground bends its roads on its own); a location's ring
     /// is reached at any height, every location is placed to aim at, one turned at random read for placing by its levelling;
     /// the black-marble and Dvergr kits belong here, vines grow, the earthwork faces carry
@@ -787,10 +857,27 @@ public sealed record RoadRules
         shapedFirst: false, startsIslandFirst: true, ridge: new RoadRidges.Override(
             trench: new RoadRidges.Limits(depth: MistlandsTrenchDepth, deepFor: 0f, longLength: RoadRidges.TrenchMinLength),
             ridge: new RoadRidges.Limits(depth: MistlandsRidgeDepth, deepFor: RoadRidges.MinLength, longLength: RoadRidges.TrenchMinLength,
-                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true);
+                viaductReach: MistlandsRidgeViaductReach)), hugsSlope: true, pierRock: true, clutterSets: ClutterSet.Mistlands);
     public static readonly Rules Ocean = new(meander: 0f);
     /// <summary>No biome (no world, or a value that is not one biome): no wander.</summary>
     public static readonly Rules Unlisted = new(meander: 0f);
+
+    /// <summary>The biomes <see cref="For"/> lists.</summary>
+    private static readonly Heightmap.Biome[] Listed =
+    {
+        Heightmap.Biome.Meadows, Heightmap.Biome.Plains, Heightmap.Biome.BlackForest, Heightmap.Biome.Swamp, Heightmap.Biome.Mountain,
+        Heightmap.Biome.DeepNorth, Heightmap.Biome.AshLands, Heightmap.Biome.Mistlands, Heightmap.Biome.Ocean,
+    };
+
+    /// <summary>The biomes whose overrides host every one of <paramref name="sets"/> (<see cref="Rules.ClutterSets"/>), as one mask.</summary>
+    public static Heightmap.Biome ClutterBiomes(ClutterSet sets)
+    {
+        Heightmap.Biome mask = Heightmap.Biome.None;
+        foreach (Heightmap.Biome biome in Listed)
+            if ((For(biome).ClutterSets & sets) == sets)
+                mask |= biome;
+        return mask;
+    }
 
     /// <summary>The values in <paramref name="biome"/>: the one reader of the overrides.</summary>
     public static Rules For(Heightmap.Biome biome) => biome switch

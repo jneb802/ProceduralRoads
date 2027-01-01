@@ -72,6 +72,9 @@ public static class RoadTopologyService
         Revision++;
     }
 
+#if ROADS_TESTS
+    internal static void PublishForTests(RoadTopology? topology) => Publish(topology);
+#endif
     private static void ServerTick()
     {
         if (s_building != null)

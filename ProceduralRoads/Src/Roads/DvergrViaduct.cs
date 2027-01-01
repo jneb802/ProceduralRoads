@@ -1959,6 +1959,11 @@ public static partial class DvergrViaduct
     internal static void ForgetSaid() => ForgetTheSaid();
     static partial void ForgetTheSaid();
 
+    /// <summary>The reports of the viaducts between these banks unsaid: their road is undone.</summary>
+    [System.Diagnostics.Conditional(DevBuild.Symbol)]
+    internal static void ForgetSaidOf(IEnumerable<(Vector2 from, Vector2 to)> crossings) => ForgetTheSaidOf(crossings);
+    static partial void ForgetTheSaidOf(IEnumerable<(Vector2 from, Vector2 to)> crossings);
+
     /// <summary>What a viaduct solved so lacks, for a server's owner (BridgeStructures.Lack): all of it (<c>missing</c>), where a piece
     /// that carries the deck would not hold, or the pieces left out; null where it is whole.</summary>
     internal static (string line, bool missing)? Lacks(RoadCrossing crossing, bool ruin, HoldReport report) =>

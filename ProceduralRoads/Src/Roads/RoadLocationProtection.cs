@@ -321,8 +321,10 @@ public static class RoadLocationProtection
     public static void Prime() => Ensure();
     /// <summary>A source is installed but its index was never built. Having
     /// no source at all is an ordinary "there are no footprints"; this is a
-    /// gap in preparation, and the answers it would give are wrong.</summary>
-    public static bool InstalledButUnprepared => Source != null && !ready;
+    /// gap in preparation, and the answers it would give are wrong. A client has none to prepare (RoadNetworkGenerator.NetworkReceived) and
+    /// knows no footprint: the only ground it writes is ground a road was written on (RoadTerrainModifier.TakeOut), which lies in one
+    /// only under a road into that location.</summary>
+    public static bool InstalledButUnprepared => Source != null && !ready && !RoadNetworkGenerator.NetworkReceived;
 
     /// <summary>Whether <paramref name="point"/> is in a location's footprint. The footprint is closed: its exact rim is
     /// inside. The one owner of footprint membership (docs/OWNERS.md): protection's collision check and the zero-reach

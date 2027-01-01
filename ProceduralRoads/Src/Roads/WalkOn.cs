@@ -101,6 +101,18 @@ public static class WalkOn
     /// <summary>How many corridors are recorded, to take back to (<see cref="TakeBack"/>).</summary>
     internal static int Count { get { lock (s_gate) return s_corridors.Count; } }
 
+    /// <summary>Returns the (Location, From) pairs recorded at or after <paramref name="count"/> so commit undo can forget them.</summary>
+    internal static List<(Vector2 Location, Vector2 From)> AddedSince(int count)
+    {
+        lock (s_gate)
+        {
+            var added = new List<(Vector2, Vector2)>();
+            for (int i = Math.Max(0, count); i < s_corridors.Count; i++)
+                added.Add((s_corridors[i].corridor.Location, s_corridors[i].corridor.From));
+            return added;
+        }
+    }
+
     /// <summary>The corridors recorded since there were <paramref name="count"/> taken back: a manual road refused after its
     /// landings were laid (RoadNetworkGenerator.AppendManualRoad). Main thread.</summary>
     internal static void TakeBack(int count)

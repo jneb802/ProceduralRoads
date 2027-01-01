@@ -244,34 +244,91 @@ public static class StructurePlacement
     }
 
     private static int s_appendCursor;
+    public static void ApplyPendingAppends() => ApplyPendingAppends(64);
+
     /// <summary>
-    /// Puts out some of the pieces appended to the network and still owed, one zone's a call.
+    /// Puts out some of the pieces appended to the network and still owed, one zone's a call: at most
+    /// <paramref name="maxPieces"/> and, when positive, within <paramref name="maxBudgetMs"/> ms of the frame. Returns how many.
     /// What the queue still owes is written with the world's next save (RoadLifecycleManager.OnPrepareSave), the one the
     /// pieces' own ZDOs are saved by too, never in a frame of play.
     /// </summary>
-    public static void ApplyPendingAppends()
+    public static int ApplyPendingAppends(int maxPieces, double maxBudgetMs = 0.0)
     {
-        if (RoadLifecycleManager.WorkersOwnWorld) return;
-        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null) return;
+        if (RoadLifecycleManager.WorkersOwnWorld) return 0;
+        if (!RoadLifecycleManager.HoldsTheNetwork || ZNetScene.instance == null || ZDOMan.instance == null) return 0;
         var zones = new List<Vector2s>(StructureAppendQueue.Zones);
-        if (zones.Count == 0) return;
-        // One zone / at most 64 new objects per retry. A missing prefab in one
-        // zone must not starve every other pending bridge.
+        if (zones.Count == 0) return 0;
+        // One zone per slice; a missing prefab in one zone must not starve every other pending bridge.
         if (s_appendCursor >= zones.Count) s_appendCursor = 0;
-        SpawnAppend(zones[s_appendCursor++]);
+        return SpawnAppend(zones[s_appendCursor++], maxPieces > 0 ? maxPieces : 64, maxBudgetMs);
     }
 
-    private static int SpawnAppend(Vector2s zone)
+    /// <summary>Position match radius (metres) for crash-recovery idempotent duplicate detection in <see cref="SpawnAppend"/>.</summary>
+    internal const float AppendDuplicateTolerance = 0.15f;
+
+    /// <summary>
+    /// Crash-recovery idempotency guard for manual/player appends: returns true if <paramref name="piece"/> already stands
+    /// among <paramref name="zoneZdos"/> as a mod-owned appended structure ZDO (<see cref="StructurePlans.MarkerHash"/> == 1
+    /// and non-empty <see cref="StructurePlans.AppendKeyHash"/>, strictly skipping <see cref="PlayerChanges.IsPlayers"/> and
+    /// generated-road pieces) matching either <paramref name="appendKey"/> or the same prefab hash within
+    /// <paramref name="tolerance"/> metres (default 0.15 m) and 15 degrees of rotation.
+    /// </summary>
+    internal static bool ShouldSkipDuplicateAppendPiece(
+        StructurePiece piece,
+        string appendKey,
+        IReadOnlyList<ZDO> zoneZdos,
+        float tolerance = AppendDuplicateTolerance)
+    {
+        if (piece == null || zoneZdos == null || zoneZdos.Count == 0) return false;
+        int prefabHash = string.IsNullOrEmpty(piece.Prefab) ? 0 : piece.Prefab.GetStableHashCode();
+        float tolSq = tolerance * tolerance;
+        Quaternion expectedRot = Rotation(piece);
+        for (int i = 0; i < zoneZdos.Count; i++)
+        {
+            ZDO zdo = zoneZdos[i];
+            if (zdo == null || PlayerChanges.IsPlayers(zdo)) continue;
+            if (zdo.GetInt(MarkerHash) != 1) continue;
+            string zdoAppendKey = zdo.GetString(StructurePlans.AppendKeyHash, "");
+            if (string.IsNullOrEmpty(zdoAppendKey)) continue;
+            if (!string.IsNullOrEmpty(appendKey) && zdoAppendKey == appendKey)
+                return true;
+            if (prefabHash != 0 && zdo.GetPrefab() == prefabHash)
+            {
+                Vector3 d = zdo.GetPosition() - piece.Position;
+                if (d.x * d.x + d.y * d.y + d.z * d.z <= tolSq)
+                {
+                    Quaternion actualRot = zdo.GetRotation();
+                    // |dot(q1, q2)| >= cos(15 deg / 2) checks angular difference <= 15 degrees without Quaternion.Angle.
+                    float dot = Mathf.Abs(actualRot.x * expectedRot.x + actualRot.y * expectedRot.y + actualRot.z * expectedRot.z + actualRot.w * expectedRot.w);
+                    if (dot >= 0.9914449f)
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int SpawnAppend(Vector2s zone, int maxPieces = 64, double maxBudgetMs = 0.0)
     {
         var pieces = StructureAppendQueue.ForZone(zone);
         if (pieces == null || NetworkCutoff.Excludes(zone)) return 0;
-        HashSet<string> existing = AppendedKeys(zone);
-        int count = 0;
-        while (pieces.Count > 0 && count < 64)
+        var zoneZdos = new List<ZDO>();
+        ZDOMan.instance.FindObjects(zone, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+        var existing = new HashSet<string>();
+        for (int i = 0; i < zoneZdos.Count; i++)
         {
+            string k = zoneZdos[i].GetString(StructurePlans.AppendKeyHash, "");
+            if (k.Length > 0) existing.Add(k);
+        }
+        int count = 0;
+        System.Diagnostics.Stopwatch? budgetSw = maxBudgetMs > 0.0 ? System.Diagnostics.Stopwatch.StartNew() : null;
+        while (pieces.Count > 0 && count < maxPieces)
+        {
+            if (budgetSw != null && count > 0 && budgetSw.Elapsed.TotalMilliseconds >= maxBudgetMs)
+                break;
             var piece = pieces[0];
             string key = StructureAppendQueue.Key(piece);
-            if (!existing.Contains(key))
+            if (!existing.Contains(key) && !ShouldSkipDuplicateAppendPiece(piece, key, zoneZdos))
             {
                 if (ZNetScene.instance.GetPrefab(piece.Prefab) == null)
                 {
@@ -280,9 +337,9 @@ public static class StructurePlacement
                     return count;
                 }
                 count += SpawnPieces(new List<StructurePiece> { piece }, ghost: true, appendKey: key);
-                existing.Add(key);
             }
-            // Once emitted, a piece is no longer owed, even if physics or
+            existing.Add(key);
+            // Once emitted, or found standing, a piece is no longer owed, even if physics or
             // a player destroys it before the rest of the bridge is built.
             StructureAppendQueue.Acknowledge(zone, key);
         }
@@ -439,6 +496,104 @@ public static class StructurePlacement
             zdo.SetOwner(ZDOMan.GetSessionID());
             ZDOMan.instance.DestroyZDO(zdo);
         }
+    }
+
+    private const int UndoBatchPerFrame = RoadNetworkCommitLog.MaxUndoZdosPerFrame;
+    private static readonly Queue<ZDO> s_pendingUndoZdos = new();
+
+    /// <summary>Number of structure ZDOs queued for frame-paced undo removal.</summary>
+    internal static int PendingUndoZdoCount => s_pendingUndoZdos.Count;
+
+    /// <summary>Clears any queued undo ZDO removals on world unload or reset.</summary>
+    internal static void ResetPendingUndoZdos() => s_pendingUndoZdos.Clear();
+
+    /// <summary>
+    /// Pure ZDO filter for commit structure undo: returns true ONLY for mod-owned procedural structure ZDOs
+    /// (<see cref="StructurePlans.MarkerHash"/> == 1) matching one of <paramref name="targets"/> within
+    /// <paramref name="tolerance"/> metres (or by <see cref="StructurePlans.AppendKeyHash"/>). Strictly returns false
+    /// for every player-built piece (<see cref="PlayerChanges.IsPlayers"/>).
+    /// </summary>
+    internal static bool ShouldUndoStructureZdo(ZDO zdo, IReadOnlyList<StructurePieceRef> targets,
+        float tolerance = RoadNetworkCommitLog.UndoPositionTolerance)
+    {
+        if (zdo == null || targets == null || targets.Count == 0) return false;
+        if (PlayerChanges.IsPlayers(zdo)) return false;
+        if (zdo.GetInt(MarkerHash) != 1) return false;
+        string key = zdo.GetString(StructurePlans.AppendKeyHash, "");
+        int prefab = zdo.GetPrefab();
+        Vector3 at = zdo.GetPosition();
+        foreach (StructurePieceRef target in targets) if (target.Is(prefab, at, key, tolerance)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Finds, and queues to be destroyed (<see cref="DrainPendingUndoZdos"/>), ONLY procedural structure ZDOs belonging to a
+    /// reverted commit in both loaded and unloaded zones (strictly respecting <see cref="PlayerChanges.IsPlayers"/>),
+    /// and clears <see cref="StructurePlans.SpawnedZones"/> for zones left with no structure planned and no live procedural pieces.
+    /// </summary>
+    internal static int UndoStructureZdos(IReadOnlyList<StructurePieceRef> pieces, IReadOnlyCollection<Vector2s> zones,
+        ICollection<ZDOID>? condemnedOut = null)
+    {
+        if (pieces == null || pieces.Count == 0) return 0;
+        if (RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+
+        var searchZones = new HashSet<Vector2s>(zones);
+        foreach (StructurePieceRef p in pieces) searchZones.Add(ZoneSystem.GetZone(p.Position));
+
+        var matched = new List<ZDO>();
+        var seenIds = new HashSet<ZDOID>();
+        var zoneZdos = new List<ZDO>();
+        foreach (Vector2s zone in searchZones)
+        {
+            zoneZdos.Clear();
+            ZDOMan.instance.FindObjects(zone, zoneZdos, new HashSet<ZoneSystem.SectorIndex>());
+            foreach (ZDO zdo in zoneZdos)
+                if (ShouldUndoStructureZdo(zdo, pieces) && seenIds.Add(zdo.m_uid))
+                    matched.Add(zdo);
+        }
+
+        var condemned = new HashSet<ZDOID>();
+        for (int i = 0; i < matched.Count; i++)
+        {
+            ZDO zdo = matched[i];
+            condemned.Add(zdo.m_uid);
+            condemnedOut?.Add(zdo.m_uid);
+            s_pendingUndoZdos.Enqueue(zdo);
+        }
+
+        // A zone another structure is planned in keeps its record: where players took that one down it is not built again.
+        var empty = new List<Vector2s>();
+        foreach (Vector2s zone in searchZones)
+            if (StructurePlans.IsSpawned(zone) && !StructurePlans.ZoneHasLivePieces(zone, condemned)) empty.Add(zone);
+        HashSet<Vector2s> planned = StructurePlans.BuildablePlansIn(empty);
+        foreach (Vector2s zone in empty)
+            if (!planned.Contains(zone)) StructurePlans.ForgetSpawned(zone);
+
+        if (matched.Count > 0)
+            Log.LogInfo($"[BRIDGES] commit undo: {matched.Count} procedural structure piece(s) to go");
+        return matched.Count;
+    }
+
+    /// <summary>Drains up to <paramref name="maxCount"/> queued ZDO removals from a commit revert, respecting <paramref name="budget"/>.</summary>
+    internal static int DrainPendingUndoZdos(int maxCount = UndoBatchPerFrame, System.Diagnostics.Stopwatch? budget = null, double budgetMs = double.PositiveInfinity)
+    {
+        if (s_pendingUndoZdos.Count == 0 || RoadLifecycleManager.WorkersOwnWorld || !RoadLifecycleManager.HoldsTheNetwork
+            || ZDOMan.instance == null || ZNetScene.instance == null)
+            return 0;
+        int count = 0;
+        while (count < maxCount && s_pendingUndoZdos.Count > 0)
+        {
+            if (budget != null && count > 0 && budget.Elapsed.TotalMilliseconds >= budgetMs) break;
+            ZDO zdo = s_pendingUndoZdos.Dequeue();
+            if (zdo != null && ZDOMan.instance.GetZDO(zdo.m_uid) == zdo)
+            {
+                Destroy(zdo);
+                count++;
+            }
+        }
+        return count;
     }
 
     /// <summary>Places a debug gallery's pieces (StairGalleryCommands) by the one placing path, each live, or as its object

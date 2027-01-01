@@ -78,6 +78,42 @@ public sealed class ForeignOwnerAppendTests : IDisposable
         TerrainAssert.OnlyChangedWithin(before, compiler, (x, z) => Mathf.Abs(z) <= reach, "the released zone");
     }
 
+    /// <summary>A zone written for a road beside it that changes nothing in it is not warned of for the road it carries already; one
+    /// whose own road points change nothing is.</summary>
+    [Fact]
+    public void AZoneIsWarnedOfOnlyForRoadPointsInsideItThatItsWriteWasFor()
+    {
+        using var plain = PlainEarthworks.Apply(r => r with { BatterPerMetre = 0f, FlatCoreRatio = RoadConstants.RoadFlatCoreRatio });
+        var zone = new Vector2s(1, 0);
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(20, 0), new Vector2(110, 0) }, false, new[] { Group() }), TestRecord.Current);
+        var hm = _world.RegisterHeightmap(zone); var compiler = hm.m_terrainComp!;
+        Assert.DoesNotContain("0 vertices matched", Said(() =>
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, compiler)));
+        Assert.Equal(RoadTerrainModifier.WriteOutcome.Written, RoadTerrainModifier.LastWriteOutcome);
+
+        // A 4 m road from 3.9 m past the zone's border at z = 32 on: the zone sees its first points, and nothing in it changes.
+        ManualRoads.Commit(ManualRoads.Prepare(RoadRules.Plain, new[] { new Vector2(64, 35.9f), new Vector2(64, 88) }, false, new[] { Group() }), TestRecord.Current);
+        Assert.True(Owed(zone, compiler));
+        Assert.DoesNotContain("0 vertices matched", Said(() => RoadTerrainModifier.ApplyAdditionsToLoadedZones()));
+        Assert.Equal(RoadTerrainModifier.WriteOutcome.NothingToWrite, RoadTerrainModifier.LastWriteOutcome);
+        Assert.False(Owed(zone, compiler));
+
+        // Its own road's points, on ground kept as it is: none of the road is in the zone.
+        RoadLocationProtection.Set(new[] { new RoadLocationProtection.Footprint(new Vector2(64, 0), 64f) });
+        Assert.Contains("0 vertices matched", Said(() =>
+            RoadTerrainModifier.ApplyRoadTerrainModsWithContext(zone, RoadSpatialGrid.GetRoadPointsInZone(zone), hm, compiler)));
+        Assert.Equal(RoadTerrainModifier.WriteOutcome.NothingToWrite, RoadTerrainModifier.LastWriteOutcome);
+    }
+
+    private static string Said(Action work)
+    {
+        var console = Console.Out; var said = new System.IO.StringWriter();
+        Console.SetOut(said);
+        try { work(); }
+        finally { Console.SetOut(console); }
+        return said.ToString();
+    }
+
     [Fact]
     public void ACompilerIsOursWhenWeOwnItOrTheGameReleasedItAndNotWhenAnotherPeerHasIt()
     {

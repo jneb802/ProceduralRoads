@@ -146,6 +146,26 @@ public sealed class GhostRepairLedger
         m_zones[zone] = entry;
     }
 
+    /// <summary>
+    /// Wakes pure deferrals (zones waiting out a cooldown with no failed writes and not currently in the queue or marked as
+    /// failed-write repairs) when new work (an append or revert) arrives for them, so the new work is admitted immediately
+    /// instead of waiting for an earlier deferral's timer. Repair budgets and given-up marks are untouched.
+    /// </summary>
+    public int WakeDeferred(IEnumerable<Vector2s> zones)
+    {
+        if (m_zones.Count == 0) return 0;
+        int woken = 0;
+        foreach (Vector2s zone in zones)
+        {
+            if (m_zones.TryGetValue(zone, out Entry entry) && !entry.InQueue && !entry.Repair && entry.FailedWrites == 0)
+            {
+                m_zones.Remove(zone);
+                woken++;
+            }
+        }
+        return woken;
+    }
+
 
     /// <summary>A new network: everything is owed afresh, given-up marks included.</summary>
     public void Clear()

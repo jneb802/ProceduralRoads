@@ -42,7 +42,7 @@ namespace ProceduralRoads
 
         private static void Postfix(ZRpc rpc, ZNet __instance)
         {
-            // A peer that reads the network, whose PeerInfo the game took (it has its id and is routed to): sent it, once.
+            // A peer that reads the network, whose PeerInfo the game took (it has its id and is routed to): sent it, once, in the frame it is written by.
             if (__instance.IsServer() && PeerFormat.Of(rpc).GetsTheNetwork && __instance.GetPeer(rpc) is { } joined && joined.IsReady())
                 RoadNetworkSync.Publish();
         }

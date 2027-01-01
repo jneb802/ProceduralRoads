@@ -19,6 +19,24 @@ public abstract class BuiltSite
     public readonly List<StructurePiece> Pieces = new();
     public readonly List<GroundPin> Ground = new();
 
+    private (Vector2 low, Vector2 high)? _box;
+    /// <summary>The box round its pieces' origins, once it is saved: they stay as they are from then on.</summary>
+    internal (Vector2 low, Vector2 high) Box
+    {
+        get
+        {
+            if (_box is { } known) return known;
+            Vector2 low = From, high = From;
+            foreach (StructurePiece p in Pieces)
+            {
+                low = new Vector2(Mathf.Min(low.x, p.Position.x), Mathf.Min(low.y, p.Position.z));
+                high = new Vector2(Mathf.Max(high.x, p.Position.x), Mathf.Max(high.y, p.Position.z));
+            }
+            _box = (low, high);
+            return (low, high);
+        }
+    }
+
     /// <summary>A piece's placement alone, or with the crossing and kit a bridge plan's pieces carry.</summary>
     internal static StructurePiece Copy(StructurePiece p, RoadCrossing? crossing = null, BridgeStructures.Kit? kit = null) => new()
     {
@@ -88,11 +106,13 @@ public sealed class BuiltSites<T> where T : BuiltSite, new()
         Changed();
     }
 
-    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next.</summary>
-    public void Forget(ICollection<T> sites)
+    /// <summary>Forget these sites and the ground they held: each is laid again when its first zone is built next. Without
+    /// <paramref name="invalidatePlans"/> the plans and the held ground are the caller's to make again, once everything it
+    /// takes out is gone (RoadNetworkGenerator.ManualUndo).</summary>
+    public void Forget(ICollection<T> sites, bool invalidatePlans = true)
     {
         lock (_sites) _sites.RemoveAll(sites.Contains);
-        Changed();
+        if (invalidatePlans) Changed();
     }
 
     /// <summary>The saved sites a laying older than <paramref name="layout"/> built.</summary>

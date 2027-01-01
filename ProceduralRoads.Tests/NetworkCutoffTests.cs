@@ -157,6 +157,22 @@ public sealed class NetworkCutoffTests : IDisposable
     }
 
     /// <summary>
+    /// Workers read the zones left alone while a road opens some or an undo leaves them alone again: they read them whole, as they were.
+    /// </summary>
+    [Fact]
+    public void TheZonesLeftAloneAreReplacedWhole()
+    {
+        NetworkCutoff.SnapshotWorld(new[] { A, B });
+        NetworkCutoff.UseLoadedNetwork(42, null);
+        HashSet<Vector2s> Now() => (HashSet<Vector2s>)typeof(NetworkCutoff).GetField("s_excluded", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        HashSet<Vector2s> both = Now();
+        NetworkCutoff.Admit(new[] { B });
+        HashSet<Vector2s> one = Now();
+        NetworkCutoff.Readmit(new[] { B });
+        Assert.Equal((2, 1, 2), (both.Count, one.Count, Now().Count));
+    }
+
+    /// <summary>
     /// The carried zones are the previous network's record, through a save and a reload: a zone generated with it in place
     /// and a zone a manual road admitted are carried; a zone explored before it and one a downgrade generated without it are
     /// not. The new network's record then holds the carried zones, so the next session reads them as its own.

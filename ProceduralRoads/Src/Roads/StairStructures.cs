@@ -1110,6 +1110,10 @@ public sealed class StairStructures : IStructureSource
         private readonly RoadStairRuns.Surroundings m_near;
         private List<StructurePiece>? m_pieces;
         private StairSupport.Shortfall? m_said;
+#if ROADS_TESTS
+        /// <summary>How many were laid, not taken as they stood.</summary>
+        internal static int LaidForTests;
+#endif
 
         internal OwnDressing(StairRun run) { m_count = run.Pieces.Count; m_near = new(run); }
 
@@ -1124,6 +1128,9 @@ public sealed class StairStructures : IStructureSource
                 {
                     var said = new StairSupport.Shortfall();
                     m_pieces = dress(said);
+#if ROADS_TESTS
+                    System.Threading.Interlocked.Increment(ref LaidForTests);
+#endif
                     m_said = said;
                 }
                 into.Add(m_said!);
@@ -2000,8 +2007,10 @@ public sealed class StairStructures : IStructureSource
     }
 
     /// <summary><paramref name="runs"/> gone, the rest standing as they were, nothing of theirs made again: a manual road refused
-    /// after its staircases were added (RoadNetworkGenerator.AppendManualRoad).</summary>
-    internal static void Forget(ICollection<StairRun> runs)
+    /// after its staircases were added (RoadNetworkGenerator.AppendManualRoad), or torn up. Without <paramref name="invalidatePlans"/>
+    /// the plans and the ground they held are the caller's to make again, once its built structures are gone too
+    /// (<see cref="StructureGround.Rebuild"/>).</summary>
+    internal static void Forget(ICollection<StairRun> runs, bool invalidatePlans = true)
     {
         if (runs.Count == 0) return;
         var gone = new HashSet<StairRun>(runs);
@@ -2012,13 +2021,13 @@ public sealed class StairStructures : IStructureSource
         }
         StairKeepOut.PartsChanged(0);
         StandNoMore(gone);
-        StructureGround.Rebuild();
+        if (invalidatePlans) StructureGround.Rebuild();
         foreach (StairRun run in gone)
         {
             var (low, high) = RoadStairRuns.BoxOf(run);
             StructureGround.ChangedIn(low, high);
         }
-        StructurePlans.InvalidatePlans();
+        if (invalidatePlans) StructurePlans.InvalidatePlans();
     }
 
     /// <summary>The cells <paramref name="gone"/> stood on (<see cref="MarkStanding(StairRun)"/>) without them, every other

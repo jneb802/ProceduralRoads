@@ -41,6 +41,7 @@ public static class ServerBakePlanner
         zones.UnionWith(RoadClearAreaManager.ZonesReached());
         zones.UnionWith(StructurePlans.ZonesWithWalks());
         zones.UnionWith(StructurePlans.ZonesWithLaidWalks());
+        zones.UnionWith(RoadTerrainModifier.PendingTerrainRevertZones());
         return zones;
     }
 

@@ -207,6 +207,16 @@ public static partial class ConsoleCommands
             isSecret: false,
             allowInDevBuild: true);
 
+        new Terminal.ConsoleCommand(
+            "road_bridge_jobs",
+            "Bridge jobs diagnostics and admin recovery: road_bridge_jobs [open|claimed|completed|restored|all], road_bridge_jobs report, road_bridge_jobs eval <jobId>, road_bridge_jobs complete <jobId>, road_bridge_jobs restore <jobId|all> [force]. eval, complete and restore run on the host or server console only; complete and restore act as the server, whichever mod claimed the job.",
+            (args) => { if (!GenerationBusy(args)) BridgeJobsCommand(args); },
+            isCheat: true,
+            isNetwork: false,
+            onlyServer: false,
+            isSecret: false,
+            allowInDevBuild: true);
+
         s_commandsRegistered = true;
         DevBuild.Say("Road console commands registered");
     }
@@ -372,6 +382,129 @@ public static partial class ConsoleCommands
         }
         if (RoadLifecycleManager.BeginForOperator(RoadRules.FromConfig(), null, args.Context.AddString, command: "road_generate", force: force, answer: answer) is string refused)
             args.Context.AddString(refused);
+    }
+
+    /// <summary>road_bridge_jobs [open|claimed|completed|restored|all] | report | eval &lt;jobId&gt; | complete &lt;jobId&gt; | restore &lt;jobId|all&gt; [force].</summary>
+    private static void BridgeJobsCommand(Terminal.ConsoleEventArgs args)
+    {
+        if (!RoadLifecycleManager.HasNetwork)
+        {
+            args.Context.AddString("Error: No roads available. Run 'road_generate' first.");
+            return;
+        }
+        string sub = args.Length >= 2 ? args[1].Trim().ToLowerInvariant() : "all";
+        if (sub == "report")
+        {
+            // The network's bridge-job settings (saved with its jobs); the required names as the next generation reads them.
+            RoadRules reportRules = RoadRules.FromConfig() with { BridgeJobs = BridgeJobRegistry.Config };
+            BridgeJobRegistry.CutoffReport? report = BridgeJobRegistry.BuildLiveCutoffReport(reportRules);
+            if (report == null)
+            {
+                args.Context.AddString("Road topology is not ready yet; run again once topology finishes building.");
+                return;
+            }
+            foreach (string line in report.FormatLines())
+                args.Context.AddString(line);
+            return;
+        }
+        if (sub == "eval")
+        {
+            if (args.Length < 3)
+            {
+                args.Context.AddString("Usage: road_bridge_jobs eval <jobId>");
+                return;
+            }
+            string jobId = args[2].Trim();
+            if (!RoadLifecycleManager.HoldsTheNetwork)
+            {
+                args.Context.AddString("Error: bridge evaluation runs only on the server/host.");
+                return;
+            }
+            if (!BridgeJobRegistry.TryGet(jobId, out BridgeJobRecord? job) || job == null)
+            {
+                args.Context.AddString($"Error: unknown bridge job '{jobId}'.");
+                return;
+            }
+            if (!BridgeJobEvaluator.TryEvaluateLive(job, out BridgeEvaluationResult eval))
+            {
+                args.Context.AddString($"Cannot evaluate {jobId}: {eval.Summary}");
+                return;
+            }
+            args.Context.AddString($"Bridge job {jobId}: {eval.Summary}");
+            foreach (string slice in eval.SliceLines)
+                args.Context.AddString("  " + slice);
+            return;
+        }
+        if (sub == "complete")
+        {
+            if (args.Length < 3)
+            {
+                args.Context.AddString("Usage: road_bridge_jobs complete <jobId>");
+                return;
+            }
+            string jobId = args[2].Trim();
+            if (BridgeJobRegistry.TryComplete(jobId, "", "admin", out string reason, admin: true))
+                args.Context.AddString($"Completed bridge job {jobId}. Topology will rebuild automatically.");
+            else
+                args.Context.AddString($"Failed to complete {jobId}: {reason}");
+            return;
+        }
+        if (sub == "restore")
+        {
+            if (args.Length < 3)
+            {
+                args.Context.AddString("Usage: road_bridge_jobs restore <jobId|all> [force]");
+                return;
+            }
+            string target = args[2].Trim();
+            bool force = args.Length >= 4 && string.Equals(args[3].Trim(), "force", System.StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(target, "all", System.StringComparison.OrdinalIgnoreCase))
+            {
+                int restored = 0, failed = 0;
+                foreach (BridgeJobRecord rec in BridgeJobRegistry.UncompletedSnapshot())
+                {
+                    if (BridgeJobEvaluator.TryRestoreBridgeLive(rec.JobId, "", force, out string reason, admin: true))
+                        restored++;
+                    else
+                    {
+                        failed++;
+                        args.Context.AddString($"  skipped {rec.JobId}: {reason}");
+                    }
+                }
+                args.Context.AddString($"Restored {restored} bridge job(s) ({failed} skipped).");
+                return;
+            }
+            if (BridgeJobEvaluator.TryRestoreBridgeLive(target, "", force, out string restoreReason, admin: true))
+                args.Context.AddString($"Restored bridge job {target}. Topology will rebuild automatically.");
+            else
+                args.Context.AddString($"Failed to restore {target}: {restoreReason}");
+            return;
+        }
+
+        bool filter = sub != "all";
+        BridgeJobStatus filterStatus = BridgeJobStatus.Open;
+        if (filter && !BridgeJobRegistry.TryParseStatus(sub, out filterStatus))
+        {
+            args.Context.AddString("Usage: road_bridge_jobs [open|claimed|completed|restored|all] | report | eval <jobId> | complete <jobId> | restore <jobId|all> [force]");
+            return;
+        }
+
+        List<BridgeJobRecord> all = BridgeJobRegistry.Snapshot();
+        int shown = 0;
+        args.Context.AddString($"BridgeJobs ready={RoadBridgeJobsApi.Ready} revision={RoadBridgeJobsApi.Revision} linkRev={BridgeJobRegistry.LinkRevision} total={all.Count}");
+        foreach (BridgeJobRecord rec in all)
+        {
+            if (filter && rec.Status != filterStatus) continue;
+            shown++;
+            string biomeName = ((Heightmap.Biome)rec.Biome).ToString();
+            string assignee = rec.AssigneeId.Length > 0 ? $" assignee={rec.AssigneeId} ({rec.OwnerModGuid})" : "";
+            args.Context.AddString(string.Format(CultureInfo.InvariantCulture,
+                "  {0} ({1:F0},{2:F0}) {3} {4} {5:F1}m prio={6} status={7} kit={8}{9}",
+                rec.JobId, rec.Center.x, rec.Center.z, biomeName, rec.CrossingType, rec.SpanMeters,
+                rec.Priority, BridgeJobRegistry.StatusToken(rec.Status), rec.Kit, assignee));
+        }
+        if (shown == 0)
+            args.Context.AddString($"  (no {sub} bridge jobs)");
     }
 
     /// <summary>road_regen_islands [x z] [force] (RoadLifecycleManager.RegenerateIslands); the developer's replaceall form clears all

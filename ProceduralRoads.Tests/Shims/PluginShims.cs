@@ -11,5 +11,6 @@ namespace ProceduralRoads
         /// <summary>As the plugin's: the name and version a package and the version handshake carry.</summary>
         internal const string ModName = "ProceduralRoads";
         internal const string ModVersion = "tests";
+        internal const string ModGUID = "warpalicious." + ModName;
     }
 }

@@ -25,6 +25,15 @@ public static class RoadRockPolicy
     /// 1.85 m tall, 0.49 m radius, standing on its feet.</summary>
     public const float PlayerHeight = 1.85f;
     public const float PlayerWidth = 0.98f;
+
+    /// <summary>The steepest surface a player stands on without sliding, in degrees from level: the game's own limit for a
+    /// player (Character.GetSlideAngle).</summary>
+    public const float PlayerSlideAngle = 38f;
+
+    /// <summary>The clear height a bridge job's deck keeps over it (BridgeJobEvaluator): the clearance over a walking surface
+    /// (<see cref="ClearanceHeight"/>) over the highest floor of the deck's level, which stands up to a step
+    /// (<see cref="StairLayout.StepUp"/>) over the level it is measured from.</summary>
+    public const float DeckHeadroom = ClearanceHeight + StairLayout.StepUp;
     /// <summary>The narrowest way a carve leaves through a rock: the player's
     /// width and about a quarter metre either side, so walking it never catches
     /// (the smallest possible hole in the rock the player can

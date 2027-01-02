@@ -73,7 +73,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     {
         _world.Biome = Heightmap.Biome.Mountain;
         PlacedLocation cave = OnAPlateau();
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
+        RoadLocationsApi.RegisterLocation("MwlFixtureCave");
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - below;
         float ring = RoadNetworkGenerator.KeepOutEdge(new Vector2(0f, 0f), 10f, RoadConstants.RoadWidth);
@@ -88,7 +88,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
             Assert.Equal(reached ? 1 : 0, RoadNetworkGenerator.ReachedOffLevelCount);
             if (reached) Assert.True(z >= ring + Mathf.Max(0f, below) / RoadGrade.Configured);
         }
-        finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
+        finally { RoadSpatialGrid.Clear(); RoadLocationsApi.UnregisterLocation("MwlFixtureCave"); }
     }
 
     /// <summary>The fallback on the worker of an island hidden while it builds (CrossIslandReads.Hide) keeps every arrival write to
@@ -106,7 +106,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         const int hidden = 3;
         _world.Biome = Heightmap.Biome.Mountain;
         PlacedLocation cave = OnAPlateau();
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
+        RoadLocationsApi.RegisterLocation("MwlFixtureCave");
         Vector2 landing = cave.Shape.Landing, centre = new(0f, 0f);
         float under = cave.Ground(landing.x, landing.y) - below;
         float ring = RoadNetworkGenerator.KeepOutEdge(centre, 10f, RoadConstants.RoadWidth);
@@ -171,7 +171,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
             Assert.DoesNotContain(RoadNetworkGenerator.ReachedLocations(), l => l.centre == centre);
             Assert.NotEqual(shownRevision, RoadNetworkGenerator.ReachedLocationsRevision);
         }
-        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
+        finally { CrossIslandReads.Current = 0; CrossIslandReads.EndStaging(); RoadSpatialGrid.Clear(); RoadLocationsApi.UnregisterLocation("MwlFixtureCave"); }
     }
 
     /// <summary>A Black Forest location a road arrives level with (onto its landing) is reached at height, by its first attempt:
@@ -274,7 +274,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     public void ACustomLocationThatLevelsNothingStandsItsRoadOffOnlyWhereItStandsAboveIt(string name, float above, bool atStandOff, bool reached)
     {
         _world.Biome = Heightmap.Biome.Mistlands;
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureFort");
+        RoadLocationsApi.RegisterLocation("MwlFixtureFort");
         LocationLevelling.Source = null;
         const float ground = 50f;
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? ground + above : null;
@@ -293,7 +293,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         {
             RoadSpatialGrid.Clear();
             LocationLevelling.PlacementHeightSource = null;
-            RoadNetworkGenerator.UnregisterLocation("MwlFixtureFort");
+            RoadLocationsApi.UnregisterLocation("MwlFixtureFort");
         }
     }
 
@@ -313,7 +313,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     public void ACustomLocationsStandOffIsReadWhereItsRoadCrossesTheRingAndOnSteepGroundStillLandsWhereTheCapAllows()
     {
         using var scope = new Valheim.Testing.Doubles.ValheimWorldScope().WithWorld(new FallingSouth());
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureFort");
+        RoadLocationsApi.RegisterLocation("MwlFixtureFort");
         LocationLevelling.Source = null;
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? 80f : null;
         try
@@ -335,7 +335,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         finally
         {
             LocationLevelling.PlacementHeightSource = null;
-            RoadNetworkGenerator.UnregisterLocation("MwlFixtureFort");
+            RoadLocationsApi.UnregisterLocation("MwlFixtureFort");
         }
     }
 
@@ -359,7 +359,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     private static void OnAFort(WorldGenerator world, float above, System.Action<Vector2, float> check)
     {
         using var scope = new Valheim.Testing.Doubles.ValheimWorldScope().WithWorld(world);
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureFort");
+        RoadLocationsApi.RegisterLocation("MwlFixtureFort");
         LocationLevelling.Source = null;
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? 50f + above : null;
         try
@@ -372,7 +372,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         {
             RoadSpatialGrid.Clear();
             LocationLevelling.PlacementHeightSource = null;
-            RoadNetworkGenerator.UnregisterLocation("MwlFixtureFort");
+            RoadLocationsApi.UnregisterLocation("MwlFixtureFort");
         }
     }
 
@@ -476,7 +476,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     {
         _world.Biome = Heightmap.Biome.Mountain;
         PlacedLocation cave = OnAPlateau();
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureCave");
+        RoadLocationsApi.RegisterLocation("MwlFixtureCave");
         Vector2 landing = cave.Shape.Landing;
         float under = cave.Ground(landing.x, landing.y) - 8f;
         var points = new List<Vector2> { landing + new Vector2(-2f, 0f), landing, landing + new Vector2(2f, 0f) };
@@ -489,7 +489,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
             PlacedLocations.MarkLanded(cave.Centre);
             Assert.True(RoadNetworkGenerator.Reached(Vector3.zero, 10f, TestRecord.Current));
         }
-        finally { RoadSpatialGrid.Clear(); RoadNetworkGenerator.UnregisterLocation("MwlFixtureCave"); }
+        finally { RoadSpatialGrid.Clear(); RoadLocationsApi.UnregisterLocation("MwlFixtureCave"); }
     }
 
     /// <summary>A location mod's fort that levels nothing, its root 13 m over the flat ground round it, on the fallback: a road
@@ -503,7 +503,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
     public void OnTheFallbackARoadsEndIsKeptOnlyWhereTheReachedTestThenReachesItsLocation(float held, bool served)
     {
         _world.Biome = Heightmap.Biome.Mistlands;
-        RoadNetworkGenerator.RegisterLocation("MwlFixtureFort");
+        RoadLocationsApi.RegisterLocation("MwlFixtureFort");
         LocationLevelling.Source = null;
         const float ground = 50f;
         LocationLevelling.PlacementHeightSource = c => c.magnitude < 0.5f ? ground + 8f : null;
@@ -538,7 +538,7 @@ public partial class LocationsFirstOffLevelTests : LocationsFirstTestBase
         {
             RoadSpatialGrid.Clear();
             LocationLevelling.PlacementHeightSource = null;
-            RoadNetworkGenerator.UnregisterLocation("MwlFixtureFort");
+            RoadLocationsApi.UnregisterLocation("MwlFixtureFort");
         }
     }
 }

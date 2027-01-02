@@ -77,9 +77,9 @@ public class ShorePortTests : IDisposable
     public void ARegisteredLocationIsTreatedTheSame()
     {
         Assert.False(Chosen(Port, -20f, RoadRules.Plain));
-        RoadNetworkGenerator.RegisterLocation(Port);
+        RoadLocationsApi.RegisterLocation(Port);
         try { Assert.True(Chosen(Port, -20f, RoadRules.Plain)); }
-        finally { RoadNetworkGenerator.UnregisterLocation(Port); }
+        finally { RoadLocationsApi.UnregisterLocation(Port); }
     }
 
     [Fact]

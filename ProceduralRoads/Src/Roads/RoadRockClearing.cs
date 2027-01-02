@@ -208,6 +208,18 @@ public static class RoadRockClearing
     internal static bool TerrainWritten(Heightmap map, Vector3 zonePos) =>
         !map.HaveQueuedRebuild() && RoadTerrainModifier.TerrainSettled(zonePos);
 
+    /// <summary>Whether a zone's loaded terrain is the ground the players will have: a full heightmap is built there and its
+    /// road terrain is written, or it has no road for the writer to write (<see cref="TerrainWritten"/>). The rock carve's
+    /// fragment ground and a bridge job's live ground ask it alike.</summary>
+    internal static bool LoadedTerrainReady(Vector2s zone)
+    {
+        Vector3 centre = ZoneSystem.GetZonePos(zone);
+        foreach (var map in Heightmap.GetAllHeightmaps())
+            if (map != null && !map.IsDistantLod && map.IsPointInside(centre))
+                return TerrainWritten(map, centre);
+        return false;
+    }
+
     /// <summary>This frame's share of the pending carves, then the zone judged once the last is done. A zone unloaded
     /// meanwhile (its heightmap gone) drops what is left: its next heightmap is a new zone to the pass.</summary>
     private static void CarveSome(Pass pass, RoadRules rules)

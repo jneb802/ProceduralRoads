@@ -75,7 +75,91 @@ public sealed class RoadTopology
         public static implicit operator SourceLink((Vector2 a, Vector2 b) ends) => new(ends.a, ends.b);
     }
 
-    internal readonly struct Point : IComparable<Point>
+    /// <summary>A structure link that is on or off without a rebuild (a bridge job's crossing: on once its bridge stands), named
+    /// by <see cref="Key"/>. While <see cref="Active"/> its ends join by the rules of a <see cref="SourceLink"/>'s
+    /// (<see cref="BuildComponents"/>); while not, the topology is the one built without it.</summary>
+    internal readonly struct ToggleableLink
+    {
+        internal readonly string Key;
+        internal readonly SourceLink Link;
+        internal readonly bool Active;
+        internal ToggleableLink(string key, SourceLink link, bool active)
+        {
+            Key = key ?? throw new ArgumentNullException(nameof(key));
+            Link = link;
+            Active = active;
+        }
+    }
+
+    /// <summary>A topology's two layers: the components of its points and permanent links (<see cref="BuildComponents"/>, a
+    /// <see cref="Cluster"/> per point), and the joins its toggleable links make (<see cref="Edges"/>, from the same
+    /// <see cref="BuildComponents"/>: each end a static node, 0 to <see cref="StaticNodeCount"/> - 1, or toggleable end e written
+    /// as -1 - e), applied while their links are active (<see cref="EvaluateOverlay"/>). A client's copy carries the same layers
+    /// (<see cref="OverlayBytes"/>) without <see cref="Ends"/>.</summary>
+    private sealed class SupernodeOverlay
+    {
+        internal const int OverlayFormatVersion = 2;
+        internal readonly int[] Cluster;
+        internal readonly int PointClusterCount;
+        internal readonly int StaticNodeCount;
+        internal readonly string[] Keys;
+        internal readonly bool[] Active;
+        internal readonly (int a, int b)[] Edges;
+        /// <summary>The server's: what each structure end touches, for the link diagnostics; null on a client's copy.</summary>
+        internal readonly LinkEnds? Ends;
+
+        internal SupernodeOverlay(int[] cluster, int pointClusterCount, int staticNodeCount, string[] keys, bool[] active,
+            (int a, int b)[] edges, LinkEnds? ends)
+        {
+            Cluster = cluster; PointClusterCount = pointClusterCount; StaticNodeCount = staticNodeCount;
+            Keys = keys; Active = active; Edges = edges; Ends = ends;
+        }
+
+        internal SupernodeOverlay WithActive(bool[] active) => new(Cluster, PointClusterCount, StaticNodeCount, Keys, active, Edges, Ends);
+    }
+
+    /// <summary>What each structure end touches (<see cref="BuildComponents"/>), the permanent links' ends first, then each
+    /// toggleable link's: an end is joined where it is on road, touches a permanent link's end, or touches an active
+    /// toggleable link's end.</summary>
+    internal sealed class LinkEnds
+    {
+        private readonly SourceLink[] m_links;
+        private readonly int m_permanent;
+        private readonly bool[] m_onRoad;
+        private readonly bool[] m_touchesPermanent;
+        private readonly int[][] m_touchesToggled;
+
+        internal LinkEnds(SourceLink[] links, int permanent, bool[] onRoad, bool[] touchesPermanent, int[][] touchesToggled)
+        {
+            m_links = links; m_permanent = permanent; m_onRoad = onRoad; m_touchesPermanent = touchesPermanent; m_touchesToggled = touchesToggled;
+        }
+
+        private bool Joined(int end, bool[] active)
+        {
+            if (m_onRoad[end] || m_touchesPermanent[end]) return true;
+            foreach (int t in m_touchesToggled[end]) if (active[t]) return true;
+            return false;
+        }
+
+        /// <summary>The link diagnostics of a full <see cref="BuildComponents"/> whose links are the permanent ones followed by the
+        /// active toggleable ones (<paramref name="active"/> per toggleable link): how many given, how many joined at both ends, and
+        /// the others with which ends found road.</summary>
+        internal (int given, int joined, List<(Vector2 a, Vector2 b, bool aFound, bool bFound)> unjoined) Count(bool[] active)
+        {
+            int given = 0, joined = 0;
+            List<(Vector2, Vector2, bool, bool)> unjoined = new();
+            for (int l = 0; l < m_links.Length; l++)
+            {
+                if (l >= m_permanent && !active[l - m_permanent]) continue;
+                given++;
+                if (Joined(2 * l, active) && Joined(2 * l + 1, active)) joined++;
+                else unjoined.Add((m_links[l].A, m_links[l].B, m_onRoad[2 * l], m_onRoad[2 * l + 1]));
+            }
+            return (given, joined, unjoined);
+        }
+    }
+
+    internal readonly struct Point : IComparable<Point>, IEquatable<Point>
     {
         internal readonly int X, Z, H, W;
         internal readonly bool Walked;
@@ -88,7 +172,20 @@ public sealed class RoadTopology
             c = W.CompareTo(other.W); if (c != 0) return c;
             return Walked.CompareTo(other.Walked);
         }
-        internal bool SameAs(Point other) => CompareTo(other) == 0;
+        public bool Equals(Point other) => X == other.X && Z == other.Z && H == other.H && W == other.W && Walked == other.Walked;
+        public override bool Equals(object? obj) => obj is Point other && Equals(other);
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = X;
+                h = (h * 397) ^ Z;
+                h = (h * 397) ^ H;
+                h = (h * 397) ^ W;
+                return (h * 397) ^ (Walked ? 1 : 0);
+            }
+        }
+        internal bool SameAs(Point other) => Equals(other);
         internal Vector2 Flat => new(X * Centimetre, Z * Centimetre);
         internal float Height => H * Centimetre;
         internal float Width => W * Centimetre;
@@ -103,9 +200,12 @@ public sealed class RoadTopology
     private readonly Point[] m_points;
     private readonly int[] m_component;
     private readonly Access[] m_access;
-    private readonly Dictionary<long, List<int>> m_cells = new();
-    private readonly Dictionary<long, int> m_accessByZone = new();
-    private readonly byte[] m_bytes;
+    private readonly Dictionary<long, List<int>> m_cells;
+    private readonly Dictionary<long, int> m_accessByZone;
+    private readonly SupernodeOverlay? m_overlay;
+    private readonly object m_bytesGate = new();
+    private byte[]? m_bytes;
+    private byte[]? m_overlayBytes;
 
     /// <summary>The road network version (<see cref="RoadSpatialGrid.RoadNetworkVersion"/>) this was built from.</summary>
     public int NetworkVersion { get; }
@@ -116,41 +216,93 @@ public sealed class RoadTopology
     public int PointCount => m_points.Length;
     public int Components { get; }
     public int AccessCount => m_access.Length;
-    /// <summary>Links (bridge and staircase ends) given to <see cref="Build"/> and how many found road at both ends. Not
-    /// carried by <see cref="Serialize"/>: zero on a decoded copy.</summary>
+    /// <summary>Whether this copy carries the two layers (<see cref="SupernodeOverlay"/>) that <see cref="WithLinkStates"/> needs.</summary>
+    internal bool HasOverlay => m_overlay != null;
+    /// <summary>Each toggleable link's key and whether it is active (empty where there are none, or no overlay).</summary>
+    internal IReadOnlyList<(string key, bool active)> LinkStates
+    {
+        get
+        {
+            if (m_overlay == null || m_overlay.Keys.Length == 0) return Array.Empty<(string, bool)>();
+            var states = new (string, bool)[m_overlay.Keys.Length];
+            for (int i = 0; i < states.Length; i++) states[i] = (m_overlay.Keys[i], m_overlay.Active[i]);
+            return states;
+        }
+    }
+    /// <summary>Links (bridge and staircase ends, and the active toggleable links) given to <see cref="Build"/> and how many
+    /// found road at both ends, as a full build with the active links among its links counts them. Not carried by
+    /// <see cref="Serialize"/>: zero on a decoded copy.</summary>
     public int LinksGiven { get; private set; }
     public int LinksJoined { get; private set; }
     /// <summary>The links with an end that found no road in reach, and which ends (for the diagnostics). Empty on a decoded copy.</summary>
     public IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> UnjoinedLinks { get; private set; } =
         Array.Empty<(Vector2, Vector2, bool, bool)>();
-    /// <summary>The compressed bytes clients receive; <see cref="Deserialize"/> of them gives an equal copy.</summary>
-    public byte[] Bytes => m_bytes;
+    /// <summary>The compressed bytes clients receive; <see cref="Deserialize"/> of them gives an equal copy. The server's copies
+    /// have them made with the copy, off the main thread (<see cref="Build"/>, <see cref="WithLinkStates"/>).</summary>
+    public byte[] Bytes
+    {
+        get
+        {
+            byte[]? cached = m_bytes;
+            if (cached != null) return cached;
+            lock (m_bytesGate)
+                return m_bytes ??= Compress(Encode(NetworkVersion, Reach, m_points, m_component, m_access));
+        }
+    }
 
-    private RoadTopology(int networkVersion, float reach, Point[] points, int[] component, Access[] access, byte[] bytes, long hash)
+    /// <summary>The compressed overlay a client attaches to its copy (<see cref="WithOverlay"/>) to follow link deltas itself; null
+    /// where there is no toggleable link. Made once per copy, with it on the server.</summary>
+    internal byte[]? OverlayBytes
+    {
+        get
+        {
+            if (m_overlay == null || m_overlay.Keys.Length == 0) return null;
+            byte[]? cached = m_overlayBytes;
+            if (cached != null) return cached;
+            lock (m_bytesGate)
+                return m_overlayBytes ??= EncodeOverlay(m_overlay, Hash);
+        }
+    }
+
+    private RoadTopology(int networkVersion, float reach, Point[] points, int[] component, Access[] access, byte[]? bytes, long hash,
+        Dictionary<long, List<int>>? cells = null, Dictionary<long, int>? accessByZone = null, SupernodeOverlay? overlay = null)
     {
         NetworkVersion = networkVersion; Reach = reach; m_points = points; m_component = component; m_access = access;
-        m_bytes = bytes; Hash = hash;
+        m_bytes = bytes; Hash = hash; m_overlay = overlay;
         int components = 0;
         foreach (int c in component) components = Math.Max(components, c + 1);
         Components = components;
-        for (int i = 0; i < points.Length; i++)
+        if (cells != null) m_cells = cells;
+        else
         {
-            long key = CellKey(points[i].Flat);
-            if (!m_cells.TryGetValue(key, out List<int>? list)) m_cells[key] = list = new List<int>();
-            list.Add(i);
+            m_cells = new Dictionary<long, List<int>>();
+            for (int i = 0; i < points.Length; i++)
+            {
+                long key = CellKey(points[i].Flat);
+                if (!m_cells.TryGetValue(key, out List<int>? list)) m_cells[key] = list = new List<int>();
+                list.Add(i);
+            }
         }
-        for (int i = 0; i < access.Length; i++) m_accessByZone[ZoneKey(access[i].ZoneX, access[i].ZoneZ)] = i;
+        if (accessByZone != null) m_accessByZone = accessByZone;
+        else
+        {
+            m_accessByZone = new Dictionary<long, int>(access.Length);
+            for (int i = 0; i < access.Length; i++) m_accessByZone[ZoneKey(access[i].ZoneX, access[i].ZoneZ)] = i;
+        }
     }
 
     /// <summary>
     /// The connected components of a road network (<see cref="BuildComponents"/>): the one shared Union-Find over canonical
-    /// road points, structure links and location arrival yards, used by both <see cref="Build"/> and island component stitching
-    /// (<see cref="RoadNetworkGenerator.StitchComponents"/>).
+    /// road points, structure links and location arrival yards, used by <see cref="Build"/>, island component stitching
+    /// (<see cref="RoadNetworkGenerator.StitchComponents"/>) and bridge job selection (BridgeJobSelector.AnalyzeLinkImportance).
+    /// With toggleable links given, its components are those without them, and <see cref="ToggleEdges"/> are the joins their
+    /// ends make, for the overlay (<see cref="EvaluateOverlay"/>).
     /// </summary>
     internal sealed class ComponentMap
     {
         internal readonly float Reach;
         internal readonly int Components;
+        /// <summary>The permanent links given, how many joined at both ends (by road or another permanent link's end), and the others.</summary>
         internal readonly int LinksGiven;
         internal readonly int LinksJoined;
         internal readonly IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> UnjoinedLinks;
@@ -160,14 +312,21 @@ public sealed class RoadTopology
         private readonly (Vector2 at, float height)[] m_endAt;
         private readonly int[] m_endComponent;
         private readonly Dictionary<long, List<int>> m_endCells;
+        /// <summary>The static nodes: the components (0 to <see cref="Components"/> - 1), then any other node a toggleable link's
+        /// end joins (a structure end on no road, a yard with no road at its level).</summary>
+        internal readonly int StaticNodeCount;
+        internal readonly (int a, int b)[] ToggleEdges;
+        internal readonly LinkEnds Ends;
 
         internal ComponentMap(float reach, Point[] points, int[] component, int components, Dictionary<long, List<int>> cells,
             int linksGiven, int linksJoined, IReadOnlyList<(Vector2 a, Vector2 b, bool aFound, bool bFound)> unjoinedLinks,
-            (Vector2 at, float height)[] endAt, int[] endComponent, Dictionary<long, List<int>> endCells)
+            (Vector2 at, float height)[] endAt, int[] endComponent, Dictionary<long, List<int>> endCells,
+            int staticNodeCount, (int a, int b)[] toggleEdges, LinkEnds ends)
         {
             Reach = reach; m_points = points; m_component = component; Components = components; m_cells = cells;
             LinksGiven = linksGiven; LinksJoined = linksJoined; UnjoinedLinks = unjoinedLinks;
             m_endAt = endAt; m_endComponent = endComponent; m_endCells = endCells;
+            StaticNodeCount = staticNodeCount; ToggleEdges = toggleEdges; Ends = ends;
         }
 
         /// <summary>The components that meet in <paramref name="yard"/> at its level (<see cref="InYard"/>, the yard rule the
@@ -209,10 +368,12 @@ public sealed class RoadTopology
     /// Computes canonical road points and connected components using the one connectivity rule: road points within
     /// <paramref name="reach"/> at <see cref="RoadBeside.AtItsHeight"/>, structure end links, and walked points and structure
     /// ends within each location's arrival reach (<see cref="SourceLocation.Reach"/>) at its arrival level
-    /// (<see cref="SourceLocation.AtLevel"/>). Component IDs are assigned in canonical point order.
+    /// (<see cref="SourceLocation.AtLevel"/>). Component IDs are assigned in canonical point order. A toggleable link's ends are
+    /// judged by the same rules as a permanent link's; each join that takes one of them is kept as an edge
+    /// (<see cref="ComponentMap.ToggleEdges"/>) instead of joined, so the components are those of the network without them.
     /// </summary>
     internal static ComponentMap BuildComponents(float reach, IEnumerable<SourcePoint> points,
-        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations)
+        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations, IReadOnlyList<ToggleableLink>? toggleable = null)
     {
         if (!(reach > 0f)) throw new ArgumentOutOfRangeException(nameof(reach), "The join reach must be positive.");
         List<Point> sorted = new();
@@ -249,21 +410,34 @@ public sealed class RoadTopology
                 }
         }
 
-        // A structure's two ends are one node each, past the points: an end joins the road within reach of it, its own other
-        // end, and every other structure end within reach (a staircase that runs straight onto a bridge has no road between).
+        // A structure's two ends are one node each, past the points (the permanent links' ends, then the toggleable links'): an end
+        // joins the road within reach of it, its own other end, and every other structure end within reach (a staircase that runs
+        // straight onto a bridge has no road between). Past the ends, a node per location for the toggleable ends in its yard.
         List<SourceLink> linkList = new(links);
-        int given = linkList.Count, joined = 0;
-        int ends = linkList.Count * 2;
-        Array.Resize(ref parent, all.Length + ends);
+        int given = linkList.Count, toggles = toggleable?.Count ?? 0;
+        int permanentEnds = given * 2, ends = permanentEnds + toggles * 2;
+        List<SourceLocation> locationList = locations as List<SourceLocation> ?? new List<SourceLocation>(locations);
+        int firstEnd = all.Length, firstToggled = firstEnd + permanentEnds, firstHub = firstEnd + ends;
+        Array.Resize(ref parent, firstHub + locationList.Count);
         for (int k = all.Length; k < parent.Length; k++) parent[k] = k;
-        Vector2 End(int k) => k % 2 == 0 ? linkList[k / 2].A : linkList[k / 2].B;
-        float EndHeight(int k) => k % 2 == 0 ? linkList[k / 2].AHeight : linkList[k / 2].BHeight;
+        SourceLink LinkOf(int k) => k < permanentEnds ? linkList[k / 2] : toggleable![(k - permanentEnds) / 2].Link;
+        Vector2 End(int k) => k % 2 == 0 ? LinkOf(k).A : LinkOf(k).B;
+        float EndHeight(int k) => k % 2 == 0 ? LinkOf(k).AHeight : LinkOf(k).BHeight;
+        bool Toggled(int node) => node >= firstToggled && node < firstHub;
+        List<(int a, int b)> edges = new();
+        // One join: a union where neither node is a toggleable link's end, else an edge the overlay joins while its links are active.
+        void Join(int a, int b)
+        {
+            if (Toggled(a) || Toggled(b)) edges.Add((a, b));
+            else Union(parent, a, b);
+        }
+
         bool[] onRoad = new bool[ends];
         for (int k = 0; k < ends; k++)
         {
-            Union(parent, all.Length + k, all.Length + (k ^ 1));
+            if (k % 2 == 0) Join(firstEnd + k, firstEnd + k + 1);
             int road = Nearest(all, cells, reach, End(k), reach, walkedOnly: false);
-            if (road >= 0) { Union(parent, all.Length + k, road); onRoad[k] = true; }
+            if (road >= 0) { Join(firstEnd + k, road); onRoad[k] = true; }
         }
         Dictionary<long, List<int>> endCells = new();
         for (int k = 0; k < ends; k++)
@@ -272,9 +446,12 @@ public sealed class RoadTopology
             if (!endCells.TryGetValue(key, out List<int>? list)) endCells[key] = list = new List<int>();
             list.Add(k);
         }
-        bool[] touches = new bool[ends];
+        bool[] touchesPermanent = new bool[ends];
+        int[][] touchesToggled = new int[ends][];
+        List<int> touched = new();
         for (int k = 0; k < ends; k++)
         {
+            touched.Clear();
             (int cx, int cz) = Cell(End(k), reach);
             for (int dx = -1; dx <= 1; dx++)
                 for (int dz = -1; dz <= 1; dz++)
@@ -282,27 +459,38 @@ public sealed class RoadTopology
                     if (!endCells.TryGetValue(Geometry2D.CellKey(cx + dx, cz + dz), out List<int>? near)) continue;
                     foreach (int other in near)
                         if (other / 2 != k / 2 && (End(other) - End(k)).sqrMagnitude <= reachSquared)
-                        { Union(parent, all.Length + k, all.Length + other); touches[k] = true; }
+                        {
+                            if (other > k) Join(firstEnd + k, firstEnd + other);
+                            if (other < permanentEnds) touchesPermanent[k] = true;
+                            else if (!touched.Contains((other - permanentEnds) / 2)) touched.Add((other - permanentEnds) / 2);
+                        }
                 }
+            touchesToggled[k] = touched.Count == 0 ? Array.Empty<int>() : touched.ToArray();
         }
+        int joined = 0;
         List<(Vector2, Vector2, bool, bool)> unjoined = new();
         for (int l = 0; l < given; l++)
         {
-            bool a = onRoad[2 * l] || touches[2 * l], b = onRoad[2 * l + 1] || touches[2 * l + 1];
+            bool a = onRoad[2 * l] || touchesPermanent[2 * l], b = onRoad[2 * l + 1] || touchesPermanent[2 * l + 1];
             if (a && b) joined++;
             else unjoined.Add((linkList[l].A, linkList[l].B, onRoad[2 * l], onRoad[2 * l + 1]));
         }
 
         var endAt = new (Vector2 at, float height)[ends];
         for (int k = 0; k < ends; k++) endAt[k] = (End(k), EndHeight(k));
-        foreach (SourceLocation location in locations)
+        for (int li = 0; li < locationList.Count; li++)
         {
             // The roads arriving at a location meet there, where a player walks through it from one to the other (InYard): a road
             // that stops at the location's ring well over or under its level is no way through it. It stays its own network, and
             // the island's stitch (RoadNetworkGenerator.StitchComponents) searches the way up or down to the other road.
             int first = -1;
-            foreach (int node in InYard(location, all, cells, endAt, endCells, reach))
-                if (first < 0) first = node; else Union(parent, first, node);
+            List<int>? toggledHere = null;
+            foreach (int node in InYard(locationList[li], all, cells, endAt, endCells, reach))
+                if (Toggled(node)) (toggledHere ??= new List<int>()).Add(node);
+                else if (first < 0) first = node;
+                else Union(parent, first, node);
+            if (toggledHere != null)
+                foreach (int node in toggledHere) Join(node, first >= 0 ? first : firstHub + li);
         }
 
         // Component numbers in the canonical point order: the same network numbers its roads alike every time.
@@ -314,11 +502,28 @@ public sealed class RoadTopology
             if (!label.TryGetValue(root, out int id)) label[root] = id = label.Count;
             component[i] = id;
         }
+        int pointComponents = label.Count;
         // A structure end's component, -1 for one joined to no road point.
         int[] endComponent = new int[ends];
-        for (int k = 0; k < ends; k++) endComponent[k] = label.TryGetValue(Find(parent, all.Length + k), out int id) ? id : -1;
+        for (int k = 0; k < ends; k++) endComponent[k] = label.TryGetValue(Find(parent, firstEnd + k), out int id) ? id : -1;
 
-        return new ComponentMap(reach, all, component, label.Count, cells, given, joined, unjoined, endAt, endComponent, endCells);
+        // The toggleable links' edges between static nodes (the components, then any other root they reach) and their own ends.
+        Dictionary<int, int> staticLabel = new(label);
+        int Static(int node)
+        {
+            if (Toggled(node)) return -1 - (node - firstToggled);
+            int root = Find(parent, node);
+            if (!staticLabel.TryGetValue(root, out int sid)) staticLabel[root] = sid = staticLabel.Count;
+            return sid;
+        }
+        var toggleEdges = new (int a, int b)[edges.Count];
+        for (int e = 0; e < edges.Count; e++) toggleEdges[e] = (Static(edges[e].a), Static(edges[e].b));
+
+        var allLinks = new SourceLink[given + toggles];
+        for (int l = 0; l < allLinks.Length; l++) allLinks[l] = LinkOf(2 * l);
+        return new ComponentMap(reach, all, component, pointComponents, cells, given, joined, unjoined,
+            endAt, endComponent, endCells, staticLabel.Count, toggleEdges,
+            new LinkEnds(allLinks, given, onRoad, touchesPermanent, touchesToggled));
     }
 
     /// <summary>
@@ -357,16 +562,34 @@ public sealed class RoadTopology
     /// in every cell its width reaches) before anything is joined.
     /// </summary>
     public static RoadTopology Build(int networkVersion, float reach, IEnumerable<SourcePoint> points,
-        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations)
-    {
-        List<SourceLocation> locationList = new(locations);
-        ComponentMap map = BuildComponents(reach, points, links, locationList);
-        Point[] all = map.RawPoints;
-        int[] component = map.RawComponent;
-        Dictionary<long, List<int>> cells = map.RawCells;
+        IEnumerable<SourceLink> links, IEnumerable<SourceLocation> locations) =>
+        Build(networkVersion, reach, points, links, locations, toggleableLinks: null);
 
+    /// <summary>
+    /// <see cref="Build"/> with <paramref name="toggleableLinks"/> on top of the permanent links: their joins are the overlay's
+    /// edges (<see cref="BuildComponents"/>), applied while each is active (<see cref="EvaluateOverlay"/>), so
+    /// <see cref="WithLinkStates"/> turns any of them on or off without a rebuild. Its components, <see cref="Hash"/> and link
+    /// diagnostics are those of a full build with the active ones among its permanent links.
+    /// </summary>
+    internal static RoadTopology Build(int networkVersion, float reach, IEnumerable<SourcePoint> points,
+        IEnumerable<SourceLink> permanentLinks, IEnumerable<SourceLocation> locations, IEnumerable<ToggleableLink>? toggleableLinks)
+    {
+        if (!(reach > 0f)) throw new ArgumentOutOfRangeException(nameof(reach), "The join reach must be positive.");
+        List<SourceLocation> locationList = new(locations);
+        ToggleableLink[] toggles = toggleableLinks != null ? new List<ToggleableLink>(toggleableLinks).ToArray() : Array.Empty<ToggleableLink>();
+        ComponentMap map = BuildComponents(reach, points, permanentLinks, locationList, toggles);
+        Access[] accesses = ComputeAccesses(map.RawPoints, map.RawCells, reach, locationList);
+        var keys = new string[toggles.Length];
+        var active = new bool[toggles.Length];
+        for (int t = 0; t < toggles.Length; t++) { keys[t] = toggles[t].Key; active[t] = toggles[t].Active; }
+        var overlay = new SupernodeOverlay(map.RawComponent, map.Components, map.StaticNodeCount, keys, active, map.ToggleEdges, map.Ends);
+        return EvaluateOverlay(networkVersion, reach, map.RawPoints, accesses, map.RawCells, accessByZone: null, overlay, encode: true);
+    }
+
+    private static Access[] ComputeAccesses(Point[] all, Dictionary<long, List<int>> cells, float reach, List<SourceLocation> locations)
+    {
         List<(int zx, int zz, Vector2 centre, int point)> found = new();
-        foreach (SourceLocation location in locationList)
+        foreach (SourceLocation location in locations)
         {
             if (!location.Offered) continue;
             int point = Nearest(all, cells, reach, location.Centre, location.Reach, walkedOnly: true);
@@ -384,11 +607,152 @@ public sealed class RoadTopology
         foreach ((int zx, int zz, Vector2 _, int point) in found)
             if (access.Count == 0 || access[access.Count - 1].ZoneX != zx || access[access.Count - 1].ZoneZ != zz)
                 access.Add(new Access(zx, zz, point));
+        return access.ToArray();
+    }
 
-        byte[] raw = Encode(networkVersion, reach, all, component, access);
-        RoadTopology built = new(networkVersion, reach, all, component, access.ToArray(), Compress(raw), HashOf(raw))
-        { LinksGiven = map.LinksGiven, LinksJoined = map.LinksJoined, UnjoinedLinks = map.UnjoinedLinks };
-        return built;
+    /// <summary>
+    /// The overlay's second layer: the static nodes and the toggleable links' ends joined by <see cref="SupernodeOverlay.Edges"/>
+    /// whose links are all active (<see cref="Union"/>, <see cref="Find"/>), each point's component read from its cluster's, numbered
+    /// in the canonical point order as a full <see cref="BuildComponents"/> numbers them (clusters are numbered in that order).
+    /// O(points): run where the copy is made off the main thread. With <paramref name="encode"/>, the bytes and the overlay's bytes
+    /// are made with it (the server's copies, which it sends); else only the <see cref="Hash"/>.
+    /// </summary>
+    private static RoadTopology EvaluateOverlay(int networkVersion, float reach, Point[] points, Access[] access,
+        Dictionary<long, List<int>> cells, Dictionary<long, int>? accessByZone, SupernodeOverlay overlay, bool encode)
+    {
+        int staticCount = overlay.StaticNodeCount;
+        bool[] active = overlay.Active;
+        int[] uf = new int[staticCount + active.Length * 2];
+        for (int i = 0; i < uf.Length; i++) uf[i] = i;
+        bool Live(int node) => node >= 0 || active[(-1 - node) / 2];
+        int Node(int node) => node >= 0 ? node : staticCount - 1 - node;
+        foreach ((int a, int b) in overlay.Edges)
+            if (Live(a) && Live(b)) Union(uf, Node(a), Node(b));
+
+        int pointClusters = overlay.PointClusterCount;
+        int[] clusterToComponent = new int[pointClusters];
+        int[] rootToComponent = new int[uf.Length];
+        for (int i = 0; i < rootToComponent.Length; i++) rootToComponent[i] = -1;
+        int next = 0;
+        for (int c = 0; c < pointClusters; c++)
+        {
+            int root = Find(uf, c);
+            if (rootToComponent[root] < 0) rootToComponent[root] = next++;
+            clusterToComponent[c] = rootToComponent[root];
+        }
+        int[] component = new int[points.Length];
+        int[] clusters = overlay.Cluster;
+        for (int i = 0; i < points.Length; i++) component[i] = clusterToComponent[clusters[i]];
+
+        byte[]? bytes = null;
+        long hash;
+        if (encode)
+        {
+            byte[] raw = Encode(networkVersion, reach, points, component, access);
+            hash = HashOf(raw);
+            bytes = Compress(raw);
+        }
+        else hash = ComputeHash(networkVersion, reach, points, component, access);
+
+        var topology = new RoadTopology(networkVersion, reach, points, component, access, bytes, hash, cells, accessByZone, overlay);
+        if (overlay.Ends != null)
+        {
+            (int given, int joined, List<(Vector2, Vector2, bool, bool)> unjoined) = overlay.Ends.Count(active);
+            topology.LinksGiven = given;
+            topology.LinksJoined = joined;
+            topology.UnjoinedLinks = unjoined;
+        }
+        if (encode && active.Length > 0) topology.m_overlayBytes = EncodeOverlay(overlay, hash);
+        return topology;
+    }
+
+    /// <summary>
+    /// This copy with the toggleable links named in <paramref name="activeByKey"/> on or off (the others as they are), at
+    /// <paramref name="networkVersion"/> (null: this copy's): its components, <see cref="Hash"/> and link diagnostics as a full
+    /// <see cref="Build"/> would give them. This copy where nothing changes. O(points) (<see cref="EvaluateOverlay"/>): called off
+    /// the main thread (RoadTopologyService); <paramref name="encode"/> as there.
+    /// </summary>
+    internal RoadTopology WithLinkStates(IReadOnlyDictionary<string, bool> activeByKey, int? networkVersion = null, bool encode = false)
+    {
+        if (activeByKey == null) throw new ArgumentNullException(nameof(activeByKey));
+        if (m_overlay == null) throw new InvalidOperationException("This RoadTopology does not carry a supernode overlay.");
+        int nextVersion = networkVersion ?? NetworkVersion;
+        bool[] active = (bool[])m_overlay.Active.Clone();
+        bool changed = nextVersion != NetworkVersion;
+        for (int i = 0; i < active.Length; i++)
+            if (activeByKey.TryGetValue(m_overlay.Keys[i], out bool on) && on != active[i]) { active[i] = on; changed = true; }
+        if (!changed) return this;
+        return EvaluateOverlay(nextVersion, Reach, m_points, m_access, m_cells, m_accessByZone, m_overlay.WithActive(active), encode);
+    }
+
+    /// <summary>The overlay's bytes (<see cref="OverlayBytes"/>): its format, the copy's hash, each point's cluster, the toggleable
+    /// links' keys and states, and the edges, compressed.</summary>
+    private static byte[] EncodeOverlay(SupernodeOverlay overlay, long hash)
+    {
+        using MemoryStream raw = new();
+        using (BinaryWriter w = new(raw))
+        {
+            w.Write(SupernodeOverlay.OverlayFormatVersion);
+            w.Write(hash);
+            WriteCount(w, overlay.PointClusterCount);
+            WriteCount(w, overlay.StaticNodeCount);
+            WriteCount(w, overlay.Cluster.Length);
+            foreach (int c in overlay.Cluster) WriteCount(w, c);
+            WriteCount(w, overlay.Keys.Length);
+            for (int t = 0; t < overlay.Keys.Length; t++) { w.Write(overlay.Keys[t]); w.Write(overlay.Active[t]); }
+            WriteCount(w, overlay.Edges.Length);
+            foreach ((int a, int b) in overlay.Edges) { WriteSigned(w, a); WriteSigned(w, b); }
+        }
+        return Compress(raw.ToArray());
+    }
+
+    /// <summary>This copy with the overlay of <paramref name="compressed"/> (<see cref="OverlayBytes"/>) attached, so it follows link
+    /// deltas (<see cref="WithLinkStates"/>); null where the bytes are damaged or of another copy. O(points): off the main thread.</summary>
+    internal RoadTopology? WithOverlay(byte[] compressed)
+    {
+        try
+        {
+            byte[] raw = Decompress(compressed);
+            using MemoryStream stream = new(raw);
+            using BinaryReader r = new(stream);
+            if (r.ReadInt32() != SupernodeOverlay.OverlayFormatVersion) return null;
+            if (r.ReadInt64() != Hash) return null;
+            int pointClusters = Count(r);
+            int staticNodes = Count(r);
+            int count = Count(r);
+            if (count != m_points.Length || pointClusters > staticNodes) return null;
+            int[] cluster = new int[count];
+            for (int i = 0; i < count; i++)
+            {
+                int c = Count(r);
+                if (c >= pointClusters) return null;
+                cluster[i] = c;
+            }
+            int toggleCount = Count(r);
+            var keys = new string[toggleCount];
+            var active = new bool[toggleCount];
+            for (int t = 0; t < toggleCount; t++) { keys[t] = r.ReadString(); active[t] = r.ReadBoolean(); }
+            int edgeCount = Count(r);
+            var edges = new (int a, int b)[edgeCount];
+            bool Valid(int node) => node >= 0 ? node < staticNodes : -1 - node < toggleCount * 2;
+            for (int e = 0; e < edgeCount; e++)
+            {
+                int a = ReadSigned(r), b = ReadSigned(r);
+                if (!Valid(a) || !Valid(b)) return null;
+                edges[e] = (a, b);
+            }
+            if (stream.Position != stream.Length) return null;
+            var overlay = new SupernodeOverlay(cluster, pointClusters, staticNodes, keys, active, edges, ends: null);
+            // The overlay must give this copy's own components, or the deltas it follows would drift from the server's.
+            RoadTopology attached = EvaluateOverlay(NetworkVersion, Reach, m_points, m_access, m_cells, m_accessByZone, overlay, encode: false);
+            if (attached.Hash != Hash) return null;
+            attached.m_bytes = m_bytes;
+            return attached;
+        }
+        catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException || e is OverflowException)
+        {
+            return null;
+        }
     }
 
     /// <summary>A copy from <see cref="Bytes"/>, or null where they are not a whole copy in this format.</summary>
@@ -461,6 +825,16 @@ public sealed class RoadTopology
     /// <summary>Whether two routes from this copy are one connected road network. A route from another copy is not.</summary>
     public bool Connected(string first, string second) =>
         TryParseRoute(first, out int a) && TryParseRoute(second, out int b) && a == b;
+
+    /// <summary>Parses a route name from this copy into its component index (for <see cref="RoadBridgeJobsApi.TryGetBlockingJobs"/>).</summary>
+    internal bool TryGetComponent(string route, out int component) => TryParseRoute(route, out component);
+
+    /// <summary>The component of the nearest road point (walked or paint-only, matching link joins) within <paramref name="radius"/> of <paramref name="at"/>, or -1 if none.</summary>
+    internal int ComponentNear(Vector2 at, float radius)
+    {
+        int index = Nearest(m_points, m_cells, Reach, at, radius, walkedOnly: false);
+        return index >= 0 ? m_component[index] : -1;
+    }
 
     /// <summary>The route name of a component: the copy's hash and the component, so a name never matches across copies.</summary>
     public string RouteName(int component) => Hash.ToString("x16") + ":" + component;
@@ -635,32 +1009,83 @@ public sealed class RoadTopology
         if (ra < rb) parent[rb] = ra; else parent[ra] = rb;
     }
 
-    private static byte[] Encode(int networkVersion, float reach, Point[] points, int[] component, List<Access> access)
+    private static byte[] Encode(int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
     {
         using MemoryStream stream = new();
         using (BinaryWriter writer = new(stream))
-        {
-            writer.Write(Magic);
-            writer.Write(FormatVersion);
-            writer.Write(networkVersion);
-            writer.Write(reach);
-            WriteCount(writer, points.Length);
-            int x = 0, z = 0, h = 0, w = 0;
-            for (int i = 0; i < points.Length; i++)
-            {
-                Point p = points[i];
-                WriteSigned(writer, p.X - x); WriteSigned(writer, p.Z - z); WriteSigned(writer, p.H - h); WriteSigned(writer, p.W - w);
-                x = p.X; z = p.Z; h = p.H; w = p.W;
-                writer.Write((byte)(p.Walked ? 1 : 0));
-                WriteCount(writer, component[i]);
-            }
-            WriteCount(writer, access.Count);
-            foreach (Access a in access)
-            {
-                WriteSigned(writer, a.ZoneX); WriteSigned(writer, a.ZoneZ); WriteCount(writer, a.Point);
-            }
-        }
+            WriteEncoded(writer, networkVersion, reach, points, component, access);
         return stream.ToArray();
+    }
+
+    private static long ComputeHash(int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
+    {
+        var h = new FnvHashWriter();
+        h.WriteInt32(Magic);
+        h.WriteInt32(FormatVersion);
+        h.WriteInt32(networkVersion);
+        h.WriteSingle(reach);
+        h.WriteCount(points.Length);
+        int x = 0, z = 0, ht = 0, w = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            Point p = points[i];
+            h.WriteSigned(p.X - x); h.WriteSigned(p.Z - z); h.WriteSigned(p.H - ht); h.WriteSigned(p.W - w);
+            x = p.X; z = p.Z; ht = p.H; w = p.W;
+            h.WriteByte((byte)(p.Walked ? 1 : 0));
+            h.WriteCount(component[i]);
+        }
+        h.WriteCount(access.Count);
+        for (int i = 0; i < access.Count; i++)
+        {
+            Access a = access[i];
+            h.WriteSigned(a.ZoneX); h.WriteSigned(a.ZoneZ); h.WriteCount(a.Point);
+        }
+        return h.Hash;
+    }
+
+    private static void WriteEncoded(BinaryWriter writer, int networkVersion, float reach, Point[] points, int[] component, IReadOnlyList<Access> access)
+    {
+        writer.Write(Magic);
+        writer.Write(FormatVersion);
+        writer.Write(networkVersion);
+        writer.Write(reach);
+        WriteCount(writer, points.Length);
+        int x = 0, z = 0, h = 0, w = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            Point p = points[i];
+            WriteSigned(writer, p.X - x); WriteSigned(writer, p.Z - z); WriteSigned(writer, p.H - h); WriteSigned(writer, p.W - w);
+            x = p.X; z = p.Z; h = p.H; w = p.W;
+            writer.Write((byte)(p.Walked ? 1 : 0));
+            WriteCount(writer, component[i]);
+        }
+        WriteCount(writer, access.Count);
+        foreach (Access a in access)
+        {
+            WriteSigned(writer, a.ZoneX); WriteSigned(writer, a.ZoneZ); WriteCount(writer, a.Point);
+        }
+    }
+
+    /// <summary>Zero-allocation direct FNV-1a hasher matching <see cref="HashOf"/> over <see cref="WriteEncoded"/> byte-for-byte.</summary>
+    private struct FnvHashWriter
+    {
+        private ulong m_hash;
+        public FnvHashWriter() { m_hash = 14695981039346656037UL; }
+        public long Hash => unchecked((long)m_hash);
+        public void WriteByte(byte value) { unchecked { m_hash ^= value; m_hash *= 1099511628211UL; } }
+        public void WriteInt32(int value)
+        {
+            uint u = (uint)value;
+            WriteByte((byte)u); WriteByte((byte)(u >> 8)); WriteByte((byte)(u >> 16)); WriteByte((byte)(u >> 24));
+        }
+        public unsafe void WriteSingle(float value) => WriteInt32(*(int*)&value);
+        public void WriteCount(int value) => WriteUnsigned((uint)value);
+        public void WriteSigned(int value) => WriteUnsigned((uint)((value << 1) ^ (value >> 31)));
+        private void WriteUnsigned(uint v)
+        {
+            while (v >= 0x80) { WriteByte((byte)(v | 0x80)); v >>= 7; }
+            WriteByte((byte)v);
+        }
     }
 
     private static void WriteCount(BinaryWriter writer, int value)

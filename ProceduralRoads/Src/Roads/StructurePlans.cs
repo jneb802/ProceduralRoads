@@ -525,6 +525,8 @@ public static partial class StructurePlans
             if (s_plansBySource.TryGetValue(source, out var byZone) && byZone.TryGetValue(zone, out List<StructurePiece>? planned)
                 && Buildable(planned) is { } pieces)
                 source.AddClearAreas(pieces, areas);
+        // Open/claimed bridge jobs keep vegetation clear across their whole span even in zones with no abutment pieces.
+        BridgeStructures.AddJobClearAreas(zone, areas);
         return areas;
     }
 

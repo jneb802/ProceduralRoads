@@ -30,6 +30,7 @@ public class WalkOwnerTests
 
         // ---- Not a walk between two heights ----
         new("Roads/RockClearances.cs", "highest + StairLayout.StepUp", "the rock layer over the treads a lump on them is in: a height, not a walk or a band"),
+        new("Roads/RoadRockPolicy.cs", "DeckHeadroom = ClearanceHeight + StairLayout.StepUp", "the clear height over a deck level, which takes in floors up to a step above it: a height, not a walk or a band"),
     };
 
     private static List<(string file, int line, string text)> Lines(Regex pattern) => JobSignatureTests.Lines(pattern);

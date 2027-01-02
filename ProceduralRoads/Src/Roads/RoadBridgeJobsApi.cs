@@ -301,8 +301,10 @@ public static class RoadBridgeJobsApi
         AnyThreadLog.OnMainThread ? null : $"RoadBridgeJobsApi.{member} is main thread only";
 
     /// <summary>open -&gt; claimed. Idempotent for the same owner and assignee. <paramref name="ownerModGuid"/> and
-    /// <paramref name="assigneeId"/> are required, each at most <see cref="MaxTextLength"/> characters. Server/host only;
-    /// main thread only (false with a reason elsewhere).</summary>
+    /// <paramref name="assigneeId"/> are required, each at most <see cref="MaxTextLength"/> characters. A claimed job is its
+    /// claimer's to complete (<see cref="TryCompleteJob"/>): with <c>BridgeJobsAutoComplete</c> on, Procedural Roads completes
+    /// only open jobs, so a claimed job waits for its claimer, or for the claim to be released (<see cref="TryAbandonJob"/>),
+    /// after which a finished bridge completes on its own. Server/host only; main thread only (false with a reason elsewhere).</summary>
     public static bool TryClaimJob(string jobId, string ownerModGuid, string assigneeId, out string reason)
     {
         if (OffMainThread(nameof(TryClaimJob)) is string off) { reason = off; return false; }
@@ -368,9 +370,12 @@ public static class RoadBridgeJobsApi
 
     /// <summary>
     /// Checks the player pieces across the job's span and returns detailed inspection data for companion UIs:
-    /// failed slice midpoints, contiguous failed-section endpoint pairs <c>[start0, end0, ...]</c>, and a failed-rule
-    /// bitmask (bit 0: gap/step, bit 1: narrow width, bit 2: below water, bit 3: low headroom).
-    /// Needs the crossing's zones loaded. Server/host only; main thread only (false with the reason in <c>summary</c> elsewhere).
+    /// failed slice midpoints, contiguous failed-section endpoint pairs <c>[start0, end0, ...]</c> (a hole's ends on the
+    /// edges of the deck standing either side of it, so the distance between them is the hole's length), and a failed-rule
+    /// bitmask (bit 0: gap/step, bit 1: narrow width, bit 2: below water, bit 3: low headroom, bit 4: buried in the ground,
+    /// bit 5: not where the job expects its deck: to the side, in height, or turned). Needs the crossing's zones loaded, and
+    /// returns false while the pieces pass but the ground over the crossing cannot be read yet (asked again later).
+    /// Server/host only; main thread only (false with the reason in <c>summary</c> elsewhere).
     /// </summary>
     public static bool TryInspectBridge(
         string jobId,

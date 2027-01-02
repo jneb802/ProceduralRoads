@@ -338,25 +338,13 @@ public static partial class RoadRockCarve
         {
             var at = new Vector3(x, 0f, z);
             Vector2s zone = ZoneSystem.GetZone(at);
-            if (!m_ready.TryGetValue(zone, out bool ready)) m_ready[zone] = ready = TerrainReady(zone);
+            if (!m_ready.TryGetValue(zone, out bool ready)) m_ready[zone] = ready = RoadRockClearing.LoadedTerrainReady(zone);
             float terrain = 0f;
             bool read = ready && NaturalGround.Live(at, out terrain);
             float finished = float.NaN;
             if (!read && WorldGenerator.instance != null)
                 finished = (m_finished ??= StructureGround.At(WorldGenerator.instance, rules))(new Vector2(x, z));
             return RoadRockPolicy.FragmentGround(ready, read, terrain, finished, out ground);
-        }
-
-        /// <summary>Whether a zone's loaded terrain is the ground the players will have: a full heightmap is built there
-        /// and its road terrain is written, or it has no road for the writer to write
-        /// (<see cref="RoadRockClearing.TerrainWritten"/>).</summary>
-        private static bool TerrainReady(Vector2s zone)
-        {
-            Vector3 centre = ZoneSystem.GetZonePos(zone);
-            foreach (var map in Heightmap.GetAllHeightmaps())
-                if (map != null && !map.IsDistantLod && map.IsPointInside(centre))
-                    return RoadRockClearing.TerrainWritten(map, centre);
-            return false;
         }
     }
 

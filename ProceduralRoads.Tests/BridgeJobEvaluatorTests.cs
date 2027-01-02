@@ -37,6 +37,7 @@ public sealed class BridgeJobEvaluatorTests : IDisposable
         RoadTopologyService.ResetForTests();
 #if ROADS_TESTS
         BridgeJobEvaluator.PrefabShapeForTests = null;
+        BridgeJobEvaluator.LiveGroundForTests = null;
 #endif
     }
 
@@ -70,36 +71,42 @@ public sealed class BridgeJobEvaluatorTests : IDisposable
     public void AnythingStandingOnTheDeckIsInTheWayButTheDeckItselfNeverIs()
     {
         BridgeJobRecord job = Job();
-        Assert.True(BridgeJobEvaluator.Evaluate(job, Deck()).MeetsDefaultSpec);
+        Assert.True(BridgeJobEvaluator.Evaluate(job, Deck(), BridgeGround.None).MeetsDefaultSpec);
 
         // A chest-sized block standing on the deck, its bottom on the deck's top: only 0.5 m clear either side of it.
         var withChest = Deck();
         withChest.Add(new PlayerBridgePiece(new Vector3(5f, BankY, -0.5f), new Vector3(6f, BankY + 0.8f, 0.5f), isWalkable: false, "piece_chest_wood"));
-        BridgeEvaluationResult chest = BridgeJobEvaluator.Evaluate(job, withChest);
+        BridgeEvaluationResult chest = BridgeJobEvaluator.Evaluate(job, withChest, BridgeGround.None);
         Assert.False(chest.MeetsDefaultSpec, chest.Summary);
         Assert.True((chest.FailedRules & BridgeJobEvaluator.RuleHeadroom) != 0);
 
         // A second floor layered a few centimetres over the deck is part of its level, never in its way.
         var layered = Deck();
         layered.Add(new PlayerBridgePiece(new Vector3(4f, BankY - 0.05f, -1f), new Vector3(6f, BankY + 0.05f, 1f), isWalkable: true, "wood_floor"));
-        Assert.True(BridgeJobEvaluator.Evaluate(job, layered).MeetsDefaultSpec);
+        Assert.True(BridgeJobEvaluator.Evaluate(job, layered, BridgeGround.None).MeetsDefaultSpec);
     }
 
     [Fact]
     public void ADeckMustMeetBothBanksRoadsWithinAStep()
     {
-        // The same deck 3 m over both banks' roads floats: no way on or off it.
-        BridgeEvaluationResult floating = BridgeJobEvaluator.Evaluate(Job(), Deck(BankY + 3f));
+        // The same deck half a metre over both banks' roads (within the job's heights) floats: no way on or off it.
+        BridgeEvaluationResult floating = BridgeJobEvaluator.Evaluate(Job(), Deck(BankY + 0.5f), BridgeGround.None);
         Assert.False(floating.MeetsDefaultSpec, floating.Summary);
         Assert.True((floating.FailedRules & BridgeJobEvaluator.RuleGap) != 0);
         Assert.Contains("does not reach", floating.Summary);
         Assert.NotEmpty(floating.MissingEndpoints);
 
+        // 3 m over them it is out of the job's heights as well: refused along its whole length.
+        BridgeEvaluationResult high = BridgeJobEvaluator.Evaluate(Job(), Deck(BankY + 3f), BridgeGround.None);
+        Assert.False(high.MeetsDefaultSpec, high.Summary);
+        Assert.True((high.FailedRules & BridgeJobEvaluator.RuleOffLine) != 0);
+        Assert.NotEmpty(high.MissingEndpoints);
+
         // Within a step of the road at each bank: met.
-        Assert.True(BridgeJobEvaluator.Evaluate(Job(), Deck(BankY + StairLayout.StepUp * 0.5f)).MeetsDefaultSpec);
+        Assert.True(BridgeJobEvaluator.Evaluate(Job(), Deck(BankY + StairLayout.StepUp * 0.5f), BridgeGround.None).MeetsDefaultSpec);
 
         // A 0.5 m step up off one bank's road: refused at that bank only.
-        BridgeEvaluationResult stepUp = BridgeJobEvaluator.Evaluate(Job(toY: BankY - 0.5f), Deck());
+        BridgeEvaluationResult stepUp = BridgeJobEvaluator.Evaluate(Job(toY: BankY - 0.5f), Deck(), BridgeGround.None);
         Assert.False(stepUp.MeetsDefaultSpec);
         Assert.Contains("to bank", stepUp.Summary);
     }
@@ -115,7 +122,7 @@ public sealed class BridgeJobEvaluatorTests : IDisposable
                 new(new Vector3(0f, BankY - 0.2f, -1f), new Vector3(start, BankY, 1f), isWalkable: true, "wood_floor"),
                 new(new Vector3(start + hole, BankY - 0.2f, -1f), new Vector3(Span, BankY, 1f), isWalkable: true, "wood_floor"),
             };
-            BridgeEvaluationResult r = BridgeJobEvaluator.Evaluate(Job(), deck);
+            BridgeEvaluationResult r = BridgeJobEvaluator.Evaluate(Job(), deck, BridgeGround.None);
             Assert.False(r.MeetsDefaultSpec, $"a {hole:F2} m hole at {start:F2} m passed: {r.Summary}");
             Assert.True((r.FailedRules & BridgeJobEvaluator.RuleGap) != 0);
         }
@@ -432,4 +439,309 @@ public sealed class BridgeJobEvaluatorTests : IDisposable
         new BridgeStructures().AddClearAreas(new List<StructurePiece> { new() { Position = new Vector3(border, BankY, 0f) } }, fromSource);
         Assert.Empty(fromSource);
     }
+
+    // ------------------------------------------------------------------ where the job expects its deck, and its holes
+
+    /// <summary>The evaluation with no ground standing in the corridor (the geometry tests' water under the whole span).</summary>
+    private static BridgeEvaluationResult Eval(BridgeJobRecord job, IReadOnlyList<PlayerBridgePiece> pieces) =>
+        BridgeJobEvaluator.Evaluate(job, pieces, BridgeGround.None);
+
+    /// <summary>A deck of 2 m floors bank to bank, <paramref name="width"/> wide across, its middle <paramref name="across"/>
+    /// off the job's line, each floor turned by <paramref name="turn"/>.</summary>
+    private static List<PlayerBridgePiece> DeckAt(float across, float width, Quaternion turn)
+    {
+        var deck = new List<PlayerBridgePiece>();
+        for (float x = 1f; x < Span; x += 2f)
+            deck.Add(new PlayerBridgePiece(new Vector3(x, BankY - 0.1f, across), turn,
+                new Vector3(-1f, -0.1f, -width / 2f), new Vector3(1f, 0.1f, width / 2f), isWalkable: true, "wood_floor"));
+        return deck;
+    }
+
+    [Fact]
+    public void ADeckShiftedOffTheJobsLineOrTurnedOffItsHeadingFails()
+    {
+        BridgeJobRecord job = Job();
+        Assert.True(Eval(job, DeckAt(0f, 2f, Quaternion.identity)).MeetsDefaultSpec);
+
+        // Shifted 1 m to the side: a 2 m deck, and a deck as wide as the job's own, both fail.
+        foreach (float width in new[] { 2f, 2f * BridgeLayout.DeckHalfWidth })
+        {
+            BridgeEvaluationResult shifted = Eval(job, DeckAt(1f, width, Quaternion.identity));
+            Assert.False(shifted.MeetsDefaultSpec, $"a {width} m deck 1 m off the line passed: {shifted.Summary}");
+        }
+        // Within the tolerance to the side, and a wide deck covering the job's width: both pass.
+        Assert.True(Eval(job, DeckAt(BridgeJobEvaluator.DeckSideTolerance * 0.8f, 2f, Quaternion.identity)).MeetsDefaultSpec);
+        Assert.True(Eval(job, DeckAt(0f, 8f, Quaternion.identity)).MeetsDefaultSpec);
+
+        // Tilted 30 degrees either way: fails. Turned a quarter turn (the same square floor) or a snapped piece's rounding off:
+        // passes.
+        foreach (Quaternion turn in new[] { Quaternion.Euler(30f, 0f, 0f), Quaternion.Euler(0f, 0f, 30f) })
+        {
+            BridgeEvaluationResult tilted = Eval(job, DeckAt(0f, 2f, turn));
+            Assert.False(tilted.MeetsDefaultSpec, $"a deck turned {turn.eulerAngles} passed: {tilted.Summary}");
+        }
+        Assert.True(Eval(job, DeckAt(0f, 2f, Quaternion.Euler(0f, 90f, 0f))).MeetsDefaultSpec);
+        Assert.True(Eval(job, DeckAt(0f, 2f, Quaternion.Euler(0.5f, 0.5f, 0.5f))).MeetsDefaultSpec);
+
+        // Level floors on the world grid across a crossing laid 22.5 degrees off it, laid a floor past each bank: a deck, read
+        // from the floors' footprints.
+        Quaternion grid = Quaternion.Euler(0f, 22.5f, 0f);
+        List<PlayerBridgePiece> gridDeck = DeckAt(0f, 4f, grid);
+        foreach (float x in new[] { -1f, Span + 1f })
+            gridDeck.Add(new PlayerBridgePiece(new Vector3(x, BankY - 0.1f, 0f), grid,
+                new Vector3(-1f, -0.1f, -2f), new Vector3(1f, 0.1f, 2f), isWalkable: true, "wood_floor"));
+        BridgeEvaluationResult gridFloors = Eval(job, gridDeck);
+        Assert.True(gridFloors.MeetsDefaultSpec, gridFloors.Summary);
+        Assert.Equal(0, gridFloors.FailedRules & BridgeJobEvaluator.RuleOffLine);
+    }
+
+    [Fact]
+    public void ADeckHumpedFarOverTheJobsHeightsFails()
+    {
+        // Ramps up from each bank's road to a level middle: a walkable deck all the way.
+        List<PlayerBridgePiece> Humped(float rise)
+        {
+            float slope = rise / 4f;
+            var up = new PieceShape(new Vector3(-2f, -rise / 2f - 0.2f, -1f), new Vector3(2f, rise / 2f, 1f), true, 0f, new Vector2(slope, 0f));
+            var down = new PieceShape(up.LocalMin, up.LocalMax, true, 0f, new Vector2(-slope, 0f));
+            return new List<PlayerBridgePiece>
+            {
+                new(new Vector3(2f, BankY + rise / 2f, 0f), Quaternion.identity, up, "ramp"),
+                new(new Vector3(6f, BankY + rise - 0.1f, 0f), Quaternion.identity,
+                    PieceShape.Flat(new Vector3(-2f, -0.1f, -1f), new Vector3(2f, 0.1f, 1f)), "wood_floor"),
+                new(new Vector3(10f, BankY + rise / 2f, 0f), Quaternion.identity, down, "ramp"),
+            };
+        }
+        BridgeEvaluationResult low = Eval(Job(), Humped(0.8f));
+        Assert.True(low.MeetsDefaultSpec, low.Summary + "\n" + string.Join("\n", low.SliceLines));
+        BridgeEvaluationResult high = Eval(Job(), Humped(2f));
+        Assert.False(high.MeetsDefaultSpec, high.Summary);
+    }
+
+    [Fact]
+    public void AHoleIsReportedAtItsExactLengthBetweenThePiecesThatStand()
+    {
+        const float tolerance = 2f * BridgeJobEvaluator.HoleEdgePrecision;
+        foreach (float start in new[] { 4f, 3.3f, 5.05f })
+        {
+            foreach (float length in new[] { 2f, 4f })
+            {
+                var deck = new List<PlayerBridgePiece>
+                {
+                    new(new Vector3(0f, BankY - 0.2f, -1f), new Vector3(start, BankY, 1f), isWalkable: true, "wood_floor"),
+                    new(new Vector3(start + length, BankY - 0.2f, -1f), new Vector3(Span, BankY, 1f), isWalkable: true, "wood_floor"),
+                };
+                BridgeEvaluationResult r = Eval(Job(), deck);
+                Assert.False(r.MeetsDefaultSpec);
+                Assert.Equal(2, r.MissingEndpoints.Length);
+                Assert.InRange(r.MissingEndpoints[0].x, start - tolerance, start + tolerance);
+                Assert.InRange(r.MissingEndpoints[1].x, start + length - tolerance, start + length + tolerance);
+                float reported = Vector3.Distance(r.MissingEndpoints[0], r.MissingEndpoints[1]);
+                Assert.True(Mathf.Abs(reported - length) <= tolerance, $"a {length} m hole at {start} m reported as {reported:F3} m");
+            }
+        }
+
+        // A deck stopping 2 m short of the far bank: the hole runs on to the bank.
+        var shortDeck = new List<PlayerBridgePiece>
+        {
+            new(new Vector3(0f, BankY - 0.2f, -1f), new Vector3(Span - 2f, BankY, 1f), isWalkable: true, "wood_floor"),
+        };
+        BridgeEvaluationResult end = Eval(Job(), shortDeck);
+        Assert.Equal(2, end.MissingEndpoints.Length);
+        Assert.InRange(end.MissingEndpoints[0].x, Span - 2f - tolerance, Span - 2f + tolerance);
+        Assert.InRange(end.MissingEndpoints[1].x, Span - tolerance, Span + tolerance);
+    }
+
+    [Fact]
+    public void AClaimedJobWaitsForItsClaimerAndCompletesItselfOnlyOnceTheClaimIsReleased()
+    {
+        using var scope = LiveScope();
+        BridgeJobRecord job = Job();
+        BridgeJobRegistry.SetAll(new[] { job }, On);
+        Generate(job);
+        Assert.True(BridgeJobRegistry.TryClaim(job.JobId, "quest.pays", "hero_1", out _, requireServer: false));
+        for (float x = 1f; x < Span; x += 2f)
+            Place("wood_floor", new Vector3(x, BankY - WoodFloorTop, 0f));
+
+        // A finished bridge under a claim: Roads never completes it, by a piece change, by a sweep or when asked.
+        Assert.True(BridgeJobMonitor.NotifyPieceChange(new Vector3(5f, BankY, 0f), currentTime: 1f));
+        for (float t = 2f; t < 20f; t += BridgeJobMonitor.PeriodicSweepInterval)
+            BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.False(BridgeJobMonitor.TryAutoCompleteJob(BridgeJobRegistry.Snapshot()[0], autoCompleteEnabled: true, out string why,
+            isZoneLoaded: _ => true, requireServer: false));
+        Assert.Contains("quest.pays", why);
+        Assert.Equal(BridgeJobStatus.Claimed, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // The claim released: the next sweep completes it.
+        Assert.True(BridgeJobRegistry.TryAbandon(job.JobId, "quest.pays", out _, requireServer: false));
+        BridgeJobMonitor.Tick(20f + BridgeJobMonitor.PeriodicSweepInterval, RoadRules.Default, autoCompleteEnabled: true,
+            isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // Claimed again after a reopen, the claimer completes it itself.
+        Assert.True(BridgeJobRegistry.TryReopen(job.JobId, "test", out _, requireServer: false));
+        Assert.True(BridgeJobRegistry.TryClaim(job.JobId, "quest.pays", "hero_1", out _, requireServer: false));
+        Assert.True(BridgeJobRegistry.TryComplete(job.JobId, "quest.pays", "hero_1", out string err, requireServer: false), err);
+        BridgeJobRecord done = BridgeJobRegistry.Snapshot()[0];
+        Assert.Equal(BridgeJobStatus.Completed, done.Status);
+        Assert.Equal("quest.pays", done.OwnerModGuid);
+        Assert.Equal("hero_1", done.AssigneeId);
+    }
+    // ------------------------------------------------------------------ the ground over the deck
+
+    [Fact]
+    public void ADeckBuriedInRaisedGroundFailsAndGroundNotReadGivesNoVerdict()
+    {
+        BridgeJobRecord job = Job();
+        Assert.True(BridgeJobEvaluator.Evaluate(job, Deck(), BridgeGround.Flat(Water - 2f)).MeetsDefaultSpec);
+
+        // Ground raised over the deck's middle buries it there, however high it stands.
+        foreach (float over in new[] { 0.5f, RoadRockPolicy.DeckHeadroom + 1f })
+        {
+            BridgeEvaluationResult buried = BridgeJobEvaluator.Evaluate(job, Deck(), BridgeGround.RaisedBetween(4f, 8f, BankY + over, Water - 2f));
+            Assert.False(buried.MeetsDefaultSpec, buried.Summary);
+            Assert.True(buried.Decided);
+            Assert.True((buried.FailedRules & BridgeJobEvaluator.RuleBuried) != 0);
+        }
+        // Ground up to the deck's top, within the deck's own clip, is no burial.
+        Assert.True(BridgeJobEvaluator.Evaluate(job, Deck(),
+            BridgeGround.RaisedBetween(4f, 8f, BankY + RoadCrossingDetector.DeckClip * 0.5f, Water - 2f)).MeetsDefaultSpec);
+
+        // Ground not read over part of the span: a deck that passes everywhere else has no verdict; a deck with a hole fails.
+        BridgeEvaluationResult unread = BridgeJobEvaluator.Evaluate(job, Deck(), BridgeGround.ReadBefore(6f, Water - 2f));
+        Assert.False(unread.MeetsDefaultSpec);
+        Assert.False(unread.Decided);
+        BridgeEvaluationResult holed = BridgeJobEvaluator.Evaluate(job, Deck().GetRange(0, 3), BridgeGround.ReadBefore(6f, Water - 2f));
+        Assert.False(holed.MeetsDefaultSpec);
+        Assert.True(holed.Decided);
+    }
+
+    [Fact]
+    public void TheBanksLipIsNoBurialAndGroundPastTheBanksLeavesThePassDecided()
+    {
+        BridgeJobRecord job = Job();
+
+        // A deck a step under the bank's road, with the bank's lip standing over its first metre: no burial. The same ground
+        // over the middle of the span buries it.
+        float lip = BankY + 0.1f, lowDeck = BankY - StairLayout.StepUp;
+        BridgeEvaluationResult underLip = BridgeJobEvaluator.Evaluate(job, Deck(lowDeck), BridgeGround.RaisedBetween(-1f, 1f, lip, Water - 2f));
+        Assert.True(underLip.MeetsDefaultSpec, underLip.Summary);
+        BridgeEvaluationResult underMound = BridgeJobEvaluator.Evaluate(job, Deck(lowDeck), BridgeGround.RaisedBetween(5f, 7f, lip, Water - 2f));
+        Assert.True((underMound.FailedRules & BridgeJobEvaluator.RuleBuried) != 0, underMound.Summary);
+
+        // Ground not read past the far bank, where the player's steps climb from the deck to a higher bank road: it stands under
+        // no deck of the span, so the pass is decided.
+        BridgeJobRecord highBank = Job(toY: BankY + 3f * StairLayout.StepUp);
+        List<PlayerBridgePiece> climbing = Deck();
+        for (int step = 1; step <= 3; step++)
+        {
+            float from = Span + (step - 1) * 0.5f, top = BankY + step * StairLayout.StepUp;
+            climbing.Add(new PlayerBridgePiece(new Vector3(from, top - 0.2f, -1f), new Vector3(from + 0.5f, top, 1f), isWalkable: true, "wood_floor"));
+        }
+        BridgeEvaluationResult pastBank = BridgeJobEvaluator.Evaluate(highBank, climbing, BridgeGround.ReadBefore(Span + 0.01f, Water - 2f));
+        Assert.True(pastBank.Decided, pastBank.Summary);
+        Assert.True(pastBank.MeetsDefaultSpec, pastBank.Summary);
+    }
+
+    [Fact]
+    public void AHolesEdgesAreFoundWithoutReadingTheGroundAgain()
+    {
+        BridgeJobRecord job = Job();
+        int reads = 0;
+        BridgeJobEvaluator.GroundReader counting = (Vector2 _, out float height) => { reads++; height = Water - 2f; return true; };
+
+        BridgeJobEvaluator.Evaluate(job, Deck(), counting);
+        int wholeDeckReads = reads;
+        reads = 0;
+        List<PlayerBridgePiece> holed = Deck();
+        holed.RemoveAt(3);
+        BridgeEvaluationResult result = BridgeJobEvaluator.Evaluate(job, holed, counting);
+
+        Assert.False(result.MeetsDefaultSpec);
+        Assert.Equal(2, result.MissingEndpoints.Length);
+        Assert.True(reads < wholeDeckReads, $"{reads} ground reads for the holed deck, {wholeDeckReads} for the whole deck");
+    }
+
+    [Fact]
+    public void AJobIsLeftForLaterWhileItsGroundCannotBeReadAndHearsTheGroundChange()
+    {
+        using var scope = LiveScope();
+        BridgeJobRecord job = Job();
+        BridgeJobRegistry.SetAll(new[] { job }, On);
+        Generate(job);
+        for (float x = 1f; x < Span; x += 2f)
+            Place("wood_floor", new Vector3(x, BankY - WoodFloorTop, 0f));
+
+        // Ground not read: no verdict, the job stays open and unsettled, and every sweep asks again.
+        BridgeJobEvaluator.LiveGroundForTests = BridgeGround.ReadBefore(float.NegativeInfinity, Water - 2f);
+        Assert.False(BridgeJobEvaluator.TryEvaluateLive(job, out BridgeEvaluationResult notRead, _ => true));
+        Assert.False(notRead.Decided);
+        float t = 1f;
+        for (int i = 0; i < 3; i++, t += BridgeJobMonitor.PeriodicSweepInterval)
+            BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(3, BridgeJobMonitor.UncompletedEvaluationsForTests);
+        Assert.Equal(BridgeJobStatus.Open, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // Read, and raised over the deck: refused, and settled until the ground changes.
+        BridgeJobEvaluator.LiveGroundForTests = BridgeGround.RaisedBetween(4f, 8f, BankY + 1f, Water - 2f);
+        Assert.True(BridgeJobMonitor.NotifyGroundChange(new Vector3(6f, BankY, 0f), currentTime: t));
+        t += BridgeJobMonitor.PeriodicSweepInterval;
+        BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Open, BridgeJobRegistry.Snapshot()[0].Status);
+        int settled = BridgeJobMonitor.UncompletedEvaluationsForTests;
+        t += BridgeJobMonitor.PeriodicSweepInterval;
+        BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(settled, BridgeJobMonitor.UncompletedEvaluationsForTests);
+
+        // Dug out again: heard, and completed.
+        BridgeJobEvaluator.LiveGroundForTests = BridgeGround.Flat(Water - 2f);
+        Assert.True(BridgeJobMonitor.NotifyGroundChange(new Vector3(6f, BankY, 0f), currentTime: t));
+        t += BridgeJobMonitor.PeriodicSweepInterval;
+        BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // Buried after it was completed: the re-check reopens it.
+        BridgeJobEvaluator.LiveGroundForTests = BridgeGround.RaisedBetween(-5f, Span + 5f, BankY + 1f, Water - 2f);
+        Assert.True(BridgeJobMonitor.NotifyGroundChange(new Vector3(6f, BankY, 0f), currentTime: t));
+        t += BridgeJobMonitor.PeriodicSweepInterval;
+        BridgeJobMonitor.Tick(t, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Open, BridgeJobRegistry.Snapshot()[0].Status);
+
+        // Ground changed in a zone no corridor reaches: nothing.
+        Assert.False(BridgeJobMonitor.NotifyGroundChange(new Vector3(900f, BankY, 900f), currentTime: t));
+    }
+}
+
+/// <summary>The ground a bridge evaluation stands on in the tests (<see cref="BridgeJobEvaluator.GroundReader"/>).</summary>
+internal static class BridgeGround
+{
+    /// <summary>No ground standing anywhere (water under the whole corridor), read everywhere.</summary>
+    internal static readonly BridgeJobEvaluator.GroundReader None = (Vector2 _, out float height) =>
+    {
+        height = float.NegativeInfinity;
+        return true;
+    };
+
+    /// <summary>Level ground at <paramref name="y"/>, read everywhere.</summary>
+    internal static BridgeJobEvaluator.GroundReader Flat(float y) => (Vector2 _, out float height) =>
+    {
+        height = y;
+        return true;
+    };
+
+    /// <summary>Ground at <paramref name="raised"/> between world x <paramref name="fromX"/> and <paramref name="toX"/>, at
+    /// <paramref name="elsewhere"/> outside, read everywhere.</summary>
+    internal static BridgeJobEvaluator.GroundReader RaisedBetween(float fromX, float toX, float raised, float elsewhere) =>
+        (Vector2 xz, out float height) =>
+        {
+            height = xz.x > fromX && xz.x < toX ? raised : elsewhere;
+            return true;
+        };
+
+    /// <summary>Ground at <paramref name="y"/> read only where world x is under <paramref name="x"/>.</summary>
+    internal static BridgeJobEvaluator.GroundReader ReadBefore(float x, float y) => (Vector2 xz, out float height) =>
+    {
+        height = y;
+        return xz.x < x;
+    };
 }

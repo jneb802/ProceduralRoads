@@ -116,10 +116,19 @@ public readonly struct BridgeEvaluationResult
     public readonly string[] SliceLines;
     /// <summary>World-space center of each failed slice or unwalkable step boundary.</summary>
     public readonly Vector3[] FailedPoints;
-    /// <summary>Pairs <c>[start0, end0, start1, end1, ...]</c> marking each contiguous failed section in world space.</summary>
+    /// <summary>Pairs <c>[start0, end0, start1, end1, ...]</c> marking each contiguous failed section in world space: a hole's
+    /// two ends on the edges of the deck that stands either side of it (within <see cref="BridgeJobEvaluator.HoleEdgePrecision"/>,
+    /// at that deck's height), or on the bank where no deck stands between; an unwalkable step's two cross-sections either
+    /// side of it.</summary>
     public readonly Vector3[] MissingEndpoints;
-    /// <summary>Bitmask of failed bridge rules (<see cref="BridgeJobEvaluator.RuleGap"/>, <see cref="BridgeJobEvaluator.RuleWidth"/>, <see cref="BridgeJobEvaluator.RuleAboveWater"/>, <see cref="BridgeJobEvaluator.RuleHeadroom"/>).</summary>
+    /// <summary>Bitmask of failed bridge rules (<see cref="BridgeJobEvaluator.RuleGap"/>, <see cref="BridgeJobEvaluator.RuleWidth"/>,
+    /// <see cref="BridgeJobEvaluator.RuleAboveWater"/>, <see cref="BridgeJobEvaluator.RuleHeadroom"/>,
+    /// <see cref="BridgeJobEvaluator.RuleBuried"/>, <see cref="BridgeJobEvaluator.RuleOffLine"/>).</summary>
     public readonly int FailedRules;
+    /// <summary>False when there is no verdict, to be asked again later: the crossing's zones are not loaded, or the pieces pass
+    /// but the ground over some of the span could not be read (its zone's terrain not loaded or not built yet).
+    /// <see cref="MeetsDefaultSpec"/> is false then.</summary>
+    public readonly bool Decided;
 
     public BridgeEvaluationResult(
         bool meetsDefaultSpec,
@@ -133,7 +142,8 @@ public readonly struct BridgeEvaluationResult
         string[] sliceLines,
         Vector3[]? failedPoints = null,
         Vector3[]? missingEndpoints = null,
-        int failedRules = 0)
+        int failedRules = 0,
+        bool decided = true)
     {
         MeetsDefaultSpec = meetsDefaultSpec;
         SpanCoverage = spanCoverage;
@@ -147,6 +157,7 @@ public readonly struct BridgeEvaluationResult
         FailedPoints = failedPoints ?? Array.Empty<Vector3>();
         MissingEndpoints = missingEndpoints ?? Array.Empty<Vector3>();
         FailedRules = failedRules;
+        Decided = decided;
     }
 }
 
@@ -175,6 +186,39 @@ public static class BridgeJobEvaluator
     public const int RuleAboveWater = 1 << 2;
     /// <summary>Failed-rule bit 3: clear headroom above walkable floor is less than <see cref="RoadRockPolicy.DeckHeadroom"/>.</summary>
     public const int RuleHeadroom = 1 << 3;
+    /// <summary>Failed-rule bit 4: the ground stands over the walkable floor (the deck is buried in it).</summary>
+    public const int RuleBuried = 1 << 4;
+    /// <summary>Failed-rule bit 5: the walkable floor is not where the job expects it: its middle more than
+    /// <see cref="DeckSideTolerance"/> to the side of the job's line, more than <see cref="DeckHeightTolerance"/> outside the
+    /// job's heights, or laid of pieces turned or tilted more than <see cref="DeckAngleTolerance"/> off the job's heading.</summary>
+    public const int RuleOffLine = 1 << 5;
+    /// <summary>The side of the game's smallest floor (wood_floor_1x1).</summary>
+    private const float SmallestFloorSide = 1f;
+    /// <summary>How far the middle of the deck may sit to the side of the job's line (its banks' line): half the smallest
+    /// floor, so a deck lined up on the kept abutments by eye, or snapped to them in whole floors, is within it, and a deck
+    /// laid a floor's width off is not. Read on the part of the deck within the job's own deck
+    /// (<see cref="BridgeLayout.DeckHalfWidth"/> either side) and this tolerance past it, so a deck wider than the job's
+    /// passes while it covers the job's.</summary>
+    public const float DeckSideTolerance = SmallestFloorSide / 2f;
+    /// <summary>How far the deck may stand under the lowest or over the highest of the job's heights (its banks' roads and its
+    /// planned deck, <see cref="BridgeJobRecord.DeckHeight"/>): one stair piece's rise (<see cref="StairLayout.PieceRise"/>),
+    /// the most a deck laid of whole pieces overshoots the heights it aims for.</summary>
+    public const float DeckHeightTolerance = StairLayout.PieceRise;
+    /// <summary>How far, in degrees, a deck piece may be turned (yaw) off the job's heading, or tilted (pitch, roll) off level:
+    /// half the game's build rotation step (<see cref="BridgeLayout.PlaceableHeadingStep"/>). The hammer turns a piece only in
+    /// those steps and never tilts it, and a crossing is laid on one of those headings, so a player's piece is on the job's
+    /// heading or a whole step off it. A ramp's turn is read modulo <see cref="RampSymmetryTurn"/>; a level floor's turn is not
+    /// read at all, since its footprint is read as it stands and it is walked the same whichever way it faces. A piece turned
+    /// further stands only in the way: it is no deck.</summary>
+    public const float DeckAngleTolerance = BridgeLayout.PlaceableHeadingStep / 2f;
+    /// <summary>A ramp (a kit stair) turned a half turn is the same ramp walked the other way.</summary>
+    private const float RampSymmetryTurn = 180f;
+    /// <summary>How far in from each bank the ground may stand as high as that bank's road without burying the deck: the deck's
+    /// first and last slice, where it meets the bank's slope (the deck meets the bank's road within a step).</summary>
+    private const float BankLipReach = BucketLength;
+    /// <summary>How close the reported ends of a failed section (<see cref="BridgeEvaluationResult.MissingEndpoints"/>) are found
+    /// to the edges of the pieces that stand either side of it.</summary>
+    public const float HoleEdgePrecision = 0.001f;
     /// <summary>The widest seam between snapped pieces read as no gap: the half-width of each cross-section's sample strip along
     /// the span, and the gap across it merged into one floor.</summary>
     private const float SeamTolerance = 0.05f;
@@ -273,17 +317,24 @@ public static class BridgeJobEvaluator
     public static bool InCorridor(Vector2 fromBank, Vector2 toBank, Vector2 worldXZ) =>
         IsInCorridor(fromBank, toBank, worldXZ, extraPadding: 0f);
 
+    /// <summary>The ground's height at a world point; false where it cannot be read (its zone's terrain not loaded or not built
+    /// yet). The evaluation reads it under every deck it finds: ground standing over a deck buries it.</summary>
+    public delegate bool GroundReader(Vector2 worldXZ, out float height);
+
     /// <summary>
-    /// Pure geometry evaluation of player pieces across <paramref name="job"/>'s span.
+    /// Evaluation of player pieces across <paramref name="job"/>'s span on <paramref name="ground"/>.
     /// Reads oriented cross-sections no more than <see cref="MaxSampleSpacing"/> apart along the span, using exact
     /// oriented-box (OBB) footprints (zero diagonal inflation) and each piece's walking surface (<see cref="PieceShape"/>: a
     /// stair's ramp, a floor's level top); checks <see cref="MinWalkableWidth"/> continuous walkable width at least
-    /// <see cref="MinAboveWater"/> over the water, <see cref="RoadRockPolicy.DeckHeadroom"/> clear over it, step continuity
-    /// via <see cref="StairLayout.Walkable"/> from one cross-section to the next, and that the deck meets each bank's road (its
-    /// recorded end height, <see cref="BridgeJobRecord.FromBank"/> and <see cref="BridgeJobRecord.ToBank"/>) within a step, on
-    /// the deck itself or on the player's own pieces in the corridor past the bank. Reports in <see cref="BucketLength"/> slices.
+    /// <see cref="MinAboveWater"/> over the water, <see cref="RoadRockPolicy.DeckHeadroom"/> clear over it of pieces and the ground
+    /// clear of it, the deck where the job expects it (<see cref="DeckSideTolerance"/>, <see cref="DeckHeightTolerance"/>,
+    /// <see cref="DeckAngleTolerance"/>), step continuity via <see cref="StairLayout.Walkable"/> from one cross-section to the
+    /// next, and that the deck meets each bank's road (its recorded end height, <see cref="BridgeJobRecord.FromBank"/> and
+    /// <see cref="BridgeJobRecord.ToBank"/>) within a step, on the deck itself or on the player's own pieces in the corridor past
+    /// the bank. Reports in <see cref="BucketLength"/> slices. Where the pieces pass but the ground could not be read everywhere
+    /// a deck stands, there is no verdict (<see cref="BridgeEvaluationResult.Decided"/> false).
     /// </summary>
-    public static BridgeEvaluationResult Evaluate(BridgeJobRecord job, IReadOnlyList<PlayerBridgePiece> pieces)
+    public static BridgeEvaluationResult Evaluate(BridgeJobRecord job, IReadOnlyList<PlayerBridgePiece> pieces, GroundReader ground)
     {
         CrossingFrame frame = CrossingFrame.Of(job.FromBank2D, job.ToBank2D);
         if (!frame.Valid)
@@ -304,6 +355,13 @@ public static class BridgeJobEvaluator
             return new Vector3(xz.x, y, xz.y);
         }
 
+        // A point on the job's line on the deck a passing cross-section stands on, carried along its slope.
+        Vector3 DeckPointAt(Sample standing, float along)
+        {
+            Vector2 xz = frame.At(along, 0f);
+            return new Vector3(xz.x, standing.DeckAt(along), xz.y);
+        }
+
         // Project every piece's true oriented footprint and its walking surface into the crossing's (along, across) frame once.
         var inCorridor = new List<ProjectedPiece>(pieces.Count);
         for (int i = 0; i < pieces.Count; i++)
@@ -316,9 +374,13 @@ public static class BridgeJobEvaluator
             float h0 = p.PlaneAt(frame.At(0f, 0f));
             float ga = p.PlaneAt(frame.At(1f, 0f)) - h0;
             float gc = p.PlaneAt(frame.At(0f, 1f)) - h0;
-            inCorridor.Add(new ProjectedPiece(hull, minAlong, maxAlong, p.Min.y, p.Max.y, p.IsWalkable, h0, ga, gc, inCorridor.Count));
+            inCorridor.Add(new ProjectedPiece(hull, minAlong, maxAlong, p.Min.y, p.Max.y, p.IsWalkable, h0, ga, gc,
+                TurnedOffHeading(p, frame), inCorridor.Count));
         }
-        var scratch = new SampleScratch(inCorridor.Count);
+        float lowestHeight = Mathf.Min(Mathf.Min(job.FromBank.y, job.ToBank.y), job.DeckHeight);
+        float highestHeight = Mathf.Max(Mathf.Max(job.FromBank.y, job.ToBank.y), job.DeckHeight);
+        var scratch = new SampleScratch(inCorridor.Count, frame, minDeckY,
+            lowestHeight - DeckHeightTolerance, highestHeight + DeckHeightTolerance, job.FromBank.y, job.ToBank.y, ground);
 
         int bucketCount = Math.Max(1, Mathf.CeilToInt(span / BucketLength));
         var bucketCovered = new bool[bucketCount];
@@ -326,6 +388,7 @@ public static class BridgeJobEvaluator
         var bucketExit = new Sample[bucketCount];
         var sliceLines = new string[bucketCount];
         var failedPoints = new List<Vector3>();
+        var samples = new List<Sample>();
         int coveredCount = 0;
         int failedRules = 0;
         float minAboveWater = float.PositiveInfinity;
@@ -335,16 +398,18 @@ public static class BridgeJobEvaluator
             float bStart = b * BucketLength;
             float bEnd = Math.Min(span, (b + 1) * BucketLength);
             float sliceLen = bEnd - bStart;
-            int samples = Math.Max(1, Mathf.CeilToInt(sliceLen / MaxSampleSpacing));
+            int sampleCount = Math.Max(1, Mathf.CeilToInt(sliceLen / MaxSampleSpacing));
 
             bool allPassed = true, anyHeadroom = false, anySubmerged = false, anyNarrow = false, anyEmpty = false;
+            bool anyBuried = false, anyOffLine = false;
             float narrowest = float.PositiveInfinity, lowestDeck = float.PositiveInfinity, widthOk = float.PositiveInfinity;
             Sample prev = default, stepFrom = default, stepTo = default;
             bool internalStepFail = false;
-            for (int k = 0; k < samples; k++)
+            for (int k = 0; k < sampleCount; k++)
             {
-                float along = bStart + (k + 0.5f) * sliceLen / samples;
-                var s = new Sample(along, EvaluateCrossSection(inCorridor, along, minDeckY, scratch));
+                float along = bStart + (k + 0.5f) * sliceLen / sampleCount;
+                var s = new Sample(along, EvaluateCrossSection(inCorridor, along, SeamTolerance, scratch));
+                samples.Add(s);
                 SampleOutcome o = s.Outcome;
                 if (k == 0) bucketEntry[b] = s;
                 bucketExit[b] = s;
@@ -363,13 +428,15 @@ public static class BridgeJobEvaluator
                 {
                     allPassed = false;
                     anyHeadroom |= o.HeadroomBlocked;
+                    anyBuried |= o.Buried;
+                    anyOffLine |= o.OffLine;
                     anySubmerged |= o.HasBelowWaterWalkable && !o.HasAboveWaterWalkable;
-                    if (o.HasAboveWaterWalkable && !o.HeadroomBlocked)
+                    if (o.Narrow)
                     {
                         anyNarrow = true;
                         narrowest = Mathf.Min(narrowest, o.Width);
                     }
-                    anyEmpty |= !o.HasAboveWaterWalkable && !o.HasBelowWaterWalkable;
+                    anyEmpty |= !o.HasAboveWaterWalkable && !o.HasBelowWaterWalkable && !o.OffLine;
                 }
                 prev = s;
             }
@@ -390,11 +457,19 @@ public static class BridgeJobEvaluator
             if (anyNarrow) failedRules |= RuleWidth;
             if (anySubmerged) failedRules |= RuleAboveWater;
             if (anyHeadroom) failedRules |= RuleHeadroom;
+            if (anyBuried) failedRules |= RuleBuried;
+            if (anyOffLine) failedRules |= RuleOffLine;
 
             string why;
             if (allPassed)
                 why = string.Format(CultureInfo.InvariantCulture, "unwalkable step ({0:F2}m -> {1:F2}m)",
                     stepFrom.Outcome.DeckY, stepTo.Outcome.DeckY);
+            else if (anyOffLine)
+                why = string.Format(CultureInfo.InvariantCulture,
+                    "deck off the job's line (over {0:0.0#}m to the side, {1:0.0#}m outside its heights, or turned over {2:0.0#} deg)",
+                    DeckSideTolerance, DeckHeightTolerance, DeckAngleTolerance);
+            else if (anyBuried)
+                why = "deck under the ground";
             else if (anyHeadroom)
                 why = string.Format(CultureInfo.InvariantCulture, "headroom < {0:0.0#}m", RoadRockPolicy.DeckHeadroom);
             else if (anyNarrow)
@@ -409,24 +484,31 @@ public static class BridgeJobEvaluator
                 "slice {0,2} [{1,4:F1}..{2,4:F1}m]: MISS ({3})", b, bStart, bEnd, why);
         }
 
-        // Build contiguous failed-section endpoint pairs [start0, end0, start1, end1, ...] for sign/map highlights.
+        // Each failed section's two ends [start0, end0, start1, end1, ...]: a run of failing cross-sections from the edge of the
+        // deck standing before it to the edge of the deck standing after it (the bank where none stands), and an unwalkable
+        // step between two passing cross-sections.
         var missingEndpoints = new List<Vector3>();
-        int runStart = -1;
-        for (int b = 0; b <= bucketCount; b++)
+        for (int k = 0; k < samples.Count;)
         {
-            bool failed = b < bucketCount && !bucketCovered[b];
-            if (failed && runStart < 0)
+            if (samples[k].Outcome.Passed)
             {
-                runStart = b;
+                if (k > 0 && samples[k - 1].Outcome.Passed && !StepWalkable(samples[k - 1], samples[k]))
+                {
+                    missingEndpoints.Add(DeckPointAt(samples[k - 1], samples[k - 1].Along));
+                    missingEndpoints.Add(DeckPointAt(samples[k], samples[k].Along));
+                }
+                k++;
+                continue;
             }
-            else if (!failed && runStart >= 0)
-            {
-                float segStart = runStart * BucketLength;
-                float segEnd = Math.Min(span, b * BucketLength);
-                missingEndpoints.Add(WorldPointAt(segStart));
-                missingEndpoints.Add(WorldPointAt(segEnd));
-                runStart = -1;
-            }
+            int last = k;
+            while (last + 1 < samples.Count && !samples[last + 1].Outcome.Passed) last++;
+            missingEndpoints.Add(k > 0
+                ? DeckPointAt(samples[k - 1], EdgeBetween(inCorridor, samples[k - 1].Along, samples[k].Along, samples[k].Outcome.Buried, scratch))
+                : WorldPointAt(0f));
+            missingEndpoints.Add(last + 1 < samples.Count
+                ? DeckPointAt(samples[last + 1], EdgeBetween(inCorridor, samples[last + 1].Along, samples[last].Along, samples[last].Outcome.Buried, scratch))
+                : WorldPointAt(span));
+            k = last + 1;
         }
 
         // Check the step rule between adjacent covered slices.
@@ -441,18 +523,15 @@ public static class BridgeJobEvaluator
                 stepsWalkable = false;
                 failedRules |= RuleGap;
                 if (firstStepFail < 0) firstStepFail = b;
-                float seam = (b + 1) * BucketLength;
-                failedPoints.Add(WorldPointAt(seam));
-                missingEndpoints.Add(WorldPointAt(Mathf.Max(0f, seam - BucketLength / 3f)));
-                missingEndpoints.Add(WorldPointAt(Mathf.Min(span, seam + BucketLength / 3f)));
+                failedPoints.Add(WorldPointAt((b + 1) * BucketLength));
             }
         }
 
         // The deck meets each bank's road within a step, on itself or on the player's pieces past the bank.
         bool fromReached = !bucketCovered[0]
-            || ReachesBank(inCorridor, bucketEntry[0], 0f, -1f, job.FromBank.y, minDeckY, scratch);
+            || ReachesBank(inCorridor, bucketEntry[0], 0f, -1f, job.FromBank.y, scratch);
         bool toReached = !bucketCovered[bucketCount - 1]
-            || ReachesBank(inCorridor, bucketExit[bucketCount - 1], span, 1f, job.ToBank.y, minDeckY, scratch);
+            || ReachesBank(inCorridor, bucketExit[bucketCount - 1], span, 1f, job.ToBank.y, scratch);
         if (!fromReached)
         {
             failedRules |= RuleGap;
@@ -470,8 +549,16 @@ public static class BridgeJobEvaluator
 
         float coverage = coveredCount / (float)bucketCount;
         bool continuous = allCovered && stepsWalkable && fromReached && toReached;
-        bool meets = continuous;
         float reportedMinAboveWater = float.IsPositiveInfinity(minAboveWater) ? 0f : minAboveWater;
+
+        // The ground only ever stands in a deck's way: a failure stands whatever the ground not read holds, a pass does not.
+        if (continuous && scratch.GroundUnread)
+        {
+            return new BridgeEvaluationResult(false, coverage, inCorridor.Count, reportedMinAboveWater,
+                coveredCount, bucketCount, false, "crossing ground not readable yet", sliceLines, decided: false);
+        }
+
+        bool meets = continuous;
         if (meets)
         {
             failedRules = 0;
@@ -544,19 +631,73 @@ public static class BridgeJobEvaluator
     /// each a step from the one before (the player's own stairs down to the road), that stands within a step of the road.
     /// </summary>
     private static bool ReachesBank(List<ProjectedPiece> inCorridor, Sample end, float bankAlong, float outward, float bankY,
-        float minDeckY, SampleScratch scratch)
+        SampleScratch scratch)
     {
         if (StairLayout.Walkable(end.DeckAt(bankAlong), bankY)) return true;
         Sample prev = end;
         for (float past = 0f; past <= CorridorBankMargin; past += MaxSampleSpacing)
         {
             float along = bankAlong + outward * past;
-            var s = new Sample(along, EvaluateCrossSection(inCorridor, along, minDeckY, scratch));
+            var s = new Sample(along, EvaluateCrossSection(inCorridor, along, SeamTolerance, scratch));
             if (!s.Outcome.Passed || !StepWalkable(prev, s)) return false;
             if (StairLayout.Walkable(s.Outcome.DeckY, bankY)) return true;
             prev = s;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Where the deck standing at <paramref name="standingAlong"/> (a cross-section that passes) ends toward
+    /// <paramref name="failingAlong"/> (one that fails), within <see cref="HoleEdgePrecision"/>: the boundary between passing and
+    /// failing cross-sections of the seam-wide strip (<see cref="SeamTolerance"/>, so seams between snapped pieces read as no
+    /// edge), then the edge itself with a cross-section of no width within the seam strip's reach of that boundary (the seam
+    /// strip passes while it still touches a piece, and fails once it touches a piece in the way).
+    /// </summary>
+    private static float EdgeBetween(List<ProjectedPiece> inCorridor, float standingAlong, float failingAlong, bool readGround,
+        SampleScratch scratch)
+    {
+        float edge = Boundary(inCorridor, standingAlong, failingAlong, SeamTolerance, readGround, scratch);
+        float toward = failingAlong > standingAlong ? 1f : -1f;
+        float inside = edge - toward * 2f * SeamTolerance;
+        float outside = edge + toward * 2f * SeamTolerance;
+        if (EvaluateCrossSection(inCorridor, inside, 0f, scratch, readGround).Passed
+            && !EvaluateCrossSection(inCorridor, outside, 0f, scratch, readGround).Passed)
+            edge = Boundary(inCorridor, inside, outside, 0f, readGround, scratch);
+        return edge;
+    }
+
+    /// <summary>The boundary between a passing cross-section at <paramref name="passing"/> and a failing one at
+    /// <paramref name="failing"/>, each <paramref name="stripHalfWidth"/> either side of its place, halved to within
+    /// <see cref="HoleEdgePrecision"/>.</summary>
+    private static float Boundary(List<ProjectedPiece> inCorridor, float passing, float failing, float stripHalfWidth, bool readGround,
+        SampleScratch scratch)
+    {
+        while (FloatBits.Abs(failing - passing) > HoleEdgePrecision)
+        {
+            float mid = (passing + failing) * 0.5f;
+            if (EvaluateCrossSection(inCorridor, mid, stripHalfWidth, scratch, readGround).Passed) passing = mid;
+            else failing = mid;
+        }
+        return (passing + failing) * 0.5f;
+    }
+
+    /// <summary>Whether <paramref name="piece"/> stands turned off <paramref name="frame"/>'s heading or tilted off level by more
+    /// than <see cref="DeckAngleTolerance"/>: pitch along the span and roll across it from its up axis; for a ramp (a kit stair
+    /// walked up or down the span), yaw from the way its walking surface rises read modulo <see cref="RampSymmetryTurn"/>. A
+    /// level floor may face any way: its true footprint is what the deck is read from.</summary>
+    private static bool TurnedOffHeading(PlayerBridgePiece piece, CrossingFrame frame)
+    {
+        Vector3 up = piece.Rotation * Vector3.up;
+        var upFlat = new Vector2(up.x, up.z);
+        float pitch = Mathf.Atan2(Vector2.Dot(upFlat, frame.Dir), up.y) * Mathf.Rad2Deg;
+        float roll = Mathf.Atan2(Vector2.Dot(upFlat, frame.Side), up.y) * Mathf.Rad2Deg;
+        if (FloatBits.Abs(pitch) > DeckAngleTolerance || FloatBits.Abs(roll) > DeckAngleTolerance) return true;
+        if (piece.SurfaceSlope == default(Vector2)) return false;
+        Vector3 heading = piece.Rotation * new Vector3(piece.SurfaceSlope.x, 0f, piece.SurfaceSlope.y);
+        var headingFlat = new Vector2(heading.x, heading.z);
+        float yaw = Mathf.Atan2(Vector2.Dot(headingFlat, frame.Side), Vector2.Dot(headingFlat, frame.Dir)) * Mathf.Rad2Deg;
+        float off = Mathf.Repeat(yaw + RampSymmetryTurn / 2f, RampSymmetryTurn) - RampSymmetryTurn / 2f;
+        return FloatBits.Abs(off) > DeckAngleTolerance;
     }
 
     private readonly struct SampleOutcome
@@ -567,13 +708,23 @@ public static class BridgeJobEvaluator
         /// <summary>How far the chosen deck surface rises a metre along the span (a stair's ramp; 0 for a level floor).</summary>
         public readonly float DeckSlope;
         public readonly bool HeadroomBlocked;
+        /// <summary>A deck wide enough clear of pieces, but not clear of the ground standing over it.</summary>
+        public readonly bool Buried;
+        /// <summary>A deck wide and clear enough but not where the job expects it, or a walkable piece turned off its heading.</summary>
+        public readonly bool OffLine;
+        /// <summary>No level's walkable width reaches <see cref="MinWalkableWidth"/>, before anything in its way.</summary>
+        public readonly bool Narrow;
         public readonly bool HasAboveWaterWalkable;
         public readonly bool HasBelowWaterWalkable;
 
-        public SampleOutcome(bool passed, float width, float deckY, float deckSlope, bool headroomBlocked, bool hasAboveWaterWalkable, bool hasBelowWaterWalkable)
+        public SampleOutcome(bool passed, float width, float deckY, float deckSlope, bool headroomBlocked, bool buried, bool offLine,
+            bool narrow, bool hasAboveWaterWalkable, bool hasBelowWaterWalkable)
         {
             Passed = passed; Width = width; DeckY = deckY; DeckSlope = deckSlope;
             HeadroomBlocked = headroomBlocked;
+            Buried = buried;
+            OffLine = offLine;
+            Narrow = narrow;
             HasAboveWaterWalkable = hasAboveWaterWalkable;
             HasBelowWaterWalkable = hasBelowWaterWalkable;
         }
@@ -602,9 +753,25 @@ public static class BridgeJobEvaluator
         }
     }
 
-    /// <summary>The lists one evaluation reuses from one cross-section to the next.</summary>
+    /// <summary>One evaluation's crossing, the heights and ground it judges a deck by, and the lists it reuses from one
+    /// cross-section to the next.</summary>
     private sealed class SampleScratch
     {
+        public readonly CrossingFrame Frame;
+        /// <summary>The lowest walking surface that is over the water (<see cref="MinAboveWater"/>).</summary>
+        public readonly float MinDeckY;
+        /// <summary>The job's heights widened by <see cref="DeckHeightTolerance"/>: where its deck may stand.</summary>
+        public readonly float LowestDeck, HighestDeck;
+        /// <summary>Each bank's road height (<see cref="BridgeJobRecord.FromBank"/>, <see cref="BridgeJobRecord.ToBank"/>).</summary>
+        public readonly float FromBankY, ToBankY;
+        public readonly GroundReader Ground;
+        /// <summary>Some ground under a deck within the span could not be read.</summary>
+        public bool GroundUnread;
+        /// <summary>This cross-section's ground: its height at each place across, each standing for
+        /// <see cref="GroundStep"/> across.</summary>
+        public float[] GroundAcross = Array.Empty<float>(), GroundY = Array.Empty<float>();
+        public int GroundCount;
+        public float GroundStep;
         public readonly List<Candidate> Candidates = new();
         public readonly List<Present> Present = new();
         public readonly List<(float a, float b)> Walkable = new();
@@ -612,19 +779,38 @@ public static class BridgeJobEvaluator
         /// <summary>Per piece, the level it was last counted in (<see cref="Level"/>), so a level's own floors are never in its way.</summary>
         public readonly int[] LevelOf;
         public int Level;
-        public SampleScratch(int pieces) { LevelOf = new int[pieces]; }
+
+        public SampleScratch(int pieces, CrossingFrame frame, float minDeckY, float lowestDeck, float highestDeck,
+            float fromBankY, float toBankY, GroundReader ground)
+        {
+            LevelOf = new int[pieces];
+            Frame = frame;
+            MinDeckY = minDeckY;
+            LowestDeck = lowestDeck;
+            FromBankY = fromBankY;
+            ToBankY = toBankY;
+            HighestDeck = highestDeck;
+            Ground = ground;
+        }
     }
 
-    private static SampleOutcome EvaluateCrossSection(List<ProjectedPiece> inCorridor, float sampleAlong, float minDeckY, SampleScratch scratch)
+    /// <summary>
+    /// One cross-section at <paramref name="sampleAlong"/>, reading the pieces within <paramref name="stripHalfWidth"/> of it
+    /// along the span: each level of walking surfaces a step apart, its floors merged across, less what stands in its way (any
+    /// other piece in its headroom, and the ground over it), and whether one of them is a deck where the job expects it.
+    /// </summary>
+    private static SampleOutcome EvaluateCrossSection(List<ProjectedPiece> inCorridor, float sampleAlong, float stripHalfWidth, SampleScratch scratch,
+        bool readGround = true)
     {
-        float sLow = sampleAlong - SeamTolerance;
-        float sHigh = sampleAlong + SeamTolerance;
+        float sLow = sampleAlong - stripHalfWidth;
+        float sHigh = sampleAlong + stripHalfWidth;
+        float minDeckY = scratch.MinDeckY;
 
         List<Candidate> candidates = scratch.Candidates;
         List<Present> present = scratch.Present;
         candidates.Clear();
         present.Clear();
-        bool hasBelowWaterWalkable = false;
+        bool hasBelowWaterWalkable = false, hasTurnedWalkable = false;
 
         for (int i = 0; i < inCorridor.Count; i++)
         {
@@ -639,7 +825,9 @@ public static class BridgeJobEvaluator
             if (pp.IsWalkable)
             {
                 top = pp.SurfaceAt(sampleAlong, (minAc + maxAc) * 0.5f, out float slopeAlong);
-                if (top >= minDeckY)
+                if (pp.Turned)
+                    hasTurnedWalkable |= top >= minDeckY;
+                else if (top >= minDeckY)
                     candidates.Add(new Candidate(minAc, maxAc, top, slopeAlong, pp.Index));
                 else
                     hasBelowWaterWalkable = true;
@@ -648,12 +836,16 @@ public static class BridgeJobEvaluator
         }
 
         if (candidates.Count == 0)
-            return new SampleOutcome(false, 0f, float.NaN, 0f, false, false, hasBelowWaterWalkable);
+            return new SampleOutcome(false, 0f, float.NaN, 0f, false, false, hasTurnedWalkable, false, false, hasBelowWaterWalkable);
 
-        float bestWidth = 0f;
-        float bestDeckY = float.NaN;
-        float bestSlope = 0f;
-        bool headroomBlocked = false;
+        if (readGround) ReadGround(candidates, sampleAlong, scratch);
+        else scratch.GroundCount = 0;
+        float bankLipY = sampleAlong < BankLipReach ? scratch.FromBankY
+            : sampleAlong > scratch.Frame.Span - BankLipReach ? scratch.ToBankY : float.NegativeInfinity;
+
+        float passWidth = 0f, passY = float.NaN, passSlope = 0f;
+        float widest = 0f, widestY = float.NaN, widestSlope = 0f, widestRaw = 0f;
+        bool headroomBlocked = false, buried = false, offLine = hasTurnedWalkable;
 
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -670,6 +862,7 @@ public static class BridgeJobEvaluator
 
             List<(float a, float b)> merged = MergeIntervals(walkable);
             float rawWidth = WidestInterval(merged);
+            widestRaw = Mathf.Max(widestRaw, rawWidth);
 
             // In the way: any other piece filling the clear height over the level (a wall, a post or a chest standing on it,
             // or a roof over it), never the level's own floors.
@@ -682,28 +875,108 @@ public static class BridgeJobEvaluator
                 if (obs.Top > levelY + DeckSurfaceTolerance && obs.Bottom < levelY + RoadRockPolicy.DeckHeadroom)
                     blocked.Add((obs.MinAcross, obs.MaxAcross));
             }
-
-            List<(float a, float b)> clear = blocked.Count > 0 ? SubtractIntervals(merged, MergeIntervals(blocked)) : merged;
-            float clearWidth = WidestInterval(clear);
-            if (rawWidth >= MinWalkableWidth && clearWidth < MinWalkableWidth)
+            List<(float a, float b)> clearOfPieces = blocked.Count > 0 ? SubtractIntervals(merged, MergeIntervals(blocked)) : merged;
+            float piecesWidth = WidestInterval(clearOfPieces);
+            if (rawWidth >= MinWalkableWidth && piecesWidth < MinWalkableWidth)
                 headroomBlocked = true;
 
-            if (clearWidth > bestWidth)
+            // The ground standing over the level buries it there, however high it stands; within BankLipReach of a bank, only
+            // ground standing over that bank's road too (the bank's lip, which the deck meets within a step, is no burial).
+            blocked.Clear();
+            for (int k = 0; k < scratch.GroundCount; k++)
             {
-                bestWidth = clearWidth;
-                bestDeckY = levelY;
-                bestSlope = candidates[i].SlopeAlong;
+                if (scratch.GroundY[k] > Mathf.Max(levelY, bankLipY) + DeckSurfaceTolerance)
+                    blocked.Add((scratch.GroundAcross[k] - scratch.GroundStep / 2f, scratch.GroundAcross[k] + scratch.GroundStep / 2f));
+            }
+            List<(float a, float b)> clear = blocked.Count > 0 ? SubtractIntervals(clearOfPieces, MergeIntervals(blocked)) : clearOfPieces;
+            float clearWidth = WidestInterval(clear);
+            if (piecesWidth >= MinWalkableWidth && clearWidth < MinWalkableWidth)
+                buried = true;
+
+            if (clearWidth > widest)
+            {
+                widest = clearWidth;
+                widestY = levelY;
+                widestSlope = candidates[i].SlopeAlong;
+            }
+            if (clearWidth < MinWalkableWidth) continue;
+
+            float onLine = levelY >= scratch.LowestDeck && levelY <= scratch.HighestDeck ? OnTheJobsLine(clear) : 0f;
+            if (onLine < MinWalkableWidth)
+            {
+                offLine = true;
+                continue;
+            }
+            if (onLine > passWidth)
+            {
+                passWidth = onLine;
+                passY = levelY;
+                passSlope = candidates[i].SlopeAlong;
             }
         }
 
-        bool passed = bestWidth >= MinWalkableWidth && !float.IsNaN(bestDeckY);
-        return new SampleOutcome(passed, bestWidth, bestDeckY, bestSlope, headroomBlocked && !passed, true, hasBelowWaterWalkable);
+        if (passWidth >= MinWalkableWidth)
+            return new SampleOutcome(true, passWidth, passY, passSlope, false, false, false, false, true, hasBelowWaterWalkable);
+        return new SampleOutcome(false, widest, widestY, widestSlope, headroomBlocked, buried, offLine,
+            widestRaw < MinWalkableWidth, true, hasBelowWaterWalkable);
+    }
+
+    /// <summary>The widest of <paramref name="clear"/>'s intervals across that is a deck on the job's line: within the job's own
+    /// deck (<see cref="BridgeLayout.DeckHalfWidth"/>) and <see cref="DeckSideTolerance"/> past it either side, at least
+    /// <see cref="MinWalkableWidth"/> wide, its middle within <see cref="DeckSideTolerance"/> of the line. 0 for none.</summary>
+    private static float OnTheJobsLine(List<(float a, float b)> clear)
+    {
+        const float reach = BridgeLayout.DeckHalfWidth + DeckSideTolerance;
+        float best = 0f;
+        for (int i = 0; i < clear.Count; i++)
+        {
+            float lo = Mathf.Max(clear[i].a, -reach);
+            float hi = Mathf.Min(clear[i].b, reach);
+            if (hi - lo >= MinWalkableWidth && FloatBits.Abs((lo + hi) * 0.5f) <= DeckSideTolerance)
+                best = Mathf.Max(best, clear[i].b - clear[i].a);
+        }
+        return best;
+    }
+
+    /// <summary>Reads the ground under the cross-section at <paramref name="along"/> across the span of its walking surfaces
+    /// (<paramref name="candidates"/>), at places no more than <see cref="MaxSampleSpacing"/> apart (a mound the player's
+    /// capsule could not pass never falls between two); a height not read stands for none, and within the span marks the evaluation's ground
+    /// not read (<see cref="SampleScratch.GroundUnread"/>).</summary>
+    private static void ReadGround(List<Candidate> candidates, float along, SampleScratch scratch)
+    {
+        float low = float.PositiveInfinity, high = float.NegativeInfinity;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            low = Mathf.Min(low, candidates[i].MinAcross);
+            high = Mathf.Max(high, candidates[i].MaxAcross);
+        }
+        int count = Math.Max(1, Mathf.CeilToInt((high - low) / MaxSampleSpacing));
+        if (scratch.GroundAcross.Length < count)
+        {
+            scratch.GroundAcross = new float[count];
+            scratch.GroundY = new float[count];
+        }
+        float step = (high - low) / count;
+        for (int k = 0; k < count; k++)
+        {
+            float across = low + (k + 0.5f) * step;
+            if (!scratch.Ground(scratch.Frame.At(along, across), out float height) || float.IsNaN(height))
+            {
+                scratch.GroundUnread |= along >= 0f && along <= scratch.Frame.Span;
+                height = float.NegativeInfinity;
+            }
+            scratch.GroundAcross[k] = across;
+            scratch.GroundY[k] = height;
+        }
+        scratch.GroundCount = count;
+        scratch.GroundStep = step;
     }
 
     /// <summary>
     /// Live server evaluation of player pieces across <paramref name="job"/>'s span, over its cached corridor zones
-    /// (<see cref="BridgeJobRegistry.GetCorridorZones"/>).
-    /// Returns false ("crossing zone not loaded") unless every zone the corridor touches is loaded.
+    /// (<see cref="BridgeJobRegistry.GetCorridorZones"/>), on the live ground (<see cref="EvaluateLivePieces"/>).
+    /// Returns false ("crossing zone not loaded") unless every zone the corridor touches is loaded, and false when the pieces
+    /// pass but the ground over them could not be read (<see cref="BridgeEvaluationResult.Decided"/>): no verdict yet.
     /// </summary>
     public static bool TryEvaluateLive(
         BridgeJobRecord job,
@@ -718,15 +991,57 @@ public static class BridgeJobEvaluator
             if (!loadedCheck(zones[i]))
             {
                 result = new BridgeEvaluationResult(false, 0f, 0, 0f, 0, 0, false,
-                    "crossing zone not loaded", Array.Empty<string>());
+                    "crossing zone not loaded", Array.Empty<string>(), decided: false);
                 return false;
             }
         }
 
-        List<PlayerBridgePiece> pieces = ScanLivePlayerPieces(job, zones);
-        result = Evaluate(job, pieces);
+        result = EvaluateLivePieces(job, zones);
+        return result.Decided;
+    }
+
+    /// <summary>The evaluation of the player pieces standing in <paramref name="job"/>'s corridor over <paramref name="zones"/>
+    /// (<see cref="ScanLivePlayerPieces"/>) on the live ground (<see cref="LiveGround"/>). The one live evaluation every server
+    /// path reads.</summary>
+    internal static BridgeEvaluationResult EvaluateLivePieces(BridgeJobRecord job, Vector2s[] zones) =>
+        Evaluate(job, ScanLivePlayerPieces(job, zones), LiveGround());
+
+#if !ROADS_TESTS
+    /// <summary>The game's live ground (<see cref="NaturalGround.Live"/>) where its zone's terrain is the ground players have:
+    /// its saved terrain compiler, where it has one, alive (the ground players raised and dug applied), and its loaded
+    /// terrain ready (<see cref="RoadRockClearing.LoadedTerrainReady"/>). Elsewhere the ground is not read. Each zone is asked
+    /// once per reader.</summary>
+    private static GroundReader LiveGround()
+    {
+        var readable = new Dictionary<Vector2s, bool>();
+        return (Vector2 worldXZ, out float height) =>
+        {
+            height = 0f;
+            var at = new Vector3(worldXZ.x, 0f, worldXZ.y);
+            Vector2s zone = ZoneSystem.GetZone(at);
+            if (!readable.TryGetValue(zone, out bool ready))
+            {
+                ready = ZoneSystem.instance != null
+                    && (TerrainComp.FindTerrainCompiler(ZoneSystem.GetZonePos(zone)) != null || !RoadTerrainModifier.HasSavedTerrainCompiler(zone))
+                    && RoadRockClearing.LoadedTerrainReady(zone);
+                readable[zone] = ready;
+            }
+            return ready && NaturalGround.Live(at, out height);
+        };
+    }
+#endif
+#if ROADS_TESTS
+    /// <summary>The ground the offline tests' live paths stand on (their doubles load no terrain): null for none standing anywhere.</summary>
+    internal static GroundReader? LiveGroundForTests;
+
+    private static GroundReader LiveGround() => LiveGroundForTests ?? NoGroundStanding;
+
+    private static bool NoGroundStanding(Vector2 worldXZ, out float height)
+    {
+        height = float.NegativeInfinity;
         return true;
     }
+#endif
 
     /// <summary>
     /// Conservative player-piece guard: returns true if any ZDO with <see cref="PlayerChanges.IsPlayers"/>
@@ -1539,14 +1854,16 @@ public static class BridgeJobEvaluator
         public readonly float MinAlong, MaxAlong, MinY, MaxY;
         public readonly bool IsWalkable;
         public readonly float H0, GAlong, GAcross;
+        /// <summary>Turned or tilted off the job's heading (<see cref="DeckAngleTolerance"/>): it stands only in the way.</summary>
+        public readonly bool Turned;
         public readonly int Index;
 
         public ProjectedPiece(Vector2[] hull, float minAlong, float maxAlong, float minY, float maxY, bool isWalkable,
-            float h0, float gAlong, float gAcross, int index)
+            float h0, float gAlong, float gAcross, bool turned, int index)
         {
             Hull = hull; MinAlong = minAlong; MaxAlong = maxAlong;
             MinY = minY; MaxY = maxY; IsWalkable = isWalkable;
-            H0 = h0; GAlong = gAlong; GAcross = gAcross; Index = index;
+            H0 = h0; GAlong = gAlong; GAcross = gAcross; Turned = turned; Index = index;
         }
 
         /// <summary>The walking surface at (<paramref name="along"/>, <paramref name="across"/>), within the piece's box, and how

@@ -150,8 +150,9 @@ namespace ProceduralRoads
                 "required-location bonus unchanged), or Never (exclude port-only crossings so wagon travel to ports stays open)." + NextGeneration + ServerValue);
 
             BridgeJobsAutoComplete = config.Bind("BridgeJobs", "BridgeJobsAutoComplete", BridgeJobConfig.AutoCompleteDefault,
-                "Automatically complete open or claimed bridge jobs on the server when player-built pieces pass bridge evaluation. " +
-                "Set false when an external quest mod owns bridge job completion." + ServerValue);
+                "Automatically complete open bridge jobs on the server when player-built pieces pass bridge evaluation. A job a quest " +
+                "mod has claimed waits for that mod to complete it (and pay its player), or to release it. Set false when an external " +
+                "quest mod owns the completion of every bridge job." + ServerValue);
 
             config.SettingChanged += (_, _) => GenerationSettingsChanged();
             config.ConfigReloaded += (_, _) => GenerationSettingsChanged();

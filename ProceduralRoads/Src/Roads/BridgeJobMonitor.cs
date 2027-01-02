@@ -7,15 +7,19 @@ namespace ProceduralRoads;
 /// <summary>
 /// Server-authoritative runtime monitor for Bridge Jobs:
 /// <list type="bullet">
-/// <item>Auto-completes <c>open</c>/<c>claimed</c> jobs when <see cref="ProceduralRoadsPlugin.BridgeJobsAutoCompleteEnabled"/> is enabled and
-/// player-placed pieces satisfy <see cref="BridgeJobEvaluator"/> (works on singleplayer, listen servers, and dedicated servers).</item>
+/// <item>Auto-completes <c>open</c> jobs when <see cref="ProceduralRoadsPlugin.BridgeJobsAutoCompleteEnabled"/> is enabled and
+/// player-placed pieces satisfy <see cref="BridgeJobEvaluator"/> (works on singleplayer, listen servers, and dedicated servers).
+/// A <c>claimed</c> job is its claimer's to complete (the mod that pays the player): it is never completed here, and is
+/// evaluated again once the claim is released.</item>
 /// <item>Re-checks <c>completed</c>/<c>restored</c> sites on zone regeneration (<see cref="ZoneSystem.SpawnMode.Full"/> /
 /// <see cref="ZoneSystem.SpawnMode.Ghost"/>, e.g. Upgrade World <c>zones_reset</c>) and while all corridor zones are loaded,
 /// reopening broken sites back to <c>open</c>, re-laying ruin pieces without touching surviving player pieces, and dropping
 /// the topology link.</item>
 /// </list>
 /// The server hears of every object made or removed in a corridor, wherever it happens (BridgeJob_Patch: the game's ZDO
-/// creation and destruction), so a job is evaluated again only after its corridor changed (<see cref="NotifyPieceChange"/>).
+/// creation and destruction), and of every change to the ground of a corridor's zone (BridgeJob_Patch: the zone's terrain
+/// applied to its heightmap), so a job is evaluated again only after its corridor changed (<see cref="NotifyPieceChange"/>,
+/// <see cref="NotifyGroundChange"/>). A job whose ground could not be read stays unsettled, and the sweep asks again.
 /// The one owner of bridge-job auto-completion and completed-site re-check (docs/OWNERS.md).
 /// </summary>
 public static class BridgeJobMonitor
@@ -142,6 +146,29 @@ public static class BridgeJobMonitor
     }
 
     /// <summary>
+    /// The server's notice that the ground of the zone holding <paramref name="worldPos"/> changed (BridgeJob_Patch: the zone's
+    /// terrain compiler applied to its heightmap, after a player raised or dug ground there, or its saved terrain loaded):
+    /// marks every job whose corridor reaches the zone changed, to evaluate after <see cref="DirtyDebounceSeconds"/>. One zone
+    /// lookup and nothing else outside every corridor zone.
+    /// </summary>
+    internal static bool NotifyGroundChange(Vector3 worldPos, float currentTime = -1f)
+    {
+        if (!BridgeJobRegistry.HasActiveJobs) return false;
+        BridgeJobRecord[]? zoneJobs = BridgeJobRegistry.JobsInZone(ZoneSystem.GetZone(worldPos));
+        if (zoneJobs == null) return false;
+        float readyAt = (currentTime >= 0f ? currentTime : CurrentTime()) + DirtyDebounceSeconds;
+        lock (s_gate)
+        {
+            for (int i = 0; i < zoneJobs.Length; i++)
+            {
+                s_dirtyJobs[zoneJobs[i].JobId] = readyAt;
+                s_settledJobs.Remove(zoneJobs[i].JobId);
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// Server tick called from <c>ProceduralRoadsPlugin.Update</c>: processes debounced corridor notifications,
     /// pending reopen grace timers, and periodically checks loaded jobs not settled since their corridor last changed.
     /// </summary>
@@ -228,7 +255,9 @@ public static class BridgeJobMonitor
             BridgeJobRecord job = all[i];
             if (dirtyToRun != null && dirtyToRun.Contains(job.JobId))
                 continue;
-            if (job.IsUncompleted ? !autoCompleteEnabled : job.Status == BridgeJobStatus.Completed && !job.CompletedByPlayerPieces)
+            if (job.IsUncompleted
+                    ? !autoCompleteEnabled || BridgeJobRegistry.HeldByLoadedClaimer(job)
+                    : job.Status == BridgeJobStatus.Completed && !job.CompletedByPlayerPieces)
                 continue;
             bool skip;
             lock (s_gate)
@@ -262,8 +291,10 @@ public static class BridgeJobMonitor
     }
 
     /// <summary>
-    /// Evaluates an <c>open</c> or <c>claimed</c> bridge job for automatic completion when <paramref name="autoCompleteEnabled"/>
-    /// is true. Preserves claiming mod metadata on claimed jobs; records Procedural Roads as owner on unclaimed jobs.
+    /// Evaluates an <c>open</c> bridge job for automatic completion when <paramref name="autoCompleteEnabled"/> is true, and
+    /// completes it as Procedural Roads' own, with the player who placed most of its pieces as its completer. A
+    /// <c>claimed</c> job is refused unevaluated: the mod that claimed it completes it (and pays its player), or releases it.
+    /// A job whose ground could not be read is left for later (<see cref="BridgeEvaluationResult.Decided"/>).
     /// </summary>
     internal static bool TryAutoCompleteJob(
         BridgeJobRecord job,
@@ -303,16 +334,21 @@ public static class BridgeJobMonitor
             reason = $"bridge job '{job.JobId}' is already {BridgeJobRegistry.StatusToken(job.Status)}";
             return false;
         }
+        if (BridgeJobRegistry.HeldByLoadedClaimer(job))
+        {
+            reason = $"bridge job '{job.JobId}' is claimed by '{job.OwnerModGuid}': its claimer completes it";
+            return false;
+        }
 
 #if ROADS_TESTS
         UncompletedEvaluationsForTests++;
 #endif
         BridgeEvaluationResult eval;
         if (evaluateOverride != null)
-        {
             eval = evaluateOverride(job);
-        }
-        else if (!BridgeJobEvaluator.TryEvaluateLive(job, out eval, isZoneLoaded))
+        else
+            BridgeJobEvaluator.TryEvaluateLive(job, out eval, isZoneLoaded);
+        if (!eval.Decided)
         {
             reason = eval.Summary;
             return false;
@@ -325,13 +361,9 @@ public static class BridgeJobMonitor
             return false;
         }
 
-        string owner = job.Status == BridgeJobStatus.Claimed ? "" : ProceduralRoadsPlugin.ModGUID;
-        string completer = job.Status == BridgeJobStatus.Claimed && job.AssigneeId.Length > 0
-            ? ""
-            : BridgeJobEvaluator.ResolveAutoCompleterId(job);
-
-        if (!BridgeJobRegistry.TryComplete(job.JobId, owner, completer, out reason, requireServer: requireServer, completedByPlayerPieces: true,
-                admin: true))
+        // As Procedural Roads' own owner, under the one ownership rule: a job another mod claimed meanwhile is refused.
+        if (!BridgeJobRegistry.TryComplete(job.JobId, ProceduralRoadsPlugin.ModGUID, BridgeJobEvaluator.ResolveAutoCompleterId(job),
+                out reason, requireServer: requireServer, completedByPlayerPieces: true))
             return false;
 
         Settle(job.JobId);
@@ -395,7 +427,8 @@ public static class BridgeJobMonitor
     /// Never reopens a job when any corridor zone is unloaded unless <paramref name="zoneJustReset"/> is true
     /// (fresh <see cref="ZoneSystem.SpawnMode.Full"/>/<see cref="ZoneSystem.SpawnMode.Ghost"/> regeneration).
     /// Applies reopen grace (<see cref="CompletedReopenGraceSeconds"/>) for minor edits on a standing player bridge
-    /// and never smashes ruin pieces into a standing player bridge.
+    /// and never smashes ruin pieces into a standing player bridge. A bridge whose pieces pass but whose ground could not be
+    /// read (<see cref="BridgeEvaluationResult.Decided"/>) is neither settled nor reopened: it is checked again later.
     /// </summary>
     internal static bool TryRecheckCompletedJob(
         BridgeJobRecord job,
@@ -467,7 +500,12 @@ public static class BridgeJobMonitor
             }
             BridgeEvaluationResult playerFallback = evaluateOverride != null
                 ? evaluateOverride(job)
-                : BridgeJobEvaluator.Evaluate(job, BridgeJobEvaluator.ScanLivePlayerPieces(job, corridorZones));
+                : BridgeJobEvaluator.EvaluateLivePieces(job, corridorZones);
+            if (!playerFallback.Decided)
+            {
+                reason = playerFallback.Summary;
+                return false;
+            }
             stillPasses = playerFallback.MeetsDefaultSpec;
             if (playerFallback.SpanCoverage >= ReopenImmediateBelowCoverage)
                 shouldRelayRuins = false;
@@ -477,14 +515,12 @@ public static class BridgeJobMonitor
         {
             BridgeEvaluationResult eval;
             if (evaluateOverride != null)
-            {
                 eval = evaluateOverride(job);
-            }
             else if (zoneJustReset)
-            {
-                eval = BridgeJobEvaluator.Evaluate(job, BridgeJobEvaluator.ScanLivePlayerPieces(job, corridorZones));
-            }
-            else if (!BridgeJobEvaluator.TryEvaluateLive(job, out eval, loadedCheck))
+                eval = BridgeJobEvaluator.EvaluateLivePieces(job, corridorZones);
+            else
+                BridgeJobEvaluator.TryEvaluateLive(job, out eval, loadedCheck);
+            if (!eval.Decided)
             {
                 reason = eval.Summary;
                 return false;

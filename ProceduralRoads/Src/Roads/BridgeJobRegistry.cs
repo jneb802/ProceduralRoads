@@ -140,7 +140,8 @@ public sealed class BridgeJobRecord
 /// <see cref="HasActiveJobs"/>, <see cref="Ready"/> (so the monitor keeps checking it) and <see cref="GetJobIds"/> answer for it
 /// whatever the setting.</para>
 /// <para>Ownership: a lifecycle mutation names a non-empty owner mod and is refused on a job another owner claimed; only the
-/// server's own path (<c>admin</c>: the console's admin commands and automatic completion) passes that check.</para>
+/// server's own path (<c>admin</c>: the console's admin commands) passes that check. Automatic completion names Procedural
+/// Roads as its owner and so completes only jobs no other mod claimed.</para>
 /// </summary>
 public static class BridgeJobRegistry
 {
@@ -743,13 +744,14 @@ public static class BridgeJobRegistry
     }
 
     /// <summary>The one ownership rule of the lifecycle mutations: <paramref name="owner"/> (non-empty unless <paramref name="admin"/>)
-    /// may change <paramref name="current"/> unless another owner claimed it; the server's own path (<paramref name="admin"/>:
-    /// console admin commands, automatic completion) changes any job. Null when allowed, else why not. Under the gate.</summary>
+    /// may change <paramref name="current"/> unless another owner loaded in this game claimed it (<see cref="HeldByLoadedClaimer"/>);
+    /// the server's own path (<paramref name="admin"/>: console admin commands) changes any job. Null when allowed, else why not.
+    /// Under the gate.</summary>
     private static string? OwnershipRefusalLocked(BridgeJobRecord current, string owner, bool admin)
     {
         if (admin) return null;
         if (owner.Length == 0) return "ownerModGuid is required";
-        if (current.Status == BridgeJobStatus.Claimed && current.OwnerModGuid.Length > 0
+        if (HeldByLoadedClaimer(current) && current.OwnerModGuid.Length > 0
             && !string.Equals(current.OwnerModGuid, owner, StringComparison.Ordinal))
             return $"bridge job '{current.JobId}' is claimed by '{current.OwnerModGuid}', not '{owner}'";
         return null;
@@ -866,8 +868,8 @@ public static class BridgeJobRegistry
     }
 
     /// <summary>open|claimed -&gt; completed by a non-empty owner, refused on a job another owner claimed
-    /// (<see cref="OwnershipRefusalLocked"/>); the server's own path (<paramref name="admin"/>: road_bridge_jobs complete,
-    /// automatic completion) completes any. An empty owner or completer keeps the claimer's.</summary>
+    /// (<see cref="OwnershipRefusalLocked"/>); the server's own path (<paramref name="admin"/>: road_bridge_jobs complete)
+    /// completes any. An empty owner or completer keeps the claimer's.</summary>
     internal static bool TryComplete(string? jobId, string? ownerModGuid, string? completedById, out string reason,
         bool requireServer = true, bool? completedByPlayerPieces = null, bool admin = false)
     {
@@ -1281,8 +1283,17 @@ public static class BridgeJobRegistry
         return s;
     }
 
+    /// <summary>Whether <paramref name="job"/> is claimed by a mod loaded in this game, which completes it. A job claimed by a
+    /// mod no longer loaded has no one to complete it, so it completes as an open job does.</summary>
+    internal static bool HeldByLoadedClaimer(BridgeJobRecord job) =>
+        job.Status == BridgeJobStatus.Claimed && IsModLoaded(job.OwnerModGuid);
+
 #if ROADS_TESTS
     internal static Func<double>? WorldTimeOverride { get; set; }
+    internal static Func<string, bool>? IsModLoadedForTests { get; set; }
+    private static bool IsModLoaded(string guid) => IsModLoadedForTests?.Invoke(guid) ?? true;
+#else
+    private static bool IsModLoaded(string guid) => BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(guid);
 #endif
 
     internal static double CurrentWorldTime()

@@ -60,7 +60,7 @@ public sealed record BridgeJobConfig
     public BridgeJobPortLinkPolicy CutPortLinks { get; init; } = BridgeJobPortLinkPolicy.Allow;
 
     /// <summary>Default of the live server switch BridgeJobsAutoComplete (<c>ProceduralRoadsPlugin.BridgeJobsAutoCompleteEnabled</c>):
-    /// automatically complete open or claimed bridge jobs once player pieces pass evaluation. Read from the .cfg on every check
-    /// and never saved with the network, so it is not a member of this record.</summary>
+    /// automatically complete open bridge jobs once player pieces pass evaluation (a claimed job is its claimer's to complete).
+    /// Read from the .cfg on every check and never saved with the network, so it is not a member of this record.</summary>
     public const bool AutoCompleteDefault = true;
 }

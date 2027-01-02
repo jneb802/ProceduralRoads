@@ -655,7 +655,7 @@ public sealed class BridgeJobsTests : IDisposable
         var fullDeck = new List<PlayerBridgePiece>();
         for (float x = -6f; x < 6f; x += 2f)
             fullDeck.Add(new PlayerBridgePiece(new Vector3(x, top - 0.2f, -1.0f), new Vector3(x + 2f, top, 1.0f), isWalkable: true, "wood_floor"));
-        BridgeEvaluationResult pass = BridgeJobEvaluator.Evaluate(job, fullDeck);
+        BridgeEvaluationResult pass = BridgeJobEvaluator.Evaluate(job, fullDeck, BridgeGround.None);
         Assert.True(pass.MeetsDefaultSpec, pass.Summary);
         Assert.Equal(1f, pass.SpanCoverage, 3);
         Assert.True(pass.ContinuousBankToBank);
@@ -668,40 +668,40 @@ public sealed class BridgeJobsTests : IDisposable
             new(new Vector3(-6f, top + 0.3f, 1.05f), new Vector3(6f, top + 1.0f, 1.25f), isWalkable: false, "wood_beam"),
             new(new Vector3(-6f, top + 0.3f, -1.25f), new Vector3(6f, top + 1.0f, -1.05f), isWalkable: false, "wood_beam"),
         };
-        Assert.True(BridgeJobEvaluator.Evaluate(job, withRailings).MeetsDefaultSpec);
+        Assert.True(BridgeJobEvaluator.Evaluate(job, withRailings, BridgeGround.None).MeetsDefaultSpec);
 
         // 3. Low overhead roof across the deck 1.5 m over it (< RoadRockPolicy.DeckHeadroom) -> FAIL!
         var lowRoof = new List<PlayerBridgePiece>(fullDeck)
         {
             new(new Vector3(-2f, top + 1.5f, -1.5f), new Vector3(2f, top + 2.0f, 1.5f), isWalkable: false, "wood_roof"),
         };
-        BridgeEvaluationResult roofFail = BridgeJobEvaluator.Evaluate(job, lowRoof);
+        BridgeEvaluationResult roofFail = BridgeJobEvaluator.Evaluate(job, lowRoof, BridgeGround.None);
         Assert.False(roofFail.MeetsDefaultSpec);
         Assert.Contains("headroom", string.Join("\n", roofFail.SliceLines));
 
         // 4. Mid-span gap -> FAIL!
         var withGap = fullDeck.Where(p => !(p.Min.x >= -0.1f && p.Min.x < 1.9f)).ToList();
-        BridgeEvaluationResult gapFail = BridgeJobEvaluator.Evaluate(job, withGap);
+        BridgeEvaluationResult gapFail = BridgeJobEvaluator.Evaluate(job, withGap, BridgeGround.None);
         Assert.False(gapFail.MeetsDefaultSpec);
         Assert.False(gapFail.ContinuousBankToBank);
         Assert.True(gapFail.SpanCoverage < 0.95f);
 
         // 5. Too narrow (1.0 m wide < 1.8 m) -> FAIL!
         var narrow = fullDeck.Select(p => new PlayerBridgePiece(new Vector3(p.Min.x, p.Min.y, -0.5f), new Vector3(p.Max.x, p.Max.y, 0.5f), true, "wood_floor_1x1")).ToList();
-        BridgeEvaluationResult narrowFail = BridgeJobEvaluator.Evaluate(job, narrow);
+        BridgeEvaluationResult narrowFail = BridgeJobEvaluator.Evaluate(job, narrow, BridgeGround.None);
         Assert.False(narrowFail.MeetsDefaultSpec);
         Assert.Equal(0f, narrowFail.SpanCoverage);
 
         // 6. Submerged / too close to water (y = 30.1 < 30.0 + 0.3) -> FAIL!
         var submerged = fullDeck.Select(p => new PlayerBridgePiece(new Vector3(p.Min.x, 29.9f, p.Min.z), new Vector3(p.Max.x, 30.1f, p.Max.z), true, "wood_floor")).ToList();
-        BridgeEvaluationResult waterFail = BridgeJobEvaluator.Evaluate(job, submerged);
+        BridgeEvaluationResult waterFail = BridgeJobEvaluator.Evaluate(job, submerged, BridgeGround.None);
         Assert.False(waterFail.MeetsDefaultSpec);
 
         // 7. Unwalkable vertical cliff step (+0.8 m > StairLayout.StepUp) between halves -> FAIL continuity!
         var cliffStep = fullDeck.Select(p => p.Min.x >= 0f
             ? new PlayerBridgePiece(new Vector3(p.Min.x, p.Min.y + 0.8f, p.Min.z), new Vector3(p.Max.x, p.Max.y + 0.8f, p.Max.z), true, "wood_floor")
             : p).ToList();
-        BridgeEvaluationResult stepFail = BridgeJobEvaluator.Evaluate(job, cliffStep);
+        BridgeEvaluationResult stepFail = BridgeJobEvaluator.Evaluate(job, cliffStep, BridgeGround.None);
         Assert.False(stepFail.MeetsDefaultSpec);
         Assert.False(stepFail.ContinuousBankToBank);
         Assert.Contains("unwalkable step", stepFail.Summary);
@@ -1045,7 +1045,7 @@ public sealed class BridgeJobsTests : IDisposable
     // --------------------------------------------------------- 10. BridgeJobsAutoComplete (true vs false)
 
     [Fact]
-    public void AutoCompleteCompletesOpenAndClaimedJobsWhenEnabledAndLeavesThemAloneWhenDisabled()
+    public void AutoCompleteCompletesOpenJobsWhenEnabledLeavesClaimedJobsToTheirClaimerAndLeavesThemAloneWhenDisabled()
     {
         using var worldScope = new ValheimWorldScope()
             .WithWorld(new JobRiverWorld())
@@ -1088,9 +1088,14 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.True(BridgeJobRegistry.TryGet(job.JobId, out var stillClaimed));
         Assert.Equal(BridgeJobStatus.Claimed, stillClaimed!.Status);
 
-        // With autoCompleteEnabled = true, a Claimed job auto-completes AND preserves claiming mod & assignee metadata!
+        // With autoCompleteEnabled = true, a Claimed job waits for its claimer (the mod that pays its player).
         Assert.True(BridgeJobMonitor.NotifyPieceChange(new Vector3(0f, 31f, 0f), currentTime: 20f));
         BridgeJobMonitor.Tick(20.5f, RoadRules.Default, autoCompleteEnabled: true, isZoneLoaded: _ => true, requireServer: false);
+        Assert.Equal(BridgeJobStatus.Claimed, BridgeJobRegistry.Snapshot()[0].Status);
+        Assert.Equal(linkRev0, BridgeJobRegistry.LinkRevision);
+
+        // Its claimer completes it, keeping its claim's owner and assignee.
+        Assert.True(BridgeJobRegistry.TryComplete(job.JobId, "external.quests", "", out string completeWhy, requireServer: false), completeWhy);
         Assert.True(BridgeJobRegistry.TryGet(job.JobId, out var completedClaimed));
         Assert.Equal(BridgeJobStatus.Completed, completedClaimed!.Status);
         Assert.Equal("external.quests", completedClaimed.OwnerModGuid);
@@ -1117,6 +1122,21 @@ public sealed class BridgeJobsTests : IDisposable
         Assert.Equal(BridgeJobStatus.Completed, completedOpen!.Status);
         Assert.Equal(ProceduralRoadsPlugin.ModGUID, completedOpen.OwnerModGuid);
         Assert.Equal("424242", completedOpen.AssigneeId);
+
+        // Claimed by a mod no longer loaded: no claimer will complete it, so the finished bridge completes it as an open job's does.
+        BridgeJobRegistry.SetAll(new[] { job }, On);
+        Assert.True(BridgeJobRegistry.TryClaim(job.JobId, "removed.quests", "hero_2", out _, requireServer: false));
+        BridgeJobRegistry.IsModLoadedForTests = guid => guid != "removed.quests";
+        try
+        {
+            Assert.True(BridgeJobMonitor.TryAutoCompleteJob(BridgeJobRegistry.Snapshot()[0], autoCompleteEnabled: true,
+                out string orphanWhy, isZoneLoaded: _ => true, requireServer: false), orphanWhy);
+            Assert.Equal(BridgeJobStatus.Completed, BridgeJobRegistry.Snapshot()[0].Status);
+        }
+        finally
+        {
+            BridgeJobRegistry.IsModLoadedForTests = null;
+        }
     }
 
     // --------------------------------------------------------- 11. Completed-site re-check, TryReopen & zones_reset recovery
@@ -1889,7 +1909,7 @@ public sealed class BridgeJobsTests : IDisposable
                     new Vector3(-0.5f, -0.1f, -0.5f), new Vector3(0.5f, 0.1f, 0.5f),
                     isWalkable: true, prefab: "wood_floor_1x1"));
             }
-            BridgeEvaluationResult narrowRes = BridgeJobEvaluator.Evaluate(job, narrow);
+            BridgeEvaluationResult narrowRes = BridgeJobEvaluator.Evaluate(job, narrow, BridgeGround.None);
             Assert.False(narrowRes.MeetsDefaultSpec, $"1m narrow path must fail at {deg} deg");
             Assert.True((narrowRes.FailedRules & BridgeJobEvaluator.RuleWidth) != 0, $"RuleWidth must be set at {deg} deg");
             Assert.NotEmpty(narrowRes.FailedPoints);
@@ -1905,7 +1925,7 @@ public sealed class BridgeJobsTests : IDisposable
                     new Vector3(-1f, -0.1f, -1f), new Vector3(1f, 0.1f, 1f),
                     isWalkable: true, prefab: "wood_floor"));
             }
-            BridgeEvaluationResult fullRes = BridgeJobEvaluator.Evaluate(job, full);
+            BridgeEvaluationResult fullRes = BridgeJobEvaluator.Evaluate(job, full, BridgeGround.None);
             Assert.True(fullRes.MeetsDefaultSpec, $"2m wide bridge must pass at {deg} deg: {fullRes.Summary}");
             Assert.Equal(0, fullRes.FailedRules);
             Assert.Empty(fullRes.FailedPoints);
@@ -1916,13 +1936,13 @@ public sealed class BridgeJobsTests : IDisposable
             {
                 var withHole = new List<PlayerBridgePiece>(full);
                 withHole.RemoveRange(2, removeCount); // hole in [4..6 m] or [4..8 m]
-                BridgeEvaluationResult holeRes = BridgeJobEvaluator.Evaluate(job, withHole);
+                BridgeEvaluationResult holeRes = BridgeJobEvaluator.Evaluate(job, withHole, BridgeGround.None);
                 Assert.False(holeRes.MeetsDefaultSpec, $"{removeCount * 2}m hole must fail at {deg} deg");
                 Assert.True((holeRes.FailedRules & BridgeJobEvaluator.RuleGap) != 0, $"RuleGap must be set at {deg} deg");
                 Assert.Equal(2, holeRes.MissingEndpoints.Length);
                 float reportedGap = Vector3.Distance(holeRes.MissingEndpoints[0], holeRes.MissingEndpoints[1]);
-                Assert.True(reportedGap >= removeCount * 1.5f - 0.1f,
-                    $"Expected reported gap >= {removeCount * 1.5f}m at {deg} deg, got {reportedGap:F2}m");
+                Assert.True(Mathf.Abs(reportedGap - removeCount * 2f) <= 2f * BridgeJobEvaluator.HoleEdgePrecision,
+                    $"Expected reported gap {removeCount * 2f}m at {deg} deg, got {reportedGap:F4}m");
             }
         }
 
@@ -1944,7 +1964,7 @@ public sealed class BridgeJobsTests : IDisposable
         {
             new(new Vector3(0f, 29.5f, -1f), new Vector3(12f, 30.1f, 1f), isWalkable: true, prefab: "wood_floor")
         };
-        BridgeEvaluationResult subRes = BridgeJobEvaluator.Evaluate(job, submerged);
+        BridgeEvaluationResult subRes = BridgeJobEvaluator.Evaluate(job, submerged, BridgeGround.None);
         Assert.False(subRes.MeetsDefaultSpec);
         Assert.True((subRes.FailedRules & BridgeJobEvaluator.RuleAboveWater) != 0);
         Assert.Equal(2, subRes.MissingEndpoints.Length);
@@ -1955,7 +1975,7 @@ public sealed class BridgeJobsTests : IDisposable
             new(new Vector3(0f, 31.8f, -1f), new Vector3(12f, 32.0f, 1f), isWalkable: true, prefab: "wood_floor"),
             new(new Vector3(4f, 33.2f, -1.5f), new Vector3(8f, 33.6f, 1.5f), isWalkable: false, prefab: "wood_roof")
         };
-        BridgeEvaluationResult headRes = BridgeJobEvaluator.Evaluate(job, lowHeadroom);
+        BridgeEvaluationResult headRes = BridgeJobEvaluator.Evaluate(job, lowHeadroom, BridgeGround.None);
         Assert.False(headRes.MeetsDefaultSpec);
         Assert.True((headRes.FailedRules & BridgeJobEvaluator.RuleHeadroom) != 0);
         Assert.Equal(2, headRes.MissingEndpoints.Length);

@@ -39,7 +39,8 @@ public sealed class StructurePiece
     internal bool Walked => Kind is StructurePieceKind.StairStep or StructurePieceKind.StairFloor or StructurePieceKind.StairFiller;
     /// <summary>A piece of a railing or a parapet along a walk's or a deck's edge, set by the one that
     /// lays it (StairRailing's posts, rails and parapet pieces, a railed bridge's posts and handrails, a stone bridge's railing
-    /// courses, a viaduct's arches, heads and bank parapet): what may clip a Location its road does not go to or a zone the
+    /// courses, a viaduct's arches, heads and bank parapet), and a ruin's fallen piece on the ground under a bridge
+    /// (BridgeLayout.EmitFallen), which lies apart from it: what may clip a Location its road does not go to or a zone the
     /// network keeps (NetworkGround.StructureRefusal, StructurePlans.HeldZones), recorded where it does. Never the black
     /// marble a parapet stands on, a support, a step block or a walking piece. Generation only: not saved.</summary>
     internal bool Railing;

@@ -122,6 +122,9 @@ public static partial class BridgeLayout
     public const float PierPersistence = 0.85f;
     public const float StubChance = 0.5f;
     public const float DebrisChance = 0.5f;
+    /// <summary>Of the pieces a stone or black marble kit's ruin leaves out of its deck, railing or parapet, the share that lies
+    /// fallen on the ground under the bridge (<see cref="EmitFallen"/>); the rest are gone.</summary>
+    public const float FallenChance = 0.35f;
     /// <summary>The health range <see cref="Ruin.Health"/> draws a piece's from before the ruin wears it as a location's
     /// (<see cref="Ruin.ApplyLocationDamage"/>); the complete plan keeps it.</summary>
     public const float RuinHealthMin = 0.05f;
@@ -171,13 +174,18 @@ public static partial class BridgeLayout
         public readonly float SupportShare;
         /// <summary>A whole bay open from side to side; never two running, so every gap is one a player jumps.</summary>
         public readonly float HoleShare;
+        /// <summary>Of the pieces a stone or black marble kit's ruin leaves out of its deck, railing or parapet, the chance each
+        /// lies fallen on the ground under it (<see cref="EmitFallen"/>). Wood rots away where it falls: the wooden kits lay
+        /// none.</summary>
+        public readonly float FallenChance;
 
         public RuinProfile(float bankSurvival, float midSurvival, float pierPersistence, float stubChance, float debrisChance,
-            float deckShare, float courseShare, float supportShare, float holeShare)
+            float deckShare, float courseShare, float supportShare, float holeShare, float fallenChance)
         {
             BankSurvival = bankSurvival; MidSurvival = midSurvival; PierPersistence = pierPersistence;
             StubChance = stubChance; DebrisChance = debrisChance;
             DeckShare = deckShare; CourseShare = courseShare; SupportShare = supportShare; HoleShare = holeShare;
+            FallenChance = fallenChance;
         }
 
         /// <summary>The base curve's survival at a point of a span, 0 at a bank, 1 at mid-span.</summary>
@@ -195,14 +203,17 @@ public static partial class BridgeLayout
     /// <summary>
     /// The ruin every kit gets: the deck about 6 % gone on average (vanilla's viaduct 6 %), the railing and edge courses
     /// about 17 %, the supports under the deck about 32 %, and about 2 % of bays open whole, never two running. The ends,
-    /// their stairs and footing and the bank bays always stand; a fallen column leaves a stub or debris; every piece left is
+    /// their stairs and footing and the bank bays always stand; a fallen column leaves a stub or debris; of what a stone or
+    /// black marble kit loses from its deck, railing or parapet, about a third lies fallen on the ground under it
+    /// (<see cref="EmitFallen"/>); every piece left is
     /// worn as a vanilla location's (<see cref="LocationDamageMin"/> to <see cref="LocationDamageMax"/>,
     /// <see cref="Ruin.ApplyLocationDamage"/>), and every piece left rests on a neighbour's snap points: where the rolls would
     /// leave one with none, a neighbour is put back rather than the piece dropped. A kit departs from it only where it says
     /// why.
     /// </summary>
     public static readonly RuinProfile BridgeRuin = new(BankSurvival, MidSurvival, PierPersistence, StubChance, DebrisChance,
-        deckShare: 0.15f, courseShare: 0.45f, supportShare: 0.85f, holeShare: 0.05f);
+        deckShare: 0.15f, courseShare: 0.45f, supportShare: 0.85f, holeShare: 0.05f,
+        fallenChance: FallenChance);
 
     /// <summary>
     /// A bridge no wider than this spans bank to bank with NO piers in the
@@ -855,7 +866,7 @@ public static partial class BridgeLayout
             RuinHealthMin + Roll(bay, side, role, extra) * (RuinHealthMax - RuinHealthMin);
 
         /// <summary>Its own role, apart from every kit's (wood 1-10, Dvergr wood 11-14, railed 15-19 and 32-34, viaduct 21-28 and its raise 36,
-        /// stone 29-31).</summary>
+        /// stone 29-31, fallen pieces 37-39).</summary>
         private const int RoleLocationHealth = 35;
 
         /// <summary>
@@ -1035,9 +1046,377 @@ public static partial class BridgeLayout
             YawDegrees = r.Roll(bay, Ruin.Centre, Ruin.RoleDebris, 3) * 360f,
             PitchDegrees = 50f + r.Roll(bay, Ruin.Centre, Ruin.RoleDebris, 4) * 70f, // toppled, not standing
             RollDegrees = r.Roll(bay, Ruin.Centre, Ruin.RoleDebris, 5) * 30f,
-            HealthFraction = 0.2f + r.Roll(bay, Ruin.Centre, Ruin.RoleDebris, 6) * 0.2f,
+            HealthFraction = DebrisHealth(r.Roll(bay, Ruin.Centre, Ruin.RoleDebris, 6)),
         });
     }
+
+    /// <summary>A ruin's debris's health for a <paramref name="roll"/> in [0, 1): a fifth to two fifths of its prefab's, before
+    /// the kit wears every piece as a location's (<see cref="Ruin.ApplyLocationDamage"/>).</summary>
+    private static float DebrisHealth(float roll) => 0.2f + roll * 0.2f;
+
+    // ------------------------------------------------------------ fallen pieces
+
+    /// <summary>The fallen pieces' rolls, apart from every other role (<see cref="Ruin"/>): whether a piece left out lies
+    /// fallen, how a run of them heaps, and where and how each lands.</summary>
+    internal const int RoleFallen = 37, RoleFallenRun = 38, RoleFallenLand = 39;
+
+    /// <summary>How far a run of fallen neighbours is drawn together toward its middle, at least and at most (0 each where it
+    /// fell, 1 all on one spot).</summary>
+    public const float FallenHeapLeast = 0.3f, FallenHeapMost = 0.7f;
+    /// <summary>How far a fallen piece strays from where it fell, along the deck and across it (a floor), each way at most.</summary>
+    public const float FallenStray = 0.6f;
+    /// <summary>How far a railing or parapet piece lands out past its edge: <see cref="FallenOutLeast"/>, its run's drift
+    /// (up to <see cref="FallenStray"/>), and up to <see cref="FallenOutPerMetre"/> of each metre it fell, that share never
+    /// more than <see cref="FallenOutMost"/>.</summary>
+    public const float FallenOutLeast = 0.5f, FallenOutPerMetre = 0.15f, FallenOutMost = 4f;
+    /// <summary>A fallen piece's tilt off the face it lies on, about its length (pitch) and its width (roll), least to most,
+    /// in degrees: no fallen piece lies as the hammer lays one.</summary>
+    public const float FallenTiltLeast = 10f, FallenTiltMost = 35f, FallenRollLeast = 5f, FallenRollMost = 25f;
+    /// <summary>The chance a fallen piece lies on its side (pitched a quarter turn) rather than on its face.</summary>
+    public const float FallenOnSide = 0.4f;
+    /// <summary>The steepest the ground under a fallen piece turns it, in degrees.</summary>
+    public const float FallenSlopeMost = 35f;
+    /// <summary>How deep a fallen piece's lowest corner sinks into the ground under it, as a share of its height as it lies,
+    /// least to most.</summary>
+    public const float FallenSinkLeast = 0.1f, FallenSinkMost = 0.3f;
+    /// <summary>The nearest two fallen pieces' middles lie: one nearer is moved out, or left out where that is not room.</summary>
+    public const float FallenApart = 1.25f;
+    /// <summary>The most times a railing or parapet piece too high under the structure's side tips on out past it
+    /// (<see cref="EmitFallen"/>), each time laid on the ground it reaches, before it is left out.</summary>
+    public const int FallenTips = 3;
+
+    /// <summary>A piece a stone or black marble kit's ruin left out of its deck, railing or parapet, where it stood: its prefab,
+    /// along the crossing from its near bank and across it (left +), its origin's height and yaw; the course it was in (a lane of
+    /// floors, one side's railing course) and its place along that course, neighbours one apart; and the side it falls out
+    /// to, -1 or +1 for a railing or parapet piece, 0 for a floor.</summary>
+    internal readonly struct Missing
+    {
+        public readonly string Prefab;
+        public readonly float Along, Across, Y;
+        public readonly int Course, Place, Out;
+        public Missing(string prefab, float along, float across, float y, int course, int place, int outward)
+        {
+            Prefab = prefab; Along = along; Across = across; Y = y; Course = course; Place = place; Out = outward;
+        }
+    }
+
+    /// <summary>Where a kit's fallen pieces may lie (<see cref="EmitFallen"/>), in the crossing's frame: along it between
+    /// <see cref="AlongMin"/> and <see cref="AlongMax"/> (off its banks' bays, their ends and steps), out of each span along
+    /// kept open (a ship's way, <see cref="Open"/>); its top, where the piece reaches nearest the crossing's line, no higher than
+    /// <see cref="Under"/> under the structure (within <see cref="HalfWidth"/> across), <see cref="Beside"/> under its sides
+    /// (within <see cref="Face"/>), and past its sides <see cref="Past"/> for a railing or parapet piece that fell out over its
+    /// edge, <see cref="Beside"/> for any other; and out of its piers: <see cref="Clear"/>, for a place along and a piece's
+    /// reach, the distance across a piece's middle lies beyond (0 where nothing stands).</summary>
+    internal sealed class FallenRoom
+    {
+        public float AlongMin, AlongMax, HalfWidth, Face, Under, Beside, Past;
+        public readonly List<(float lo, float hi)> Open = new();
+        public System.Func<float, float, float> Clear = (along, reach) => 0f;
+    }
+
+    /// <summary>
+    /// The pieces a stone or black marble kit's ruin left out (<paramref name="missing"/>) that lie fallen on the ground under
+    /// the bridge, each at <see cref="RuinProfile.FallenChance"/>, as its own prefab laid as <see cref="StructurePieceKind.Debris"/>:
+    /// <list type="bullet">
+    /// <item>where it fell: a floor under its place, straying up to <see cref="FallenStray"/> along and across; a railing or
+    /// parapet piece out past its edge, further the further it fell (<see cref="FallenOutLeast"/>, <see cref="FallenOutPerMetre"/>,
+    /// <see cref="FallenOutMost"/>). A run of neighbours in one course heaps together, drawn toward the run's middle
+    /// (<see cref="FallenHeapLeast"/> to <see cref="FallenHeapMost"/>) and strayed alike;</item>
+    /// <item>as a fallen block lies: any yaw, on its face or its side (<see cref="FallenOnSide"/>), tilted off it
+    /// (<see cref="FallenTiltLeast"/> to <see cref="FallenTiltMost"/>, <see cref="FallenRollLeast"/> to <see cref="FallenRollMost"/>)
+    /// and turned with the slope under it (<see cref="FallenSlopeMost"/> at most), further downhill;</item>
+    /// <item>on <paramref name="groundAt"/>, the ground the kit is laid on (the bed under water, as a fallen column's debris,
+    /// whatever its depth), its lowest corner sunk <see cref="FallenSinkLeast"/> to <see cref="FallenSinkMost"/> of its height
+    /// into the ground under that corner;</item>
+    /// <item>where <paramref name="room"/> has room: on the inner deck's length, out of a ship's way (moved back to the side it
+    /// fell on), out of a pier (moved out across), <see cref="FallenApart"/> from every other fallen piece, and under the
+    /// structure's pieces, or past its sides no higher than the railing it fell from (<see cref="FallenRoom"/>). A railing or
+    /// parapet piece too high where it reaches under the structure's side tips on out past it (<see cref="FallenTips"/> times at
+    /// most), as a block falling off a low bridge lands on the ground beside it; a floor lies under its place only where it fits
+    /// there. Where it finds no room, it is gone.</item>
+    /// </list>
+    /// Laid after the support rule has read the bridge, and apart from it: it holds nothing and no ground
+    /// (<see cref="StructurePieceKind.Debris"/>), and may clip what the bridge keeps out of as a railing's piece may
+    /// (<see cref="StructurePiece.Railing"/>), never refusing the bridge or its road.
+    /// Every roll is <paramref name="r"/>'s, keyed by the piece's course and place (<see cref="RoleFallen"/>,
+    /// <see cref="RoleFallenRun"/>, <see cref="RoleFallenLand"/>), so no other roll of the bridge changes. The wooden kits lay
+    /// none. The one owner of weathering and ruin of stairs and bridges (docs/OWNERS.md).
+    /// </summary>
+    internal static void EmitFallen(List<StructurePiece> pieces, RoadCrossing crossing, IReadOnlyList<Missing> missing,
+        System.Func<Vector2, float> groundAt, Ruin r, RuinProfile profile, FallenRoom room)
+    {
+        Vector2 from = crossing.FromBank, dir = crossing.Direction, side = new(-dir.y, dir.x);
+        Vector2 At(float along, float across) => from + dir * along + side * across;
+        // Each run, once: the neighbours left out of one course, one apart, keyed by its first place; its middle the mean of
+        // their places along, summed in the order they are given.
+        var places = new Dictionary<int, List<int>>();
+        foreach (Missing n in missing)
+        {
+            if (!places.TryGetValue(n.Course, out List<int>? list)) places[n.Course] = list = new List<int>();
+            list.Add(n.Place);
+        }
+        var runOf = new Dictionary<(int course, int place), int>();
+        foreach (KeyValuePair<int, List<int>> course in places)
+        {
+            course.Value.Sort();
+            for (int i = 0, first = 0; i < course.Value.Count; i++)
+            {
+                if (i == 0 || course.Value[i] > course.Value[i - 1] + 1) first = course.Value[i];
+                runOf[(course.Key, course.Value[i])] = first;
+            }
+        }
+        var runs = new Dictionary<(int course, int first), (float sum, int count)>();
+        foreach (Missing n in missing)
+        {
+            var run = (n.Course, runOf[(n.Course, n.Place)]);
+            runs.TryGetValue(run, out var had);
+            runs[run] = (had.sum + n.Along, had.count + 1);
+        }
+        var placed = new List<Vector2>();
+        foreach (Missing m in missing)
+        {
+            if (r.Roll(m.Place, m.Course, RoleFallen) >= profile.FallenChance) continue;
+            if (!BuriedPieces.BoundsOf(m.Prefab, out Vector3 min, out Vector3 max)) continue;
+            float Land(int k) => r.Roll(m.Place, m.Course, RoleFallenLand, k);
+
+            // Its run: the neighbours left out of its course either side, heaped toward their middle.
+            int first = runOf[(m.Course, m.Place)];
+            var (sum, count) = runs[(m.Course, first)];
+            float middle = sum / count;
+            float heap = Mathf.Lerp(FallenHeapLeast, FallenHeapMost, r.Roll(first, m.Course, RoleFallenRun, 0));
+            float drift = (r.Roll(first, m.Course, RoleFallenRun, 1) * 2f - 1f) * FallenStray;
+
+            float along = Mathf.Lerp(m.Along, middle, heap) + (Land(0) * 2f - 1f) * FallenStray;
+            float fell = Mathf.Max(0f, m.Y - groundAt(At(m.Along, m.Across)));
+            if (float.IsNaN(fell)) continue;
+            float across = m.Out == 0
+                ? m.Across + drift + (Land(1) * 2f - 1f) * FallenStray
+                : m.Across + m.Out * (FallenOutLeast + FloatBits.Abs(drift) + Land(1) * Mathf.Min(FallenOutMost, fell * FallenOutPerMetre));
+            int outward = m.Out != 0 ? m.Out : m.Across < 0f ? -1 : 1;
+
+            // As it lies: yaw, face or side, tilt; its reach across the ground from its middle.
+            float yaw = Land(2) * 360f;
+            bool onSide = Land(3) < FallenOnSide;
+            float tilt = Mathf.Lerp(FallenTiltLeast, FallenTiltMost, Land(4));
+            float twist = Mathf.Lerp(FallenRollLeast, FallenRollMost, Land(5));
+            float reach = Mathf.Sqrt(Mathf.Max(min.x * min.x, max.x * max.x) + Mathf.Max(min.y * min.y, max.y * max.y)
+                + Mathf.Max(min.z * min.z, max.z * max.z));
+
+            // Room along: on the inner deck, out of a ship's way, back to the side it fell on.
+            along = Mathf.Clamp(along, room.AlongMin + reach, room.AlongMax - reach);
+            foreach (var (lo, hi) in room.Open)
+                if (along > lo - reach && along < hi + reach) along = m.Along < (lo + hi) * 0.5f ? lo - reach : hi + reach;
+            if (along < room.AlongMin + reach - 1e-3f || along > room.AlongMax - reach + 1e-3f) continue;
+            // Out of a pier, and apart from the others fallen: moved out across.
+            float clear = room.Clear(along, reach);
+            if (clear > 0f && FloatBits.Abs(across) < clear) across = outward * clear;
+            Vector2 at = At(along, across);
+            foreach (Vector2 other in placed)
+            {
+                float apart = Vector2.Distance(at, other);
+                if (apart >= FallenApart) continue;
+                across += outward * (FallenApart - apart);
+                at = At(along, across);
+            }
+            bool crowded = false;
+            foreach (Vector2 other in placed) crowded |= Vector2.Distance(at, other) < FallenApart - 1e-3f;
+            if (crowded || room.Clear(along, reach) > FloatBits.Abs(across) + 1e-3f) continue;
+
+            // As it lies at a place: turned with the slope under it, further downhill, and sunk into the ground under its
+            // lowest corner; its height there, its top, and the nearest across to the crossing's line it reaches (0 where it
+            // reaches across it). False where the ground is not known.
+            bool Lie(Vector2 on, out float pitch, out float roll, out float y, out float top, out float nearest)
+            {
+                pitch = roll = y = top = nearest = 0f;
+                Vector2 forward = HeadingDirection(yaw), right = new(forward.y, -forward.x);
+                float g = groundAt(on);
+                float rise = (groundAt(on + forward) - groundAt(on - forward)) * 0.5f;
+                float lean = (groundAt(on + right) - groundAt(on - right)) * 0.5f;
+                if (float.IsNaN(g) || float.IsNaN(rise) || float.IsNaN(lean)) return false;
+                float slopePitch = Mathf.Clamp(-Mathf.Atan2(rise, 1f) * Mathf.Rad2Deg, -FallenSlopeMost, FallenSlopeMost);
+                float slopeRoll = Mathf.Clamp(Mathf.Atan2(lean, 1f) * Mathf.Rad2Deg, -FallenSlopeMost, FallenSlopeMost);
+                float pitchSign = slopePitch > 0f ? 1f : slopePitch < 0f ? -1f : Land(6) < 0.5f ? -1f : 1f;
+                float rollSign = slopeRoll > 0f ? 1f : slopeRoll < 0f ? -1f : Land(7) < 0.5f ? -1f : 1f;
+                pitch = (onSide ? 90f : 0f) + pitchSign * tilt + slopePitch;
+                roll = rollSign * twist + slopeRoll;
+
+                Vector3 low = Vector3.zero;
+                float highest = float.NegativeInfinity, bottom = float.PositiveInfinity;
+                float inner = float.PositiveInfinity, outer = float.NegativeInfinity;
+                float centre = Vector2.Dot(on - from, side);
+                foreach (Vector3 turned in TurnedCorners(min, max, pitch, yaw, roll))
+                {
+                    if (turned.y < bottom) { bottom = turned.y; low = turned; }
+                    highest = Mathf.Max(highest, turned.y);
+                    float reached = centre + Vector2.Dot(new Vector2(turned.x, turned.z), side);
+                    inner = Mathf.Min(inner, reached);
+                    outer = Mathf.Max(outer, reached);
+                }
+                float under = groundAt(on + new Vector2(low.x, low.z));
+                if (float.IsNaN(under)) return false;
+                y = under - Mathf.Lerp(FallenSinkLeast, FallenSinkMost, Land(8)) * (highest - bottom) - bottom;
+                top = y + highest;
+                nearest = inner > 0f ? inner : outer < 0f ? -outer : 0f;
+                return true;
+            }
+            // The highest its top may be where it reaches nearest the line: under the structure's pieces, never up against its
+            // deck or on a bank's; past its sides, a railing or parapet piece no higher than it fell from.
+            float Highest(float reaches) => reaches < room.HalfWidth ? room.Under : reaches < room.Face || m.Out == 0 ? room.Beside : room.Past;
+
+            if (!Lie(at, out float pitch, out float roll, out float y, out float top, out float nearest)) continue;
+            // A railing or parapet piece too high where it reaches under the structure's side tips on out past it, where past it
+            // is more room: moved out across until it clears the side, and laid on the ground there. It only moves out, away from
+            // the line, at the same place along: still on the inner deck, out of a ship's way, and past a pier's clear distance.
+            bool lies = top <= Highest(nearest);
+            for (int tip = 0; !lies && tip < FallenTips && m.Out != 0 && nearest < room.Face && room.Past > Highest(nearest); tip++)
+            {
+                across += outward * (room.Face - nearest);
+                at = At(along, across);
+                foreach (Vector2 other in placed) crowded |= Vector2.Distance(at, other) < FallenApart - 1e-3f;
+                if (crowded || !Lie(at, out pitch, out roll, out y, out top, out nearest)) break;
+                lies = top <= Highest(nearest);
+            }
+            if (!lies || crowded) continue;
+
+            placed.Add(at);
+            pieces.Add(new StructurePiece
+            {
+                Kind = StructurePieceKind.Debris,
+                Prefab = m.Prefab,
+                Position = new Vector3(at.x, y, at.y),
+                YawDegrees = yaw,
+                PitchDegrees = pitch,
+                RollDegrees = roll,
+                HealthFraction = DebrisHealth(Land(9)),
+                // Apart from the bridge: it may clip what the bridge keeps out of, as a railing's piece, and never refuses it.
+                Railing = true,
+            });
+        }
+    }
+
+    /// <summary>A prefab's bounds' eight corners (<paramref name="min"/> to <paramref name="max"/>), turned as a piece is laid
+    /// (<see cref="Rotate"/>): offsets from its origin.</summary>
+    private static Vector3[] TurnedCorners(Vector3 min, Vector3 max, float pitch, float yaw, float roll)
+    {
+        var corners = new Vector3[8];
+        for (int c = 0; c < 8; c++)
+            corners[c] = Rotate(new Vector3((c & 1) == 0 ? min.x : max.x, (c & 2) == 0 ? min.y : max.y, (c & 4) == 0 ? min.z : max.z),
+                pitch, yaw, roll);
+        return corners;
+    }
+
+    /// <summary>The most times a ruin's debris is moved out of a walker's box (<see cref="OutOfTheWay"/>) before it is left out.</summary>
+    public const int DebrisMoves = 8;
+    /// <summary>How far past a walker's box's side a piece of debris moved out of it lies.</summary>
+    public const float DebrisPastTheWay = 0.05f;
+
+    /// <summary>
+    /// Where a ruin's debris lies once the network's walks are known (its fallen pieces, <see cref="EmitFallen"/>, and a fallen
+    /// column's pole, <see cref="EmitDebris"/>), as the bridge is planned (<see cref="DebrisOutOfTheWay"/>), in whatever order it and the roads and
+    /// staircases near it were laid: on a road or a staircase it may lie, at its edge, but never in a walker's box
+    /// (<paramref name="boxes"/>, <see cref="RockClearances"/>, the one owner of the way a walker needs clear, the boxes the rock
+    /// carve keeps open). A piece in one is moved out across it to its nearer side (<see cref="DebrisPastTheWay"/> past it),
+    /// turned as it lay and sunk into the ground there as it was into the ground it left (<paramref name="ground"/>, the carve's);
+    /// where it is still in one after <see cref="DebrisMoves"/> moves, or the ground is not known, it is left out. It is never
+    /// in a Location's footprint (RoadLocationProtection.StructureEnters, the one owner, every footprint kept whole): there it is
+    /// left out. False: left out; else its place in <paramref name="position"/>. The one owner of weathering and ruin of stairs
+    /// and bridges (docs/OWNERS.md).
+    /// </summary>
+    internal static bool OutOfTheWay(StructurePiece piece, IReadOnlyList<RockClearance> boxes, RockClearances.GroundAt ground,
+        out Vector3 position)
+    {
+        position = piece.Position;
+        if (!BuriedPieces.BoundsOf(piece.Prefab, out Vector3 min, out Vector3 max)) return !InALocation(piece, position);
+        Vector3[] corners = TurnedCorners(min, max, piece.PitchDegrees, piece.YawDegrees, piece.RollDegrees);
+        Vector3 low = Vector3.zero;
+        for (int c = 0; c < 8; c++)
+            if (c == 0 || corners[c].y < low.y) low = corners[c];
+        for (int move = 0; ; move++)
+        {
+            if (InALocation(piece, position)) return false;
+            float shift = 0f;
+            RockClearance? met = null;
+            foreach (RockClearance box in boxes)
+            {
+                Quaternion back = Quaternion.Inverse(box.Turn);
+                Vector3 lo = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                Vector3 hi = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+                foreach (Vector3 corner in corners)
+                {
+                    Vector3 local = back * (position + corner - box.Centre);
+                    lo = new Vector3(Mathf.Min(lo.x, local.x), Mathf.Min(lo.y, local.y), Mathf.Min(lo.z, local.z));
+                    hi = new Vector3(Mathf.Max(hi.x, local.x), Mathf.Max(hi.y, local.y), Mathf.Max(hi.z, local.z));
+                }
+                if (hi.x <= -box.Half.x || lo.x >= box.Half.x || hi.y <= -box.Half.y || lo.y >= box.Half.y
+                    || hi.z <= -box.Half.z || lo.z >= box.Half.z) continue;
+                // Out to the box's nearer side.
+                float right = box.Half.x - lo.x + DebrisPastTheWay, left = -(hi.x + box.Half.x + DebrisPastTheWay);
+                shift = right < -left ? right : left;
+                met = box;
+                break;
+            }
+            if (met is not RockClearance way) return true;
+            if (move == DebrisMoves) return false;
+            Vector3 d = way.Turn * new Vector3(shift, 0f, 0f);
+            Vector3 to = position + new Vector3(d.x, 0f, d.z);
+            if (!ground(position + low, out float was) || !ground(to + low, out float now)) return false;
+            position = new Vector3(to.x, position.y + now - was, to.z);
+        }
+    }
+
+    /// <summary>How far past its pieces' middles a bridge's walkers' boxes are read for its debris (<see cref="DebrisOutOfTheWay"/>):
+    /// the reach of the longest piece that falls, a viaduct's arch, from its middle.</summary>
+    public const float DebrisReach = 4f;
+
+    /// <summary>
+    /// A bridge's <paramref name="pieces"/> with its ruin's debris where it lies (<see cref="OutOfTheWay"/>): a piece moved out of a
+    /// walker's box laid there (a copy), one left out gone; the rest as they were. The pieces themselves where it has no debris. Read
+    /// as the bridge is planned (BridgeStructures.PlanCrossing, on the thread that plans it: a generation's or an island's worker,
+    /// a saved network's planning steps, a manual road's call), once its network is laid, so it holds whatever order the bridge and
+    /// the roads and staircases near it were laid in; a road laid later near it changes its ground, and the bridge is planned
+    /// again. A <paramref name="saved"/> bridge's pieces (BuiltBridges, laid as their first zone was built) never move: a piece that
+    /// would is left out, so none is carried into a zone still to be built while its zone already has it; where its zone is
+    /// built, the piece standing there stays. The walkers' boxes (RockClearances.Near, planned false: the roads' and every
+    /// staircase's) are read once for the bridge, over its debris alone, on the finished ground (StructureGround.At). No piece is
+    /// placed with a read of its own.
+    /// </summary>
+    internal static List<StructurePiece> DebrisOutOfTheWay(List<StructurePiece> pieces, WorldGenerator? world, RoadRules rules, bool saved)
+    {
+        Vector2 low = new(float.PositiveInfinity, float.PositiveInfinity), high = new(float.NegativeInfinity, float.NegativeInfinity);
+        foreach (StructurePiece piece in pieces)
+            if (piece.Kind == StructurePieceKind.Debris)
+            {
+                low = new Vector2(Mathf.Min(low.x, piece.Position.x), Mathf.Min(low.y, piece.Position.z));
+                high = new Vector2(Mathf.Max(high.x, piece.Position.x), Mathf.Max(high.y, piece.Position.z));
+            }
+        if (low.x > high.x || world == null) return pieces;
+        System.Func<Vector2, float> finished = StructureGround.At(world, rules);
+        RockClearances.GroundAt ground = (Vector3 at, out float height) => !float.IsNaN(height = finished(new Vector2(at.x, at.z)));
+        Vector2 middle = (low + high) * 0.5f;
+        List<RockClearance> boxes = RockClearances.Near(new Vector3(middle.x, 0f, middle.y), Vector2.Distance(low, high) * 0.5f + DebrisReach,
+            ground, out _, planned: false);
+        var lying = new List<StructurePiece>(pieces.Count);
+        foreach (StructurePiece piece in pieces)
+        {
+            if (piece.Kind != StructurePieceKind.Debris) { lying.Add(piece); continue; }
+            if (!OutOfTheWay(piece, boxes, ground, out Vector3 at)) continue;
+            if (at == piece.Position) { lying.Add(piece); continue; }
+            if (saved) continue;
+            StructurePiece moved = piece.Clone();
+            moved.Position = at;
+            lying.Add(moved);
+        }
+        return lying;
+    }
+
+    /// <summary>Whether <paramref name="piece"/> laid at <paramref name="at"/> enters a Location's footprint, every one kept
+    /// whole (RoadLocationProtection.StructureEnters).</summary>
+    private static bool InALocation(StructurePiece piece, Vector3 at) =>
+        RoadLocationProtection.StructureEnters(new[] { new StructurePiece
+            {
+                Kind = piece.Kind, Prefab = piece.Prefab, Position = at,
+                YawDegrees = piece.YawDegrees, PitchDegrees = piece.PitchDegrees, RollDegrees = piece.RollDegrees,
+            } }, System.Array.Empty<RoadLocationProtection.Targets>(), out _) != null;
 
     /// <summary>Unity yaw (degrees about +y) that turns local +z onto a world XZ direction.</summary>
     public static float YawDegrees(Vector2 dir) => Mathf.Atan2(dir.x, dir.y) * 180f / Mathf.PI;

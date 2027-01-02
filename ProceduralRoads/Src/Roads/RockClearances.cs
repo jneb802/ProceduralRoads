@@ -62,7 +62,14 @@ public static class RockClearances
     /// loaded terrain where its zone's terrain is written, else the finished ground the writer leaves).
     /// <paramref name="groundMisses"/>: road points skipped where that ground is not known (inside a location whose ground is
     /// not read yet): their rock waits. The one owner of which rocks a road clears or carves (docs/OWNERS.md).</summary>
-    public static List<RockClearance> Near(Vector3 centre, float radius, GroundAt ground, out int groundMisses)
+    public static List<RockClearance> Near(Vector3 centre, float radius, GroundAt ground, out int groundMisses) =>
+        Near(centre, radius, ground, out groundMisses, planned: true);
+
+    /// <inheritdoc cref="Near(Vector3, float, GroundAt, out int)"/>
+    /// <param name="planned">False: for a reader while the plans are made, a bridge's among them (BridgeLayout.DebrisOutOfTheWay, on
+    /// the thread that plans it), so nothing of them is read: the boxes of every staircase of the network
+    /// (StairStructures.AddEveryClearance), laid or not, and no deck's or walk on's.</param>
+    internal static List<RockClearance> Near(Vector3 centre, float radius, GroundAt ground, out int groundMisses, bool planned)
     {
         groundMisses = 0;
         var boxes = new List<RockClearance>();
@@ -81,6 +88,13 @@ public static class RockClearances
             // which location a point may change the ground of: RoadLocationProtection.Admits).
             boxes.Add(Road(point, surface, line, RoadRockPolicy.ClearanceHeight, wholeOnly: false,
                 keepsLocationRocks: point.intoLocation || RoadLocationProtection.Contains(point.p)));
+        }
+        if (!planned)
+        {
+            var stairs = new List<StructureClearance>();
+            StairStructures.AddEveryClearance(centre, radius, stairs);
+            foreach (var s in stairs) AddBox(s, boxes);
+            return boxes;
         }
         // A deck's box (WholeOnly, BridgeStructures.AddClearances) is the deck's own: given as it is, never read as a stair's.
         foreach (var s in StructurePlans.ClearancesNear(centre, radius))
